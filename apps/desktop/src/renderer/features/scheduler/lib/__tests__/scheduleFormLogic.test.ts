@@ -1097,8 +1097,8 @@ describe('scheduleToUserCreateInput', () => {
     expect(original.agentKind).toBe('codex');
   });
 
-  it('preserves preRunHook and silentWhenIdle when converting a project schedule to a user schedule', () => {
-    const original = {
+  it('preserves preRunHook and silentWhenIdle for an active project schedule and omits preRunHook for inactive or blank ones', () => {
+    const active = {
       id: 'project-job-2',
       name: 'Guarded Job',
       prompt: 'Check repo',
@@ -1117,14 +1117,25 @@ describe('scheduleToUserCreateInput', () => {
       silentWhenIdle: true,
       preRunHook: { command: 'node scripts/check.mjs', timeoutMs: 25_000 },
       notify: { desktop: true, feishu: true, wecomGroup: true },
-      status: 'paused',
+      status: 'active',
       createdAt: 1,
       updatedAt: 1,
     } as Schedule;
-    const input = scheduleToUserCreateInput(original);
-    expect(input.silentWhenIdle).toBe(true);
-    expect(input.preRunHook).toEqual({ command: 'node scripts/check.mjs', timeoutMs: 25_000 });
-    expect(input.notify).toEqual({ desktop: true, feishu: true, wecomGroup: true });
+    const activeInput = scheduleToUserCreateInput(active);
+    expect(activeInput.silentWhenIdle).toBe(true);
+    expect(activeInput.preRunHook).toEqual({ command: 'node scripts/check.mjs', timeoutMs: 25_000 });
+    expect(activeInput.preRunHook).not.toBe(active.preRunHook);
+    expect(activeInput.notify).toEqual({ desktop: true, feishu: true, wecomGroup: true });
+
+    const pausedInput = scheduleToUserCreateInput({ ...active, status: 'paused' });
+    expect(pausedInput.silentWhenIdle).toBe(true);
+    expect(pausedInput.preRunHook).toBeUndefined();
+
+    const expiredInput = scheduleToUserCreateInput({ ...active, status: 'expired' });
+    expect(expiredInput.preRunHook).toBeUndefined();
+
+    const blankInput = scheduleToUserCreateInput({ ...active, preRunHook: { command: '   ', timeoutMs: 10_000 } });
+    expect(blankInput.preRunHook).toBeUndefined();
   });
 });
 

@@ -816,6 +816,10 @@ export function scheduleToUserCreateInput(
   schedule: Schedule,
   overrides: Partial<CreateScheduleInput> = {},
 ): CreateScheduleInput {
+  const preRunHook =
+    schedule.status === 'active' && schedule.preRunHook?.command?.trim()
+      ? { command: schedule.preRunHook.command, timeoutMs: schedule.preRunHook.timeoutMs }
+      : undefined;
   return {
     name: schedule.name,
     prompt: schedule.prompt,
@@ -840,9 +844,7 @@ export function scheduleToUserCreateInput(
     useWorktree: schedule.useWorktree,
     persistentSession: schedule.persistentSession,
     silentWhenIdle: schedule.silentWhenIdle,
-    preRunHook: schedule.preRunHook?.command
-      ? { command: schedule.preRunHook.command, timeoutMs: schedule.preRunHook.timeoutMs }
-      : undefined,
+    preRunHook,
     notify: schedule.notify,
     ...overrides,
   };

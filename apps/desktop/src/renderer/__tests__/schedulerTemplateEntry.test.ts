@@ -688,7 +688,13 @@ describe('schedule conversion between personal and project automation', () => {
     };
     localSchedulesFixture.schedules = [dummySelected, projectSchedule];
     routerMocks.location.search = `?focus=${dummySelected.id}`;
-    const pauseSchedule = vi.fn(async (id: string) => ({ ...projectSchedule, id, status: 'paused' }));
+    const pauseSchedule = vi.fn(async (id: string) => ({ ...projectSchedule, id, manual: true, preRunHook: undefined, status: 'paused' }));
+    const updateSchedule = vi.fn(async (id: string, patch: Record<string, unknown>) => ({
+      ...projectSchedule,
+      id,
+      status: 'paused',
+      ...patch,
+    }));
     const deleteSchedule = vi.fn(async () => undefined);
     const removeSchedule = vi.fn(async () => ({ workingDir: '/repo', inserted: 0, updated: 0, deleted: 1, skipped: null }));
     Object.assign(window.electronAPI, {
@@ -699,6 +705,7 @@ describe('schedule conversion between personal and project automation', () => {
           create: createSchedule,
           delete: deleteSchedule,
           pause: pauseSchedule,
+          update: updateSchedule,
         },
         projectAutomation: {
           upsertSchedule: vi.fn(),
@@ -707,7 +714,7 @@ describe('schedule conversion between personal and project automation', () => {
       },
       localDb: { projectAliases: { list: async () => [], onChanged: () => vi.fn() } },
     });
-    createSchedule.mockResolvedValueOnce({ ...projectSchedule, id: 'created-schedule', status: 'active' });
+    createSchedule.mockResolvedValueOnce({ ...projectSchedule, id: 'created-schedule', manual: true, preRunHook: undefined, status: 'active' });
     confirmMocks.confirmThree.mockResolvedValueOnce('tertiary');
     render(createElement(SchedulerPage));
 
@@ -716,13 +723,19 @@ describe('schedule conversion between personal and project automation', () => {
 
     expect(createSchedule).toHaveBeenCalledWith(expect.objectContaining({
       silentWhenIdle: true,
-      preRunHook: { command: 'node scripts/precheck.mjs', timeoutMs: 15_000 },
+      manual: true,
+      preRunHook: undefined,
       persistentSession: true,
       targetSessionId: 'sess-proj-1',
     }));
     expect(pauseSchedule).toHaveBeenCalledWith('created-schedule');
+    expect(updateSchedule).toHaveBeenCalledWith('created-schedule', {
+      preRunHook: { command: 'node scripts/precheck.mjs', timeoutMs: 15_000 },
+      manual: false,
+    });
     expect(removeSchedule).toHaveBeenCalledWith({ workingDir: '/repo', id: 'auto-nightly' });
-    expect(pauseSchedule.mock.invocationCallOrder[0]).toBeLessThan(removeSchedule.mock.invocationCallOrder[0]);
+    expect(pauseSchedule.mock.invocationCallOrder[0]).toBeLessThan(updateSchedule.mock.invocationCallOrder[0]);
+    expect(updateSchedule.mock.invocationCallOrder[0]).toBeLessThan(removeSchedule.mock.invocationCallOrder[0]);
   });
 
   it('clones a paused project schedule paused with its preRunHook restored, and leaves active cloning direct', async ({ onTestFinished }) => {

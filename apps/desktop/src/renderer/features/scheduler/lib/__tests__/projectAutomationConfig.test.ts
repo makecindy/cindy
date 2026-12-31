@@ -368,22 +368,40 @@ describe('schedule conversion between personal and project automation', () => {
 
     const expiredProject = makeSchedule({ source: 'project', projectConfigId: 'auto-exp', status: 'expired', recurring: false });
     const pauseRevivedDemote = vi.fn(async () => undefined);
+    const updateRevivedDemote = vi.fn(async (id: string, patch: UpdateScheduleInput) => makeSchedule({
+      ...expiredProject,
+      id,
+      status: 'paused',
+      ...(patch.manual !== undefined ? { manual: patch.manual } : {}),
+      ...(patch.preRunHook !== undefined ? { preRunHook: patch.preRunHook ?? undefined } : {}),
+    }));
     await demoteProjectScheduleToUser(expiredProject, {
-      createSchedule: vi.fn(async () => makeSchedule({ id: 'user-revived', status: 'active' })),
+      createSchedule: vi.fn(async (input) => makeSchedule({ ...expiredProject, id: 'user-revived', status: 'active', ...input })),
       pauseSchedule: pauseRevivedDemote,
+      updateSchedule: updateRevivedDemote,
       deleteSchedule: vi.fn(),
       removeProjectAutomation: vi.fn(async () => undefined),
     });
     expect(pauseRevivedDemote).toHaveBeenCalledWith('user-revived');
+    expect(updateRevivedDemote).toHaveBeenCalledWith('user-revived', { manual: false });
 
     const pauseAlreadyExpiredDemote = vi.fn(async () => undefined);
+    const updateAlreadyExpiredDemote = vi.fn(async (id: string, patch: UpdateScheduleInput) => makeSchedule({
+      ...expiredProject,
+      id,
+      status: 'expired',
+      ...(patch.manual !== undefined ? { manual: patch.manual } : {}),
+      ...(patch.preRunHook !== undefined ? { preRunHook: patch.preRunHook ?? undefined } : {}),
+    }));
     await demoteProjectScheduleToUser(expiredProject, {
-      createSchedule: vi.fn(async () => makeSchedule({ id: 'user-still-expired', status: 'expired' })),
+      createSchedule: vi.fn(async (input) => makeSchedule({ ...expiredProject, id: 'user-still-expired', status: 'expired', ...input })),
       pauseSchedule: pauseAlreadyExpiredDemote,
+      updateSchedule: updateAlreadyExpiredDemote,
       deleteSchedule: vi.fn(),
       removeProjectAutomation: vi.fn(async () => undefined),
     });
     expect(pauseAlreadyExpiredDemote).not.toHaveBeenCalled();
+    expect(updateAlreadyExpiredDemote).toHaveBeenCalledWith('user-still-expired', { manual: false });
   });
 
   it('keeps the new schedule intact without rolling back when deleting the original fails', async () => {
@@ -403,16 +421,19 @@ describe('schedule conversion between personal and project automation', () => {
     expect(pauseSchedule).not.toHaveBeenCalled();
 
     const deleteNewUser = vi.fn();
+    const updateNewUser = vi.fn();
     await expect(
       demoteProjectScheduleToUser(makeSchedule({ source: 'project', projectConfigId: 'auto-1' }), {
         createSchedule: vi.fn(async () => makeSchedule({ id: 'user-keep' })),
         pauseSchedule,
+        updateSchedule: updateNewUser,
         deleteSchedule: deleteNewUser,
         removeProjectAutomation: vi.fn().mockRejectedValue(new Error('REMOVE_TIMEOUT')),
       }),
     ).rejects.toMatchObject({ code: 'INCOMPLETE_CONVERSION', causeMessage: 'REMOVE_TIMEOUT' });
     expect(deleteNewUser).not.toHaveBeenCalled();
     expect(pauseSchedule).not.toHaveBeenCalled();
+    expect(updateNewUser).not.toHaveBeenCalled();
   });
 
   it('demotes project automation with preRunHook, silentWhenIdle, persistent targetSessionId, and paused state', async () => {
@@ -429,25 +450,41 @@ describe('schedule conversion between personal and project automation', () => {
     });
     const createSchedule = vi.fn(async (input) => makeSchedule({ id: 'user-new', ...input }));
     const pauseSchedule = vi.fn(async () => undefined);
+    const updateSchedule = vi.fn(async (id: string, patch: UpdateScheduleInput) => makeSchedule({
+      ...project,
+      id,
+      status: 'paused',
+      ...(patch.manual !== undefined ? { manual: patch.manual } : {}),
+      ...(patch.preRunHook !== undefined ? { preRunHook: patch.preRunHook ?? undefined } : {}),
+    }));
     const removeProjectAutomation = vi.fn(async () => undefined);
 
     await demoteProjectScheduleToUser(project, {
       createSchedule,
       pauseSchedule,
+      updateSchedule,
       deleteSchedule: vi.fn(),
       removeProjectAutomation,
     });
 
     expect(createSchedule).toHaveBeenCalledWith(expect.objectContaining({
       silentWhenIdle: true,
-      preRunHook: { command: 'node check.mjs', timeoutMs: 20_000 },
+      manual: true,
+      preRunHook: undefined,
       persistentSession: true,
       targetSessionId: 'sess-persist',
       notify: { desktop: true, feishu: true, wecomGroup: true },
     }));
     expect(pauseSchedule).toHaveBeenCalledWith('user-new');
+    expect(updateSchedule).toHaveBeenCalledWith('user-new', {
+      preRunHook: { command: 'node check.mjs', timeoutMs: 20_000 },
+      manual: false,
+    });
     expect(removeProjectAutomation).toHaveBeenCalledWith({ workingDir: '/repo', id: 'auto-1' });
     expect(pauseSchedule.mock.invocationCallOrder[0]).toBeLessThan(
+      updateSchedule.mock.invocationCallOrder[0],
+    );
+    expect(updateSchedule.mock.invocationCallOrder[0]).toBeLessThan(
       removeProjectAutomation.mock.invocationCallOrder[0],
     );
   });
@@ -892,5 +929,312 @@ describe('copyProjectScheduleToUser with real Scheduler', () => {
     expect(activeCopy.preRunHook).toEqual({ command: DENY_HOOK_CMD, timeoutMs: 12_000 });
     expect(pauseSpy).not.toHaveBeenCalled();
     expect(updateSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('demoteProjectScheduleToUser with real Scheduler', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('never runs hook or body across 3 due ticks and keeps project original on due-before-pause, pause+delete fail, lost create reply, and update failure/empty', async () => {
+    const t0 = Date.parse('2026-12-31T02:00:00.000Z');
+    const source = makeForeignProjectSchedule(t0, { intervalMs: 60_000 });
+
+    const hBeforePause = createRealSchedulerHarness(t0, tempDirs);
+    const removeOk = vi.fn(async () => undefined);
+    const demoted = await demoteProjectScheduleToUser(source, {
+      createSchedule: async (input) => {
+        expect(input.manual).toBe(true);
+        expect(input.preRunHook).toBeUndefined();
+        const created = await hBeforePause.scheduler.create(input);
+        await advanceDueTicks(hBeforePause.clock, hBeforePause.scheduler, 60_000, 1);
+        return created;
+      },
+      pauseSchedule: (id) => hBeforePause.scheduler.pause(id),
+      updateSchedule: (id, patch) => hBeforePause.scheduler.update(id, patch),
+      deleteSchedule: (id) => hBeforePause.scheduler.delete(id),
+      removeProjectAutomation: removeOk,
+    });
+    await advanceDueTicks(hBeforePause.clock, hBeforePause.scheduler, 60_000, 3);
+    expect(demoted.status).toBe('paused');
+    expect(demoted.manual).toBe(false);
+    expect(demoted.preRunHook).toEqual({ command: DENY_HOOK_CMD, timeoutMs: 12_000 });
+    expect(removeOk).toHaveBeenCalledTimes(1);
+    expect(hBeforePause.hookCalls).toHaveLength(0);
+    expect(hBeforePause.bodyCalls).toHaveLength(0);
+    expect(hBeforePause.runner.fire).not.toHaveBeenCalled();
+
+    const hPauseFail = createRealSchedulerHarness(t0, tempDirs);
+    const removeNotCalled1 = vi.fn();
+    let pauseFailId = '';
+    await expect(
+      demoteProjectScheduleToUser(source, {
+        createSchedule: async (input) => {
+          const created = await hPauseFail.scheduler.create(input);
+          pauseFailId = created.id;
+          return created;
+        },
+        pauseSchedule: async () => { throw new Error('PAUSE_FAILED'); },
+        updateSchedule: (id, patch) => hPauseFail.scheduler.update(id, patch),
+        deleteSchedule: async () => { throw new Error('DELETE_FAILED'); },
+        removeProjectAutomation: removeNotCalled1,
+      }),
+    ).rejects.toMatchObject({ code: 'INCOMPLETE_CONVERSION', causeMessage: 'PAUSE_FAILED' });
+    expect(removeNotCalled1).not.toHaveBeenCalled();
+    expect(source.preRunHook).toEqual({ command: DENY_HOOK_CMD, timeoutMs: 12_000 });
+    const leftoverPause = await hPauseFail.storage.get(pauseFailId);
+    expect(leftoverPause?.manual).toBe(true);
+    expect(leftoverPause?.preRunHook).toBeUndefined();
+    await advanceDueTicks(hPauseFail.clock, hPauseFail.scheduler, 60_000, 3);
+    expect(hPauseFail.hookCalls).toHaveLength(0);
+    expect(hPauseFail.bodyCalls).toHaveLength(0);
+
+    const hLostReply = createRealSchedulerHarness(t0, tempDirs);
+    const removeNotCalled2 = vi.fn();
+    let lostReplyId = '';
+    await expect(
+      demoteProjectScheduleToUser(source, {
+        createSchedule: async (input) => {
+          const created = await hLostReply.scheduler.create(input);
+          lostReplyId = created.id;
+          throw new Error('CREATE_REPLY_LOST');
+        },
+        pauseSchedule: (id) => hLostReply.scheduler.pause(id),
+        updateSchedule: (id, patch) => hLostReply.scheduler.update(id, patch),
+        deleteSchedule: (id) => hLostReply.scheduler.delete(id),
+        removeProjectAutomation: removeNotCalled2,
+      }),
+    ).rejects.toThrow('CREATE_REPLY_LOST');
+    expect(removeNotCalled2).not.toHaveBeenCalled();
+    expect((await hLostReply.storage.get(lostReplyId))?.manual).toBe(true);
+    await advanceDueTicks(hLostReply.clock, hLostReply.scheduler, 60_000, 3);
+    expect(hLostReply.hookCalls).toHaveLength(0);
+    expect(hLostReply.bodyCalls).toHaveLength(0);
+
+    for (const mode of ['throw', 'empty', 'wrongManual', 'dropHook'] as const) {
+      const hUpd = createRealSchedulerHarness(t0, tempDirs);
+      const removeNotCalled = vi.fn();
+      let createdId = '';
+      await expect(
+        demoteProjectScheduleToUser(source, {
+          createSchedule: async (input) => {
+            const created = await hUpd.scheduler.create(input);
+            createdId = created.id;
+            return created;
+          },
+          pauseSchedule: (id) => hUpd.scheduler.pause(id),
+          updateSchedule: async (id, patch) => {
+            if (mode === 'throw') throw new Error('UPDATE_FAILED');
+            if (mode === 'empty') return undefined as unknown as Schedule;
+            const current = (await hUpd.storage.get(id))!;
+            if (mode === 'wrongManual') return { ...current, preRunHook: patch.preRunHook ?? undefined, manual: true };
+            return { ...current, manual: false, preRunHook: undefined };
+          },
+          deleteSchedule: (id) => hUpd.scheduler.delete(id),
+          removeProjectAutomation: removeNotCalled,
+        }),
+      ).rejects.toThrow();
+      expect(removeNotCalled).not.toHaveBeenCalled();
+      expect(await hUpd.storage.get(createdId)).toBeNull();
+      await advanceDueTicks(hUpd.clock, hUpd.scheduler, 60_000, 3);
+      expect(hUpd.hookCalls).toHaveLength(0);
+      expect(hUpd.bodyCalls).toHaveLength(0);
+    }
+
+    const hUpdRbFail = createRealSchedulerHarness(t0, tempDirs);
+    const removeNotCalled3 = vi.fn();
+    let rbFailId = '';
+    await expect(
+      demoteProjectScheduleToUser(source, {
+        createSchedule: async (input) => {
+          const created = await hUpdRbFail.scheduler.create(input);
+          rbFailId = created.id;
+          return created;
+        },
+        pauseSchedule: (id) => hUpdRbFail.scheduler.pause(id),
+        updateSchedule: async () => undefined as unknown as Schedule,
+        deleteSchedule: async () => { throw new Error('DELETE_FAILED'); },
+        removeProjectAutomation: removeNotCalled3,
+      }),
+    ).rejects.toMatchObject({ code: 'INCOMPLETE_CONVERSION' });
+    expect(removeNotCalled3).not.toHaveBeenCalled();
+    expect((await hUpdRbFail.storage.get(rbFailId))?.status).toBe('paused');
+    await advanceDueTicks(hUpdRbFail.clock, hUpdRbFail.scheduler, 60_000, 3);
+    expect(hUpdRbFail.hookCalls).toHaveLength(0);
+    expect(hUpdRbFail.bodyCalls).toHaveLength(0);
+
+    const hRemoveFail = createRealSchedulerHarness(t0, tempDirs);
+    let keptId = '';
+    await expect(
+      demoteProjectScheduleToUser(source, {
+        createSchedule: async (input) => {
+          const created = await hRemoveFail.scheduler.create(input);
+          keptId = created.id;
+          return created;
+        },
+        pauseSchedule: (id) => hRemoveFail.scheduler.pause(id),
+        updateSchedule: (id, patch) => hRemoveFail.scheduler.update(id, patch),
+        deleteSchedule: (id) => hRemoveFail.scheduler.delete(id),
+        removeProjectAutomation: async () => { throw new Error('REMOVE_FAILED'); },
+      }),
+    ).rejects.toMatchObject({ code: 'INCOMPLETE_CONVERSION', causeMessage: 'REMOVE_FAILED' });
+    const kept = await hRemoveFail.storage.get(keptId);
+    expect(kept).toMatchObject({
+      status: 'paused',
+      manual: false,
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 12_000 },
+    });
+    await advanceDueTicks(hRemoveFail.clock, hRemoveFail.scheduler, 60_000, 3);
+    expect(hRemoveFail.hookCalls).toHaveLength(0);
+    expect(hRemoveFail.bodyCalls).toHaveLength(0);
+  });
+
+  it('preserves once, interval, manual, and expired schedules on demote and keeps active flow unchanged', async () => {
+    const t0 = Date.parse('2026-12-31T02:00:00.000Z');
+    const h = createRealSchedulerHarness(t0, tempDirs);
+
+    const oncePaused = await h.scheduler.pause((await h.scheduler.create({
+      name: 'Once',
+      prompt: 'One shot',
+      kind: 'cron',
+      cronExpr: '30 2 * * *',
+      timezone: 'UTC',
+      recurring: false,
+      manual: false,
+      agentKind: 'codex',
+      workingDir: '/repo',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 9_000 },
+    })).id);
+    const onceRes = await demoteProjectScheduleToUser(
+      { ...oncePaused, source: 'project', projectConfigId: 'auto-once' },
+      {
+        createSchedule: (input) => h.scheduler.create(input),
+        pauseSchedule: (id) => h.scheduler.pause(id),
+        updateSchedule: (id, patch) => h.scheduler.update(id, patch),
+        deleteSchedule: (id) => h.scheduler.delete(id),
+        removeProjectAutomation: vi.fn(async () => undefined),
+      },
+    );
+    expect(onceRes).toMatchObject({
+      status: 'paused',
+      manual: false,
+      recurring: false,
+      cronExpr: '30 2 * * *',
+      nextFireAt: oncePaused.nextFireAt,
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 9_000 },
+    });
+
+    const intervalPaused = await h.scheduler.pause((await h.scheduler.create({
+      name: 'Interval',
+      prompt: 'Every 5m',
+      kind: 'cron',
+      cronExpr: '*/5 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      intervalMs: 300_000,
+      agentKind: 'codex',
+      workingDir: '/repo',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 11_000 },
+    })).id);
+    const intervalRes = await demoteProjectScheduleToUser(
+      { ...intervalPaused, source: 'project', projectConfigId: 'auto-interval' },
+      {
+        createSchedule: (input) => h.scheduler.create(input),
+        pauseSchedule: (id) => h.scheduler.pause(id),
+        updateSchedule: (id, patch) => h.scheduler.update(id, patch),
+        deleteSchedule: (id) => h.scheduler.delete(id),
+        removeProjectAutomation: vi.fn(async () => undefined),
+      },
+    );
+    expect(intervalRes).toMatchObject({
+      status: 'paused',
+      manual: false,
+      recurring: true,
+      intervalMs: 300_000,
+      nextFireAt: intervalPaused.nextFireAt,
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 11_000 },
+    });
+
+    const manualPaused = await h.scheduler.pause((await h.scheduler.create({
+      name: 'Manual',
+      prompt: 'Manual task',
+      kind: 'cron',
+      cronExpr: '0 2 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: true,
+      agentKind: 'codex',
+      workingDir: '/repo',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 7_000 },
+    })).id);
+    const manualRes = await demoteProjectScheduleToUser(
+      { ...manualPaused, source: 'project', projectConfigId: 'auto-manual' },
+      {
+        createSchedule: (input) => h.scheduler.create(input),
+        pauseSchedule: (id) => h.scheduler.pause(id),
+        updateSchedule: (id, patch) => h.scheduler.update(id, patch),
+        deleteSchedule: (id) => h.scheduler.delete(id),
+        removeProjectAutomation: vi.fn(async () => undefined),
+      },
+    );
+    expect(manualRes).toMatchObject({
+      status: 'paused',
+      manual: true,
+      nextFireAt: undefined,
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 7_000 },
+    });
+
+    const expiredOrigin = makeForeignProjectSchedule(t0, {
+      status: 'expired',
+      expireAt: t0 - 1_000,
+      intervalMs: 60_000,
+    });
+    const pauseExpiredSpy = vi.fn((id: string) => h.scheduler.pause(id));
+    const expiredRes = await demoteProjectScheduleToUser(expiredOrigin, {
+      createSchedule: (input) => h.scheduler.create(input),
+      pauseSchedule: pauseExpiredSpy,
+      updateSchedule: (id, patch) => h.scheduler.update(id, patch),
+      deleteSchedule: (id) => h.scheduler.delete(id),
+      removeProjectAutomation: vi.fn(async () => undefined),
+    });
+    expect(pauseExpiredSpy).not.toHaveBeenCalled();
+    expect(expiredRes).toMatchObject({
+      status: 'expired',
+      manual: false,
+      nextFireAt: undefined,
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 12_000 },
+    });
+    expect((await h.storage.listActive()).map((s) => s.id)).not.toContain(expiredRes.id);
+
+    await advanceDueTicks(h.clock, h.scheduler, 30 * 60_000, 3);
+    expect(h.hookCalls).toHaveLength(0);
+    expect(h.bodyCalls).toHaveLength(0);
+
+    const activeSource = makeForeignProjectSchedule(t0, { status: 'active', intervalMs: 60_000 });
+    const pauseActiveSpy = vi.fn((id: string) => h.scheduler.pause(id));
+    const updateActiveSpy = vi.fn((id: string, patch: UpdateScheduleInput) => h.scheduler.update(id, patch));
+    const activeRes = await demoteProjectScheduleToUser(activeSource, {
+      createSchedule: (input) => h.scheduler.create(input),
+      pauseSchedule: pauseActiveSpy,
+      updateSchedule: updateActiveSpy,
+      deleteSchedule: (id) => h.scheduler.delete(id),
+      removeProjectAutomation: vi.fn(async () => undefined),
+    });
+    expect(activeRes.status).toBe('active');
+    expect(activeRes.preRunHook).toEqual({ command: DENY_HOOK_CMD, timeoutMs: 12_000 });
+    expect(pauseActiveSpy).not.toHaveBeenCalled();
+    expect(updateActiveSpy).not.toHaveBeenCalled();
   });
 });

@@ -203,10 +203,7 @@ export interface CopyScheduleToUserDeps {
   deleteSchedule: (scheduleId: string) => Promise<unknown>;
 }
 
-export interface DemoteScheduleDeps {
-  createSchedule: (input: CreateScheduleInput) => Promise<Schedule>;
-  pauseSchedule: (scheduleId: string) => Promise<unknown>;
-  deleteSchedule: (scheduleId: string) => Promise<unknown>;
+export interface DemoteScheduleDeps extends CopyScheduleToUserDeps {
   removeProjectAutomation: (params: { workingDir: string; id: string }) => Promise<unknown>;
 }
 
@@ -331,20 +328,13 @@ export async function demoteProjectScheduleToUser(
     throw new Error('Project working directory and config id are required to demote a schedule');
   }
 
-  const input = scheduleToUserCreateInput(
+  const created = await copyProjectScheduleToUser(
     schedule,
+    deps,
     schedule.persistentSession && schedule.targetSessionId
       ? { agentKind: schedule.agentKind, targetSessionId: schedule.targetSessionId }
       : {},
   );
-  const created = await deps.createSchedule(input);
-
-  if (schedule.status !== 'active' && created.status === 'active') {
-    await pauseNewScheduleOrRollback(
-      () => deps.pauseSchedule(created.id),
-      () => deps.deleteSchedule(created.id),
-    );
-  }
 
   try {
     await deps.removeProjectAutomation({ workingDir, id: projectConfigId });

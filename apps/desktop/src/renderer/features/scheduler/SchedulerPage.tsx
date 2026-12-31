@@ -917,9 +917,7 @@ export function SchedulerPage() {
             ? await hydrateSchedule(item.deviceId, s)
             : s;
           await demoteProjectScheduleToUser(full, {
-            createSchedule: (input) => createScheduleOnDevice(item.deviceId, input),
-            pauseSchedule: (scheduleId) => pauseScheduleOnDevice(item.deviceId, scheduleId),
-            deleteSchedule: (scheduleId) => deleteScheduleOnDevice(item.deviceId, scheduleId),
+            ...copyDepsForDevice(item.deviceId),
             removeProjectAutomation: (params) =>
               removeProjectAutomationOnDevice(item.deviceId, params),
           });
@@ -934,16 +932,10 @@ export function SchedulerPage() {
         void refreshDevice(item.deviceId);
       } catch (e) {
         void refreshDevice(item.deviceId);
-        toast.error(
-          e instanceof ScheduleConversionError
-            ? t(conversionErrorKey(e.code), { error: e.causeMessage })
-            : e instanceof Error
-              ? e.message
-              : String(e),
-        );
+        toastConversionError(e);
       }
     },
-    [confirmThree, hydrateSchedule, refreshDevice, t],
+    [confirmThree, hydrateSchedule, refreshDevice, t, toastConversionError],
   );
 
   const handleDelete = useCallback(
