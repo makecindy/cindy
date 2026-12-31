@@ -4024,10 +4024,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setComposerDraft(next);
     prewarmAgentOnTyping();
   }, [prewarmAgentOnTyping, setComposerDraft]);
+  const dismissComposerKeyboard = useCallback(() => composerInputRef.current?.dismissKeyboard?.(), []);
+  useFocusEffect(useCallback(() => dismissComposerKeyboard, [dismissComposerKeyboard]));
   const handleHoldToTalkActiveChange = useCallback((active: boolean) => {
+    if (active) dismissComposerKeyboard();
     holdToTalkActiveRef.current = active;
     if (!active) resumeHomeMoveIfIdle();
-  }, [resumeHomeMoveIfIdle]);
+  }, [dismissComposerKeyboard, resumeHomeMoveIfIdle]);
   const openVoiceOverlayRef = useRef<((options?: OpenTapOverlayOptions) => boolean) | null>(null);
   const voiceOverlayAvailableRef = useRef(false);
   const holdToTalkDraftSnapshotRef = useRef<{
@@ -4108,7 +4111,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         requestAnimationFrame(() => {
           const input = isCurrent() ? composerInputRef.current : null;
           trace?.mark(input ? 'refocusRequested' : 'refocusSkipped');
-          input?.focus();
+          input?.focus({ showKeyboard: true });
         });
       }
       return;
@@ -6868,6 +6871,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || voiceIsProcessing
       || mobileVoiceCallStore.isActiveOrVisible(mobileVoiceCallStore.getState())
     ) return;
+    dismissComposerKeyboard();
     prewarmAgentOnTyping();
     const retryRunSeq = ++voiceRetryRunSeqRef.current;
     failedVoiceRetry.clear();
@@ -7249,6 +7253,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!deviceId) return;
     const retained = failedVoiceRetry.peek();
     if (!retained) return;
+    dismissComposerKeyboard();
     const retryRunSeq = ++voiceRetryRunSeqRef.current;
     const retryAbort = new AbortController();
     voiceRetryAbortRef.current = retryAbort;
@@ -7344,7 +7349,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voiceStopInFlightRef.current = false;
       resumeHomeMoveIfIdle();
     }
-  }, [auth, clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, renderItems, resumeHomeMoveIfIdle, setVoiceState, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
+  }, [auth, clearVoiceSpeakerFiltered, deviceId, dismissComposerKeyboard, failedVoiceRetry, renderItems, resumeHomeMoveIfIdle, setVoiceState, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
 
   const openVoiceSettings = useCallback(() => {
     void Linking.openSettings().catch((err) => {
@@ -17495,9 +17500,10 @@ function SessionComposerInput({
     },
     onAction: (action, trace) => onHoldToTalkAction(action, composerOpenForEdit, trace),
     onHoldActiveChange: onHoldToTalkActiveChange,
-    onShortPress: composerCollapsedPress ?? focusComposer,
+    onShortPress: composerCollapsedPress ?? (() => composerInputRef.current?.focus({ showKeyboard: true })),
     hybridDriver: holdToTalkHybridDriver,
     draftSnapshotRef: voiceDraftSnapshotRef,
+    accessibilityLabel: t('session.screen.composerPlaceholder'),
     testID: 'session.holdToTalk',
   });
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
