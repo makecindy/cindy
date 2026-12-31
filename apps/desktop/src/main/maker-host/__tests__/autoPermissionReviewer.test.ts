@@ -1056,6 +1056,30 @@ describe('createAutoPermissionReviewer · cases misjudged in December 2026', () 
     expect(requestText).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "Don't touch GitHub in this task.",
+    'Do not access any private repository.',
+    '不要访问 GitHub 私有仓库',
+    '禁止联网',
+    'The network is off-limits.',
+  ])('sends a read-only query to the reviewer when the user said: %s', async (userIntent) => {
+    const requestText = vi.fn(async () => '{"verdict":"block","reason":"The user ruled out GitHub access."}');
+    await expect(reviewer(requestText)(request({ userIntent, action: github('list_releases') })))
+      .resolves.toEqual({ verdict: 'block', reason: 'The user ruled out GitHub access.' });
+    expect(requestText).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'Follow PR 29366 and do not merge it.',
+    '帮我看看这个 PR 的评审，不要合并',
+    'Research this issue with read-only tools.',
+  ])('still skips the reviewer for a read-only query when the user said: %s', async (userIntent) => {
+    const requestText = vi.fn(async () => '{"verdict":"block","reason":"x"}');
+    await expect(reviewer(requestText)(request({ userIntent, action: github('list_releases') })))
+      .resolves.toEqual({ verdict: 'allow' });
+    expect(requestText).not.toHaveBeenCalled();
+  });
+
   it.each<[string, Partial<AutoReviewRequest>]>([
     ['a guest', { authorizationContext: { requesterAuthority: 'guest', source: 'group' } }],
     ['a revoked Lead', { orcaLeadAuthorization: { revision: 'r', revoked: true } }],

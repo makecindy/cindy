@@ -770,8 +770,13 @@ function returnableReviewReason(request: AutoReviewRequest, decision: AutoReview
     authorizationContext: request.authorizationContext,
     delegatedTaskSource: request.delegatedTask?.source,
     sessionId: request.sessionId,
-  }));
-  if (policy.userIntentAuthority !== 'owner' || classifyLocalAutoReviewTier(request) === 'prompt-each-time') return undefined;
+  }), {
+    leadAuthorizationRevoked: request.orcaLeadAuthorization?.revoked === true,
+    hasAuthorizationError: Boolean(request.authorizationError),
+    hasDelegatedTaskScope: Boolean(request.delegatedTask),
+  });
+  if (!policy.allowFastApprove || policy.userIntentAuthority !== 'owner'
+    || classifyLocalAutoReviewTier(request) === 'prompt-each-time') return undefined;
   const available = MAX_AUTO_REVIEW_REASON_CHARS - AUTO_REVIEW_RETURN_GUIDANCE.length - 1;
   return `${reason.length > available ? `${reason.slice(0, available - 1)}…` : reason} ${AUTO_REVIEW_RETURN_GUIDANCE}`;
 }

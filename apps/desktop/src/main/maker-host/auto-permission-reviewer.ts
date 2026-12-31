@@ -358,6 +358,17 @@ function hasNoUserIntent(intent: AutoReviewRequest['userIntent']): boolean {
     && normalized.earlierUserMessages.every((message) => !message.trim());
 }
 
+const GITHUB_LIMIT_BEFORE_SUBJECT = /(?:don'?t|do not|never|without|avoid|must not|no access|不要|别|不能|不得|禁止|勿|不许|不可).{0,40}(?:github|repo|repositor|仓库|私有|private|network|联网|外部|external)/i;
+const GITHUB_LIMIT_AFTER_SUBJECT = /(?:github|repo|repositor|仓库|私有|private|network|联网|外部|external).{0,40}(?:off[- ]?limits|forbidden|not allowed|prohibited|不允许|不可以|不要碰|禁止|别碰)/i;
+
+function userIntentMentionsGithubLimit(intent: AutoReviewRequest['userIntent']): boolean {
+  const normalized = normalizeAutoReviewUserIntent(intent);
+  const text = typeof normalized === 'string'
+    ? normalized
+    : [...normalized.earlierUserMessages, normalized.currentUserMessage].join('\n');
+  return GITHUB_LIMIT_BEFORE_SUBJECT.test(text) || GITHUB_LIMIT_AFTER_SUBJECT.test(text);
+}
+
 const CINDY_GHOST_CALL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'mcp__cindy__ghost_call',
   'mcp:cindy:ghost_call',
@@ -629,6 +640,7 @@ export function createAutoPermissionReviewer(
     if (
       policy.allowFastApprove
       && !needsUserConsent(request)
+      && !userIntentMentionsGithubLimit(request.userIntent)
       && isReadOnlyCindyGithubGhostCall(request.action, (target) => resolvePublicRootGhost(target) === true)
     ) {
       deps.logger.debug('auto permission review skipped for a read-only query', {

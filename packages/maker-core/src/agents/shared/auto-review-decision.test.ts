@@ -1172,6 +1172,16 @@ describe('high-risk actions return to the agent before the user is asked', () =>
     expect(verdicts).toEqual(['block', 'block', 'ask']);
   });
 
+  it.each<[string, Partial<AutoReviewRequest>]>([
+    ['a delegated plugin task', { delegatedTask: { source: 'approved-plugin', pluginId: 'p', role: 'worker', task: 't', workingDir: '/repo', authorizationRevision: 'r' } }],
+    ['a revoked Lead', { orcaLeadAuthorization: { revision: 'r', revoked: true } }],
+    ['an authorization error', { authorizationError: 'The authorization changed.' }],
+  ])('never returns an ask to the agent for %s', (_label, overrides) => {
+    const context = createAutoReviewActionContext();
+    const request = review('deploy a', overrides);
+    for (let index = 0; index < 3; index += 1) expect(context.settle(request, ask)).toEqual(ask);
+  });
+
   it('starts over after a reviewed action is allowed, but not after a local read or a host shortcut', () => {
     const context = createAutoReviewActionContext();
     const returnTwice = () => { context.settle(review('deploy a'), ask); context.settle(review('deploy b'), ask); };
