@@ -4427,9 +4427,9 @@ describe('maker SEND transaction', () => {
   it.each([
     ['first read', 1, undefined], ['repeated read', 2, undefined],
     ['first read', 1, 'model-group'], ['repeated read', 2, 'user'],
-  ] as const)('remembers that the user left while the account was still being read: %s, attempt %i, returned by %s', async (_name, leavesDuring, returnedBy) => {
+  ] as const)('remembers that the user left while the account was still being read: %s, attempt %i, returned by %s', async (name, leavesDuring, returnedBy) => {
     vi.useFakeTimers();
-    const sessionId = 'session-1', clientId = 'left-during-read';
+    const sessionId = `left-during-read:${name}:${returnedBy ?? 'away'}`, clientId = 'left-during-read';
     const identity = { owner: 'fixture', providerId: 'openai', accountId: 'first', nativeKey: 'native:thread', accountKey: 'first' };
     const local = { agentKind: 'codex', providerId: 'openai', model: 'old', agentDeviceId: null } as const;
     const chosen = { agentKind: 'claude-code', providerId: 'anthropic', model: 'opus', agentDeviceId: null } as const;
