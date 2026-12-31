@@ -1,3 +1,4 @@
+import { resolveExecutionTarget } from './executionTarget.js';
 import {
   presentationDate,
   presentationText,
@@ -70,7 +71,16 @@ export interface DeviceListPresentation {
 }
 
 export function isControllableDevice(device: DeviceListDeviceLike): boolean {
-  return device.online && device.remoteControlEnabled && !device.isSelf && isCindyApp(device.app) && !isMobilePlatform(device.platform);
+  return canOpenHost(device, deviceAccessState(device));
+}
+
+function canOpenHost(device: DeviceListDeviceLike, state: DeviceAccessState): boolean {
+  if (!isCindyApp(device.app) || isMobilePlatform(device.platform)) return false;
+  const result = resolveExecutionTarget(
+    { deviceLinkDeviceId: device.deviceId },
+    state === 'ready' || state === 'busy' ? 'ready' : 'unavailable',
+  );
+  return result.status === 'ready' && (result.target.kind === 'host' || result.target.kind === 'cloud');
 }
 
 export function isCindyApp(app: string | null | undefined): boolean {
@@ -141,7 +151,7 @@ export function toDeviceListItem<TDevice extends DeviceListDeviceLike>(
   return {
     device,
     state,
-    canOpen: isControllableDevice(device) && (state === 'ready' || state === 'busy'),
+    canOpen: canOpenHost(device, state),
     statusLabel: deviceStatusLabel(state, localizer),
     statusDetail: deviceStatusDetail(device, state, now, localizer),
   };
