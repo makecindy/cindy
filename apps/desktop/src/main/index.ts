@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
-import { stderr } from 'node:process';
+import { exit, stderr } from 'node:process';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { refreshBrowserRuntimeConfigDir } from '@cindy/browser-control-runtime/config-dir';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
@@ -86,21 +86,18 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
-import { abortStartup, isStartupAborted } from './startupAbort.js';
 import { enableBaselineCodeFlushing } from './process-monitor/v8-code-flushing.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
 } else {
   void launchDesktop(protocol, startDesktop).catch((err) => {
-    if (isStartupAborted(err)) return;
     stderr.write(`[cindy] fatal: ${(err as Error).stack ?? err}\n`);
-    app.exit(1);
+    exit(1);
   });
 }
 
 async function startDesktop(): Promise<void> {
-  const abort = (code: number): never => abortStartup(value => app.exit(value), code);
   const preReadyRelaunch = takePreReadyRelaunchFlags(process.argv);
   const baselineCodeFlushing = enableBaselineCodeFlushing(app.commandLine);
   bufferCindyVersionOpenEvents();
@@ -336,8 +333,6 @@ async function startDesktop(): Promise<void> {
           attachedClientData = earlyBound.layout;
           preReadyLinuxTarget = earlyBound.linuxTarget;
           preReadyElectronPathBound = true;
-        } else if (switching && !earlyAdopted) {
-          parkPreReadyElectronPaths();
         }
         handover.select('managed');
         handover.checking('managed-route');
@@ -354,7 +349,7 @@ async function startDesktop(): Promise<void> {
           handover.reject(error);
           return 'legacy' as const;
         });
-        if (route === 'coordinate') abort(0);
+        if (route === 'coordinate') exit(0);
         managedAttach = route === 'attach';
       }
     }
@@ -462,14 +457,17 @@ async function startDesktop(): Promise<void> {
             if (error instanceof AdmissionError) throw error;
             const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
             await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
-            abort(1);
+            app.exit(1);
+            return;
           }
           if (copyOutcome === 'relaunch') {
             app.relaunch({ args: stripHandoverResultArg(process.argv.slice(1)) });
-            abort(0);
+            app.exit(0);
+            return;
           }
           if (copyOutcome === 'abort') {
-            abort(0);
+            app.exit(0);
+            return;
           }
         }
         let nextLayout: AttachedClientDataLayout | null = null;
@@ -484,7 +482,8 @@ async function startDesktop(): Promise<void> {
           if (!service) {
             const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
             await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
-            abort(1);
+            app.exit(1);
+            return;
           }
           throw recoveryFailure('DIRECTORY');
         }
@@ -514,7 +513,8 @@ async function startDesktop(): Promise<void> {
               firstServiceConnection: Boolean(attachedClientData?.firstServiceConnection),
             }),
           });
-          abort(0);
+          app.exit(0);
+          return;
         }
       }
     } else if (preReadyElectronPathBound || attachedClientData || parkedPreReadyDir) {
@@ -528,7 +528,7 @@ async function startDesktop(): Promise<void> {
       ? t('profileHandover.SERVICE_UPDATE')
       : recoveryMessage(await resolveRestart(error, linuxPaths), t, recoveryStage(error) === 'REBOOT' && isHostProfileAdopted(source));
     await showStartupErrorBox(app, dialog, message);
-    abort(1);
+    exit(1);
   }
   const occupied = new Set<string>();
   function acquireStartupProfile(directory: string): void {
@@ -555,7 +555,7 @@ async function startDesktop(): Promise<void> {
       const message = recoveryMessage(error, t);
       stderr.write(`[cindy] ${message}\n`);
       dialog.showErrorBox('Cindy', message);
-      abort(1);
+      exit(1);
     }
   }
   prepareCindyVersionStartup(acquireStartupProfile);
@@ -579,7 +579,7 @@ async function startDesktop(): Promise<void> {
       `[cindy] FATAL: --isolated cannot use the official Cindy profile (${targetDir}). ` +
         'Use the default sandbox, --isolated=<name>, or a directory that is not an official userData.\n',
     );
-    abort(1);
+    exit(1);
   }
   acquireStartupProfile(devFlags.userDataDirOverride ?? app.getPath('userData'));
 
@@ -610,7 +610,7 @@ async function startDesktop(): Promise<void> {
           `(XDT_USER_DATA_DIR)——旧代码不认身份标记,会以默认身份写入并` +
           `损坏该沙箱的密文(已知残余风险,见 PR #912 描述)。\n`,
       );
-      abort(1);
+      exit(1);
     }
     if (keychainDecision.kind === 'rename') {
       app.setName(keychainDecision.appName);
@@ -817,7 +817,7 @@ async function startDesktop(): Promise<void> {
         recheck.reject(error);
         const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
         await showStartupErrorBox(app, dialog, recoveryMessage(error, t));
-        abort(1);
+        exit(1);
       }
     }
     if (uiMockData) {
