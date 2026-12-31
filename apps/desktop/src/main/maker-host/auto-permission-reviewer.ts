@@ -140,7 +140,7 @@ export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): str
       : undefined;
   const agentLastReplyToUser = agentContextText(request.agentContext?.lastReplyToUser);
   const agentStatedPurpose = agentContextText(request.agentContext?.statedPurpose);
-  const { verifiedOrcaWorkerRoute } = request;
+  const { verifiedOrcaWorkerRoute, verifiedOrcaTeam } = request;
   const payload = {
     userIntent,
     ...(agentLastReplyToUser ? { agentLastReplyToUser } : {}),
@@ -164,6 +164,11 @@ export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): str
       .map((root) => compactText(root, MAX_WORKSPACE_ROOT_CHARS)),
     ...(readOnlyAttachmentFiles.length > 0 ? { readOnlyAttachmentFiles } : {}),
     platform: request.platform,
+    ...(verifiedOrcaTeam ? { verifiedOrcaTeam: {
+      active: verifiedOrcaTeam.active,
+      workerCount: verifiedOrcaTeam.workerCount,
+      doneWorkerCount: verifiedOrcaTeam.doneWorkerCount,
+    } } : {}),
     ...(verifiedOrcaWorkerRoute ? { verifiedOrcaWorkerRoute: {
       executionDeviceConfirmed: verifiedOrcaWorkerRoute.executionDeviceConfirmed,
       modelSourceConfirmed: verifiedOrcaWorkerRoute.modelSourceConfirmed,
