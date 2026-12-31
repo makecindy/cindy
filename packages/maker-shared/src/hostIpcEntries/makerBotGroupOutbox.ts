@@ -53,12 +53,22 @@ const LEGACY_OUTBOX: HostIpcSchema = {
     { type: 'object', properties: { owner: OWNER, action: { type: 'string', enum: ['remove'] }, groupId: IDENTIFIER, clientId: IDENTIFIER } },
   ],
 };
-const SEND_INPUT: HostIpcSchema = {
+export const GROUP_PLUGIN_CARD: HostIpcSchema = {
+  type: 'object', properties: {
+    type: { type: 'string', enum: ['card'] },
+    namespace: { type: 'string', enum: ['cindy.plugin'] },
+    schemaRevision: { type: 'number', integer: true },
+    data: { type: 'object', properties: { pluginId: IDENTIFIER, scope: { type: 'string', enum: ['public', 'organization'] } } },
+    fallback: { type: 'string', nonBlank: true, maxLength: 4000 },
+  },
+};
+const sendInput = (withPlugin: boolean): HostIpcSchema => ({
   type: 'object',
   properties: {
     conversationKind: { type: 'string', enum: ['direct'], optional: true },
     groupId: IDENTIFIER,
     text: { type: 'string', maxLength: 8000 },
+    ...(withPlugin ? { pluginCard: GROUP_PLUGIN_CARD, title: { type: 'string', maxLength: 400, nullable: true, optional: true } as const } : {}),
     mentions: { type: 'object', properties: {
       all: { type: 'boolean' },
       allBots: { type: 'boolean', optional: true },
@@ -69,7 +79,7 @@ const SEND_INPUT: HostIpcSchema = {
     attachments: { type: 'array', items: ENTRY, maxItems: 32, optional: true },
     quote: { type: 'object', properties: { messageId: IDENTIFIER }, optional: true },
   },
-};
+});
 const SEND_RESULT: HostIpcSchema = {
   type: 'oneOf',
   variants: [
@@ -105,6 +115,10 @@ export const MAKER_BOT_GROUP_OUTBOX_IPC: readonly HostIpcEntry[] = [
   },
   {
     channel: 'maker:bot-group:send', contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer',
-    params: [SEND_INPUT, { ...EXECUTION, optional: true }], result: SEND_RESULT,
+    params: [sendInput(false), { ...EXECUTION, optional: true }], result: SEND_RESULT,
+  },
+  {
+    channel: 'maker:bot-group:send:v2', contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer',
+    params: [sendInput(true), { ...EXECUTION, optional: true }], result: SEND_RESULT,
   },
 ];

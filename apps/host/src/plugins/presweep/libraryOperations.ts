@@ -9,7 +9,7 @@ import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { withGhostInstallLock } from '../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import { assertLibraryFileVersion, assertLibraryMetaOwner, validateLibraryCandidateLocation, type LibraryBindingRecord, type LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import type { GhostLibrarySlot } from '../../../../desktop/src/main/cindy-brain/librarySlot.js';
-import { relocateOrAdoptLibraryMeta } from '../../../../desktop/src/main/cindy-brain/libraryLegacyReattach.js';
+import { initializeMigratedLibraryLayout } from '../../../../desktop/src/main/cindy-brain/libraryDirFd.js';
 import { migrateGhostLibrary } from '../../../../desktop/src/main/cindy-brain/libraryMigrate.js';
 import { trashGhostLibrary } from '../../../../desktop/src/main/cindy-brain/libraryTrash.js';
 import { DEFAULT_LIBRARY_LIMITS, readLibraryOverviewCold, statfsFreeBytes } from '../../../../desktop/src/main/cindy-brain/libraryVault.js';
@@ -380,7 +380,7 @@ async function relocateLibrary(paths: ReturnType<typeof libraryPaths>, profile: 
     if (migrated) {
       requireLibrary(destCheck);
       check();
-      await relocateOrAdoptLibraryMeta(dest, id, id, async () => { throw Error('Unexpected migration metadata'); }, Date.now(), check);
+      await initializeMigratedLibraryLayout(parent, id, Date.now(), check);
       check();
     }
     capture(pinDirectory(dest));

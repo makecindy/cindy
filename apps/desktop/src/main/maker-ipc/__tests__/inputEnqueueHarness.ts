@@ -403,6 +403,10 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
   codexImageRoute?: CodexImageRoute;
   holdStartupImageCheck?: (sid: string) => (() => void) | undefined;
   noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
+  assertReviewExternalInputAllowed?: (sid: string) => void | Promise<void>;
+  assertBotDmThreadInputAllowed?: (sid: string, owner: unknown) => void | Promise<void>;
+  observeLocalInputClearBoundary?: (sid: string) => void | Promise<void>;
+  hydrateQueuedAgentReferences?: (item: AgentInputQueuedMessage) => AgentInputQueuedMessage | Promise<AgentInputQueuedMessage>;
 } = {}) {
   const { remote = true, mobile = false } = options;
   const noop = () => undefined;
@@ -415,7 +419,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     requireQueuedMessage: sameItem,
     prepareSharedTaskInput: (_sid: string, item: AgentInputQueuedMessage) => item,
     getCurrentDbClientSnapshot: () => owner,
-    assertBotDmThreadInputAllowed: async () => {},
+    assertBotDmThreadInputAllowed: options.assertBotDmThreadInputAllowed ?? (async () => {}),
     isDeviceLinkInvoke: () => remote,
     getDeviceLinkInvokeContext: () => remote ? { controllerDeviceId: 'lead-computer' } : null,
     parseOrcaRemoteLead,
@@ -431,7 +435,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     getMakerIfReady: () => null,
     remoteInputClientIdWasPersisted: () => false,
     materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
-    hydrateQueuedAgentReferences: sameItem,
+    hydrateQueuedAgentReferences: options.hydrateQueuedAgentReferences ?? sameItem,
     stampTurnUiLanguage: sameItem,
     stampTrustedDesktopQueuedOrigin,
     stampTrustedDeviceLinkQueuedOrigin,
@@ -449,12 +453,14 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     trustedDesktopSteerText: { run: (_text: string, run: () => Promise<unknown>) => run() },
     throwIpcError: throwCodedError,
     ...Object.fromEntries([
-      'assertReviewExternalInputAllowed', 'assertTrustedAppRendererEvent',
+      'assertTrustedAppRendererEvent',
       'assertRemoteInputClearNotInFlight',
-      'readRemoteInputClearBoundaryPrecondition', 'observeLocalInputClearBoundary',
+      'readRemoteInputClearBoundaryPrecondition',
       'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership',
       'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',
     ].map(name => [name, noop])),
+    assertReviewExternalInputAllowed: options.assertReviewExternalInputAllowed ?? noop,
+    observeLocalInputClearBoundary: options.observeLocalInputClearBoundary ?? noop,
   };
   type SteerHandler = (event: object, sid: string, item: AgentInputQueuedMessage, opts?: unknown) => Promise<boolean>;
   const handlers = new Map<string, SteerHandler>();

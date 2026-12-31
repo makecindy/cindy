@@ -82,7 +82,7 @@ export async function learnFixture(t, { publish = true } = {}) {
   t.after(() => mcp.close());
   const graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null,
     getManagedSkills: () => catalog.listCindyManagedSkills(),
-    binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi'),
+    binaryPath: () => path.join(root, 'claude'), codexBinaryPath: () => path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi'),
     mcpRuntime: mcp, mcpProviders: [],
     storage: { get: async id => (sessions.has(id) ? { id, agentKind: sessions.get(id).agentKind, reviewMode: false, remoteHostId: null } : null) },
     providerConfig: {

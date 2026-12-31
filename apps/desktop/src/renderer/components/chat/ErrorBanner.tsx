@@ -501,6 +501,7 @@ export function ErrorBanner({
     mediaLimit
     || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryContextUnavailable'
+    || errorReasonI18nKey === 'chat.errorBanner.piRetryContextCompactionNoop'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || errorReasonI18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? errorReasonI18nKey

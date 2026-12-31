@@ -13,6 +13,8 @@ import {
   resolveWorktreeSparseProfile,
   WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
 } from '../sparseProfiles';
+import { readAgentSparseProfiles } from '../agentSparseProfiles';
+import { resolveHandoffBaseRepo, prepareTaskWorktree } from '../../maker-ipc/handoffWorktree';
 import * as multibox from '../multibox';
 import * as worktreeManager from '../WorktreeManager';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
@@ -123,6 +125,7 @@ afterAll(async () => {
 describe('worktree sparse profiles config resolution', () => {
   it('returns empty list when .cindy/worktree-profiles.json does not exist', async () => {
     expect(await listWorktreeSparseProfiles(repoDir)).toEqual({ profiles: [] });
+    expect(await readAgentSparseProfiles(repoDir)).toEqual({ ok: true, profiles: [] });
   });
 
   it('supports profiles_file delegation, exclude_profiles, inline overrides, and skips disable mode', async () => {
@@ -186,6 +189,19 @@ describe('worktree sparse profiles config resolution', () => {
           pathCount: 1,
         },
       ],
+    });
+    expect(await readAgentSparseProfiles(path.join(repoDir, 'docs'))).toMatchObject({
+      ok: true, defaultProfile: 'docs-only',
+      profiles: [
+        { id: 'docs-only', sparsePaths: ['docs', 'scripts'], skipLfsSmudge: true },
+        { id: 'scripts-only', sparsePaths: ['scripts'], skipLfsSmudge: false },
+      ],
+    });
+    expect(await resolveHandoffBaseRepo(worktreeManager, undefined, repoDir, 'heavy')).toMatchObject({
+      baseRepo: null, reason: 'invalid-sparse-profile',
+    });
+    expect(await resolveHandoffBaseRepo(worktreeManager, undefined, repoDir, 'docs-only')).toMatchObject({
+      baseRepo: await fs.realpath(repoDir),
     });
     const resolved = await resolveWorktreeSparseProfile(repoDir, 'docs-only');
     expect(resolved?.sparsePaths).toEqual(['docs', 'scripts']);
@@ -280,6 +296,36 @@ describe('worktree sparse profiles config resolution', () => {
 });
 
 describe('WorktreeManager.createWorktree with sparseProfile', () => {
+  it('creates a task tree from a discovered profile and keeps an omitted selection full', async () => {
+    const agentRepo = path.join(root, 'agent-repo');
+    git(root, 'clone', '--local', repoDir, agentRepo);
+    await fs.mkdir(path.join(agentRepo, '.cindy'), { recursive: true });
+    await fs.writeFile(path.join(agentRepo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+      default_profile: 'docs', profiles: { docs: { sparse_paths: ['docs'] } },
+    }));
+    const caller = { workingDir: agentRepo, status: 'active', source: 'desktop' };
+    const create = (sessionId: string, sparseProfile?: string) => prepareTaskWorktree({
+      ...worktreeManager,
+      suggestName: async () => sessionId,
+      createWorktree: req => worktreeManager.createWorktree(req, { awaitFullCheckout: true }),
+    }, { caller, sessionId, baseRef: 'main', sparseProfile });
+    const info = await readAgentSparseProfiles(agentRepo);
+    if (!info.ok || !info.defaultProfile) throw new Error('expected repository suggestion');
+    expect(await create('missing', 'unknown')).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(await exists(path.join(agentRepo, '.cindy-worktrees', 'missing'))).toBe(false);
+    const sparse = await create('agent-docs', info.defaultProfile);
+    const full = await create('agent-full');
+    if (!sparse.ok || !full.ok) throw new Error('task creation failed');
+    expect(sparse.meta.sparseProfile).toBe('docs');
+    expect(await exists(path.join(sparse.meta.path, 'docs', 'guide.md'))).toBe(true);
+    expect(await exists(path.join(sparse.meta.path, 'assets', 'heavy', 'texture.bin'))).toBe(false);
+    expect(await create('agent-docs', 'docs')).toMatchObject({ ok: true, created: false });
+    await fs.unlink(path.join(agentRepo, '.cindy', 'worktree-profiles.json'));
+    expect(await create('agent-docs', 'docs')).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(full.meta.sparseProfile).toBeUndefined();
+    expect(await exists(path.join(full.meta.path, 'assets', 'heavy', 'texture.bin'))).toBe(true);
+  });
+
   it('materializes only cone paths, isolates worktree config, skips multibox, and keeps sibling full worktrees clean', async () => {
     await fs.mkdir(path.join(repoDir, '.cindy'), { recursive: true });
     await fs.writeFile(

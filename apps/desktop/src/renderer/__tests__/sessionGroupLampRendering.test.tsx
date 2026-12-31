@@ -2,7 +2,8 @@
 
 import { useState, type ReactNode } from 'react';
 import Sortable, { type SortableEvent } from 'sortablejs';
-import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getStartingSessionIds, markSessionStarting, resetSessionStartingStoreForTests, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -14,6 +15,7 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { ProjectsSection, type ProjectsSectionProps } from '../features/cc-agent/sidebar/sections/ProjectsSection';
 import { useConversationSearch } from '../features/cc-agent/sidebar/ConversationSearchBox';
+import type { ConversationSearchScopeRequest } from '@/state/conversationSearchRequest';
 import { SidebarInlineSearch } from '../features/cc-agent/sidebar/SidebarInlineSearch';
 import { ConfirmDialogProvider, useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { consumePendingProjectFocus, markProjectLocated, requestProjectFocus } from '@/state/pendingProjectFocus';
@@ -186,6 +188,46 @@ describe('Sidebar group context menus', () => {
     fireEvent.contextMenu(input.parentElement!);
     expect(onSidebarContextMenu).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { label: 'ccAgent.search.clear', scope: null },
+    {
+      label: 'ccAgent.search.filter.reset',
+      scope: { kind: 'session-group', requestId: 1, groupName: 'Locked group', sessionIds: [] },
+    },
+  ] satisfies Array<{ label: string; scope: ConversationSearchScopeRequest | null }>)(
+    'keeps typing in the sidebar search after $label until clicking outside',
+    async ({ label, scope }) => {
+      const user = userEvent.setup();
+      const onFocusLeave = vi.fn();
+      const projects: [] = [];
+      function SidebarWithSearch() {
+        const search = useConversationSearch({
+          enabled: true, navigate: vi.fn(), allKnownProjects: projects, projectFilterRequest: scope,
+        });
+        return <>
+          <SidebarInlineSearch search={search} allKnownProjects={projects} openSignal={1} onFocusLeave={onFocusLeave} />
+          <button type="button">Outside search</button>
+        </>;
+      }
+      render(<SidebarWithSearch />);
+      const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'ccAgent.search.placeholder' });
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      if (!scope) await user.keyboard('first');
+      await user.click(screen.getByRole('button', { name: label }));
+      expect(input.value).toBe('');
+      expect(screen.queryByRole('button', { name: label })).toBeNull();
+      expect(document.activeElement).toBe(input);
+      expect(onFocusLeave).not.toHaveBeenCalled();
+      await user.keyboard('next');
+      expect(input.value).toBe('next');
+      await user.click(screen.getByRole('button', { name: 'ccAgent.search.clear' }));
+      fireEvent.mouseLeave(input.closest('[data-conversation-search-surface]')!);
+      await user.click(screen.getByRole('button', { name: 'Outside search' }));
+      expect(onFocusLeave).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('textbox', { name: 'ccAgent.search.placeholder' })).toBeNull();
+    },
+  );
 
   it('keeps focus in the search field opened by a dialogue menu action', async () => {
     const p = props(false);

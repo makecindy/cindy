@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:orca-peer-collab:get-settings",
+  "row": "| `maker:orca-peer-collab:get-settings` | invoke | contract | — | 0 | `maker-ipc/orcaPeerCollabIpc.desktop.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

@@ -281,7 +281,7 @@ void mountPage({
           UI fixture · 测试数据 · Test data
         </p>
         {ctx.case.startsWith('owner') ? (
-          <div className="min-h-0 flex-1 overflow-auto px-5 pb-5">
+          <div className="flex min-h-0 flex-1 flex-col">
             <ProviderShareManagePage
               providerId="xd"
               providerName="Cindy AI"

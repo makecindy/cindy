@@ -173,9 +173,26 @@ it('treats plain prose as foldable', () => {
 });
 
 it.each([
+  ['See [notes](report) and ![]()', false],
+  ['![draft] then ![final\nchart](plot.png)', false],
+  ['<IMG alt="chart">', false],
+  ['<imgPreview> and [notes](report)', true],
+  ['![draft] and ![chart](pending', true],
+])('checks image visibility in %j', (text, foldable) => {
+  expect(isFoldableSilentReply(text)).toBe(foldable);
+});
+
+it('keeps long unfinished annotations intact in a folded reply', () => {
+  const text = 'Review ' + '![draft '.repeat(10_000);
+  expect(fold([letter('l'), reply('r', text)])[0]!.fold?.preview).toBe(text.trimEnd());
+});
+
+it.each([
   ['## Result\nAll filed.', 'Result'],
   ['\n- [x] **Sent** to `design`', 'Sent to design'],
   ['See [the report](https://example.com/a_b) first.', 'See the report first.'],
+  ['[draft] [**one**](a)[two]() and [](empty)', '[draft] onetwo and [](empty)'],
+  ['[outer [label](file) [pending](url', 'outer [label [pending](url'],
   ['---\n> Nothing to do', 'Nothing to do'],
   ['   ', ''],
 ])('previews %j as one plain line', (text, expected) => {
