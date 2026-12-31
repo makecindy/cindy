@@ -1091,8 +1091,16 @@ function parseNonNegativeInt(raw: string | undefined): number | null {
   return value;
 }
 
+function isXmlWhitespaceCode(code: number): boolean {
+  return code === 0x20 || code === 0x9 || code === 0xa || code === 0xd;
+}
+
 function normalizeXmlSchemaInteger(raw: string): string | null {
-  const trimmed = raw.replace(/^[\t\n\r ]+/, '').replace(/[\t\n\r ]+$/, '');
+  let start = 0;
+  while (start < raw.length && isXmlWhitespaceCode(raw.charCodeAt(start))) start += 1;
+  let end = raw.length;
+  while (end > start && isXmlWhitespaceCode(raw.charCodeAt(end - 1))) end -= 1;
+  const trimmed = raw.slice(start, end);
   if (!/^[+-]?[0-9]+$/.test(trimmed)) return null;
   return trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
 }

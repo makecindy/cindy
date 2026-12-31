@@ -1172,6 +1172,35 @@ describe('readDocxPreview', () => {
     expect(ilvlData.numberingIncomplete).toBe(true);
   });
 
+  it('rejects contiguous internal XML whitespace in numbering starts while allowing boundary whitespace', async () => {
+    const item = (text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const parseStart = async (raw: string) =>
+      parseDocxBuffer(
+        await buildZip({
+          'word/document.xml': `<w:document xmlns:w="${wordNamespace}"><w:body>${item('A')}${item('B')}</w:body></w:document>`,
+          'word/numbering.xml': `<w:numbering xmlns:w="${wordNamespace}">
+            <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="${raw}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+          </w:numbering>`,
+        }),
+      );
+    const internal = await parseStart(' \t7 \t\r\n 0 \n');
+    expect(internal.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '0.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'B', marker: '1.' },
+    ]);
+    expect(internal.truncated).toBe(false);
+    expect(internal.numberingIncomplete).toBeUndefined();
+    const boundary = await parseStart(' \t\r\n +007 \t\r\n ');
+    expect(boundary.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '7.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'B', marker: '8.' },
+    ]);
+    expect(boundary.truncated).toBe(false);
+    expect(boundary.numberingIncomplete).toBeUndefined();
+  });
+
   it.each(['bullet', 'none'])('restarts decimal children under a new %s parent unless disabled', async (format) => {
     const numberingXml = `<w:numbering>
       <w:abstractNum w:abstractNumId="1">
