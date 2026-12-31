@@ -272,10 +272,9 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
       return (sessionId: string) => {
         const session = maker.getSession(sessionId);
         return session?.isTurnRunning() === true
-          || (typeof session?.hasUnsettledTurn === 'function' && session.hasUnsettledTurn())
-          || (typeof session?.listBackgroundTasks === 'function' && session.listBackgroundTasks().length > 0)
+          || (session?.listBackgroundTasks().length ?? 0) > 0
           || getClaudeSessionBackgroundActivity(sessionId)
-          || isTaskArchiveRuntimeSessionBusy(sessionId) === true;
+          || isTaskArchiveRuntimeSessionBusy(sessionId) !== false;
       };
     },
     turn: {

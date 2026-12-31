@@ -15,6 +15,7 @@ import { botProjectMemoryReview } from '../botProjectMode.js';
 import { MEMORY_REVIEW_CHECK_FILENAME, MEMORY_REVIEW_HOOK_COMMAND } from '../botProjectMemoryReview.js';
 import { getGlobalMemoryTidyCoordinator, runLegacyTeammateMemoryReviewCleanup, stopGlobalMemoryTidy } from '../globalMemoryTidyRuntime.js';
 import { hasRunningTeammateTask } from '../memoryTidyQueriesCore.js';
+import { configureTaskArchiveRuntime } from '../../task-management/service.js';
 
 const runtime = vi.hoisted(() => ({
   db: null as unknown,
@@ -38,6 +39,10 @@ vi.mock('../../localDb/client/current.js', () => ({
     query: async <T>(sql: string, params: unknown[] = []): Promise<T[]> => {
       if (!runtime.sqlite) return [];
       return runtime.sqlite.prepare(sql).all(...params) as T[];
+    },
+    queryOne: async <T>(sql: string, params: unknown[] = []): Promise<T | undefined> => {
+      if (!runtime.sqlite) return undefined;
+      return runtime.sqlite.prepare(sql).get(...params) as T | undefined;
     },
   }),
 }));
@@ -347,5 +352,107 @@ it('detects running teammate tasks across linked sessions and workspace sessions
   } finally {
     runtime.sqlite = null;
     sqlite.close();
+  }
+});
+
+it('treats unavailable desktop task-archive busy state (null) as active activity during tidy', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tidy-busy-null-'));
+  const sqlite = new Database(':memory:');
+  for (const table of [schema.sessions, schema.botProfiles, schema.botSessionLinks, schema.messages]) {
+    const { name, columns } = getTableConfig(table);
+    sqlite.exec(`CREATE TABLE "${name}" (${columns.map((c) => `"${c.name}" ${c.getSQLType()}`).join(', ')})`);
+  }
+  const db = drizzle(sqlite, { schema });
+  const botWorkspace = path.join(root, 'bots', 'bot-1', 'workspace');
+  const notePath = path.join(botWorkspace, '.cindy', 'memory', 'note.md');
+  await fs.mkdir(path.dirname(notePath), { recursive: true });
+  await fs.writeFile(notePath, 'before\n', 'utf8');
+  db.insert(schema.botProfiles).values({
+    id: 'bot-1',
+    displayName: 'Mimi',
+    status: 'active',
+  } as typeof schema.botProfiles.$inferInsert).run();
+  const now = Date.now();
+  const otherDir = path.join(root, 'other');
+  sqlite.prepare(
+    'INSERT INTO sessions (id, title, agent_kind, working_dir, project_dir, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run('sess-linked', 'Linked', 'claude-code', otherDir, otherDir, 'active', now, now);
+  sqlite.prepare(
+    'INSERT INTO bot_session_links (bot_id, session_id, role, created_at) VALUES (?, ?, ?, ?)',
+  ).run('bot-1', 'sess-linked', 'canonical', now);
+
+  const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+  let nextText = 'after-null\n';
+  runtime.db = db;
+  runtime.sqlite = sqlite;
+  runtime.ownerScope = 'desktop-owner-busy-null';
+  runtime.ownerRoot = root;
+  runtime.savedFallback = null;
+  runtime.inspected = { current: claude, available: [{ route: claude }] };
+  runtime.availability.mockReset();
+  runtime.quotaAvailability.mockReset();
+  runtime.quotaAvailability.mockResolvedValue(null);
+  runtime.maker = {
+    getSession: () => ({
+      isTurnRunning: () => false,
+      listBackgroundTasks: () => [],
+      getTurnControlSnapshot: () => ({
+        active: false,
+        turnGeneration: null,
+        activeToolCount: 0,
+        pendingInteractionCount: 0,
+        gracefulStopState: 'none' as const,
+      }),
+    }),
+    async createSession(opts: { id: string }) {
+      let listener: ((event: unknown) => void) | null = null;
+      return {
+        id: opts.id,
+        onEvent(cb: (event: unknown) => void) { listener = cb; return () => { listener = null; }; },
+        async send() {
+          await fs.writeFile(notePath, nextText, 'utf8');
+          listener?.({ type: 'text', data: { text: 'Updated Mimi memory.', isFinal: true } });
+          listener?.({ type: 'done', data: {} });
+          return { accepted: true };
+        },
+      };
+    },
+    async closeSession() {},
+  };
+
+  try {
+    configureTaskArchiveRuntime(null);
+    const coordinator = getGlobalMemoryTidyCoordinator();
+    await coordinator.run({ manual: true });
+    const statusWhenNull = await coordinator.getStatus();
+    const runWhenNull = statusWhenNull.recentRuns?.[0];
+    if (!runWhenNull?.id) throw new Error('expected tidy run id when busy runtime is null');
+    const detailWhenNull = await coordinator.getRunChangeDetail(runWhenNull.id);
+    expect(detailWhenNull?.bots[0]?.concurrentActivity).toBe(true);
+    expect(runWhenNull.undoableFileCount).toBe(0);
+
+    nextText = 'after-idle\n';
+    configureTaskArchiveRuntime({
+      pending: async () => false,
+      waiting: () => false,
+      busy: () => false,
+    });
+    await coordinator.run({ manual: true });
+    const statusWhenIdle = await coordinator.getStatus();
+    const runWhenIdle = statusWhenIdle.recentRuns?.[0];
+    if (!runWhenIdle?.id) throw new Error('expected tidy run id when busy runtime is idle');
+    const detailWhenIdle = await coordinator.getRunChangeDetail(runWhenIdle.id);
+    expect(detailWhenIdle?.bots[0]?.concurrentActivity).toBe(false);
+    expect(runWhenIdle.undoableFileCount).toBe(1);
+  } finally {
+    configureTaskArchiveRuntime(null);
+    stopGlobalMemoryTidy();
+    sqlite.close();
+    runtime.db = null;
+    runtime.sqlite = null;
+    runtime.maker = null;
+    runtime.inspected = null;
+    runtime.ownerRoot = '';
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

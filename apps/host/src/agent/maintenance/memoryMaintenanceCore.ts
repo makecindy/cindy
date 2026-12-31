@@ -10,7 +10,9 @@ import { admittedOperation, type AdmissionLease, type DomainAdmission } from './
 export interface MemoryMaintenanceResources {
   getMaker(): Pick<Maker, 'resetAgentMemory'>;
   profiles: TidyProfileResources;
-  turn: Omit<TidyTurnResources, 'assertCurrent' | 'assertCleanupCurrent'>;
+  turn: Omit<TidyTurnResources, 'assertCurrent' | 'assertCleanupCurrent' | 'getMaker'> & {
+    getMaker(): (Pick<Maker, 'createSession' | 'closeSession'> & Partial<Pick<Maker, 'getSession'>>) | null;
+  };
   tidy: Pick<GlobalMemoryTidyCoordinatorDeps, 'readOwnerRoot' | 'assertCurrent' | 'globalSkillsDir' | 'snapshotTeammate' | 'log'>;
 }
 
@@ -37,22 +39,17 @@ export function createMemoryMaintenanceCore(admission: DomainAdmission | undefin
     countHumanMessages: countHumanMessagesSince,
     hasConcurrentActivity: hasConcurrentTeammateActivity,
     hasRunningActivity(botId, workspace, excludeSessionId) {
-      const maker = resources.turn.getMaker() as {
-        getSession?(sessionId: string): {
-          isTurnRunning(): boolean;
-          hasUnsettledTurn?: () => boolean;
-          listBackgroundTasks?: () => readonly unknown[];
-        } | undefined;
-      } | null;
-      if (!maker || typeof maker.getSession !== 'function') return Promise.resolve(true);
+      const maker = resources.turn.getMaker();
+      if (!maker?.getSession) return Promise.resolve(true);
+      const getSession = maker.getSession.bind(maker);
       return hasRunningTeammateTask(
         botId,
         workspace,
         (sessionId) => {
-          const session = maker.getSession!(sessionId);
+          const session = getSession(sessionId);
           return session?.isTurnRunning() === true
-            || (typeof session?.hasUnsettledTurn === 'function' && session.hasUnsettledTurn())
-            || (typeof session?.listBackgroundTasks === 'function' && session.listBackgroundTasks().length > 0);
+            || session?.getTurnControlSnapshot().active === true
+            || (session?.listBackgroundTasks().length ?? 0) > 0;
         },
         excludeSessionId,
       );

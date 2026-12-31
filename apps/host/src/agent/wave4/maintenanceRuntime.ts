@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs';
-import type { Maker } from '@cindy/maker-core';
+import type { Maker, Session } from '@cindy/maker-core';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import type { CompanionHomeRegistry } from '../../../../desktop/src/main/companion-cloud/homes.js';
@@ -23,8 +23,10 @@ import type { HostTaskWriteAdmissionDeps } from '../provisional-session-commit.j
 type Lease = AdmissionLease & { assertDeliveryCurrent?(): void };
 type Call = Pick<HostIpcHandlerContext, 'caller' | 'callerDocument' | 'owner' | 'signal' | 'assertCallerAuthorized'>;
 type LeafPorts = Parameters<typeof createHostMaintenanceLeafCommands>[0];
+type AgentSession = Pick<Session, 'isTurnRunning'>
+  & Partial<Pick<Session, 'listBackgroundTasks' | 'getTurnControlSnapshot'>>;
 type Agent = NonNullable<ReturnType<SessionRestoreSources['getMaker']>> & {
-  getSession(sessionId: string): { isTurnRunning(): boolean } | undefined;
+  getSession(sessionId: string): AgentSession | undefined;
 };
 
 export interface MaintenanceRuntimePorts {
@@ -90,12 +92,10 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
       const maker = ports.agent();
       if (!maker) return null;
       return (sessionId: string) => {
-        const session = maker.getSession(sessionId) as
-          | { isTurnRunning(): boolean; hasUnsettledTurn?: () => boolean; listBackgroundTasks?: () => readonly unknown[] }
-          | undefined;
+        const session = maker.getSession(sessionId);
         return session?.isTurnRunning() === true
-          || (typeof session?.hasUnsettledTurn === 'function' && session.hasUnsettledTurn())
-          || (typeof session?.listBackgroundTasks === 'function' && session.listBackgroundTasks().length > 0)
+          || session?.getTurnControlSnapshot?.().active === true
+          || (session?.listBackgroundTasks?.().length ?? 0) > 0
           || ports.queue.isTurnRunning(sessionId)
           || ports.queue.isTurnRecovering(sessionId)
           || ports.hasBackgroundActivity(sessionId);
