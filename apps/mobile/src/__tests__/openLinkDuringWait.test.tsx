@@ -76,6 +76,7 @@ const wire = vi.hoisted(() => {
     sent: [] as WireFrame[],
     serverCapabilities: [] as string[],
     answer: (_env: WireFrame): object | null => null,
+    answerInvoke: (_env: WireFrame): object | null => null,
     open(via: string) {
       const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
       const emit = (event: string, ...args: unknown[]) => { for (const listener of listeners.get(event) ?? []) listener(...args); };
@@ -88,7 +89,7 @@ const wire = vi.hoisted(() => {
           state.sent.push(env);
           const reply = env.kind === 'hello'
             ? { v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1, deviceId: 'mobile', userId: 'u1', capabilities: state.serverCapabilities } }
-            : env.kind === 'link-open' ? state.answer(env) : null;
+            : env.kind === 'link-open' ? state.answer(env) : env.kind === 'invoke' ? state.answerInvoke(env) : null;
           if (reply) queueMicrotask(() => socket.push(reply));
         },
         close: () => { socket.closed = true; },
@@ -171,7 +172,7 @@ beforeEach(async () => {
   auth.deviceId = undefined;
   app.state = 'active';
   wire.serverCapabilities = [SHARED_TASK_RELAY_CAPABILITY];
-  wire.sockets.length = 0; wire.sent.length = 0; wire.answer = env => acceptFor(env);
+  wire.sockets.length = 0; wire.sent.length = 0; wire.answer = env => acceptFor(env); wire.answerInvoke = () => null;
   net.dials.length = 0; net.session = null; net.encryptedPrimary = false;
   selfHosted.auth = null;
 });
@@ -664,6 +665,118 @@ describe('retrying a request that was refused on the phone', () => {
       await passBackoff();
       expect(apiFetch).toHaveBeenCalledTimes(attempts);
       expect(upload.result()?.error).toBeDefined();
+    });
+  });
+});
+
+describe('recovering while the reads of an earlier round are still unanswered', () => {
+  const channelOf = (env: Envelope) => (env.payload as { channel?: string } | undefined)?.channel;
+  const sent = (channel: string) => wire.sent.filter(env => env.kind === 'invoke' && channelOf(env) === channel).length;
+  const contentChannels = ['local-db:messages:list', 'maker:get-pending-interactions', 'maker:input:get-projection'];
+  const contentReads = () => contentChannels.map(sent);
+  const sessionSubscribes = () => net.session?.request.mock.calls
+    .filter(call => JSON.stringify(call).includes('device-link:subscribe')).length ?? 0;
+  let staleRead: Envelope;
+  const refuseStaleRead = () => relay().push({ v: 1, kind: 'invoke-result', id: staleRead.id, src: 'host', dst: 'mobile',
+    payload: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'ACCESS_REVOKED' } } });
+  const answerDials = async () => { for (let turn = 0; turn < 10 && net.dials.length > 0; turn += 1) await finishDial('relay'); };
+  const timeoutClose = () => relay().push({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile', payload: { reason: 'transport-timeout' } });
+  const returnToApp = {
+    'link-open': async () => { background(); timeoutClose(); await vi.advanceTimersByTimeAsync(0); foreground(); },
+    subscription: async () => { background(); await vi.advanceTimersByTimeAsync(0); foreground(); },
+  };
+
+  beforeEach(async () => {
+    wire.answer = env => acceptFor(env, { capabilities: [] });
+    wire.answerInvoke = env => channelOf(env)?.startsWith('device-link:')
+      ? { v: 1, kind: 'invoke-result', id: env.id, src: env.dst, dst: 'mobile', payload: { ok: true, result: { ok: true, result: null } } } : null;
+    await mount();
+    await start();
+    await answerDials();
+    await start(() => context.subscribe('home', 'host', ['sessions']));
+    await start(() => context.subscribe('task', 'host', ['session:task']));
+    await answerDials();
+    await act(async () => { await returnToApp.subscription(); await vi.advanceTimersByTimeAsync(0); });
+    await answerDials();
+    expect(contentReads()).toEqual([1, 1, 1]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    staleRead = wire.sent.find(env => channelOf(env) === 'maker:input:get-projection')!;
+    wire.sent.length = 0;
+  });
+
+  it.each(['link-open', 'subscription'] as const)('subscribes within one dial of returning to the app when the %s has to dial', async phase => {
+    await act(async () => { await returnToApp[phase](); await vi.advanceTimersByTimeAsync(0); });
+    let waited = 0;
+    while (sent('device-link:subscribe') === 0 && waited < 60_000) {
+      await answerDials();
+      if (sent('device-link:subscribe') > 0) break;
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      waited += 100;
+    }
+    expect(waited).toBe(0);
+    expect(opens()).toBe(phase === 'link-open' ? 1 : 0);
+    expect(contentReads()).toEqual([0, 0, 0]);
+  });
+
+  describe.each(['link-open', 'subscription'] as const)('while the %s is being dialed', phase => {
+    it.each(['relay', 'session'] as const)('writes both over the %s when nothing changed', async route => {
+      await act(async () => { await returnToApp[phase](); await vi.advanceTimersByTimeAsync(0); });
+      expect([net.dials.length > 0, opens(), sent('device-link:subscribe')]).toEqual([true, 0, 0]);
+      await finishDial(route);
+      await answerDials();
+      expect(opens() + sessionOpens()).toBeGreaterThanOrEqual(phase === 'link-open' ? 1 : 0);
+      expect(sent('device-link:subscribe') + sessionSubscribes()).toBeGreaterThanOrEqual(1);
+    });
+
+    it.each((['relay', 'session'] as const).flatMap(route => ([
+      ['the user closes the link', () => { context.closeLink('host'); }],
+      ['the computer revokes access', revoke],
+      ['the app moves to the background', background],
+    ] as const).map(([name, change]) => [route, name, change] as const)))('writes neither over the %s after %s', async (route, _name, change) => {
+      await act(async () => { await returnToApp[phase](); await vi.advanceTimersByTimeAsync(0); });
+      expect([net.dials.length > 0, opens(), sent('device-link:subscribe')]).toEqual([true, 0, 0]);
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await finishDial(route);
+      for (let waited = 0; waited < 60_000; waited += 5_000) {
+        await answerDials();
+        await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      }
+      expect([opens(), sent('device-link:subscribe')]).toEqual([0, 0]);
+      expect([sessionOpens(), sessionSubscribes()]).toEqual([0, 0]);
+    });
+  });
+
+  describe.each([['the same topics', ['session:task', 'session:other']], ['one of its topics', ['session:task']]] as const)('while a page waits on the same subscription for %s', (_topics, topics) => {
+    const join = async () => {
+      await start(() => context.subscribe('other', 'host', ['session:other']));
+      await answerDials();
+      wire.sent.length = 0;
+      await act(async () => { await returnToApp.subscription(); await vi.advanceTimersByTimeAsync(0); });
+      const page = await start(() => context.subscribe('page', 'host', [...topics]));
+      expect([page.result(), sent('device-link:subscribe')]).toEqual([undefined, 0]);
+      return page;
+    };
+
+    it.each([
+      ['the user closes the link', () => { context.closeLink('host'); }, false],
+      ['the computer revokes access', revoke, true],
+      ['an earlier read is refused', refuseStaleRead, true],
+    ] as const)('writes nothing and fails the page after %s', async (_name, change, revoked) => {
+      const page = await join();
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      await answerDials();
+      expect([opens(), sent('device-link:subscribe')]).toEqual([0, 0]);
+      expect(revokedDevicesStore.has('host')).toBe(revoked);
+      expect(page.result()?.error).toBeDefined();
+    });
+
+    it('confirms the page once when nothing changed', async () => {
+      const page = await join();
+      await answerDials();
+      expect(page.result()).toEqual({ value: undefined });
+      expect(sent('device-link:subscribe')).toBe(1);
     });
   });
 });

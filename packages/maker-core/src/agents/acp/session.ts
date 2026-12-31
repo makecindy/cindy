@@ -122,6 +122,7 @@ import {
   ACP_ERROR_AUTH_REQUIRED,
   ACP_ERROR_RESOURCE_NOT_FOUND,
   ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD,
+  ACP_REQUEST_RUNTIME_REFRESH_METHOD,
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
   ACP_SET_MCP_SERVERS_METHOD,
@@ -319,6 +320,7 @@ export interface OpenAcpSessionOptions {
   initialMcpProviderFingerprints?: ReadonlyMap<string, string>;
   resolveMcpServers?: (previewOnly: boolean) => Promise<AcpMcpSyncResolution | null>;
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
+  runtimeRefresh?: boolean;
   requiredMcpServers?: readonly string[];
   getOrcaRole?: () => unknown;
   isOrcaWorker?: () => boolean;
@@ -615,6 +617,7 @@ class AcpRouter {
   private buffered: AcpRecord[] = [];
   private replayCutoff = 0;
   private announced = new Set<string>();
+  private runtimeRefreshRequest: AcpRecord | null = null;
 
   constructor(private readonly hostToolsOnly: boolean, private readonly loadingSessionId?: string) {}
   historyTextBytes = 0;
@@ -624,6 +627,7 @@ class AcpRouter {
       this.target.handleNotification(method, params);
       return;
     }
+    if (method === ACP_REQUEST_RUNTIME_REFRESH_METHOD) this.runtimeRefreshRequest = params;
     if (method !== 'session/update') return;
     const update = asRecord(params.update);
     if (this.loadingSessionId && params.sessionId === this.loadingSessionId
@@ -666,6 +670,8 @@ class AcpRouter {
       if (history && params.sessionId !== session.id && kind !== 'subagent_update') continue;
       session.handleNotification('session/update', params, history);
     }
+    if (this.runtimeRefreshRequest) session.handleNotification(ACP_REQUEST_RUNTIME_REFRESH_METHOD, this.runtimeRefreshRequest);
+    this.runtimeRefreshRequest = null;
   }
 }
 
@@ -771,6 +777,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           actor: { version: 1 },
           history: { version: 1 },
           ...(snapshotSource ? { contextSnapshot: { version: 1 } } : {}),
+          ...(opts.runtimeRefresh ? { runtimeRefresh: { version: 1 } } : {}),
         },
       },
     });
@@ -1237,6 +1244,9 @@ export class AcpSession {
   private readonly interactionControllers = new Set<AbortController>();
   private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
+  private readonly runtimeRefreshOffered: boolean;
+  private readonly runtimeRefreshListeners = new Set<() => void>();
+  private runtimeRefreshRequested = false;
   private configOptions: AcpConfigOption[];
   private effortOverridden: boolean;
   private readonly observedDefaultEfforts = new Map<string, Effort | null>();
@@ -1303,6 +1313,7 @@ export class AcpSession {
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
     this.hostToolsOnly = !!init.options.hostToolsOnly;
+    this.runtimeRefreshOffered = !!init.options.runtimeRefresh;
     this.reviewReadGrants = this.reviewMode ? [...(init.options.reviewReadGrants ?? [])] : [];
     this.extraDirs = this.reviewMode ? [] : [...new Set((init.options.extraDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
     this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
@@ -1458,6 +1469,21 @@ export class AcpSession {
 
   get sessionTitle(): string | undefined {
     return this.title;
+  }
+
+  isRuntimeRefreshRequested(): boolean {
+    return this.runtimeRefreshRequested;
+  }
+
+  onRuntimeRefreshRequest(listener: () => void): () => void {
+    this.runtimeRefreshListeners.add(listener);
+    return () => { this.runtimeRefreshListeners.delete(listener); };
+  }
+
+  private requestRuntimeRefresh(): void {
+    if (!this.runtimeRefreshOffered || this.runtimeRefreshRequested || this.closing || this.ended) return;
+    this.runtimeRefreshRequested = true;
+    for (const listener of [...this.runtimeRefreshListeners]) listener();
   }
 
   onCapabilitiesChange(listener: (capabilities: Capabilities) => void): () => void {
@@ -2429,6 +2455,10 @@ export class AcpSession {
   }
 
   handleNotification(method: string, params: AcpRecord, replay = false): void {
+    if (method === ACP_REQUEST_RUNTIME_REFRESH_METHOD) {
+      if (params.sessionId === this.id) this.requestRuntimeRefresh();
+      return;
+    }
     if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
     const isToolCall = update.sessionUpdate === 'tool_call';
