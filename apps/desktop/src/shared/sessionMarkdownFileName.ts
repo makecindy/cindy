@@ -1,11 +1,29 @@
 const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const MAX_MARKDOWN_FILENAME_CHARS = 80;
+const MAX_MARKDOWN_FILENAME_BYTES = 255;
 const FALLBACK_FILENAME_STEM = 'session';
 const MARKDOWN_EXT = '.md';
+const MAX_MARKDOWN_STEM_BYTES = MAX_MARKDOWN_FILENAME_BYTES - MARKDOWN_EXT.length;
 
-function clipCodePoints(value: string, maxChars: number): string {
-  const chars = Array.from(value);
-  return chars.length <= maxChars ? value : chars.slice(0, maxChars).join('');
+function utf8CodePointBytes(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
+}
+
+function clipToLimits(value: string, maxChars: number, maxBytes: number): string {
+  let chars = 0;
+  let bytes = 0;
+  let end = 0;
+  for (const ch of value) {
+    const chBytes = utf8CodePointBytes(ch.codePointAt(0) ?? 0);
+    if (chars + 1 > maxChars || bytes + chBytes > maxBytes) break;
+    chars += 1;
+    bytes += chBytes;
+    end += ch.length;
+  }
+  return value.slice(0, end);
 }
 
 function cleanFileNameStem(value: string): string {
@@ -15,10 +33,16 @@ function cleanFileNameStem(value: string): string {
     .replace(/\s+/g, ' ')
     .replace(/^[.\s]+|[.\s]+$/g, '');
   if (!replaced) return '';
-  let safe = clipCodePoints(replaced, MAX_MARKDOWN_FILENAME_CHARS).replace(/[.\s]+$/g, '');
+  let safe = clipToLimits(replaced, MAX_MARKDOWN_FILENAME_CHARS, MAX_MARKDOWN_STEM_BYTES).replace(
+    /[.\s]+$/g,
+    '',
+  );
   if (!safe) return '';
   if (WINDOWS_RESERVED_NAME_RE.test(safe)) {
-    safe = clipCodePoints(`_${safe}`, MAX_MARKDOWN_FILENAME_CHARS).replace(/[.\s]+$/g, '');
+    safe = clipToLimits(`_${safe}`, MAX_MARKDOWN_FILENAME_CHARS, MAX_MARKDOWN_STEM_BYTES).replace(
+      /[.\s]+$/g,
+      '',
+    );
   }
   return safe;
 }

@@ -208,4 +208,43 @@ describe('saveMarkdownFileWithDialog', () => {
 
     expect(fs.existsSync(targetPath)).toBe(false);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'creates new exports with 0600 permissions and preserves existing file permissions on overwrite',
+    async () => {
+      const freshPath = path.join(tempDir, 'fresh.md');
+      showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: freshPath });
+      const freshResult = await saveMarkdownFileWithDialog(
+        makeEvent(),
+        { sessionId: 'sess-1', defaultFileName: 'fresh.md', content: '# Fresh\n' },
+        makeDeps(),
+      );
+      expect(freshResult).toEqual({ status: 'ok' });
+      expect(fs.statSync(freshPath).mode & 0o777).toBe(0o600);
+
+      const privatePath = path.join(tempDir, 'private.md');
+      fs.writeFileSync(privatePath, '# Old\n', { encoding: 'utf8', mode: 0o600 });
+      fs.chmodSync(privatePath, 0o600);
+      showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: privatePath });
+      const privateResult = await saveMarkdownFileWithDialog(
+        makeEvent(),
+        { sessionId: 'sess-1', defaultFileName: 'private.md', content: '# Updated\n' },
+        makeDeps(),
+      );
+      expect(privateResult).toEqual({ status: 'ok' });
+      expect(fs.statSync(privatePath).mode & 0o777).toBe(0o600);
+
+      const groupReadablePath = path.join(tempDir, 'shared.md');
+      fs.writeFileSync(groupReadablePath, '# Old\n', { encoding: 'utf8', mode: 0o640 });
+      fs.chmodSync(groupReadablePath, 0o640);
+      showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: groupReadablePath });
+      const sharedResult = await saveMarkdownFileWithDialog(
+        makeEvent(),
+        { sessionId: 'sess-1', defaultFileName: 'shared.md', content: '# Updated\n' },
+        makeDeps(),
+      );
+      expect(sharedResult).toEqual({ status: 'ok' });
+      expect(fs.statSync(groupReadablePath).mode & 0o777).toBe(0o640);
+    },
+  );
 });

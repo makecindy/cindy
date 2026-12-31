@@ -13,14 +13,22 @@ describe('sanitizeMarkdownExportFileName', () => {
     expect(sanitizeMarkdownExportFileName('Line1\u0000\nLine2\tEnd')).toBe('Line1 Line2 End.md');
   });
 
-  it('truncates overly long titles without breaking surrogate pairs', () => {
+  it('truncates overly long titles by code points and UTF-8 bytes without breaking surrogate pairs', () => {
     const longAscii = 'a'.repeat(150);
     expect(sanitizeMarkdownExportFileName(longAscii)).toBe(`${'a'.repeat(80)}.md`);
 
     const longEmoji = '🎉'.repeat(90);
     const result = sanitizeMarkdownExportFileName(longEmoji);
     expect(result.endsWith('.md')).toBe(true);
-    expect(Array.from(result.slice(0, -3))).toHaveLength(80);
+    expect(new TextEncoder().encode(result).length).toBeLessThanOrEqual(255);
+    expect(Array.from(result.slice(0, -3))).toHaveLength(63);
+
+    const reservedLongEmoji = `CON.${'🎉'.repeat(70)}`;
+    const reservedResult = sanitizeMarkdownExportFileName(reservedLongEmoji);
+    expect(reservedResult.startsWith('_CON.')).toBe(true);
+    expect(reservedResult.endsWith('.md')).toBe(true);
+    expect(new TextEncoder().encode(reservedResult).length).toBeLessThanOrEqual(255);
+    expect(Array.from(reservedResult.slice(0, -3)).length).toBeLessThanOrEqual(80);
   });
 
   it('uses fallback label for empty, whitespace-only, or null titles', () => {

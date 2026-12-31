@@ -48,6 +48,8 @@ async function defaultWriteMarkdownAtomic(
   if (existing && !existing.isFile()) {
     throwIpcError('PRECONDITION_FAILED', 'Export target is not a regular file');
   }
+  const existingMode =
+    existing && process.platform !== 'win32' ? Number(existing.mode & 0o777n) : null;
 
   const tempPath = path.join(
     path.dirname(targetPath),
@@ -62,8 +64,11 @@ async function defaultWriteMarkdownAtomic(
   let handle: fsp.FileHandle | null = null;
   let published = false;
   try {
-    handle = await fsp.open(tempPath, flags, 0o644);
+    handle = await fsp.open(tempPath, flags, 0o600);
     await handle.writeFile(content, 'utf8');
+    if (existingMode !== null && existingMode !== 0o600) {
+      await handle.chmod(existingMode);
+    }
     await handle.sync();
     await handle.close();
     handle = null;

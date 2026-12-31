@@ -25,6 +25,7 @@ import {
   resolveUserDisplayText,
 } from '@cindy/maker-shared/message-search';
 import { readMessageSourcePlugin } from '@cindy/maker-shared/message-source';
+import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import {
   isContinuationMessage,
   isSyntheticTriggerContent,
@@ -148,23 +149,6 @@ function isHiddenAssistantMessage(message: Message): boolean {
   return false;
 }
 
-function sanitizeAssistantContent(content: unknown): unknown {
-  if (typeof content === 'string') {
-    return stripInternalWebCitations(content);
-  }
-  if (Array.isArray(content)) {
-    return content.map((block) => {
-      if (!block || typeof block !== 'object') return block;
-      const candidate = block as { type?: unknown; text?: unknown };
-      if (candidate.type === 'text' && typeof candidate.text === 'string') {
-        return { ...candidate, text: stripInternalWebCitations(candidate.text) };
-      }
-      return block;
-    });
-  }
-  return content;
-}
-
 function formatUserMarkdownBody(message: Message): string | null {
   if (
     isAnsweredAsyncQuestionClientId(message.clientId) ||
@@ -235,13 +219,11 @@ function formatUserMarkdownBody(message: Message): string | null {
 
 function formatAssistantMarkdownBody(message: Message): string | null {
   if (isHiddenAssistantMessage(message)) return null;
-  const base = sessionMessageDisplayText(
-    { ...message, content: sanitizeAssistantContent(message.content) },
-    'markdown',
-  );
+  const base = sessionMessageDisplayText(message, 'markdown');
   if (!base) return null;
+  const flattened = stripInternalWebCitations(richAnswerText(base));
   const starterOptions = readBotStarterOptions(message.agentMeta?.botStarterOptions);
-  const withoutStarterOptions = stripStarterOptionList(base, starterOptions);
+  const withoutStarterOptions = stripStarterOptionList(flattened, starterOptions);
   const cleaned = withoutStarterOptions.trimEnd().replace(/^\s*[\r\n]/u, '');
   return cleaned || null;
 }

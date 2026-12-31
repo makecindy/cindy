@@ -250,6 +250,33 @@ describe('formatExportableMarkdownSection', () => {
     });
     expect(formatExportableMarkdownSection(assistantWithMarkers)).toBe('## Cindy\n\nAnswer text.');
   });
+
+  it('flattens cindy-ui and cindy-draft blocks while keeping plain prose and normal code blocks intact', () => {
+    const richUi = makeMessage({
+      role: 'assistant',
+      content: [
+        'Summary:',
+        '```cindy-ui',
+        '{"version":1,"seq":1,"op":"create","id":"t1","kind":"text","props":{"text":"The answer is 42\uE200cite\uE202turn0search1\uE201"}}',
+        '```',
+      ].join('\n'),
+    });
+    expect(formatExportableMarkdownSection(richUi)).toBe('## Cindy\n\nSummary:\n\nThe answer is 42');
+
+    const draftReply = makeMessage({
+      role: 'assistant',
+      content: '```cindy-draft title="Memo"\nDraft body line\n```',
+    });
+    expect(formatExportableMarkdownSection(draftReply)).toBe('## Cindy\n\nDraft body line');
+
+    const normalCode = makeMessage({
+      role: 'assistant',
+      content: '```json\n{"version":1,"seq":1,"op":"create","id":"t1"}\n```',
+    });
+    expect(formatExportableMarkdownSection(normalCode)).toBe(
+      '## Cindy\n\n```json\n{"version":1,"seq":1,"op":"create","id":"t1"}\n```',
+    );
+  });
 });
 
 describe('exportSessionMarkdown', () => {

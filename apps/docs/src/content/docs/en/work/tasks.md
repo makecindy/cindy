@@ -114,7 +114,7 @@ sources:
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+verifiedRevision: ad40dbb09507158b4ed7b1b90c9fcfc59d5f99ad
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
