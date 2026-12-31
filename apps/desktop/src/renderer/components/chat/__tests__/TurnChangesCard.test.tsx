@@ -107,6 +107,9 @@ describe('TurnChangesCard file actions', () => {
 
     expect(mocks.onContextMenu).toHaveBeenCalledTimes(1);
     expect(mocks.useFileChipContextMenu).toHaveBeenCalledTimes(1);
+    expect(mocks.useFileChipContextMenu).toHaveBeenCalledWith(
+      expect.objectContaining({ location: { absPath: 'C:\\repo\\src\\test.ts' } }),
+    );
     const [{ getAbsPath, canOpenInBrowser, sidebarOpenSessionId, onViewSource }] =
       mocks.useFileChipContextMenu.mock.calls[0] as [{
       getAbsPath: () => string;

@@ -158,12 +158,13 @@ function mediaPart(
   return undefined;
 }
 
-function isEmptyAssistantMessageWithSupportedMetadata(item: Record<string, unknown>): boolean {
-  if (item.role !== 'assistant' || item.content !== null) return false;
+function isSupportedEmptyAssistantMetadata(item: Record<string, unknown>, allowReasoning = false): boolean {
+  if (item.role !== 'assistant') return false;
   if (item.type !== undefined && item.type !== 'message') return false;
   if (['id', 'status', 'phase'].some((fieldName) => (
     item[fieldName] !== undefined && typeof item[fieldName] !== 'string'
   ))) return false;
+  if (item.end_turn !== undefined && typeof item.end_turn !== 'boolean') return false;
   return Object.keys(item).every((fieldName) => (
     fieldName === 'type'
     || fieldName === 'id'
@@ -171,7 +172,13 @@ function isEmptyAssistantMessageWithSupportedMetadata(item: Record<string, unkno
     || fieldName === 'content'
     || fieldName === 'status'
     || fieldName === 'phase'
+    || fieldName === 'end_turn'
+    || (allowReasoning && (fieldName === 'reasoning_content' || fieldName === 'reasoning'))
   ));
+}
+
+function isEmptyAssistantMessageWithSupportedMetadata(item: Record<string, unknown>): boolean {
+  return item.content === null && isSupportedEmptyAssistantMetadata(item, false);
 }
 
 function messageContent(
@@ -324,6 +331,7 @@ function customToolArguments(input: unknown): string {
 
 function toolArguments(value: unknown): string {
   if (typeof value === 'string') {
+    if (!value.trim()) return '{}';
     try {
       JSON.parse(value);
       return value;
@@ -462,14 +470,11 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
     const text = pendingReasoning;
     pendingReasoning = '';
     if (!text.trim()) return;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index];
-      if (message.role !== 'assistant') continue;
-      message.reasoning_content = message.reasoning_content
-        ? `${message.reasoning_content}${text}`
-        : text;
-      return;
-    }
+    const lastMessage = messages[messages.length - 1];
+    if (!lastMessage || lastMessage.role !== 'assistant') return;
+    lastMessage.reasoning_content = lastMessage.reasoning_content
+      ? `${lastMessage.reasoning_content}${text}`
+      : text;
   };
 
   const flushPendingMedia = (): void => {
@@ -519,12 +524,15 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
         ? `${assistant.reasoning_content}${reasoning}`
         : reasoning;
     }
+    if (typeof assistant.content === 'string' && assistant.content.trim().length === 0) {
+      assistant.content = null;
+    }
     const hasToolCalls = (assistant.tool_calls?.length ?? 0) > 0;
-    if (assistant.content == null && !hasToolCalls && !assistant.reasoning_content) {
+    const hasMeaningfulContent = typeof assistant.content === 'string' && assistant.content.trim().length > 0;
+    if (!hasMeaningfulContent && !hasToolCalls) {
       assistant = null;
       return;
     }
-    if (assistant.content == null && !hasToolCalls && assistant.reasoning_content) assistant.content = '';
     ensureToolCallCompatibility(assistant, opts);
     messages.push(assistant);
     if (hasToolCalls) {
@@ -611,17 +619,28 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
         if (typeof content !== 'string') {
           throw new UnsupportedResponsesFeatureError(`input[${index}].content`);
         }
+        const embeddedReasoning = opts.reasoningHistoryField === 'reasoning_content'
+          ? reasoningText({
+            reasoning_content: record.reasoning_content,
+            reasoning: record.reasoning,
+          })
+          : '';
+        const hasMeaningfulContent = content.trim().length > 0;
+        const hasEmbeddedReasoning = embeddedReasoning.trim().length > 0;
+        if (!hasMeaningfulContent) {
+          if (!isSupportedEmptyAssistantMetadata(record, true)) {
+            throw new UnsupportedResponsesFeatureError(`input[${index}].content`);
+          }
+          if (hasEmbeddedReasoning) {
+            pendingReasoning += embeddedReasoning;
+          }
+          continue;
+        }
         if (!assistant && pendingToolCalls.length > 0) closeUnresolvedToolRound();
         assistant ??= { role: 'assistant', content: null };
         assistant.content = `${assistant.content ?? ''}${content}`;
-        if (opts.reasoningHistoryField === 'reasoning_content') {
-          const embeddedReasoning = reasoningText({
-            reasoning_content: record.reasoning_content,
-            reasoning: record.reasoning,
-          });
-          if (embeddedReasoning) {
-            assistant.reasoning_content = `${assistant.reasoning_content ?? ''}${embeddedReasoning}`;
-          }
+        if (hasEmbeddedReasoning) {
+          assistant.reasoning_content = `${assistant.reasoning_content ?? ''}${embeddedReasoning}`;
         }
       } else {
         const role = normalizeRole(item.role, opts.developerRole);

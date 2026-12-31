@@ -6,6 +6,12 @@ import {
   mobileHistoryPrependUsesAppOwnedAnchor,
   mobileHistoryTopOffsetAdjustment,
   resolveMobileHistoryAnchorOffset,
+  shouldDisableAndroidHistoryPrependNativeMvcp,
+  shouldStageAndroidHistoryPrepend,
+  stepMobileFocusSettle,
+  shouldHoldMobileReadingRow,
+  type MobileFocusSettleSample,
+  type MobileReadingRows,
 } from '@/session/messageHistoryAnchor';
 import {
   mobileMessageHistoryAnchorIdentity,
@@ -20,6 +26,55 @@ describe('messageHistoryAnchor', () => {
     expect(mobileHistoryPrependUsesAppOwnedAnchor('ios')).toBe(false);
     expect(mobileHistoryPrependUsesAppOwnedAnchor('android')).toBe(true);
     expect(mobileHistoryPrependUsesAppOwnedAnchor('web')).toBe(false);
+  });
+
+  it('holds the row being read when a reading window joins the latest messages or grows above', () => {
+    const reading: MobileReadingRows = { detached: true, firstKey: 'q16', viewportKey: 'session', focusKey: 'jump:1', followKey: 0 };
+    const joined = { ...reading, detached: false, firstKey: 'q7' };
+    expect(shouldHoldMobileReadingRow(reading, joined, false)).toBe(true);
+    expect(shouldHoldMobileReadingRow(reading, joined, true)).toBe(true);
+    expect(shouldHoldMobileReadingRow(reading, { ...joined, firstKey: 'q16' }, false)).toBe(true);
+    expect(shouldHoldMobileReadingRow(reading, { ...reading, firstKey: 'q11' }, false)).toBe(true);
+    expect(shouldHoldMobileReadingRow(reading, { ...reading, firstKey: 'q11' }, true)).toBe(false);
+    expect(shouldHoldMobileReadingRow(reading, reading, false)).toBe(false);
+  });
+
+  it('leaves the view alone when the user asked to move somewhere else', () => {
+    const reading: MobileReadingRows = { detached: true, firstKey: 'q16', viewportKey: 'session', focusKey: 'jump:1', followKey: 0 };
+    const joined = { ...reading, detached: false, firstKey: 'q7' };
+    expect(shouldHoldMobileReadingRow(reading, { ...joined, followKey: 1 }, false)).toBe(false);
+    expect(shouldHoldMobileReadingRow(reading, { ...joined, focusKey: 'jump:2' }, false)).toBe(false);
+    expect(shouldHoldMobileReadingRow(reading, { ...joined, viewportKey: 'other' }, false)).toBe(false);
+    expect(shouldHoldMobileReadingRow({ ...reading, detached: false }, { ...joined, firstKey: 'q1' }, false)).toBe(false);
+  });
+
+  it('settles a jump target only after it is measured and stops moving', () => {
+    const input = { anchorOffset: 900, nativeOffset: 900, contentHeight: 3000, viewportHeight: 600, tolerance: 2 };
+    let sample: MobileFocusSettleSample | undefined;
+    for (let frame = 0; frame < 45; frame++) {
+      const step = stepMobileFocusSettle(sample, { ...input, targetMeasured: false });
+      expect(step).toMatchObject({ scroll: false, settled: false });
+      sample = step.sample;
+    }
+    expect(stepMobileFocusSettle(sample, { ...input, targetMeasured: true }).settled).toBe(true);
+    expect(stepMobileFocusSettle(sample, { ...input, anchorOffset: 700, targetMeasured: true }))
+      .toMatchObject({ scroll: true, settled: false, sample: { target: 700, stableFrames: 0 } });
+  });
+
+  it('retries an unreachable jump target sparingly and then gives up', () => {
+    const input = { anchorOffset: 900, nativeOffset: 884, contentHeight: 3000, viewportHeight: 600,
+      targetMeasured: true, tolerance: 2 };
+    let sample: MobileFocusSettleSample | undefined;
+    let scrolls = 0;
+    let frames = 0;
+    for (; frames < 200; frames++) {
+      const step = stepMobileFocusSettle(sample, input);
+      sample = step.sample;
+      if (step.scroll) scrolls++;
+      if (step.settled) break;
+    }
+    expect(frames).toBe(60);
+    expect(scrolls).toBe(8);
   });
 
   it('waits for the native viewport instead of trusting LegendList optimistic scroll state', () => {
@@ -247,6 +302,126 @@ describe('messageHistoryAnchor', () => {
     expect(isMobileHistoryAnchorSettled(11_330, 11_330, null, 2)).toBe(false);
     expect(isMobileHistoryAnchorSettled(11_330, 11_330, 11_340, 2)).toBe(false);
     expect(isMobileHistoryAnchorSettled(11_329, 11_330, 11_331, 2)).toBe(true);
+  });
+
+  it('keeps Android native MVCP enabled while waiting and disables it only across the staged prepend commit', () => {
+    const baseStageInput = {
+      usesAppOwnedAnchor: true,
+      hasActiveTransaction: true,
+      transactionGeneration: 3,
+      pageCommitted: false,
+      startProgressKey: 'cursor-80',
+      incomingProgressKey: 'cursor-80',
+      stage: null as { generation: number; phase: 'disabling-mvcp' | 'committing' } | null,
+      hasCommittedSnapshot: true,
+      snapshotMatchesViewport: true,
+      committedItemCount: 20,
+      incomingItemCount: 20,
+      initialAnchorDone: true,
+      hasFocusedItem: false,
+      userInitiated: true,
+      nearBottom: false,
+      hasUnfollowedFreshLocalSend: false,
+    };
+
+    const holdingWhileWaiting = shouldStageAndroidHistoryPrepend(baseStageInput);
+    expect(holdingWhileWaiting).toBe(false);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...baseStageInput,
+      holdingPrepend: holdingWhileWaiting,
+    })).toBe(false);
+
+    const arrivalInput = {
+      ...baseStageInput,
+      incomingProgressKey: 'cursor-60',
+      incomingItemCount: 40,
+    };
+    const holdingOnArrival = shouldStageAndroidHistoryPrepend(arrivalInput);
+    expect(holdingOnArrival).toBe(true);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...arrivalInput,
+      holdingPrepend: holdingOnArrival,
+    })).toBe(false);
+
+    const disablingInput = {
+      ...arrivalInput,
+      stage: { generation: 3, phase: 'disabling-mvcp' as const },
+    };
+    const holdingWhileDisabling = shouldStageAndroidHistoryPrepend(disablingInput);
+    expect(holdingWhileDisabling).toBe(true);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...disablingInput,
+      holdingPrepend: holdingWhileDisabling,
+    })).toBe(true);
+
+    const committingInput = {
+      ...arrivalInput,
+      stage: { generation: 3, phase: 'committing' as const },
+    };
+    const holdingWhileCommitting = shouldStageAndroidHistoryPrepend(committingInput);
+    expect(holdingWhileCommitting).toBe(false);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...committingInput,
+      holdingPrepend: holdingWhileCommitting,
+    })).toBe(true);
+
+    expect(shouldStageAndroidHistoryPrepend({
+      ...arrivalInput,
+      usesAppOwnedAnchor: false,
+    })).toBe(false);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...committingInput,
+      usesAppOwnedAnchor: false,
+      holdingPrepend: false,
+    })).toBe(false);
+  });
+
+  it('preserves Android staging for initial autofill at bottom while honoring escape hatches', () => {
+    const autofillArrival = {
+      usesAppOwnedAnchor: true,
+      hasActiveTransaction: true,
+      transactionGeneration: 1,
+      pageCommitted: false,
+      startProgressKey: 'cursor-20',
+      incomingProgressKey: 'cursor-10',
+      stage: { generation: 1, phase: 'committing' as const },
+      hasCommittedSnapshot: true,
+      snapshotMatchesViewport: true,
+      committedItemCount: 4,
+      incomingItemCount: 24,
+      initialAnchorDone: true,
+      hasFocusedItem: false,
+      userInitiated: false,
+      nearBottom: true,
+      hasUnfollowedFreshLocalSend: false,
+    };
+
+    expect(shouldStageAndroidHistoryPrepend({ ...autofillArrival, stage: null })).toBe(true);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...autofillArrival,
+      holdingPrepend: false,
+    })).toBe(true);
+
+    const escapeCases = [
+      { hasFocusedItem: true },
+      { userInitiated: true, nearBottom: true },
+      { hasUnfollowedFreshLocalSend: true },
+      { incomingItemCount: 0 },
+      { initialAnchorDone: false },
+      { stage: { generation: 99, phase: 'committing' as const } },
+    ];
+    for (const override of escapeCases) {
+      expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+        ...autofillArrival,
+        ...override,
+        holdingPrepend: false,
+      })).toBe(false);
+    }
+    expect(shouldStageAndroidHistoryPrepend({
+      ...autofillArrival,
+      stage: null,
+      snapshotMatchesViewport: false,
+    })).toBe(false);
   });
 });
 

@@ -105,6 +105,7 @@ export function createHostServiceToolExecutor(catalog: HostServiceCatalog, ports
   getGhost(id: string): InstalledGhost | null;
   supportsPluginServer?(server: string): boolean;
   listDevices?(context: LiziMcpSessionContext): Promise<HostDevicesResult>;
+  crossDeviceAvailable?: boolean;
 }): NonNullable<XdtHelperMcpDeps['hostServices']> {
   const verifyPluginDiscovery = (context: LiziMcpSessionContext): InstalledGhost => {
     const caller = context.hostCaller;
@@ -119,6 +120,7 @@ export function createHostServiceToolExecutor(catalog: HostServiceCatalog, ports
     return ghost!;
   };
   return {
+    ...(ports.crossDeviceAvailable !== undefined ? { crossDeviceAvailable: ports.crossDeviceAvailable } : {}),
     list(context) {
       if (!context.hostCaller) return { scope: 'local', services: catalog.list(context) };
       const ghost = verifyPluginDiscovery(context);

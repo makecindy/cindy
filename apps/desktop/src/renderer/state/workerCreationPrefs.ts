@@ -1,6 +1,7 @@
+import { PLUGIN_ENGINE_DEFAULT_MODEL, listedPluginEngine } from '../../shared/pluginEngines';
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import type { Effort } from '@/lib/userPreferences.types';
-import type { ActivePluginEngine } from '@/lib/pluginEngineSelection';
+import type { ActivePluginEngine, PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
   DEFAULT_ORCA_WORKER_AGENT,
   DEFAULT_ORCA_WORKER_EFFORT,
@@ -45,6 +46,7 @@ export interface WorkerPluginEngineSelection {
   providerId: string;
   model: string;
   effort?: string;
+  fast?: boolean | 'ultrafast';
   agentDeviceId: string | null;
   modelGroup?: string;
   routeTaskEffort?: string | null;
@@ -127,6 +129,7 @@ export function leadModelDefaultFromSession(
 
 export function leadDefaultFromDraft(draft: {
   pluginEngine: ActivePluginEngine | null;
+  restrictedPluginEngine?: PluginEngineChoice | null;
   agent: WorkerAgentKind;
   model?: string | null;
   effort?: string | null;
@@ -136,16 +139,25 @@ export function leadDefaultFromDraft(draft: {
   agentDeviceId?: string | null;
 }): { model: WorkerLeadModelDefault | null; agentDeviceId: string | null } {
   const modelGroup = draft.modelGroup ? { modelGroup: draft.modelGroup } : {};
-  if (draft.pluginEngine) {
+  const pluginEngine = listedPluginEngine(draft.pluginEngine);
+  if (pluginEngine) {
     return {
       model: {
         agent: 'acp',
-        model: draft.pluginEngine.modelId,
-        providerId: draft.pluginEngine.engine.providerId,
-        effort: draft.pluginEngine.effort ?? '',
+        model: pluginEngine.modelId,
+        providerId: pluginEngine.engine.providerId,
+        effort: pluginEngine.effort ?? '',
+        ...(pluginEngine.fastMode ? { fast: pluginEngine.fastMode } : {}),
         ...modelGroup,
       },
-      agentDeviceId: draft.pluginEngine.engine.deviceId ?? null,
+      agentDeviceId: pluginEngine.engine.deviceId ?? null,
+    };
+  }
+  if (draft.restrictedPluginEngine) {
+    const { providerId, deviceId } = draft.restrictedPluginEngine;
+    return {
+      model: { agent: 'acp', model: PLUGIN_ENGINE_DEFAULT_MODEL, providerId, effort: '', ...modelGroup },
+      agentDeviceId: deviceId ?? null,
     };
   }
   const model = draft.model?.trim() ?? '';
@@ -360,6 +372,7 @@ function toRemoteRouteFields(
       model: route.model,
       agentDeviceId: route.agentDeviceId,
       ...(route.effort ? { effort: route.effort } : {}),
+      ...(route.fast ? { fast: route.fast } : {}),
       ...(route.modelGroup ? { modelGroup: route.modelGroup } : {}),
     };
     return { pluginEngine };
@@ -383,6 +396,7 @@ function fromRemoteRouteFields(fields: {
       model: fields.pluginEngine.model,
       agentDeviceId: fields.pluginEngine.agentDeviceId,
       ...(fields.pluginEngine.effort ? { effort: fields.pluginEngine.effort } : {}),
+      ...(fields.pluginEngine.fast ? { fast: fields.pluginEngine.fast } : {}),
       ...(fields.pluginEngine.modelGroup ? { modelGroup: fields.pluginEngine.modelGroup } : {}),
       ...storedRouteTaskEffort(fields.pluginEngine),
     };
@@ -709,6 +723,7 @@ function readModelSelections(value: unknown): Record<string, WorkerSavedModelRou
         model: raw.model.trim(),
         agentDeviceId: raw.agentDeviceId,
         ...(effort ? { effort } : {}),
+        ...(raw.fast === true || raw.fast === 'ultrafast' ? { fast: raw.fast } : {}),
         ...(modelGroup ? { modelGroup } : {}),
         ...storedRouteTaskEffort(raw),
       }]];

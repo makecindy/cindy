@@ -9,11 +9,12 @@ import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteAgentRunClient
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
+import { isUndeliveredSend } from '../undeliveredSend';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 import { noteRemoteSendFailure, remoteSendDiagnosticScope, type RemoteSendFailure } from '../sendDiagnostics';
 
 function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error,
-  sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence) {
+  sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence, isOrcaWorker?: () => boolean) {
   const restartRecovery = vi.fn();
   const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
   const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
@@ -41,7 +42,7 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
   const controller: RemoteAgentHandleController = createRemoteAgentHandle({ client, link,
     started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
-    recordApproval() {}, newId: randomUUID, dispose, sharedReconnectSendEvidence, sendDiagnosticHop: 'local-to-host',
+    recordApproval() {}, newId: randomUUID, dispose, isOrcaWorker, sharedReconnectSendEvidence, sendDiagnosticHop: 'local-to-host',
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({ id: randomUUID(), agentKind, workDir: os.tmpdir(),
@@ -55,17 +56,78 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
   return { controller, client, session, seen, deliver, finish, dispose, invoke, restartRecovery };
 }
 
+it('rejects a third device Worker question as a reverse-request error and allows it after release', async () => {
+  let worker = true;
+  const { controller, session } = fixture('codex', undefined, undefined, () => worker);
+  const resolve = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: {}, dismissed: true }));
+  controller.handle.setInteractionResolver(resolve);
+  const question = { type: 'interaction' as const, request: { kind: 'ask_user_question', delivery: 'async',
+    requestId: 'question-1', questions: [{ question: 'Which mode?' }] } };
+  try {
+    await expect(controller.onRequest(question)).resolves.toMatchObject({
+      type: 'error', error: { code: 'ORCA_WORKER_USER_QUESTION_NOT_ALLOWED' },
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    worker = false;
+    await expect(controller.onRequest(question)).resolves.toMatchObject({ type: 'interaction', result: { dismissed: true } });
+    expect(resolve).toHaveBeenCalledOnce();
+  } finally {
+    await session.close();
+  }
+});
+
 describe('remote stream close settles the product turn', () => {
   it.each([
     new RemoteAgentRemoteError({ code: 'SUBSCRIPTION_ACCOUNT_LIMITED',
       name: 'AgentStartupStoppedError', message: 'confirmed stopped startup' }, 'start'),
     new AgentNotAuthenticatedError('codex'),
     new Error('[REMOTE_AGENT_PEER_TOO_OLD] upgrade required'),
+    Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING\nrequestedTarget=host; channel=maker:remote-agent:v1'), { code: 'IPC_ERROR' }),
   ])('preserves semantic preparation rejection identity ($message)', async error => {
     const f = fixture('codex', error);
     try {
       await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
       expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  const SHARE_UNAVAILABLE = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
+
+  it('marks a send as undelivered when the shared computer cannot be reached before writing', async () => {
+    const error = new Error(SHARE_UNAVAILABLE);
+    const f = fixture('codex', error);
+    try {
+      await expect(f.session.send('not sent')).rejects.toBe(error);
+      expect(f.invoke).not.toHaveBeenCalled();
+      expect(isUndeliveredSend(error)).toBe(true);
+    } finally { await f.session.close(); }
+  });
+
+  it.each([
+    { stage: 'before writing', written: false, inFlight: undefined, undelivered: true },
+    { stage: 'after writing', written: true, inFlight: undefined, undelivered: false },
+    { stage: 'with an in-flight failure', written: false, inFlight: true, undelivered: false },
+  ])('reports whether a refused send was delivered $stage', async ({ written, inFlight, undelivered }) => {
+    const f = fixture();
+    try {
+      f.invoke.mockImplementationOnce(async (_args, options) => {
+        if (written) options?.beforeDispatch?.();
+        throw Object.assign(new Error(SHARE_UNAVAILABLE), inFlight === undefined ? {} : { inFlight });
+      });
+      const failure = await f.session.send('maybe sent').then(() => null, (error: unknown) => error);
+      expect(String(failure)).toContain('REMOTE_AGENT_SHARE_UNAVAILABLE');
+      expect(isUndeliveredSend(failure)).toBe(undelivered);
+    } finally { await f.session.close(); }
+  });
+
+  it('does not retry a send when the peer returns an upgrade error', async () => {
+    const f = fixture();
+    const error = Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING'), { code: 'IPC_ERROR' });
+    f.invoke.mockRejectedValueOnce(error);
+    try {
+      await expect(f.controller.handle.send({ type: 'user', content: 'do not resend' })).rejects.toBe(error);
+      expect(f.invoke).toHaveBeenCalledTimes(1);
+      expect(f.invoke.mock.calls[0]?.[0][0]).toMatchObject({ op: 'call', method: 'send' });
     } finally { await f.session.close(); }
   });
 
@@ -884,6 +946,83 @@ describe('remote Plan execution state across proxyHandle and runHost', () => {
       expect(session.stablePlanModeState?.enabled).toBe(true);
     } finally {
       await session.close();
+    }
+  });
+
+  it('notifies onExecutionPlanMode from incoming executionPlanMode snapshots without conflating armed planMode', async () => {
+    const observedExecutionPlanModes: Array<boolean | null> = [];
+    const client = new RemoteAgentRunClient('run-1', {
+      invoke: vi.fn(async () => ({})),
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onClosed() {}, onRequest: async () => ({ type: 'callback' }), onWs() {},
+    }, randomUUID);
+    const controller = createRemoteAgentHandle({
+      client,
+      started: {
+        id: 'sdk-codex',
+        agentKind: 'codex',
+        model: 'gpt-5',
+        shadowDir: '',
+        methods: ['setPlanMode'],
+        state: { planMode: true, executionPlanMode: true, negotiatedCapabilities: planSupportedCaps },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      onExecutionPlanMode: (enabled) => { observedExecutionPlanModes.push(enabled); },
+      dispose: async () => undefined,
+    });
+    try {
+      expect(observedExecutionPlanModes).toEqual([true]);
+      controller.onState({ planMode: true, executionPlanMode: false });
+      expect(observedExecutionPlanModes).toEqual([true, false]);
+      expect(controller.handle.getPlanMode?.()).toBe(true);
+      expect(controller.handle.getExecutionPlanMode?.()).toBe(false);
+
+      controller.onState({ planMode: false, executionPlanMode: null });
+      expect(observedExecutionPlanModes).toEqual([true, false, null]);
+    } finally {
+      await controller.handle.close();
+    }
+  });
+
+  it('treats explicitly unsupported negotiated planMode capability as inactive for onExecutionPlanMode', async () => {
+    const observedExecutionPlanModes: Array<boolean | null> = [];
+    const client = new RemoteAgentRunClient('run-acp-no-plan', {
+      invoke: vi.fn(async () => ({})),
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onClosed() {}, onRequest: async () => ({ type: 'callback' }), onWs() {},
+    }, randomUUID);
+    const controller = createRemoteAgentHandle({
+      client,
+      started: {
+        id: 'sdk-acp-no-plan',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        shadowDir: '',
+        methods: [],
+        state: {
+          planMode: null,
+          executionPlanMode: null,
+          negotiatedCapabilities: {
+            permissionModes: [{ id: 'bypassPermissions' }],
+            planMode: { supported: false, reason: 'sdk-missing' },
+          },
+        },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      onExecutionPlanMode: (enabled) => { observedExecutionPlanModes.push(enabled); },
+      dispose: async () => undefined,
+    });
+    try {
+      expect(observedExecutionPlanModes).toEqual([false]);
+      expect(controller.handle.getExecutionPlanMode?.()).toBeNull();
+    } finally {
+      await controller.handle.close();
     }
   });
 

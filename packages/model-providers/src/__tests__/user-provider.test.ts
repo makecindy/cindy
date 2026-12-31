@@ -432,6 +432,52 @@ describe("buildUserProvider (per-runtime)", () => {
   );
 
   it.each(["claude-code", "codex", "pi"] as const)(
+    "%s uses exact catalog efforts for a discovery list with only the none effort",
+    (agent) => {
+      const id = "gpt-6.3-astra";
+      const build = (
+        levels: string[],
+        modelId = id,
+        override: Partial<ProviderRuntimeModelConfig> = {},
+      ) => {
+        const [model] = parseModelsListResponse({ data: [{
+          id: modelId,
+          supported_reasoning_levels: levels.map(effort => ({ effort })),
+          default_reasoning_level: "none",
+        }] })!;
+        const models = mergeDiscoveredRuntimeModels([
+          { id: modelId, name: modelId, discoveredMetadata: { efforts: [], defaultEffort: null }, ...override },
+        ], [model]);
+        return buildUserProvider({
+          id: "custom-relay",
+          name: "Relay",
+          runtimes: {
+            [agent]: { baseUrl: "https://custom.example/v1", models },
+          },
+        }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0];
+      };
+      const empty = { efforts: [], defaultEffort: null };
+      for (const modelId of [id, "openai/gpt-6.3-astra"]) {
+        for (const levels of [["none"], ["none", "unrecognized"]]) {
+          expect(build(levels, modelId)).toMatchObject({
+            efforts: ["low", "medium", "high", "xhigh", "max"],
+            defaultEffort: "high",
+            discoveredMetadata: empty,
+          });
+        }
+      }
+      expect(build(["none"], id, { reasoning: false })).toMatchObject(empty);
+      expect(build(["none"], id, { reasoningEfforts: [] })).toMatchObject(empty);
+      expect(build(["none"], "unknown-custom-model")).toMatchObject(empty);
+      expect(build([])).toMatchObject(empty);
+      expect(build(["none", "low", "high"])).toMatchObject({
+        efforts: ["low", "high"],
+        defaultEffort: "high",
+      });
+    },
+  );
+
+  it.each(["claude-code", "codex", "pi"] as const)(
     "%s leaves unknown reasoning unspecified and preserves declared capabilities",
     (agent) => {
       for (const modelRegistry of [
@@ -1658,6 +1704,35 @@ describe("custom model defaults with partial registry metadata", () => {
 });
 
 describe("live preset defaults and discovery provenance", () => {
+  it.each(["claude-code", "codex", "pi"] as const)("keeps the preset window when %s selects an interface automatically", (agent) => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === "volcengine-agent-plan")!;
+    const { baseUrl, wireProtocol } = preset.runtimes[agent]!;
+    const model = { id: "deepseek-v4.1-flash-economy", name: "Flash Economy" };
+    const runtime = { baseUrl, wireProtocol, models: [{ ...model, contextWindow: 1048576, supportsImageInput: true }] };
+    const project = (overrides: Partial<ProviderRuntimeModelConfig> = {}, requestPath?: string) =>
+      buildUserProvider({
+        id: "my-plan", name: "My Plan",
+        runtimes: {
+          [agent]: { baseUrl, wireProtocol, catalogPresetId: preset.id, requestPath, models: [{ ...model, ...overrides }] },
+        },
+      }, {
+        presets: [{ id: preset.id, name: preset.name, runtimes: { [agent]: runtime } }],
+        modelRegistry: BUNDLED_CATALOG.modelRegistry,
+      }).models[agent]![0];
+    const automatic = project();
+    expect(automatic.route).toBeDefined();
+    expect(automatic.contextWindow).toBe(1048576);
+    expect(automatic.contextWindowExplicit).toBeUndefined();
+    expect(automatic.supportsImageInput).toBeUndefined();
+    expect(project({ interfaceId: "auto" }).contextWindow).toBe(1048576);
+    expect(project({ interfaceId: automatic.selectedInterface!.profileId }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    expect(project({ interfaceId: "auto", discoveredMetadata: { contextWindow: 320000 } }).contextWindow).toBe(320000);
+    expect(project({ contextWindow: 128000 }).contextWindow).toBe(128000);
+    expect(project({ route: automatic.route }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    expect(project({ route: { ...automatic.route!, requestPath: "/private" } }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    expect(project({}, "/private").contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+  });
+
   it("follows changed preset defaults, lets discovery/user values win and detaches on endpoint edits", () => {
     const config: CustomProviderConfig = {
       id: "my-connection",

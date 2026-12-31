@@ -426,6 +426,41 @@ test('an ordinary failure drops the computer\'s other stand-ins without counting
   await assert.rejects(read('maker:get-capabilities', briefOffline), { code: 'DEVICE_OFFLINE' });
 });
 
+test('MODEL_VISIBILITY_NOT_READY keeps sibling stand-ins and coalesced failures return ok:false to all waiters', async () => {
+  const link = { getRemoteLinkCloseEpoch: () => 0 };
+  const continuity = createHostProviderGroupContinuity({
+    ownerKey: () => 'owner-a', isBoundaryPending: () => false, deviceLinkEndpoint: () => 'wss://relay.invalid', deviceLink: () => link,
+  });
+  const stamped = (value: Record<string, unknown>) => ({ ok: true as const, result: { ...value, providerContinuity: { stale: false, remainingMs: BUDGET_MS } } });
+  const read = (channel: string, request: () => Promise<unknown> | unknown) => continuity.read({
+    deviceId: 'mini', link, channel, args: [], ownFreshness: true, allowed: () => true,
+    request: async () => await request() as Awaited<ReturnType<Parameters<typeof continuity.read>[0]['request']>>,
+  });
+  await read('maker:get-capabilities', () => stamped({ caps: { chat: true } }));
+  const before = continuity.captureAccess('mini');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const notReady = { ok: false as const, error: { code: 'MODEL_VISIBILITY_NOT_READY', message: 'directory not ready yet' } };
+  const leader = read('maker:provider:list', async () => {
+    calls += 1;
+    await gate;
+    return notReady;
+  });
+  const follower = read('maker:provider:list', async () => {
+    calls += 1;
+    return notReady;
+  });
+  release();
+  const [first, second] = await Promise.all([leader, follower]);
+  assert.equal(calls, 1);
+  assert.deepEqual(first, notReady);
+  assert.deepEqual(second, notReady);
+  assert.equal(before(), true);
+  const standIn = await read('maker:get-capabilities', briefOffline) as { ok: true; result: { providerContinuity: { stale: boolean } } };
+  assert.equal(standIn.result.providerContinuity.stale, true);
+});
+
 function continuityHarness() {
   const links = { current: { getRemoteLinkCloseEpoch: () => 0 } };
   const continuity = createHostProviderGroupContinuity({
@@ -756,4 +791,25 @@ test('plugin computer groups with local engine facts have the same read-only vie
   ].sort());
   assert.deepEqual(f.writes, []);
   assert.deepEqual(f.snapshot(), before);
+});
+
+test('the Host shows a shared computer it cannot confirm as offline under its saved name and removed only on evidence', async t => {
+  await fixture(t);
+  const runtime = createHostProviderGroupRuntime({
+    pluginGroups: null,
+    ownerKey: () => 'cloud:a:1', isBoundaryPending: () => false, deviceLink: () => null,
+    listLocalProviders: async () => [], localDeviceName: () => 'This Mac', localAppVersion: () => '9.9.9',
+    deviceLinkEndpoint: () => 'https://device-link.invalid',
+    groups: { listProviderGroups: () => ({}), readProviderGroup: () => null }, listBindings: () => ({}), readSubscriptionPoolUsage: async () => undefined,
+    receivedShares: { list: () => [], accessEpoch: () => 0, state: () => 'unavailable', removed: shareId => shareId === 'share-gone' },
+  });
+  const unknown = { ...SHARE, label: 'Kai PC' };
+  const gone = { ...SHARE, key: 'share:share-gone:anthropic', agentDeviceId: 'share:share-gone', label: 'Old PC' };
+  const resolved = await runtime.directory.resolveMembers('anthropic', { strategy: 'order', autoSwitch: true, members: [unknown, gone] } as never);
+  assert.deepEqual(resolved.map(entry => [entry.member.key, entry.label, entry.state, entry.reason ?? null]), [
+    [unknown.key, 'Kai PC', 'offline', null],
+    [gone.key, 'Old PC', 'unavailable', 'share-removed'],
+  ]);
+  assert.equal(await runtime.directory.probe('share:share-1', 'anthropic'), 'unavailable',
+    'the live check before waiting or switching still treats an unlisted share as unusable');
 });

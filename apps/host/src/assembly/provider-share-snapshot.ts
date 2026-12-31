@@ -23,7 +23,7 @@ export function createHostShareSnapshot(sources: HostShareSnapshotSources) {
     holdGeneration: sources.owned.profileHoldGeneration, shares: receivedShares,
   });
   return {
-    receivedShares, owned, shareDirectory,
+    receivedShares, owned, shareDirectory, captureMemberCommit: authority.captureMemberCommit, ownedListSource: authority.ownedListSource,
     stop() {
       receivedShares.stop();
       owned.stop();

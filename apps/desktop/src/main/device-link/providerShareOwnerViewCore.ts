@@ -346,7 +346,25 @@ async function ownUsage(providerId: string, range: ProviderShareUsageRange): Pro
   };
 }
 
-async function usageHistory(providerId: string): Promise<ProviderUsageHistoryView> {
+function usageHistory(providerId: string) {
+  return readProviderShareUsageHistory(sources, providerId);
+}
+
+function sharedProviderIds() {
+  const ready = sources.running();
+  return {
+    ready,
+    providerIds: ready ? [...new Set(sources.ownedShares().filter(share => share.members.length > 0).map(share => share.providerId))] : [],
+  };
+}
+
+return { ownerState, ownUsage, usageHistory, sharedProviderIds };
+}
+
+export async function readProviderShareUsageHistory(
+  sources: Pick<ProviderShareOwnerViewSources, 'pricing' | 'partyUsage' | 'running' | 'ownedShares' | 'usageStore' | 'deviceName'>,
+  providerId: string,
+): Promise<ProviderUsageHistoryView> {
   const estimate = createUsageEstimator(sources.pricing);
   const own = sources.partyUsage().history(providerId);
   const shares = sources.running() ? sources.ownedShares().filter((share) => share.providerId === providerId) : [];
@@ -407,15 +425,4 @@ async function usageHistory(providerId: string): Promise<ProviderUsageHistoryVie
       days: await days(member.days),
     }))),
   });
-}
-
-function sharedProviderIds() {
-  const ready = sources.running();
-  return {
-    ready,
-    providerIds: ready ? [...new Set(sources.ownedShares().filter(share => share.members.length > 0).map(share => share.providerId))] : [],
-  };
-}
-
-return { ownerState, ownUsage, usageHistory, sharedProviderIds };
 }

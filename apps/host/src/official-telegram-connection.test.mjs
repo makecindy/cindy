@@ -53,6 +53,7 @@ async function hookRelay(t, options = {}) {
     }).setProviderEnabled('telegram', true);
   }
   const frames = [];
+  const statuses = [];
   let hellos = 0;
   const initialState = Promise.withResolvers();
   const send = (socket, frame) => {
@@ -112,6 +113,7 @@ async function hookRelay(t, options = {}) {
     ownerRoot: root,
     isCurrent: () => currentOwner,
     assertWritable() {},
+    onStatusChanged: view => { statuses.push(view); },
     getTelegramUrl: () => 'ws://127.0.0.1:' + relay.address().port,
     getAuthToken: async () => 'synthetic-cindy-hook-account',
     refreshAuthToken: async () => ++refreshes > 1 && options.refreshRecovers === true,
@@ -139,7 +141,7 @@ async function hookRelay(t, options = {}) {
   } else {
     assert.deepEqual(host.inboxScope(), { root, settingsFile: path.basename(expectedFile), fingerprint: accountFingerprint });
   }
-  return { host, lease, root, frames, cancelled, relay, send, initialState: initialState.promise, settingsFile,
+  return { host, lease, root, frames, statuses, retireOwner: () => { currentOwner = false; }, cancelled, relay, send, initialState: initialState.promise, settingsFile,
     refreshes: () => refreshes, upgrades: () => upgrades };
 }
 
@@ -312,6 +314,64 @@ test('an official Telegram authorization link is returned only by its local conn
   assert.equal(await cancelled, 'fixture-attempt');
 });
 
+test('a Host publishes each official Telegram binding step after the channel is switched on', { timeout: 5_000 }, async t => {
+  const { host, statuses, initialState, send } = await hookRelay(t, { admission: true, explicitSettings: true });
+  const { manager } = host.officialSettings();
+  manager.setProviderEnabled('telegram', true);
+  const socket = await initialState;
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
+  assert.equal(statuses.at(-1).telegram.binding.state, 'pending');
+  assert.equal(statuses.at(-1).telegram.binding.connectUrl, LINK);
+  send(socket, makeProviderBindUpdate({
+    ...CURRENT, state: 'confirmed', bindingId: 'fixture-binding', principalId: 'fixture-user',
+    scopeId: 'fixture-scope', scopeName: 'cindy_fixture_bot', actions: ['revoke'],
+  }));
+  await flushRelayFrames(socket);
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
+  assert.equal(statuses.at(-1).telegram.binding.state, 'confirmed');
+  assert.equal(statuses.at(-1).telegram.binding.connectUrl, null);
+});
+
+test('a failed official Telegram binding publishes the channel as switched off last', { timeout: 5_000 }, async t => {
+  const { host, statuses, initialState, send } = await hookRelay(t, { admission: true, explicitSettings: true });
+  const { manager } = host.officialSettings();
+  manager.setProviderEnabled('telegram', true);
+  const socket = await initialState;
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  const closed = once(socket, 'close');
+  send(socket, makeProviderBindUpdate({ ...CURRENT, state: 'failed', attemptId: 'fixture-attempt', reason: 'denied' }));
+  await closed;
+  assert.equal(manager.snapshot().telegram.enabled, false);
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
+});
+
+for (const [reason, lose] of [
+  ['the writer admission is lost', ({ lease }) => { lease.current = false; }],
+  ['the account changes', ({ retireOwner }) => { retireOwner(); }],
+]) {
+  test(`a Host publishes no official binding status once ${reason}`, { timeout: 5_000 }, async t => {
+    const binding = {
+      ...CURRENT, state: 'confirmed', bindingId: 'current-binding', principalId: 'fixture-user',
+      scopeId: 'fixture-scope', scopeName: 'cindy_fixture_bot', actions: ['revoke'],
+    };
+    const relay = await hookRelay(t, { admission: true, explicitSettings: true, enabled: true, binding });
+    const socket = await relay.initialState;
+    await flushRelayFrames(socket);
+    assert.ok(relay.statuses.length > 0);
+    relay.statuses.length = 0;
+    lose(relay);
+    relay.send(socket, makeProviderBindUpdate({ ...binding, bindingId: 'late-binding' }));
+    await Promise.race([flushRelayFrames(socket), once(socket, 'close')]);
+    socket.terminate();
+    // real-wait: an absent status publication has no event to await.
+    await delay(100);
+    assert.deepEqual(relay.statuses, []);
+  });
+}
+
 test('an official Telegram Host refuses to replace an existing confirmed binding', { timeout: 5_000 }, async t => {
   const { host, frames } = await hookRelay(t, { binding: {
     ...CURRENT, state: 'confirmed', bindingId: 'other-binding', principalId: 'other-user',
@@ -409,8 +469,8 @@ test('the Host links the official WeCom (organization) lane by code only and acc
     setEmojiReactionsMode() {}, settleAckReactions() {}, onMessageOpResult() {},
     handleDispatch(connectionId, payload) { handled.push([connectionId, payload.externalKey]); },
   };
-  const { host } = await hookRelay(t, {
-    dispatcher, getWecomUrl: () => `ws://127.0.0.1:${wecomRelay.address().port}/wecom`,
+  const { host, statuses } = await hookRelay(t, {
+    dispatcher, admission: true, explicitSettings: true, getWecomUrl: () => `ws://127.0.0.1:${wecomRelay.address().port}/wecom`,
   });
   const { store, manager } = host.officialSettings();
   const welcomed = once(wecomRelay, 'fixture-welcomed');
@@ -433,6 +493,8 @@ test('the Host links the official WeCom (organization) lane by code only and acc
   }));
   await flushRelayFrames(socket);
   assert.equal(store.get().wecomBindingCache?.principalId, 'member-1');
+  assert.equal(statuses.at(-1).wecom.binding.state, 'confirmed');
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
   assert.equal(store.get().discordBindingCache, null);
 
   sendWecom(socket, makeTaskDispatch({
@@ -509,8 +571,8 @@ test('the Host links the official DingTalk (organization) lane by code only and 
     setEmojiReactionsMode() {}, settleAckReactions() {}, onMessageOpResult() {},
     handleDispatch(connectionId, payload) { handled.push([connectionId, payload.externalKey]); },
   };
-  const { host } = await hookRelay(t, {
-    dispatcher, getDingtalkUrl: () => `ws://127.0.0.1:${dingtalkRelay.address().port}/dingtalk`,
+  const { host, statuses } = await hookRelay(t, {
+    dispatcher, admission: true, explicitSettings: true, getDingtalkUrl: () => `ws://127.0.0.1:${dingtalkRelay.address().port}/dingtalk`,
   });
   const { store, manager } = host.officialSettings();
   const welcomed = once(dingtalkRelay, 'fixture-welcomed');
@@ -533,6 +595,8 @@ test('the Host links the official DingTalk (organization) lane by code only and 
   }));
   await flushRelayFrames(socket);
   assert.equal(store.get().dingtalkBindingCache?.principalId, 'staff-1');
+  assert.equal(statuses.at(-1).dingtalk.binding.state, 'confirmed');
+  assert.deepEqual(statuses.at(-1), manager.snapshot());
   assert.equal(store.get().wecomBindingCache, null);
 
   sendDingtalk(socket, makeTaskDispatch({

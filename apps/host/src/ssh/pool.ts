@@ -236,6 +236,15 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
         return previous !== fingerprint;
       },
       pinned: async (alias: string) => (await trust.get(alias)) !== null,
+      trusted(key: string) {
+        trust.reload();
+        return trust.get(key);
+      },
+      async pinFirst(key: string, fingerprint: string, check: () => void) {
+        check();
+        trust.reload();
+        return trust.pin(key, fingerprint, null, () => { check(); return true; });
+      },
     },
     captureAdmission: captureDialAdmission,
     assertReplyIdentity,
@@ -248,19 +257,22 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     async connect(id: string, requestSignal?: AbortSignal, requestLocale?: SupportedLocale) {
       return locale.run(requestLocale, async () => (await open(id, true, requestSignal)).snapshot());
     },
-    async connectForCatalog(id: string, signal?: AbortSignal) {
-      const assertAdmitted = captureDialAdmission();
-      const host = await waitForAction(catalogConnections, id, signal, shared =>
-        catalogProbe.run(true, () => open(id, false, shared)));
-      assertAdmitted();
-      signal?.throwIfAborted();
-      if (pool.get(id) !== host || host.getStatus() !== 'ready') {
-        throw createIpcError('SSH_NOT_CONNECTED', 'The SSH connection changed');
-      }
-      return host;
+    async connectForCatalog(id: string, signal?: AbortSignal, requestLocale?: SupportedLocale) {
+      return locale.run(requestLocale, async () => {
+        const assertAdmitted = captureDialAdmission();
+        const host = await waitForAction(catalogConnections, id, signal, shared =>
+          catalogProbe.run(true, () => open(id, false, shared)));
+        assertAdmitted();
+        signal?.throwIfAborted();
+        if (pool.get(id) !== host || host.getStatus() !== 'ready') {
+          throw createIpcError('SSH_NOT_CONNECTED', 'The SSH connection changed');
+        }
+        return host;
+      });
     },
-    connectForExplicitAction: (id: string, signal?: AbortSignal) =>
-      waitForAction(explicitConnections, id, signal, shared => open(id, true, shared)),
+    connectForExplicitAction: (id: string, signal?: AbortSignal, requestLocale?: SupportedLocale) =>
+      locale.run(requestLocale, () =>
+        waitForAction(explicitConnections, id, signal, shared => open(id, true, shared))),
     captureActionTarget: (config: HostConfig) => captureConfiguredTarget(config.id, targetChanged, config),
     capturePreferenceTarget: (id: string) => captureConfiguredTarget(id,
       () => createIpcError('PRECONDITION_FAILED', 'SSH configuration changed; reload before editing')),

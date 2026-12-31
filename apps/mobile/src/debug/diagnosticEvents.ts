@@ -29,7 +29,10 @@ const names = [
   "discarding live socket for reconnect",
   "device-link request timeout",
   "network probe timed out",
+  "foreground activity held",
+  "foreground activity read failed",
 ] as const;
+const foregroundActivityReasons = ["unverified", "request", "invalid", "unsupported"];
 const numericKeys = [
   "generation",
   "connection",
@@ -55,14 +58,64 @@ export const JS_ERROR_NAMES = [
   "Invariant Violation",
   "other",
 ] as const;
-export const JS_ERROR_FRAME_KEYS = [
-  "line1",
-  "column1",
-  "line2",
-  "column2",
-  "line3",
-  "column3",
+export const MAX_JS_ERROR_FRAMES = 16;
+export type JsErrorFrameKey = `line${number}` | `column${number}`;
+export type JsErrorFrames = { [Key in JsErrorFrameKey]?: number };
+export const JS_ERROR_FRAME_KEYS: readonly JsErrorFrameKey[] = Array.from(
+  { length: MAX_JS_ERROR_FRAMES },
+  (_, index): JsErrorFrameKey[] => [`line${index + 1}`, `column${index + 1}`],
+).flat();
+export const JS_ERROR_COMPONENTS = [
+  "session-root",
+  "session-header",
+  "session-messages",
+  "session-tail",
+  "session-interaction",
+  "session-composer",
+  "session-sheets",
+  "session-share",
+  "session-drawer",
+  "session-overlay",
+  "group-latest",
+  "group-reading",
 ] as const;
+export type JsErrorComponent = (typeof JS_ERROR_COMPONENTS)[number];
+export const JS_ERROR_REASONS = [
+  "react_hooks_mismatch",
+  "call_stack_exceeded",
+  "invalid_time_value",
+  "invalid_array_length",
+  "invalid_repeat_count",
+  "invalid_locale",
+  "invalid_currency",
+  "invalid_number_digits",
+  "out_of_bounds",
+] as const;
+export type JsErrorReason = (typeof JS_ERROR_REASONS)[number];
+
+const JS_ERROR_COMPONENT_SET = new Set<string>(JS_ERROR_COMPONENTS);
+const JS_ERROR_REASON_SET = new Set<string>(JS_ERROR_REASONS);
+const REACT_ERROR_REASON_RE = /^react_error_[1-9]\d{0,3}$/;
+const JS_BUNDLE_SOURCE_RE = /^(?:embedded|ota:[a-f0-9]{32})$/;
+
+export function safeJsErrorComponent(value: unknown): JsErrorComponent | undefined {
+  return typeof value === "string" && JS_ERROR_COMPONENT_SET.has(value)
+    ? (value as JsErrorComponent)
+    : undefined;
+}
+
+export function safeJsErrorReason(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return JS_ERROR_REASON_SET.has(value) || REACT_ERROR_REASON_RE.test(value)
+    ? value
+    : undefined;
+}
+
+export function safeJsErrorBundleSource(value: unknown): string | undefined {
+  return typeof value === "string" && JS_BUNDLE_SOURCE_RE.test(value)
+    ? value
+    : undefined;
+}
 const outcomes = ["applied", "superseded", "failed"];
 const nativeCrashSources = ["exit_info", "uncaught_java"];
 const nativeCrashReasons = [
@@ -139,7 +192,15 @@ export function projectDiagnostic(
       if (kind) fields.kind = kind;
       const name = JS_ERROR_NAMES.find((value) => value === record.name);
       if (name) fields.name = name;
-      if (record.stage === "launch") fields.stage = "launch";
+      if (record.stage === "launch" || record.stage === "runtime") {
+        fields.stage = record.stage;
+      }
+      const component = safeJsErrorComponent(record.component);
+      if (component) fields.component = component;
+      const reason = safeJsErrorReason(record.reason);
+      if (reason) fields.reason = reason;
+      const source = safeJsErrorBundleSource(record.source);
+      if (source) fields.source = source;
       for (const key of JS_ERROR_FRAME_KEYS)
         if (boundedNumber(record[key])) fields[key] = record[key];
     }
@@ -177,6 +238,15 @@ export function projectDiagnostic(
         const header = typeof record.trace === "string" && /^(?:Authorization:|\[redacted credential header\])/i.test(record.trace);
         fields.trace = header ? "[redacted credential header]\n" + trace : trace;
       }
+    }
+  }
+  if (event === "foreground activity held" || event === "foreground activity read failed") {
+    const data = args[1];
+    if (data && typeof data === "object") {
+      const record = data as Record<string, unknown>;
+      if (typeof record.reason === "string" && foregroundActivityReasons.includes(record.reason))
+        fields.reason = record.reason;
+      if (boundedNumber(record.count)) fields.count = record.count;
     }
   }
   if (event === "device-link online" || event === "network probe timed out") {

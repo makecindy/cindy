@@ -29,6 +29,8 @@ export interface IncomingMigration {
     autoContinue?: true;
     prompt?: string;
     accepting?: string;
+    images?: import('./taskImageCore.js').TaskImageProof;
+    repository?: import('./copyReceiptCore.js').RepositoryProof;
   };
   commitWriter?: { pid: number; nonce: string };
   workingDir: string;

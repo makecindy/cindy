@@ -226,6 +226,23 @@ describe('Android home drawer window and close lifecycle', () => {
     expect(container.querySelector('[data-testid="home.chromeDrawer"]')).not.toBeNull();
   });
 
+  it.each(['ios', 'android'] as const)('animates back in when a delayed exit completion and a reopen commit together on %s', platform => {
+    h.platform.OS = platform;
+    const props = drawerProps();
+    act(() => root.render(<HomeChromeDrawer {...props} />));
+    act(() => h.panelLayout!());
+    act(() => root.render(<HomeChromeDrawer {...props} open={false} />));
+    const panel = container.querySelector('[data-testid="home.chromeMenu.panel"]');
+    act(() => {
+      h.timing.splice(0).forEach(done => done(true));
+      root.render(<HomeChromeDrawer {...props} />);
+    });
+    expect(container.querySelector('[data-testid="home.chromeMenu.panel"]')).toBe(panel);
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')!.getAttribute('data-pointer-events')).toBe('auto');
+    expect(h.startSpring.mock.calls).toEqual([[1], [1]]);
+    expect(props.onClosed).not.toHaveBeenCalled();
+  });
+
   it('keeps iOS on the FullWindowOverlay window with no Modal', async () => {
     h.platform.OS = 'ios';
     await act(async () => root.render(<HomeChromeDrawer {...drawerProps()} />));

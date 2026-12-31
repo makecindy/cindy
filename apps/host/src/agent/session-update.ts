@@ -9,6 +9,7 @@ import { inboxHandledWhere, validateInboxHandledPatch } from '../../../desktop/s
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { assertGenericSessionLifecycleAllowed } from '../../../desktop/src/main/localDb/archivedTaskRestore.js';
+import { legacyTitleRepeatsInput, type RemoteTitle } from '../../../desktop/src/main/localDb/remoteTitleCore.ts';
 import { assertTaskNotBusyForArchive } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { assertSessionContextWindowBudgetPatch } from '../../../desktop/src/main/localDb/sessionContextWindowBudgetPatch.js';
 import { isSessionSettingsOnlyPatch } from '../../../desktop/src/main/localDb/sessionSettingsOnlyPatch.ts';
@@ -25,6 +26,7 @@ import {
   type SessionWorktreeBindingLookup,
 } from '../../../desktop/src/main/localDb/ipc/sessionWorkingDirMove.ts';
 import { explicitPorts } from './explicit-ports.ts';
+import { assertRequestCurrent } from './profile-hold.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 
@@ -39,6 +41,12 @@ function logDeleteCleanupFailure(sessionId: string, error: unknown): void {
   const candidate = utilTypes.isNativeError(error) ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
   const code = typeof candidate === 'string' && DELETE_CLEANUP_ERROR_CODES.has(candidate) ? candidate : 'UNKNOWN';
   log.warn('committed task deletion cleanup failed', { sessionId, code });
+}
+
+export interface SessionUpdateOptions {
+  deleteTarget?: 'side-chat' | 'task';
+  markHandledSilent?: boolean;
+  remoteTitle?: RemoteTitle;
 }
 
 const UPDATABLE_FIELDS = new Set(['title', 'status', 'pinnedAt', 'notificationsMuted', 'model', 'providerId', 'contextWindowBudget',
@@ -58,7 +66,7 @@ export function createHostSessionUpdate(deps: {
   isBusyForArchive(sessionId: string): boolean;
   persistSessionFields(sessionId: string, patch: Record<string, unknown>): Promise<void>;
   publish(event: Record<string, unknown>): void;
-  restoreTaskToActive(sessionId: string, options?: { publish?: boolean }): Promise<void>;
+  restoreTaskToActive(sessionId: string, options?: { publish?: boolean; assertAdmitted?: () => void }): Promise<void>;
   onSoftDelete?(sessionId: string, owner: CurrentDbClientSnapshot): Promise<void>;
   onManualTitleWrite?(sessionId: string): void;
   onPinned(sessionId: string): void;
@@ -71,7 +79,7 @@ export function createHostSessionUpdate(deps: {
   };
 }) {
   const applyUpdate = async (sessionId: string, patch: Record<string, unknown>, fields: string[], dbClient: DbClient, deletedIds: string[], assertWriteAllowed: () => void,
-    assertOwnerCurrent: () => void, options?: { deleteTarget?: 'side-chat' | 'task' }, onWriteDispatched?: () => void) => {
+    assertOwnerCurrent: () => void, options?: SessionUpdateOptions, onWriteDispatched?: () => void) => {
     const db = dbClient.drizzle;
     if (patch.status === 'archived' || patch.status === 'deleted') {
       await assertGenericSessionLifecycleAllowed(db, sessionId);
@@ -146,11 +154,21 @@ export function createHostSessionUpdate(deps: {
       status: undefined,
     } as Parameters<typeof sessionPatchToRow>[0], { bumpUpdatedAt: false });
     if (preserveSshProjectDir) delete setObj.projectDir;
+    if (
+      options?.markHandledSilent === true &&
+      patch.inboxHandled !== undefined &&
+      !(patch.inboxHandled && typeof patch.inboxHandled === 'object')
+    ) {
+      setObj.lastTurnInboxPolicy = 'silent';
+    }
     await relocateClaudeTranscriptsForMove(explicitPorts<Parameters<typeof relocateClaudeTranscriptsForMove>[0]>({
       sid: sessionId, p: patch, beforeMove,
       moveGuard: undefined,
       dbClient, setObj,
     }));
+    const remoteTitle = typeof patch.title === 'string' ? options?.remoteTitle : undefined;
+    const titleRepeatsInput = remoteTitle !== undefined
+      && (remoteTitle.repeatsInput ?? await legacyTitleRepeatsInput(dbClient, sessionId, String(patch.title)));
     const update: Record<string, unknown> = { ...(isSettingsOnly || terminal ? {} : { updatedAt: Date.now() }), ...setObj };
     if (typeof patch.title === 'string') {
       update.title = patch.title;
@@ -180,10 +198,11 @@ export function createHostSessionUpdate(deps: {
       const result = await statement.run();
       if (result.changes === 0) throwIpcError('PRECONDITION_FAILED', 'Inbox activity changed before completion');
     } else if (Object.keys(update).length > 0) {
+      assertWriteAllowed();
       if (typeof update.title === 'string') deps.onManualTitleWrite?.(sessionId);
       await db.update(sessionTable).set(update).where(eq(sessionTable.id, sessionId));
     }
-    if (patch.status === 'active') await deps.restoreTaskToActive(sessionId, { publish: false });
+    if (patch.status === 'active') await deps.restoreTaskToActive(sessionId, { publish: false, assertAdmitted: assertWriteAllowed });
     const rows = await db.select().from(sessionTable)
       .where(eq(sessionTable.id, sessionId)).limit(1);
     const row = rows[0];
@@ -211,13 +230,22 @@ export function createHostSessionUpdate(deps: {
       ? { ...fieldPatch, projectDir: row.projectDir }
       : fieldPatch;
     const result = sessionToCamel({ ...row, messageCount: 0 });
-    const handled = inboxHandled !== undefined ? { inboxHandledAt: result.inboxHandledAt } : {};
+    const handled = inboxHandled !== undefined
+      ? {
+          inboxHandledAt: result.inboxHandledAt,
+          ...(setObj.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: result.lastTurnInboxPolicy } : {}),
+        }
+      : {};
     const snooze = patch.snoozedUntil !== undefined || patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
       ? { snoozedUntil: result.snoozedUntil, snoozedAt: result.snoozedAt } : {};
     const archive = patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
-      ? { archivedAt: result.archivedAt } : {};
+      ? {
+          archivedAt: result.archivedAt,
+          ...(patch.status === 'active' ? { lastTurnInboxPolicy: result.lastTurnInboxPolicy } : {}),
+        } : {};
     const clearedSummary = patch.pinnedAt === null ? { summary: null } : {};
-    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive, ...handled }, status: row.status });
+    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive, ...handled }, status: row.status,
+      ...(titleRepeatsInput && { titleRepeatsInput }) });
     if (patch.pinnedAt !== undefined && row.pinnedAt !== null) {
       try { deps.onPinned(sessionId); }
       catch (error) { console.warn('[sessions] pinned summary trigger failed', { sessionId, error: error instanceof Error ? error.message : String(error) }); }
@@ -233,7 +261,7 @@ export function createHostSessionUpdate(deps: {
     }
     return { ...result, ...(routeChange ? { runtimeSelection } : {}) };
   };
-  return async (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task' },
+  return async (sessionId: string, patch: Record<string, unknown>, options?: SessionUpdateOptions,
     assertWriteAllowed?: () => void, onWriteDispatched?: () => void) => {
     if (options?.deleteTarget !== undefined && ((options.deleteTarget !== 'side-chat' && options.deleteTarget !== 'task') || patch.status !== 'deleted')) {
       throwIpcError('INVALID_PARAMS', 'deleteTarget requires status deleted');
@@ -262,6 +290,7 @@ export function createHostSessionUpdate(deps: {
     };
     const assertCurrent = () => {
       assertOwnerCurrent();
+      assertRequestCurrent();
       assertWriteAllowed?.();
       assertDeleteAccess?.();
     };

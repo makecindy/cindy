@@ -442,6 +442,28 @@ test('ad-hoc case discovery keeps a later default paired with its rendered conte
   }
 });
 
+test('multi-page checks preserve page and theme order without retaining bundles on the plan', async () => {
+  const options = parseOptions(['--theme', 'all', '--output', dir]);
+  const pages = [];
+  for (const name of ['first', 'second']) {
+    const file = await entry(name, `mountPage({ render: () => <main>${name}</main> });`);
+    const definition = { ...adhocPage(file), name };
+    definition.check = async (page) => {
+      assert.equal(await page.locator('main').textContent(), name);
+      assert.ok(pages.every(item => !Object.hasOwn(item, 'bundles')));
+    };
+    pages.push({ definition, variants: variantsFor(definition, options) });
+  }
+  const summary = await runPlan({ pages }, options);
+  assert.equal(summary.status, 'passed', JSON.stringify([summary.errors, summary.variants.map(v => v.errors)]));
+  assert.deepEqual(summary.pages.map(page => page.name), ['first', 'second']);
+  assert.deepEqual(summary.variants.map(v => [v.page, v.theme]), [
+    ['first', 'light'], ['first', 'dark'], ['second', 'light'], ['second', 'dark'],
+  ]);
+  assert.ok(summary.variants.every(v => v.screenshots.length > 0));
+  assert.ok(summary.cleanup.runtimeClosed && summary.cleanup.scratchRemoved);
+});
+
 test('late ad-hoc case discovery preserves the theme after a failed start', async () => {
   const file = await entry(
     'late-discovery',
@@ -462,6 +484,43 @@ test('late ad-hoc case discovery preserves the theme after a failed start', asyn
   );
   assert.match(summary.variants[0].errors.join('\n'), /light startup failed/);
   assert.equal(summary.variants[1].screenshots[0], `${dark}/initial.png`);
+});
+
+test('Electron uses an isolated home alongside its profile until the run finishes', async (t) => {
+  const file = await entry('isolated-home', 'mountPage({ render: () => <div>Ready</div> });');
+  const options = parseOptions(['--entry', file, '--engine', 'electron', '--output', dir]);
+  const definition = adhocPage(file);
+  const launch = _electron.launch.bind(_electron);
+  let runtime, home, profile;
+  t.mock.method(_electron, 'launch', async (launchOptions) => {
+    const { env } = launchOptions;
+    home = env.HOME;
+    profile = env.CINDY_UI_PROFILE;
+    assert.equal(home, path.join(path.dirname(profile), 'home'));
+    assert.deepEqual(await readdir(home), []);
+    assert.equal(existsSync(profile), false);
+    assert.equal(existsSync(env.CINDY_UI_BUNDLE_DIR), false);
+    runtime = await launch(launchOptions);
+    return runtime;
+  });
+  definition.check = async () => {
+    const paths = await runtime.evaluate(({ app }) => ({
+      home: process.env.HOME,
+      userData: app.getPath('userData'),
+      sessionData: app.getPath('sessionData'),
+    }));
+    assert.deepEqual(paths, { home, userData: profile, sessionData: profile });
+    await writeFile(path.join(home, 'sentinel'), 'child', { flag: 'wx' });
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify([summary.errors, summary.variants]));
+  assert.equal(summary.cleanup.runtimeClosed, true);
+  assert.equal(summary.cleanup.scratchRemoved, true);
+  assert.equal(existsSync(home), false);
+  assert.equal(existsSync(profile), false);
 });
 
 test('captures exact viewports and overviews in a hidden Electron window', async (t) => {

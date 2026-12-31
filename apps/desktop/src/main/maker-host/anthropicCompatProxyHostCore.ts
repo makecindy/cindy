@@ -1,5 +1,6 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { bindHttpModelRequest, observeClaudeModelResponse } from './model-request-usage.js';
+import { captureClaudeRequestStartedAt, createUsagePricingObserver } from './model-usage-pricing.js';
 
 import { getSessionSubscriptionAccount } from '../subscription-accounts/session.js';
 import {
@@ -28,15 +29,17 @@ import {
   stripEncryptedContentFromBody,
   stripNonAnthropicFields,
   stripToolUseProviderSpecificFields,
+  stripUnparsedToolInput,
   type ProxyHandle,
   type RequestTransformCtx,
+  type ResponseObserver,
   type RoutingDecision,
   type RoutingTransform,
 } from '@cindy/anthropic-compat-proxy';
 
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, anthropicCatalogModelIds, isAnthropicWireModel } from './claude-gateway-config.js';
 import { getActiveCatalog } from './active-catalog.js';
-import { providerModelRecord, modelWithInterface, type Provider } from '@cindy/model-providers';
+import { providerModelRecord, modelWithInterface, type Provider, type ProviderModelRecord } from '@cindy/model-providers';
 import { invocationModelRecord, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { createClaudeProviderBridge } from './claude-provider-bridge.js';
 import { withCopilotModelForwardHeaders } from './copilot-account-url.js';
@@ -109,6 +112,7 @@ import {
   createClaudeFastModeResponseObserver,
 } from './claude-fast-mode-log.js';
 import {
+  claudeSubagentUsageBridge,
   createClaudeSubagentUsageRequestTransform,
   createClaudeSubagentUsageResponseObserver,
 } from './claude-subagent-usage-bridge.js';
@@ -149,6 +153,24 @@ export interface AnthropicCompatProxyHostPorts {
   authorizeInbound?: import('@cindy/anthropic-compat-proxy').ProxyOptions['authorizeInbound'];
 }
 
+function omitProviderModelReasoning(row: ProviderModelRecord): ProviderModelRecord {
+  if (row.reasoning && row.execution.pi.compat?.requiresReasoningContentOnAssistantMessages === true) {
+    return {
+      ...row,
+      efforts: [],
+      defaultEffort: null,
+      execution: {
+        pi: {
+          ...row.execution.pi,
+          thinkingLevelMap: { ...row.execution.pi.thinkingLevelMap, off: null },
+          compat: { ...row.execution.pi.compat, thinkingFormat: 'openai', supportsReasoningEffort: false },
+        },
+      },
+    };
+  }
+  return { ...row, reasoning: false, efforts: [], defaultEffort: null };
+}
+
 export function createAnthropicCompatProxyHost(ports: AnthropicCompatProxyHostPorts) {
 const imagePreprocessor = createInlineImagePreprocessor();
 const { createAttachmentRecovery, createRequestSizeController, outboundFetch, isOpenAiSubscriptionProviderId, createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSocketTransforms, isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId, getPiNativeSubscriptionHandler, getResponsesBridgeHandler, subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy, resolveDesktopOutboundProxy, claudeUpstreamEndpoint, readSilentEncryptedRetrySettings } = ports;
@@ -160,6 +182,7 @@ let _startPromise: Promise<void> | null = null;
 let _stopPromise: Promise<void> | null = null;
 let _disposeGeneration = 0;
 const requestSizeProviders = new WeakMap<Readonly<Record<string, string>>, string>();
+const claudeRequestDispatchedAt = new WeakMap<Readonly<Record<string, string>>, number>();
 
 let _readGatewayKey: () => string | null = () => null;
 
@@ -177,7 +200,10 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
     const base = route.upstreamOverride ?? routing.upstream;
     const protocol = routing.wireProtocol === 'openai-responses' ? 'openai-responses' : 'openai-chat';
     const requestPath = routing.requestPath ?? (protocol === 'openai-chat' ? '/chat/completions' : '/responses');
-    const row = nativeRow ?? providerModelRecord(model.id, base, protocol);
+    const rawRow = nativeRow ?? providerModelRecord(model.id, base, protocol);
+    const row = !nativeRow && rawRow && model.reasoningOverride === 'omit'
+      ? omitProviderModelReasoning(rawRow)
+      : rawRow;
     const thinkingFormat = row?.execution.pi.compat?.thinkingFormat;
     const handler = createClaudeProviderBridge({
       url: `${base.replace(/\/+$/, '')}/${requestPath.replace(/^\/+/, '')}`,
@@ -189,10 +215,12 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
       ...(row && (protocol === 'openai-chat' || model.api) ? { model: row, nativeUpstream: base } : {}),
       capabilities: {
         ...(model.supportsImageInput ? { imageInput: 'image_url' as const } : {}),
-        reasoningField: thinkingFormat === 'qwen' ? 'enable_thinking'
+        reasoningField: model.reasoningOverride === 'omit' ? 'none'
+          : thinkingFormat === 'qwen' ? 'enable_thinking'
           : thinkingFormat === 'zai' ? 'thinking.type' : 'reasoning_effort',
       },
       fetchImpl: outboundFetch,
+      onDiagnostic: diagnostic => log.warn('Claude provider bridge diagnostic', diagnostic),
     });
     return { ...route, localHandler: args => handler.handle({ ...args,
       ...(routing.modelInterface && isPlainObject(args.parsedBody) ? { parsedBody: { ...args.parsedBody, model: routing.modelInterface.wireModelId } } : {}),
@@ -783,8 +811,10 @@ function createModelRoutingTransform(): RoutingTransform {
       fastIdentities.set(ctx.headers, { sessionId, providerId: bridgeProviderId });
       const denied = authorizeClaudeRoute(bridgeProviderId, bridgedSubscriptionModel(wireModel));
       if (denied) return denied;
-      const bridgeHandler = getResponsesBridgeHandler((isOpenAiSubscriptionProviderId(selectedProviderId) || isXaiSubscriptionProviderId(selectedProviderId)) ? selectedProviderId! : undefined,
-        bridgeProviderId === 'openai' ? getSessionSubscriptionAccount(sessionId) : undefined);
+      const bridgeHandler = getResponsesBridgeHandler(
+        bridgeProviderId ?? undefined,
+        isOpenAiSubscriptionProviderId(bridgeProviderId) ? getSessionSubscriptionAccount(sessionId) : undefined,
+      );
       if (!bridgeHandler) {
         if (isExclusiveXaiModelId(wireModel)) {
           log.warn('exclusive xAI model but responses handler unavailable; refusing default gateway', {
@@ -1005,12 +1035,41 @@ function createModelRoutingTransform(): RoutingTransform {
     };
     const finalize = (resolved: RoutingDecision | null): RoutingDecision | null | Promise<RoutingDecision | null> => {
       if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
+      const headersKey = ctx.headers;
+      const stampDispatch = () => {
+        const now = Date.now();
+        claudeRequestDispatchedAt.set(headersKey, now);
+        claudeSubagentUsageBridge.markDispatched(ctx.reqId, now);
+      };
       requestSizeProviders.set(ctx.headers, fastIdentities.get(ctx.headers)?.providerId ?? 'xd');
       resolved = withSubscriptionFastRequestPolicy(resolved, fastIdentities.get(ctx.headers) ?? {}, ctx);
-      const finish = (decision: RoutingDecision | null) => withOwnerBoundaryDispatchGate(
-        refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(decision)), ctx),
-        ctx,
-      );
+      if (resolved?.localHandler) {
+        const innerLocalHandler = resolved.localHandler;
+        resolved = {
+          ...resolved,
+          localHandler: (args) => {
+            stampDispatch();
+            return innerLocalHandler(args);
+          },
+        };
+      }
+      const finish = (decision: RoutingDecision | null): RoutingDecision | null => {
+        const gated = withOwnerBoundaryDispatchGate(
+          refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(decision)), ctx),
+          ctx,
+        );
+        stampDispatch();
+        if (!gated || gated.localHandler || !gated.transformRequestBody) return gated;
+        const prevTransform = gated.transformRequestBody;
+        return {
+          ...gated,
+          transformRequestBody: async (raw, transformCtx) => {
+            const result = await prevTransform(raw, transformCtx);
+            stampDispatch();
+            return result;
+          },
+        };
+      };
       const runtimePluginIdentity = runtimePluginIdentities.get(ctx.headers);
       const policy = ports.withRuntimeModelRequestPolicy;
       if (!policy || !runtimePluginIdentity) return finish(resolved);
@@ -1078,6 +1137,36 @@ async function ensureAnthropicCompatProxyReady(): Promise<void> {
 
 async function startAnthropicCompatProxy(generation: number): Promise<void> {
   try {
+    const observeClaudeRequestDispatchTimestamp: ResponseObserver = (ctx) => {
+      const startedAt = claudeRequestDispatchedAt.get(ctx.requestHeaders);
+      claudeRequestDispatchedAt.delete(ctx.requestHeaders);
+      if (startedAt === undefined || ctx.status < 200 || ctx.status >= 300) return null;
+      const sdkSessionId = ctx.requestHeaders['x-claude-code-session-id'];
+      const sessionId = sdkSessionId ? observeCcSessionId(sdkSessionId) : null;
+      if (!sessionId) return null;
+      let recorded = false;
+      return createUsagePricingObserver(
+        ctx.responseHeaders['content-type'] ?? '',
+        (value) => {
+          if (recorded || !value || typeof value !== 'object') return;
+          const event = value as Record<string, unknown>;
+          const rawId =
+            event.type === 'message_start' && event.message && typeof event.message === 'object'
+              ? (event.message as Record<string, unknown>).id
+              : event.id;
+          if (
+            typeof rawId === 'string' &&
+            rawId.trim() &&
+            (!event.type || event.type === 'message_start' || event.type === 'message')
+          ) {
+            recorded = true;
+            captureClaudeRequestStartedAt(sessionId, rawId.trim(), startedAt);
+          }
+        },
+        ctx.responseHeaders['content-encoding'] ?? '',
+        'id',
+      );
+    };
     const handle = await createAnthropicCompatProxy({
       upstream: () => claudeUpstreamEndpoint(),
       ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
@@ -1107,10 +1196,18 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         return (session ? getSessionProvider(session) : null) ?? 'xd';
       }),
       routingTransform: createModelRoutingTransform(),
-      revalidateBeforeDispatch: (_decision, ctx) =>
-        ownerBoundDispatchUnsafe(ctx) ? ownerBoundaryPendingRoute() : null,
+      revalidateBeforeDispatch: (_decision, ctx) => {
+        if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
+        if (ctx) {
+          const now = Date.now();
+          claudeRequestDispatchedAt.set(ctx.headers, now);
+          claudeSubagentUsageBridge.markDispatched(ctx.reqId, now);
+        }
+        return null;
+      },
       responseObserver: composeResponseObservers(
         observeClaudeModelResponse,
+        observeClaudeRequestDispatchTimestamp,
         createClaudeSubagentUsageResponseObserver(),
         createClaudeFastModeResponseObserver(log),
         createClaudeRateLimitHeadersObserver(),
@@ -1151,7 +1248,10 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           },
         }),
       ),
-      localResponseObserver: observeClaudeModelResponse,
+      localResponseObserver: composeResponseObservers(
+        observeClaudeModelResponse,
+        observeClaudeRequestDispatchTimestamp,
+      ),
       transformRequest: [
         createPiResponsesVerbosityTransform(getPiProxySessionProvider),
         createClaudeSubagentUsageRequestTransform(),
@@ -1176,6 +1276,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           enabled: () => true,
           strip: stripEmptyAssistantMessagesFromBody,
         }),
+        stripUnparsedToolInput,
         repairToolExchangeAdjacency,
         dedupeDuplicateToolUseIds,
         stripToolUseProviderSpecificFields,

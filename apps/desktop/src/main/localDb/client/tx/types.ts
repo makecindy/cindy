@@ -1,4 +1,5 @@
 import type { ReviewStartReceipt, ReviewStartTransaction } from '../../worker/opHandlers/reviewStartReceiptTx.js';
+import type { OrcaPeerCollabTxArgs, OrcaPeerCollabTxResult } from '../../worker/opHandlers/orcaPeerCollabTx.js';
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
@@ -40,6 +41,7 @@ export type DbTxName =
   | 'orca.cancelStaleTeams'
   | 'orca.archiveWorkersByTeam'
   | 'orca.reconcileInactiveTeamWorkersForLead'
+  | 'orcaPeerCollab.tx'
   | 'sessions.renameTitles'
   | 'sessions.setStatus'
   | 'sessions.setTerminalStatus'
@@ -48,6 +50,7 @@ export type DbTxName =
   | 'projectAliases.replaceIdentity'
   | 'toolResults.compactSession'
   | 'session.agentSwitchFallback'
+  | 'session.agentSwitchWithBoundary'
   | 'context.rebuild'
   | 'goal.edit'
   | 'message.insert'
@@ -150,6 +153,7 @@ export interface SessionTreeRehydrateArgs {
 }
 
 export interface ForkSessionArgs {
+  copyDeletedUserHeads?: boolean;
   sourceAnchorClientId?: string;
   sourceMessagesDigest?: string;
   sourceSessionId: string;
@@ -213,6 +217,7 @@ export interface EmbeddingCommitArgs {
 }
 
 export interface EmbeddingRecordFailuresArgs {
+  offline?: boolean;
   jobs: Array<{ rowid: number; attempts: number }>;
   errMsg: string;
   now: number;
@@ -366,6 +371,12 @@ export interface SessionAgentSwitchFallbackArgs {
   updatedAt: number;
 }
 
+export interface SessionAgentSwitchWithBoundaryArgs {
+  sessionId: string;
+  row: { sql: string; params: unknown[] };
+  boundary: { id: string; clientId: string; content: string; createdAt: number };
+}
+
 export interface ContextRebuildArgs {
   manualAcp?: { sdkSessionId: string | null };
   sessionId: string;
@@ -376,6 +387,13 @@ export interface ContextRebuildArgs {
   updatedAt: number;
   expectedClearedAt?: number | null;
   expectedSdkSessionId?: string;
+  restoredModelRoute?: {
+    from: string;
+    to: string;
+    agentKind: 'cc' | 'codex' | 'pi';
+    model: string;
+    providerId: string;
+  };
   replacementRoute?: {
     expectedSdkSessionId: string;
     model: string;
@@ -411,6 +429,7 @@ export interface MessageUpdateContentArgs {
   sessionId: string;
   clientId: string;
   content: string;
+  unlessRewound?: boolean;
 }
 
 export interface MessageLeaseMutateArgs {
@@ -428,6 +447,7 @@ export interface MessageRewindUserAfterClearArgs {
   clientId: string;
   rewoundAt: number;
   discard?: boolean;
+  onlySteerUuid?: string;
 }
 
 export interface MessagePurgeRewoundSchedulerPromptsArgs {
@@ -561,6 +581,7 @@ export interface SessionImportShareMessageRow {
 }
 
 export interface SessionImportShareArgs {
+  taskImages?: import('../../worker/opHandlers/taskImageRefsCore.js').TaskImageRef[];
   session: SessionImportShareSessionRow;
   messages: SessionImportShareMessageRow[];
   replaceSessions?: Array<{ id: string; status: 'active' | 'archived' }>;
@@ -1217,12 +1238,16 @@ export interface WechatRecordOutboxFailureArgs {
   nextRetryAt: number;
   terminal: boolean;
   errorCode: string;
+  now?: number;
+  fromPending?: boolean;
+  terminalIfBlocking?: { now: number; contextNonce?: string };
 }
 
 export interface WechatRecordOutboxFailureResult {
   changed: boolean;
   taskId: string | null;
   taskFailed: boolean;
+  retryWithFreshContext?: boolean;
 }
 
 export interface WechatStopAllArgs {
@@ -1279,6 +1304,8 @@ export interface WechatPromoteTaskAttachmentsResult {
 
 export const WECHAT_CONTEXT_BATCH_SIZE = 100;
 export const WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL = "('pending', 'sending')";
+export const WECHAT_OUTBOX_ATTEMPT_LIMIT = 8;
+export const WECHAT_OUTBOX_AGE_LIMIT_MS = 60 * 60_000;
 
 export interface WechatRefreshOutboxContextsArgs {
   bindingEpoch: string;
@@ -1341,6 +1368,12 @@ export type SkillUsageApplyMutationArgs =
       }>;
     }
   | { kind: 'deleteBefore'; analyzerVersion: string; recentSince: number }
+  | {
+      kind: 'carryForward';
+      fromVersion: string;
+      toVersion: string;
+      rawFilePaths: readonly string[];
+    }
   | { kind: 'promote'; analyzerVersion: string };
 
 export interface MediaSpendArgs {
@@ -1395,11 +1428,13 @@ export type DbTxArgsByName = {
   'projectAliases.replaceIdentity': ProjectAliasesReplaceIdentityArgs;
   'toolResults.compactSession': CompactSessionToolResultsArgs;
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
+  'session.agentSwitchWithBoundary': SessionAgentSwitchWithBoundaryArgs;
   'context.rebuild': ContextRebuildArgs;
   'goal.edit': import('../../worker/opHandlers/goalEditTx.js').GoalEditArgs;
   'message.insert': MessageInsertArgs;
   'message.updateContent': MessageUpdateContentArgs;
   'reviewStart.receipt': ReviewStartTransaction;
+  'orcaPeerCollab.tx': OrcaPeerCollabTxArgs;
   'message.leaseMutate': MessageLeaseMutateArgs;
   'message.rewindUserAfterClear': MessageRewindUserAfterClearArgs;
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
@@ -1522,11 +1557,13 @@ export type DbTxResultByName = {
   } | null;
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
+  'session.agentSwitchWithBoundary': undefined;
   'context.rebuild': { updatedAt: number; reused?: true } | undefined;
   'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };
   'reviewStart.receipt': ReviewStartReceipt | null;
+  'orcaPeerCollab.tx': OrcaPeerCollabTxResult;
   'message.leaseMutate': { changes: number };
   'message.rewindUserAfterClear': { changes: number };
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
@@ -1550,7 +1587,7 @@ export type DbTxResultByName = {
   'bots.deleteProfile': BotsDeleteProfileResult;
   'bots.prepareProfileDeletion': undefined;
   'bots.reconcileLanePermission': { mode: string | null; changed: boolean; canonicalSessionId?: string };
-  'bots.persistSessionPermission': { updated: boolean };
+  'bots.persistSessionPermission': { updated: boolean; changedBotId?: string };
   'bots.createGroupLane': BotGroupsCreateLaneResult;
   'bots.createChannelLane': BotGroupsCreateLaneResult;
   'bots.createThreadLane': BotGroupsCreateLaneResult & { anchorCreated?: boolean };
@@ -1615,6 +1652,7 @@ export type SessionImportTransactionArgs =
         mode: 'native' | 'handoff';
         originalCwd: string | null;
         requestId: string | null;
+        replaceInterrupted?: boolean;
       };
     }
   | {
@@ -1640,7 +1678,13 @@ export type SessionImportTransactionArgs =
       mode?: 'native' | 'handoff';
       issue: string | null;
       unhide: boolean;
-      sessionPatch?: { sdkSessionId?: string | null; workingDir?: string };
+      source?: string;
+      sessionPatch?: {
+        sdkSessionId?: string | null;
+        workingDir?: string;
+        workspaceKind?: 'project' | 'dialogue';
+        onlyIfHidden?: boolean;
+      };
       marker?: { id: string; clientId: string; content: string; createdAt: number };
     }
   | { action: 'adopt'; sessionId: string; source: string; sourceSessionId: string; now: number }

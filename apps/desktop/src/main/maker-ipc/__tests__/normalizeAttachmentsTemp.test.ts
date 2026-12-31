@@ -236,7 +236,7 @@ describe('inline attachment temporary files', () => {
     await fs.writeFile(localPath, 'fixture');
     await fs.unlink(localPath);
     await expect(materializeQueuedOssAttachmentsDeferred('local', item)).rejects.toMatchObject({
-      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed',
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (source_unavailable)',
     });
     await expect(materializeQueuedOssAttachmentsDeferred('local', { text: localPath })).resolves.toEqual({ item: { text: localPath } });
     await fs.writeFile(localPath, 'repaired');
@@ -281,7 +281,7 @@ describe('inline attachment temporary files', () => {
     try {
       for (const request of [
         () => normalizeUserMessage('task', { type: 'user', content: [file] }),
-        () => materializeQueuedOssAttachmentsDeferred('task', { files: [file] }),
+        () => materializeQueuedOssAttachmentsDeferred('task', { files: [file] }, { reportMissingSource: true }),
       ]) await expect(request()).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED', message: expect.not.stringContaining(source) });
     } finally { access.mockRestore(); }
   });
@@ -301,6 +301,32 @@ describe('inline attachment temporary files', () => {
     vi.mocked(imageCacheStore.resolveSafe).mockReturnValueOnce({ absPath: path.join(tempRoot.value, 'gone.pdf'), mimeType: 'application/pdf' });
     await expect(normalizeUserMessage('task', input, ACCEPTED_ATTACHMENT_REPLAY)).rejects.toMatchObject(failure);
     await expect(materializeQueuedOssAttachmentsDeferred('task', { text: 'keep', files: [block], autoResume: true })).rejects.toMatchObject(failure);
+  });
+
+  it('reports known missing attachment sources to local Desktop enqueue without returning a path', async () => {
+    sessionRow.mockResolvedValue(local);
+    const cachedUrl = 'cindy-media://blobs/missing.png';
+    vi.mocked(cindyMediaBlobStore.resolveSafe).mockReturnValue({
+      absPath: path.join(tempRoot.value, 'private-cache.png'), mimeType: 'image/png', hash: 'a'.repeat(64),
+    });
+    const options = { reportMissingSource: true };
+    for (const [file, name] of [
+      [{ name: 'sample.png', url: cachedUrl, category: 'image', ext: '.png' }, 'sample.png'],
+      [{ name: 'clipboard.png', path: 'clipboard://unavailable' }, 'clipboard.png'],
+      [{ name: 'C:\\private\\sample.png', url: cachedUrl }, ''],
+    ] as const) {
+      await expect(materializeQueuedOssAttachmentsDeferred('task', { text: 'keep', files: [file] }, options))
+        .rejects.toMatchObject({
+          code: 'ATTACHMENT_SOURCE_UNAVAILABLE',
+          message: `[ATTACHMENT_SOURCE_UNAVAILABLE] ${name}`,
+        });
+    }
+    const inline = { name: 'clipboard.png', path: 'clipboard://available', base64: 'aGk=' };
+    await expect(materializeQueuedOssAttachmentsDeferred('task', { files: [inline] }, options))
+      .resolves.toMatchObject({ item: { files: [inline] } });
+    await expect(materializeQueuedOssAttachmentsDeferred('task', {
+      files: [{ ...inline, url: cachedUrl }],
+    }, options)).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' });
   });
 
   it('keeps a resolved xdt-image URL as the Host-managed image identity', async () => {
@@ -872,5 +898,99 @@ describe('inline attachment temporary files', () => {
     expect(file.startsWith(tempAttachmentRootPath(tempRoot.value) + path.sep)).toBe(true);
     await expect(fs.readFile(file, 'utf8')).resolves.toBe('bytes');
     await cleanupSessionTempAttachments('other-account-session');
+  });
+
+  it('preserves managed xdt-image URL alongside absPath on persisted files for remote SVG and PDF attachments', async () => {
+    const svgPath = path.join(tempRoot.value, 'cached-logo.svg');
+    const pdfPath = path.join(tempRoot.value, 'cached-spec.pdf');
+    const svgUrl = 'xdt-image://sess-svg/046e1625-4f74-4a25-bd0a-e863eea456b0-1798605140059.svg';
+    const pdfUrl = 'xdt-image://sess-svg/11111111-2222-4333-8444-555555555555-1798605140060.pdf';
+    const normalizer = createAttachmentNormalizer({
+      getTempDir: () => tempRoot.value,
+      imageCacheStore: {
+        resolveSafe: (url: string) =>
+          url === svgUrl
+            ? { absPath: svgPath, mimeType: 'application/octet-stream' }
+            : { absPath: pdfPath, mimeType: 'application/octet-stream' },
+        copyFromPath: async ({ originalName }) =>
+          originalName === 'Logo.svg'
+            ? { url: svgUrl, filename: path.basename(svgUrl) }
+            : { url: pdfUrl, filename: path.basename(pdfUrl) },
+        removeFile: async () => {},
+      },
+      cindyMediaBlobStore: {
+        resolveSafe: () => { throw new Error('unexpected blob read'); },
+        mimeForExt: () => null,
+        supportedMime: () => false,
+      },
+      cindyMediaLedger: { removeRefById: async () => 0 },
+      ingestMedia: async () => { throw new Error('unexpected media ingest'); },
+      materializeRemoteAttachment: async (_ref, destination) => {
+        await fs.writeFile(destination, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+      },
+      removeRemote: async () => {},
+      isRemoteAttachmentRef,
+      parseRemoteAttachmentRef,
+    });
+
+    const svgOss = buildAttachmentOssRef({
+      ossKey: 'cindy/device-link/user/logo.svg',
+      mimeType: 'image/svg+xml',
+      originalName: 'Logo.svg',
+    });
+    const pdfOss = buildAttachmentOssRef({
+      ossKey: 'cindy/device-link/user/spec.pdf',
+      mimeType: 'application/pdf',
+      originalName: 'spec.pdf',
+    });
+
+    const direct = await normalizer.materializeDirectSendOssAttachments(
+      'sess-svg',
+      {
+        type: 'user',
+        content: [
+          { type: 'file', path: svgOss, mimeType: 'image/svg+xml', name: 'Logo.svg' },
+          { type: 'file', path: pdfOss, mimeType: 'application/pdf', name: 'spec.pdf' },
+        ],
+      },
+      {
+        persistUserMessage: {
+          content: JSON.stringify({
+            text: 'check attachments',
+            images: [],
+            files: [
+              { name: 'Logo.svg', path: svgOss, mimeType: 'image/svg+xml' },
+              { name: 'spec.pdf', path: pdfOss, mimeType: 'application/pdf' },
+            ],
+          }),
+        },
+      },
+    );
+    const directPersisted = (
+      direct.sendOpts as { persistUserMessage?: { content?: string } } | undefined
+    )?.persistUserMessage?.content;
+    const parsedDirect = JSON.parse(directPersisted!) as {
+      files: Array<{ name: string; path: string; url?: string }>;
+    };
+    expect(parsedDirect.files).toEqual([
+      { name: 'Logo.svg', path: svgPath, url: svgUrl, mimeType: 'image/svg+xml' },
+      { name: 'spec.pdf', path: pdfPath, url: pdfUrl, mimeType: 'application/pdf' },
+    ]);
+
+    const queued = await normalizer.materializeQueuedOssAttachmentsDeferred('sess-svg', {
+      files: [{ category: 'file', name: 'Logo.svg', path: svgOss, mimeType: 'image/svg+xml' }],
+      persistedContent: JSON.stringify({
+        text: 'queued svg',
+        images: [],
+        files: [{ name: 'Logo.svg', path: svgOss, mimeType: 'image/svg+xml' }],
+      }),
+    });
+    const queuedPersisted = (queued.item as { persistedContent?: string }).persistedContent;
+    const parsedQueued = JSON.parse(queuedPersisted!) as {
+      files: Array<{ name: string; path: string; url?: string }>;
+    };
+    expect(parsedQueued.files).toEqual([
+      { name: 'Logo.svg', path: svgPath, url: svgUrl, mimeType: 'image/svg+xml' },
+    ]);
   });
 });

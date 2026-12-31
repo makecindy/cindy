@@ -66,6 +66,11 @@ const localSkills = ['gamma', 'delta'].map(name => ({ name, version: null, enabl
 const installedFile = path.join(account, 'installed.json');
 const installedList = (): { name: string; local: boolean }[] =>
   fs.existsSync(installedFile) ? JSON.parse(fs.readFileSync(installedFile, 'utf8')) : [];
+async function findSkill(name: string) {
+  const entry = installedList().find(item => item.name === name);
+  return entry ? { absolutePath: path.join(account, name), version: entry.local ? null : '1',
+    catalogScope: entry.local ? null : 'market' as const, enabled: true } : null;
+}
 const install = (name: string, local: boolean) => {
   log(name);
   fs.writeFileSync(installedFile, JSON.stringify([...installedList(), { name, local }]));
@@ -121,11 +126,7 @@ const makeService = (executionWriter: () => void) => createSetupMigrationService
   apply: {
     marketNames: unused, addMarketSource: unused, pluginDetail: unused, installPlugin: unused,
     findGhost: () => null, setPluginEnabled: unused, setSkillEnabled: unused, pluginSetupMissing: unused,
-    async findSkill(name) {
-      const entry = installedList().find(item => item.name === name);
-      return entry ? { absolutePath: path.join(account, name), version: entry.local ? null : '1',
-        catalogScope: entry.local ? null : 'market' as const, enabled: true } : null;
-    },
+    findSkill,
     async installSkill(name, _scope, guard) {
       assert.ok(guard);
       if (pause) {
@@ -200,7 +201,7 @@ async function handle(command: Command): Promise<unknown> {
       windowOpen = true;
       handoff = createSetupWindowHandoff({
         fence, binding: command.binding,
-        request: { planId: command.planId, deviceId: 'peer', name: 'Other', keys: [command.key], continues: false,
+        request: { planId: command.planId, deviceId: 'peer', name: 'Other', keys: [command.key], approvedPlugins: [], transferKeys: [], continues: false,
           snapshot: snapshot({ skills: localSkills, transfer: 2 }) },
         deferToDesktop: () => assert.fail('A local Skill is never deferred'),
         current: () => { if (!windowOpen) throw Object.assign(new Error('Window closed'), { code: 'SETUP_PLAN_EXPIRED' }); },
@@ -222,7 +223,7 @@ async function handle(command: Command): Promise<unknown> {
         root: account, profile: captureProfileDirectory(account).identity, binding: command.binding,
         planId: command.planId, senderId: 1, admission,
         retain(retire) { retained = retire; },
-        service: makeService,
+        service: makeService, findSkill,
         window: op => new Promise((resolve, reject) => {
           const seq = ++windowSeq;
           windowReplies.set(seq, reply => reply.ok ? resolve(reply.value as Record<string, unknown>)

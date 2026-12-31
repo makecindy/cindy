@@ -30,6 +30,10 @@ const log = createLogger('analytics-settings');
 
 let suspended = false;
 let native: ReturnType<typeof createAnalyticsTransfer> | undefined;
+export function isAnalyticsPreferenceWritePending(): boolean {
+  return native?.busy() === true;
+}
+
 export async function invokeAnalyticsPreference(...args: Parameters<ReturnType<typeof createAnalyticsTransfer>['write']>) {
   if (!native || suspended) throwIpcError('PRECONDITION_FAILED', 'Statistics service unavailable');
   return native.write(...args);
@@ -56,6 +60,7 @@ export async function invokeHostConsent(channel: ConsentChannel, send: ReturnTyp
   };
   const first = channel === 'analytics:consent-accept' && !readAnalyticsSettings().privacyConsentAccepted;
   accepting = true;
+  native?.pauseReconcile();
   try {
     const check = await send(body => { current(); return invoke(body); });
     check();
@@ -68,6 +73,7 @@ export async function invokeHostConsent(channel: ConsentChannel, send: ReturnTyp
     return analyticsSettingsPayload();
   } finally {
     accepting = false;
+    native?.resumeReconcile();
   }
 }
 
@@ -268,6 +274,7 @@ export function initAnalyticsSettingsService(reporter?: ProductReporter, attache
         return analyticsSettingsPayload();
       },
       publish: applyPermissionChange,
+      accepting: () => accepting,
       consent: {
         epoch: () => permissionEpoch,
         write: check => applyHandedOffSetting('accept', check),
@@ -291,6 +298,13 @@ export function initAnalyticsSettingsService(reporter?: ProductReporter, attache
     native?.retire();
     if (!suspended) productTokens?.interrupt();
     if (authManager.isLocalMode()) sealMigrationWindowOrLog();
+    if (native) {
+      try {
+        refreshAnalyticsSettingsFromDisk();
+      } catch (err) {
+        log.warn('refresh analytics settings on auth change failed (non-fatal)', err);
+      }
+    }
     applyPermissionChange();
   });
 

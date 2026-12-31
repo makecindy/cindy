@@ -109,11 +109,13 @@ export async function removePinnedMediaPath(profile: string, file: string, recur
         } finally { pin.close(); }
       }
       check();
-      verify(fs.lstatSync(entry, { bigint: true }));
+      const current = fs.lstatSync(entry, { bigint: true });
+      verify(current);
       if (expected.isDirectory()) fs.rmdirSync(entry);
       else fs.unlinkSync(entry);
+      return current;
     }
-    await remove(file, target, stat);
+    return await remove(file, target, stat);
   } finally { parent.close(); }
 }
 

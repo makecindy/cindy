@@ -6,14 +6,13 @@ import {
   type DiscoveredModel,
 } from '@cindy/model-providers';
 
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import type {
   AgentKind,
   CustomProviderConfig,
   CustomProviderRuntimeConfig,
   OAuthProviderDescriptor,
-  PiReasoningEffort,
   PiModelApi,
   ProviderWireProtocol,
   ProviderRuntimeModelConfig,
@@ -23,7 +22,6 @@ import {
   findReservedOAuthExtraParam,
   isLoopbackProviderUrl,
   isProviderRequestPath,
-  PI_REASONING_EFFORTS,
   PI_MODEL_APIS,
   preservesPiCatalogModels,
 } from '@cindy/model-providers';
@@ -31,6 +29,7 @@ import {
 import { getDbClient } from '../localDb/client/current.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { customProviders } from '../localDb/schema.js';
+import { isReasoningEffortForAgent } from '../../shared/piRuntimeInitialization.js';
 
 export const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9_-]+$/;
 const RESERVED_IDS = new Set(['anthropic', 'openai', 'xai', 'xd', 'cindy']);
@@ -58,20 +57,6 @@ function invalid(message: string): ValidationResult {
   return { ok: false, code: 'INVALID_PARAMS', message };
 }
 
-const CINDY_RUNTIME_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-
-function isPiReasoningEffort(value: unknown): value is PiReasoningEffort {
-  return typeof value === 'string' && (PI_REASONING_EFFORTS as readonly string[]).includes(value);
-}
-
-function isReasoningEffortForAgent(agent: string, value: unknown): boolean {
-  if (agent === 'pi') return isPiReasoningEffort(value);
-  return (
-    typeof value === 'string' &&
-    (CINDY_RUNTIME_REASONING_EFFORTS as readonly string[]).includes(value)
-  );
-}
-
 function isPiModelApi(value: unknown): value is PiModelApi {
   return typeof value === 'string' && (PI_MODEL_APIS as readonly string[]).includes(value);
 }
@@ -94,12 +79,12 @@ function parseStoredReasoningCapability(
   }
   const defaultEffort =
     isReasoningEffortForAgent(agent, model.reasoningDefaultEffort) &&
-    efforts.includes(model.reasoningDefaultEffort as string)
-      ? (model.reasoningDefaultEffort as ProviderRuntimeModelConfig['reasoningDefaultEffort'])
+    efforts.includes(model.reasoningDefaultEffort)
+      ? model.reasoningDefaultEffort
       : undefined;
   return {
     reasoning: true,
-    reasoningEfforts: efforts as NonNullable<ProviderRuntimeModelConfig['reasoningEfforts']>,
+    reasoningEfforts: efforts,
     ...(defaultEffort ? { reasoningDefaultEffort: defaultEffort } : {}),
   };
 }
@@ -691,6 +676,7 @@ function normalizeConfig(config: CustomProviderConfig): CustomProviderConfig {
 function invalidateEditedProviderMetadata(
   previous: CustomProviderConfig,
   next: CustomProviderConfig,
+  freshSourceModels?: ReadonlyMap<AgentKind, ReadonlySet<string>>,
 ): CustomProviderConfig {
   const routeKey = (runtime: CustomProviderRuntimeConfig, model: ProviderRuntimeModelConfig) => JSON.stringify([
     (model.route?.baseUrl ?? runtime.baseUrl).replace(/\/+$/, ''),
@@ -704,16 +690,19 @@ function invalidateEditedProviderMetadata(
     const context = (runtime: CustomProviderRuntimeConfig, auth: CustomProviderConfig['auth']) =>
       JSON.stringify([runtime.baseUrl, runtime.modelsUrl, runtime.headers, runtime.wireProtocol, runtime.requestPath,
         auth?.method === 'apiKey' || !auth ? null : auth]);
-    if (context(before, previous.auth) !== context(after, next.auth)) {
-      after.models = after.models.map(({ discoveredSource: _source, listedUpstream: _listed, missingUpstream: _missing, ...model }) => model);
-    }
+    const contextChanged = context(before, previous.auth) !== context(after, next.auth);
     after.models = after.models.map(model => {
       const old = before.models.find(row => row.id === model.id);
-      if (old && routeKey(before, old) !== routeKey(after, model) && model.discoveredSource) {
+      const routeChanged = !!old && routeKey(before, old) !== routeKey(after, model);
+      if (contextChanged) {
+        const { listedUpstream: _listed, missingUpstream: _missing, ...rest } = model;
+        model = rest;
+      }
+      if ((contextChanged || routeChanged) && model.discoveredSource && !freshSourceModels?.get(agent)?.has(model.id)) {
         const { discoveredSource: _source, ...rest } = model;
         model = rest;
       }
-      if (!old?.discoveredCost || routeKey(before, old) === routeKey(after, model) ||
+      if (!old?.discoveredCost || !routeChanged ||
           JSON.stringify(old.discoveredCost) !== JSON.stringify(model.discoveredCost)) return model;
       const copy = { ...model };
       delete copy.discoveredCost;
@@ -998,7 +987,11 @@ export async function updateCustomProvider(
   id: string,
   config: CustomProviderConfig,
   now: number = Date.now(),
-  options?: { assertWritable?: () => void; expectedRow?: CustomProviderRowIdentity },
+  options?: {
+    assertWritable?: () => void;
+    expectedRow?: CustomProviderRowIdentity;
+    freshSourceModels?: ReadonlyMap<AgentKind, ReadonlySet<string>>;
+  },
 ): Promise<CustomProviderConfig | null> {
   const dbClient = getDbClient();
   const db = dbClient.drizzle;
@@ -1009,7 +1002,7 @@ export async function updateCustomProvider(
     if (!existing) return null;
     options?.assertWritable?.();
     const previous = rowToConfig(existing);
-    const c = invalidateEditedProviderMetadata(previous, normalizeConfig({ ...config, id }));
+    const c = invalidateEditedProviderMetadata(previous, normalizeConfig({ ...config, id }), options?.freshSourceModels);
     const nativeAccount = previous.auth?.native === 'codex' || c.auth?.native === 'codex';
     if (nativeAccount && c.runtimes.codex) {
       const models = new Map(previous.runtimes.codex?.models.map(model => [model.id, model]));
@@ -1047,9 +1040,32 @@ export async function updateCustomProvider(
       const latest = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
       return latest ? rowToConfig(latest) : null;
     }
-    if (!nativeAccount) return c;
+    if (!nativeAccount) return null;
   }
   throw new Error('Provider changed while saving settings; retry the update');
+}
+
+export async function renameCustomProvider(
+  id: string,
+  name: string,
+  now: number = Date.now(),
+  options?: { assertWritable?: () => void },
+): Promise<boolean> {
+  const trimmedName = name.trim();
+  if (!trimmedName) return false;
+  const dbClient = getDbClient();
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : dbClient.drizzle;
+  const current = Number.isSafeInteger(now) ? now : Date.now();
+  options?.assertWritable?.();
+  const result = await writer
+    .update(customProviders)
+    .set({
+      name: trimmedName,
+      updatedAt: sql<number>`CASE WHEN typeof(${customProviders.updatedAt}) = 'integer' AND ${customProviders.updatedAt} >= ${current} AND ${customProviders.updatedAt} < ${Number.MAX_SAFE_INTEGER} THEN ${customProviders.updatedAt} + 1 ELSE ${current} END`,
+    })
+    .where(eq(customProviders.id, id))
+    .run();
+  return result.changes === 1;
 }
 
 export async function updateCustomProviderIfUnchanged(

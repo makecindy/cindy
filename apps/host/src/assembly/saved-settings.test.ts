@@ -76,7 +76,21 @@ async function snapshot(root: string) {
   }));
 }
 
-test('five native routes project saved settings and leave existing and missing account files untouched', async t => {
+test('retains the original WeChat v2 fingerprint and settings for older desktops', async t => {
+  const f = await fixture(t);
+  const channel = 'wechatBot:get-channel-settings:v2';
+  assert.equal(hostIpcFingerprint(findHostIpcEntry(channel)!), '38450842a7916d65');
+  const account = ownerScopedPath(f.profile, 'A');
+  await fs.mkdir(account, { recursive: true });
+  await fs.writeFile(path.join(account, 'wechat-channel.json'), JSON.stringify({
+    version: 1, workingDir: null, syncDesktopReplies: true, longTaskProcessingNotice: false,
+  }));
+  assert.deepEqual(await f.invoke(channel), {
+    version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: true,
+  });
+});
+
+test('saved settings routes project saved settings and leave existing and missing account files untouched', async t => {
   const f = await fixture(t);
   const account = ownerScopedPath(f.profile, 'A');
   await fs.mkdir(account, { recursive: true });
@@ -85,7 +99,7 @@ test('five native routes project saved settings and leave existing and missing a
   await fs.writeFile(path.join(f.profile, 'android-automation-settings.json'), '{"defaultDeviceSerial":"  fixture ","adbPathOverride":null}');
   await fs.writeFile(path.join(f.profile, 'lsp-mode-settings.json'), '{bad JSON');
   await fs.writeFile(path.join(account, 'provider-share-received-notes.json'), '{"notes":{"device":"  A\\nB  "}}');
-  await fs.writeFile(path.join(account, 'wechat-channel.json'), JSON.stringify({ workingDir: f.root, companionBotId: 'buddy' }));
+  await fs.writeFile(path.join(account, 'wechat-channel.json'), JSON.stringify({ workingDir: f.root, companionBotId: 'buddy', syncDesktopReplies: true, longTaskProcessingNotice: false }));
   for (const entry of HOST_IPC_FAMILIES['saved-settings']) {
     for (const caller of ['device-link:peer', 'local-api:browser']) {
       const reply = await f.ipcRoute.handle({
@@ -105,11 +119,18 @@ test('five native routes project saved settings and leave existing and missing a
   assert.deepEqual(await f.invoke('wechatBot:get-channel-settings'), {
     version: 1, workingDir: normalizeWorkingDirForStorage(f.root), companionBotId: 'buddy', workingDirAvailable: true,
   });
+  assert.deepEqual(await f.invoke('wechatBot:get-channel-settings:v2'), {
+    version: 1, workingDir: normalizeWorkingDirForStorage(f.root), companionBotId: 'buddy', workingDirAvailable: true,
+    syncDesktopReplies: true,
+  });
   const previous = f.owner();
   Object.assign(f.state, { dataOwnerId: 'B', ownerGeneration: 2 });
   await assert.rejects(f.invoke(notes, previous), /PRECONDITION_FAILED/);
   assert.deepEqual(await f.invoke(notes, f.owner()), {});
   assert.deepEqual(await f.invoke('wechatBot:get-channel-settings'), { version: 1, workingDir: null, workingDirAvailable: true });
+  assert.deepEqual(await f.invoke('wechatBot:get-channel-settings:v2'), {
+    version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: false,
+  });
   assert.deepEqual(await snapshot(f.profile), before);
   assert.deepEqual(f.responses.slice(0, 5), [200, 200, 200, 200, 200]);
 });

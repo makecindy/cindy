@@ -21,7 +21,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({ invoke }),
 }));
 vi.mock('@/session/remoteSessionStore', () => ({
-  remoteSessionStore: { getSessions: () => [] },
+  remoteSessionStore: { getSessions: () => [], getDeviceSessions: () => [] },
 }));
 vi.mock('@/session/conversationSearch', async (original) => ({
   ...(await original<typeof import('@/session/conversationSearch')>()),

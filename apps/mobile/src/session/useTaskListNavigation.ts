@@ -1,12 +1,13 @@
-import { useCallback, useContext, useRef } from 'react';
+import { useCallback, useContext } from 'react';
 import { useRouter, type Href } from 'expo-router';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useGuardedPush, type GuardedNavigationAction } from '@/utils/useGuardedPush';
 import { SessionDrawerNavigationContext, TaskListTransitionContext } from './SessionDrawerNavigationContext';
 import { existingDrawerConversationState, isTaskListConversation, taskListDestination } from './taskListNavigationPolicy';
 
 export function useTaskListNavigation({ sidebar, runNavigation }: {
   sidebar: boolean;
-  runNavigation?: (action: () => void) => void;
+  runNavigation?: (action: () => boolean | void) => boolean | void;
 }): ReturnType<typeof useGuardedPush> {
   const router = useRouter();
   const handleHref = useContext(SessionDrawerNavigationContext);
@@ -20,21 +21,17 @@ export function useTaskListNavigation({ sidebar, runNavigation }: {
     }
     if (sidebarSwitch) navigation.setOptions({ animation: 'none' });
     const dispatch = () => {
-      if (navigation.isFocused() === false) return;
+      if (navigation.isFocused() === false) return false;
       const existing = sidebarSwitch ? existingDrawerConversationState(navigation.getState(), destination) : null;
       if (existing) navigation.dispatch({ type: 'RESET', payload: existing });
       else router.push(destination);
       onAccepted?.();
     };
-    if (sidebarSwitch && switchWithoutAnimation) switchWithoutAnimation(dispatch);
-    else dispatch();
+    return sidebarSwitch && switchWithoutAnimation ? switchWithoutAnimation(dispatch) : dispatch();
   }, [sidebar, router, handleHref, switchWithoutAnimation]);
   const push = useGuardedPush(navigate);
-  const host = useRef(runNavigation);
-  host.current = runNavigation;
-  return useCallback((href: Href, onAccepted?: () => void) => {
+  return useStableCallback((href: Href, onAccepted?: () => void) => {
     const dispatch = () => push(href, onAccepted);
-    if (host.current) host.current(dispatch);
-    else dispatch();
-  }, [push]);
+    return runNavigation ? runNavigation(dispatch) : dispatch();
+  });
 }

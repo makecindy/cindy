@@ -1,4 +1,4 @@
-import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
@@ -6,7 +6,7 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { ModelSelector, ModelSelectorContent } from '../../../src/renderer/components/new-chat/ModelSelector';
-import type { PluginEngineView } from '../../../src/shared/pluginEngines';
+import { pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../src/shared/pluginEngines';
 import type { PluginEngineSelection } from '../../../src/renderer/lib/pluginEngineSelection';
 import { VendorIcon } from '../../../src/renderer/components/sidebar/VendorIcon';
 import { PermissionSelector } from '../../../src/renderer/components/new-chat/PermissionSelector';
@@ -300,6 +300,32 @@ function AntigravityQuotaPicker({ quick = false }: { quick?: boolean }) {
   );
 }
 
+function RoutedAntigravityPicker() {
+  const engine: PluginEngineView = {
+    ...antigravityEngines[0]!, name: 'Google Gemini', iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
+    harnessBrand: 'antigravity', standaloneProvider: true, hostModelRouting: { protocols: ['google-generative-ai'] },
+  };
+  const provider: ProviderView = {
+    id: 'orchid', name: 'Orchid API', source: 'user', connected: true, agents: ['pi'], auth: { method: 'apiKey' },
+    routing: { pi: { wireProtocol: 'google-generative-ai', authStrategy: 'api-key-header', upstream: 'https://fixture.invalid' } },
+    models: { pi: [{
+      id: 'neon', name: 'Gemini Neon', contextWindow: 200000, efforts: [], defaultEffort: null,
+      piApi: 'google-generative-ai', nativeApi: 'google-generative-ai',
+    }] },
+  };
+  const [active, setActive] = useState<PluginEngineSelection | null>({
+    providerId: pluginEngineHostRoutedProviderId(engine.key, provider.id), modelId: 'neon',
+  });
+  return (
+    <main className="flex w-full p-4">
+      <ModelSelector purpose="chat" vendorKey="pi" remoteAgent={undefined} modelId="neon" effort=""
+        currentProviderId={provider.id} providersOverride={[provider]} onUnifiedSelect={() => {}}
+        onModelChange={() => {}} onEffortChange={() => {}}
+        pluginEngines={{ engines: [engine], active, onSelect: setActive }} />
+    </main>
+  );
+}
+
 function AntigravityTask() {
   const [state, setState] = useState<{ modelId: string; effort: string }>({ modelId: 'gemini-4-neon', effort: 'high' });
   return (
@@ -361,6 +387,24 @@ void mountPage({
       getPluginEngineUsage: async (engineKey: string) => {
         const now = Date.now();
         if (engineKey === '_root__cindy-antigravity-acp:agy') {
+          if (ctx.case === 'scoped-quota') {
+            return {
+              updatedAt: now,
+              windows: [
+                { label: 'Pro · weekly', remainingPercent: 78, resetsAt: now + 150 * 60_000, models: ['gemini-4-neon'] },
+                { label: 'Pro · 5h', remainingPercent: 0, resetsAt: now + 60 * 60_000, models: ['Claude-Sonnet-5-5'] },
+              ],
+            };
+          }
+          if (ctx.case === 'shared-quota') {
+            return {
+              updatedAt: now,
+              windows: [
+                { label: 'Weekly', remainingPercent: 0, resetsAt: now + 93 * 3_600_000, windowMinutes: 10080 },
+                { label: 'Gemini Models · 5h', remainingPercent: 90, resetsAt: now + 184 * 60_000, windowMinutes: 300, models: ['gemini-4-neon'] },
+              ],
+            };
+          }
           return {
             updatedAt: now,
             windows: [
@@ -392,11 +436,13 @@ void mountPage({
   render: (ctx) =>
     ctx.case.startsWith('byok-droid-')
       ? <MemoryRouter><ConfirmDialogProvider><BoundDroidPicker scenario={ctx.case} /></ConfirmDialogProvider></MemoryRouter>
-      : ctx.case === 'antigravity-quota'
+      : ctx.case === 'antigravity-quota' || ctx.case === 'shared-quota'
       ? <AntigravityQuotaPicker />
+      : ctx.case === 'antigravity-custom'
+      ? <MemoryRouter><ConfirmDialogProvider><RoutedAntigravityPicker /></ConfirmDialogProvider></MemoryRouter>
       : ctx.case === 'quick-draft'
       ? <AntigravityQuotaPicker quick />
-      : ctx.case === 'quick-task'
+      : ctx.case === 'quick-task' || ctx.case === 'scoped-quota'
       ? <AntigravityTask />
       : ctx.case === 'task-icons'
       ? <TaskIcons />

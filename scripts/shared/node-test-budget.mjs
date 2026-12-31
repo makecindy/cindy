@@ -10,6 +10,9 @@ const valueFlags = new Set([
   "--test-coverage-functions", "--test-coverage-lines", "--test-rerun-failures",
   "--test-global-setup", "--experimental-test-coverage-include",
 ]);
+const globPattern = /[*?\[{}]/;
+const namedTest = /(?:^|[\s"'])[^\s"'*?\[{}]+\.(?:test|spec)\.[cm]?[jt]sx?\b/;
+const packageManager = /^(?:npm|pnpm|yarn)(?:\.(?:cmd|exe))?$/i;
 
 function testOptions(command) {
   if (!command?.length || !/^node(?:\.exe)?$/i.test(path.basename(command[0]))) return;
@@ -36,16 +39,26 @@ function testOptions(command) {
   }
   if (testIndex === undefined) return;
   const files = command.slice(command[i] === "--" ? i + 1 : i);
-  if (files.length && files.every(file => /\.[cm]?[jt]s$/.test(file) && !/[*?\[{}]/.test(file))) {
-    requested = Math.min(requested, files.length);
-  }
-  return { requested, index: concurrencyIndex ?? testIndex + 1, count: concurrencyLength ?? 0 };
+  const countable = files.length > 0 && files.every(file => /\.[cm]?[jt]s$/.test(file) && !globPattern.test(file));
+  if (countable) requested = Math.min(requested, files.length);
+  return {
+    requested,
+    fileCount: countable ? files.length : undefined,
+    index: concurrencyIndex ?? testIndex + 1,
+    count: concurrencyLength ?? 0,
+  };
+}
+
+function startsInBatches(command, plan, workers) {
+  if (plan) return plan.fileCount === undefined || plan.fileCount > workers;
+  return packageManager.test(path.basename(command[0])) && !command.some(arg => namedTest.test(arg));
 }
 
 export async function withNodeTestBudget(command, env, run, acquire = acquireLocalWorkBudget) {
-  if (isWorkBudgetCI(env) || env.NODE_TEST_CONTEXT || env.VITEST_WORKER_ID) return run(command);
   const plan = testOptions(command);
-  if (!plan) return run(command);
+  if (!plan || isWorkBudgetCI(env) || env.NODE_TEST_CONTEXT || env.VITEST_WORKER_ID) {
+    return run(command, { batched: startsInBatches(command, plan, plan?.requested) });
+  }
   const lease = await acquire({
     label: "node --test",
     requested: plan.requested,
@@ -55,7 +68,7 @@ export async function withNodeTestBudget(command, env, run, acquire = acquireLoc
   try {
     const args = [...command];
     args.splice(plan.index, plan.count, "--test-concurrency=" + lease.workers);
-    return await run(args);
+    return await run(args, { batched: startsInBatches(command, plan, lease.workers) });
   } finally {
     await lease.release();
   }

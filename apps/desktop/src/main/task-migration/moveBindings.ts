@@ -1,28 +1,30 @@
 import { currentDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
-import { createHash } from 'node:crypto';
-import type { TaskMoveBinding, TaskMoveBindingReason } from '@cindy/device-link';
+import type { TaskMoveBinding } from '@cindy/device-link';
+import type { Schedule } from '@cindy/maker-scheduler';
 import {
-  isManagedWebhookSource,
-  type CreateScheduleInput,
-  type Schedule,
-} from '@cindy/maker-scheduler';
-import {
-  MAX_MOVED_SCHEDULES,
   type MovedGoal,
   type MovedBindingTarget,
-  type MovedSchedule,
   type RestoredBindings,
   type TaskMoveBindingsBundle,
 } from './moveBindingsBundle';
 import {
-  goalDigest,
   movedGoalMatches,
   movedScheduleSettle,
   readTaskMoveBindingBasis,
-  scheduleDigest,
   type TaskMoveBindingBasis,
-  type TaskMoveScheduleBasis,
 } from './moveBindingsBasisCore';
+import {
+  MOVED_AWAY_GOAL_REASON,
+  MOVED_HERE_GOAL_REASON,
+  boundSchedule,
+  movedGoalState,
+  movedScheduleId,
+  movedScheduleInput,
+  packMoveBindings,
+  sameMovedGoal,
+  scheduleMoveBinding,
+  scheduleStayReason,
+} from './moveBindingsCore';
 import { getDbClient } from '../localDb/client/current';
 import { scheduleHostAccess, pauseScheduleClearingUnread } from '../maker-ipc/schedule';
 import { getGoalController } from '../goal-host';
@@ -36,29 +38,11 @@ import { getSelfDeviceId } from '../device-link';
 import { createLogger } from '../logger';
 
 const log = createLogger('task-migration');
-const movedGoalPauseReason = 'paused: task moved to this computer';
-const movedAwayGoalPauseReason = 'paused: task moved to another computer';
-type ScheduleStayReason = Exclude<TaskMoveBindingReason, 'failed'> | 'group-delivery';
-
-function stayReason(
-  schedule: Pick<Schedule, 'source'> &
-    Pick<CreateScheduleInput, 'executionMode' | 'preRunHook' | 'webhookTrigger' | 'groupDelivery'>,
-): ScheduleStayReason | null {
-  if (schedule.source === 'bot') return 'teammate';
-  if (schedule.executionMode === 'script' || schedule.preRunHook != null) return 'script';
-  if (schedule.groupDelivery != null) return 'group-delivery';
-  if (schedule.webhookTrigger && !isManagedWebhookSource(schedule.webhookTrigger.source))
-    return 'webhook';
-  return null;
-}
 
 async function boundSchedules(sessionIds: string[]): Promise<Schedule[]> {
   const ids = new Set(sessionIds);
   return (await scheduleHostAccess.list().catch(() => [] as Schedule[])).filter(
-    (schedule) =>
-      !!schedule.targetSessionId &&
-      ids.has(schedule.targetSessionId) &&
-      (schedule.status === 'active' || schedule.status === 'paused'),
+    (schedule) => boundSchedule(schedule, ids),
   );
 }
 
@@ -79,14 +63,11 @@ interface Found {
 async function find(sessionIds: string[], assertCurrent?: () => void): Promise<Found[]> {
   const found: Found[] = [];
   for (const schedule of await boundSchedules(sessionIds)) {
-    const reason = stayReason(schedule);
-    if (reason && schedule.status !== 'active') continue;
+    const binding = scheduleMoveBinding(schedule);
+    if (!binding) continue;
+    const reason = scheduleStayReason(schedule);
     found.push({
-      binding: {
-        kind: 'schedule',
-        ...(schedule.name ? { name: schedule.name } : {}),
-        ...(reason === null ? { moves: true as const } : reason !== 'group-delivery' ? { reason } : {}),
-      },
+      binding,
       scheduleId: schedule.id,
       ...(reason === 'teammate' || schedule.status !== 'active'
         ? {}
@@ -103,7 +84,7 @@ async function find(sessionIds: string[], assertCurrent?: () => void): Promise<F
         pause: () =>
           goal.status === 'paused'
             ? Promise.resolve()
-            : (getGoalController()?.pauseGoal(sessionId, movedAwayGoalPauseReason) ?? Promise.resolve()),
+            : (getGoalController()?.pauseGoal(sessionId, MOVED_AWAY_GOAL_REASON) ?? Promise.resolve()),
       });
     const shared = await db.query<{ id: string }>(
       'SELECT shared_task_id AS id FROM shared_task_events WHERE session_id = ? GROUP BY shared_task_id HAVING max(terminal) = 0',
@@ -145,144 +126,20 @@ export async function listTaskMoveBindings(sessionIds: string[]): Promise<TaskMo
   return (await find(sessionIds)).map((entry) => entry.binding);
 }
 
-function portableInput(schedule: Schedule): MovedSchedule['input'] {
-  const trigger = schedule.webhookTrigger;
-  return {
-    name: schedule.name,
-    prompt: schedule.prompt,
-    kind: schedule.kind,
-    cronExpr: schedule.cronExpr,
-    timezone: schedule.timezone,
-    recurring: schedule.recurring,
-    manual: schedule.manual,
-    ...(schedule.intervalMs !== undefined ? { intervalMs: schedule.intervalMs } : {}),
-    agentKind: schedule.agentKind,
-    ...(schedule.modelAgentKind ? { modelAgentKind: schedule.modelAgentKind } : {}),
-    ...(schedule.modelAgentDeviceId !== undefined
-      ? { modelAgentDeviceId: schedule.modelAgentDeviceId }
-      : {}),
-    ...(schedule.model ? { model: schedule.model } : {}),
-    ...(schedule.providerId ? { providerId: schedule.providerId } : {}),
-    ...(schedule.agentDeviceId ? { agentDeviceId: schedule.agentDeviceId } : {}),
-    ...(schedule.effort ? { effort: schedule.effort } : {}),
-    ...(schedule.modelGroup ? { modelGroup: schedule.modelGroup } : {}),
-    ...(schedule.fastMode !== undefined ? { fastMode: schedule.fastMode } : {}),
-    workspaceKind: schedule.workspaceKind,
-    ...(schedule.workingDir ? { workingDir: schedule.workingDir } : {}),
-    ...(schedule.inheritedProjectDir ? { inheritedProjectDir: schedule.inheritedProjectDir } : {}),
-    useWorktree: schedule.useWorktree,
-    ...(schedule.persistentSession !== undefined
-      ? { persistentSession: schedule.persistentSession }
-      : {}),
-    ...(schedule.silentWhenIdle !== undefined ? { silentWhenIdle: schedule.silentWhenIdle } : {}),
-    ...(schedule.executionMode ? { executionMode: schedule.executionMode } : {}),
-    ...(schedule.prTrigger !== undefined ? { prTrigger: schedule.prTrigger } : {}),
-    ...(trigger
-      ? {
-          webhookTrigger: {
-            ...(trigger.events ? { events: trigger.events } : {}),
-            ...(trigger.source ? { source: trigger.source } : {}),
-            ...(trigger.maxRuns !== undefined ? { maxRuns: trigger.maxRuns } : {}),
-          },
-        }
-      : {}),
-    ...(schedule.primaryHostKey ? { primaryHostKey: schedule.primaryHostKey } : {}),
-    ...(schedule.preRunPlugin ? { preRunPlugin: schedule.preRunPlugin } : {}),
-    notify: schedule.notify,
-    ...(schedule.expireAt !== undefined ? { expireAt: schedule.expireAt } : {}),
-  };
-}
-
 export async function packTaskMoveBindings(
   sessionIds: string[],
   goalStatusForExport?: (goal: GoalStatusPayload) => MovedGoal['status'],
 ): Promise<{ bundle: TaskMoveBindingsBundle; basis: TaskMoveBindingBasis }> {
-  const schedules: MovedSchedule[] = [];
-  const basis: TaskMoveBindingBasis = { schedules: [], goals: [] };
-  for (const schedule of await boundSchedules(sessionIds)) {
-    const reason = stayReason(schedule);
-    const status = schedule.status as TaskMoveScheduleBasis['status'];
-    const name = schedule.name ? { name: schedule.name } : {};
-    if (reason) {
-      if (reason !== 'teammate' && status === 'active')
-        basis.schedules.push({ id: schedule.id, digest: scheduleDigest(schedule), status,
-          binding: { kind: 'schedule', ...name, ...(reason !== 'group-delivery' ? { reason } : {}) } });
-      continue;
-    }
-    basis.schedules.push({ id: schedule.id, digest: scheduleDigest(schedule), status,
-      binding: { kind: 'schedule', ...name, moves: true } });
-    if (schedules.length >= MAX_MOVED_SCHEDULES) continue;
-    schedules.push({
-      id: schedule.id,
-      sessionId: schedule.targetSessionId!,
-      paused: schedule.status !== 'active',
-      ...(schedule.status === 'active' && !schedule.recurring && !schedule.manual &&
-        schedule.lastFiredAt === undefined && schedule.nextFireAt !== undefined
-        ? { pendingFireAt: schedule.nextFireAt } : {}),
-      input: portableInput(schedule),
-    });
-  }
-  const goals: MovedGoal[] = [];
+  const schedules = await boundSchedules(sessionIds);
+  const goals: Array<{ sessionId: string; goal: GoalStatusPayload }> = [];
   for (const sessionId of sessionIds) {
     const goal = await liveGoal(sessionId);
-    if (!goal) continue;
-    basis.goals.push({ sessionId, digest: goalDigest({ ...goal, sessionId }) });
-    goals.push({
-      sessionId,
-      objective: goal.objective,
-      status: goalStatusForExport?.(goal) ?? goal.status,
-      budgetTokens: goal.budgetTokens,
-      maxTurns: goal.maxTurns,
-      noProgressLimit: goal.noProgressLimit,
-      turnsUsed: goal.turnsUsed,
-      tokensUsed: goal.tokensUsed,
-      startedAt: goal.startedAt,
-    });
+    if (goal) goals.push({ sessionId, goal });
   }
-  return { bundle: { schedules, goals }, basis };
+  return packMoveBindings(schedules, goals, goalStatusForExport);
 }
 
-export interface MovedFolders {
-  from: string;
-  to: string;
-}
-function mapPath(value: string | undefined, folders: MovedFolders): string | undefined {
-  if (!value) return undefined;
-  if (value === folders.from) return folders.to;
-  for (const sep of ['/', '\\'])
-    if (value.startsWith(folders.from + sep))
-      return folders.to + value.slice(folders.from.length);
-  return undefined;
-}
-function targetInput(
-  raw: Record<string, unknown>,
-  targetSessionId: string,
-  folders: MovedFolders,
-  selfDeviceId: string | null,
-): CreateScheduleInput {
-  const input = { ...(raw as unknown as MovedSchedule['input']) };
-  const allowed: Array<keyof CreateScheduleInput> = [
-    'name', 'prompt', 'kind', 'cronExpr', 'timezone', 'recurring', 'manual', 'intervalMs',
-    'agentKind', 'modelAgentKind', 'modelAgentDeviceId', 'model', 'providerId', 'agentDeviceId',
-    'effort', 'modelGroup', 'fastMode', 'workspaceKind', 'workingDir', 'inheritedProjectDir',
-    'useWorktree', 'persistentSession', 'silentWhenIdle', 'executionMode', 'prTrigger',
-    'webhookTrigger', 'primaryHostKey', 'preRunPlugin', 'notify', 'expireAt',
-  ];
-  const next: Record<string, unknown> = {};
-  for (const key of allowed) if (input[key as keyof typeof input] !== undefined) next[key] = input[key as keyof typeof input];
-  next.workingDir = mapPath(input.workingDir, folders);
-  next.inheritedProjectDir = mapPath(input.inheritedProjectDir, folders);
-  if (next.workingDir === undefined) delete next.workingDir;
-  if (next.inheritedProjectDir === undefined) delete next.inheritedProjectDir;
-  if (selfDeviceId && input.modelAgentDeviceId === selfDeviceId) next.modelAgentDeviceId = '';
-  if (selfDeviceId && input.agentDeviceId === selfDeviceId) delete next.agentDeviceId;
-  if (input.webhookTrigger && typeof input.webhookTrigger === 'object') {
-    const { endpointId: _endpointId, ...trigger } = input.webhookTrigger as Record<string, unknown>;
-    next.webhookTrigger = trigger;
-  }
-  next.targetSessionId = targetSessionId;
-  return next as unknown as CreateScheduleInput;
-}
+export type { MovedFolders } from './moveBindingsCore';
 
 async function engineKindOf(sessionId: string) {
   const row = await getDbClient().queryOne<{ agentKind: string | null }>(
@@ -308,14 +165,13 @@ export async function restoreTaskMoveBindings(
   })();
   for (const moved of bundle.schedules) {
     const target = members.get(moved.sessionId);
-    if (!target?.folders || stayReason(moved.input)) continue;
+    if (!target?.folders || scheduleStayReason(moved.input)) continue;
     const { sessionId: targetSessionId, folders } = target;
     try {
-      const input = targetInput(moved.input as Record<string, unknown>, targetSessionId, folders, self);
-      const digest = createHash('sha256').update(JSON.stringify([targetSessionId, moved.id])).digest('hex');
+      const input = movedScheduleInput(moved.input as Record<string, unknown>, targetSessionId, folders, self);
       check?.();
       await scheduleHostAccess.restoreMoved(input, {
-        id: 'task-move-' + digest,
+        id: movedScheduleId(targetSessionId, moved.id),
         paused: moved.paused,
         ...(moved.pendingFireAt !== undefined ? { pendingFireAt: moved.pendingFireAt } : {}),
       });
@@ -335,29 +191,9 @@ export async function restoreTaskMoveBindings(
       const now = Date.now();
       const agentKind = await engineKindOf(sessionId);
       check?.();
-      const imported = await goals.importMovedGoal({
-        sessionId,
-        objective: moved.objective,
-        status: 'paused',
-        budgetTokens: moved.budgetTokens,
-        maxTurns: moved.maxTurns,
-        noProgressLimit: moved.noProgressLimit,
-        turnsUsed: moved.turnsUsed,
-        tokensUsed: moved.tokensUsed,
-        noProgressStreak: 0,
-        usageResetAt: null,
-        networkFirstFailedAt: null,
-        networkOnlineAttempts: 0,
-        lastReason: movedGoalPauseReason,
-        agentKind,
-        startedAt: moved.startedAt,
-        updatedAt: now,
-      });
+      const imported = await goals.importMovedGoal(movedGoalState(moved, sessionId, agentKind, now));
       const existing = imported ? null : await goals.getStatus(sessionId);
-      if (imported || (
-        existing?.status === 'paused' && existing.lastReason === movedGoalPauseReason &&
-        existing.startedAt === moved.startedAt && existing.objective === moved.objective
-      )) restored.goals.push(moved.sessionId);
+      if (imported || sameMovedGoal(existing, moved)) restored.goals.push(moved.sessionId);
     } catch (error) {
       check?.();
       log.warn('moved task could not set up its goal here', {
@@ -375,7 +211,7 @@ export async function resumeMovedGoals(sessionIds: string[]): Promise<void> {
   for (const sessionId of sessionIds) {
     try {
       const goal = await goals.getStatus(sessionId);
-      if (goal?.status === 'paused' && goal.lastReason === movedGoalPauseReason) {
+      if (goal?.status === 'paused' && goal.lastReason === MOVED_HERE_GOAL_REASON) {
         check?.();
         await goals.resumeGoal(sessionId, { auto: true });
       }
@@ -455,7 +291,7 @@ export async function settleTaskMoveBindings(
           matched = movedGoalMatches(state, item);
           return matched && state?.status !== 'paused' ? 'pause' : 'keep';
         },
-        movedAwayGoalPauseReason,
+        MOVED_AWAY_GOAL_REASON,
       );
     } catch (error) {
       check?.();

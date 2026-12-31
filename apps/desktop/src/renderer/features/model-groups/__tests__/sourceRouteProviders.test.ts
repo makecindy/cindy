@@ -9,6 +9,7 @@ import {
   attachedSourceRouteForPluginEngine,
   filterRemoteDeviceModelGroupsConfig,
   implicitSourceRouteSelection,
+  isLocalCustomModelGroupSelection,
   resolveDraftPluginSourceRoute,
   sourceRouteMembersShow,
   sourceRouteRowMember,
@@ -510,6 +511,57 @@ describe('modelSelectorSmartRouting', () => {
     expect(settled.activeManagedRouteName).toBe('OpenAI');
   });
 
+  it('falls back to the parent route name when a local pending source route has no enabled candidate', () => {
+    const selection = { type: 'route' as const, id: 'src:luna' };
+    const t = ((key: string) => key) as unknown as import('i18next').TFunction;
+    const base = config();
+    const route = base.routes[0]!;
+    const withCandidates = (candidates: ModelGroupsConfig['routes'][number]['candidates']) =>
+      resolveModelSelectorTriggerRouting({
+        modelGroups: {
+          config: { ...base, routes: [{ ...route, candidates }] },
+          active: selection, onSelect: vi.fn(), onPickMerged: vi.fn(),
+          managedMeta: { selection, routeName: 'OpenAI', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+        },
+        hasUnifiedSelect: true, providersOverride: false, sshCatalog: false, checkSavedSource: false,
+        currentProviderId: 'openai', modelId: 'gpt-6-luna', agentDeviceId: null, t,
+      }).shownModelGroupRow;
+    expect(withCandidates(route.candidates)?.name).toBe('GPT-6-LUNA');
+    const allOff = route.candidates.map((candidate) => ({ ...candidate, off: true as const }));
+    expect(withCandidates([])?.name).toBe('OpenAI');
+    expect(withCandidates(allOff)?.name).toBe('OpenAI');
+    expect(withCandidates([{ ...allOff[0]!, off: false }, allOff[1]!])?.name).toBe('GPT-6-LUNA');
+  });
+
+  it('keeps the active row for remote and custom pending routes with empty or off candidates', () => {
+    const t = ((key: string) => key) as unknown as import('i18next').TFunction;
+    const remoteSelection = { type: 'route' as const, id: 'src:luna', deviceId: 'mac-b' };
+    const remote = resolveModelSelectorTriggerRouting({
+      modelGroups: {
+        config: config(), active: remoteSelection, onSelect: vi.fn(), onPickMerged: vi.fn(),
+        managedMeta: { selection: remoteSelection, routeName: 'OpenAI', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+        devices: [{ deviceId: 'mac-b', name: 'Mac B', config: { routes: [{
+          id: 'src:luna', name: 'Remote Mode', strategy: 'order' as const,
+          candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6-luna', off: true as const }],
+        }] } }],
+      },
+      hasUnifiedSelect: true, providersOverride: false, sshCatalog: false, checkSavedSource: false,
+      currentProviderId: 'xd', modelId: 'gpt-5.5', agentDeviceId: null, t,
+    });
+    expect(remote.shownModelGroupRow?.name).toBe('Remote Mode · Mac B');
+    const customSelection = { type: 'route' as const, id: 'custom:expert' };
+    const custom = resolveModelSelectorTriggerRouting({
+      modelGroups: {
+        config: { routes: [{ id: 'custom:expert', name: 'Expert Mode', strategy: 'order', candidates: [] }] },
+        active: customSelection, onSelect: vi.fn(), onPickMerged: vi.fn(),
+        managedMeta: { selection: customSelection, routeName: 'Expert Parent', isSourceRoute: false, autoSwitch: true, pendingSwitch: true },
+      },
+      hasUnifiedSelect: true, providersOverride: false, sshCatalog: false, checkSavedSource: false,
+      currentProviderId: 'xd', modelId: 'gpt-5.5', agentDeviceId: null, t,
+    });
+    expect(custom.shownModelGroupRow?.name).toBe('Expert Mode');
+  });
+
   it('filters remote device routes to user-defined remote-invocable modes while keeping hours targets and active selection', () => {
     const remoteConfig: ModelGroupsConfig = {
       sourceRoutes: [{
@@ -956,6 +1008,11 @@ describe('modelSelectorSmartRouting', () => {
     expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: poisoned, sourceRoutesImplicit: true, pluginEngine: agySharedNeon })).toEqual(agyRoute);
     expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: poisoned, sourceRoutesImplicit: true, pluginEngine: agyDirect })).toBeNull();
     expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: agyRoute, sourceRoutesImplicit: false, pluginEngine: agyNeon })).toBeNull();
+
+    expect(isLocalCustomModelGroupSelection(mixedCfg, { type: 'route', id: 'custom:expert' }, false)).toBe(true);
+    expect(isLocalCustomModelGroupSelection(mixedCfg, { type: 'route', id: 'custom:expert' }, true)).toBe(false);
+    expect(isLocalCustomModelGroupSelection(mixedCfg, { type: 'route', id: 'custom:expert', deviceId: 'other-mac' }, false)).toBe(false);
+    expect(isLocalCustomModelGroupSelection(mixedCfg, agyRoute, false)).toBe(false);
 
     const t = ((key: string) => key) as unknown as import('i18next').TFunction;
     const baseInput = {

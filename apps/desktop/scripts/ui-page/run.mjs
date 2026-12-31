@@ -497,9 +497,9 @@ export async function runPlan(plan, options, externalSignal) {
   const buildForEngine = (definition, overlay) => buildPage(definition, overlay, options.engine);
   let documents = 0;
   try {
-    for (const item of plan.pages) {
+    const preparePage = async (item) => {
       const after = await measure('buildMs', () => buildForEngine(item.definition));
-      item.bundles = { after };
+      const bundles = { after };
       const page = {
         name: item.definition.name,
         real: item.definition.real,
@@ -513,7 +513,7 @@ export async function runPlan(plan, options, externalSignal) {
         const overlay = compareOverlay(options.compare);
         const loaded = [...after.inputs, ...after.styleInputs];
         if (loaded.some((file) => overlay.changed.has(file)))
-          item.bundles.before = await measure('buildMs', () => buildForEngine(item.definition, overlay));
+          bundles.before = await measure('buildMs', () => buildForEngine(item.definition, overlay));
         const relative = (file) => path.relative(root, file);
         page.compare = {
           ref: options.compare,
@@ -532,9 +532,12 @@ export async function runPlan(plan, options, externalSignal) {
         };
       }
       summary.pages.push(page);
-    }
+      return { ...item, bundles };
+    };
     if (options.compare) summary.compare = { ref: options.compare };
 
+    const home = path.join(scratch, 'home');
+    if (options.engine === 'electron') await mkdir(home);
     const launchRuntime = (size) => measure('launchMs', async () => {
       if (options.engine === 'electron') {
         const env = Object.fromEntries(
@@ -552,6 +555,9 @@ export async function runPlan(plan, options, externalSignal) {
           timeout: options.timeout,
           env: {
             ...env,
+            HOME: home,
+            ...(process.platform === 'darwin' && { CFFIXED_USER_HOME: home }),
+            ...(process.platform === 'win32' && { USERPROFILE: home }),
             CINDY_UI_PROFILE: path.join(scratch, 'profile'),
             CINDY_UI_BUNDLE_DIR: path.join(scratch, 'bundle'),
             CINDY_UI_EVIDENCE_DIR: evidence,
@@ -592,8 +598,6 @@ export async function runPlan(plan, options, externalSignal) {
         summary.versions = { chrome: browser.version(), executablePath };
       }
     });
-    await launchRuntime(plan.pages[0].variants[0].viewport);
-
     const maxSessionPartitions = 16;
     let runtime = { windowsUsed: 0, retire: false };
     const freshElectronPage = async (size) => {
@@ -960,8 +964,9 @@ export async function runPlan(plan, options, externalSignal) {
     };
 
     if (options.mode === 'preview') {
-      const item = plan.pages[0];
+      const item = await preparePage(plan.pages[0]);
       const variant = item.variants[0];
+      await launchRuntime(variant.viewport);
       let definition = item.definition;
       const opened = await openVariant(variant, item.bundles.after, definition);
       summary.status = 'preview-open';
@@ -1012,7 +1017,9 @@ export async function runPlan(plan, options, externalSignal) {
       summary.status = opened.errors.length || current.blocked.length ? 'failed' : 'preview-closed';
       summary.errors.push(...opened.errors, ...current.blocked.map((url) => `blocked ${url}`));
     } else {
-      for (const item of plan.pages) {
+      for (const planned of plan.pages) {
+        const item = await preparePage(planned);
+        if (!app && !browser) await launchRuntime(item.variants[0].viewport);
         for (let index = 0; index < item.variants.length; index++) {
           controller.signal.throwIfAborted();
           const variant = item.variants[index];
@@ -1044,6 +1051,7 @@ export async function runPlan(plan, options, externalSignal) {
           if (app && (app.process().exitCode !== null || app.process().signalCode !== null))
             throw new Error('Electron exited during the run');
         }
+        current.bundle = null;
       }
       await measure('overviewMs', async () => {
         if (app) await freshElectronPage({ width: 1600, height: 900 });

@@ -95,7 +95,7 @@ import {
   createGhostPrimarySessionFocusTracker,
   resolveGhostPrimarySessionId,
 } from '../../../desktop/src/main/cindy-brain/subscriptionGateway.js';
-import { listPluginBackgroundTasks } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
+import { createPluginBackgroundTaskHandlers, listPluginBackgroundTasks } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getTeamByWorkerSession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -402,6 +402,13 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
     runtime.assertPluginAvailable();
   }
 
+  function isBackgroundTaskPluginInstalled(runtime: PluginRuntime, pluginId: string): boolean {
+    const { ghosts } = runtime.manager.readOnlyRoster();
+    const exact = findInstalledGhostByInstanceId(ghosts, pluginId);
+    return exact ? runtime.isAvailableForSessionReadOnly(installedGhostStoragePart(exact), ghosts)
+      : resolvePluginInstanceQuery(runtime.availableGhostsReadOnly({ roster: ghosts }), pluginId).status === 'unique';
+  }
+
   return {
     readMirrorsSnapshot,
     listComposerGhosts,
@@ -425,14 +432,38 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       registerReplyCheck?.(current);
       return listPluginBackgroundTasks({
         currentDb: () => current() ? database.client : null,
-        isInstalled(pluginId) {
-          const { ghosts } = runtime.manager.readOnlyRoster();
-          const exact = findInstalledGhostByInstanceId(ghosts, pluginId);
-          return exact ? runtime.isAvailableForSessionReadOnly(installedGhostStoragePart(exact), ghosts)
-            : resolvePluginInstanceQuery(runtime.availableGhostsReadOnly({ roster: ghosts }), pluginId).status === 'unique';
-        },
+        isInstalled: pluginId => isBackgroundTaskPluginInstalled(runtime, pluginId),
         isRunning: taskId => maker.getSession(taskId)?.isTurnRunning() === true,
       }, id);
+    },
+
+    revealBackgroundTask(id: unknown, taskId: unknown, { owner, registerReplyCheck }: Pick<HostIpcHandlerContext, 'owner' | 'registerReplyCheck'>) {
+      const runtime = requireRuntime();
+      assertMutationStillValid(runtime, owner);
+      const database = getCurrentDbClientSnapshot();
+      const maker = deps.getMaker();
+      if (!maker || !database || database.userId !== owner.dataOwnerId || runtime.ownerId !== owner.dataOwnerId) {
+        throwIpcError('PRECONDITION_FAILED', 'Plugin task runtime is unavailable');
+      }
+      const current = () => deps.isOwnerCurrent(owner) && !deps.isOwnerBoundaryPending() && runtime.current()
+        && database === getCurrentDbClientSnapshot() && maker === deps.getMaker();
+      registerReplyCheck?.(current);
+      return createPluginBackgroundTaskHandlers({
+        currentDb: () => current() ? database.client : null,
+        isInstalled: pluginId => isBackgroundTaskPluginInstalled(runtime, pluginId),
+        isRunning: sessionId => maker.getSession(sessionId)?.isTurnRunning() === true,
+        setHidden: input => {
+          assertMutationStillValid(runtime, owner);
+          if (!current()) throwIpcError('OWNER_CHANGED', 'Active account changed');
+          return runtime.setSessionHidden({
+            ...input,
+            assertCurrent: () => {
+              assertMutationStillValid(runtime, owner);
+              input.assertCurrent();
+            },
+          });
+        },
+      }).reveal(id, taskId);
     },
 
     async activateBrowser(id: string, owner: HostIpcOwnerStamp, signal?: AbortSignal): Promise<{ ok: boolean }> {

@@ -15,7 +15,7 @@ import { CODEX_PROXY_TOKEN_HEADER } from './codex-proxy-inbound.ts';
 import { getHostOutboundPathSnapshotFor } from '../outbound-proxy.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
+import { createHostGroupStorage } from '../assembly/provider-group-storage.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -73,8 +73,8 @@ test('a Codex thread whose backend is unreachable reports the outbound path its 
   t.after(() => modelAccess.close());
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
   t.after(() => mcp.close());
-  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
-    availabilityPolicy: createAvailabilityPolicy(async () => { throw new Error('Unexpected share mutation'); }), publish: () => {} });
+  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
+    groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   t.after(() => runtime.close());
   const harnessRoot = path.join(root, 'harnesses');
   const ripgrepDir = path.join(harnessRoot, 'ripgrep-bin', `${process.platform}-${process.arch}`);
@@ -82,7 +82,7 @@ test('a Codex thread whose backend is unreachable reports the outbound path its 
   await fs.writeFile(path.join(ripgrepDir, process.platform === 'win32' ? 'rg.exe' : 'rg'), '');
   const graph = createHostAgentGraph({ userDataDir: profile, providerConfig: config, mcpRuntime: mcp, codexRuntime: runtime, storage: {},
     gateway: null, mcpProviders: [], harnessRoot,
-    binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi') });
+    binaryPath: () => path.join(root, 'claude'), codexBinaryPath: () => path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi') });
   const getOutboundPathFact = graph.codex.deps.getOutboundPathFact;
 
   const spawn = await runtime.deps.prepareCodexExtraSpawnConfig([], { credentialMode: 'gateway-key', codexHome: path.join(profile, 'codex-home') });

@@ -9,7 +9,7 @@ import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolv
 import { toolchainThreadCapEnv } from '../maker-host/toolchain-thread-cap.js';
 import {
   adaptPluginNodeProcess,
-  applyHarnessModelEnv,
+  applyHarnessChildEnv,
   mergeMissingEnv,
   pluginNodeEnvironment,
   resolvePluginProcessCwd,
@@ -85,7 +85,7 @@ export function createUtilityNodeWorkerProcess(
   const isChild = childArgs !== undefined;
   const env = desktopPluginEnvironment(ghostId, inheritEnv, harnessProxy);
   mergeMissingEnv(env, resolveExtraEnv?.(env));
-  if (isChild) applyHarnessModelEnv(env, overrideEnv);
+  if (isChild) applyHarnessChildEnv(env, overrideEnv);
   const workerEntry = path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js');
   const forkArgs = isChild
     ? [entryPath, GHOST_NODE_CHILD_MODE_FLAG, ...childArgs]

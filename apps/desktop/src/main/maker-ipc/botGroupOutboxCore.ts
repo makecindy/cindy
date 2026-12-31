@@ -12,7 +12,7 @@ import { isIpcError } from '../../shared/ipc-errors.js';
 import type { CommitChatSendReceipt } from './chatSendJournal.js';
 import type { BotGroupSendInput, BotGroupSendResult } from '../../shared/botGroupChat.js';
 import {
-  BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED, isExplicitBotGroupOutboxSubmission, requiresBotGroupOutboxManualRetry,
+  BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED, BOT_GROUP_OUTBOX_SEND_FAILED, isBotGroupOutboxSendPending, isExplicitBotGroupOutboxSubmission,
 } from '../../shared/botGroupOutboxStorage.js';
 import type {
   BotGroupOutboxChanged, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult,
@@ -75,7 +75,7 @@ function storageFailure(error: unknown): never {
   if (isIpcError(error)) throw error;
   return throwIpcError('INTERNAL', 'OUTBOX_STORAGE_FAILED');
 }
-const permanent = new Set(['TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'QUOTE_UNAVAILABLE', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
+const permanent = new Set(['TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'QUOTE_UNAVAILABLE', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE', 'NOT_FOUND', 'PERMISSION_DENIED']);
 const sameOwner = (a: BotGroupOutboxOwner, b: BotGroupOutboxOwner) =>
   a.dataOwnerId === b.dataOwnerId && a.generation === b.generation;
@@ -170,8 +170,8 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
   const awaitingReceipt = (row: BotGroupOutboxStoredEntry) => row.deliveryPending === true
     && row.status !== 'sent' && !row.editHold && !requiresSubmit(row);
   const waitsForSend = (row: BotGroupOutboxStoredEntry) =>
-    row.status !== 'sent' && (!preserveLegacy || row.status === 'sending') && !requiresSubmit(row)
-    && !awaitingReceipt(row) && !requiresBotGroupOutboxManualRetry(row);
+    isBotGroupOutboxSendPending(row) && (!preserveLegacy || row.status === 'sending') && !requiresSubmit(row)
+    && !awaitingReceipt(row);
   let chain = Promise.resolve<unknown>(undefined);
   let lastOwner: BotGroupOutboxOwner | undefined;
   const serial = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -564,7 +564,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
             : result.errorCode === 'INVALID_PARAMS' && (row.prepared as unknown[] | undefined)?.length
             ? 'bots.groupChat.composer.attachmentsFailed'
             : botGroupErrorVariant(result.errorCode)
-              ? `bots.groupChat.errors.${botGroupErrorVariant(result.errorCode)}` : 'bots.groupChat.composer.sendFailed',
+              ? `bots.groupChat.errors.${botGroupErrorVariant(result.errorCode)}` : BOT_GROUP_OUTBOX_SEND_FAILED,
           baseline: undefined };
       }
       try {

@@ -20,12 +20,13 @@ import {
   isHostPluginTaskFocusReply,
   type HostPluginTaskFocusRequest,
 } from '../../../desktop/src/main/host-window-adapters/hostPluginTaskFocusCore.js';
+import type { DocsPdfRenderInput, DocsPdfRenderOutput } from '@cindy/mcps';
 import type { SshWindowConfirmation, SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
 
-type PlatformIdentity = { mediaChannel?: string; id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; pluginPickDialog?: boolean; pluginWorkspace?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
+type PlatformIdentity = { mediaChannel?: string; id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; pluginPickDialog?: boolean; pluginWorkspace?: boolean; docsRenderPdf?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
 
 export function createPlatformClientBridge(options: {
   assertCurrent(): void;
@@ -378,6 +379,58 @@ export function createPlatformClientBridge(options: {
         throw Error('PLATFORM_PLUGIN_FOCUS_SCOPE_INVALID');
       }
       return { assertCurrent };
+    },
+    async renderDocsPdf(input: DocsPdfRenderInput, signal: AbortSignal): Promise<DocsPdfRenderOutput> {
+      const desktopRequired = () => Object.assign(
+        new Error('render_pdf 需要打开并连接 Cindy 桌面版窗口来渲染 PDF；当前未连接到桌面版，请打开 Cindy 桌面版后重试（make_docx、make_pptx、make_xlsx、read_sheet、inspect_pdf 可在无桌面时直接使用）。'),
+        { code: 'DOCS_PDF_DESKTOP_REQUIRED' },
+      );
+      const selected = current;
+      const assertConnected = () => {
+        options.assertCurrent();
+        signal.throwIfAborted();
+        const state = gate.status();
+        if (
+          !selected ||
+          current !== selected ||
+          selected.docsRenderPdf !== true ||
+          selected.socket.readyState !== WebSocket.OPEN ||
+          !state.attached ||
+          state.paused
+        ) {
+          throw desktopRequired();
+        }
+      };
+      assertConnected();
+      const payload: Record<string, unknown> = {
+        method: 'docs.renderPdf',
+        ...(input.htmlBytes
+          ? { htmlBase64: Buffer.from(input.htmlBytes).toString('base64') }
+          : { html: input.html }),
+        pageSize: input.pageSize,
+        landscape: input.landscape,
+        printBackground: input.printBackground,
+        margins: input.margins,
+        timeoutMs: input.timeoutMs,
+        fontTimeoutMs: input.fontTimeoutMs,
+      };
+      let reply: { pdfBase64?: unknown; fontsReady?: unknown } | null;
+      try {
+        reply = await gate.call(payload, { signal }) as { pdfBase64?: unknown; fontsReady?: unknown } | null;
+      } catch (error) {
+        if (!signal.aborted && error instanceof Error && /^PLATFORM_CLIENT_(?:UNAVAILABLE|DISCONNECTED|RESULT_UNCERTAIN|PAUSED)$/.test(error.message)) {
+          throw desktopRequired();
+        }
+        throw error;
+      }
+      assertConnected();
+      if (!reply || typeof reply.pdfBase64 !== 'string' || typeof reply.fontsReady !== 'boolean') {
+        throw new Error('Desktop PDF renderer returned an invalid response');
+      }
+      return {
+        buffer: Buffer.from(reply.pdfBase64, 'base64'),
+        fontsReady: reply.fontsReady,
+      };
     },
     cleanupSession: gate.cleanupSession,
     status,

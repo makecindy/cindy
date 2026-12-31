@@ -31,7 +31,6 @@ import {
   resolveLegacyForgeUpdateTarget,
 } from '../../../desktop/src/main/cindy-brain/ghostInstallTarget.js';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.js';
-import { markGhostRecommendationInstalled } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { isValidPluginNamespace } from '@cindy/plugin-protocol';
 import { ghostTokenBrokerInstallError } from '../../../desktop/src/main/cindy-brain/ghostTokenBrokerInstallError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -105,7 +104,7 @@ export interface HostForgeInstallServicePorts {
       };
     },
   ) => Promise<InstalledGhost>;
-  readonly onNewInstallCommitted: (ghost: InstalledGhost) => Promise<void>;
+  readonly onNewInstallCommitted: (ghost: InstalledGhost, check: () => void) => Promise<void>;
   readonly log?: {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
@@ -395,12 +394,7 @@ export function createHostForgeInstallService(ports: HostForgeInstallServicePort
               reject: throwHostPluginInstallError,
               committed: async installedGhost => {
                 recordDebugConfirmation(installedGhost);
-                try {
-                  markGhostRecommendationInstalled(installedGhostStoragePart(installedGhost));
-                } catch {
-                  ports.log?.warn('ghost recommendation install history unavailable');
-                }
-                await ports.onNewInstallCommitted(installedGhost);
+                await ports.onNewInstallCommitted(installedGhost, assertWriteCurrent);
               },
             },
           );

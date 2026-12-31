@@ -557,7 +557,7 @@ describe('skill usage store', () => {
       expect(summary.currentDocumentVersionUseCount).toBe(3);
       expect(summary.unversionedUseCount).toBe(1);
       expect(summary.documentVersionCoverageRate).toBe(3 / 4);
-      expect(summary.agentBreakdown).toEqual({ claude: 1, codex: 3 });
+      expect(summary.agentBreakdown).toEqual({ claude: 1, codex: 3, pi: 0, acp: 0 });
       expect(summary.sourceBreakdown).toEqual({ strongActive: 1, semiActive: 2, passive: 1 });
       expect(summary.currentDocumentSize).toEqual({
         characterCount: 19,
@@ -576,7 +576,7 @@ describe('skill usage store', () => {
       expect(summary.documentVersions[0]).toMatchObject({
         skillDocumentHash: 'doc-current',
         useCount: 3,
-        agentBreakdown: { claude: 1, codex: 2 },
+        agentBreakdown: { claude: 1, codex: 2, pi: 0, acp: 0 },
         sourceBreakdown: { strongActive: 1, semiActive: 2, passive: 0 },
         readObservation: {
           fileReadCount: 2,

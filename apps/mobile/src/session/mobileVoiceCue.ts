@@ -1,4 +1,5 @@
 import { createAudioPlayer } from 'expo-audio';
+import { requestNativeDictationEndCue } from '@/session/mobileRealtimeAudio';
 import {
   VOICE_INPUT_END_CUE_ATTACK_SECONDS,
   VOICE_INPUT_END_CUE_GAIN_SCALE,
@@ -44,10 +45,14 @@ export const MOBILE_VOICE_END_CUES: readonly MobileVoiceCue[] = [
   },
 ];
 
+let endCueWav: Uint8Array | undefined;
 let endCueDataUri: string | undefined;
 
 export function playMobileVoiceInputEndCue(): void {
-  playCue(endCueDataUri ??= buildCueDataUri(MOBILE_VOICE_END_CUES));
+  const wav = endCueWav ??= buildCueWav(MOBILE_VOICE_END_CUES);
+  const playFallback = (): void => playCue(endCueDataUri ??= `data:audio/wav;base64,${encodeBase64(wav)}`);
+  if (requestNativeDictationEndCue(wav, playFallback)) return;
+  playFallback();
 }
 
 const playingCues = new Set<{ release(): void }>();
@@ -78,7 +83,7 @@ function playCue(uri: string): void {
   }
 }
 
-function buildCueDataUri(cues: readonly MobileVoiceCue[]): string {
+function buildCueWav(cues: readonly MobileVoiceCue[]): Uint8Array {
   const duration = cues.reduce((max, cue) => Math.max(max, (cue.delay ?? 0) + cue.duration), 0)
     + SILENCE_TAIL_SECONDS;
   const sampleCount = Math.max(1, Math.ceil(duration * SAMPLE_RATE));
@@ -86,7 +91,7 @@ function buildCueDataUri(cues: readonly MobileVoiceCue[]): string {
   for (const cue of cues) {
     mixCue(samples, cue);
   }
-  return `data:audio/wav;base64,${encodeBase64(buildWav(samples))}`;
+  return buildWav(samples);
 }
 
 export function mobileVoiceCueGain(cue: MobileVoiceCue, t: number): number {

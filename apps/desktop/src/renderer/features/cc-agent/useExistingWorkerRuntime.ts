@@ -4,7 +4,8 @@ import type { Session } from '@/lib/ccAgent.types';
 import { makerApiForDevice } from '@/lib/makerTransport';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 import {
-  confirmWorkerRuntimeWrite, readWorkerRuntime, readWorkerRuntimeFeatures, saveWorkerRuntime, sameWorkerRuntime, workerRuntimeSelection, WorkerRuntimeUnavailable,
+  confirmWorkerRuntimeWrite, readWorkerRuntime, readWorkerRuntimeFeatures, saveWorkerRuntime,
+  sameWorkerModelLocation, sameWorkerRuntime, workerRuntimeSelection, WorkerRuntimeUnavailable,
   type WorkerRuntimeDecision, type WorkerRuntimeRead, type WorkerRuntimeSelection,
   type WorkerRuntimeTarget, type WorkerRuntimeTeam,
 } from './existingWorkerRuntime';
@@ -35,16 +36,15 @@ type SaveSectionsResult = {
   ok: boolean;
 };
 
-export function workerEngineChanged(before: WorkerRuntimeSelection, after: WorkerRuntimeSelection) {
-  return before.agentKind !== after.agentKind || before.providerId !== after.providerId
-    || before.agentDeviceId !== after.agentDeviceId;
+function permissionTargetChanged(before: WorkerRuntimeSelection, after: WorkerRuntimeSelection) {
+  return !sameWorkerModelLocation(before, after) || before.providerId !== after.providerId;
 }
 
 function assertSectionBaseline(section: WorkerRuntimeSection, previous: WorkerRuntimeRead, before: WorkerRuntimeRead) {
   if (section === 'runtime' && !before.intentKnown) throw new WorkerRuntimeUnavailable('loadFailed');
   const conflict = section === 'runtime'
     ? !sameWorkerRuntime(previous.pending ?? previous.effective, before.pending ?? before.effective)
-    : workerEngineChanged(previous.effective, before.effective) || before.session.permissionMode !== previous.session.permissionMode;
+    : permissionTargetChanged(previous.effective, before.effective) || before.session.permissionMode !== previous.session.permissionMode;
   if (conflict) throw new Error('[CONFLICT]');
 }
 
@@ -128,14 +128,14 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
         let runtimeWrite: Awaited<ReturnType<typeof saveWorkerRuntime>> | undefined;
         try {
           if (section === 'permission') {
-            if (before.pending && workerEngineChanged(before.effective, before.pending)) {
+            if (before.pending && !sameWorkerModelLocation(before.effective, before.pending)) {
               update({ loaded: { target, read: before }, permissionFeedback: { result: 'deferred-engine' } });
               return 'deferred-engine';
             }
             assertSectionBaseline(section, previous, before);
             const live = await check();
             const active = workerRuntimeSelection(live);
-            if (workerEngineChanged(before.effective, active)
+            if (permissionTargetChanged(before.effective, active)
               || live.permissionMode !== before.session.permissionMode) throw new Error('[CONFLICT]');
             const api = target.deviceId ? makerApiForDevice(target.deviceId) : window.electronAPI.maker;
             if (!permission) return 'skipped';
@@ -210,8 +210,8 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
         section = 'permission';
         assertSectionBaseline('permission', loaded.read, before);
         const requested = stateRef.current.runtime;
-        if (before.pending && workerEngineChanged(before.effective, before.pending)
-          && (!sections.runtime || !requested || workerEngineChanged(before.effective, requested))) {
+        if (before.pending && !sameWorkerModelLocation(before.effective, before.pending)
+          && (!sections.runtime || !requested || !sameWorkerModelLocation(before.effective, requested))) {
           update({ permissionFeedback: { result: 'deferred-engine' } });
           return 'permission';
         }
@@ -241,7 +241,7 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
     }
     const baseline = latest.loaded?.read;
     const engineChange = !!(sections.runtime && baseline && latest.runtime
-      && workerEngineChanged(baseline.pending ?? baseline.effective, latest.runtime));
+      && !sameWorkerModelLocation(baseline.pending ?? baseline.effective, latest.runtime));
     const appliedRuntime = sections.runtime ? await save('runtime', group) : 'skipped';
     const runtime = appliedRuntime === 'deferred-engine' ? 'failed' : appliedRuntime;
     if (runtime === 'failed' || runtime === 'stale' || sections.runtime && runtime === 'skipped') return { runtime, ok: false };
@@ -249,9 +249,15 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
     if (route.current.scope !== scope || group?.current() === false) return { runtime, permission: 'stale', ok: false };
     const confirmed = stateRef.current.loaded?.read;
     if (engineChange || sections.runtime && baseline && confirmed
-      && workerEngineChanged(baseline.pending ?? baseline.effective, confirmed.pending ?? confirmed.effective)) {
+      && !sameWorkerModelLocation(baseline.pending ?? baseline.effective, confirmed.pending ?? confirmed.effective)) {
       update({ permissionFeedback: { result: 'deferred-engine' } });
       return { runtime, permission: 'deferred-engine', ok: false };
+    }
+    if (sections.runtime && baseline && confirmed
+      && (baseline.session.permissionMode !== confirmed.session.permissionMode
+        || runtime === 'deferred' && permissionTargetChanged(baseline.effective, confirmed.effective))) {
+      update({ permissionFeedback: { error: new Error('[CONFLICT]') } });
+      return { runtime, permission: 'failed', ok: false };
     }
     const permission = await save('permission', group);
     if (permission === 'deferred') return { runtime, permission: 'failed', ok: false };

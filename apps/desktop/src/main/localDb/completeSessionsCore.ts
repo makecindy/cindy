@@ -57,6 +57,7 @@ export interface CompleteSessionsCoreDeps {
   patchInboxHandled(
     sessionId: string,
     expectedActivity: string | null,
+    options?: { markSilent?: boolean },
   ): Promise<{ title: string | null; workingDir: string | null; inboxHandledAt: string | null }>;
   onMarkedHandled?(sessionId: string): Promise<void> | void;
   archiveSession(
@@ -83,6 +84,7 @@ export async function completeSessionsInCore(
             title: sessions.title,
             workingDir: sessions.workingDir,
             projectDir: sessions.projectDir,
+            worktreePath: sessions.worktreePath,
             pinnedAt: sessions.pinnedAt,
             lastActivityAt: sessions.lastActivityAt,
             userSendAt: sessions.userSendAt,
@@ -102,7 +104,8 @@ export async function completeSessionsInCore(
       if (row.source === 'bot') {
         await assertGenericSessionLifecycleAllowed(deps.db, id);
       }
-      const keepActive = isBoundInboxSession(row) || row.pinnedAt != null || followingIds.has(id);
+      const keepActiveForInboxRule = isBoundInboxSession(row) || row.pinnedAt != null || followingIds.has(id);
+      const keepActive = keepActiveForInboxRule || Boolean(row.worktreePath?.trim());
       if (!keepActive && row.status === 'active' && deps.callerSessionId && id === deps.callerSessionId) {
         throwIpcError('PRECONDITION_FAILED', '不能通过完成操作归档当前正在运行的任务本身。');
       }
@@ -125,13 +128,16 @@ export async function completeSessionsInCore(
         });
         continue;
       }
-      const keepActive = isBoundInboxSession(row) || row.pinnedAt != null || followingIds.has(sessionId);
-      if (keepActive) {
+      const keepActiveForInboxRule = isBoundInboxSession(row) || row.pinnedAt != null || followingIds.has(sessionId);
+      const keepActiveForWorktree = !keepActiveForInboxRule && Boolean(row.worktreePath?.trim());
+      if (keepActiveForInboxRule || keepActiveForWorktree) {
         if (deps.isBusyForArchive?.(sessionId)) {
           throwIpcError('PRECONDITION_FAILED', TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE);
         }
         const expectedActivity = msToIso(row.lastActivityAt ?? row.userSendAt);
-        const updated = await deps.patchInboxHandled(sessionId, expectedActivity);
+        const updated = keepActiveForWorktree
+          ? await deps.patchInboxHandled(sessionId, expectedActivity, { markSilent: true })
+          : await deps.patchInboxHandled(sessionId, expectedActivity);
         await deps.onMarkedHandled?.(sessionId);
         changed.push({
           sessionId,

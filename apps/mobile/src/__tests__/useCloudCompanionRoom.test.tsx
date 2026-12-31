@@ -3,9 +3,9 @@ import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, companionRoom: vi.fn(), companionClearBoundary: vi.fn(), history: vi.fn(), media: vi.fn(), disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
+const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, companionRoom: vi.fn(), companionClearBoundary: vi.fn(), history: vi.fn(), media: vi.fn(), readGate: null as Promise<void> | null, disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
-  read: async (key: string) => h.disk.get(key) ?? null,
+  read: async (key: string) => { if (h.readGate) await h.readGate; return h.disk.get(key) ?? null; },
   write: async (key: string, value: string) => { h.disk.set(key, value); },
   remove: async (key: string) => { h.disk.delete(key); }, files: async () => [...h.disk.keys()],
 }) }));
@@ -26,7 +26,8 @@ vi.mock('@/chat/useChatServer', async () => {
 });
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
-import { peekCloudConversation } from '@/chat/cloudConversationCache';
+import { MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES, cacheCloudConversation, peekCloudConversation, readCloudConversation } from '@/chat/cloudConversationCache';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { useCloudCompanionRoom } from '@/chat/useCloudCompanionRoom';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -159,6 +160,31 @@ it.each(['success', 'failure'] as const)('releases stale pagination after a fail
   expect(result.before).toBeNull();
 });
 
+it.each(['offline', 'revoked', 'updated'])('handles a late disk read after cloud conversation eviction when %s', async outcome => {
+  const message = { id: 'saved', seq: '1', authorId: 'actor', author: { name: 'Writer', kind: 'bot' }, content: [{ type: 'text', text: 'Saved reply' }] };
+  h.history.mockResolvedValueOnce({ messages: [message], before: null });
+  await render();
+  await act(async () => root.unmount());
+  root = createRoot(document.createElement('div'));
+  for (let i = 0; i < MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES; i++) {
+    await cacheCloudConversation(`other-${i}`, { roomId: `room-${i}`, messages: [], before: null });
+  }
+  expect(peekCloudConversation('actor')).toBeNull();
+  const fresh = { ...message, id: 'fresh', seq: '2' };
+  if (outcome === 'updated') h.history.mockResolvedValueOnce({ messages: [fresh], before: null });
+  else h.companionRoom.mockRejectedValueOnce(outcome === 'revoked' ? { status: 403 } : new Error('NETWORK_ERROR'));
+  let release!: () => void;
+  h.readGate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await render();
+  } finally {
+    h.readGate = null;
+    await act(async () => { release(); });
+  }
+  expect(result.status).toBe(outcome === 'revoked' ? 'error' : 'ready');
+  expect(result.messages).toEqual(outcome === 'revoked' ? [] : [outcome === 'updated' ? fresh : message]);
+});
+
 it('restores a saved cloud transcript across remount and process-cache loss, then purges revoked access', async () => {
   const message = { id: 'message', seq: '1', authorId: 'actor', author: { name: 'Writer', kind: 'bot' }, content: [{ type: 'text', text: 'Saved reply' }] };
   h.history.mockResolvedValue({ messages: [message], before: null });
@@ -219,4 +245,45 @@ it('filters pre-clear cloud messages on reload and loadOlder, clamps before, and
   expect(result.messages.map(m => m.id)).toEqual(['m4', 'm3']);
   expect(result.before).toBeNull();
   expect(peekCloudConversation('actor')?.clearedAtMs).toBe(laterClear);
+});
+
+it('retains the mounted cloud companion cache under memory pressure while evicting idle companions and reloading from disk', async () => {
+  await cacheCloudConversation('idle-actor', {
+    roomId: '00000000-0000-4000-8000-0000000000cc',
+    before: null,
+    messages: [{
+      id: 'idle-1',
+      seq: '1',
+      authorId: 'u1',
+      author: { kind: 'human', name: 'User' } as never,
+      content: [{ type: 'text', text: 'idle message' } as never],
+      createdAt: '2026-08-10T00:00:00Z',
+    } as never],
+  });
+  h.history.mockResolvedValue({
+    messages: [{
+      id: 'active-1',
+      seq: '1',
+      authorId: 'u1',
+      author: { kind: 'human', name: 'User' },
+      content: [{ type: 'text', text: 'active message' }],
+      createdAt: '2026-08-10T00:01:00Z',
+    }],
+    before: null,
+  });
+
+  await render();
+  expect(result.status).toBe('ready');
+  expect(peekCloudConversation('actor')?.roomId).toBe(ROOM);
+  expect(peekCloudConversation('idle-actor')?.roomId).toBe('00000000-0000-4000-8000-0000000000cc');
+
+  runMemoryPressureReleasers();
+
+  expect(peekCloudConversation('actor')?.roomId).toBe(ROOM);
+  expect(peekCloudConversation('idle-actor')).toBeNull();
+  expect(result.messages.map(m => m.id)).toEqual(['active-1']);
+
+  const reloaded = await readCloudConversation('idle-actor');
+  expect(reloaded?.roomId).toBe('00000000-0000-4000-8000-0000000000cc');
+  expect(reloaded?.messages.map(m => m.id)).toEqual(['idle-1']);
 });

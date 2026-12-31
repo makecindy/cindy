@@ -28,6 +28,12 @@ import { readTelegramBehavior, readTelegramPersona } from '../../../desktop/src/
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { botProfiles, botSessionLinks, hookGroupMessages, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
+import {
+  capturePendingAgentSwitchForClear,
+  clearPendingAgentSwitchIfUnchanged,
+  createPendingAgentSwitchRegistry,
+} from '../../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
@@ -126,6 +132,26 @@ async function createFixture(context: TestContext, options: {
 
   let currentOwner = await openOwner('owner-alpha');
   t.after(() => currentOwner.close());
+
+  const pendingChoices = createSessionModelChoiceStore(() => currentOwner.client);
+  const pendingSwitches = createPendingAgentSwitchRegistry({
+    ...pendingChoices,
+    scopeKey: () => getActiveDataOwnerPushStamp().dataOwnerId ?? null,
+  });
+  const pendingClearedBroadcasts: string[] = [];
+  const pendingSwitchRuntime = {
+    capturePendingSwitchForRestart: (sessionId: string) =>
+      capturePendingAgentSwitchForClear(pendingSwitches, sessionId),
+    clearPendingSwitchForRestart: (sessionId: string, captured: unknown) =>
+      clearPendingAgentSwitchIfUnchanged(
+        pendingSwitches,
+        sessionId,
+        captured as Awaited<ReturnType<typeof capturePendingAgentSwitchForClear>>,
+      ),
+    publishPendingSwitchCleared: (sessionId: string) => {
+      pendingClearedBroadcasts.push(sessionId);
+    },
+  };
 
   const credentials = await createPreparedLinuxCredentialStore({
     userDataDir: profile,
@@ -336,6 +362,7 @@ async function createFixture(context: TestContext, options: {
     interactionBroker: interactionBroker as never,
     profileDir: profile,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp,
+    runtimeSelection: pendingSwitchRuntime,
     get sessionControlAdmission() { return sessionAdmission; },
     taskWriteAdmission: {
       assertWritable,
@@ -497,6 +524,9 @@ async function createFixture(context: TestContext, options: {
     wired,
     runningSessions,
     restartEvents,
+    pendingSwitches,
+    pendingChoices,
+    pendingClearedBroadcasts,
     setMyNameCalls,
     feishuLifecycleApplied,
     get hostDiscord() { return hostDiscord; },
@@ -628,7 +658,7 @@ async function seedTeammateConnectionWithLanes(db: NonNullable<ReturnType<typeof
   return { botId, connection, dmId, groupId, guestId };
 }
 
-test('im-cold-settings manifest and all 8 IPC channels work end-to-end over real HTTP/SSE IPC', async context => {
+test('im-cold-settings manifest and IPC channels work end-to-end over real HTTP/SSE IPC', async context => {
   const f = await createFixture(context, { telegramConnected: true });
 
   const manifestRes = await fetch(`${f.baseUrl}/control/ipc-manifest`, {
@@ -739,6 +769,33 @@ test('im-cold-settings manifest and all 8 IPC channels work end-to-end over real
   const dmAfterReset = (reset.body.result as { lanes: Array<{ sessionId: string; state: string }> }).lanes
     .find(lane => lane.sessionId === seeded.dmId)!;
   assert.equal(dmAfterReset.state, 'idle');
+});
+
+test('botImConnection:reset-lane clears a stale pending model choice that blocks sending', async context => {
+  const f = await createFixture(context);
+  const seeded = await seedTeammateConnectionWithLanes(f.currentOwner.client.drizzle);
+  await f.pendingSwitches.set(seeded.dmId, {
+    sameAgentSelection: true,
+    targetAgentKind: 'pi',
+    model: 'small-a',
+    providerId: 'B',
+    targetAgentDeviceId: null,
+    rememberLocalSelection: true,
+    requiresModelReselection: true,
+    reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  });
+  assert.equal(f.pendingSwitches.get(seeded.dmId)?.requiresModelReselection, true);
+  assert.equal((await f.pendingChoices.read(seeded.dmId))?.choice.kind, 'manual');
+
+  const reset = await f.primaryDoc.call('botImConnection:reset-lane', [{
+    id: seeded.connection.id,
+    sessionId: seeded.dmId,
+  }]);
+  assert.equal(reset.status, 200);
+  assert.equal(reset.body.ok, true);
+  assert.equal(f.pendingSwitches.get(seeded.dmId), undefined);
+  assert.equal(await f.pendingChoices.read(seeded.dmId), null);
+  assert.deepEqual(f.pendingClearedBroadcasts, [seeded.dmId]);
 });
 
 test('feishu lifecycle failure does not mutate wsClient, and invalid params / remote / disconnected document calls are rejected', async context => {
@@ -1066,6 +1123,34 @@ test('Host lists, saves and reads back chat settings on all five channels and re
   assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
 });
 
+test('Feishu quoted video setting round-trips over Host without changing guest access', async context => {
+  const f = await createFixture(context);
+  context.after(registerHostImChatSource('feishu', chatSource('feishu'), () => {}));
+  const patch = ['feishu', CHATS.feishu, { receiveTopicVideos: true }, null];
+  const refused = await f.primaryDoc.call('maker:im-chat-settings:set', patch);
+  assert.equal(refused.body.error?.code, 'INVALID_PARAMS');
+  const saved = await f.primaryDoc.call('maker:im-chat-settings:set:v2', patch);
+  assert.equal(saved.status, 200);
+  assert.equal((saved.body.result as { receiveTopicVideos: boolean }).receiveTopicVideos, true);
+  const opts = ['feishu', { refresh: false, summary: false }];
+  const oldList = await f.primaryDoc.call('maker:im-chat-settings:list', opts);
+  assert.equal(oldList.status, 200);
+  assert.ok((oldList.body.result as { chats: object[] }).chats.every(chat => !('receiveTopicVideos' in chat)));
+  const oldSet = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { memberLimit: 30 }, null]);
+  const oldResume = await f.primaryDoc.call('maker:im-chat-settings:resume-members', ['feishu', CHATS.feishu, null]);
+  for (const response of [oldSet, oldResume]) {
+    assert.equal(response.status, 200);
+    assert.equal('receiveTopicVideos' in (response.body.result as object), false);
+  }
+  const resumed = await f.primaryDoc.call('maker:im-chat-settings:resume-members:v2', ['feishu', CHATS.feishu, null]);
+  assert.equal((resumed.body.result as { receiveTopicVideos: boolean }).receiveTopicVideos, true);
+  const list = await f.primaryDoc.call('maker:im-chat-settings:list:v2', opts);
+  const group = (list.body.result as { chats: { chatId: string; receiveTopicVideos?: boolean; members: boolean }[] }).chats
+    .find(chat => chat.chatId === CHATS.feishu);
+  assert.equal(group?.receiveTopicVideos, true);
+  assert.equal(group?.members, false);
+});
+
 test('resuming members on Host resets the guest streak counted by the Host guest gate', async context => {
   const f = await createFixture(context);
   context.after(registerHostImChatSource('feishu', chatSource('feishu'), () => {}));
@@ -1089,6 +1174,13 @@ test('resuming members on Host resets the guest streak counted by the Host guest
   const again = await f.primaryDoc.call('maker:im-chat-settings:resume-members', ['feishu', CHATS.feishu, null]);
   assert.equal((again.body.result as { membersPaused: boolean }).membersPaused, false);
   assert.equal(readImChatSettings('feishu', 'bot_feishu', CHATS.feishu)?.membersPaused, false);
+
+  const raised = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { memberLimit: 30 }, null]);
+  assert.equal((raised.body.result as { memberLimit: number }).memberLimit, 30);
+  for (let i = 0; i < 30; i += 1) assert.equal(await gate.admit(guest(), notify), true);
+  assert.equal(await gate.admit(guest(), notify), false);
+  const rejected = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { memberLimit: 11 }, null]);
+  assert.equal(rejected.body.error?.code, 'INVALID_PARAMS');
 });
 
 test('a chat settings write refuses when the writer is lost just before the file write and leaves the file untouched', async context => {
@@ -1130,6 +1222,40 @@ test('a chat settings write refuses when the writer is lost just before the file
   assert.match(regionalLost.body.error?.message ?? '', /IM_REGIONAL_HANDOVER_REQUIRED/);
   assert.equal(botIdCalls, 2);
   assert.equal(fileBytes('dingtalk'), dingBefore);
+});
+
+test('Host lists existing IM tasks, makes the chosen ones follow the default again, and refuses while held', async context => {
+  const f = await createFixture(context);
+  const db = f.currentOwner.client.drizzle;
+  const now = Date.now();
+  const pickedByHand = JSON.stringify({ v: 1, fp: null, route: null, manual: true });
+  for (const id of ['task-a', 'task-b']) {
+    await db.insert(sessions).values({
+      id, title: id, workingDir: '/tmp/im', workspaceKind: 'dialogue', agentKind: 'claude-code', model: 'claude-sonnet-4-6',
+      status: 'active', source: 'telegram', imDefaultRoute: pickedByHand, createdAt: now, updatedAt: now,
+    });
+  }
+  type View = { tasks: Array<{ sessionId: string; workspace: string | null; followsDefault: boolean }>; changed?: number };
+  const follows = (view: unknown) => Object.fromEntries((view as View).tasks.map(task => [task.sessionId, task.followsDefault]));
+
+  const listed = await f.primaryDoc.call('maker:im-existing-tasks:list', []);
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.deepEqual(follows(listed.body.result), { 'task-a': false, 'task-b': false });
+  assert.deepEqual((listed.body.result as View).tasks.map(task => task.workspace), ['chat', 'chat']);
+
+  f.setHold(true);
+  const held = await f.primaryDoc.call('maker:im-existing-tasks:follow-default', [{ sessionIds: ['task-a'] }]);
+  f.setHold(false);
+  assert.equal(held.body.ok, false);
+  assert.deepEqual(follows((await f.primaryDoc.call('maker:im-existing-tasks:list', [])).body.result), { 'task-a': false, 'task-b': false });
+
+  const followed = await f.primaryDoc.call('maker:im-existing-tasks:follow-default', [{ sessionIds: ['task-a'] }]);
+  assert.equal(followed.status, 200, JSON.stringify(followed.body));
+  assert.equal((followed.body.result as View).changed, 1);
+  assert.deepEqual(follows(followed.body.result), { 'task-a': true, 'task-b': false });
+
+  const invalid = await f.primaryDoc.call('maker:im-existing-tasks:follow-default', [{ sessionIds: [] }]);
+  assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
 });
 
 test('Host chat sources are withdrawn by reference and a retired source refuses the call', async context => {

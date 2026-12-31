@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_NETWORK } from '@cindy/device-link';
+import { DESKTOP_GPU_CAPTURE_FRAME } from '../../../../shared/remoteDesktop';
 import { startDesktopCaptureHost } from '../captureHost';
 import { gpuCaptureStream } from '../gpuCaptureStream';
 
@@ -37,8 +38,17 @@ function media(label: string, audio = false) {
 function setup(options: { gpu: 'ok' | 'fail'; audio?: boolean }) {
   const gpuMedia = media('gpu');
   const gpuStop = vi.fn();
+  const gpuHold = vi.fn();
+  const gpuResume = vi.fn(async () => true);
+  const gpuRefresh = vi.fn();
   if (options.gpu === 'ok')
-    vi.mocked(gpuCaptureStream).mockResolvedValue({ stream: gpuMedia as any, stop: gpuStop, refresh: vi.fn() });
+    vi.mocked(gpuCaptureStream).mockResolvedValue({
+      stream: gpuMedia as any,
+      stop: gpuStop,
+      refresh: gpuRefresh,
+      hold: gpuHold,
+      resume: gpuResume,
+    });
   else vi.mocked(gpuCaptureStream).mockRejectedValue(new Error('DESKTOP_VIDEO_TIMEOUT'));
   const display = media('display', options.audio === true);
   const capture = vi.fn(async () => display);
@@ -117,6 +127,10 @@ function setup(options: { gpu: 'ok' | 'fail'; audio?: boolean }) {
     videoSender,
     gpuMedia,
     gpuStop,
+    gpuHold,
+    gpuResume,
+    gpuRefresh,
+    command,
     connection: (state: string) => {
       peer.connectionState = state;
       peer.onconnectionstatechange?.();
@@ -178,4 +192,72 @@ it('switches a live GPU stream to display capture on a fallback command', async 
   h.gpuFallback();
   await flush();
   expect(h.capture).toHaveBeenCalledTimes(1);
+});
+
+it('handles display-hold and display-swap on both GPU and getDisplayMedia capture paths', async () => {
+  const h = setup({ gpu: 'ok' });
+  await flush();
+  h.command({ id: 'hold-1', op: 'display-hold', lease: 'lease' });
+  expect(h.gpuHold).toHaveBeenCalledTimes(1);
+  h.command({ id: 'swap-gpu', op: 'display-swap', lease: 'lease', gpuCapture: true });
+  await flush();
+  expect(h.gpuResume).toHaveBeenCalledExactlyOnceWith();
+  expect(h.gpuRefresh).toHaveBeenCalledTimes(1);
+  expect(h.api.reply).toHaveBeenCalledWith('swap-gpu', true);
+
+  h.gpuFallback();
+  await flush();
+  const nextMedia = media('display-2');
+  h.capture.mockResolvedValueOnce(nextMedia);
+  h.command({ id: 'swap-media', op: 'display-swap', lease: 'lease', sourceId: 'screen:2' });
+  await flush();
+  expect(h.videoSender.replaceTrack).toHaveBeenLastCalledWith(nextMedia.video);
+  expect(h.api.reply).toHaveBeenCalledWith('swap-media', true);
+});
+
+it('replies negatively without refreshing when the GPU swap fails', async () => {
+  const h = setup({ gpu: 'ok' });
+  await flush();
+  h.gpuResume.mockRejectedValueOnce(new Error('DESKTOP_VIDEO_STOPPED'));
+  h.command({ id: 'hold', op: 'display-hold', lease: 'lease' });
+  h.command({ id: 'failed', op: 'display-swap', lease: 'lease', gpuCapture: true });
+  await flush();
+  expect(h.api.reply).toHaveBeenCalledWith('failed', false);
+  expect(h.gpuRefresh).not.toHaveBeenCalled();
+});
+
+it('keeps a slow GPU swap but reports a missing frame to the reconnect path', async () => {
+  vi.useFakeTimers();
+  const real = await vi.importActual<typeof import('../gpuCaptureStream')>('../gpuCaptureStream');
+  vi.mocked(gpuCaptureStream).mockImplementationOnce(real.gpuCaptureStream);
+  const canvas = document.createElement('canvas');
+  const drawImage = vi.fn();
+  Object.defineProperties(canvas, {
+    captureStream: { value: () => media('gpu') },
+    getContext: { value: () => ({ drawImage }) },
+  });
+  const elements: { createElement(tag: 'canvas'): HTMLCanvasElement } = document;
+  const create = vi.spyOn(elements, 'createElement').mockReturnValueOnce(canvas);
+  const h = setup({ gpu: 'ok' });
+  await flush();
+  create.mockRestore();
+  const draw = () => canvas.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+  draw();
+  await flush();
+  const swap = (id: string) => {
+    h.command({ id: 'hold', op: 'display-hold', lease: 'lease' });
+    h.command({ id, op: 'display-swap', lease: 'lease', gpuCapture: true });
+  };
+  swap('slow');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(h.api.reply).not.toHaveBeenCalledWith('slow', expect.anything());
+  draw();
+  await flush();
+  expect(h.api.reply).toHaveBeenCalledWith('slow', true);
+  expect(drawImage).toHaveBeenCalledOnce();
+  swap('missing');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(h.api.reply).toHaveBeenCalledWith('missing', false);
+  expect(drawImage).toHaveBeenCalledOnce();
+  expect(h.capture).not.toHaveBeenCalled();
 });

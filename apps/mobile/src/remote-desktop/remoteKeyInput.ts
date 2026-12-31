@@ -1,7 +1,16 @@
 export type RemoteKeyEvent = { kind: "key"; code: string; down: boolean };
 export type KeyLatch = "held" | "once" | "locked";
 
-const REMOTE_MODIFIERS = ["ControlLeft", "AltLeft", "ShiftLeft", "MetaLeft"];
+const REMOTE_MODIFIERS = [
+  "ControlLeft",
+  "ControlRight",
+  "AltLeft",
+  "AltRight",
+  "ShiftLeft",
+  "ShiftRight",
+  "MetaLeft",
+  "MetaRight",
+];
 export const KEY_FN = "Fn";
 export const KEY_CAPS = "CapsLock";
 const FN_LAYER: Record<string, string> = {
@@ -58,7 +67,10 @@ export class RemoteKeyInput {
   }
 
   uppercase() {
-    return (this.latch("ShiftLeft") !== null) !== this.caps;
+    return (
+      (this.latch("ShiftLeft") !== null || this.latch("ShiftRight") !== null) !==
+      this.caps
+    );
   }
 
   press(touch: string | number, code: string): RemoteKeyEvent[] {
@@ -78,8 +90,12 @@ export class RemoteKeyInput {
     }
     const resolved = active.has(KEY_FN) ? fnLayerCode(code) : code;
     if (this.caps && /^Key[A-Z]$/.test(resolved)) {
-      if (active.has("ShiftLeft")) active.delete("ShiftLeft");
-      else active.add("ShiftLeft");
+      if (active.has("ShiftLeft") || active.has("ShiftRight")) {
+        active.delete("ShiftLeft");
+        active.delete("ShiftRight");
+      } else {
+        active.add("ShiftLeft");
+      }
     }
     const keys = [
       ...REMOTE_MODIFIERS.filter((key) => active.has(key)),

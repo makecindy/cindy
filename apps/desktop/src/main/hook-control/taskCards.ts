@@ -89,6 +89,7 @@ export function currentOfficialCardRoute(row: CardRecord) {
 }
 
 export interface ScheduledFeishuChannel {
+  connectionId?: string;
   bindingGeneration?: number;
   botName?: string;
   assertCurrent(): void;

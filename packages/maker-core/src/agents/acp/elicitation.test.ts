@@ -54,6 +54,20 @@ describe('ACP elicitation question context', () => {
     expect(form.questions.map(q => q.question)).toEqual(['Room', 'guests']);
   });
 
+  it('separates only the exact form message from field-specific review questions', () => {
+    const detail = context + '\n\nExcept on Fridays.';
+    const form = parse(context, {
+      room: { type: 'string', title: context, description: 'Room name' },
+      access: { type: 'boolean', title: 'Access', description: detail },
+      days: { type: 'array', title: detail, items: { type: 'string', enum: ['Friday'] } },
+      count: { type: 'integer', description: context },
+    });
+    expect(form.fields.map(field => field.questionWithoutMessage)).toEqual([
+      'Room name', 'Access\n\n' + detail, detail, 'count',
+    ]);
+    expect(form.fields.map(field => field.questionText)).toEqual(form.questions.map(item => item.question));
+  });
+
   it('accepts a literal multi-select label starting with a bracket when answering by question text', () => {
     const form = parse(context, {
       rooms: { type: 'array', title: 'Rooms', items: { type: 'string', enum: ['[A] Lobby'] } },

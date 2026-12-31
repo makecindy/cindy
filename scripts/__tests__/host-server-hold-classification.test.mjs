@@ -22,6 +22,7 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     '/api/auth/exit-local': 'refused: same local transition admission as /api/auth/enter-local',
     '/api/auth/logout': 'exception: sign-out updates the shared account vault under its cross-process lock',
     '/api/sessions/create': 'refused: SSH creation checks write admission before committing; otherwise uses the service creation gate',
+    '/api/local-db/ensure-ready': 'refused: guest adoption re-checks host adoption write admission (assertHostAdoptionWritable) before every profile read and write, including desktop hold and owner generation changes',
     '/api/input/enqueue': 'refused: the queue checks write admission before accepting input, including SSH input',
     '/api/im/regional-handover': 'refused: handover mutations and preflight check profile write admission and hold generation (imRegionalHandover); query returns committed receipts while delivery remains current',
     '/logout': 'exception: same sign-out as /api/auth/logout',
@@ -42,7 +43,7 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     '/control/attachment': 'none', HOST_IPC_MANIFEST_PATH: 'none', '/control/platform': 'none',
     '/web/pair': 'none', '/web/session': 'none', '/events': 'none', '/health': 'none', '/me': 'none',
     '/plugins': 'none', '/sessions': 'none', 'startsWith:/sessions/': 'none', 'endsWith:/messages': 'none',
-    '/connect': 'none', '/connect.js': 'none', '/': 'none', '/shim.js': 'none', 'startsWith:/assets/': 'none',
+    '/connect': 'none', '/connect.js': 'none', '/': 'none', '/boot.js': 'none', '/shim.js': 'none', 'startsWith:/assets/': 'none',
   };
   assert.deepEqual([...found].filter(path => !(path in classified)).sort(), [], 'paths server.mjs answers that are not classified');
   assert.deepEqual(Object.keys(classified).filter(path => !found.has(path)).sort(), [], 'classified paths server.mjs no longer answers');

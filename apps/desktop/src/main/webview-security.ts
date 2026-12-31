@@ -844,6 +844,7 @@ export function installWebviewHardener(): void {
     return browserSession;
   };
   app.on('web-contents-created', (_event, contents) => {
+    const browserGuests = new WeakSet<WebContents>();
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
     let pendingGhostScope: string | undefined;
     let pendingGhostSlotToken: string | undefined;
@@ -957,7 +958,9 @@ export function installWebviewHardener(): void {
         );
         return;
       }
+      if (browserGuests.has(guestContents)) return;
       installBrowserGuestHandlers(contents, guestContents);
+      browserGuests.add(guestContents);
     });
   });
 }

@@ -47,6 +47,7 @@ function fixture(t: TestContext, options: Options = {}) {
     },
     access: {
       read: (providerId, memberId) => store.read(providerId, memberId),
+      readInheritedReserve: () => 0,
       save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>
         store.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
       readLimit: (providerId, memberId) => store.read(providerId, memberId).memberTokenLimit,
@@ -84,6 +85,16 @@ test('only model access, member token limit and run limit actions get a local po
     assert.equal(f.policy(f.registration, action)?.registration, f.registration, action);
   }
   for (const action of ['set-fast-policy', 'leave', 'set-visibility']) assert.equal(f.policy(f.registration, action), undefined, action);
+});
+
+test('owner token limits are claimed here and refused as unsupported without touching the store', async t => {
+  const f = fixture(t);
+  const before = f.disk();
+  for (const raw of [{ action: 'get-owner-token-limit', providerId: engine },
+    { action: 'set-owner-token-limit', providerId: engine, tokenLimit: null }]) {
+    await assert.rejects(prepare(f, raw), (error: { code?: string }) => error.code === 'UNSUPPORTED_CAPABILITY', raw.action);
+  }
+  assert.equal(f.disk(), before);
 });
 
 test('a model range write lands in the shared store only at commit and answers with the saved range', async t => {

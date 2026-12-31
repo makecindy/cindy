@@ -179,7 +179,7 @@ function setup(options: {
     sendMessage: storeSend, steerMessage: storeSend,
     dispatchDeferredUiAssignment: async () => undefined,
     dbToMakerAgentKind, isPluginEngineKind, CINDY_MAKE_ENABLED: true, isRemoteSession: false,
-    allCommandsRef: { current: options.cachedCommands ?? [] }, setAllCommands: vi.fn(),
+    allCommandsRef: { current: options.cachedCommands ?? [] }, allCommandsSessionIdRef: { current: 'session-1' }, setAllCommands: vi.fn(),
     loadAllCommands: vi.fn(async () => await (options.slashCatalog ?? Promise.resolve([]))),
     PI_RUNTIME_SKILL_RETRY_DELAYS_MS, leadingSlashInvocation,
     reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch,
@@ -413,7 +413,9 @@ it.each([
 
 it.each([
   ['DEVICE_LINK_DEVICE_OFFLINE', 'queue', true],
+  ['DEVICE_LINK_NOT_CONNECTED', 'queue', true],
   ['DEVICE_LINK_DEVICE_OFFLINE', 'steer', false],
+  ['DEVICE_LINK_NOT_CONNECTED', 'steer', false],
   ['PERMISSION_DENIED', 'queue', false],
 ] as const)('handles an assigned remote Codex probe failure (%s, %s)', async (code, deliveryMode, proceeds) => {
   const invoke = vi.fn(async () => { throw new Error(`[${code}] probe failed`); });

@@ -3,18 +3,26 @@ const componentNames = new Set([
   'Popper', 'PopperAnchor', 'PopperContent', 'Tooltip', 'TooltipTrigger', 'TooltipContent',
   'Popover', 'PopoverTrigger', 'PopoverAnchor', 'DropdownMenu', 'DropdownMenuTrigger',
   'Slot', 'SlotClone', 'MessageStream', 'CCAgentSessionView', 'SendButton', 'RolePillDropdown',
-  'button', 'svg', 'span', 'div',
 ]);
+const hostNames = new Set(['button', 'svg', 'span', 'div']);
+const MAX_FRAMES = 16;
 
 export function captureRouteError(error: unknown, { componentStack }: { componentStack?: string }): void {
   if (!error || typeof error !== 'object' || !componentStack) return;
   const frames: string[] = [];
+  let components = 0;
   for (const line of componentStack.slice(0, 16_384).split('\n')) {
     const name = /^\s*at (\w+)(?: \(|$)/.exec(line)?.[1];
-    if (name && componentNames.has(name)) frames.push(name);
-    if (frames.length === 16) break;
+    if (!name) continue;
+    if (componentNames.has(name)) {
+      frames.push(name);
+      if (++components === MAX_FRAMES) break;
+    } else if (frames.length < MAX_FRAMES && hostNames.has(name)) {
+      frames.push(name);
+    }
   }
-  caughtFrames.set(error, frames);
+  let remainingHosts = MAX_FRAMES - components;
+  caughtFrames.set(error, frames.filter((name) => !hostNames.has(name) || remainingHosts-- > 0));
 }
 
 export function routeDepthTrace(error: unknown) {

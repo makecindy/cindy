@@ -27,8 +27,9 @@ describe('remote device connection status placement', () => {
     expect(workerPanelSource).not.toContain('showControlledBanner');
   });
 
-  it('mounts the global DeviceStatusModal, one-time new-device notice, and compact indicators', () => {
-    expect(mainLayoutSource).toContain('<DeviceStatusModal />');
+  it('mounts the global DeviceStatusModal, update queue, one-time new-device notice, and compact indicators', () => {
+    expect(mainLayoutSource).toContain('<DeviceStatusModal onOpenReleaseNotes={onOpenReleaseNotes} />');
+    expect(mainLayoutSource).toContain('<UpdateQueueMount />');
     expect(mainLayoutSource).toContain('<NewDeviceArrivalNotice');
     expect(mainLayoutSource).toContain('<DeviceConnectionIndicator variant="header"');
     expect(userInfoSource).toContain('<DeviceConnectionIndicator variant="sidebar"');

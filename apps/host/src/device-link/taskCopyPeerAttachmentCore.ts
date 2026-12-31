@@ -345,6 +345,7 @@ function extractMigrationCode(error: unknown, fallback: string): string {
     if (error.code === 'ACCESS_REVOKED' || error.code === 'REMOTE_DISABLED') return 'MIGRATION_ACCESS_REVOKED';
     if (error.code === 'INVOKE_TIMEOUT') return 'MIGRATION_TIMEOUT';
     if (error.code === 'CHANNEL_NOT_ALLOWED') return 'MIGRATION_UNSUPPORTED';
+    if (['DEVICE_OFFLINE', 'NOT_CONNECTED', 'LINK_NOT_OPEN', 'PEER_RESET'].includes(error.code)) return 'MIGRATION_TARGET_UNREACHABLE';
     return fallback;
   }
   if (error instanceof Error) {
@@ -357,6 +358,7 @@ function extractMigrationCode(error: unknown, fallback: string): string {
 function isNonRetryableCode(code: string): boolean {
   return code === 'MIGRATION_ACCESS_REVOKED'
     || code === 'MIGRATION_UNSUPPORTED'
+    || code === 'MIGRATION_RELAY_BLOCKED'
     || code === 'MIGRATION_INVALID_REQUEST'
     || code === 'MIGRATION_TARGET_INVALID'
     || code === 'MIGRATION_OWNER_CHANGED'
@@ -407,8 +409,8 @@ function assertPeerAttachmentPolicyAllowed(snapshot: TaskCopyPeerAttachmentPolic
   if (snapshot.allowed) return;
   const map: Record<TaskCopyPeerAttachmentPolicyBlockReason, [string, string]> = {
     'settings-unavailable': ['MIGRATION_HOST_NOT_READY', 'Device Link settings are unavailable for peer attachment policy'],
-    'private-relay-active': ['MIGRATION_UNSUPPORTED', 'Private self-hosted relay is active; official Host relay bypass is blocked'],
-    'private-relay-unreadable': ['MIGRATION_UNSUPPORTED', 'Private self-hosted relay configuration is unreadable; peer attachment is blocked fail-closed'],
+    'private-relay-active': ['MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay is active; official Host relay bypass is blocked'],
+    'private-relay-unreadable': ['MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay configuration is unreadable; peer attachment is blocked fail-closed'],
     'encrypted-only-required': ['MIGRATION_UNSUPPORTED', 'Agent-Net encrypted-only mode is enabled and this peer lacks an active encrypted Agent-Net session'],
     'direct-path-preferred': ['MIGRATION_UNSUPPORTED', 'Peer prefers direct path; Host has no non-plugin WebRTC DataChannel transport and no direct Agent-Net route for this peer'],
   };

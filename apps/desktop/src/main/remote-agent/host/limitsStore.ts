@@ -35,6 +35,8 @@ const store = createOverrideSettingsFile<RemoteAgentLimits>({
     return {
       perDevice: raw.perDevice,
       total: raw.total,
+      ...(raw.ownerPerDevice !== undefined ? { ownerPerDevice: raw.ownerPerDevice } : {}),
+      ...(raw.ownerTotal !== undefined ? { ownerTotal: raw.ownerTotal } : {}),
       idleMinutes: raw.idleMinutes ?? DEFAULT_REMOTE_AGENT_LIMITS.idleMinutes,
       guestHomeRetentionEnabled,
       guestHomeRetentionDays: effectiveDays ?? (raw.guestHomeRetentionDays ?? DEFAULT_REMOTE_AGENT_LIMITS.guestHomeRetentionDays),

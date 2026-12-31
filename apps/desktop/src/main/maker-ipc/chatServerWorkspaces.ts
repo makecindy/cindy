@@ -86,6 +86,7 @@ const liveTaskCard = z.object({
   messageId: z.string().uuid().optional(),
   embedded: z.boolean().optional(),
   allowsTaskReturn: z.boolean().optional(),
+  returnAuthorized: z.boolean().optional(),
   roomId: z.string().uuid(), botId: z.string().uuid(), threadRootId: z.string().uuid().nullable(),
   taskId: z.string(), deviceId: z.string().nullable(), title: z.string(), requesterName: z.string(), botName: z.string(),
   state: z.enum(['running', 'waiting', 'idle', 'failed']), prUrl: z.string().optional(), summary: z.string().optional(),
@@ -117,6 +118,7 @@ const pendingTaskTerminal = z.object({
 const pendingTaskCards = z.record(z.string(), z.object({
   taskId: z.string().optional(), openerTaskId: z.string(), deviceId: z.string().nullable(), createdAt: z.number(),
   target: privateTaskReturns.valueType.shape.target.nullable(),
+  allowsTaskReturn: z.boolean().optional(),
   reply: liveTaskCard.pick({ taskId: true, title: true, deviceId: true, requesterName: true, botName: true, state: true,
     roomId: true, botId: true, requesterId: true, threadRootId: true }).extend({
     executionId: z.string(), epoch: z.number().int(), contextSeq: z.string().regex(/^\d+$/).optional(),

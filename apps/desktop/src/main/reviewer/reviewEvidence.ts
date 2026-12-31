@@ -2,8 +2,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-import { isReviewSensitiveCredentialPath } from '@cindy/maker-core';
-import { and, desc, eq, inArray, isNull, lt, ne, notLike, or } from 'drizzle-orm';
+import {
+  isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinAnyRoot,
+  isReviewSensitiveCredentialPathWithinRoot,
+  isReviewSensitiveCredentialRoot,
+} from '@cindy/maker-core';
+import { and, desc, eq, inArray, isNull, ne, notLike, or, sql } from 'drizzle-orm';
 
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
@@ -391,10 +396,7 @@ async function readReviewVisibleRows(
           ne(messages.content, ''),
           or(isNull(messages.agentMeta), notLike(messages.agentMeta, '%"reviewRun"%')),
           cursor
-            ? or(
-                lt(messages.createdAt, cursor.createdAt),
-                and(eq(messages.createdAt, cursor.createdAt), lt(messages.id, cursor.id)),
-              )
+            ? sql`(${messages.createdAt}, ${messages.id}) < (${cursor.createdAt}, ${cursor.id})`
             : undefined,
         ),
       )
@@ -529,10 +531,31 @@ async function resolveReviewArtifactPath(
     }
     const realPath = await fs.realpath(candidate.absPath);
     if (candidate.expectedRealPath && path.relative(candidate.expectedRealPath, realPath) !== '') return null;
+    let validCanonicalWorkingDir: string | null = null;
+    let allowedRawRoots: string[] = [];
+    if (!candidate.managed && workingDir && !isReviewSensitiveCredentialRoot(workingDir)) {
+      const resolvedWorkingDir = path.resolve(workingDir);
+      const canonicalWorkingDir = await fs.realpath(resolvedWorkingDir).catch(() => null);
+      const workingDirStat = canonicalWorkingDir
+        ? await fs.stat(canonicalWorkingDir, { bigint: true }).catch(() => null)
+        : null;
+      if (
+        canonicalWorkingDir &&
+        workingDirStat?.isDirectory() &&
+        !isReviewSensitiveCredentialRoot(canonicalWorkingDir)
+      ) {
+        validCanonicalWorkingDir = canonicalWorkingDir;
+        allowedRawRoots = [resolvedWorkingDir, canonicalWorkingDir];
+      }
+    }
     if (
-      isReviewSensitiveCredentialPath(rawPath) ||
-      isReviewSensitiveCredentialPath(candidate.absPath) ||
-      isReviewSensitiveCredentialPath(realPath)
+      candidate.managed
+        ? isReviewSensitiveCredentialPath(rawPath) ||
+          isReviewSensitiveCredentialPath(candidate.absPath) ||
+          isReviewSensitiveCredentialPath(realPath)
+        : isReviewSensitiveCredentialPathWithinAnyRoot(rawPath, allowedRawRoots) ||
+          isReviewSensitiveCredentialPathWithinAnyRoot(candidate.absPath, allowedRawRoots) ||
+          isReviewSensitiveCredentialPathWithinRoot(realPath, validCanonicalWorkingDir)
     ) {
       throw new SensitiveReviewPathError('Review refused a credential or key path');
     }

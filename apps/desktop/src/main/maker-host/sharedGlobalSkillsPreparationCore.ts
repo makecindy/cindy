@@ -68,12 +68,19 @@ export interface SharedGlobalSkillsPreparationPorts {
   appDataDir(): string;
 }
 
+interface PreparationBatch {
+  key: string;
+  promise: Promise<void>;
+  latestRequest: number;
+  checkedThrough: number;
+}
+
 export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPreparationPorts): {
   ensureSharedGlobalSkills(): Promise<void>;
 } {
   const sharedSkillsPreparation = new PreparationCache(SHARED_SKILLS_PREPARATION_TTL_MS);
   let reportedPersistentSkillWarnings = '[]';
-  let scheduled: { key: string; promise: Promise<void> } | undefined;
+  let inFlight: PreparationBatch | undefined;
   let unverifiedSequence = 0;
 
   function readFingerprint(): Promise<string | null> {
@@ -88,27 +95,38 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
   async function ensureSharedGlobalSkills(): Promise<void> {
     const scope = ports.preparationScope();
     if (!scope.current()) return ensureForScope(scope);
-    if (scheduled?.key === scope.key) return scheduled.promise;
-    const promise = Promise.resolve().then(() => {
-      if (scheduled?.promise === promise) scheduled = undefined;
-      return ensureForScope(scope);
-    });
-    scheduled = { key: scope.key, promise };
-    return promise;
+    if (inFlight?.key === scope.key) {
+      const batch = inFlight;
+      const request = ++batch.latestRequest;
+      await batch.promise;
+      if (request > batch.checkedThrough && scope.current()) return ensureSharedGlobalSkills();
+      return;
+    }
+    const batch: PreparationBatch = {
+      key: scope.key,
+      latestRequest: 0,
+      checkedThrough: 0,
+      promise: Promise.resolve().then(() => ensureForScope(scope, batch)).finally(() => {
+        if (inFlight === batch) inFlight = undefined;
+      }),
+    };
+    inFlight = batch;
+    return batch.promise;
   }
 
-  async function ensureForScope(scope: ReturnType<typeof preparationScope>): Promise<void> {
+  async function ensureForScope(scope: ReturnType<typeof preparationScope>, batch?: PreparationBatch): Promise<void> {
+    if (batch) batch.checkedThrough = batch.latestRequest;
     const fingerprint = await readFingerprint();
     const keyFor = (value: string) => JSON.stringify([scope.key, value]);
     const key = fingerprint === null ? `unverified:${++unverifiedSequence}` : keyFor(fingerprint);
     await sharedSkillsPreparation.ensure(key, async () => {
-      const verified = await runEnsureSharedGlobalSkills(scope, fingerprint);
+      const verified = await runEnsureSharedGlobalSkills(scope, fingerprint, batch);
       return verified !== null && scope.current() ? keyFor(verified) : false;
     });
   }
 
   async function runEnsureSharedGlobalSkills(
-    scope: ReturnType<typeof preparationScope>, initialFingerprint: string | null,
+    scope: ReturnType<typeof preparationScope>, initialFingerprint: string | null, batch?: PreparationBatch,
   ): Promise<string | null> {
     const { ownerId } = scope;
     try {
@@ -146,8 +164,12 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
             if (pass === 0 && sharedProjection.changed) continue;
             return { warnings, persistentWarnings, verified: null };
           }
+          const checkingThrough = batch?.latestRequest ?? 0;
           const after = await readFingerprint();
-          if (before === after) return { warnings, persistentWarnings, verified: after };
+          if (before === after) {
+            if (batch) batch.checkedThrough = checkingThrough;
+            return { warnings, persistentWarnings, verified: after };
+          }
           if (pass === 1 || !scope.current()) return { warnings, persistentWarnings, verified: null };
           before = after;
         }

@@ -16,6 +16,7 @@ import {
 import { makeFormFromSchedule } from './hooks/useScheduleForm';
 import { isUnknownRunNowOutcome } from './lib/runNowOutcome';
 import { cn } from '@/lib/utils';
+import { isEditableKeyboardTarget, isKeyboardLayerTarget } from '@/lib/editableKeyboardTarget';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -237,7 +238,7 @@ export function SchedulerPage() {
 
   const closeForm = useCallback(() => {
     formHydrateSeqRef.current += 1;
-    setFormState(CLOSED_FORM_STATE);
+    setFormState((prev) => ({ ...prev, open: false }));
   }, []);
 
   const {
@@ -565,6 +566,16 @@ export function SchedulerPage() {
         return;
       }
       if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && visualOrderKeys.length > 0) {
+        if (
+          e.defaultPrevented ||
+          e.isComposing ||
+          isEditableKeyboardTarget(e.target) ||
+          isKeyboardLayerTarget(e.target) ||
+          isEditableKeyboardTarget(document.activeElement) ||
+          isKeyboardLayerTarget(document.activeElement)
+        ) {
+          return;
+        }
         e.preventDefault();
         const idx = selectedKey ? visualOrderKeys.indexOf(selectedKey) : -1;
         const nextIdx =
@@ -673,6 +684,7 @@ export function SchedulerPage() {
           formState.editingItem.deviceId,
           formState.editingItem.schedule.id,
           input,
+          formState.editingItem.schedule,
         );
         toast.success(t('scheduler.toast.updated'));
         void refreshDevice(formState.editingItem.deviceId);

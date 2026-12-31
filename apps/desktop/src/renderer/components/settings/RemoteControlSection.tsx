@@ -29,6 +29,7 @@ import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
 import { NetworkProtocolCard, networkProtocolErrorMessage } from '@/features/remote-connection-v2/NetworkProtocolCard';
 import { RemoteConnectionV2Section } from '@/features/remote-connection-v2/RemoteConnectionV2Section';
+import { DeviceSharePanel } from '@/features/device-link/DeviceSharePanel';
 import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
 import { forgetSeenDevice } from '@/features/remote-device/deviceSeenRegistry';
 import { toast } from '@/lib/toast';
@@ -87,9 +88,10 @@ function sshSummary(
 export function RemoteControlSection({ children }: { children?: ReactNode }) {
   const { entry, activation } = useSettingsSearchNavigation();
   const { t } = useTranslation();
-  const { mode, dataOwnerId } = useAuth();
+  const { mode, dataOwnerId, dataOwnerGeneration, isAuthenticated, ownerBoundaryPending } = useAuth();
   const deviceLinkAvailable = mode === 'cloud';
-  const s = useDeviceLinkSettings(deviceLinkAvailable);
+  const relay = useSelfHostedRelayState(deviceLinkAvailable);
+  const s = useDeviceLinkSettings(deviceLinkAvailable, isAuthenticated === true && !ownerBoundaryPending && relay.state?.mode !== 'self-hosted');
   const v2 = useRemoteConnectionV2();
   useEffect(() => {
     const report = (event: Event) => {
@@ -121,7 +123,6 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
   const cloudComputerEntry = useCloudComputerEntry();
   const selfDevice = s.devices?.find((device) => device.isSelf);
   const sshHosts = useSshDeviceHosts(deviceLinkAvailable);
-  const relay = useSelfHostedRelayState(deviceLinkAvailable);
   const peerLinks = usePeerLinks(deviceLinkAvailable && (deepLink.devicesOpen || v2.enabled));
   const relayName =
     relay.state?.mode === 'self-hosted' && relay.state.relay?.name
@@ -263,6 +264,9 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
               )}
             </CloudDeviceDirectory>
             {v2.enabled ? <RemoteConnectionV2Section s={s} relay={relay} peerLinks={peerLinks} deepLink={topologyDeepLink} /> : null}
+            {isAuthenticated && !ownerBoundaryPending && dataOwnerId && window.electronAPI?.deviceShare && (
+              <DeviceSharePanel key={dataOwnerGeneration} />
+            )}
             <section id={remoteControlSettings.relay.targetId} className="flex flex-col gap-3">
               <div className="flex flex-col gap-0.5">
                 <h3 className={SETTINGS_SECTION_TITLE_CLASS}>
@@ -295,6 +299,7 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
 
         {deviceLinkAvailable ? (
           <NetworkProtocolCard
+            guidance={s.rejoinGuidance}
             v2={v2}
             id={remoteControlSettings.v2.targetId}
             settingId={remoteControlSettings.v2.id}

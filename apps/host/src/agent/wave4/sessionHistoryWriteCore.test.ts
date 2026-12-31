@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { Maker, Session, type Logger } from '@cindy/maker-core';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
-import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks, ghostCards, sessionPrRefs } from '../../../../desktop/src/main/localDb/schema.js';
 import { createShadowSavepoint } from '../../../../desktop/src/main/git-snapshot/gitSnapshotService.js';
@@ -45,7 +45,7 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     });
   }
   const state = {
-    held: false, epoch: 1, document: 'original', busy: false, starts: 0, closes: 0, navigations: 0, rewinds: 0, drains: 0,
+    held: false, epoch: 1, document: 'original', busy: false, canWrite: true, starts: 0, closes: 0, navigations: 0, rewinds: 0, drains: 0, stops: [] as string[],
     onStart() {}, afterRestore() {}, beforeDispatch() {}, afterDispatch() {}, failNative: '' as '' | 'before' | 'after', delivery: () => true,
   };
   const occupancy = await admitHostProfile(profile, profile, {
@@ -89,7 +89,7 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
       state.onStart();
       return next;
     }
-  })({ agents: {}, logger } as ConstructorParameters<typeof Maker>[0]);
+  })({ agents: {}, logger, storage: { get: async () => null } } as unknown as ConstructorParameters<typeof Maker>[0]);
   const makeSession = () => {
     let ended = (_: IteratorResult<never>) => {};
     const session: Session = new Session({
@@ -148,16 +148,23 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
       return restored;
     },
     autoResumeHistory: executor.autoResumeHistory, readSession,
-    closeRuntime: (id: string, expected: Session) => executor.closeRuntime(id, expected),
+    closeRuntime: (id: string, expected: Session, opts?: { retryFailedClose?: boolean }) => executor.closeRuntime(id, expected, opts),
+    noteRewound: executor.noteRewound,
+    async withInputStopped<T>(id: string, check: () => void, action: () => Promise<T>) {
+      check();
+      state.stops.push(id);
+      return action();
+    },
   };
   let currentExecutor: typeof historyExecutor | null = historyExecutor;
   const events: Event[] = [];
   const workspace = createRestoreWorkspace(() => { throw new Error('compensation failed'); });
   const engine: SessionHistoryWriteEngine = {
     getMaker: () => maker,
-    assertWritable(session) {
+    assertWritable(session, id) {
       lease.assertCurrent();
-      if (state.busy || maker.getSession(session.id) !== session) throw new Error('writer busy');
+      const live = maker.getSession(id);
+      if (state.busy || live !== session && (live || session?.getStatus() !== 'closed')) throw new Error('writer busy');
     },
     async drain() { state.drains++; await executor.drainHistories(); },
     async publish(session, ids, deliver) {
@@ -167,7 +174,7 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     restoreWorkspace: workspace,
   };
   let currentEngine: SessionHistoryWriteEngine | null = engine;
-  const controller = new AbortController();
+  let controller = new AbortController();
   const owner = { dataOwnerId: f.owner, ownerGeneration: 1 };
   const active = { ...owner };
   const writes = createSessionHistoryWrites({
@@ -192,6 +199,14 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     request: request as typeof ctx, document: 'original', signal: controller.signal,
     assertCurrent() { if (state.document !== 'original') throw Object.assign(new Error('window replaced'), { code: 'PERMISSION_DENIED' }); },
   });
+  const device = { controllerDeviceId: 'original', channel: 'maker:rewind:commit' };
+  const fromDevice = (source = device, options: object = { allowFileRestore: false }) => runDeviceLinkInvokeContext(source, () => {
+    const origin = getDeviceLinkInvokeContext();
+    return writes('maker:rewind:commit', ['source', 'q', options], { ...call(), assertWritable() {
+      if (!state.canWrite || getDeviceLinkInvokeContext() !== origin)
+        throw Object.assign(new Error('device write retired'), { code: 'PERMISSION_DENIED' });
+    } });
+  });
   const change = (cut: string) => {
     switch (cut) {
       case 'hold': state.held = true; state.epoch++; break;
@@ -214,11 +229,12 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     }
   };
   return {
-    f, state, maker, executor, original, repo, events, change, rewound, ctx, writes, lease,
+    f, state, maker, executor, original, repo, events, change, rewound, ctx, writes, reads, lease, fromDevice,
+    reconnect() { controller = new AbortController(); },
     navigate: (request?: object) => writes('maker:navigate-session-tree', ['source', 'entry', { summarize: true }], call(request)),
     tree: () => reads('maker:get-session-tree', ['source'], call()),
-    rewind: (options: object = { allowFileRestore: false }, request?: object) =>
-      writes('maker:rewind:commit', ['source', 'q', options], call(request)),
+    rewind: (options: object = { allowFileRestore: false }, request?: object, clientId = 'q') =>
+      writes('maker:rewind:commit', ['source', clientId, options], call(request)),
   };
 }
 
@@ -318,6 +334,7 @@ function requests(f: Awaited<ReturnType<typeof fixture>>) {
       write: (channel: 'rewind' | 'navigate', id = 'source') => channel === 'rewind'
         ? f.writes('maker:rewind:commit', [id, 'q', { allowFileRestore: false }], call)
         : f.writes('maker:navigate-session-tree', [id, 'entry', { summarize: true }], call),
+      readTree: (id = 'source') => f.reads('maker:get-session-tree', [id], call),
     };
   };
 }
@@ -342,6 +359,82 @@ for (const action of ['rewind', 'navigate'] as const) for (const window of ['sam
   });
 }
 
+test('real document cleanup after validated navigate and recovery tree read allows subsequent navigation, while short-circuited tree cleanup keeps RESULT_UNKNOWN', async t => {
+  const f = await fixture(t, 'live');
+  const open = requests(f);
+  const first = open('original');
+  assert.deepEqual(await first.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(first.delivered(), true);
+  first.finish();
+  assert.equal(first.call.signal.aborted, true);
+
+  const second = open('original');
+  assert.deepEqual(await second.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(second.delivered(), true);
+  second.finish();
+  assert.equal(f.state.navigations, 2);
+
+  f.state.afterDispatch = () => f.change('hold');
+  const failed = open('original');
+  await assert.rejects(failed.write('navigate'), { code: 'RESULT_UNKNOWN' });
+  failed.finish();
+  f.state.held = false;
+  f.state.afterDispatch = () => {};
+
+  const shortCircuitedTree = open('original');
+  assert.deepEqual(await shortCircuitedTree.readTree(), tree);
+  shortCircuitedTree.deauthorize();
+  assert.equal(shortCircuitedTree.delivered(), false);
+  shortCircuitedTree.finish();
+  const stillBlocked = open('original');
+  await assert.rejects(stillBlocked.write('navigate'), { code: 'RESULT_UNKNOWN' });
+  stillBlocked.finish();
+  assert.equal(f.state.navigations, 3);
+
+  const deliveredTree = open('original');
+  assert.deepEqual(await deliveredTree.readTree(), tree);
+  assert.equal(deliveredTree.delivered(), true);
+  deliveredTree.finish();
+  assert.equal(deliveredTree.call.signal.aborted, true);
+  const recovered = open('original');
+  assert.deepEqual(await recovered.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(recovered.delivered(), true);
+  recovered.finish();
+  assert.equal(f.state.navigations, 4);
+
+  const navDeauthBeforeFinal = open('original');
+  assert.deepEqual(await navDeauthBeforeFinal.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(navDeauthBeforeFinal.delivered(), true);
+  navDeauthBeforeFinal.deauthorize();
+  assert.equal(navDeauthBeforeFinal.delivered(), false);
+  navDeauthBeforeFinal.finish();
+  const blockedAfterNavDeauth = open('original');
+  await assert.rejects(blockedAfterNavDeauth.write('navigate'), { code: 'RESULT_UNKNOWN' });
+  blockedAfterNavDeauth.finish();
+  assert.equal(f.state.navigations, 5);
+
+  const treeDeauthBeforeFinal = open('original');
+  assert.deepEqual(await treeDeauthBeforeFinal.readTree(), tree);
+  assert.equal(treeDeauthBeforeFinal.delivered(), true);
+  treeDeauthBeforeFinal.deauthorize();
+  assert.equal(treeDeauthBeforeFinal.delivered(), false);
+  treeDeauthBeforeFinal.finish();
+  const stillBlockedAfterTreeDeauth = open('original');
+  await assert.rejects(stillBlockedAfterTreeDeauth.write('navigate'), { code: 'RESULT_UNKNOWN' });
+  stillBlockedAfterTreeDeauth.finish();
+  assert.equal(f.state.navigations, 5);
+
+  const finalTree = open('original');
+  assert.deepEqual(await finalTree.readTree(), tree);
+  assert.equal(finalTree.delivered(), true);
+  finalTree.finish();
+  const finalNav = open('original');
+  assert.deepEqual(await finalNav.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(finalNav.delivered(), true);
+  finalNav.finish();
+  assert.equal(f.state.navigations, 6);
+});
+
 for (const action of ['rewind', 'navigate'] as const) for (const revoke of ['finish', 'deauthorize'] as const) {
   test(action + ' is refused after its own request ends by ' + revoke + ' even while a newer request from that window is live', async t => {
     const f = await fixture(t, 'live');
@@ -353,7 +446,8 @@ for (const action of ['rewind', 'navigate'] as const) for (const revoke of ['fin
       a[revoke]();
     };
     await assert.rejects(a.write(action));
-    assert.deepEqual([f.state.rewinds + f.state.navigations, f.rewound(), f.events.length], [1, [], 0]);
+    assert.deepEqual([f.state.rewinds + f.state.navigations, f.rewound(), f.events.length],
+      action === 'rewind' ? [1, ['q', 'reply'], 1] : [1, [], 0]);
     assert.equal(a.delivered(), false);
     b!.call.assertCurrent();
     assert.equal(b!.delivered(), true);
@@ -404,7 +498,7 @@ test('a rewind restores a stopped task for the commit only, rewinds once and clo
   const f = await fixture(t);
   const result = await f.rewind() as { id: string };
   assert.equal(result.id, 'source');
-  assert.deepEqual([f.state.starts, f.state.rewinds, f.state.closes, f.state.drains], [1, 1, 1, 1]);
+  assert.deepEqual([f.state.starts, f.state.rewinds, f.state.closes, f.state.drains], [1, 1, 1, 2]);
   assert.deepEqual(f.rewound(), ['q', 'reply']);
   assert.equal(f.maker.getSession('source'), undefined);
   assert.equal(f.executor.sessionBinding('source'), undefined);
@@ -462,6 +556,53 @@ test('a rewind with workspace restore reverts the file and history together thro
   assert.equal(f.maker.getSession('source'), undefined);
 });
 
+for (const mode of ['live', 'cold'] as const) {
+  test('a ' + mode + ' rewind across an engine switch restarts the task and moves its files and history together', async t => {
+    const f = await fixture(t, mode);
+    const { file } = commitChange(f.repo);
+    for (const [anchor, before, after] of [['first', 'base\n', 'initial\n'], ['q', 'initial\n', 'changed\n']]) {
+      fs.writeFileSync(file, before!);
+      const start = await createShadowSavepoint(f.repo, {
+        sessionId: 'source', label: 'before', meta: { kind: 'turn-start', anchor }, recordUnchanged: true,
+      });
+      fs.writeFileSync(file, after!);
+      await createShadowSavepoint(f.repo, {
+        sessionId: 'source', label: 'after', meta: { kind: 'after-edit', anchor, baselineCommit: start.commit! },
+      });
+    }
+    const profile = path.dirname(f.f.raw.name);
+    const receipt = () => path.join(profile, fs.readdirSync(profile).find(name => name.startsWith('.rewind-'))!);
+    const onDisk: Array<[string, Buffer]> = [];
+    f.f.raw.function('cut_power', () => {
+      for (const name of [file, receipt()]) onDisk.push([name, fs.readFileSync(name)]);
+      return 0;
+    });
+    f.f.raw.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+        ('first','first','source','user','"first"',0), ('s','s','source','agent_switch','{}',3);
+      CREATE TRIGGER refuse BEFORE UPDATE OF rewind_at ON messages BEGIN SELECT cut_power(); SELECT RAISE(ABORT, 'disk full'); END`);
+    const sdk = () => f.f.raw.prepare('SELECT sdk_session_id FROM sessions').pluck().get();
+    await assert.rejects(f.rewind({}), /disk full/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'changed\n');
+    assert.deepEqual([f.rewound(), sdk(), f.events, f.maker.getSession('source')], [[], 'source-native', [], undefined]);
+    f.f.raw.exec('DROP TRIGGER refuse');
+    assert.equal(onDisk[0]![1].toString(), 'initial\n');
+    for (const [name, bytes] of onDisk) fs.writeFileSync(name, bytes);
+    const committed = () => !f.f.raw.inTransaction && f.rewound().length > 0;
+    Object.defineProperty(f.state, 'busy', { configurable: true, get: committed });
+    assert.equal((await f.rewind({}) as { id: string }).id, 'source');
+    Object.defineProperty(f.state, 'busy', { value: false });
+    assert.equal(fs.readFileSync(file, 'utf8'), 'initial\n');
+    const [marker, ...rewound] = f.rewound();
+    assert.match(String(marker), /^context-rebuild:/);
+    assert.deepEqual([f.state.rewinds, rewound, sdk(), f.maker.getSession('source')], [0, ['q', 'reply', 's'], null, undefined]);
+    assert.equal(f.events.length, 1);
+    const starts = f.state.starts;
+    await f.rewind({}, f.ctx, 'first');
+    assert.deepEqual([f.state.starts, f.rewound().includes('first'), sdk()], [starts, true, null]);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'base\n');
+  });
+}
+
 for (const cut of ['busy', 'turn']) {
   test('a task with ' + (cut === 'turn' ? 'a running turn' : 'queued input') + ' is refused without restoring or changing history',
     async t => {
@@ -473,6 +614,59 @@ for (const cut of ['busy', 'turn']) {
     });
 }
 
+test('a rewind asked to stop the running task first waits for it and rewinds once', async t => {
+  const f = await fixture(t, 'live');
+  let settling = 2;
+  Object.defineProperty(f.original, 'isTurnRunning', { value: () => !f.state.stops.length || settling-- > 0 });
+  await assert.rejects(f.rewind(), { code: 'SESSION_RUNNING' });
+  Object.defineProperty(f.original, 'supportsGuardedRewind', { configurable: true, value: false });
+  await assert.rejects(f.rewind({ stopIfRunning: true }), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual(f.state.stops, []);
+  Object.defineProperty(f.original, 'supportsGuardedRewind', { value: true });
+  const file = path.join(f.repo, 'sample.txt');
+  fs.writeFileSync(file, 'changed\n');
+  await f.rewind({ stopIfRunning: true });
+  assert.deepEqual([f.state.stops, f.state.rewinds, f.rewound()], [['source'], 1, ['q', 'reply']]);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'changed\n');
+});
+
+test('a device of the same account rewinds a live or stopped task once, and a retry returns the first result', async t => {
+  for (const mode of ['live', 'cold'] as const) for (const options of [undefined, { stopIfRunning: true }, { requireLatestUser: true, allowFileRestore: false }]) {
+    const f = await fixture(t, mode);
+    f.state.onStart = () => assert.equal(getDeviceLinkInvokeContext(), null);
+    f.state.canWrite = false;
+    await assert.rejects(f.fromDevice(undefined, options), { code: 'PERMISSION_DENIED' });
+    assert.deepEqual([f.state.rewinds, f.rewound()], [0, []]);
+    f.state.canWrite = true;
+    const first = await f.fromDevice(undefined, options) as { id: string };
+    assert.equal(first.id, 'source');
+    assert.deepEqual(await f.fromDevice(undefined, options), first);
+    assert.deepEqual([f.state.rewinds, f.rewound(), f.events.length], [1, ['q', 'reply'], 1]);
+  }
+});
+
+test('a device that loses write access before the native rewind changes nothing', async t => {
+  const f = await fixture(t, 'live');
+  f.state.beforeDispatch = () => { f.state.canWrite = false; };
+  await assert.rejects(f.fromDevice());
+  assert.deepEqual([f.state.rewinds, f.rewound(), f.events], [0, [], []]);
+});
+
+for (const [caller, mode] of [['device', 'live'], ['device', 'cold'], ['window', 'live'], ['window', 'cold']] as const) {
+  test('a ' + mode + ' rewind whose ' + caller + ' goes away after the native rewind still finishes and stays repeatable', async t => {
+    const f = await fixture(t, mode);
+    const run = () => caller === 'device' ? f.fromDevice() : f.rewind();
+    f.state.afterDispatch = () => { f.state.canWrite = false; f.change('document'); f.change('abort'); };
+    await run().catch(() => {});
+    assert.deepEqual([f.state.rewinds, f.rewound(), f.events.map(event => event.type)], [1, ['q', 'reply'], ['message_deleted']]);
+    f.state.canWrite = true;
+    f.state.document = 'original';
+    f.reconnect();
+    assert.equal((await run() as { id: string }).id, 'source');
+    assert.deepEqual([f.state.rewinds, f.events.length], [1, 1]);
+  });
+}
+
 test('a stale preview target is refused and the restored runtime is closed', async t => {
   const f = await fixture(t);
   f.f.raw.exec("UPDATE messages SET rewind_at=5 WHERE client_id='q'");
@@ -480,7 +674,7 @@ test('a stale preview target is refused and the restored runtime is closed', asy
   assert.deepEqual([f.state.starts, f.state.rewinds, f.state.closes], [1, 0, 1]);
   assert.equal(f.maker.getSession('source'), undefined);
   f.f.raw.exec("DELETE FROM messages WHERE client_id='q'");
-  await assert.rejects(f.rewind(), { code: 'NOT_FOUND' });
+  await assert.rejects(f.rewind(), { code: 'MESSAGE_NOT_FOUND' });
   assert.equal(f.maker.getSession('source'), undefined);
 });
 
@@ -567,8 +761,11 @@ test('refuses other callers, Device Link requests and missing documents without 
     await assert.rejects(f.navigate(request), { code: 'PERMISSION_DENIED' });
     await assert.rejects(f.rewind(undefined, request), { code: 'PERMISSION_DENIED' });
   }
-  await assert.rejects(runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'maker:rewind:commit' }, () => f.rewind()),
-    { code: 'PERMISSION_DENIED' });
+  const device = { controllerDeviceId: 'original', channel: 'maker:rewind:commit' };
+  await assert.rejects(runDeviceLinkInvokeContext(device, () => f.rewind()), { code: 'PERMISSION_DENIED' });
+  const sharedTask = { taskId: 'task', memberId: 'member' };
+  for (const source of [{ ...device, controllerDeviceId: 'peer' }, { ...device, channel: 'maker:rewind:preview' }, { ...device, sharedTask }])
+    await assert.rejects(f.fromDevice(source as unknown as typeof device), { code: 'PERMISSION_DENIED' }, JSON.stringify(source));
   assert.deepEqual([f.state.starts, f.state.navigations, f.state.rewinds], [0, 0, 0]);
 });
 

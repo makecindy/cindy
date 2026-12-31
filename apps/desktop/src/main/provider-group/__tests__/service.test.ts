@@ -68,6 +68,7 @@ function harness(options: {
   autoSwitch?: boolean;
   unusableModel?: Record<string, Record<string, unknown>>;
   usage?: Record<string, ClaudeSubscriptionUsageSnapshot>;
+  shareQuota?: ResolvedProviderGroupMember['shareQuota'];
   codexUsage?: Record<string, ProviderGroupCodexUsageSnapshot>;
   cachedUnavailable?: { members: string[]; stale: boolean };
   stale?: string[];
@@ -97,6 +98,7 @@ function harness(options: {
             ...(options.cachedUnavailable.stale ? { providerContinuity: { stale: true, remainingMs: 600_000 } } : {}) }
           : { member: m, label: `${m.key}-name`, state: 'ok', view: view(m.providerId, options.unusableModel?.[m.key]),
             ...(options.stale?.includes(m.key) ? { providerContinuity: { stale: true, remainingMs: 600_000 } } : {}),
+            ...(m.kind === 'share' ? { shareQuota: options.shareQuota } : {}),
             claudeUsage: options.usage?.[m.key], codexUsage: options.codexUsage?.[m.key] });
     },
     async listCandidates() {
@@ -233,6 +235,42 @@ describe('companion group failover eligibility', () => {
     expect(mixedPoolRecoveryDisposition(failure, false)).toBeNull();
     expect(h.service.mayHandleTurnError('s1', failure)).toBe(false);
     await h.service.onTurnError('s1', failure, 1);
+    await h.service.onTurnError('s1', failure, 1);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+  });
+
+  it('keeps a result-only Claude sign-in refusal on the original session', async () => {
+    const h = companionHarness();
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = {
+      rt: newRuntimeState(), tracker: new UsageTracker(),
+      turn: {
+        text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false, hasEmittedText: false, uiEmittedText: '',
+        pendingApiError: null, interruptRequested: false, generation: 0, interruptGeneration: 0, lastAssistantMsgHadSubstance: true,
+      },
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, getModel: () => MODEL, getEffort: () => 'high',
+      getPermissionMode: () => 'auto', onSessionId: vi.fn(), getSdkSessionId: () => undefined, getLogTitle: () => undefined,
+    };
+    translateSdkMessage({
+      type: 'result', is_error: true,
+      result: "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session.",
+    }, queue, ctx);
+    queue.end();
+    const relayed = [];
+    for await (const event of queue) {
+      const failure = relayRunFailureOf(event);
+      if (failure) relayed.push(failure);
+    }
+    expect(relayed).toEqual([{
+      reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', message: expect.stringContaining('new session'),
+    }]);
+    const failure = relayed[0]!;
+    expect(decideProviderGroupFailure(failure, 'run')).toEqual({ action: 'stay', why: 'session-login-mismatch' });
+    expect(mixedPoolRecoveryDisposition(failure, false)).toBeNull();
+    expect(h.service.mayHandleTurnError('s1', failure)).toBe(false);
     await h.service.onTurnError('s1', failure, 1);
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
     expect(h.deps.continueSession).not.toHaveBeenCalled();
@@ -1369,6 +1407,39 @@ describe('beforeSend when the next computer cannot be reached from here', () => 
     }
   });
 
+  it('keeps a recovered share before sending but respects a newer failure', async () => {
+    const account = (usedPercent: number) => ({ updatedAt: 1_060_000, windows: [
+      { usedPercent, resetAtMs: 2_000_000, windowMs: 18_000_000 },
+      { usedPercent, resetAtMs: 80_000_000, windowMs: 604_800_000 },
+    ] });
+    const h = harness({ members: [STUDIO, LOCAL],
+      shareQuota: { providerKind: 'claude', ...account(14), otherAccounts: [account(87)] },
+      row: { sdkSessionId: 'native', agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId } });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: STUDIO.key, at: 1 });
+    h.router.markCooling('anthropic', STUDIO.key, 90_000_000, MODEL);
+    h.advance(60_000);
+    await h.service.beforeSend('s1');
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    h.router.markCooling('anthropic', STUDIO.key, 91_000_000, MODEL);
+    await h.service.beforeSend('s1');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches at once from a shared computer shown offline when the live check finds the share gone', async () => {
+    const h = harness({ members: [STUDIO, LOCAL], offline: [STUDIO.key],
+      row: { sdkSessionId: 'native', agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId } });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: STUDIO.key, at: 1 });
+    h.probe.mockResolvedValue('unavailable');
+    const progress = vi.fn();
+    await h.service.beforeSend('s1', { progress });
+    expect(h.probe).toHaveBeenCalledTimes(1);
+    expect(h.deps.sleep).not.toHaveBeenCalled();
+    expect(progress.mock.calls.map(([state]) => state)).not.toContain('waiting');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+  });
+
   it('tries the next computer instead of sending to the one that is cooling down', async () => {
     const h = coolingLocal([LOCAL, MINI, STUDIO]);
     h.deps.switchAgentLocation.mockRejectedValueOnce(new Error(UNREACHABLE_TARGET));
@@ -1922,6 +1993,17 @@ describe('switching accounts between messages to balance quota', () => {
 });
 
 describe('onTurnError — one decision for every failure (failurePolicy)', () => {
+  it('keeps the current route and surfaces a gateway budget rejection', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    const signals = { errorStatus: 429, message: '{"error":{"type":"budget_exceeded","code":"429","budget":{"scope":"user"}}}' };
+    expect(h.service.mayHandleTurnError('s1', signals)).toBe(false);
+    await h.service.onTurnError('s1', signals, 7);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledTimes(1);
+  });
+
   it('returns an explicit shared-provider scope refusal without relocating or continuing', async () => {
     const h = harness();
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });

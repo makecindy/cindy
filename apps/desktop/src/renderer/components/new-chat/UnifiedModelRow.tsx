@@ -56,6 +56,7 @@ export function UnifiedModelRow({
   anchor,
   config,
   pluginMark,
+  pluginLabel,
   selected,
   active,
   isFavoriteRow,
@@ -83,6 +84,7 @@ export function UnifiedModelRow({
   onPaymentRequired,
   sourceLabel,
   sourceNotice,
+  modelNotice,
   measurementOnly = false,
   narrow = false,
   tabIndex = 0,
@@ -94,10 +96,12 @@ export function UnifiedModelRow({
   position?: { index: number; total: number } | undefined;
   sourceLabel?: string;
   sourceNotice?: string | undefined;
+  modelNotice?: ReactNode;
   entry: UnifiedModelEntry | BoundPluginDisplayEntry;
   anchor: UnifiedAnchor;
   config: UnifiedRowConfig | null;
   pluginMark?: ReactNode;
+  pluginLabel?: string | undefined;
   selected: boolean;
   active: boolean;
   isFavoriteRow: boolean;
@@ -120,7 +124,7 @@ export function UnifiedModelRow({
   onStar?: () => void;
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   priceDisplay?: UnifiedRowPriceDisplay;
-  groupQuota?: Omit<ComponentProps<typeof ByokGroupQuota>, 'providers' | 'measurementOnly'> | undefined;
+  groupQuota?: Omit<ComponentProps<typeof ByokGroupQuota>, 'providers' | 'rowSource' | 'measurementOnly'> | undefined;
   configurationEnabled?: boolean | 'harness';
   customizable?: boolean;
   upstreamApplication?: { access: UpstreamApplication; grouped: boolean };
@@ -153,9 +157,9 @@ export function UnifiedModelRow({
   const openConfig = (element: HTMLElement, toggle = false) => {
     if (!paymentRequired && customizable) onReveal(anchor, element, toggle);
   };
-  const tripleTitle = config && engineOption ? `${engineOption.label}${
+  const tripleTitle = pluginLabel ?? (config && engineOption ? `${engineOption.label}${
     configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
-  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}` : undefined;
+  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}` : undefined);
   const effortScrubCapable =
     !measurementOnly &&
     customizable &&
@@ -167,6 +171,7 @@ export function UnifiedModelRow({
     !(config.agent === 'pi' && config.capability?.thinkingToggle === true);
   const quickConfigurable =
     !measurementOnly &&
+    !pluginLabel &&
     !!onQuickConfig &&
     customizable &&
     !paymentRequired &&
@@ -344,6 +349,7 @@ export function UnifiedModelRow({
   );
   const showCustomize = !!configurationEnabled && customizable;
   const renderTripleContent = (displayEffort: Effort | null) => {
+    if (pluginMark) return pluginMark;
     const shownEffort = displayEffort ?? config?.effort ?? null;
     return config && engineOption ? (
       <>
@@ -359,7 +365,7 @@ export function UnifiedModelRow({
           ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
           : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
       </>
-    ) : pluginMark;
+    ) : null;
   };
   const routeDetails = (
     <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
@@ -463,7 +469,12 @@ export function UnifiedModelRow({
           {displayName}
         </span>
         {groupQuota && !paymentRequired && !entry.upstreamAccess && !selectionUnavailable
-          && (!interactionDisabled || measurementOnly) && <ByokGroupQuota {...groupQuota} providers={providers} measurementOnly={measurementOnly} />}
+          && (!interactionDisabled || measurementOnly) && <ByokGroupQuota
+            {...groupQuota}
+            providers={providers}
+            rowSource={{ providerId: entry.providerId, modelId: wireModelId }}
+            measurementOnly={measurementOnly}
+          />}
         {!narrowLayout && price}
         {narrowLayout ? (
           <>
@@ -498,9 +509,9 @@ export function UnifiedModelRow({
           {hasPrice && <span className="flex shrink-0 items-center">{price}</span>}
         </div>
       ) : sourceDetails}
-      {sourceNotice && !measurementOnly && (
+      {(sourceNotice || modelNotice) && !measurementOnly && (
         <div className="w-0 min-w-full text-balance break-words pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]">
-          {sourceNotice}
+          {sourceNotice}{sourceNotice && modelNotice && ' · '}{modelNotice}
         </div>
       )}
     </div>

@@ -9,7 +9,10 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
+import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { extractIpcError } from '@/utils/ipcError';
 import { acknowledgeRemoteBotRead, getBotReadStateSyncStatus, getRemoteBotReadAt, seedRemoteBotReadState, subscribeBotReadState } from './botReadState';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -23,10 +26,12 @@ import {
   remoteResourceCollectionCooldown,
   subscribeRemoteResourcePeerEvents,
 } from '@/features/device-link/remoteResourceCollectionCooldown';
+import { createRemoteResourceReadRetry } from '@/features/device-link/remoteResourceReadRetry';
 import { useCompanionCloud, companionCloudApi } from './companionCloudStore';
-import { parseRemoteBots, remoteBotCreatedTaskIds, type RemoteBot } from './remoteBotRoster';
-import { setRemoteBotsSnapshot } from './remoteBotsSnapshot';
+import { parseRemoteBots, remoteBotCreatedTaskIds, remoteBotReplyFields, type RemoteBot } from './remoteBotRoster';
+import { setRemoteBotsSnapshot, supportsTopicReads, topicReadSupport } from './remoteBotsSnapshot';
 
+const log = createLogger('RemoteBots');
 const CACHE_PREFIX = 'cindy.remoteBots.v1.';
 const CACHE_MAX_LENGTH = 256 * 1024;
 const CACHE_WRITE_DELAY_MS = 400;
@@ -164,6 +169,11 @@ export function useRemoteBotSync(): void {
   const actorsKey = cloud.actors.map(actor => `${actor.externalId}:${actor.homeDeviceId ?? ''}`).join(',');
   useEffect(startDeviceLinkFirstConnectionWatch, []);
   useEffect(() => {
+    if (isSecondaryWindow()) return undefined;
+    window.addEventListener('storage', takeOverTopicRead);
+    return () => window.removeEventListener('storage', takeOverTopicRead);
+  }, []);
+  useEffect(() => {
     let ready = getBotReadStateSyncStatus().phase === 'ready';
     const unsubscribe = subscribeBotReadState(() => {
       if (owner !== dataOwnerId || !isDataOwnerGenerationCurrent(dataOwner)) return;
@@ -188,6 +198,7 @@ export function useRemoteBotSync(): void {
       cindyIds = new Set();
       unreportedReads.clear();
       inFlightReads.clear();
+      confirmedTopicReads.clear();
       legacyDelegationHosts.clear();
       delegationRetryAt.clear();
       restoredAttribution.clear();
@@ -210,6 +221,7 @@ export function useRemoteBotSync(): void {
                 lastReplyAt: Number.isFinite(bot.lastReplyAt) ? bot.lastReplyAt : undefined,
                 pinned: typeof bot.pinned === 'boolean' ? bot.pinned : undefined,
                 pinnedAt: bot.pinned === true && Number.isFinite(bot.pinnedAt) && bot.pinnedAt > 0 ? bot.pinnedAt : undefined,
+                ...remoteBotReplyFields(bot),
                 online: false, connectionKnown: false,
               }));
             }
@@ -237,11 +249,42 @@ export function useRemoteBotSync(): void {
     const rosterRefreshes = new Map<string, ReturnType<typeof createCoalescedRefresh<void>>>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const restoredCheckTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const cooldownWakeTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; until: number }>();
     const taskRefreshes = new Set<string>();
     const delegationPushes = new Map<string, number>();
     const refreshedAtPeerEpoch = new Map<string, number>();
     let previousRevoked: ReadonlySet<string> = new Set();
     const current = () => !disposed && owner === nextOwner && isDataOwnerGenerationCurrent(dataOwner);
+    const readRetry = createRemoteResourceReadRetry(deviceLink, (deviceId) => {
+      if (!timers.has(deviceId)) void refresh(deviceId);
+    });
+    const clearCooldownWake = (deviceId: string) => {
+      const wake = cooldownWakeTimers.get(deviceId);
+      if (wake !== undefined) {
+        clearTimeout(wake.timer);
+        cooldownWakeTimers.delete(deviceId);
+      }
+    };
+    const clearAllCooldownWakes = () => {
+      for (const wake of cooldownWakeTimers.values()) clearTimeout(wake.timer);
+      cooldownWakeTimers.clear();
+    };
+    const scheduleCooldownWake = (deviceId: string, remainingMs: number, now: number) => {
+      const targetUntil = now + remainingMs;
+      const existing = cooldownWakeTimers.get(deviceId);
+      if (existing && existing.until === targetUntil) return;
+      if (existing) clearTimeout(existing.timer);
+      const timer = setTimeout(() => {
+        cooldownWakeTimers.delete(deviceId);
+        if (!current() || !relayAvailable || !eligibleHosts.get(deviceId)?.online || revokedDevicesStore.has(deviceId)) return;
+        if (timers.has(deviceId)) {
+          if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+          return;
+        }
+        void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+      }, Math.max(1, Math.ceil(remainingMs)));
+      cooldownWakeTimers.set(deviceId, { timer, until: targetUntil });
+    };
     const awaitingFirstRead = (deviceId: string) => {
       const restoredDue = Date.now() >= (restoredCheckAt.get(deviceId) ?? Infinity);
       return snapshot.some(bot => {
@@ -263,25 +306,37 @@ export function useRemoteBotSync(): void {
         clearTimeout(restoredTimer);
         restoredCheckTimers.delete(deviceId);
       }
+      clearCooldownWake(deviceId);
+      readRetry.clear(deviceId);
       rosterRefreshes.delete(deviceId);
       refreshedAtPeerEpoch.delete(deviceId);
+      topicReadSupport.delete(deviceId);
       generations.set(deviceId, (generations.get(deviceId) ?? 0) + 1);
     };
 
     function refresh(deviceId: string, refreshTasks = false) {
       const host = eligibleHosts.get(deviceId);
       if (!host?.online || !relayAvailable || !current() || revokedDevicesStore.has(deviceId)) return;
+      if (readRetry.blocked(deviceId)) {
+        if (refreshTasks) taskRefreshes.add(deviceId);
+        return;
+      }
       const prePeerEpoch = getRemoteResourcePeerEpoch(deviceId);
-      if (
-        remoteResourceCollectionCooldown.active({
+      const preNow = Date.now();
+      const preRemainingMs = remoteResourceCollectionCooldown.remainingMs(
+        {
           ownerScope,
           deviceId,
           collectionId: 'teammates',
           epoch: prePeerEpoch,
-        })
-      ) {
+        },
+        preNow,
+      );
+      if (preRemainingMs > 0) {
+        scheduleCooldownWake(deviceId, preRemainingMs, preNow);
         return;
       }
+      clearCooldownWake(deviceId);
       refreshedAtPeerEpoch.set(deviceId, prePeerEpoch);
       if (refreshTasks) taskRefreshes.add(deviceId);
       const existingSchedule = rosterRefreshes.get(deviceId);
@@ -297,6 +352,7 @@ export function useRemoteBotSync(): void {
           || rosterRefreshes.get(deviceId) !== schedule
           || !liveHost?.online
           || revokedDevicesStore.has(deviceId)
+          || readRetry.blocked(deviceId)
         ) {
           return;
         }
@@ -307,9 +363,16 @@ export function useRemoteBotSync(): void {
           collectionId: 'teammates',
           epoch: callEpoch,
         };
-        if (remoteResourceCollectionCooldown.active(cooldownScope)) return;
+        const callNow = Date.now();
+        const remainingMs = remoteResourceCollectionCooldown.remainingMs(cooldownScope, callNow);
+        if (remainingMs > 0) {
+          scheduleCooldownWake(deviceId, remainingMs, callNow);
+          return;
+        }
+        clearCooldownWake(deviceId);
         refreshedAtPeerEpoch.set(deviceId, callEpoch);
         const cooldownSince = remoteResourceCollectionCooldown.begin();
+        const attempt = readRetry.begin(deviceId);
         updateRoster(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: true, connectionKnown: true } : bot));
         const onReadFailure = () => {
           if (!current() || generations.get(deviceId) !== epoch) return;
@@ -322,9 +385,11 @@ export function useRemoteBotSync(): void {
             limit: 200,
           };
           const result = await deviceLink.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+          readRetry.succeeded(deviceId, attempt);
           if (getRemoteResourcePeerEpoch(deviceId) !== callEpoch) return;
           void applyRoster(deviceId, eligibleHosts.get(deviceId)?.name ?? liveHost.name, epoch, callEpoch, result).catch(onReadFailure);
         } catch (error) {
+          readRetry.failed(deviceId, attempt, error);
           if (
             current()
             && generations.get(deviceId) === epoch
@@ -369,6 +434,10 @@ export function useRemoteBotSync(): void {
         seedRemoteBotReadState(deviceId, bot.id, bot.lastReplyAt ?? 0);
         if (bot.hostReadAt !== undefined) acknowledgeRemoteBotRead(deviceId, bot.id, bot.hostReadAt);
       }
+      topicReadSupport.set(deviceId, {
+        connection: callEpoch,
+        botIds: new Set(bots.filter(bot => bot.topicUnreadCount !== undefined).map(bot => bot.id)),
+      });
       updateRoster([...snapshot.filter((bot) => bot.deviceId !== deviceId), ...bots], bots.length === 0);
       flushUnreportedReads(deviceId, bots);
       const retryKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}\n${bot.sessionId}`;
@@ -432,6 +501,16 @@ export function useRemoteBotSync(): void {
       }
     }
 
+    const recover = (deviceId: string) => {
+      readRetry.clear(deviceId);
+      void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+    };
+
+    const refreshAfterLinkEvent = (deviceId: string) => {
+      if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+      if (readRetry.acceptLinkEvent(deviceId)) void refresh(deviceId);
+    };
+
     const reconcile = (
       nextDevices: readonly DeviceLinkDeviceView[] | null,
       nextRevoked: ReadonlySet<string>,
@@ -456,48 +535,64 @@ export function useRemoteBotSync(): void {
         return;
       }
 
+      const nextDevicesById = new Map<string, DeviceLinkDeviceView>();
       const nextEligible = new Map<string, DeviceLinkDeviceView>();
       for (const device of nextDevices) {
+        nextDevicesById.set(device.deviceId, device);
         if (!device.isSelf && device.controlEnabled && device.remoteControlEnabled && !nextRevoked.has(device.deviceId)) {
           nextEligible.set(device.deviceId, device);
+        }
+      }
+
+      const newlyRevoked = new Set<string>();
+      for (const deviceId of nextRevoked) {
+        if (!previousRevoked.has(deviceId)) {
+          newlyRevoked.add(deviceId);
+          invalidateRemoteResourcePeer(deviceId);
         }
       }
 
       for (const deviceId of [...eligibleHosts.keys()]) {
         if (!nextEligible.has(deviceId)) {
           cancelHost(deviceId);
-          invalidateRemoteResourcePeer(deviceId);
+          const nextDevice = nextDevicesById.get(deviceId);
+          const isTransientOffline =
+            !!nextDevice
+            && !nextDevice.isSelf
+            && nextDevice.controlEnabled
+            && !nextRevoked.has(deviceId)
+            && !nextDevice.online;
+          if (!isTransientOffline && !newlyRevoked.has(deviceId)) {
+            invalidateRemoteResourcePeer(deviceId);
+          }
           eligibleHosts.delete(deviceId);
         }
       }
 
       const toRefresh: string[] = [];
       for (const [deviceId, device] of nextEligible) {
-        const appVersion = normalizeRemotePeerAppVersion(device.appVersion);
+        const rawAppVersion = normalizeRemotePeerAppVersion(device.appVersion);
         const prev = eligibleHosts.get(deviceId);
+        const appVersion = rawAppVersion || prev?.appVersion || '';
         eligibleHosts.set(deviceId, { online: device.online, name: device.name, appVersion });
         if (!device.online) {
-          if (prev?.online) {
-            cancelHost(deviceId);
-            invalidateRemoteResourcePeer(deviceId);
-          }
+          if (prev?.online) cancelHost(deviceId);
           continue;
         }
         const unrevoked = previousRevoked.has(deviceId) && !nextRevoked.has(deviceId);
         if (!prev) {
           if (unrevoked) invalidateRemoteResourcePeer(deviceId);
-          noteRemoteResourcePeerVersion(deviceId, appVersion);
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
           toRefresh.push(deviceId);
           continue;
         }
         if (!prev.online) {
-          invalidateRemoteResourcePeer(deviceId);
-          noteRemoteResourcePeerVersion(deviceId, appVersion);
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
           toRefresh.push(deviceId);
           continue;
         }
-        if (prev.appVersion !== appVersion) {
-          noteRemoteResourcePeerVersion(deviceId, appVersion);
+        if (rawAppVersion && prev.appVersion !== rawAppVersion) {
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
           if (refreshedAtPeerEpoch.get(deviceId) !== getRemoteResourcePeerEpoch(deviceId)) {
             toRefresh.push(deviceId);
           }
@@ -531,7 +626,7 @@ export function useRemoteBotSync(): void {
       previousRevoked = nextRevoked;
 
       if (relayAvailable) {
-        for (const deviceId of toRefresh) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+        for (const deviceId of toRefresh) recover(deviceId);
       }
     };
 
@@ -539,6 +634,8 @@ export function useRemoteBotSync(): void {
 
     const retryHost = async (deviceId: string) => {
       if (!current() || !eligibleHosts.get(deviceId)?.online) return;
+      clearCooldownWake(deviceId);
+      readRetry.clear(deviceId);
       remoteResourceCollectionCooldown.clearScope({
         ownerScope,
         deviceId,
@@ -570,6 +667,7 @@ export function useRemoteBotSync(): void {
         const changed = parseRemoteResourceChangedPayload(push.payload);
         if (changed && changed.collectionId !== 'teammates') return;
         if (changed?.collectionId === 'teammates') {
+          clearCooldownWake(push.deviceId);
           remoteResourceCollectionCooldown.clearScope({
             ownerScope,
             deviceId: push.deviceId,
@@ -582,6 +680,7 @@ export function useRemoteBotSync(): void {
         push.deviceId,
         setTimeout(() => {
           timers.delete(push.deviceId);
+          readRetry.noteChange(push.deviceId);
           const refreshTasks = taskRefreshes.has(push.deviceId);
           void refresh(push.deviceId, refreshTasks);
         }, 500),
@@ -596,17 +695,20 @@ export function useRemoteBotSync(): void {
         if (state.dataPathChangedDeviceId && wasOnline && relayAvailable) {
           const changedId = state.dataPathChangedDeviceId.trim();
           if (changedId && eligibleHosts.get(changedId)?.online) {
-            void refresh(changedId, legacyDelegationHosts.has(changedId));
+            refreshAfterLinkEvent(changedId);
           }
           return;
         }
         if (relayAvailable) {
+          if (!wasOnline) readRetry.clearAll();
           for (const [deviceId, host] of eligibleHosts) {
-            if (host.online) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+            if (host.online) refreshAfterLinkEvent(deviceId);
           }
         } else {
           timers.forEach(clearTimeout);
           timers.clear();
+          clearAllCooldownWakes();
+          readRetry.clearAll();
           rosterRefreshes.clear();
           refreshedAtPeerEpoch.clear();
           for (const id of eligibleHosts.keys()) generations.set(id, (generations.get(id) ?? 0) + 1);
@@ -617,12 +719,25 @@ export function useRemoteBotSync(): void {
       },
       onPeerReopen: (deviceId) => {
         if (!current() || !relayAvailable) return;
-        if (eligibleHosts.get(deviceId)?.online) {
-          void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+        if (eligibleHosts.get(deviceId)?.online) refreshAfterLinkEvent(deviceId);
+      },
+      onPeerRestored: (deviceId) => {
+        if (!current() || !relayAvailable) return;
+        if (eligibleHosts.get(deviceId)?.online) recover(deviceId);
+      },
+      onResponsiveness: (deviceId, unresponsive, recovered) => {
+        if (!current() || !eligibleHosts.get(deviceId)?.online) return;
+        if (unresponsive) readRetry.markUnresponsive(deviceId);
+        else {
+          if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+          readRetry.acceptResponsive(deviceId, recovered);
         }
       },
       onOwnershipResume: () => {
-        if (!current() || !relayAvailable) return;
+        if (!current()) return;
+        clearAllCooldownWakes();
+        readRetry.clearAll();
+        if (!relayAvailable) return;
         for (const [deviceId, host] of eligibleHosts) {
           if (host.online) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
         }
@@ -642,12 +757,15 @@ export function useRemoteBotSync(): void {
     });
     return () => {
       disposed = true;
+      topicReadSupport.clear();
       controllerRef.current = null;
       if (retryRoster === retryHost) retryRoster = undefined;
       offPush();
       offPeerEvents();
       timers.forEach(clearTimeout);
       restoredCheckTimers.forEach(clearTimeout);
+      clearAllCooldownWakes();
+      readRetry.dispose();
     };
   }, [nextOwner, dataOwner]);
 
@@ -688,15 +806,18 @@ export function useRemoteBotSync(): void {
 
 const unreportedReads = new Map<string, number>();
 const inFlightReads = new Map<string, number>();
+const confirmedTopicReads = new Map<string, number>();
 let readReportOwner = getDataOwnerGeneration();
 function settleReadReportOwner(): void {
   const next = getDataOwnerGeneration();
   if (isDataOwnerGenerationCurrent(readReportOwner)) return;
   inFlightReads.clear();
+  confirmedTopicReads.clear();
   if (next.dataOwnerId !== readReportOwner.dataOwnerId) unreportedReads.clear();
   readReportOwner = next;
 }
-const readReportKey = (deviceId: string, botId: string) => `${deviceId}\n${botId}`;
+const readReportKey = (deviceId: string, botId: string, threadSessionId?: string) =>
+  [deviceId, botId, ...(threadSessionId ? [threadSessionId] : [])].join('\n');
 
 const legacyDelegationHosts = new Set<string>();
 const delegationRetryAt = new Map<string, number>();
@@ -718,10 +839,11 @@ function readLegacyDelegations(deviceId: string, sessionId: string): Promise<unk
   ]).finally(() => clearTimeout(timer));
 }
 
-function sendRemoteBotRead(deviceId: string, botId: string, at: number): void {
+function sendRemoteBotRead(deviceId: string, botId: string, at: number, threadSessionId?: string): void {
   settleReadReportOwner();
   const requestOwner = getDataOwnerGeneration();
-  const key = readReportKey(deviceId, botId);
+  const key = readReportKey(deviceId, botId, threadSessionId);
+  const settle = () => { if ((unreportedReads.get(key) ?? 0) <= at) unreportedReads.delete(key); };
   if ((inFlightReads.get(key) ?? 0) >= at) return;
   inFlightReads.set(key, at);
   void window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{
@@ -729,11 +851,16 @@ function sendRemoteBotRead(deviceId: string, botId: string, at: number): void {
     collectionId: 'teammates',
     actionId: 'read',
     resourceRef: { collectionId: 'teammates', kind: 'bot', id: botId },
-    input: { at: Math.floor(at) },
-  }]).then(() => {
+    input: { at: Math.floor(at), ...(threadSessionId ? { threadSessionId } : {}) },
+  }]).then((result) => {
     if (!isDataOwnerGenerationCurrent(requestOwner)) return;
-    if ((unreportedReads.get(key) ?? 0) <= at) unreportedReads.delete(key);
-  }, () => undefined).finally(() => {
+    settle();
+    if (!threadSessionId) return;
+    const accepted = (result as { lastReadAt?: unknown } | null | undefined)?.lastReadAt;
+    confirmedTopicReads.set(key, Math.max(confirmedTopicReads.get(key) ?? 0, typeof accepted === 'number' ? Math.min(accepted, at) : at));
+  }, (error: unknown) => {
+    if (threadSessionId && isDataOwnerGenerationCurrent(requestOwner) && extractIpcError(error)?.code === 'NOT_FOUND') settle();
+  }).finally(() => {
     if (!isDataOwnerGenerationCurrent(requestOwner)) return;
     if (inFlightReads.get(key) === at) inFlightReads.delete(key);
   });
@@ -743,22 +870,74 @@ function flushUnreportedReads(deviceId: string, bots: readonly RemoteBot[]): voi
   settleReadReportOwner();
   const byId = new Map(bots.map(bot => [bot.id, bot]));
   for (const [key, at] of [...unreportedReads]) {
-    const [keyDevice, botId] = key.split('\n');
+    const [keyDevice, botId, threadSessionId] = key.split('\n');
     if (keyDevice !== deviceId) continue;
     const bot = byId.get(botId);
-    if (!bot || bot.hostReadAt === undefined || bot.hostReadAt >= at) unreportedReads.delete(key);
+    if (threadSessionId) {
+      if (bot?.topicUnreadCount) sendRemoteBotRead(deviceId, botId, at, threadSessionId);
+      else unreportedReads.delete(key);
+    } else if (!bot || bot.hostReadAt === undefined || bot.hostReadAt >= at) unreportedReads.delete(key);
     else sendRemoteBotRead(deviceId, botId, at);
   }
 }
 
-export function markRemoteBotRead(deviceId: string, botId: string, at: number): void {
+const TOPIC_READ_HANDOVER_KEY = 'cindy.remoteTopicRead.v1';
+const failedHandovers = new Set<'write' | 'read'>();
+
+function noteHandover(stage: 'write' | 'read', failed: boolean): void {
+  if (failedHandovers.has(stage) === failed) return;
+  if (failed) {
+    failedHandovers.add(stage);
+    log.warn(`stage=topic-read-handover-${stage} code=HANDOVER_FAILED`);
+  } else {
+    failedHandovers.delete(stage);
+    log.info(`stage=topic-read-handover-${stage} code=HANDOVER_RECOVERED`);
+  }
+}
+
+function handOverTopicRead(deviceId: string, botId: string, at: number, threadSessionId: string, finishedAt: number): void {
+  const ownerId = getDataOwnerGeneration().dataOwnerId;
+  if (!ownerId) return;
+  try {
+    window.localStorage.setItem(TOPIC_READ_HANDOVER_KEY, JSON.stringify({ ownerId, deviceId, botId, threadSessionId, at, finishedAt }));
+    window.localStorage.removeItem(TOPIC_READ_HANDOVER_KEY);
+    noteHandover('write', false);
+  } catch {
+    noteHandover('write', true);
+  }
+}
+
+function takeOverTopicRead(event: StorageEvent): void {
+  if (event.key !== TOPIC_READ_HANDOVER_KEY || !event.newValue) return;
+  try {
+    const read = JSON.parse(event.newValue);
+    if (!owner || read?.ownerId !== owner || getDataOwnerGeneration().dataOwnerId !== owner
+      || typeof read.threadSessionId !== 'string' || !read.threadSessionId) return;
+    markRemoteBotRead(read.deviceId, read.botId, read.at, read.threadSessionId, read.finishedAt);
+    noteHandover('read', false);
+  } catch {
+    noteHandover('read', true);
+  }
+}
+
+export function markRemoteBotRead(deviceId: string, botId: string, at: number, threadSessionId?: string, finishedAt = 0): void {
   settleReadReportOwner();
   if (!Number.isFinite(at) || at <= 0) return;
+  if (threadSessionId && isSidebarWindow()) {
+    handOverTopicRead(deviceId, botId, at, threadSessionId, finishedAt);
+    return;
+  }
   const bot = snapshot.find((bot) => bot.deviceId === deviceId && bot.id === botId);
   if (!bot) return;
-  acknowledgeRemoteBotRead(deviceId, botId, at);
-  if (bot.hostReadAt !== undefined && bot.hostReadAt >= at) return;
-  const key = readReportKey(deviceId, botId);
-  unreportedReads.set(key, Math.max(unreportedReads.get(key) ?? 0, at));
-  if (bot.hostReadAt !== undefined && bot.online) sendRemoteBotRead(deviceId, botId, at);
+  const key = readReportKey(deviceId, botId, threadSessionId);
+  if (threadSessionId) {
+    if ((confirmedTopicReads.get(key) ?? 0) >= at) return;
+  } else {
+    acknowledgeRemoteBotRead(deviceId, botId, at);
+    if (bot.hostReadAt !== undefined && bot.hostReadAt >= at) return;
+  }
+  const keepAt = threadSessionId ? finishedAt : at;
+  if (keepAt > (confirmedTopicReads.get(key) ?? 0)) unreportedReads.set(key, Math.max(unreportedReads.get(key) ?? 0, keepAt));
+  const supported = threadSessionId ? supportsTopicReads(deviceId, botId) : bot.hostReadAt !== undefined;
+  if (supported && bot.online) sendRemoteBotRead(deviceId, botId, at, threadSessionId);
 }

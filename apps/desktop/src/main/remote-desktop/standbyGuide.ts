@@ -4,8 +4,10 @@ import { MacComputerPermissionGuideNativeHost } from '../computer-permission-gui
 
 type Snapshot = RemoteDesktopPermissions & { appBundlePath?: string; permissionAppName: string };
 
+export const STANDBY_APP_ICON = 'RemoteDesktop.icns';
+
 export function standbyAppName(languages: readonly string[], resources?: readonly string[]) {
-  if (resources && !resources.includes('RemoteDesktop.icns')) return 'CindyRemoteDaemon';
+  if (resources && !resources.includes(STANDBY_APP_ICON)) return 'CindyRemoteDaemon';
   const locale = resolvePreferredSystemLocale(languages.filter(tag => /^(en|zh)(-|$)/i.test(tag)));
   if (locale === 'zh-CN' || locale === 'zh-Hans-x-lzh') return 'Cindy 远程桌面';
   if (locale === 'zh-TW' || locale === 'zh-Hant-x-lzh') return 'Cindy 遠端桌面';

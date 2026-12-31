@@ -1,3 +1,5 @@
+import { providerShareGuestPeer } from '@cindy/device-link';
+import { remoteProviderDisableKey, type ProviderView } from '@cindy/model-providers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   modelGroupCandidateKey,
@@ -11,8 +13,11 @@ import {
   runModelGroupBeforeSend,
   type RunModelGroupBeforeSendPorts,
 } from '../applyTurnRouting.js';
+import { ScheduledModelSelectionBusyError } from '../../maker-ipc/modelSelectionBusyError.js';
 import { createMainI18n } from '../../i18n.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { ModelGroupCandidateFacts } from '../pick.js';
+import { modelGroupCustomProviderDeletionVersion, modelGroupSourceStatus, readModelGroupCustomProviderDeletions, recordModelGroupCustomProviderDeletion } from '../sourceStatus.js';
 import { createModelGroupResolver } from '../resolver.js';
 import {
   evaluateModelGroupBeforeSend,
@@ -117,6 +122,167 @@ function asSwitch(decision: ModelGroupTurnDecision): ModelGroupTurnDecisionSwitc
 const targetKey = (decision: ModelGroupTurnDecisionSwitch) => modelGroupCandidateKey({
   ...decision.target,
   agentDeviceId: decision.target.agentDeviceId ?? undefined,
+});
+
+const hardStatus: NonNullable<ModelGroupTurnRoutingDeps['sourceStatus']> = source =>
+  source.providerId === LOCAL_A.providerId && !source.agentDeviceId
+    ? { kind: 'disabled', reason: 'suspended', sourceName: 'Previously selected' }
+    : { kind: 'unknown' };
+
+describe('explicitly disabled bound sources', () => {
+
+  it.each((['order', 'expiring', 'weighted', 'rotate'] as const).flatMap(strategy =>
+    [true, false].map(autoSwitch => ({ strategy, autoSwitch }))))(
+    'switches a confirmed stop for $strategy with auto-switch=$autoSwitch', async ({ strategy, autoSwitch }) => {
+      const route = autoRoute(strategy, [{ ...LOCAL_A, accountId: 'other-account' }, LOCAL_B], { autoSwitch: autoSwitch ? undefined : false });
+      const routing = setup(route).deps(modelGroupCandidateKey(LOCAL_A));
+      routing.sourceStatus = hardStatus;
+      await expect(evaluateModelGroupBeforeSend(routing, 's1', CURRENT)).resolves.toMatchObject({
+        action: 'switch', cause: 'source-disabled', fromSource: 'Previously selected', target: { providerId: LOCAL_B.providerId },
+      });
+    },
+  );
+
+  it('keeps manual selections, unknown sources, and scoped read-only or SSH tasks', async () => {
+    const routing = setup(autoRoute('weighted', [LOCAL_B], { autoSwitch: false })).deps(modelGroupCandidateKey(LOCAL_A));
+    await expect(evaluateModelGroupBeforeSend(routing, 's1', CURRENT)).resolves.toMatchObject({ action: 'keep' });
+    routing.sourceStatus = hardStatus;
+    for (const current of [{ ...CURRENT, readOnlyLocal: true }, { ...CURRENT, remoteHostId: 'demo-ssh' }]) {
+      await expect(evaluateModelGroupBeforeSend(routing, 's1', current)).resolves.toMatchObject({ action: 'keep' });
+    }
+    routing.readBinding = () => null;
+    await expect(evaluateModelGroupBeforeSend(routing, 's1', CURRENT)).resolves.toEqual({ action: 'keep', reason: 'unbound' });
+  });
+
+  it('skips an undersized remote source and preserves the no-alternative outcome', async () => {
+    const remote = { ...LOCAL_B, agentDeviceId: 'demo-remote' };
+    const route = autoRoute('weighted', [remote, LOCAL_B], { autoSwitch: false });
+    const routing = setup(route, { facts: candidate => ({
+      contextWindow: candidate.agentDeviceId ? 2_000 : 100_000,
+    }) }).deps(modelGroupCandidateKey(LOCAL_A));
+    routing.sourceStatus = hardStatus;
+    const current = { ...CURRENT, contextTokens: 4_000 };
+    await expect(evaluateModelGroupBeforeSend(routing, 's1', current)).resolves.toMatchObject({
+      action: 'switch', target: { providerId: LOCAL_B.providerId, agentDeviceId: null },
+    });
+    await expect(evaluateModelGroupBeforeSend(routing, 's1', current, {
+      excludedCandidateKeys: new Set([modelGroupCandidateKey(LOCAL_B)]),
+    })).resolves.toEqual({ action: 'keep', reason: 'no-alternative' });
+  });
+
+  it('requires an explicit plugin stop for that engine or model', () => {
+    const source = { ...LOCAL_A, agentKind: 'acp' as const, providerId: 'acp-plugin:demo:engine' };
+    const engine = {
+      providerId: source.providerId, name: 'Demo engine', models: [],
+      availability: { state: 'unavailable' },
+      disabledModels: [{ id: 'blocked', displayName: 'Blocked' }],
+    } as unknown as PluginEngineView;
+    expect(modelGroupSourceStatus(source, [], [engine], {})).toEqual({ kind: 'unknown' });
+    expect(modelGroupSourceStatus({ ...source, model: 'blocked' }, [], [engine], {}))
+      .toEqual({ kind: 'disabled', reason: 'model-disabled', sourceName: 'Demo engine', modelName: 'Blocked' });
+    expect(modelGroupSourceStatus(source, [], [{ ...engine, suspended: true }], {}))
+      .toEqual({ kind: 'disabled', reason: 'suspended', sourceName: 'Demo engine' });
+  });
+
+  it('matches rewritten model IDs and recognises a disabled ACP default', () => {
+    const view = {
+      id: LOCAL_A.providerId, name: 'Demo', agents: ['codex'], source: 'user',
+      models: { codex: [{ id: 'gpt', name: 'Demo GPT', disabled: true }] },
+      routing: { codex: { modelIdRewrite: { stripPrefix: 'demo/' } } },
+    } as unknown as ProviderView;
+    expect(modelGroupSourceStatus({ ...LOCAL_A, model: 'demo/gpt' }, [view], [], {}))
+      .toMatchObject({ kind: 'disabled', reason: 'model-disabled', modelName: 'Demo GPT' });
+    const engine = { providerId: 'acp-plugin:demo:engine', name: 'Demo engine', models: [], defaultModelAllowed: false };
+    expect(modelGroupSourceStatus({ agentKind: 'acp', providerId: engine.providerId, model: 'default' }, [], [engine], {}))
+      .toMatchObject({ kind: 'disabled', reason: 'model-disabled' });
+  });
+
+  it('invalidates an in-memory deletion when the authoritative provider view reappears', () => {
+    const scope = 'recreated-owner';
+    const view = {
+      id: LOCAL_A.providerId, name: 'Recreated', agents: ['codex'], source: 'user',
+      models: { codex: [{ id: LOCAL_A.model }] },
+    } as unknown as ProviderView;
+    const staleVersion = modelGroupCustomProviderDeletionVersion(scope);
+    recordModelGroupCustomProviderDeletion(scope, view.id, 'Deleted', ['codex']);
+    expect(readModelGroupCustomProviderDeletions(scope, { views: [view], deletionVersion: staleVersion }).has(view.id)).toBe(true);
+    expect(modelGroupSourceStatus(LOCAL_A, [], [], {}, readModelGroupCustomProviderDeletions(scope)))
+      .toMatchObject({ kind: 'disabled', reason: 'removed' });
+    expect(modelGroupSourceStatus(LOCAL_A, [view], [], {}, readModelGroupCustomProviderDeletions(scope, {
+      views: [view], deletionVersion: modelGroupCustomProviderDeletionVersion(scope),
+    })))
+      .toEqual({ kind: 'normal' });
+    expect(readModelGroupCustomProviderDeletions(scope).size).toBe(0);
+  });
+
+  it('uses scheduled candidate facts when recovering a disabled baseline', async () => {
+    const held = { ...LOCAL_B, providerId: 'held-provider' };
+    const shared = { agentKind: 'acp' as const, providerId: 'acp-plugin:demo:engine', model: 'demo',
+      agentDeviceId: providerShareGuestPeer('share-1', 'member-1', 'peer-1') };
+    const route = autoRoute('order', [held, shared, LOCAL_B], { autoSwitch: false });
+    const eligibleView = (providerId: string) => ({
+      id: providerId, name: providerId, source: 'user', type: 'openai', connected: true, agents: ['codex'],
+      routing: { codex: { authStrategy: 'api-key-header' } },
+      models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat' }] },
+    }) as unknown as ProviderView;
+    const routing = setup(route).deps(modelGroupCandidateKey(LOCAL_A));
+    routing.sourceStatus = hardStatus;
+    const engine = {
+      key: 'demo:engine', providerId: shared.providerId, ghostId: 'demo', harnessId: 'engine', name: 'Demo',
+      availability: { state: 'available' }, models: [{ id: shared.model, displayName: 'Demo' }],
+      permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
+    } satisfies PluginEngineView;
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [route] }), views: async () => [eligibleView(held.providerId), eligibleView(LOCAL_B.providerId)],
+      agents: () => ['codex'], harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: shared.agentDeviceId }] }),
+      remotePluginEngines: async () => [engine], billingUnavailable: id => id === held.providerId, scope: () => 'test', now: () => NOW,
+    });
+    const seen = vi.fn(routing.candidateFacts);
+    routing.candidateFacts = async (candidateRoute, context, opts) => {
+      await seen(candidateRoute, context, opts);
+      const facts = await resolver.candidateFacts(candidateRoute, context, opts);
+      expect(facts.slice(0, 2).map(item => item.available)).toEqual([false, false]);
+      return facts;
+    };
+    await expect(evaluateModelGroupBeforeSend(routing, 's1', CURRENT, {
+      scheduled: true, hardDisabledOnly: true,
+    })).resolves.toMatchObject({ action: 'switch', target: { providerId: LOCAL_B.providerId } });
+    expect(seen).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ scheduled: true }), expect.anything());
+  });
+
+  it('uses a fitting external source when no enabled merged peer fits the context', async () => {
+    const via = { key: 'merged-row', strategy: 'order' as const, name: 'Combined' };
+    const current = { ...LOCAL_A, off: true, via };
+    const peer = { ...LOCAL_B, via };
+    const external = { ...LOCAL_B, providerId: 'large-window' };
+    const route = autoRoute('weighted', [current, peer, external], { autoSwitch: false });
+    const routing = setup(route, {
+      facts: candidate => ({ contextWindow: candidate.providerId === external.providerId ? 16_000 : 2_000 }),
+    }).deps(modelGroupCandidateKey(LOCAL_A));
+    routing.sourceStatus = hardStatus;
+    await expect(evaluateModelGroupBeforeSend(routing, 's1', { ...CURRENT, contextTokens: 4_000 }))
+      .resolves.toMatchObject({ action: 'switch', target: { providerId: external.providerId } });
+  });
+
+  it('requires a positive scoped flag rather than a missing provider or a disconnection', () => {
+    const view = {
+      id: LOCAL_A.providerId, name: 'Original label', agents: ['codex'], connected: false,
+      hidden: true, models: { codex: [{ id: 'other', disabled: true }] },
+    } as unknown as ProviderView;
+    expect(modelGroupSourceStatus(LOCAL_A, [], [], {})).toEqual({ kind: 'unknown' });
+    expect(modelGroupSourceStatus(LOCAL_A, [view], [], {})).toEqual({ kind: 'unknown' });
+    expect(modelGroupSourceStatus({ ...LOCAL_A, model: 'other' }, [view], [], {}))
+      .toEqual({ kind: 'disabled', reason: 'model-disabled', sourceName: 'Original label', modelName: 'other' });
+    expect(modelGroupSourceStatus(LOCAL_A, [{ ...view, removed: true }], [], {}))
+      .toEqual({ kind: 'disabled', reason: 'removed', sourceName: 'Original label' });
+    const access = { disabledProviders: { [remoteProviderDisableKey('demo-remote', LOCAL_A.providerId)]: true } };
+    expect(modelGroupSourceStatus({ ...LOCAL_A, agentDeviceId: 'demo-remote' }, [], [], access))
+      .toMatchObject({ kind: 'disabled', reason: 'suspended' });
+    expect(modelGroupSourceStatus(LOCAL_A, [], [], access)).toEqual({ kind: 'unknown' });
+    expect(modelGroupSourceStatus({ ...LOCAL_A, agentDeviceId: 'share:peer' }, [{ ...view, suspended: true }], [], access))
+      .toEqual({ kind: 'unknown' });
+  });
 });
 
 describe('a disabled source remains available to its existing local tasks until alignment', () => {
@@ -674,6 +840,139 @@ describe('applying a disabled-source switch before sending', () => {
     });
   });
 
+  it('updates the saved route and projection for 24 bound tasks while preserving 40 manual picks', async () => {
+    const replacement = { ...LOCAL_B, model: 'replacement' };
+    const route = autoRoute('weighted', [replacement], { autoSwitch: false });
+    const { deps } = setup(route);
+    const routing = deps(modelGroupCandidateKey(LOCAL_A));
+    const bound = await routing.readBinding('task-0');
+    routing.readBinding = id => Number(id.slice('task-'.length)) < 24 ? bound : null;
+    routing.sourceStatus = source => source.providerId === LOCAL_A.providerId
+      ? { kind: 'disabled', reason: 'suspended', sourceName: 'Stopped source' } : { kind: 'unknown' };
+    const rows = new Map<string, ModelGroupTurnCurrentRoute>(Array.from({ length: 64 }, (_, i) => [`task-${i}`, CURRENT]));
+    const broadcast = vi.fn();
+    const { value, commitRoutePick, applySameEngineRoute } = ports(switchDecision);
+    value.readSession = async id => rows.get(id) ?? null;
+    value.evaluateTurnRouting = (id, current, turn) => evaluateModelGroupBeforeSend(routing, id, current, turn);
+    applySameEngineRoute.mockImplementation(async ({ sessionId, model, providerId }) => {
+      const updated = { ...rows.get(sessionId)!, model, providerId };
+      rows.set(sessionId, updated);
+      broadcast(sessionId, updated);
+      return { persistedRoute: true };
+    });
+    for (let i = 0; i < 64; i += 1) {
+      const id = `task-${i}`;
+      const shouldSwitch = i < 24;
+      await expect(runModelGroupBeforeSend(value, id)).resolves.toMatchObject({ switched: shouldSwitch });
+      expect(rows.get(id)).toMatchObject(shouldSwitch ? replacement : LOCAL_A);
+      if (shouldSwitch) expect(broadcast).toHaveBeenCalledWith(id, expect.objectContaining(replacement));
+    }
+    expect(applySameEngineRoute).toHaveBeenCalledTimes(24);
+    expect(commitRoutePick).toHaveBeenCalledTimes(24);
+    expect(broadcast).toHaveBeenCalledTimes(24);
+  });
+
+  it.each([
+    'retired', 'already-retired', 'changed', 'pending', 'new-choice', 'rebound', 'false', 'throws', 'readback-fails',
+    'retired-readback-fails', 'retired-rebound', 'landed-without-baseline',
+  ] as const)(
+    'keeps scheduled constraints and commits only a completed baseline recovery (%s)', async outcome => {
+      const expected = JSON.stringify({ scopeId: 'scheduled-run', agentKind: 'codex', providerId: LOCAL_A.providerId,
+        model: LOCAL_A.model, effort: null, fastMode: false });
+      let row: Awaited<ReturnType<RunModelGroupBeforeSendPorts['readSession']>> = { ...CURRENT, scheduledModelBaseline: expected };
+      const originalBinding = { selection: SELECTION, pickedKey: modelGroupCandidateKey(LOCAL_A), at: NOW };
+      const concurrentBinding = { selection: { ...SELECTION, id: 'manual-route' }, pickedKey: modelGroupCandidateKey(LOCAL_B), at: NOW + 1 };
+      bindingState.binding = originalBinding;
+      const { value, commitRoutePick, applySameEngineRoute } = ports(switchDecision);
+      const retired = outcome === 'retired' || outcome === 'retired-readback-fails' || outcome === 'retired-rebound';
+      const rebound = outcome === 'rebound' || outcome === 'retired-rebound';
+      let readFails = false;
+      let choiceChanged = false;
+      const readSession = vi.fn(async () => {
+        if (readFails) throw new Error('Could not confirm the saved route');
+        return row;
+      });
+      value.readSession = readSession;
+      value.readDeferredChoice = async () => choiceChanged
+        ? { raw: 'changed', revision: '1', choice: { kind: 'applied', binding: null } } : null;
+      const evaluate = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>(async () => switchDecision);
+      value.evaluateTurnRouting = evaluate;
+      applySameEngineRoute.mockImplementation(async target => {
+        choiceChanged = outcome === 'pending';
+        row = { ...row, providerId: target.providerId, model: target.model,
+          scheduledModelBaseline: outcome === 'landed-without-baseline' ? null
+            : outcome === 'changed' ? 'concurrent-baseline' : expected };
+        return { persistedRoute: true };
+      });
+      const retire = vi.fn(async () => {
+        if (outcome === 'readback-fails' || outcome === 'retired-readback-fails') readFails = true;
+        if (outcome === 'throws') throw new Error('retirement failed');
+        if (outcome === 'new-choice') choiceChanged = true;
+        if (rebound) bindingState.binding = concurrentBinding;
+        if (retired || rebound || outcome === 'already-retired' || outcome === 'new-choice') {
+          row = { ...row, scheduledModelBaseline: null };
+        }
+        return retired;
+      });
+      value.retireScheduledBaseline = retire;
+      const result = runModelGroupBeforeSend(value, 's1', {
+        scheduled: true, hardDisabledOnly: true, expectedScheduledBaseline: expected,
+      });
+      if ((retired && !rebound) || outcome === 'already-retired' || outcome === 'landed-without-baseline') {
+        await expect(result).resolves.toMatchObject({ switched: true });
+        expect(commitRoutePick).toHaveBeenCalledOnce();
+        expect(bindingState.binding?.pickedKey).toBe(modelGroupCandidateKey(switchDecision.target));
+      } else {
+        await expect(result).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+        expect(commitRoutePick).not.toHaveBeenCalled();
+        expect(bindingState.binding).toEqual(rebound ? concurrentBinding : originalBinding);
+      }
+      expect(evaluate).toHaveBeenCalledExactlyOnceWith('s1', expect.anything(), expect.objectContaining({ scheduled: true }));
+      expect(applySameEngineRoute).toHaveBeenCalledOnce();
+      expect(retire).toHaveBeenCalledTimes(outcome === 'changed' || outcome === 'pending' || outcome === 'landed-without-baseline' ? 0 : 1);
+      if (retired || outcome === 'landed-without-baseline') expect(readSession).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each(['throws', 'returns false'] as const)('retries baseline retirement without losing the permanent binding (%s)', async failure => {
+    const replacement = { ...LOCAL_B, providerId: 'openai-c' };
+    const baseline = JSON.stringify({ scopeId: 'scheduled-run', ...LOCAL_A, effort: null, fastMode: false });
+    let row = { ...CURRENT, providerId: LOCAL_B.providerId, scheduledModelBaseline: baseline as string | null };
+    const originalBinding = { selection: SELECTION, pickedKey: modelGroupCandidateKey(LOCAL_A), at: NOW };
+    bindingState.binding = originalBinding;
+    const routing = setup(autoRoute('weighted', [replacement], { autoSwitch: false })).deps(originalBinding.pickedKey);
+    routing.readBinding = () => bindingState.binding;
+    routing.sourceStatus = hardStatus;
+    const { value, commitRoutePick, applySameEngineRoute } = ports(switchDecision);
+    value.readSession = async () => row;
+    value.evaluateTurnRouting = (sessionId, current, turn) => evaluateModelGroupBeforeSend(routing, sessionId, current, turn);
+    applySameEngineRoute.mockImplementation(async target => {
+      row = { ...row, providerId: target.providerId, model: target.model };
+      return { persistedRoute: true };
+    });
+    const retire = vi.fn(async () => {
+      row = { ...row, scheduledModelBaseline: null };
+      return true;
+    });
+    if (failure === 'throws') retire.mockRejectedValueOnce(new Error('baseline storage unavailable'));
+    else retire.mockResolvedValueOnce(false);
+    value.retireScheduledBaseline = retire;
+    const recover = () => runModelGroupBeforeSend(value, 's1', {
+      scheduled: true, hardDisabledOnly: true, expectedScheduledBaseline: baseline,
+    });
+
+    await expect(recover()).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(row.scheduledModelBaseline).toBe(baseline);
+    expect(bindingState.binding).toEqual(originalBinding);
+    expect(commitRoutePick).not.toHaveBeenCalled();
+
+    await expect(recover()).resolves.toMatchObject({ switched: true, decision: { target: replacement } });
+    expect(row).toMatchObject({ providerId: replacement.providerId, scheduledModelBaseline: null });
+    expect(bindingState.binding?.pickedKey).toBe(modelGroupCandidateKey(replacement));
+    expect(retire).toHaveBeenCalledTimes(2);
+    expect(commitRoutePick).toHaveBeenCalledOnce();
+  });
+
   it('commits the pick and writes a note naming only the turned-off source after the switch lands', async () => {
     const { value, commitRoutePick, writeSwitchNote, applySameEngineRoute } = ports(switchDecision);
     await expect(runModelGroupBeforeSend(value, 's1')).resolves.toMatchObject({ switched: true });
@@ -747,15 +1046,20 @@ describe('applying a disabled-source switch before sending', () => {
   it('fills in the note with the real main-process translations, naming only the source', () => {
     const zh = createMainI18n(() => ['zh-CN']);
     expect(describeModelGroupTurnSwitchCause((key) => zh.t(key), 'source-disabled', { source: 'OpenAI-Codex' }))
-      .toBe('你在智能路由里关掉了 OpenAI-Codex，已自动换来源');
+      .toBe('OpenAI-Codex 已停用，已自动换来源');
     const en = createMainI18n(() => ['en']);
     expect(describeModelGroupTurnSwitchCause((key) => en.t(key), 'source-disabled', { source: 'OpenAI-Codex' }))
-      .toBe('You turned off OpenAI-Codex in Smart routing; switched to another source automatically');
+      .toBe('OpenAI-Codex is disabled. Switched to another source automatically');
     const credits = { source: 'OpenAI-Codex', usesCredits: true } as const;
     expect(describeModelGroupTurnSwitchCause((key) => zh.t(key), 'source-disabled', credits))
-      .toBe('你在智能路由里关掉了 OpenAI-Codex，已自动换来源，这次用的是 credits');
+      .toBe('OpenAI-Codex 已停用，已自动换来源，这次用的是 credits');
     expect(describeModelGroupTurnSwitchCause((key) => en.t(key), 'source-disabled', credits))
-      .toBe('You turned off OpenAI-Codex in Smart routing; switched to another source automatically. This session is using credits');
+      .toBe('OpenAI-Codex is disabled. Switched to another source automatically. This session is using credits');
+    const disabledModel = { source: 'GPT · OpenAI-Codex', disabledModel: true } as const;
+    expect(describeModelGroupTurnSwitchCause((key) => zh.t(key), 'source-disabled', disabledModel))
+      .toBe('模型 GPT · OpenAI-Codex 已停用，已自动换来源');
+    expect(describeModelGroupTurnSwitchCause((key) => en.t(key), 'source-disabled', { ...disabledModel, usesCredits: true }))
+      .toBe('The model GPT · OpenAI-Codex is disabled. Switched to another source automatically. This session is using credits');
   });
 
   it('keeps the existing wording for the other causes', () => {

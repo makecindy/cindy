@@ -11,6 +11,7 @@ import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useRegisterCCAgentSidebar } from '@/features/cc-agent/useRegisterCCAgentSidebar';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { ShareAvatar } from '@/features/provider-share/ShareAvatar';
 import { cn } from '@/lib/utils';
 
@@ -161,9 +162,26 @@ function summaryText(t: Translate, snapshot: PeerInboxSnapshot): string {
     : t(`peerInbox.summary.${arrival}`);
 }
 
-function statusText(t: Translate, status: PeerInboxStatus, snapshot: PeerInboxSnapshot): string {
-  if (status === 'requested' && !snapshot.handlesHere) {
-    return t('peerInbox.status.requestedOn', { device: peerInboxDeviceLabel(t, snapshot) });
+function resolveMessageDevice(
+  message: PeerInboxMessage,
+  snapshot: PeerInboxSnapshot,
+  t: Translate,
+  devices: ReturnType<typeof useDeviceLinkDeviceList>,
+): { handlesHere: boolean; thisDeviceId: string | null; deviceLabel: string } {
+  const thisDeviceId = snapshot.settings?.thisDevice ?? null;
+  const targetDeviceId = message.routeDeviceId ?? snapshot.settings?.deviceId ?? null;
+  const handlesHere = Boolean(thisDeviceId && targetDeviceId === thisDeviceId);
+  const matchedName = targetDeviceId ? devices?.find(device => device.deviceId === targetDeviceId)?.name?.trim() : null;
+  const fallbackName = targetDeviceId === snapshot.settings?.deviceId ? snapshot.preferences.deviceName : null;
+  const deviceLabel = matchedName
+    || fallbackName
+    || (handlesHere ? t('peerInbox.settings.thisDevice') : t('peerInbox.settings.otherDevice'));
+  return { handlesHere, thisDeviceId, deviceLabel };
+}
+
+function statusText(t: Translate, status: PeerInboxStatus, handlesHere: boolean, deviceLabel: string): string {
+  if (status === 'requested' && !handlesHere) {
+    return t('peerInbox.status.requestedOn', { device: deviceLabel });
   }
   return t(`peerInbox.status.${status}`);
 }
@@ -176,6 +194,7 @@ function EntryGroup({ label, entries, selected, snapshot, onSelect }: {
   onSelect(id: string): void;
 }) {
   const { t, i18n } = useTranslation();
+  const devices = useDeviceLinkDeviceList();
   if (entries.length === 0) return null;
   return (
     <div className="flex flex-col">
@@ -214,7 +233,12 @@ function EntryGroup({ label, entries, selected, snapshot, onSelect }: {
               <span className="flex items-center gap-1.5 text-12 leading-[1.43] text-[var(--text-secondary)]">
                 {waiting && <AttentionDot tone="info" size={5} />}
                 <span className="min-w-0 truncate">
-                  {entry.kind === 'request' ? t('peerInbox.request.status') : statusText(t, entry.status, snapshot)}
+                  {entry.kind === 'request'
+                    ? t('peerInbox.request.status')
+                    : (() => {
+                        const target = resolveMessageDevice(entry.message, snapshot, t, devices);
+                        return statusText(t, entry.status, target.handlesHere, target.deviceLabel);
+                      })()}
                 </span>
               </span>
             </span>
@@ -267,19 +291,21 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { act } = usePeerInbox();
-  const [busy, setBusy] = useState<'handle' | 'mark' | null>(null);
+  const devices = useDeviceLinkDeviceList();
+  const [busy, setBusy] = useState<'handle' | 'handleHere' | 'mark' | null>(null);
   const { message, status, person } = entry;
   const thread = useThread(message, snapshot);
   const own = snapshot.preferences.people[person.id]?.arrival ?? 'default';
-  const taskId = snapshot.handlesHere ? snapshot.sessions[message.id] : undefined;
-  const run = async (kind: 'handle' | 'mark', action: Parameters<typeof act>[0]) => {
+  const routing = resolveMessageDevice(message, snapshot, t, devices);
+  const taskId = snapshot.sessions[message.id];
+  const run = async (kind: 'handle' | 'handleHere' | 'mark', action: Parameters<typeof act>[0]) => {
     setBusy(kind);
     const result = await act(action);
     setBusy(null);
     if (!result.ok) reportPeerInboxError(t, result.code);
   };
   const open = message.state === 'new' && !message.recalled;
-  const working = status === 'working' || status === 'requested';
+  const working = status === 'working';
   return (
     <>
       <DetailHeader
@@ -321,7 +347,7 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
           <p className="flex items-center gap-1.5 text-12 leading-[1.5] text-[var(--text-secondary)]">
             {WAITING_ON_USER.has(status) && <AttentionDot tone="info" size={5} />}
             <span>
-              {statusText(t, status, snapshot)}
+              {statusText(t, status, routing.handlesHere, routing.deviceLabel)}
               {status === 'ask' && ` · ${t(`peerInbox.note.${snapshot.preferences.receiveMode}`, { name: peerInboxDisplayName(person) })}`}
             </span>
           </p>
@@ -339,15 +365,25 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
             >
               {t('peerInbox.detail.markDone')}
             </Button>
+            {!routing.handlesHere && !working && routing.thisDeviceId && (
+              <Button
+                variant="secondary"
+                loading={busy === 'handleHere'}
+                disabled={busy !== null}
+                onClick={() => void run('handleHere', { kind: 'handle', messageId: message.id, here: true })}
+              >
+                {t('peerInbox.detail.handleHere')}
+              </Button>
+            )}
             <Button
               variant="cta"
               loading={busy === 'handle'}
-              disabled={busy !== null || working}
+              disabled={busy !== null || working || status === 'requested'}
               onClick={() => void run('handle', { kind: 'handle', messageId: message.id })}
             >
-              {snapshot.handlesHere
+              {routing.handlesHere
                 ? t('peerInbox.detail.handle')
-                : t('peerInbox.detail.handleOn', { device: peerInboxDeviceLabel(t, snapshot) })}
+                : t('peerInbox.detail.handleOn', { device: routing.deviceLabel })}
             </Button>
           </>
         ) : (

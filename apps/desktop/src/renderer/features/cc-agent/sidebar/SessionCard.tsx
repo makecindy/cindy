@@ -1,12 +1,13 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
 import { SessionSnoozeAction, useSessionSnooze, type SnoozeAction } from './SessionSnoozeAction';
-import { SessionTaskMenu } from './SessionTaskMenu';
+import { SessionTaskMenu, isUnlandedCreationPreview } from './SessionTaskMenu';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getSessionArchivedActivityAt,
+  getSessionInboxActivityAt,
   getSessionListActivityAt,
 } from '@cindy/maker-shared/session-activity';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
@@ -50,8 +51,9 @@ import { createLogger } from '@/lib/logger';
 import type { Session } from '@/lib/ccAgent.types';
 import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
-import { buildSessionInfoPieces, SessionInfoMeta, type SessionInfoPiece } from './SessionInfoMeta';
+import { buildSessionInfoPieces, PluginTaskPrLink, SessionInfoMeta, type SessionInfoPiece } from './SessionInfoMeta';
 import { useTaskInfoWorktree, type SessionWorktreeInfo } from './sessionWorktreeInfo';
+import { useSessionUnmerged } from './useSessionUnmerged';
 import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import type { SessionPrRef } from '@/lib/gitContext.types';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
@@ -91,12 +93,13 @@ import {
   useOrcaLeadWorkerAttentionKind,
 } from '../lib/orcaLeadWorkerAttention';
 import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyContext';
-import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
+import { capturePreviewDeletion, remoteProjectsStore, useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
 import {
   isSessionAutoContinueWaiting,
+  isSidebarRightStatusUnreadOrBusy,
   projectSidebarSessionActivity,
   resolveSessionRowRightStatus,
 } from './sidebarRightStatus';
@@ -108,6 +111,7 @@ import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS, SIDEBAR_LOCATED_ROW_CLASS } from './listRowStyle';
 import { CINDY_MAKE_SESSION_SOURCE } from '../../../../shared/cindyMakeSession';
+import { isRestoredAwaitingQuestion, useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 import {
   finishSessionDrag,
   isSplitGroupDragSource,
@@ -259,9 +263,11 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     : hasAttentionNotification ||
       orcaWorkerAttentionKind !== undefined ||
       remoteSchedule?.hasUnreadRun === true;
+  useRestoredAwaitingQuestions();
   const sessionActivity = projectSidebarSessionActivity({
     interruption: session,
     pendingIssueConfirm,
+    restoredAwaitingQuestion: !session.deviceLinkDeviceId && isRestoredAwaitingQuestion(session.id),
     sessionId: session.id,
     title: session.title,
     recordStatus: session.status,
@@ -285,11 +291,15 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     hasQueuedInput,
     isSessionAutoContinueWaiting(session),
   );
+  const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
   const isPinned = session.pinnedAt != null;
+  const inPinnedSection = isPinned || pinnedRow;
   const isEmpty = isEmptyDraftSession(session);
-  const activityIso = inboxMode && session.status === 'archived'
-    ? getSessionArchivedActivityAt(session)
-    : getSessionListActivityAt(session);
+  const activityIso = !inboxMode
+    ? getSessionListActivityAt(session)
+    : session.status === 'archived'
+      ? getSessionArchivedActivityAt(session)
+      : getSessionInboxActivityAt(session);
   const remoteIconKind = session.deviceLinkDeviceId
     ? 'device-link'
     : session.remoteHostId
@@ -310,6 +320,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     />
   );
   const remoteWritesBlocked = isRemoteSessionWriteBlocked(session);
+  const previewOnly = useSyncExternalStore(
+    remoteProjectsStore.subscribe,
+    () => isUnlandedCreationPreview(session),
+  );
   const isAutomationGenerated = isAutomationGeneratedSession(session);
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
   const { fields: taskInfoFields } = useTaskInfoFields(taskInfoMode);
@@ -349,7 +363,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     t,
   );
   const canHighlightDisplayTitle = canHighlightSessionDisplayTitle(session, t);
-  const isArchived = session.status === 'archived' || (inboxMode && isHandledImTask(session));
+  const isArchived = session.status === 'archived' || (inboxMode && isHandledCompletedTask(session));
   const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
@@ -365,10 +379,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       ? t('ccAgent.sidebar.inbox.pendingArchiveSync')
       : undefined;
   const canQuickArchive =
-    !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
+    !navigationOnly && !isArchived && !isEmpty && !previewOnly && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =
-    inboxActionsEnabled && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
-  const canUnarchive = !isArchivedOrcaWorkerSession(session) && (!remoteWritesBlocked || pendingOfflineArchive);
+    inboxActionsEnabled && !isArchived && !isEmpty && !previewOnly && (!remoteWritesBlocked || canOfflineInboxQueue);
+  const canUnarchive = !isArchivedOrcaWorkerSession(session) && !previewOnly && (!remoteWritesBlocked || pendingOfflineArchive);
   const showCardUnarchiveAction = isArchived && canUnarchive;
   const showCardCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   const bodyPreview = resolveSessionCardBody({
@@ -399,6 +413,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             : awaitingKind === 'input_handoff'
               ? t('ccAgent.sidebar.card.awaitingInputHandoff')
               : t('ccAgent.sidebar.card.awaitingQuestion');
+  const previewNamesAwaitingDot =
+    awaitingKind == null && awaitingText != null && rightStatusKind === 'awaiting';
   const runningDetail =
     previewActivity?.phase === 'running' && previewActivity.compactDetail
       ? previewActivity.compactDetail
@@ -415,14 +431,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const cardPrRefs = usePrRefsForSession(session.id);
   const cardInfoPrRef = taskInfoFields.includes('pr') ? cardPrRefs[0] : undefined;
   const cardInfoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
-  const cardInfoPieces = buildSessionInfoPieces(
-    session,
-    taskInfoFields,
-    activityIso,
-    t,
-    cardInfoPrRef != null,
-    cardInfoWorktree != null,
-  );
+  const showCardRightStatus = inPinnedSection && rightStatusKind !== 'time';
   const { registerPrConsumer } = usePrActions();
   const wantsPrInfo = registerPrInfo && taskInfoFields.includes('pr');
   const remoteDeviceId = session.deviceLinkDeviceId;
@@ -446,6 +455,30 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const [shareExportOpen, setShareExportOpen] = useState(false);
   const confirmPillRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const unmerged = useSessionUnmerged(session, cardRef, {
+    enabled: taskInfoFields.includes('unmerged'),
+    hasPrRef: cardPrRefs.length > 0,
+    isRunning: leftIconRunning,
+  });
+  const cardInfoPieces = buildSessionInfoPieces(
+    session,
+    taskInfoFields,
+    activityIso,
+    t,
+    cardInfoPrRef != null,
+    cardInfoWorktree != null,
+    unmerged != null,
+  );
+  const pluginPr = wantsPrInfo && !cardInfoPrRef && !remoteDeviceId && !archivePending && ordinalBadgeLabel == null ? (
+    <PluginTaskPrLink
+      sessionId={session.id}
+      isActive={isActive}
+      className={variant === 'list' ? 'mr-1' : 'text-11'}
+      separator={cardInfoPieces.length > 0 ? (variant === 'list' ? 'list' : 'card') : undefined}
+    />
+  ) : null;
+  const hasCardInfoMeta =
+    cardInfoPieces.length > 0 || cardInfoPrRef != null || cardInfoWorktree != null;
   const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
     usePointerNavigationFocus(cardRef, isNavigationActive);
   const dragStartTargetRef = useRef<Element | null>(null);
@@ -531,7 +564,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       committedRef.current = true;
       const trimmed = raw.trim();
       setIsEditing(false);
-      if (remoteWritesBlocked) {
+      if (remoteWritesBlocked || previewOnly) {
         if (trimmed && trimmed !== displayTitle) {
           toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         }
@@ -541,7 +574,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         onRename(session.id, trimmed);
       }
     },
-    [displayTitle, remoteWritesBlocked, session.id, onRename, t],
+    [displayTitle, previewOnly, remoteWritesBlocked, session.id, onRename, t],
   );
 
   const handleClick = useCallback(
@@ -582,7 +615,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       if (isEditing || navigationOnly || e.shiftKey || isSidebarNewWindowActivation(e)) return;
       e.stopPropagation();
       e.preventDefault();
-      if (remoteWritesBlocked) {
+      if (remoteWritesBlocked || previewOnly) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
@@ -590,7 +623,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       committedRef.current = false;
       setIsEditing(true);
     },
-    [displayTitle, isEditing, navigationOnly, remoteWritesBlocked, t],
+    [displayTitle, isEditing, navigationOnly, previewOnly, remoteWritesBlocked, t],
   );
 
   useScrollActiveRowIntoView(cardRef, isActive, { navigationOnly, inboxMode });
@@ -616,21 +649,25 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   }, [isEditing]);
 
   const handleRenameSelect = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked || previewOnly) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     setEditValue(displayTitle);
     committedRef.current = false;
     setIsEditing(true);
-  }, [displayTitle, remoteWritesBlocked, t]);
+  }, [displayTitle, previewOnly, remoteWritesBlocked, t]);
   const handleArchiveSelect = useCallback(() => {
+    if (previewOnly) {
+      toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+      return;
+    }
     if (remoteWritesBlocked && !canQueueOfflineArchive) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     onAction(session.id, 'archive');
-  }, [canQueueOfflineArchive, remoteWritesBlocked, session.id, onAction, t]);
+  }, [canQueueOfflineArchive, previewOnly, remoteWritesBlocked, session.id, onAction, t]);
   const handleUnarchiveSelect = useCallback(() => {
     if (!canUnarchive) return;
     if (remoteWritesBlocked && !pendingOfflineArchive) {
@@ -640,19 +677,20 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     onAction(session.id, 'unarchive');
   }, [canUnarchive, pendingOfflineArchive, remoteWritesBlocked, session.id, onAction, t]);
   const handleDeleteSelect = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked && capturePreviewDeletion(session)?.kind !== 'discard') {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    onAction(session.id, 'delete');
-  }, [remoteWritesBlocked, session.id, onAction, t]);
+    if (remoteProjectsStore.getCreationPreview(session.id)) onAction(session.id, 'delete', undefined, session);
+    else onAction(session.id, 'delete');
+  }, [remoteWritesBlocked, session, onAction, t]);
   const handlePinSelect = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked || previewOnly) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     onTogglePin(session.id, isPinned);
-  }, [remoteWritesBlocked, session.id, isPinned, onTogglePin, t]);
+  }, [previewOnly, remoteWritesBlocked, session.id, isPinned, onTogglePin, t]);
   const handleMoveToProjectSelect = useCallback(
     (workingDir: string) => {
       onMoveSession?.(session.id, { kind: 'project', workingDir });
@@ -669,12 +707,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     onMoveSession?.(session.id, { kind: 'dialogue' });
   }, [onMoveSession, session.id]);
   const handleOpenInNewWindowSelect = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked || previewOnly) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     void window.electronAPI.maker.openSessionInNewWindow(session.id, session.deviceLinkDeviceId);
-  }, [remoteWritesBlocked, session.deviceLinkDeviceId, session.id, t]);
+  }, [previewOnly, remoteWritesBlocked, session.deviceLinkDeviceId, session.id, t]);
 
   const handleExportShareSelect = useCallback(() => {
     setShareExportOpen(true);
@@ -829,6 +867,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     sourceLabel,
     hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
     followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
+    unmerged,
   };
 
   return (
@@ -992,6 +1031,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                     title={displayTitle}
                     className={cn(
                       'text-sm font-medium leading-[1.3]',
+                      emphasizeTitle && 'font-semibold',
                       isActive ? 'text-sidebar-item-active-foreground' : 'text-foreground',
                     )}
                   >
@@ -1060,6 +1100,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
 
             {!isEditing && (
               <TimeActionsSlot
+                pluginPr={pluginPr}
                 snoozeAction={snoozeAction}
                 session={session}
                 inboxMode={inboxMode}
@@ -1074,7 +1115,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 isArchived={isArchived}
                 canQuickArchive={canQuickArchive}
                 canInboxComplete={canInboxComplete}
-                canSnoozeOverride={canOfflineInboxQueue}
+                canSnoozeOverride={canOfflineInboxQueue && !previewOnly}
                 archivePending={archivePending}
                 setArchivePending={beginArchivePending}
                 confirmPillRef={confirmPillRef}
@@ -1122,6 +1163,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             <SidebarRightStatusIndicator
               kind={rightStatusKind}
               isActive={isActive}
+              decorative={previewNamesAwaitingDot}
               className="absolute right-2.5 bottom-2"
             />
           )}
@@ -1301,10 +1343,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             className={cn(
               'mt-1.5 flex items-center gap-1.5',
               'text-11 font-medium leading-none tabular-nums',
+              inPinnedSection && 'h-4',
               isActive ? 'text-sidebar-item-active-foreground' : 'text-[var(--text-tertiary)]',
             )}
           >
             <SessionStatusIcon
+              hasSeparateStatusIndicator={showCardRightStatus}
               hideHarness={!showHarness}
               identityIcon={cardIdentityIcon}
               identityIconKind={leftIdentityIconKind}
@@ -1314,6 +1358,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               hasAttentionNotification={rowHasAttentionNotification}
               isActive={isActive}
               size={11}
+              showAttentionDot={!inPinnedSection}
             />
             {renderAutomationMeta(11)}
             {showTaskOriginMark && (
@@ -1340,13 +1385,23 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             <SessionInfoMeta
               pieces={cardInfoPieces}
               prRef={cardInfoPrRef}
+              pluginPr={pluginPr}
               worktree={cardInfoWorktree ?? undefined}
               isActive={isActive}
               className={cn(
-                'ml-auto shrink-0 text-11 font-medium leading-none',
+                'ml-auto text-11 font-medium leading-none',
+                inPinnedSection ? 'min-w-0' : 'shrink-0',
                 !isActive && 'text-[var(--cmd-palette-item-meta)]',
               )}
             />
+            {showCardRightStatus && (
+              <SidebarRightStatusIndicator
+                kind={rightStatusKind}
+                isActive={isActive}
+                decorative={previewNamesAwaitingDot}
+                className={cn('shrink-0', !hasCardInfoMeta && 'ml-auto')}
+              />
+            )}
           </div>
         </div>
       )}
@@ -1387,6 +1442,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !hideInboxActions}
             allowUnarchiveWhenWriteBlocked={pendingOfflineArchive}
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
+            allowDeleteWhenWriteBlocked={menuPos !== null && capturePreviewDeletion(session)?.kind === 'discard'}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => cardRef.current?.focus()}
             restoreFocusOnEscape
@@ -1396,18 +1452,13 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
             showActiveTaskShortcuts={isActive}
             archiveShortcutEnabled={!inboxMode}
-            hasUnreadOrBusyState={
-              rightStatusKind === 'done' ||
-              rightStatusKind === 'awaiting' ||
-              rightStatusKind === 'error' ||
-              rightStatusKind === 'running'
-            }
+            hasUnreadOrBusyState={emphasizeTitle}
             move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>
       )}
 
-      {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
+      {tagEditorOpen && !previewOnly && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
 
       {shareExportOpen && (
         <SessionShareExportDialog
@@ -1421,6 +1472,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
 });
 
 function TimeActionsSlot({
+  pluginPr,
   snoozeAction,
   session,
   inboxMode = false,
@@ -1456,6 +1508,7 @@ function TimeActionsSlot({
   navigationActions?: readonly ReactElement[];
   snoozeAction?: SnoozeAction;
   pieces: readonly SessionInfoPiece[];
+  pluginPr: ReactElement | null;
   prRef?: SessionPrRef;
   worktree?: SessionWorktreeInfo;
   isActive: boolean;
@@ -1489,6 +1542,7 @@ function TimeActionsSlot({
   const hasHoverActions = Boolean(navigationActions?.length) || showSessionActions;
   return (
     <div className="group/slot relative ml-auto flex h-[22px] shrink-0 items-center justify-end">
+      {pluginPr}
       <div className="grid h-[22px] grid-cols-[max-content] items-center justify-items-end">
         <div
           className={cn(

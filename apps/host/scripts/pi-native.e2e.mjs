@@ -109,7 +109,7 @@ const { openOwnerDatabase } = await import('../../desktop/src/main/localDb/start
 const { createDbClientForHandle } = await import('../../desktop/src/main/localDb/client/createDbClientForHandle.ts');
 const { setCurrentDbClient, clearCurrentDbClient } = await import('../../desktop/src/main/localDb/client/current.ts');
 const { OwnerSessionStorage } = await import('../../desktop/src/main/localDb/sessionStorageAdapter.ts');
-const { createAvailabilityPolicy } = await import('../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts');
+const { createHostGroupStorage } = await import('../src/assembly/provider-group-storage.ts');
 const { createCustomProvider } = await import('../../desktop/src/main/maker-host/custom-provider-store.ts');
 const { setSessionProvider, clearSessionProvider } = await import('../../desktop/src/main/maker-host/session-provider-store.ts');
 const { customProviderSecretStorageKey } = await import('../../desktop/src/shared/providerSecrets.ts');
@@ -171,8 +171,8 @@ try {
     if (target.startsWith('https://api.x.ai/')) return realFetch(`${endpoint}/xai/${target.slice('https://api.x.ai/'.length)}`, ...rest);
     return realFetch(target.startsWith('https://chatgpt.com/') ? `${endpoint}/chatgpt/${target.slice('https://chatgpt.com/'.length)}` : url, ...rest);
   };
-  codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
-    availabilityPolicy: createAvailabilityPolicy(async () => { throw new Error('Unexpected share mutation'); }), publish: () => {} });
+  codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
+    groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   proxy = createHostClaudeProxyRuntime({ profileDir: profile, gateway: () => modelAccess.gateway,
     fastRequestPolicy: codexRuntime.fastRequestPolicy, subscriptions: codexRuntime.subscriptions,
     isOpenAiSubscriptionProviderId: id => config.codexAccounts.isOpenAiSubscriptionProviderId(id),
@@ -180,7 +180,7 @@ try {
   await proxy.ready();
   assert.equal(new URL(proxy.endpoint()).hostname, '127.0.0.1');
   graph = createHostAgentGraph({ userDataDir: profile, providerConfig: config, gateway: modelAccess.gateway,
-    binaryPath: path.join(root, 'no-claude-binary'), piBinaryPath: piBinary, claudeProxy: proxy, codexRuntime, mcpRuntime: mcp, mcpProviders: [],
+    binaryPath: () => path.join(root, 'no-claude-binary'), piBinaryPath: piBinary, claudeProxy: proxy, codexRuntime, mcpRuntime: mcp, mcpProviders: [],
     storage: new OwnerSessionStorage({ db: () => database }) });
 
   assert.ok(graph.pi, 'the Host registers Pi when a Pi binary is given');

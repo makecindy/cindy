@@ -374,7 +374,7 @@ export class RelayFrameAuthenticator {
     const kind = frame.kind;
     const id = frame.id;
     if (!isShortId(src) || typeof kind !== 'string' || (id !== undefined && typeof id !== 'string')) return 'malformed';
-    if (frame.sharedTask !== undefined || frame.providerShare !== undefined) return 'unsigned';
+    if (frame.sharedTask !== undefined || frame.providerShare !== undefined || frame.deviceShare !== undefined) return 'unsigned';
     const auth = frame.auth as Partial<RelayFrameAuth> | undefined;
     if (!auth || typeof auth !== 'object') return 'unsigned';
     if (

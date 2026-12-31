@@ -157,8 +157,7 @@ Auth 的企业服务。主机只在当前登录账号属于组织 Membership，�
 audience 与组织身份由主机推导,插件清单和运行时代码都不能选择、读取或保存
 audience/token；audience 固定为 `${orgSlug}:${ghostId}`,总长不得超过 64 字符。
 个人身份与手动导入不签发。临时例外，只对 root 实例生效：`ghostId` 精确等于 `mivo-canvas`、namespace 为 null 或尚未确认的旧 root 安装，且已装清单声明的精确 oidc-token host 仅为 `mivo-canvas.dsworks.cn` 时可解析 audience；企业 namespace 下的同名插件、其它本地插件、其它精确 host 仍不签发。已有市场
-organization 记录（含 installed:false）时必须仍走 digest，不得借例外跳过。市场账本损坏、schema 不认或该 ghostId 记录校验失败时 fail-closed，不得当成无记录。企业身份的 Forge 安装前会展示插件名、id 与精确域名，并要求手输相同 id
-确认。市场与 Forge 两条组织基座提供 Broker 与 oidc-token 的资格，通用能力仍按各自声明和实例批准处理。
+organization 记录（含 installed:false）时必须仍走 digest，不得借例外跳过。市场账本损坏、schema 不认或该 ghostId 记录校验失败时 fail-closed，不得当成无记录。企业身份的 Forge 安装前会展示插件名、id 与精确域名，需经用户确认。市场与 Forge 两条组织基座提供 Broker 与 oidc-token 的资格，通用能力仍按各自声明和实例批准处理。
 该凭证必须固定声明
 `"inject": { "header": "Authorization", "format": "Bearer {value}", "hosts": [...] }`,
 且 `hosts` 必须是非空的显式子集,只允许把断言发给列出的企业服务域名。
@@ -574,7 +573,7 @@ Grant(飞书、GitHub、微软等,常见于「扫码 / 命令行登录」)时,�
 - **更换接收域名**:Cindy 只向"用户已装版本"和"当前版本"都声明过的域名签发。换域名请分两步:先发一个同时声明新旧
   域名的版本;等用户都更新后,再发一个去掉旧域名的版本。一次直接换掉的话,还没更新的用户会一直拿不到令牌
   (新域名不在原 `network.hosts` 里时,用户自己装的插件会因新增网络域名暂停自动更新,等用户确认)。
-- **Forge 调试令牌**:用 Forge 安装 `local` 开发副本并手输插件 id 确认后,个人身份会签发调试令牌:
+- **Forge 调试令牌**:用 Forge 安装 `local` 开发副本并确认使用调试身份后,个人身份会签发调试令牌:
   `aud` 为 `cindy:dev:<插件id>`,`sub` 以 `pdev1_` 开头,`ctx` 恒为 `personal`,不带 `rel`,同样只有插件专属 ID,不含联系方式或企业信息。
   确认只对这一次安装的包、清单和接收域名有效:重新安装、更新或改了接收域名都要再次确认。取消或跳过确认时副本照常安装,
   只是不签发调试令牌;企业身份下不签发调试令牌。

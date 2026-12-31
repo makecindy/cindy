@@ -25,6 +25,8 @@ import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import {
   classifyHostDbSlimmingStartupStage,
   createHostDbSlimmingStartupController,
+  forkHostDbSlimmingWorker,
+  HostDbSlimmingWorkerStartupError,
   HostDbSlimmingWorkerTerminationUnconfirmedError,
   runHostDbSlimmingInWorker,
   runHostPendingDbSlimmingAtStartup,
@@ -787,4 +789,177 @@ test('the packaged Host forks the database cleanup worker that the release build
     emitted.map(([entry]) => fs.realpathSync(path.join(repo, entry))),
     [fs.realpathSync(layout.dbSlimmingWorker)],
   );
+});
+
+test('async worker spawn ENOENT resolves promptly via close and releases the schema startup lease', async (context) => {
+  const t = lifoCleanup(context);
+
+  const recoveryFixture = await createSeededOwnerProfile(t, 'owner-spawn-enoent-recovery');
+  const recoveryReq = makeRequest(recoveryFixture.ownerId, recoveryFixture.beforeBytes, {
+    backupEnabled: false,
+    phase: 'swap-prepared',
+  });
+  const recoveryRollbackPath = `${recoveryFixture.dbPath}.slimming-${recoveryReq.id}.rollback`;
+  fs.renameSync(recoveryFixture.dbPath, recoveryRollbackPath);
+  writeDbSlimmingRequest(recoveryFixture.profile, recoveryReq);
+  const missingExecPath = path.join(recoveryFixture.root, 'missing-node-binary');
+
+  let caughtWorkerError: unknown;
+  const recoveryStart = Date.now();
+  await assert.rejects(
+    () =>
+      openOwnerDatabase({
+        userDataDir: recoveryFixture.profile,
+        ownerId: recoveryFixture.ownerId,
+        isPackaged: false,
+        drizzleDir: layout.drizzleDir,
+        sqliteVecExtPath: layout.sqliteVecPath,
+        runStartupSlimming: (args) =>
+          runHostPendingDbSlimmingAtStartup({
+            ...args,
+            runMaintenance: (opts) =>
+              runHostDbSlimmingInWorker(
+                { ...opts, terminationTimeoutMs: 30_000 },
+                () => forkHostDbSlimmingWorker(layout.dbSlimmingWorker, missingExecPath),
+              ).catch((error) => {
+                caughtWorkerError = error;
+                throw error;
+              }),
+          }),
+      }),
+    (error: unknown) =>
+      error instanceof OwnerDatabaseError &&
+      error.code === 'DB_INIT_FAILED' &&
+      error.message === 'DB_SLIMMING_RECOVERY_FAILED',
+  );
+  assert.ok(Date.now() - recoveryStart < 5_000);
+  assert.ok(caughtWorkerError instanceof HostDbSlimmingWorkerStartupError);
+  assert.equal(caughtWorkerError instanceof HostDbSlimmingWorkerTerminationUnconfirmedError, false);
+  const recoveryResult = readDbSlimmingResult(recoveryFixture.profile);
+  assert.ok(recoveryResult && recoveryResult.status === 'failed' && recoveryResult.reason === 'recovery-failed');
+  assert.equal(readDbSlimmingRequest(recoveryFixture.profile)?.id, recoveryReq.id);
+
+  const probeLease = await acquireSchemaStartupLease({
+    dbFilePath: recoveryFixture.dbPath,
+    packaged: false,
+    sharedPassive: false,
+  });
+  assert.equal(probeLease.acquired, true);
+  assert.equal(probeLease.kind, 'writer');
+  probeLease.lease.release();
+
+  const recovered = await openOwnerDatabase({
+    userDataDir: recoveryFixture.profile,
+    ownerId: recoveryFixture.ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+    runStartupSlimming: (args) => runHostPendingDbSlimmingAtStartup(args),
+  });
+  t.after(() => {
+    if (recovered.db.open) recovered.db.close();
+  });
+  assert.equal(readDbSlimmingRequest(recoveryFixture.profile), null);
+  assert.equal(readDbSlimmingResult(recoveryFixture.profile)?.status, 'completed');
+  assert.equal(fs.existsSync(recoveryRollbackPath), false);
+  assert.equal(
+    (recovered.db.prepare('SELECT COUNT(*) AS count FROM messages').get() as { count: number }).count,
+    1,
+  );
+  recovered.db.close();
+
+  const freshFixture = await createSeededOwnerProfile(t, 'owner-spawn-enoent-fresh');
+  const freshReq = makeRequest(freshFixture.ownerId, freshFixture.beforeBytes, {
+    backupEnabled: false,
+    phase: 'scheduled',
+  });
+  writeDbSlimmingRequest(freshFixture.profile, freshReq);
+  const freshStart = Date.now();
+  const openedFresh = await openOwnerDatabase({
+    userDataDir: freshFixture.profile,
+    ownerId: freshFixture.ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+    runStartupSlimming: (args) =>
+      runHostPendingDbSlimmingAtStartup({
+        ...args,
+        runMaintenance: (opts) =>
+          runHostDbSlimmingInWorker(
+            { ...opts, terminationTimeoutMs: 30_000 },
+            () => forkHostDbSlimmingWorker(layout.dbSlimmingWorker, missingExecPath),
+          ),
+      }),
+  });
+  t.after(() => {
+    if (openedFresh.db.open) openedFresh.db.close();
+  });
+  assert.ok(Date.now() - freshStart < 5_000);
+  assert.equal(readDbSlimmingRequest(freshFixture.profile), null);
+  const freshResult = readDbSlimmingResult(freshFixture.profile);
+  assert.ok(freshResult && freshResult.status === 'failed' && freshResult.reason === 'cleanup-failed');
+  assert.equal(
+    (openedFresh.db.prepare('SELECT COUNT(*) AS count FROM messages').get() as { count: number }).count,
+    13,
+  );
+  openedFresh.db.close();
+
+  const raceFixture = await createSeededOwnerProfile(t, 'owner-abort-before-spawn-close');
+  const raceReq = makeRequest(raceFixture.ownerId, raceFixture.beforeBytes, {
+    backupEnabled: false,
+  });
+  writeDbSlimmingRequest(raceFixture.profile, raceReq);
+  const raceEmitter = new EventEmitter();
+  const raceWorker: HostDbSlimmingWorkerHandle = {
+    postMessage() {},
+    on(event, listener) {
+      raceEmitter.on(event, listener);
+    },
+    kill() {
+      setImmediate(() => {
+        raceEmitter.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+        raceEmitter.emit('close', null);
+      });
+      return false;
+    },
+  };
+  const abortController = new AbortController();
+  const raceStart = Date.now();
+  let raceError: unknown;
+  await assert.rejects(
+    () =>
+      openOwnerDatabase({
+        userDataDir: raceFixture.profile,
+        ownerId: raceFixture.ownerId,
+        isPackaged: false,
+        drizzleDir: layout.drizzleDir,
+        sqliteVecExtPath: layout.sqliteVecPath,
+        runStartupSlimming: (args) =>
+          runHostPendingDbSlimmingAtStartup({
+            ...args,
+            authoritySignal: abortController.signal,
+            runMaintenance: (opts) =>
+              runHostDbSlimmingInWorker(
+                { ...opts, terminationTimeoutMs: 30_000 },
+                () => {
+                  setImmediate(() => abortController.abort());
+                  return raceWorker;
+                },
+              ).catch((error) => {
+                raceError = error;
+                throw error;
+              }),
+          }),
+      }),
+    (error: unknown) => error instanceof OwnerDatabaseError && error.code === 'MIGRATE_FAILED',
+  );
+  assert.ok(Date.now() - raceStart < 5_000);
+  assert.equal(raceError instanceof HostDbSlimmingWorkerTerminationUnconfirmedError, false);
+  const raceLease = await acquireSchemaStartupLease({
+    dbFilePath: raceFixture.dbPath,
+    packaged: false,
+    sharedPassive: false,
+  });
+  assert.equal(raceLease.acquired, true);
+  raceLease.lease.release();
 });

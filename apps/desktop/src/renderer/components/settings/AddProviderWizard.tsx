@@ -1,9 +1,10 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
 import { BUNDLED_CATALOG, openAiSpecializedModelDefaults, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset, providerOAuthContract, githubCopilotOAuth, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from '@cindy/model-providers';
-import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoint } from '@cindy/model-providers';
+import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoint, findBaseModel, isChatEligible } from '@cindy/model-providers';
 
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -59,6 +60,11 @@ import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { SettingsTextInput } from './SettingsTextInput';
 import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
+import { parseContextTokenInput } from '../../../shared/modelContextLimit';
+import {
+  MAX_CONTEXT_WINDOW_BUDGET,
+  MIN_CONTEXT_WINDOW_BUDGET,
+} from '../../../shared/sessionContextWindowBudget';
 import type { DetectedProviderDraft } from '../../../shared/providerDetection';
 import { hasGlmFlashDiscovery, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { SpeechModelChoices } from './SpeechModelChoices';
@@ -67,6 +73,7 @@ import {
   isSpeechModel,
   realtimeReferenceModels,
   SPEECH_API_PRESETS,
+  speechModelRetirementNoticeKey,
   speechReferenceModels,
   speechSetupTarget,
   withSpeechApiPresets,
@@ -291,6 +298,17 @@ function builtinChoice(choice: SubscriptionSignInTarget, providerId: string): bo
   return choice.target === 'default' || choice.into === providerId;
 }
 
+function acceptsManualContextWindow(
+  id: string,
+  mode: string | undefined,
+  registry: ModelRegistry | undefined,
+): boolean {
+  const resolvedMode = mode
+    ?? findBaseModel(registry ?? BUNDLED_CATALOG.modelRegistry, id)?.defaults.mode
+    ?? findBaseModel(BUNDLED_CATALOG.modelRegistry, id)?.defaults.mode;
+  return isChatEligible({ id, mode: resolvedMode });
+}
+
 export function AddProviderWizard({
   detected,
   onReturnCustom,
@@ -356,13 +374,14 @@ export function AddProviderWizard({
   const [copilotHost, setCopilotHost] = useState<'github' | 'enterprise'>('github');
   const [copilotEnterpriseInput, setCopilotEnterpriseInput] = useState('');
   const copilotDomainFieldId = useId();
+  const manualContextFieldId = useId();
   const copilotSetup = sel?.kind === 'oauth' && !!sel.provider.auth.oauth && providerOAuthContract(sel.provider.auth.oauth) === 'copilot'
     && presets.some(p => p.id === sel.provider.id && providerPresetOAuth(p.id));
   const copilotEnterpriseDomain = copilotSetup && copilotHost === 'enterprise'
     ? normalizeGitHubEnterpriseDomain(copilotEnterpriseInput) : undefined;
   const copilotEnterpriseMissing = copilotSetup && copilotHost === 'enterprise' && !copilotEnterpriseDomain;
   const genericOAuthProviderId =
-    sel?.kind === 'oauth' && sel.provider.auth.oauth ? sel.provider.id : null;
+    sel?.kind === 'oauth' && (sel.provider.auth.oauth || sel.provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER) ? sel.provider.id : null;
   const genericDeviceFlow =
     sel?.kind === 'oauth' && sel.provider.auth.oauth?.flow === 'device-code';
   const accountLoginRef = useRef<{ providerId: string; ownerId: string } | null>(null);
@@ -373,7 +392,7 @@ export function AddProviderWizard({
     beginOwnedLogin: beginGenericOwnedLogin,
     cancelOwnedLogin: cancelGenericOwnedLogin,
   } = useProviderOAuthDeviceCode(setupSource ? null : genericOAuthProviderId, {
-    observeProgress: !setupSource && (genericDeviceFlow || (sel?.kind === 'oauth' && ['openai', 'xai'].includes(sel.provider.id))),
+    observeProgress: !setupSource && (genericDeviceFlow || (sel?.kind === 'oauth' && ['openai', 'xai', PI_GOOGLE_AI_ULTRA_PROVIDER].includes(sel.provider.id))),
     browserLoginRef: accountLoginRef,
   });
   const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected || directGoogleGeminiEntry ? 2 : 1);
@@ -383,6 +402,8 @@ export function AddProviderWizard({
     | { status: 'done'; failed: boolean; empty: boolean }
   >({ status: 'idle' });
   const [manualModelIds, setManualModelIds] = useState<Partial<Record<AgentKind, string>>>({});
+  const [manualContextWindows, setManualContextWindows] = useState<Partial<Record<AgentKind, string>>>({});
+  const [manualContextErrors, setManualContextErrors] = useState<Partial<Record<AgentKind, string>>>({});
   const [localProbe, setLocalProbe] = useState<{
     ready: boolean;
     appInstalled: boolean;
@@ -411,6 +432,7 @@ export function AddProviderWizard({
         realtimeReference?: boolean;
         agents: AgentKind[];
         contextWindows?: Partial<Record<AgentKind, number>>;
+        manualContextWindows?: Partial<Record<AgentKind, number>>;
         discoveredCosts?: Partial<Record<AgentKind, import("@cindy/model-providers").ModelCost>>;
         discoveredSources?: Partial<Record<AgentKind, import('@cindy/model-providers').DiscoveredModelSource>>;
         discoverySnapshotIds?: Partial<Record<AgentKind, string>>;
@@ -425,6 +447,23 @@ export function AddProviderWizard({
   >(new Map());
 
   const [modelRegistry, setModelRegistry] = useState<ModelRegistry>();
+  const manualModelAcceptsContextWindow = useCallback(
+    (agent: AgentKind, id: string): boolean => {
+      const existing = picks.get(id);
+      const presetModel = sel?.kind === 'preset'
+        ? sel.preset.runtimes[agent]?.models.find(model => model.id === id)
+        : undefined;
+      const detectedModel = detected?.config.runtimes[agent]?.models.find(model => model.id === id);
+      const catalogModel = detected?.catalog?.models?.find(model => model.id === id);
+      const mode = existing?.discoveredMetadata?.[agent]?.mode
+        ?? presetModel?.mode
+        ?? detectedModel?.mode
+        ?? detectedModel?.discoveredMetadata?.mode
+        ?? catalogModel?.discoveredMetadata?.mode;
+      return acceptsManualContextWindow(id, mode, modelRegistry);
+    },
+    [picks, sel, detected, modelRegistry],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -520,7 +559,8 @@ export function AddProviderWizard({
     return !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q));
   });
   const filteredOauth = q
-    ? oauthChoices.filter((p) => p.name.toLowerCase().includes(q))
+    ? oauthChoices.filter(p => p.name.toLowerCase().includes(q)
+      || (p.id === PI_GOOGLE_AI_ULTRA_PROVIDER && (p.models.pi ?? []).some(model => model.name.toLowerCase().includes(q))))
     : oauthChoices;
   const isLocalPresetId = (id: string) =>
     (LOCAL_CONNECT_PRESET_IDS as readonly string[]).includes(id) ||
@@ -618,6 +658,8 @@ export function AddProviderWizard({
     if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
     fetchSeqRef.current += 1;
     setManualModelIds({});
+    setManualContextWindows({});
+    setManualContextErrors({});
     setSel({ kind: 'oauth', provider });
     setCopilotHost('github');
     setCopilotEnterpriseInput('');
@@ -632,6 +674,8 @@ export function AddProviderWizard({
     if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
     fetchSeqRef.current += 1;
     setManualModelIds({});
+    setManualContextWindows({});
+    setManualContextErrors({});
     setSel({
       kind: 'google-gemini-subscription',
       owner: getDataOwnerGeneration(),
@@ -649,6 +693,8 @@ export function AddProviderWizard({
     if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
     fetchSeqRef.current += 1;
     setManualModelIds({});
+    setManualContextWindows({});
+    setManualContextErrors({});
     setSel({ kind: 'builtinApiKey', provider });
     setApiKey('');
     setStep(2);
@@ -699,6 +745,8 @@ export function AddProviderWizard({
       }
       fetchSeqRef.current += 1;
       setManualModelIds({});
+      setManualContextWindows({});
+      setManualContextErrors({});
       setSel({ kind: 'preset', preset, ...(fromGoogleSubscription ? { fromGoogleSubscription: true } : {}) });
       setName(presetDisplayName(preset, i18n.language));
       setApiKey('');
@@ -847,9 +895,9 @@ export function AddProviderWizard({
   }, [sel, onDone, t]);
 
   const handleAuthorize = useCallback(
-    async (method: 'browser' | 'device' = 'browser') => {
+    async (method: 'browser' | 'device' | 'local' = 'browser') => {
       const selected = sel?.kind === 'oauth' ? sel.provider : undefined;
-      if (!selected) return;
+      if (!selected || (method === 'local' && (setupSource || selected.id !== PI_GOOGLE_AI_ULTRA_PROVIDER))) return;
       const attempt = ++oauthAttemptRef.current;
       let id = selected.id;
       const preset = presets.find(p => p.id === id && providerPresetOAuth(p.id));
@@ -898,8 +946,14 @@ export function AddProviderWizard({
           try {
             const r = await api.providerOAuthLogin(id, {
               ownerId: ownedLogin.ownerId,
+              ...(method === 'local' ? { method } : {}),
             });
+            if (oauthAttemptRef.current !== attempt) return;
             ok = r.ok;
+            failureReason = r.reason;
+            if (r.reason === 'pi_local_login_unavailable') {
+              setCliDetections(previous => previous.filter(item => item.cli !== 'pi-cli'));
+            }
             if (!r.ok && r.reason === 'login_cancelled') return;
           } finally {
             ownedLogin.finish();
@@ -943,7 +997,9 @@ export function AddProviderWizard({
         } else {
           toast.error(failureReason === 'copilot_not_entitled'
             ? t('settings.providers.wizard.copilot.notEntitled')
-            : t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
+            : failureReason === 'pi_local_login_unavailable'
+              ? t('settings.providers.localAccount.piUnavailable')
+              : t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }
       } catch {
         if (preset && id !== preset.id && !oauthDraftRef.current) await api.deleteCustomProvider(id).catch(() => undefined);
@@ -955,7 +1011,7 @@ export function AddProviderWizard({
         }
       }
     },
-    [sel, presets, copilotEnterpriseMissing, copilotEnterpriseDomain, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, t],
+    [sel, presets, copilotEnterpriseMissing, copilotEnterpriseDomain, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, setupSource, t],
   );
 
   const cancelAuthorize = useCallback(() => {
@@ -1324,9 +1380,34 @@ export function AddProviderWizard({
       if (!sel || sel.kind !== 'preset' || !sel.preset.runtimes[agent]) return;
       const id = manualModelIds[agent]?.trim() ?? '';
       if (!id) return;
+      const acceptsContextWindow = manualModelAcceptsContextWindow(agent, id);
+      const trimmedContext = acceptsContextWindow ? manualContextWindows[agent]?.trim() ?? '' : '';
+      let parsedContextWindow: number | undefined;
+      if (trimmedContext !== '') {
+        const parsed = parseContextTokenInput(trimmedContext);
+        if (
+          parsed === null ||
+          parsed < MIN_CONTEXT_WINDOW_BUDGET ||
+          parsed > MAX_CONTEXT_WINDOW_BUDGET
+        ) {
+          setManualContextErrors((prev) => ({
+            ...prev,
+            [agent]: t('settings.providers.models.advanced.contextInvalid', {
+              min: MIN_CONTEXT_WINDOW_BUDGET.toLocaleString(i18n.language),
+              max: MAX_CONTEXT_WINDOW_BUDGET.toLocaleString(i18n.language),
+            }),
+          }));
+          return;
+        }
+        parsedContextWindow = parsed;
+      }
+      setManualContextErrors((prev) => ({ ...prev, [agent]: '' }));
       setPicks((prev) => {
         const next = new Map(prev);
         const existing = next.get(id);
+        const manualWindows = parsedContextWindow !== undefined
+          ? { ...existing?.manualContextWindows, [agent]: parsedContextWindow }
+          : existing?.manualContextWindows;
         next.set(
           id,
           existing
@@ -1336,19 +1417,22 @@ export function AddProviderWizard({
                 agents: existing.agents.includes(agent)
                   ? existing.agents
                   : [...existing.agents, agent],
+                ...(manualWindows ? { manualContextWindows: manualWindows } : {}),
               }
             : {
                 name: id,
                 checked: true,
                 recommended: false,
                 agents: [agent],
+                ...(manualWindows ? { manualContextWindows: manualWindows } : {}),
               },
         );
         return next;
       });
       setManualModelIds((prev) => ({ ...prev, [agent]: '' }));
+      setManualContextWindows((prev) => ({ ...prev, [agent]: '' }));
     },
-    [sel, manualModelIds],
+    [sel, manualModelIds, manualContextWindows, manualModelAcceptsContextWindow, t, i18n.language],
   );
 
   const handleSaveBuiltinApiKey = useCallback(async () => {
@@ -1391,6 +1475,7 @@ export function AddProviderWizard({
         name: v.name,
         agents: v.agents,
         contextWindows: v.contextWindows,
+        manualContextWindows: v.manualContextWindows,
         discoveredMetadata: v.discoveredMetadata,
         discoveredCosts: v.discoveredCosts,
         discoveredSources: v.discoveredSources,
@@ -1446,6 +1531,9 @@ export function AddProviderWizard({
                 && m.interfaceIds?.[agent] ? { interfaceId: m.interfaceIds[agent] } : {}),
               id: m.id,
               name: m.name,
+              ...(m.manualContextWindows?.[agent] !== undefined
+                ? { contextWindow: m.manualContextWindows[agent] }
+                : {}),
               ...(!enabled ? { defaultEnabled: false } : {}),
               discoveredMetadata,
               discoveredSource: m.discoveredSources?.[agent],
@@ -1470,9 +1558,15 @@ export function AddProviderWizard({
         if (detected) runtimes[agent]!.models = runtimes[agent]!.models.map(model => {
           const original = detected.config.runtimes[agent]?.models.find(m => m.id === model.id);
           if (!original) return model;
+          const manualContextWindow = selected.find(candidate => candidate.id === model.id)
+            ?.manualContextWindows?.[agent];
           const { defaultEnabled: _enabled, discoveredMetadata: _metadata, discoveredCost: _cost,
             discoveredSource: _source, discoverySnapshotId: _snapshot, opaqueModelId: _opaque, ...explicit } = original;
-          const preserved = { ...model, ...explicit };
+          const preserved = {
+            ...model,
+            ...explicit,
+            ...(manualContextWindow !== undefined ? { contextWindow: manualContextWindow } : {}),
+          };
           return rt.baseUrl === detected.preset.runtimes[agent]?.baseUrl ? preserved
             : modelsAfterProviderEndpointEdit([preserved], detected.config.runtimes[agent]?.baseUrl, rt.baseUrl)[0];
         });
@@ -1522,6 +1616,10 @@ export function AddProviderWizard({
   ];
 
   const presetAgents = sel?.kind === 'preset' ? configuredPresetAgents(sel.preset) : [];
+  const manualFallbackAcceptsContextWindow = (agent: AgentKind) => {
+    const id = manualModelIds[agent]?.trim() ?? '';
+    return id === '' || manualModelAcceptsContextWindow(agent, id);
+  };
   const presetSingleAgentNote =
     sel?.kind === 'preset' && presetAgents.length === 1 && sel.preset.id !== 'elevenlabs-api'
       ? t('settings.providers.wizard.onlyAgentNote', { agent: AGENT_LABEL[presetAgents[0]] })
@@ -2055,6 +2153,13 @@ export function AddProviderWizard({
                         )}
                       </Button>
                     )}
+                    {!setupSource && sel.provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER
+                      && cliDetections.some(item => item.cli === 'pi-cli' && item.providerId === sel.provider.id && item.loggedIn) && (
+                        <Button data-settings-search-action="Import the local Pi Google AI Ultra login into the provider draft"
+                          variant="secondary" size="lg" type="button" onClick={() => void handleAuthorize('local')}>
+                          {t('settings.providers.localAccount.usePi')}
+                        </Button>
+                      )}
                     {sel.provider.id !== 'anthropic' && (
                       <Button data-settings-search-action="Start signing in to the provider draft in this wizard"
                         variant="secondary" size="lg" type="button" disabled={copilotEnterpriseMissing} onClick={() => void handleAuthorize()}>
@@ -2270,7 +2375,16 @@ export function AddProviderWizard({
                     <InfoLine text={t('settings.providers.wizard.fetchFailed')} />
                   )}
                   {(speechTarget || speechPicks.length > 0) && <SpeechModelChoices
-                    choices={speechPicks.map(([id, value]) => ({ id, ...value, reference: value.speechReference, manual: value.manualSpeech }))}
+                    choices={speechPicks.map(([id, value]) => {
+                      const noticeKey = speechModelRetirementNoticeKey(id, speechTarget?.service);
+                      return {
+                        id,
+                        ...value,
+                        reference: value.speechReference,
+                        manual: value.manualSpeech,
+                        ...(noticeKey ? { notice: t(noticeKey) } : {}),
+                      };
+                    })}
                     onToggle={togglePick}
                     onAdd={id => {
                       const agent = speechTarget?.agent ?? speechPicks[0]?.[1].agents[0];
@@ -2368,8 +2482,16 @@ export function AddProviderWizard({
                       style={{ borderColor: 'var(--border-default)' }}
                     >
                       <InfoLine text={t('settings.providers.wizard.manualModelHint')} />
-                      {presetAgents.map((agent) => (
-                        <label key={agent} className="flex flex-col gap-1.5">
+                      {presetAgents.some(manualFallbackAcceptsContextWindow) && (
+                        <InfoLine text={t('settings.providers.connection.manualContextWindowUnverifiedHint')} />
+                      )}
+                      {presetAgents.map((agent) => {
+                        const contextError = manualContextErrors[agent];
+                        const contextInputId = `${manualContextFieldId}-${agent}`;
+                        const showContextWindow = manualFallbackAcceptsContextWindow(agent);
+                        return (
+                        <div key={agent} className="flex flex-col gap-2">
+                        <label className="flex flex-col gap-1.5">
                           <span
                             className="text-12 font-medium"
                             style={{ color: 'var(--text-secondary)' }}
@@ -2381,6 +2503,7 @@ export function AddProviderWizard({
                           <span className="flex items-center gap-2">
                             <input
                               type="text"
+                              data-settings-search-action="Enter a model ID to add manually to the preset provider draft in this wizard"
                               value={manualModelIds[agent] ?? ''}
                               onChange={(event) =>
                                 setManualModelIds((prev) => ({
@@ -2389,6 +2512,7 @@ export function AddProviderWizard({
                                 }))
                               }
                               onKeyDown={(event) => {
+                                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                                 if (event.key !== 'Enter') return;
                                 event.preventDefault();
                                 addManualModel(agent);
@@ -2413,7 +2537,61 @@ export function AddProviderWizard({
                             </Button>
                           </span>
                         </label>
-                      ))}
+                        {showContextWindow && (
+                        <div className="flex flex-col gap-1.5">
+                          <label
+                            htmlFor={contextInputId}
+                            className="text-12 font-medium"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {t('settings.providers.connection.manualContextWindow')}
+                          </label>
+                          <input
+                            id={contextInputId}
+                            type="text"
+                            inputMode="text"
+                            maxLength={32}
+                            data-settings-search-action="Enter the optional context limit for a manually added wizard model"
+                            aria-invalid={contextError ? true : undefined}
+                            aria-describedby={`${contextInputId}-hint`}
+                            value={manualContextWindows[agent] ?? ''}
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              setManualContextWindows((prev) => ({ ...prev, [agent]: value }));
+                              if (manualContextErrors[agent]) {
+                                setManualContextErrors((prev) => ({ ...prev, [agent]: '' }));
+                              }
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                              if (event.key !== 'Enter') return;
+                              event.preventDefault();
+                              addManualModel(agent);
+                            }}
+                            className="h-9 min-w-0 rounded-full border px-4 text-12 outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
+                            style={{
+                              borderColor: contextError ? 'var(--error-fg)' : 'var(--border-default)',
+                              backgroundColor: 'var(--surface-elevated)',
+                              color: 'var(--settings-section-title)',
+                            }}
+                          />
+                          <span
+                            id={`${contextInputId}-hint`}
+                            className="text-11 leading-snug"
+                            style={{ color: 'var(--text-tertiary)' }}
+                          >
+                            {t('settings.providers.connection.manualContextWindowHint')}
+                          </span>
+                          {contextError && (
+                            <span role="alert" className="text-11 leading-snug" style={{ color: 'var(--error-fg)' }}>
+                              {contextError}
+                            </span>
+                          )}
+                        </div>
+                        )}
+                        </div>
+                        );
+                      })}
                     </div>
                   )}
                   {(generalPicks.length > 0 || showManualModelFallback) && (
@@ -2457,6 +2635,9 @@ export function AddProviderWizard({
                       return { ...(!selectedModel.interfaceId && !selectedModel.api && !selectedModel.piApi && !selectedModel.route
                         && model.interfaceIds?.[target] ? { interfaceId: model.interfaceIds[target] } : {}),
                         ...selectedModel, id, name: model.name,
+                        ...(model.manualContextWindows?.[target] !== undefined
+                          ? { contextWindow: model.manualContextWindows[target] }
+                          : {}),
                         discoveredMetadata: model.discoveredMetadata?.[target] ?? saved?.discoveredMetadata,
                         discoveredSource: model.discoveredSources?.[target],
                         discoverySnapshotId: model.discoverySnapshotIds?.[target],

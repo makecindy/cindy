@@ -64,11 +64,7 @@ export function DeviceIdentityConflictNotice() {
   return null;
 }
 
-export function DeviceIdentityConflictRow({ conflict }: { conflict: DeviceLinkIdentityConflict | null }) {
-  return conflict ? <ConfirmedDeviceIdentityConflictRow conflict={conflict} /> : null;
-}
-
-function ConfirmedDeviceIdentityConflictRow({ conflict }: { conflict: DeviceLinkIdentityConflict }) {
+export function useReplaceDeviceIdentity(): { replacing: boolean; replace: (otherName: string) => Promise<void> } {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [replacing, setReplacing] = useState(false);
@@ -96,6 +92,16 @@ function ConfirmedDeviceIdentityConflictRow({ conflict }: { conflict: DeviceLink
     }
   }, [confirm, t]);
 
+  return { replacing, replace };
+}
+
+export function DeviceIdentityConflictRow({ conflict }: { conflict: DeviceLinkIdentityConflict | null }) {
+  return conflict ? <ConfirmedDeviceIdentityConflictRow conflict={conflict} /> : null;
+}
+
+function ConfirmedDeviceIdentityConflictRow({ conflict }: { conflict: DeviceLinkIdentityConflict }) {
+  const { t } = useTranslation();
+  const { replacing, replace } = useReplaceDeviceIdentity();
   const name = conflict.otherDeviceName;
   return (
     <div className="mt-3 flex flex-col gap-2 border-t border-[var(--border-default)] pt-3">

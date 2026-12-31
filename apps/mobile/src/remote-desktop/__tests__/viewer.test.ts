@@ -30,6 +30,8 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
     epoch: string;
     sequence: number;
     fieldTap?: boolean;
+    active?: boolean;
+    text?: string;
     events?: Array<{ kind: string; code?: string; text?: string; down?: boolean }>;
   }> = [];
   const listeners: Record<string, (event: unknown) => void> = {};
@@ -1692,6 +1694,94 @@ describe("remote desktop viewport", () => {
       { kind: "key", code: "Enter", down: false },
     ]);
   });
+  it("reports mobile IME composition preedit and clears it on end or blur", () => {
+    const v = viewer();
+    v.send({ type: "init", epoch: "ime", width: 1280, height: 800 });
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "keyboard", enabled: true });
+
+    v.keyboardInput("compositionstart", { data: "f" });
+    v.elements["keyboard-input"].value = "\u200bfang dong";
+    v.keyboardInput("compositionupdate", { data: "fang dong" });
+    v.keyboardInput("input", { isComposing: true });
+    v.elements["keyboard-input"].value = "\u200b房东";
+    v.keyboardInput("compositionend");
+
+    const compositions = v.messages
+      .filter((m) => m.type === "composition")
+      .map((m) => ({ active: m.active, text: m.text }));
+    expect(compositions).toEqual([
+      { active: true, text: "f" },
+      { active: true, text: "fang dong" },
+      { active: false, text: "" },
+    ]);
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "text", text: "房东" },
+    ]);
+
+    v.keyboardInput("compositionstart", { data: "ni" });
+    v.keyboardInput("blur");
+    expect(v.messages.filter((m) => m.type === "composition").at(-1)).toMatchObject({
+      active: false,
+      text: "",
+    });
+  });
+  it("forwards extended hardware keys and iPad macKeyboard CapsLock when host supports extendedKeys", () => {
+    const v = viewer();
+    v.send({
+      type: "init",
+      epoch: "hw",
+      width: 1280,
+      height: 800,
+      extendedKeys: true,
+      macKeyboard: true,
+    });
+    v.send({ type: "control", enabled: true });
+
+    v.key("keydown", "ShiftRight", "Shift");
+    v.key("keyup", "ShiftRight", "Shift");
+    v.flush();
+    v.ack();
+    v.key("keydown", "CapsLock", "CapsLock");
+    v.ack();
+    v.key("keyup", "CapsLock", "CapsLock");
+    v.ack();
+
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ShiftRight", down: true },
+      { kind: "key", code: "ShiftRight", down: false },
+      { kind: "key", code: "CapsLock", down: true },
+      { kind: "key", code: "CapsLock", down: false },
+      { kind: "key", code: "CapsLock", down: true },
+      { kind: "key", code: "CapsLock", down: false },
+    ]);
+  });
+  it("downgrades right modifiers and drops CapsLock on legacy hosts without extendedKeys", () => {
+    const v = viewer();
+    v.send({
+      type: "init",
+      epoch: "legacy-hw",
+      width: 1280,
+      height: 800,
+      extendedKeys: false,
+      macKeyboard: true,
+    });
+    v.send({ type: "control", enabled: true });
+
+    v.key("keydown", "ShiftRight", "Shift");
+    v.key("keyup", "ShiftRight", "Shift");
+    v.key("keydown", "CapsLock", "CapsLock");
+    v.key("keyup", "CapsLock", "CapsLock");
+    v.flush();
+
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ShiftLeft", down: true },
+      { kind: "key", code: "ShiftLeft", down: false },
+    ]);
+    expect(remoteDesktopViewerHtml("#fff", "#111")).toContain(
+      "#keyboard-input{position:absolute;left:50%;bottom:8px;transform:translateX(-50%)",
+    );
+  });
   it.each([false, true])(
     "recognizes a small pinch with control=%s",
     (control) => {
@@ -2414,6 +2504,65 @@ describe("mobile keyboard camera", () => {
     cursor(0.2);
     keyboard(240);
     expect(rect().y).toBe(0);
+  });
+  it("keeps the manual offset when a panned view is reopened from the toolbar mid-dismissal", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240);
+    tick();
+    v.pointer("pointerdown", 1, 400, 110);
+    v.pointer("pointermove", 1, 400, 130);
+    v.pointer("pointerup", 1, 400, 130);
+    tick();
+    expect(rect().y).toBeCloseTo(-220);
+    keyboard(0, 200);
+    v.frame(60);
+    expect(rect().y).toBeGreaterThan(-220);
+    keyboard(240, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(-220);
+    keyboard(200, 0);
+    tick();
+    expect(rect().y).toBeCloseTo(-220);
+    keyboard(0, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(20);
+  });
+  it.each([
+    [260, 60, -120],
+    [220, -30, -170],
+  ])("keeps the manual drag for tap y=%s when reopened mid-dismissal", (tapY, drag, expected) => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(tapY);
+    keyboard(240);
+    tick();
+    v.pointer("pointerdown", 1, 400, 110);
+    v.pointer("pointermove", 1, 400, 110 + drag);
+    v.pointer("pointerup", 1, 400, 110 + drag);
+    tick();
+    expect(rect().y).toBeCloseTo(expected);
+    keyboard(0, 200);
+    v.frame(60);
+    keyboard(240, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(expected);
+  });
+  it("keeps the manual drag for a cursor-revealed view reopened mid-dismissal", () => {
+    const { v, rect, cursor, keyboard, tick } = desktop();
+    cursor(0.8);
+    keyboard(240);
+    tick();
+    expect(rect().y).toBeCloseTo(-177);
+    v.pointer("pointerdown", 1, 400, 110);
+    v.pointer("pointermove", 1, 400, 130);
+    v.pointer("pointerup", 1, 400, 130);
+    tick();
+    expect(rect().y).toBeCloseTo(-157);
+    keyboard(0, 200);
+    v.frame(60);
+    keyboard(240, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(-157);
   });
   it("does not shrink fitted displays when keyboard insets replace the toolbar", () => {
     const { v, rect, tap, tick } = desktop();

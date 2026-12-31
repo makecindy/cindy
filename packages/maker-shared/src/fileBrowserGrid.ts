@@ -1,5 +1,6 @@
 import { formatByteSize, isTextFilePreviewCandidate, remoteFilePreviewKind, type RemoteFilePreviewKind } from './filePreview.js';
 import { presentationDate, presentationText, type PresentationLocalizer } from './presentationLocalization.js';
+import { normalizeSearchText } from './searchText.js';
 
 export interface FileBrowserRemoteOpEntry {
   name: string;
@@ -227,10 +228,6 @@ export function filterFileNameMatchesFromIndex(
     return a.match.relPath.localeCompare(b.match.relPath);
   });
   return ranked.slice(0, limit).map((item) => item.match);
-}
-
-function normalizeSearchText(text: string): string {
-  return text.toLowerCase().normalize('NFC');
 }
 
 function splitRelPath(relPath: string): string[] {

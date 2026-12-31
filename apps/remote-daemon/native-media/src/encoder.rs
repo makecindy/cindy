@@ -6,6 +6,10 @@ use openh264::encoder::{
 use openh264::formats::{RgbSliceU8, YUVBuffer, YUVSource};
 use openh264::OpenH264API;
 
+fn rgb_to_yuv(rgb: &[u8], dimensions: (usize, usize)) -> YUVBuffer {
+    YUVBuffer::from_rgb8_source(RgbSliceU8::new(rgb, dimensions))
+}
+
 pub struct H264Encoder {
     encoder: Option<Encoder>,
     width: usize,
@@ -107,7 +111,7 @@ impl H264Encoder {
             &cropped
         };
 
-        let yuv = YUVBuffer::from_rgb_source(RgbSliceU8::new(slice_data, (even_w, even_h)));
+        let yuv = rgb_to_yuv(slice_data, (even_w, even_h));
         self.encode_yuv(&yuv)
     }
 
@@ -237,12 +241,14 @@ pub const H264_MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const H264_FLAG_KEYFRAME: u8 = 0x01;
 pub const H264_FLAG_CURSOR_JSON: u8 = 0x02;
 pub const H264_FLAG_HARDWARE_UHD: u8 = 0x04;
+pub const H264_FLAG_AUDIO_PCM: u8 = 0x08;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FramedH264Packet {
     pub keyframe: bool,
     pub is_cursor: bool,
     pub hardware_uhd: bool,
+    pub is_audio: bool,
     pub duration_ms: u32,
     pub payload: Vec<u8>,
 }
@@ -278,6 +284,7 @@ impl H264StreamFramer {
                 keyframe: (flags & H264_FLAG_KEYFRAME) != 0,
                 is_cursor: (flags & H264_FLAG_CURSOR_JSON) != 0,
                 hardware_uhd: (flags & H264_FLAG_HARDWARE_UHD) != 0,
+                is_audio: (flags & H264_FLAG_AUDIO_PCM) != 0,
                 duration_ms: duration_ms.clamp(1, 1000),
                 payload,
             });
@@ -346,6 +353,58 @@ mod tests {
     }
 
     #[test]
+    fn fast_color_conversion_stays_within_one_level_of_the_per_pixel_reference() {
+        let primaries: Vec<u8> = (0..64u8)
+            .flat_map(|i| [i & 3, (i >> 2) & 3, i >> 4].map(|level| level * 85))
+            .collect();
+        let mut state = 0x2545_f491u32;
+        let mut noise = |len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    (state >> 24) as u8
+                })
+                .collect()
+        };
+
+        for (width, height) in [
+            (2, 2),
+            (30, 18),
+            (32, 2),
+            (34, 6),
+            (66, 34),
+            (160, 90),
+            (322, 182),
+        ] {
+            let len = width * height * 3;
+            let palette = primaries.iter().copied().cycle().take(len).collect();
+            for rgb in [palette, noise(len), vec![0; len], vec![255; len]] {
+                let actual = rgb_to_yuv(&rgb, (width, height));
+                let expected = YUVBuffer::from_rgb_source(RgbSliceU8::new(&rgb, (width, height)));
+                assert_eq!(actual.dimensions(), (width, height));
+                assert_eq!(actual.y(), expected.y(), "luma at {width}x{height}");
+                for (plane, actual, expected) in [
+                    ("u", actual.u(), expected.u()),
+                    ("v", actual.v(), expected.v()),
+                ] {
+                    assert_eq!(actual.len(), expected.len());
+                    let worst = actual
+                        .iter()
+                        .zip(expected)
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max();
+                    assert!(
+                        worst <= Some(1),
+                        "{plane} differs by {worst:?} at {width}x{height}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn handles_resolution_change_and_odd_dimensions() {
         let mut enc = H264Encoder::new(1_500_000, 30);
         let rgb_odd = vec![128u8; 161 * 91 * 3];
@@ -376,19 +435,33 @@ mod tests {
         cursor_wire.extend_from_slice(&50u32.to_be_bytes());
         cursor_wire.extend_from_slice(cursor_json);
 
+        let audio_pcm = vec![0u8; 16];
+        let mut audio_wire = Vec::new();
+        audio_wire.extend_from_slice(&(audio_pcm.len() as u32).to_be_bytes());
+        audio_wire.push(H264_FLAG_AUDIO_PCM);
+        audio_wire.extend_from_slice(&20u32.to_be_bytes());
+        audio_wire.extend_from_slice(&audio_pcm);
+
         let mut packets = Vec::new();
-        for b in wire.into_iter().chain(cursor_wire) {
+        for b in wire.into_iter().chain(cursor_wire).chain(audio_wire) {
             packets.extend(framer.push(&[b]).expect("valid chunk"));
         }
-        assert_eq!(packets.len(), 2);
+        assert_eq!(packets.len(), 3);
         assert!(packets[0].keyframe);
         assert!(packets[0].hardware_uhd);
+        assert!(!packets[0].is_audio);
         assert!(!packets[1].hardware_uhd);
         assert!(!packets[0].is_cursor);
         assert_eq!(packets[0].duration_ms, 33);
         assert_eq!(packets[0].payload, nal);
         assert!(!packets[1].keyframe);
         assert!(packets[1].is_cursor);
+        assert!(!packets[1].is_audio);
         assert_eq!(packets[1].payload, cursor_json);
+        assert!(packets[2].is_audio);
+        assert!(!packets[2].is_cursor);
+        assert!(!packets[2].keyframe);
+        assert_eq!(packets[2].duration_ms, 20);
+        assert_eq!(packets[2].payload, audio_pcm);
     }
 }

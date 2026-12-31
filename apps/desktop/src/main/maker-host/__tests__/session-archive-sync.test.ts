@@ -24,10 +24,11 @@ function fixture() {
   const sync = vi.fn(async (_input: { threadId: string; archived: boolean; remoteHostId?: string; assertCurrent(): void }) => {});
   const prepare = vi.fn(async (_rows: ArchiveSessionRow[]) => true);
   const warn = vi.fn();
+  const release = vi.fn(async () => {});
   const assertCurrent = vi.fn();
   const canUseRemote = vi.fn(() => true);
   const coordinator = createSessionArchiveSync({
-    capture: () => ({ client, assertCurrent }), prepare, sync, warn, canUseRemote, release: vi.fn(async () => {}),
+    capture: () => ({ client, assertCurrent }), prepare, sync, warn, canUseRemote, release,
   });
   cleanups.push(() => coordinator.stop());
   const insert = (
@@ -41,7 +42,7 @@ function fixture() {
     db.prepare('INSERT INTO sessions(id,agent_kind,status,sdk_session_id,remote_host_id,agent_device_id) VALUES(?,?,?,?,?,?)')
       .run(id, kind, status, sdk, remote, agentDeviceId);
   };
-  return { db, client, sync, prepare, warn, assertCurrent, canUseRemote, coordinator, insert };
+  return { db, client, sync, prepare, warn, release, assertCurrent, canUseRemote, coordinator, insert };
 }
 
 describe('task archive projection', () => {
@@ -115,7 +116,7 @@ describe('task archive projection', () => {
     f.prepare.mockResolvedValueOnce(false);
     f.sync.mockRejectedValueOnce(new Error('offline'));
     await f.coordinator.request();
-    expect(f.warn).toHaveBeenCalledWith(1);
+    expect(f.warn).toHaveBeenCalledWith(1, { unknown: 1 });
     expect(f.sync).toHaveBeenCalledTimes(1);
     await f.coordinator.request();
     expect(f.sync).toHaveBeenCalledTimes(1);
@@ -123,6 +124,45 @@ describe('task archive projection', () => {
     expect(f.sync).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(f.sync).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports only bounded reason counts per failed thread, with no native error text or identifiers', async () => {
+    const f = fixture();
+    const rpc = (method: string, detail: string) => Object.assign(new Error('private path'), { method, detail, code: -32600 });
+    const errors = [
+      new Error('Codex archive storage is unavailable'),
+      new Error('Codex archive history is unavailable'),
+      new Error('Codex archive history storage is unavailable'),
+      new Error('Codex thread is busy; archive sync deferred'),
+      Object.assign(new Error('private timeout'), { name: 'AppServerRequestTimeoutError' }),
+      rpc('thread/read', 'no rollout found for thread id private-thread'),
+      rpc('thread/read', 'private response'),
+      rpc('thread/unarchive', 'no archived rollout found for thread id private-thread'),
+      rpc('thread/archive', '/private/path'),
+      rpc('private-method', 'private response'),
+      'private rejection',
+    ];
+    errors.forEach((error, i) => {
+      f.insert(`private-${i}`);
+      f.sync.mockRejectedValueOnce(error);
+    });
+    f.insert('shared', 'codex', 'active', 'private-0');
+    await f.coordinator.request();
+    expect(f.warn.mock.calls).toEqual([[errors.length, {
+      storageUnavailable: 1, invalidThreadOrPath: 1, unknownBucket: 1, busy: 1, timeout: 1,
+      readRolloutNotFound: 1, readFailed: 1, mutationRolloutNotFound: 1, mutationFailed: 1, unknown: 2,
+    }]]);
+    await f.coordinator.request();
+    expect(f.warn).toHaveBeenCalledTimes(1);
+    expect(f.sync).toHaveBeenCalledTimes(errors.length);
+  });
+
+  it('keeps batch and cleanup failures distinct from native thread failures', async () => {
+    const f = fixture();
+    vi.spyOn(f.client, 'query').mockRejectedValueOnce(new Error('private query'));
+    f.release.mockRejectedValueOnce(new Error('private cleanup'));
+    await f.coordinator.request();
+    expect(f.warn.mock.calls).toEqual([[1, { reconcile: 1 }], [1, { release: 1 }]]);
   });
 
   it('protects active references sharing a thread, and keeps SSH identities separate', async () => {
@@ -208,7 +248,7 @@ describe('task archive projection', () => {
     f.sync.mockRejectedValueOnce(new Error('offline'));
     await f.coordinator.request();
     expect(f.warn).toHaveBeenCalledTimes(1);
-    expect(f.warn).toHaveBeenLastCalledWith(1);
+    expect(f.warn).toHaveBeenLastCalledWith(1, { unknown: 1 });
     expect(f.sync).toHaveBeenCalledTimes(3);
 
     f.db.prepare("UPDATE sessions SET agent_device_id = 'share:team-alpha' WHERE id = 'flaky'").run();

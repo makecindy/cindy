@@ -139,7 +139,11 @@ test('share lifecycle has no production importer, contract or implicit writer', 
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-lifecycle|createHostShareLifecycle/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users, [path.join('assembly', 'provider-share-lifecycle.ts')]);
+  assert.deepEqual(users.sort(), [
+    path.join('assembly', 'provider-share-command.ts'),
+    path.join('assembly', 'provider-share-guest-joint.ts'),
+    path.join('assembly', 'provider-share-lifecycle.ts'),
+  ]);
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
   await f.service.refresh();
   assert.equal(f.boundaries.size + f.membership.size + f.calls.length + f.state.writes, 0);
@@ -194,6 +198,43 @@ test('offline startup and reconnect wait for self identity and release the old g
   assert.equal(f.calls.length, 2);
   assert.throws(access.assertCurrent);
   f.grant().assertCurrent();
+});
+
+test('each owner generation exposes one scoped runtime for the access port and retires it with the generation', async t => {
+  const f = setup(t);
+  const service = f.service as ReturnType<typeof createHostShareLifecycle>;
+  let events = 0;
+  service.onRuntimeChanged(() => { events++; });
+  assert.equal(service.live(), null);
+  assert.equal(service.runtimeKey(), null);
+  f.replies.push({ shares: [row()] });
+  await service.start();
+  const first = service.live();
+  const key = service.runtimeKey();
+  assert.ok(first && key);
+  assert.deepEqual(first.owned.loaded()?.map(share => share.shareId), [member.shareId]);
+  assert.equal(first.receivedShares.state(), 'unavailable');
+  assert.equal(events, 1);
+  f.state.connected = false;
+  f.notify();
+  assert.equal(service.live(), null);
+  assert.equal(service.runtimeKey(), null);
+  assert.equal(first.current(), false);
+  assert.equal(events, 2);
+  f.state.connected = true;
+  f.replies.push({ shares: [row()] });
+  f.notify();
+  await service.refresh();
+  const second = service.live();
+  assert.ok(second && second !== first);
+  assert.notEqual(service.runtimeKey(), key);
+  assert.equal(events, 3);
+  f.state.hold++;
+  assert.equal(service.live(), null);
+  assert.equal(service.runtimeKey(), null);
+  await service.stop();
+  assert.equal(service.live(), null);
+  assert.equal(f.calls.length, 2);
 });
 
 test('an authoritative pause revokes the matching controller and resume cannot revive its previous grant', async t => {
@@ -300,7 +341,9 @@ test('a failed purge survives a restart, including saved relay scopes, and block
   const key = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 16);
   const home = path.join(f.directory, 'guest-homes', key(peer + '\0relay:via'));
   const sibling = path.join(f.directory, 'guest-homes', key(absent));
-  for (const dir of [home, sibling]) fs.mkdirSync(dir, { recursive: true });
+  const layouts = path.join(f.directory, 'workspace-layouts', key(peer + '\0relay:via'));
+  const siblingLayouts = path.join(f.directory, 'workspace-layouts', key(absent));
+  for (const dir of [home, sibling, layouts, siblingLayouts]) fs.mkdirSync(dir, { recursive: true });
   const purge = f.effects.purgeControllers;
   f.effects.purgeControllers = async (match, strict, check) => {
     await purge(match, strict, check);
@@ -324,6 +367,8 @@ test('a failed purge survives a restart, including saved relay scopes, and block
     restart.captureGuest(peer).assertCurrent();
     assert.equal(fs.existsSync(home), false);
     assert.equal(fs.existsSync(sibling), true);
+    assert.equal(fs.existsSync(layouts), false);
+    assert.equal(fs.existsSync(siblingLayouts), true);
     assert.equal(f.ledger().memberGenerationReady(f.identity, rejoined), true);
     assert.equal(f.ledger().memberGenerationReady(f.identity, joined), false);
   } finally { await restart.stop(); }

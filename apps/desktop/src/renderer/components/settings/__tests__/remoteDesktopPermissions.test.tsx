@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import remoteDesktopIcon from '@/assets/system-settings/remote-desktop.png';
 import { RemoteDesktopPermissions } from '../RemoteDesktopPermissions';
 const t = vi.hoisted(() => vi.fn((key: string) => key));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t }) }));
@@ -58,6 +59,7 @@ it('names the independent service in both permission instructions when the main 
   expect(screen.queryByText('remoteDesktop.permissionsIntro')).toBeNull();
   await act(async () => { permissionResponse.resolve(status); });
   expect(screen.getByTestId('permission-listed-app').textContent).toContain(app);
+  expect(screen.getByTestId('permission-listed-app').querySelector('img')?.getAttribute('src')).toBe(remoteDesktopIcon);
   expect(screen.getByText('remoteDesktop.standbyFullControl')).toBeTruthy();
   expect(screen.getByRole('status').textContent).toBe('remoteDesktop.standbyIntro');
   expect(screen.queryByText('remoteDesktop.permissionsIntro')).toBeNull();

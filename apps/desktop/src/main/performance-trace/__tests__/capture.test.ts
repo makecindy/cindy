@@ -58,7 +58,7 @@ function sender() {
       isAttached: vi.fn().mockReturnValueOnce(false).mockReturnValue(true),
       attach: vi.fn(),
       detach: vi.fn(),
-      sendCommand: vi.fn(async () => ({ profile })),
+      sendCommand: vi.fn(async (_method: string) => ({ profile })),
     },
   };
 }
@@ -109,6 +109,20 @@ it('explains partial captures with bounded startup outcomes and no exception tex
     { stage: 'chromium', outcome: 'failed', durationMs: expect.any(Number) },
   ]);
   expect(source.debugger.detach).not.toHaveBeenCalled();
+});
+
+it('starts one CPU profiler per process and records each startup stage once', async () => {
+  const source = sender();
+  const capture = await begin(source);
+  expect(capture.startup?.map(({ stage, outcome }) => [stage, outcome])).toEqual([
+    ['main', 'ready'],
+    ['renderer', 'ready'],
+    ['chromium', 'ready'],
+  ]);
+  expect(native.post.mock.calls.filter(([method]) => method === 'Profiler.start')).toHaveLength(1);
+  const rendererCalls = source.debugger.sendCommand.mock.calls;
+  expect(rendererCalls.filter(([method]) => method === 'Profiler.start')).toHaveLength(1);
+  expect(native.start).toHaveBeenCalledOnce();
 });
 
 it('keeps complete raw files for a capture whose owner remains current', async () => {

@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { composerSlashInvocationName, leadingSlashInvocation } from '@cindy/maker-shared/composer-palette';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { buildComposerPaletteCacheKey } from './composerPaletteCache';
@@ -33,6 +34,7 @@ import type { MobileModelOption } from './agentCapabilities';
 import { isCindyAutoModelId, providerCatalogId } from '@cindy/model-providers/provider-identity';
 import { effectiveSourceIdForModel, movedCindyAutoSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { reconcileEffortForModel, type ProviderModelRow } from './providerModelSections';
+import { toIsoTimestamp } from './sessionTimestamps';
 import type { RemoteSession } from './types';
 import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 
@@ -211,7 +213,15 @@ export function resolvePermissionModeForNewSessionAgent(
   return resolvePermissionModeForOptions(preferred, options, 'ask');
 }
 
+export const NEW_TASK_DEFAULT_PERMISSIONS = ['auto', 'bypassPermissions'] as const;
+export type NewTaskDefaultPermission = (typeof NEW_TASK_DEFAULT_PERMISSIONS)[number];
+
+export function normalizeNewTaskDefaultPermission(value: unknown): NewTaskDefaultPermission | null {
+  return NEW_TASK_DEFAULT_PERMISSIONS.find((mode) => mode === value) ?? null;
+}
+
 export interface NewSessionStoredPreferences {
+  defaultPermissionMode?: NewTaskDefaultPermission | 'unreadable';
   worktreeModeByProject?: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode>;
   agentKind: NewSessionAgentKind | null;
   device: NewSessionDeviceOption | null;
@@ -224,6 +234,30 @@ export interface NewSessionStoredPreferences {
   pluginEngineByDevice?: Record<string, import('./pluginEngines').MobilePluginEngineSelection>;
   runtimeByDevice?: Record<string, NewSessionRuntime & { fastMode?: boolean | 'ultrafast' }>;
   modelGroupByDevice?: Record<string, NewSessionModelGroupSelection>;
+}
+
+function withoutRememberedFullAccess(stored: NewSessionStoredPreferences): NewSessionStoredPreferences {
+  const limit = (mode: string) => (mode === 'bypassPermissions' ? 'auto' : mode);
+  return {
+    ...stored,
+    ...(stored.lastPermissionMode ? { lastPermissionMode: limit(stored.lastPermissionMode) } : {}),
+    permissionModeByAgent: Object.fromEntries(
+      Object.entries(stored.permissionModeByAgent).map(([agent, mode]) => [agent, limit(mode)]),
+    ),
+  };
+}
+
+export function startNewTaskWithDefaultPermission(
+  stored: NewSessionStoredPreferences,
+  pickedInThisTask?: string | null,
+): NewSessionStoredPreferences {
+  if (!pickedInThisTask && stored.defaultPermissionMode === 'unreadable') return withoutRememberedFullAccess(stored);
+  const permission = pickedInThisTask ?? stored.defaultPermissionMode;
+  return permission ? { ...stored, lastPermissionMode: permission } : stored;
+}
+
+export function withStartingPermission(draft: NewSessionDraft, permissionMode: string): NewSessionDraft {
+  return draft.permissionMode === 'plan' || draft.permissionMode === permissionMode ? draft : { ...draft, permissionMode };
 }
 
 export interface NewSessionDraftSummary {
@@ -521,7 +555,7 @@ export function buildRecentWorkspaceOptions(
     if (deviceId && session.deviceLinkDeviceId && session.deviceLinkDeviceId !== deviceId) continue;
     if (session.status === 'deleted') continue;
     if (session.workspaceKind !== 'project') continue;
-    if (session.orcaRole === 'worker') continue;
+    if (!isTaskListSession(session)) continue;
     const rawWorkingDir = sessionProjectDirectory(session)?.trim();
     if (!rawWorkingDir || isTeammateProjectPath(rawWorkingDir)) continue;
     const workingDir = collapseWorktreeDirForGrouping(rawWorkingDir);
@@ -529,7 +563,7 @@ export function buildRecentWorkspaceOptions(
     const members = membersByPath.get(pathKey) ?? [];
     members.push(session);
     membersByPath.set(pathKey, members);
-    const lastActivityAt = getSessionListActivityAt(session) ?? session.createdAt;
+    const lastActivityAt = toIsoTimestamp(getSessionListActivityAt(session)) ?? toIsoTimestamp(session.createdAt) ?? '';
     const current = byPath.get(pathKey);
     if (!current) {
       byPath.set(pathKey, {
@@ -846,10 +880,23 @@ export function isHostDraftDefaultsReady(defaults: unknown): boolean {
 
 const CUSTOM_MODEL_GROUP_ID_MAX_LEN = 64;
 
+export function isExpandedModelGroupId(id: string): boolean {
+  return id.startsWith('src:');
+}
+
 export function sanitizeCustomModelGroupId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const id = raw.trim();
   if (!id || id.length > CUSTOM_MODEL_GROUP_ID_MAX_LEN || id.startsWith('src:') || id.startsWith('auto:')) {
+    return null;
+  }
+  return id;
+}
+
+export function sanitizeDraftModelGroupId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const id = raw.trim();
+  if (!id || id.length > CUSTOM_MODEL_GROUP_ID_MAX_LEN || id.startsWith('auto:')) {
     return null;
   }
   return id;
@@ -865,7 +912,7 @@ export function hostDraftModelGroupFromDefaults(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const item = raw as { type?: unknown; id?: unknown; deviceId?: unknown };
   if (item.type !== 'route' || (item.deviceId !== undefined && item.deviceId !== null)) return undefined;
-  const id = sanitizeCustomModelGroupId(item.id);
+  const id = sanitizeDraftModelGroupId(item.id);
   return id ? { type: 'route', id } : undefined;
 }
 
@@ -888,6 +935,21 @@ export function hostDraftRuntimeFromDefaults(
   return { agentKind, model, effort, providerId };
 }
 
+export type RememberedEffortLookup = (
+  agentKind: NewSessionAgentKind,
+  providerId: string | null,
+  model: string,
+) => string | undefined;
+
+function preferRememberedEffort(
+  model: { efforts: readonly string[] } | undefined,
+  remembered: string | undefined,
+  fallback: string,
+): string {
+  if (!remembered || !model) return remembered ?? fallback;
+  return model.efforts.includes(remembered) ? remembered : fallback;
+}
+
 export function pickAgentDefaultRuntime(args: {
   agentKind: NewSessionAgentKind;
   hostRuntime: NewSessionRuntime | null;
@@ -897,6 +959,7 @@ export function pickAgentDefaultRuntime(args: {
   catalogReady: boolean;
   visibilityOverrides?: Record<string, boolean> | null;
   flatModels?: readonly MobileModelOption[];
+  getRememberedEffort?: RememberedEffortLookup;
 }): NewSessionRuntime {
   const { agentKind, modelRows, currentEffort, catalogReady } = args;
   let flatModel: MobileModelOption | undefined;
@@ -926,11 +989,17 @@ export function pickAgentDefaultRuntime(args: {
     providerId = null;
   }
   const sectionModel = catalogReady ? findSectionModelRow(modelRows, model, providerId)?.model : undefined;
+  if (!sectionModel && !flatModel && model) {
+    flatModel = args.flatModels?.find((option) => option.id === model);
+  }
+  const rememberedEffort = model ? args.getRememberedEffort?.(agentKind, providerId, model) : undefined;
   const effort = sectionModel
-    ? reconcileEffortForModel(sectionModel, baseEffort)
+    ? reconcileEffortForModel(sectionModel, preferRememberedEffort(sectionModel, rememberedEffort, baseEffort))
     : flatModel
-      ? reconcileEffortForModel(flatModel, baseEffort)
-      : catalogReady && !modelNeedsReselection(args.visibilityOverrides, agentKind, model, providerId) ? '' : baseEffort;
+      ? reconcileEffortForModel(flatModel, preferRememberedEffort(flatModel, rememberedEffort, baseEffort))
+      : catalogReady && !modelNeedsReselection(args.visibilityOverrides, agentKind, model, providerId)
+        ? ''
+        : (rememberedEffort ?? baseEffort);
   return { agentKind, model, effort, providerId };
 }
 
@@ -1003,6 +1072,7 @@ export function resolveNewSessionAutoDefault(input: {
   providersUnsupported?: boolean;
   availableModels?: readonly MobileModelOption[];
   currentEffort: string;
+  getRememberedEffort?: RememberedEffortLookup;
 }): { patch: Partial<NewSessionDraft>; appliedDeviceId: string; source: 'host-default' | 'catalog-default' } | null {
   const {
     userTouched,
@@ -1031,14 +1101,20 @@ export function resolveNewSessionAutoDefault(input: {
       input.visibilityOverrides,
     );
     const sectionModel = findSectionModelRow(modelRows, model, providerId)?.model;
+    const flatModel = sectionModel
+      ? undefined
+      : input.availableModels?.find((option) => option.id === model);
+    const capabilityModel = sectionModel ?? flatModel;
+    const rememberedEffort = input.getRememberedEffort?.(rowsAgentKind, providerId, model);
+    const fallbackEffort = recent.effort || currentEffort;
     return {
       appliedDeviceId: selectedDeviceId,
       source: 'host-default',
       patch: {
         model,
-        effort: sectionModel
-          ? reconcileEffortForModel(sectionModel, recent.effort || currentEffort)
-          : recent.effort || currentEffort,
+        effort: capabilityModel
+          ? reconcileEffortForModel(capabilityModel, preferRememberedEffort(capabilityModel, rememberedEffort, fallbackEffort))
+          : (rememberedEffort ?? fallbackEffort),
         providerId,
       },
     };
@@ -1050,13 +1126,15 @@ export function resolveNewSessionAutoDefault(input: {
     : providersUnsupported ? pickRegionalNewSessionDefault(availableModels, rowsAgentKind) : undefined;
   const defaultModel = providerRow?.model ?? flatDefault;
   if (!defaultModel) return null;
+  const providerId = providerRow ? providerRow.provider.id : null;
+  const rememberedEffort = input.getRememberedEffort?.(rowsAgentKind, providerId, defaultModel.id);
   return {
     appliedDeviceId: selectedDeviceId,
     source: 'catalog-default',
     patch: {
       model: defaultModel.id,
-      effort: reconcileEffortForModel(defaultModel, currentEffort),
-      providerId: providerRow ? providerRow.provider.id : null,
+      effort: reconcileEffortForModel(defaultModel, preferRememberedEffort(defaultModel, rememberedEffort, currentEffort)),
+      providerId,
     },
   };
 }

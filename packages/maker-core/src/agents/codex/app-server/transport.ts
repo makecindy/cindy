@@ -1,5 +1,12 @@
 export type LineHandler = (line: string) => void;
 
+export interface BoundedLineReader {
+  readBoundedLines(
+    handler: (line: string, originalBytes?: number) => void,
+    limit: { maxBytes: number; peekChars: number },
+  ): void;
+}
+
 export type StderrHandler = (line: string) => void;
 
 export interface TransportCloseInfo {
@@ -18,6 +25,8 @@ export interface Transport {
   onStderr?(handler: StderrHandler): () => void;
 
   onClose(handler: CloseHandler): () => void;
+
+  onExitConfirmed?(handler: () => void): () => void;
 
   close(reason?: string): Promise<void>;
 }

@@ -551,7 +551,7 @@ describe('ProviderGroupSection', () => {
       initialConfig={stored}
     />);
     await screen.findAllByTestId('provider-group-member');
-    expect(screen.getByText('剩得多又快重置的订阅配额先用，不浪费；读不到配额的来源排在后面。')).toBeTruthy();
+    expect(screen.getByText('优先使用剩余配额较多、离重置较近的订阅，也会考虑当前负载。部分分组也会选择配额未知的来源。')).toBeTruthy();
   });
 });
 

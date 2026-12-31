@@ -25,6 +25,7 @@ const DIAGNOSTIC_CODES = new Set([
   'DESKTOP_VIEW_ONLY',
   'DESKTOP_CONNECTION_TIMEOUT',
   'DESKTOP_INPUT_UNAVAILABLE',
+  'DESKTOP_INPUT_OVERFLOW',
   'DESKTOP_INPUT_TIMEOUT',
   'DESKTOP_INPUT_BUSY',
   'DESKTOP_INPUT_UNSUPPORTED',
@@ -76,6 +77,10 @@ const DIAGNOSTIC_CODES = new Set([
   'CHANNEL_NOT_ALLOWED',
   'REMOTE_DISABLED',
 ]);
+
+export function isHostWithoutRemoteDesktop(message: string): boolean {
+  return message.startsWith('[NOT_SUPPORTED] requestRemoteDesktop ');
+}
 
 export function desktopDiagnosticCode(value: unknown): string {
   const code = value instanceof Error ? value.message : value;

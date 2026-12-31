@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { checkWindow, verifyInstalledRelease, verifyProcesses, verifyWindowsMediaRuntime } from '../../scripts/verify-live-video.mjs';
+import { contentTaggedVersion } from '../paths.js';
 import { computeDirectorySha256 } from '../upgrade/versionedStore.js';
 
 it('requires sustained new hardware UHD frames on one foreground HD60 stream', () => {
@@ -26,18 +27,20 @@ it('requires sustained new hardware UHD frames on one foreground HD60 stream', (
   }
 });
 
-it('rejects stale version pointers, changed payloads and media launched outside the active release', async () => {
+it.each([
+  ['plain', (version: string) => version],
+  ['content-tagged', contentTaggedVersion],
+])('rejects stale version pointers, changed payloads and media launched outside the active %s release', async (_kind, installedName) => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'cindy-video-release-'));
   const resources = path.join(tmp, 'app resources');
   const source = path.join(resources, 'release');
   const root = path.join(tmp, 'service');
   const version = '1.2.3';
-  const installed = path.join(root, 'versions', version);
   const mac = process.platform === 'darwin';
   const win = process.platform === 'win32';
   const contents = 'CindyRemoteDaemon.app/Contents';
   const media = win ? 'cindy-remote-media.exe' : 'cindy-remote-media';
-  const helpers = mac ? [media, 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu']
+  const helpers = mac ? [media, 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu', 'cindy-viewer-display']
     : win ? [media, 'cindy-windows-desktop-input.exe', 'cindy-remote-launcher.exe'] : [media, 'cindy-linux-desktop-capture'];
   const runtime = win ? 'native/node.exe' : 'native/node';
   const tools = mac ? contents + '/Resources/tools/remote-desktop' : 'native';
@@ -55,16 +58,21 @@ it('rejects stale version pointers, changed payloads and media launched outside 
     }
     const sha256 = await computeDirectorySha256(source);
     await put(path.join(resources, 'release-manifest.json'), { ...meta, sha256 });
+    const installedVersion = installedName(version, sha256);
+    const installed = path.join(root, 'versions', installedVersion);
     await cp(source, installed, { recursive: true });
     await symlink(installed, path.join(root, 'current'), win ? 'junction' : 'dir');
-    await put(path.join(root, 'state/current-version.json'), { version });
+    const pointer = path.join(root, 'state/current-version.json');
+    await put(pointer, { version: contentTaggedVersion(version, '0'.repeat(64)) });
     const upgrade = path.join(root, 'state/upgrade-state.json');
-    await put(upgrade, { activeVersion: version, stagedVersion: '1.2.4' });
+    await put(upgrade, { activeVersion: installedVersion, stagedVersion: '1.2.4' });
     const verify = () => verifyInstalledRelease(resources, root, version);
+    await expect(verify()).rejects.toThrow('ACTIVE_VERSION');
+    await put(pointer, { version: installedVersion });
     await expect(verify()).rejects.toThrow('UPGRADE_INCOMPLETE');
-    await put(upgrade, { activeVersion: version });
+    await put(upgrade, { activeVersion: installedVersion });
     const current = await realpath(installed);
-    await expect(verify()).resolves.toEqual({ current, digest: sha256 });
+    await expect(verify()).resolves.toEqual({ current, digest: sha256, installedVersion });
     const processes = [
       { ProcessId: 10, ParentProcessId: 1, ExecutablePath: path.join(current, entry),
         CommandLine: `"node" "${path.join(current, 'daemon.mjs')}" start --managed` },

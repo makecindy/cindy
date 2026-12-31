@@ -11,6 +11,7 @@ import * as activeCatalogForHostParity from '../active-catalog.js';
 import { calibrateDraftModel } from '../../../shared/draftModelCalibration.js';
 import { resolveAutomaticImSettings } from '../../../shared/imAutomaticModel.js';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
 import { apiKeyMemberForConnection, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from '../../subscription-accounts/apiKeyMembers.js';
 import { mergeOpenAiPoolConnections } from '../../subscription-accounts/openAiPoolMerge.js';
 import { accountProviderId, readCreatedSubscriptionProviders } from '../../subscription-accounts/placement.js';
@@ -988,7 +989,12 @@ describe('provider catalog realm reload', () => {
       expect(ids(projected, 'borrower')).toEqual(['borrower-base', 'lent-only']);
       expect(ids(host.getRoutingCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only', 'paused-only']);
       expect(ids(host.getSelectableCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only']);
-      expect(host.getSelectableCatalog()).toEqual(getDesktopSelectableCatalog());
+      const hostCatalog = host.getSelectableCatalog();
+      expect(hostCatalog.providers.some(provider => provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER)).toBe(false);
+      expect(getDesktopSelectableCatalog()).toEqual({
+        ...hostCatalog,
+        providers: [...hostCatalog.providers, expect.objectContaining({ id: PI_GOOGLE_AI_ULTRA_PROVIDER })],
+      });
     } finally {
       read.mockRestore(); h.pool = null; h.placement = {}; h.created = {};
       h.boundAccountIdsByProvider = {}; h.legacyLoggedIn.clear();
@@ -1158,6 +1164,30 @@ describe('provider catalog realm reload', () => {
     } finally {
       setCustomProviders([]); setActiveCatalog(previous);
       h.pool = null; h.profileRoot = null; h.owner = previousOwner;
+      h.actualPlacement = false; h.customProviderRead.mockReset();
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('shows a connection again on refresh when the provider it was merged into is gone', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-merged-into-missing-'));
+    const previousOwner = h.owner;
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    try {
+      for (const id of ['key-lost', 'key-merged']) {
+        await saveApiKeyPoolMembers(id === 'key-lost' ? 'openai-sub-1234abcd' : 'openai', [{ connectionId: id }], () => {});
+      }
+      h.customProviderRead.mockRejectedValueOnce(new Error('fixture DB failure'));
+      await refreshCustomProvidersIntoCatalog();
+      expect(apiKeyMemberForConnection('key-lost')?.providerId).toBe('openai-sub-1234abcd');
+      h.customProviderRead.mockResolvedValue(['key-lost', 'key-merged'].map(id => ({ id, name: id, runtimes: { codex: {
+        baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+      } } })));
+      await refreshCustomProvidersIntoCatalog();
+      expect(apiKeyMemberForConnection('key-lost')?.providerId).toBe('key-lost');
+      expect(apiKeyMemberForConnection('key-merged')?.providerId).toBe('openai');
+    } finally {
+      setCustomProviders([]); h.profileRoot = null; h.owner = previousOwner;
       h.actualPlacement = false; h.customProviderRead.mockReset();
       await fsp.rm(root, { recursive: true, force: true });
     }
