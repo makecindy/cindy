@@ -645,6 +645,29 @@ export function topLevelClipboardContent(slice: Slice): Fragment {
   return content;
 }
 
+function hasListItemAncestor($pos: EditorState['selection']['$from']): boolean {
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type.name === 'listItem') return true;
+  }
+  return false;
+}
+
+export function isSelectionInListOrCodeBlock(view: EditorView): boolean {
+  const { state } = view;
+  const { $from, $to } = state.selection;
+  if (hasListItemAncestor($from) || hasListItemAncestor($to)) return true;
+  if ($from.parent.type.spec.code || $to.parent.type.spec.code) return true;
+  if ($from.depth === 1 && $from.parent.type.name === 'paragraph') {
+    const prefix = $from.parent.textBetween(0, $from.parentOffset, '\n', (node) =>
+      node.type.name === 'hardBreak' ? '\n' : ' ',
+    );
+    if (scanFenceState(prefix, documentFenceStateBefore(state.doc, $from.before(1))) !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function handleComposerTextPaste(
   view: EditorView,
   rawText: string,

@@ -1,0 +1,272 @@
+// @vitest-environment jsdom
+import katex from 'katex';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
+import { describe, expect, it } from 'vitest';
+
+import { pastedTableToMarkdown } from '../components/new-chat/pastedTableMarkdown';
+
+function parseGfmTable(markdown: string) {
+  const tree = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).parse(markdown);
+  return tree.children;
+}
+
+describe('pastedTableToMarkdown', () => {
+  it('converts a standard HTML table using the first row as the Markdown header', () => {
+    const html = [
+      '<table>',
+      '<thead><tr><th>Item</th><th>Qty</th><th>Price</th></tr></thead>',
+      '<tbody>',
+      '<tr><td>Apple</td><td>3</td><td>12</td></tr>',
+      '<tr><td>Pear</td><td>5</td><td>15</td></tr>',
+      '</tbody>',
+      '</table>',
+    ].join('');
+
+    const md = pastedTableToMarkdown(html, 'Item\tQty\tPrice\nApple\t3\t12\nPear\t5\t15');
+    expect(md).toBe(
+      [
+        '| Item | Qty | Price |',
+        '| --- | --- | --- |',
+        '| Apple | 3 | 12 |',
+        '| Pear | 5 | 15 |',
+      ].join('\n'),
+    );
+
+    const blocks = parseGfmTable(md!);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.type).toBe('table');
+  });
+
+  it('converts a single-row multi-column table and an all-td table without thead', () => {
+    const singleRow = '<table><tr><td>Metric</td><td>Value</td><td>Unit</td></tr></table>';
+    expect(pastedTableToMarkdown(singleRow)).toBe(
+      ['| Metric | Value | Unit |', '| --- | --- | --- |'].join('\n'),
+    );
+
+    const noThead =
+      '<table><tbody><tr><td>Name</td><td>Score</td></tr><tr><td>Lin</td><td>98</td></tr></tbody></table>';
+    expect(pastedTableToMarkdown(noThead)).toBe(
+      ['| Name | Score |', '| --- | --- |', '| Lin | 98 |'].join('\n'),
+    );
+  });
+
+  it('handles realistic spreadsheet clipboard HTML structures', () => {
+    const fragmentWithColgroup = [
+      '<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8">',
+      '<style>td { border: 1px solid #d0d0d0; }</style></head>',
+      '<body><table><colgroup><col width="80"><col width="100"></colgroup>',
+      '<tbody><!--StartFragment-->',
+      '<tr><td>Region</td><td>Target</td></tr>',
+      '<tr><td>North</td><td>420</td></tr>',
+      '<!--EndFragment--></tbody></table></body></html>',
+    ].join('');
+    expect(pastedTableToMarkdown(fragmentWithColgroup)).toBe(
+      ['| Region | Target |', '| --- | --- |', '| North | 420 |'].join('\n'),
+    );
+
+    const wrappedWithStyleAndCustomOrigin = [
+      '<meta charset="utf-8">',
+      '<sheet-html-origin><style type="text/css">td { color: #111; }</style>',
+      '<table cellspacing="0" cellpadding="0"><tbody>',
+      '<tr><td><span>Owner</span></td><td><span>Stage</span></td></tr>',
+      '<tr><td><span>Ava</span></td><td><span>Done</span></td></tr>',
+      '</tbody></table></sheet-html-origin>',
+    ].join('');
+    expect(pastedTableToMarkdown(wrappedWithStyleAndCustomOrigin)).toBe(
+      ['| Owner | Stage |', '| --- | --- |', '| Ava | Done |'].join('\n'),
+    );
+
+    const paragraphWrappedCells = [
+      '<html><head><meta charset="utf-8"><style>table { border-collapse: collapse; }</style></head>',
+      '<body><div><table><tbody>',
+      '<tr><td><p>Code</p></td><td><p>Note</p></td></tr>',
+      '<tr><td><p>A-01</p></td><td><p>Ready</p></td></tr>',
+      '</tbody></table></div></body></html>',
+    ].join('');
+    expect(pastedTableToMarkdown(paragraphWrappedCells)).toBe(
+      ['| Code | Note |', '| --- | --- |', '| A-01 | Ready |'].join('\n'),
+    );
+  });
+
+  it('escapes pipes including pre-escaped backslash-pipe sequences', () => {
+    const html = [
+      '<table>',
+      '<tr><td>Expr</td><td>Raw</td></tr>',
+      '<tr><td>a | b</td><td>x\\|y</td></tr>',
+      '<tr><td>c\\</td><td>m\\\\|n</td></tr>',
+      '</table>',
+    ].join('');
+
+    const md = pastedTableToMarkdown(html);
+    expect(md).toBe(
+      [
+        '| Expr | Raw |',
+        '| --- | --- |',
+        '| a \\| b | x\\\\\\|y |',
+        '| c\\ | m\\\\\\\\\\|n |',
+      ].join('\n'),
+    );
+
+    const blocks = parseGfmTable(md!);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.type).toBe('table');
+  });
+
+  it('normalizes in-cell line breaks into single spaces that render safely under skipHtml GFM', () => {
+    const html = [
+      '<table>',
+      '<tr><td>Task</td><td>Details</td></tr>',
+      '<tr><td>Build<br>Release</td><td><p>Step 1</p><p>Step 2</p></td></tr>',
+      '<tr><td>Check</td><td><div>Line A</div><div>Line B<br/>Line C</div></td></tr>',
+      '</table>',
+    ].join('');
+
+    const md = pastedTableToMarkdown(html);
+    expect(md).toBe(
+      [
+        '| Task | Details |',
+        '| --- | --- |',
+        '| Build Release | Step 1 Step 2 |',
+        '| Check | Line A Line B Line C |',
+      ].join('\n'),
+    );
+    expect(md).not.toContain('<br');
+  });
+
+  it('places merged cell text in the top-left slot and leaves spanned slots empty without shifting', () => {
+    const html = [
+      '<table>',
+      '<tr><th colspan="2">Quarter 1</th><th>Quarter 2</th></tr>',
+      '<tr><td>Jan</td><td>Feb</td><td>Apr</td></tr>',
+      '<tr><td rowspan="2" colspan="2">Combined</td><td>May</td></tr>',
+      '<tr><td>Jun</td></tr>',
+      '</table>',
+    ].join('');
+
+    expect(pastedTableToMarkdown(html)).toBe(
+      [
+        '| Quarter 1 |  | Quarter 2 |',
+        '| --- | --- | --- |',
+        '| Jan | Feb | Apr |',
+        '| Combined |  | May |',
+        '|  |  | Jun |',
+      ].join('\n'),
+    );
+  });
+
+  it('clamps rowspan to section bounds and handles rowspan=0 without inventing extra rows', () => {
+    const html = [
+      '<table>',
+      '<thead><tr><th>Group</th><th>Member</th></tr></thead>',
+      '<tbody>',
+      '<tr><td rowspan="0">Core</td><td>Lin</td></tr>',
+      '<tr><td>Kai</td></tr>',
+      '</tbody>',
+      '<tfoot><tr><td>Total</td><td>2</td></tr></tfoot>',
+      '</table>',
+    ].join('');
+
+    expect(pastedTableToMarkdown(html)).toBe(
+      [
+        '| Group | Member |',
+        '| --- | --- |',
+        '| Core | Lin |',
+        '|  | Kai |',
+        '| Total | 2 |',
+      ].join('\n'),
+    );
+  });
+
+  it('pads jagged rows to the widest column count and preserves empty rows and columns', () => {
+    const html = [
+      '<table>',
+      '<tr><td>A</td><td></td></tr>',
+      '<tr><td></td><td></td><td></td></tr>',
+      '<tr><td>1</td><td>&nbsp;</td><td>3</td></tr>',
+      '<tr><td>4</td></tr>',
+      '</table>',
+    ].join('');
+
+    expect(pastedTableToMarkdown(html)).toBe(
+      [
+        '| A |  |  |',
+        '| --- | --- | --- |',
+        '|  |  |  |',
+        '| 1 |  | 3 |',
+        '| 4 |  |  |',
+      ].join('\n'),
+    );
+  });
+
+  it('preserves deep links, project paths, and chat KaTeX cell content cleanly', () => {
+    const sessionHref = 'xdt-maker://session/ee59672a-5591-48a7-a44d-aa97e3808c64';
+    const projectHref = 'xdt-maker://project/%2FUsers%2Fdemo%2Frepo';
+    const html = [
+      '<table>',
+      '<tr><th>Kind</th><th>Value</th></tr>',
+      `<tr><td>Session</td><td><a href="${sessionHref}">Fix | crash</a></td></tr>`,
+      `<tr><td>Project</td><td><a href="${projectHref}">${projectHref}</a></td></tr>`,
+      '<tr><td>Path</td><td>/Users/demo/repo/src/index.ts</td></tr>',
+      `<tr><td>Formula</td><td>${katex.renderToString('E = mc^2')}<span data-cindy-message-addition="true">extra</span></td></tr>`,
+      '<tr><td>Override</td><td data-cindy-original-cell="raw | cell">rendered</td></tr>',
+      '</table>',
+    ].join('');
+
+    expect(pastedTableToMarkdown(html)).toBe(
+      [
+        '| Kind | Value |',
+        '| --- | --- |',
+        `| Session | [Fix \\| crash](${sessionHref}) |`,
+        `| Project | ${projectHref} |`,
+        '| Path | /Users/demo/repo/src/index.ts |',
+        '| Formula | E = mc^2 |',
+        '| Override | raw \\| cell |',
+      ].join('\n'),
+    );
+  });
+
+  it('does not execute scripts or attach parsed HTML to the active document', () => {
+    const markerKey = '__cindyTablePasteScriptExecuted__';
+    const win = window as unknown as Record<string, unknown>;
+    delete win[markerKey];
+    const bodyBefore = document.body.innerHTML;
+
+    const html = [
+      `<script>window.${markerKey} = true;</script>`,
+      '<table>',
+      '<tr><td>Col 1</td><td>Col 2</td></tr>',
+      `<tr><td><script>window.${markerKey} = true;</script>Safe</td><td><style>.x{color:red}</style>Text</td></tr>`,
+      '</table>',
+    ].join('');
+
+    expect(pastedTableToMarkdown(html)).toBe(
+      ['| Col 1 | Col 2 |', '| --- | --- |', '| Safe | Text |'].join('\n'),
+    );
+    expect(win[markerKey]).toBeUndefined();
+    expect(document.body.innerHTML).toBe(bodyBefore);
+  });
+
+  it.each([
+    ['empty html with TSV plain text', '', 'A\tB\n1\t2'],
+    ['plain paragraph without table', '<p>Hello world</p>', 'Hello world'],
+    ['single image from browser copy image', '<meta charset="utf-8"><img src="https://example.com/photo.png">', ''],
+    ['text before table', '<p>Summary:</p><table><tr><td>A</td><td>B</td></tr></table>', 'Summary:\nA\tB'],
+    ['text after table', '<table><tr><td>A</td><td>B</td></tr></table><p>Note</p>', 'A\tB\nNote'],
+    ['image outside table', '<img src="https://example.com/a.png"><table><tr><td>A</td><td>B</td></tr></table>', ''],
+    ['multiple tables', '<table><tr><td>A</td><td>B</td></tr></table><table><tr><td>C</td><td>D</td></tr></table>', ''],
+    ['nested layout table', '<table><tr><td><table><tr><td>A</td><td>B</td></tr></table></td><td>C</td></tr></table>', ''],
+    ['email presentation table', '<table role="presentation"><tr><td>Nav</td><td>Body</td></tr></table>', ''],
+    ['email none-role table', '<table role="none"><tr><td>Left</td><td>Right</td></tr></table>', ''],
+    ['table containing embedded image', '<table><tr><td><img src="https://example.com/banner.png"></td><td>Text</td></tr></table>', ''],
+    ['table with non-empty caption', '<table><caption>Title</caption><tr><td>A</td><td>B</td></tr></table>', ''],
+    ['single cell 1x1', '<table><tr><td>Only</td></tr></table>', 'Only'],
+    ['single merged cell', '<table><tr><td colspan="2">Only merged</td></tr></table>', 'Only merged'],
+    ['single column multiple rows', '<table><tr><td>Row 1</td></tr><tr><td>Row 2</td></tr></table>', 'Row 1\nRow 2'],
+    ['all empty cells', '<table><tr><td></td><td>&nbsp;</td></tr><tr><td><br></td><td>   </td></tr></table>', ''],
+    ['excessive colspan guard', '<table><tr><td colspan="500">Wide</td><td>B</td></tr></table>', ''],
+  ])('returns null when clipboard content should not convert (%s)', (_label, html, text) => {
+    expect(pastedTableToMarkdown(html, text)).toBeNull();
+  });
+});

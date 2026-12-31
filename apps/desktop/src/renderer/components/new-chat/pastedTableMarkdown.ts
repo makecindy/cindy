@@ -1,0 +1,439 @@
+import { closeHistory } from '@tiptap/pm/history';
+import { Fragment, Slice, type Node as PMNode, type Schema } from '@tiptap/pm/model';
+import type { EditorState } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
+
+import { parseProjectDeepLinkHref, parseSessionDeepLinkHref } from '@/lib/deepLink';
+
+import { countPasteLines, isLongPasteText } from './longPasteText';
+
+const IGNORED_TAGS = new Set([
+  'STYLE',
+  'SCRIPT',
+  'NOSCRIPT',
+  'META',
+  'LINK',
+  'TITLE',
+  'TEMPLATE',
+]);
+
+const EXTERNAL_NON_EMPTY_TAGS = new Set([
+  'IMG',
+  'SVG',
+  'VIDEO',
+  'AUDIO',
+  'IFRAME',
+  'CANVAS',
+  'OBJECT',
+  'EMBED',
+  'INPUT',
+  'TEXTAREA',
+  'SELECT',
+  'BUTTON',
+  'HR',
+]);
+
+const BLOCK_CELL_TAGS = new Set([
+  'P',
+  'DIV',
+  'LI',
+  'BLOCKQUOTE',
+  'PRE',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'DT',
+  'DD',
+  'SECTION',
+  'ARTICLE',
+  'HEADER',
+  'FOOTER',
+]);
+
+const DISALLOWED_TABLE_DESCENDANT_SELECTOR = 'img, iframe, video, audio, form, object, embed';
+const MAX_COLSPAN = 200;
+const MAX_GRID_CELLS = 50_000;
+
+interface TableRowEntry {
+  row: Element;
+  sectionEndIndex: number;
+}
+
+export interface PastedTableSeparators {
+  leadingNewlines: number;
+  trailingNewlines: number;
+}
+
+function normalizeCellWhitespace(raw: string): string {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\t\f\v\u00A0]+/g, ' ')
+    .split('\n')
+    .map((line) => line.replace(/ {2,}/g, ' ').trim())
+    .filter((line) => line.length > 0)
+    .join(' ');
+}
+
+function escapeMarkdownTableCell(text: string): string {
+  return text.replace(/(\\*)\|/g, (_match, slashes: string) => `${slashes}${slashes}\\|`);
+}
+
+function collectCellParts(node: Node, parts: string[]): void {
+  if (node.nodeType === Node.TEXT_NODE) {
+    parts.push(node.textContent ?? '');
+    return;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+  const element = node as Element;
+  const tag = element.tagName.toUpperCase();
+  if (IGNORED_TAGS.has(tag)) return;
+  if (element.hasAttribute('data-cindy-message-addition')) return;
+  if (element.classList.contains('katex-mathml')) return;
+
+  if (element.classList.contains('katex')) {
+    const tex = element.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+    if (tex) {
+      parts.push(tex);
+      return;
+    }
+    for (const child of Array.from(element.childNodes)) {
+      collectCellParts(child, parts);
+    }
+    return;
+  }
+
+  if (tag === 'BR') {
+    parts.push('\n');
+    return;
+  }
+
+  if (tag === 'A') {
+    const linkParts: string[] = [];
+    for (const child of Array.from(element.childNodes)) {
+      collectCellParts(child, linkParts);
+    }
+    const href = element.getAttribute('href')?.trim() ?? '';
+    if (href && (parseSessionDeepLinkHref(href) || parseProjectDeepLinkHref(href))) {
+      const label = normalizeCellWhitespace(linkParts.join(''));
+      if (!label || label === href) {
+        parts.push(href);
+      } else {
+        parts.push(`[${label.replace(/([[\]\\])/g, '\\$1')}](${href})`);
+      }
+      return;
+    }
+    parts.push(...linkParts);
+    return;
+  }
+
+  if (BLOCK_CELL_TAGS.has(tag)) {
+    parts.push('\n');
+    for (const child of Array.from(element.childNodes)) {
+      collectCellParts(child, parts);
+    }
+    parts.push('\n');
+    return;
+  }
+
+  for (const child of Array.from(element.childNodes)) {
+    collectCellParts(child, parts);
+  }
+}
+
+function extractTableCellText(cell: Element): string {
+  const original = cell.getAttribute('data-cindy-original-cell');
+  if (original !== null) {
+    return escapeMarkdownTableCell(normalizeCellWhitespace(original));
+  }
+  const parts: string[] = [];
+  for (const child of Array.from(cell.childNodes)) {
+    collectCellParts(child, parts);
+  }
+  return escapeMarkdownTableCell(normalizeCellWhitespace(parts.join('')));
+}
+
+function hasContentOutsideTable(node: Node, table: Element): boolean {
+  if (node === table) return false;
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.textContent ?? '').replace(/\u00A0/g, ' ').trim().length > 0;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+
+  const element = node as Element;
+  const tag = element.tagName.toUpperCase();
+  if (IGNORED_TAGS.has(tag)) return false;
+  if (!element.contains(table) && EXTERNAL_NON_EMPTY_TAGS.has(tag)) return true;
+
+  for (const child of Array.from(element.childNodes)) {
+    if (hasContentOutsideTable(child, table)) return true;
+  }
+  return false;
+}
+
+function collectTableRows(table: Element): TableRowEntry[] {
+  const headGroups: Element[][] = [];
+  const bodyGroups: Element[][] = [];
+  const footGroups: Element[][] = [];
+  let looseRows: Element[] = [];
+
+  const flushLooseRows = () => {
+    if (looseRows.length > 0) {
+      bodyGroups.push(looseRows);
+      looseRows = [];
+    }
+  };
+
+  for (const child of Array.from(table.children)) {
+    const tag = child.tagName.toUpperCase();
+    if (tag === 'TR') {
+      looseRows.push(child);
+      continue;
+    }
+    flushLooseRows();
+    if (tag === 'THEAD' || tag === 'TBODY' || tag === 'TFOOT') {
+      const sectionRows = Array.from(child.children).filter(
+        (el) => el.tagName.toUpperCase() === 'TR',
+      );
+      if (sectionRows.length === 0) continue;
+      if (tag === 'THEAD') headGroups.push(sectionRows);
+      else if (tag === 'TBODY') bodyGroups.push(sectionRows);
+      else footGroups.push(sectionRows);
+    }
+  }
+  flushLooseRows();
+
+  const entries: TableRowEntry[] = [];
+  for (const group of [...headGroups, ...bodyGroups, ...footGroups]) {
+    const sectionEndIndex = entries.length + group.length;
+    for (const row of group) {
+      entries.push({ row, sectionEndIndex });
+    }
+  }
+  return entries;
+}
+
+function parseSpanAttr(cell: Element, name: 'colspan' | 'rowspan'): number | null {
+  const raw = cell.getAttribute(name);
+  if (raw === null) return 1;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return 1;
+  const value = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(value)) return null;
+  return value;
+}
+
+function formatMarkdownRow(cells: readonly string[]): string {
+  return `| ${cells.join(' | ')} |`;
+}
+
+export function pastedTableToMarkdown(html: string, _plainText?: string): string | null {
+  if (!html || !/<table\b/i.test(html)) return null;
+  if (typeof DOMParser === 'undefined') return null;
+
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const body = doc.body;
+  if (!body) return null;
+
+  const tables = body.querySelectorAll('table');
+  if (tables.length !== 1) return null;
+
+  const table = tables[0];
+  const role = table.getAttribute('role')?.trim().toLowerCase();
+  if (role === 'presentation' || role === 'none') return null;
+  if (table.querySelector(DISALLOWED_TABLE_DESCENDANT_SELECTOR) !== null) return null;
+
+  for (const caption of Array.from(table.querySelectorAll('caption'))) {
+    if (normalizeCellWhitespace(caption.textContent ?? '').length > 0) return null;
+  }
+
+  if (hasContentOutsideTable(body, table)) return null;
+
+  const rowEntries = collectTableRows(table);
+  if (rowEntries.length === 0) return null;
+
+  const grid: Array<Array<string | undefined>> = Array.from(
+    { length: rowEntries.length },
+    () => [],
+  );
+  let cellCount = 0;
+  let occupiedCells = 0;
+
+  for (let r = 0; r < rowEntries.length; r += 1) {
+    const { row, sectionEndIndex } = rowEntries[r];
+    const rowCells = Array.from(row.children).filter((el) => {
+      const tag = el.tagName.toUpperCase();
+      return tag === 'TD' || tag === 'TH';
+    });
+
+    let c = 0;
+    for (const cell of rowCells) {
+      while (grid[r][c] !== undefined) c += 1;
+
+      const parsedColSpan = parseSpanAttr(cell, 'colspan');
+      const parsedRowSpan = parseSpanAttr(cell, 'rowspan');
+      if (parsedColSpan === null || parsedRowSpan === null) return null;
+
+      const colSpan = parsedColSpan === 0 ? 1 : parsedColSpan;
+      if (colSpan > MAX_COLSPAN) return null;
+
+      const remainingInSection = Math.max(1, sectionEndIndex - r);
+      const rowSpan =
+        parsedRowSpan === 0 ? remainingInSection : Math.min(parsedRowSpan, remainingInSection);
+
+      occupiedCells += colSpan * rowSpan;
+      if (occupiedCells > MAX_GRID_CELLS) return null;
+
+      const text = extractTableCellText(cell);
+      cellCount += 1;
+
+      for (let dr = 0; dr < rowSpan; dr += 1) {
+        for (let dc = 0; dc < colSpan; dc += 1) {
+          if (grid[r + dr][c + dc] === undefined) {
+            grid[r + dr][c + dc] = dr === 0 && dc === 0 ? text : '';
+          }
+        }
+      }
+
+      c += colSpan;
+    }
+  }
+
+  const colCount = grid.reduce((max, row) => Math.max(max, row.length), 0);
+  if (cellCount < 2 || colCount < 2) return null;
+  if (grid.length * colCount > MAX_GRID_CELLS) return null;
+
+  let hasNonEmptyText = false;
+  const normalizedRows = grid.map((row) => {
+    const padded = new Array<string>(colCount);
+    for (let col = 0; col < colCount; col += 1) {
+      const value = row[col] ?? '';
+      if (value.length > 0) hasNonEmptyText = true;
+      padded[col] = value;
+    }
+    return padded;
+  });
+
+  if (!hasNonEmptyText) return null;
+
+  const headerLine = formatMarkdownRow(normalizedRows[0]);
+  const separatorLine = formatMarkdownRow(Array.from({ length: colCount }, () => '---'));
+  const bodyLines = normalizedRows.slice(1).map(formatMarkdownRow);
+
+  return [headerLine, separatorLine, ...bodyLines].join('\n');
+}
+
+function leafTextForSeparator(node: PMNode): string {
+  return node.type.name === 'hardBreak' ? '\n' : '\uFFFC';
+}
+
+function textBeforePosition(doc: PMNode, pos: number): string {
+  if (pos <= 0) return '';
+  const parts: string[] = [];
+  doc.forEach((block, blockOffset) => {
+    if (blockOffset > pos) return;
+    if (blockOffset === pos) {
+      parts.push('');
+      return;
+    }
+    const blockStart = blockOffset + 1;
+    const blockEnd = blockOffset + block.nodeSize - 1;
+    const sliceEnd = Math.min(pos, blockEnd);
+    parts.push(
+      block.textBetween(0, Math.max(0, sliceEnd - blockStart), '\n', leafTextForSeparator),
+    );
+  });
+  return parts.join('\n');
+}
+
+function textAfterPosition(doc: PMNode, pos: number): string {
+  if (pos >= doc.content.size) return '';
+  const parts: string[] = [];
+  doc.forEach((block, blockOffset) => {
+    const blockEnd = blockOffset + block.nodeSize;
+    if (blockEnd < pos) return;
+    if (blockEnd === pos) {
+      parts.push('');
+      return;
+    }
+    const blockStart = blockOffset + 1;
+    const innerEnd = blockEnd - 1;
+    const sliceStart = Math.max(pos, blockStart);
+    parts.push(
+      block.textBetween(
+        Math.max(0, sliceStart - blockStart),
+        Math.max(0, innerEnd - blockStart),
+        '\n',
+        leafTextForSeparator,
+      ),
+    );
+  });
+  return parts.join('\n');
+}
+
+export function getPastedTableSeparators(state: EditorState): PastedTableSeparators {
+  const before = textBeforePosition(state.doc, state.selection.from);
+  const after = textAfterPosition(state.doc, state.selection.to);
+
+  let leadingNewlines = 0;
+  if (before.trim().length > 0) {
+    if (/\n[ \t]*\n[ \t]*$/.test(before)) leadingNewlines = 0;
+    else if (/\n[ \t]*$/.test(before)) leadingNewlines = 1;
+    else leadingNewlines = 2;
+  }
+
+  let trailingNewlines = 0;
+  if (after.trim().length > 0) {
+    if (/^[ \t]*\n[ \t]*\n/.test(after)) trailingNewlines = 0;
+    else if (/^[ \t]*\n/.test(after)) trailingNewlines = 1;
+    else trailingNewlines = 2;
+  }
+
+  return { leadingNewlines, trailingNewlines };
+}
+
+function pushHardBreaks(nodes: PMNode[], schema: Schema, count: number): void {
+  const hardBreak = schema.nodes.hardBreak;
+  if (!hardBreak) return;
+  for (let i = 0; i < count; i += 1) {
+    nodes.push(hardBreak.create());
+  }
+}
+
+export function dispatchPastedTablePaste(
+  view: EditorView,
+  markdownTable: string,
+  formatChipLabel: (lines: number) => string,
+): void {
+  const { state } = view;
+  const { schema } = state;
+  const { leadingNewlines, trailingNewlines } = getPastedTableSeparators(state);
+  const nodes: PMNode[] = [];
+
+  pushHardBreaks(nodes, schema, leadingNewlines);
+
+  if (isLongPasteText(markdownTable) && schema.nodes.pastedTextChip) {
+    const display = formatChipLabel(countPasteLines(markdownTable));
+    nodes.push(schema.nodes.pastedTextChip.create({ text: markdownTable, display }));
+  } else {
+    markdownTable.split('\n').forEach((line, index) => {
+      if (index > 0 && schema.nodes.hardBreak) {
+        nodes.push(schema.nodes.hardBreak.create());
+      }
+      if (line) {
+        nodes.push(schema.text(line));
+      }
+    });
+  }
+
+  pushHardBreaks(nodes, schema, trailingNewlines);
+
+  const tr = state.tr
+    .replaceSelection(new Slice(Fragment.from(nodes), 0, 0))
+    .setMeta('uiEvent', 'paste')
+    .scrollIntoView();
+  view.dispatch(closeHistory(tr));
+}
