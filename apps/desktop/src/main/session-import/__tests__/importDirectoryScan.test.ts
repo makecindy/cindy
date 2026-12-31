@@ -13,13 +13,17 @@ import * as desktopRuntime from '../sessionImportRuntime.desktop';
 
 installImportRuntime(desktopRuntime);
 
-const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[], encodedProject: null as string | null, listDelayMs: 0 }));
+const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[], encodedProject: null as string | null, listDelayMs: 0, lists: 0 }));
 vi.mock('../sources/index.js', async () => {
   const { withDecodedProjectPaths } = await import('../directoryProbe');
   return { SOURCE_ADAPTERS: [{ id: 'codex', label: 'Codex', list: withDecodedProjectPaths(async (_ctx, decode) => {
+    fixtures.lists += 1;
     if (fixtures.listDelayMs) await new Promise(resolve => setTimeout(resolve, fixtures.listDelayMs));
-    const cwd = fixtures.encodedProject ? await decode(fixtures.encodedProject) : null;
-    const sessions = fixtures.sessions.map(session => session.cwd === 'decoded' ? { ...session, cwd } : session);
+    const decoded = fixtures.encodedProject ? await decode(fixtures.encodedProject).catch(() => undefined) : null;
+    const sessions = fixtures.sessions.flatMap(session => {
+      if (session.cwd !== 'decoded') return [session];
+      return decoded === undefined ? [] : [{ ...session, cwd: decoded }];
+    });
     return { sessions, internalCount: 0, unreadableCount: 0 };
   }) }] };
 });
@@ -431,10 +435,61 @@ it('keeps restored projects and confirmed folders when an import lists a cached 
   });
   await elapsed(() => scanImportSources());
   healthy = false;
-  const { ms, value } = await elapsed(() => resolveSourceSessions(['codex:0', 'codex:gone']));
-  expect([...value.values()]).toMatchObject([{ cwd: 'folder-restored' }]);
+  await vi.advanceTimersByTimeAsync(1000);
+  fixtures.sessions.push({ ...fixtures.sessions[1]!, sourceSessionId: 'added', cwd: 'folder-added' });
+  const lists = fixtures.lists;
+  const { ms, value } = await elapsed(() => resolveSourceSessions(['codex:0', 'codex:added']));
+  expect(fixtures.lists).toBe(lists + 1);
+  expect([...value.values()]).toMatchObject([{ cwd: 'folder-restored' }, { cwd: 'folder-added' }]);
   expect(ms).toBeLessThanOrEqual(25_000);
-  expect((await scanImportSources()).candidates).toMatchObject(Array(3).fill({ dialogue: false, missingDir: false }));
+  expect((await scanImportSources()).candidates.map(c => [c.id, c.dialogue, c.missingDir]).sort()).toEqual([
+    ['0', false, false], ['1', false, false], ['2', false, false], ['added', false, null],
+  ]);
+});
+
+it('lists again for a missing key after the project helper crashed instead of importing it as a dialogue', async () => {
+  vi.useFakeTimers();
+  fixtures.encodedProject = 'Z-repo';
+  folders(2);
+  fixtures.sessions[0]!.cwd = 'decoded';
+  mockHelpers((child, request, index) => {
+    if (index === 0) return void child.emit('exit', 1);
+    child.emit('message', { started: true });
+    child.emit('message', typeof request === 'string' ? { exists: true, worktreeRoot: null } : 'folder-restored');
+  });
+  const { value } = await elapsed(() => resolveSourceSessions(['codex:0', 'codex:1', 'codex:gone']));
+  expect([...value.values()].map(s => s.cwd)).toEqual(['folder-restored', 'folder-1']);
+});
+
+it('updates folder groups from any repository found and drops a group that no longer applies', async () => {
+  vi.useFakeTimers();
+  folders(1);
+  let info: { exists: boolean | null; worktreeRoot: string | null } = { exists: null, worktreeRoot: 'root' };
+  mockHelpers(child => {
+    child.emit('message', { started: true });
+    child.emit('message', info);
+  });
+  const [grouped] = (await elapsed(() => scanImportSources())).value.candidates;
+  expect(grouped).toMatchObject({ missingDir: null, groupName: 'root' });
+  await vi.advanceTimersByTimeAsync(1000);
+  info = { exists: true, worktreeRoot: null };
+  await elapsed(() => resolveSourceSessions(['codex:gone']));
+  expect((await scanImportSources()).candidates).toMatchObject([{ missingDir: false, groupName: 'folder-0' }]);
+});
+
+it.each([false, true])('gives a reused helper the full start window (forced %s)', async (force) => {
+  vi.useFakeTimers();
+  folders(4);
+  const used = new Set<EventEmitter>();
+  mockHelpers(child => {
+    setTimeout(() => {
+      child.emit('message', { started: true });
+      child.emit('message', { exists: true, worktreeRoot: null });
+    }, used.has(child) ? 2300 : 10);
+    used.add(child);
+  });
+  const { value } = await elapsed(() => scanImportSources(force));
+  expect(value.candidates.map(c => c.missingDir)).toEqual([false, false, false, false]);
 });
 
 it('answers an import on time when listing the sources again stalls', async () => {
@@ -447,12 +502,18 @@ it('answers an import on time when listing the sources again stalls', async () =
   await elapsed(() => scanImportSources());
   fixtures.listDelayMs = 60_000;
   const startedAt = Date.now();
-  const pending = resolveSourceSessions(['codex:0', 'codex:gone']).then(value => ({ value, ms: Date.now() - startedAt }));
-  await vi.advanceTimersByTimeAsync(25_000);
+  fixtures.sessions.push({ ...fixtures.sessions[0]!, sourceSessionId: 'added' });
+  const settled = vi.fn();
+  const pending = resolveSourceSessions(['codex:0', 'codex:added']).then(value => ({ value, ms: Date.now() - startedAt }));
+  void pending.then(settled);
+  await vi.advanceTimersByTimeAsync(24_999);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
   const { ms, value } = await pending;
   expect([...value.keys()]).toEqual(['codex:0']);
-  expect(ms).toBeLessThanOrEqual(25_000);
+  expect(ms).toBe(25_000);
   await vi.runAllTimersAsync();
+  expect((await scanImportSources()).candidates).toHaveLength(2);
 });
 
 it('does not cache a scan that was still running when its results were invalidated', async () => {

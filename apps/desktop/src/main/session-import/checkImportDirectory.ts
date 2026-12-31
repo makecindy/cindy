@@ -14,7 +14,7 @@ export function withImportDirectoryCheck<Result>(
     if (cwd.includes('\0')) return null;
     const normalDeadline = performance.now() + IMPORT_LOOKUP_MS;
     const info = await probe({ directory: cwd }, normalDeadline + allowanceMs);
-    allowanceMs -= Math.max(0, performance.now() - normalDeadline);
+    allowanceMs = Math.max(0, allowanceMs - Math.max(0, performance.now() - normalDeadline));
     return info?.exists ?? null;
   }), { lookupMs: IMPORT_LOOKUP_MS, signal });
 }

@@ -23,9 +23,9 @@ export async function scanCandidateDirectories(
   const consume = () => withDirectoryProbe<string, void>(async probe => {
     for (const entry of pending) {
       const info = await probe(entry.cwd, deadline);
-      if (!info || info.exists === null) continue;
+      if (!info) continue;
       for (const candidate of entry.candidates) {
-        candidate.missingDir = !info.exists;
+        if (info.exists !== null) candidate.missingDir = !info.exists;
         if (info.worktreeRoot) Object.assign(candidate, groupFor(candidate.cwd, false, env, info.worktreeRoot));
       }
     }

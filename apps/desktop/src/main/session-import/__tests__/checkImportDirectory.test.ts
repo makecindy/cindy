@@ -137,6 +137,17 @@ it('adds at most one fixed allowance for slow helpers to a run of hung directori
   expect(ms).toBeLessThanOrEqual(20 * 5000 + 20_000);
 });
 
+it('keeps the normal five seconds after a helper launch overran the whole allowance', async () => {
+  vi.useFakeTimers();
+  installFakeProbes((probe, directory) => {
+    if (directory === 'blocked') return void vi.advanceTimersByTime(31_000);
+    setTimeout(() => { probe.start(); probe.confirm(true); }, 4900);
+  });
+  const result = withImportDirectoryCheck(new AbortController().signal, async check => [await check('blocked'), await check('healthy')]);
+  await vi.runAllTimersAsync();
+  expect(await result).toEqual([null, true]);
+});
+
 it('still confirms a folder behind a slow helper after hung directories and after a long idle exit', async () => {
   vi.useFakeTimers();
   const probes = installFakeProbes((probe, directory) => {

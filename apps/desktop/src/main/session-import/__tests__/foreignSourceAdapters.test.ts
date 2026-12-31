@@ -575,6 +575,27 @@ describe('foreign source adapters', () => {
     }
   });
 
+  it('leaves out every Cursor session of a project whose helper crashed before looking', async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), 'cursor-import-'));
+    const dir = path.join(sandbox, '.cursor', 'projects', 'Z-repo', 'agent-transcripts');
+    await mkdir(dir, { recursive: true });
+    const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: 'fixture' }] } });
+    await Promise.all(['one', 'two'].map(id => writeFile(path.join(dir, id + '.jsonl'), line)));
+    const decoder = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+      const child = new EventEmitter();
+      return Object.assign(child, { kill: () => true, postMessage: () => child.emit('exit', 1) }) as unknown as Electron.UtilityProcess;
+    });
+    try {
+      const listed = await cursorAdapter.list({ homeDir: sandbox, cindyUserDataDir: null });
+      expect(listed.sessions).toEqual([]);
+      expect(listed.unreadableCount).toBe(2);
+      expect(decoder).toHaveBeenCalledTimes(1);
+    } finally {
+      decoder.mockRestore();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it('leaves out Cursor sessions whose project could not be checked in time instead of listing them as dialogues', async () => {
     const sandbox = await mkdtemp(path.join(os.tmpdir(), 'cursor-import-'));
     const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: 'fixture' }] } });

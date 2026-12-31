@@ -350,9 +350,7 @@ async function runScan(scopeKey: string, force: boolean, deadline: number, previ
   const checked = new Map(previous?.result.candidates.map(candidate => [candidate.key, candidate]));
   for (const candidate of result.candidates) {
     const before = checked.get(candidate.key);
-    if (candidate.missingDir !== null || before?.cwd !== candidate.cwd || before.missingDir === null) continue;
-    const { missingDir, groupKey, groupName, groupPath } = before;
-    Object.assign(candidate, { missingDir, groupKey, groupName, groupPath });
+    if (candidate.missingDir === null && before?.cwd === candidate.cwd) candidate.missingDir = before.missingDir;
   }
   await scanCandidateDirectories(result.candidates, env, force, deadline);
   log.info('session import scan complete', {
@@ -412,17 +410,18 @@ export async function resolveSourceSessions(
 ): Promise<Map<string, SourceSession>> {
   const usable = (snap: ScanSnapshot, k: string) =>
     snap.sessions.has(k) && (options.includeImported === true || !snap.imported.has(k));
-  const requestedAt = performance.now();
+  const replyBy = performance.now() + RESCAN_REPLY_MS;
   const deadline = scanDeadline();
-  let snap = await snapshot(false, deadline);
-  if (snap.listedAt < requestedAt && keys.some((k) => !usable(snap, k))) {
-    const rescan = snapshot(true, deadline, snap);
-    snap = await waitUntil(importExecution.getStore()?.track(rescan) ?? rescan, requestedAt + RESCAN_REPLY_MS) ?? snap;
+  const first = await snapshot(false, deadline);
+  let latest = first;
+  if (performance.now() < deadline && keys.some((k) => !usable(first, k))) {
+    const rescan = snapshot(true, deadline, first);
+    latest = await waitUntil(importExecution.getStore()?.track(rescan) ?? rescan, replyBy) ?? first;
   }
   const out = new Map<string, SourceSession>();
   for (const k of keys) {
-    const s = snap.sessions.get(k);
-    if (s && usable(snap, k)) out.set(k, s);
+    const snap = latest.sessions.has(k) ? latest : first;
+    if (usable(snap, k)) out.set(k, snap.sessions.get(k)!);
   }
   return out;
 }
