@@ -2611,20 +2611,21 @@ impl MediaHost {
                             let stopped_now = stopped_ref.load(Ordering::SeqCst);
                             match outcome {
                                 crate::mac_capture::CaptureTeardownOutcome::Exited(code) => {
+                                    if code == Some(crate::mac_capture::CAPTURE_USER_STOPPED_EXIT_CODE) {
+                                        stopped_ref.store(true, Ordering::SeqCst);
+                                        notify_lease_user_stopped(
+                                            &weak_failure_tx,
+                                            lease_ref.clone(),
+                                        );
+                                        return;
+                                    }
                                     failure_reason =
                                         crate::mac_capture::capture_exit_failure_reason(code);
                                     if stopped_now {
-                                        if code == Some(crate::mac_capture::CAPTURE_USER_STOPPED_EXIT_CODE) {
-                                            notify_lease_user_stopped(
-                                                &weak_failure_tx,
-                                                lease_ref.clone(),
-                                            );
-                                        }
                                         return;
                                     }
                                 }
-                                crate::mac_capture::CaptureTeardownOutcome::WaitError
-                                | crate::mac_capture::CaptureTeardownOutcome::ReapingInBackground => {
+                                crate::mac_capture::CaptureTeardownOutcome::ReapingInBackground => {
                                     if stopped_now {
                                         return;
                                     }
@@ -5642,7 +5643,7 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         host.handle_offer(
             "lease-user-timeout".to_string(),
             None,
-            offer_sdp,
+            offer_sdp.clone(),
             vec![],
             false,
             VideoSettings::default(),
@@ -5669,6 +5670,50 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         assert_eq!(user_failure.reason(), "capture-user-stopped");
         host.handle_failure(user_failure).await;
         assert_eq!(std::fs::read_to_string(&user_spawns).unwrap(), "x");
+
+        host.handle_offer(
+            "lease-fast-6-replace".to_string(),
+            None,
+            offer_sdp.clone(),
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec!["-c".to_string(), "exit 6".to_string()],
+            }),
+        )
+        .await
+        .expect("fast exit 6 offer succeeds");
+        let fast_six_failure = tokio::time::timeout(Duration::from_secs(2), failure_rx.recv())
+            .await
+            .expect("fast exit 6 failure arrives")
+            .expect("failure channel open");
+        assert_eq!(fast_six_failure.reason(), "capture-user-stopped");
+
+        host.handle_offer(
+            "lease-fast-6-replace".to_string(),
+            None,
+            offer_sdp,
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::Synthetic {
+                width: 320,
+                height: 180,
+                fps: 15,
+                audio: false,
+            }),
+        )
+        .await
+        .expect("same-lease replacement offer succeeds before handle_failure");
+        assert!(host.sessions.contains_key("lease-fast-6-replace"));
+        host.handle_failure(fast_six_failure).await;
+        assert!(!host.sessions.contains_key("lease-fast-6-replace"));
 
         host.stop(None, "test-done").await;
         let _ = std::fs::remove_dir_all(&dir);

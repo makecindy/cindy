@@ -36,7 +36,6 @@ impl Default for CaptureTeardownPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureTeardownOutcome {
     Exited(Option<i32>),
-    WaitError,
     ReapingInBackground,
 }
 
@@ -192,8 +191,7 @@ impl CaptureReaper {
         .await
         {
             Ok(Ok(status)) => CaptureTeardownOutcome::Exited(status.code()),
-            Ok(Err(_)) => CaptureTeardownOutcome::WaitError,
-            Err(_) => {
+            Ok(Err(_)) | Err(_) => {
                 self.handoff(child, stdout, source_key, on_user_stopped).await;
                 CaptureTeardownOutcome::ReapingInBackground
             }
@@ -218,14 +216,38 @@ impl CaptureReaper {
         tokio::spawn(async move {
             let sleep = tokio::time::sleep(reaper.policy.reaper_timeout);
             tokio::pin!(sleep);
-            let exit_code = tokio::select! {
-                status = wait_child_draining_stdout(&mut child, &mut stdout) => {
-                    status.ok().and_then(|s| s.code())
+            let exit_code = loop {
+                enum WaitStep {
+                    Exited(Option<i32>),
+                    RetryWait,
+                    TimedOut,
                 }
-                _ = &mut sleep => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    None
+                let step = tokio::select! {
+                    status = wait_child_draining_stdout(&mut child, &mut stdout) => {
+                        match status {
+                            Ok(exited) => WaitStep::Exited(exited.code()),
+                            Err(_) => WaitStep::RetryWait,
+                        }
+                    }
+                    _ = &mut sleep => WaitStep::TimedOut,
+                };
+                match step {
+                    WaitStep::Exited(code) => break code,
+                    WaitStep::TimedOut => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        break None;
+                    }
+                    WaitStep::RetryWait => {
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                            _ = &mut sleep => {
+                                let _ = child.kill().await;
+                                let _ = child.wait().await;
+                                break None;
+                            }
+                        }
+                    }
                 }
             };
             {
@@ -505,12 +527,6 @@ mod tests {
             false,
             false,
             CaptureTeardownOutcome::Exited(Some(CAPTURE_USER_STOPPED_EXIT_CODE))
-        ));
-        assert!(!should_retry_capture_helper(
-            true,
-            false,
-            false,
-            CaptureTeardownOutcome::WaitError
         ));
         assert!(!should_retry_capture_helper(
             true,
