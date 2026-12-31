@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -13,6 +14,7 @@ const env = vi.hoisted(() => ({
   owner: 'owner-0',
   catalog: { providers: [] } as unknown as Catalog,
   readUsage: vi.fn(),
+  warn: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -36,6 +38,17 @@ vi.mock(import('../../maker-host/active-catalog.js'), async original => ({
 vi.mock(import('../../subscription-accounts/nativeCli.js'), async original => ({
   ...await original(), readNativeAccountUsage: env.readUsage,
 }));
+vi.mock(import('../../logger.js'), async original => {
+  const actual = await original();
+  return { ...actual, createLogger: (...args: Parameters<typeof actual.createLogger>) => {
+    const logger = actual.createLogger(...args);
+    return args[0] === 'remote-agent:host' ? Object.assign(Object.create(logger), { warn: env.warn }) : logger;
+  } };
+});
+vi.mock(import('../../subscription-accounts/placement.js'), async original => {
+  const actual = await original();
+  return { ...actual, resolveSubscriptionPoolProvider: vi.fn(actual.resolveSubscriptionPoolProvider) };
+});
 vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'self', remoteBackgroundInvoke: vi.fn() }));
 vi.mock('../../device-link/dispatch.desktop.js', () => ({}));
 vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: vi.fn() }));
@@ -46,6 +59,7 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestExplicitUtil
 import { legacyCodexAccountHome } from '../../maker-host/codex-account-path.js';
 import { parseCodexAccountIdentity } from '../../maker-host/codex-auth-identity.js';
 import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../model-groups/store.js';
+import { resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
 import { withSubscriptionAccounts } from '../../subscription-accounts/agent.js';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient.js';
 import { hostedStartOptions } from '../host/hostedStartOptions';
@@ -75,6 +89,18 @@ function signIn(login: string) {
   fs.writeFileSync(path.join(home(), 'auth.json'), auth);
   fs.writeFileSync(path.join(home(), 'account.json'), JSON.stringify(parseCodexAccountIdentity(auth)));
 }
+const authFile = () => path.join(home(), 'auth.json');
+const cutShort = (file: string) => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(0, 20));
+const damage = {
+  'is cut short': () => cutShort(authFile()),
+  'cannot be read': () => { fs.rmSync(authFile()); fs.mkdirSync(authFile()); },
+  'belongs to another account': () => {
+    const saved = fs.readFileSync(path.join(home(), 'account.json'));
+    signIn('second');
+    fs.writeFileSync(path.join(home(), 'account.json'), saved);
+  },
+};
+const damaged = Object.keys(damage) as (keyof typeof damage)[];
 const signOut = () => fs.rmSync(path.join(home(), 'auth.json'));
 const signedInAs = () => parseCodexAccountIdentity(fs.readFileSync(path.join(home(), 'auth.json'), 'utf8'))!.label.split('@')[0];
 
@@ -93,8 +119,8 @@ function desktopReserveCheck() {
   } finally { capture.mockRestore(); }
 }
 
-async function chat({ kind = 'codex', guest = true, reserve = RESERVE }: {
-  kind?: 'codex' | 'claude-code' | 'pi'; guest?: boolean; reserve?: number;
+async function chat({ kind = 'codex', guest = true, reserve = RESERVE, providerId = EXTRA }: {
+  kind?: 'codex' | 'claude-code' | 'pi'; guest?: boolean; reserve?: number; providerId?: string;
 } = {}) {
   const reached: string[] = [];
   let finish!: () => void;
@@ -114,7 +140,7 @@ async function chat({ kind = 'codex', guest = true, reserve = RESERVE }: {
     startHosted: input => agent.startSession(hostedStartOptions(input)),
     runsRoot: path.join(env.root, 'runs'), captureOwner: () => env.owner, isOwnerCurrent: () => true,
     isControllerAuthorized: () => true, controllerTrust: () => guest ? 'guest' : 'owner',
-    providerAccess: { resolve: async () => EXTRA, isAllowed: () => true },
+    providerAccess: { resolve: async () => providerId, isAllowed: () => true },
     bindGuestProviderRoute: async () => ({ routeToken: 'route', modelIds: [MODEL], release() {} }),
   });
   hosts.push(host);
@@ -126,7 +152,7 @@ async function chat({ kind = 'codex', guest = true, reserve = RESERVE }: {
   }, randomUUID);
   clients.push(client);
   await client.open(kind, { sessionId: 'task', virtualWorkspace: true,
-    options: { model: MODEL, providerId: EXTRA, ...(guest ? {} : { subscriptionReservePercent: reserve }) },
+    options: { model: MODEL, providerId, ...(guest ? {} : { subscriptionReservePercent: reserve }) },
     workspace: { workingDir: '/controller/work', platform: 'darwin', shell: 'bash' },
     projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [] });
   const call = (method: 'send' | 'steer' | 'compactSession', message: unknown = { content: 'hello', attachments: [] }) =>
@@ -154,6 +180,7 @@ beforeEach(() => {
   setModelGroupSourceCatalog({ views: buildRegistry(env.catalog, {} as never), agents: ['codex'], available: () => true });
   writeModelGroupsConfig({ ...readModelGroupsConfig(), autoReservePercent: { 'auto:openai': RESERVE } });
   env.readUsage.mockReset();
+  env.warn.mockReset();
   signIn('first');
 });
 
@@ -327,5 +354,157 @@ describe('remote chats on an OpenAI connection outside the account pool', () => 
 
       expect(task.reached).toEqual(['send']);
     });
+  });
+
+  describe('when the saved login cannot be trusted', () => {
+    beforeEach(() => { env.readUsage.mockImplementation(async () => quota(10)); });
+
+    it.each(damaged.flatMap(state => (['send', 'steer'] as const).map(method => [state, method] as const)))(
+      'holds the message if the login file %s (%s)', async (state, method) => {
+        const task = await chat({ guest: false });
+        damage[state]();
+
+        await expect(task.call(method)).rejects.toThrow(/quotaUnreadable/);
+
+        expect(task.reached).toEqual([]);
+        expect(env.readUsage).not.toHaveBeenCalled();
+      });
+
+    it.each(damaged)('holds the message if the login file %s right after the quota is read', async state => {
+      env.readUsage.mockImplementation(async () => {
+        const reading = quota(10);
+        damage[state]();
+        return reading;
+      });
+      const task = await chat({ guest: false });
+
+      await expect(task.call('send')).rejects.toThrow(/quotaUnreadable/);
+
+      expect(task.reached).toEqual([]);
+    });
+
+    it('waits for a login file that is still being written', async () => {
+      const task = await chat({ guest: false });
+      const complete = fs.readFileSync(authFile());
+      cutShort(authFile());
+      const read = fs.readFileSync;
+      const incomplete: boolean[] = [];
+      const reads = vi.spyOn(fs, 'readFileSync').mockImplementation(((...args: Parameters<typeof read>) => {
+        const content = read(...args);
+        if (args[0] === authFile()) {
+          incomplete.push(content.length < complete.length);
+          fs.writeFileSync(authFile(), complete);
+        }
+        return content;
+      }) as typeof read);
+      syncBuiltinESMExports();
+      try {
+        await task.call('send');
+      } finally {
+        reads.mockRestore();
+        syncBuiltinESMExports();
+      }
+
+      expect(incomplete.slice(0, 2)).toEqual([true, false]);
+      expect(task.reached).toEqual(['send']);
+      expect(env.readUsage).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['disconnected', () => fs.writeFileSync(path.join(home(), 'disconnected'), '')],
+      ['expired', () => fs.writeFileSync(path.join(home(), 'invalidated'), 'expired')],
+      ['using an API key', () => fs.writeFileSync(authFile(), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'test-key', tokens: null }))],
+    ] as const)('leaves a login that is %s to the engine', async (_state, change) => {
+      const task = await chat({ guest: false });
+      change();
+
+      await task.call('send');
+
+      expect(task.reached).toEqual(['send']);
+      expect(env.readUsage).not.toHaveBeenCalled();
+    });
+
+    it('logs repeated failures once, without account details', async () => {
+      const task = await chat({ guest: false });
+      cutShort(authFile());
+
+      await expect(task.call('send')).rejects.toThrow(/quotaUnreadable/);
+      await expect(task.call('send')).rejects.toThrow(/quotaUnreadable/);
+
+      expect(env.warn.mock.calls).toEqual([
+        ['hosted reserve check could not read the quota', { stage: 'sign-in', code: 'INCOMPLETE', suppressed: 0 }],
+      ]);
+    });
+
+    it('holds the message if the account pool cannot be looked up', async () => {
+      const task = await chat({ guest: false });
+      const lookup = vi.mocked(resolveSubscriptionPoolProvider);
+      const found = lookup.getMockImplementation()!;
+      lookup.mockImplementation(() => { throw new Error('pool store is damaged'); });
+      try {
+        await expect(task.call('send')).rejects.toThrow(/quotaUnreadable/);
+      } finally { lookup.mockImplementation(found); }
+
+      expect(task.reached).toEqual([]);
+      expect(env.warn.mock.calls).toEqual([
+        ['hosted reserve check could not read the quota', { stage: 'account-pool-lookup', code: 'FAILED', suppressed: 0 }],
+      ]);
+    });
+  });
+
+  it.each([
+    ['claude', { auth: { method: 'oauth', native: 'claude' }, runtimes: { 'claude-code': { baseUrl: 'https://example.invalid', wireProtocol: 'anthropic-messages', models: [{ id: MODEL, name: MODEL }] } } }],
+    ['gemini', { auth: { method: 'api_key' }, runtimes: { pi: { baseUrl: 'https://example.invalid', wireProtocol: 'google-generative-ai', models: [{ id: MODEL, name: MODEL }] } } }],
+    ['openai-key', { auth: { method: 'api_key' }, runtimes: { codex: { baseUrl: 'https://example.invalid', wireProtocol: 'openai-responses', models: [{ id: MODEL, name: MODEL }] } } }],
+  ])('does not check a separate %s connection', async (providerId, config) => {
+    env.catalog.providers.push(buildUserProvider({ id: providerId, name: providerId, ...config } as never, { modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+    const task = await chat({ guest: false, providerId });
+
+    await task.call('send');
+
+    expect(task.reached).toEqual(['send']);
+    expect(env.readUsage).not.toHaveBeenCalled();
+    expect(env.warn).not.toHaveBeenCalled();
+  });
+
+  it('reads the quota once for two messages sent together', async () => {
+    let answer!: () => void;
+    env.readUsage.mockImplementation(() => new Promise(resolve => { answer = () => resolve(quota(50)); }));
+    const [one, two] = [await chat(), await chat()];
+
+    const sending = [one.call('send'), two.call('send')];
+    await vi.waitFor(() => expect(env.readUsage).toHaveBeenCalled());
+    await new Promise(resolve => setImmediate(resolve));
+    answer();
+    await Promise.all(sending);
+
+    expect(env.readUsage).toHaveBeenCalledTimes(1);
+    expect([one.reached, two.reached]).toEqual([['send'], ['send']]);
+  });
+
+  it('stops waiting for a stuck reading and ignores it when it arrives late', async () => {
+    const task = await chat({ guest: false });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
+    let arriveLate!: (reading: unknown) => void;
+    env.readUsage.mockImplementationOnce(() => new Promise(resolve => { arriveLate = resolve; }));
+    const held = expect(task.call('send')).rejects.toThrow(/quotaUnreadable/);
+    await vi.advanceTimersByTimeAsync(2 * 30_150);
+    expect(task.reached).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await held;
+
+    env.readUsage.mockImplementation(async () => quota(85));
+    await vi.advanceTimersByTimeAsync(3_000);
+    const reserved = expect(task.call('send')).rejects.toThrow(/belowReserve/);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await reserved;
+    arriveLate(quota(10));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const stillReserved = expect(task.call('send')).rejects.toThrow(/belowReserve/);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await stillReserved;
+
+    expect(env.readUsage).toHaveBeenCalledTimes(2);
+    expect(task.reached).toEqual([]);
   });
 });
