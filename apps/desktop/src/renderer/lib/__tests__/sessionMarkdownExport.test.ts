@@ -946,4 +946,26 @@ describe('exportSessionMarkdown', () => {
       `# Design Review\n\n## Cindy\n\n${waitingJson}\n\n## User\n\n${waitingJson}\n\n## Cindy\n\nFirst.\n\n## User\n\nEdit\n\n## Cindy\n\nNext.\n`,
     );
   });
+
+  it('keeps attachment names in exported markdown without double-escaping them', async () => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      makeMessage({
+        id: 'm1',
+        role: 'user',
+        content: {
+          text: 'Please review',
+          images: [{ url: 'xdt-image://img/1', mimeType: 'image/png', originalName: 'shot[1].png' }],
+          files: [{ name: 'report.pdf', path: '/private/report.pdf' }],
+        },
+      }),
+    ]);
+
+    const status = await exportSessionMarkdown('session-1', t);
+    expect(status).toBe('ok');
+    const saved = mocks.saveMarkdownFile.mock.calls[0][0].content;
+    expect(saved).toBe(
+      '# Design Review\n\n## User\n\nPlease review\n\nshot\\[1\\].png · report.pdf\n',
+    );
+    expect(saved).not.toContain('\\\\[1');
+  });
 });

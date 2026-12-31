@@ -16,6 +16,8 @@ const MAX_HISTORY_OUTLINE_SCAN_ROWS = 12000;
 const MAX_HISTORY_SCAN_BYTES = 8 * 1024 * 1024;
 const TURN_SPLIT_ITEM_BYTES = HISTORY_VIEW_PAGE_BYTES / 2;
 const TURN_SPLIT_MARK_INTERVAL = 512;
+const LATEST_PAGE_FOLD_BYTES = 128 * 1024;
+const HYDRATE_BATCH_IDS = 64;
 const WORK_LINE_SOURCE_BATCH = 24;
 const MAX_WORK_LINE_SOURCE_ROWS = 384;
 
@@ -217,19 +219,27 @@ function historyTurnSplit(
 
 function historyPageStart<T extends HistoryMessageSource>(
   items: readonly HistoryViewItem<T>[], safeStarts: ReadonlySet<string>, measureBytes: boolean,
+  processFolds: ReadonlyMap<string, string>, latest: boolean,
 ): number {
   let start = items.length;
   let split = items.length;
   let bytes = 1024;
+  let visibleRows = 0;
+  const foldAt = (index: number) => index >= 0 && index < items.length ? processFolds.get(items[index].key) : undefined;
   for (let index = items.length - 1; index >= 0; index--) {
+    const fold = foldAt(index);
+    const continuesFold = fold !== undefined && fold === foldAt(index + 1);
     if (measureBytes) {
-      bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8');
+      bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8') + 1;
       if (index < items.length - 1 && bytes > HISTORY_VIEW_PAGE_BYTES) break;
+      if (latest && continuesFold && start < items.length && items.length - index > HISTORY_VIEW_PAGE_ITEMS
+        && bytes > LATEST_PAGE_FOLD_BYTES) break;
     }
-    if (items.length - split < HISTORY_VIEW_PAGE_ITEMS) split = index;
+    if (!continuesFold) visibleRows += 1;
+    if (visibleRows <= HISTORY_VIEW_PAGE_ITEMS) split = index;
     if (!safeStarts.has(firstId(items[index]))) continue;
     start = index;
-    if (items.length - index >= HISTORY_VIEW_PAGE_ITEMS) break;
+    if (visibleRows >= HISTORY_VIEW_PAGE_ITEMS && (fold === undefined || fold !== foldAt(index - 1))) break;
   }
   return start === items.length ? split : start;
 }
@@ -258,10 +268,13 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let exhausted = false;
       let items: HistoryViewItem<T>[] = [];
       let live: T[] = [];
+      let processFolds: ReadonlyMap<string, string> = new Map();
+      let projectedFolds = new Map<string, string>();
       const rowBytes: number[] = [];
       let scannedBytes = 0;
       let projectedStart = 0;
       const project = (live: T[], split = false, selfContained = false, turnStart?: number) => {
+        const folds = projectedFolds = new Map<string, string>();
         const rows = [...raw, ...live];
         const calls = historyCallIndexes(rows);
         let boundary = turnStart ?? (exhausted ? 0 : split ? raw.findIndex(isHistoryPageBoundary) : historyPageBoundary(rows, calls, selfContained));
@@ -281,6 +294,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           [...rows.slice(boundary), ...(context ? [context] : [])],
           !before && deps.running(sessionId), lazyDetails,
           new Set(rows.filter((_, index) => index >= boundary && calls[index].subagent < boundary).map((row) => row.id)),
+          (keys) => { for (const key of keys) folds.set(key, keys[0]); },
         );
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
@@ -288,6 +302,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         const rows = [...raw, ...live];
         const calls = historyCallIndexes(rows);
         let projected: HistoryViewItem<T>[] = [];
+        let folds = processFolds;
         let full = false;
         let start = after;
         for (;;) {
@@ -297,12 +312,19 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           const next = project(live, true, false, split);
           if (next.length === 0 || projectedStart <= start) break;
           projected = next;
+          folds = projectedFolds;
           start = projectedStart;
           if (!next.slice(-HISTORY_VIEW_PAGE_ITEMS).some((item) =>
             Buffer.byteLength(JSON.stringify(item), 'utf8') > TURN_SPLIT_ITEM_BYTES)) break;
           full = true;
         }
-        return { items: projected, start, full: full || projected.length > HISTORY_VIEW_PAGE_ITEMS };
+        return { items: projected, folds, start, full };
+      };
+      const pageSafeStarts = () => {
+        const rows = [...raw, ...live];
+        return insideTurn && cut
+          ? new Set(historyTurnStarts(historyCallIndexes(rows), 'omit-all').map((index) => rows[index].id))
+          : historyPageSafeStarts(rows);
       };
       const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', HISTORY_VIEW_LIMIT_MESSAGES['scan-budget']);
       const liveRows = (stored: readonly T[]) => {
@@ -337,6 +359,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         }
         options.onLiveRows?.(live.map((row) => row.id));
         items = measureTraceOperation('local-db:messages:project', () => project(live, false, selfContained && !cut));
+        processFolds = projectedFolds;
         insideTurn = false;
         stale = false;
       };
@@ -383,8 +406,9 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             const turn = projectTurn(true);
             items = turn.items;
             turnStart = turn.start;
+            processFolds = turn.folds;
             insideTurn = items.length > 0;
-            if (turn.full) break;
+            if (turn.full || historyPageStart(items, pageSafeStarts(), true, processFolds, true) > 0) break;
             continue;
           }
           projectAll(firstChunk);
@@ -406,11 +430,15 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           || Buffer.byteLength(JSON.stringify(items), 'utf8') + 1024 >= HISTORY_VIEW_PAGE_BYTES) break;
       }
       if (stale) projectAll();
-      if (cut && items.length === 0) items = project(live, true);
+      if (cut && items.length === 0) {
+        items = project(live, true);
+        processFolds = projectedFolds;
+      }
       const splitTurn = () => {
         const turn = projectTurn(!cut, turnStart);
         if (turn.items.length === 0) return false;
         items = turn.items;
+        processFolds = turn.folds;
         turnStart = turn.start;
         insideTurn = true;
         return true;
@@ -420,26 +448,40 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         splitTurn();
       }
       if (cut && items.length === 0) unavailable();
-      const pageRows = [...raw, ...live];
-      const pageSafeStarts = () => insideTurn
-        ? new Set(historyTurnStarts(historyCallIndexes(pageRows), 'omit-all').map((index) => pageRows[index].id))
-        : historyPageSafeStarts(pageRows);
       let safeStarts = pageSafeStarts();
+      let hydratedStart = 0;
       const hydrated = new Map<string, T>();
-      const hydrateVisible = async () => {
-        const candidate = items.slice(historyPageStart(items, safeStarts, false));
+      const bodiesOf = (item: HistoryViewItem<T>): string[] => {
         const ids: string[] = [];
-        mapHistoryViewMessages(candidate, (rows) => {
+        mapHistoryViewMessages([item], (rows) => {
           ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
           return rows;
         });
-        const missing = [...new Set(ids)].filter((id) => !hydrated.has(id));
-        if (missing.length || !hydrated.size) {
-          const bodies = await measureTraceOperation('local-db:messages:hydrate', () => deps.hydrate!(sessionId, missing));
-          for (const row of bodies) hydrated.set(row.id, row);
-        }
-        items.splice(items.length - candidate.length, candidate.length,
-          ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
+        return ids;
+      };
+      const hydrateVisible = async () => {
+        hydratedStart = historyPageStart(items, safeStarts, !before, processFolds, !before);
+        await measureTraceOperation('local-db:messages:hydrate', async () => {
+          let hydratedBytes = 0;
+          let reached = items.length;
+          while (reached > hydratedStart && hydratedBytes <= HISTORY_VIEW_PAGE_BYTES) {
+            const batch: string[] = [];
+            while (reached > hydratedStart && batch.length < HYDRATE_BATCH_IDS) batch.unshift(...bodiesOf(items[--reached]));
+            const ids = [...new Set(batch)];
+            const missing = ids.filter((id) => !hydrated.has(id));
+            if (missing.length) for (const row of await deps.hydrate!(sessionId, missing)) hydrated.set(row.id, row);
+            for (const id of ids) {
+              const row = hydrated.get(id);
+              if (row) hydratedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
+            }
+          }
+          if (reached > hydratedStart) {
+            const safe = items.findIndex((item, index) => index >= reached && safeStarts.has(firstId(item)));
+            hydratedStart = safe >= 0 ? safe : reached;
+          }
+        });
+        items.splice(hydratedStart, items.length - hydratedStart,
+          ...mapHistoryViewMessages(items.slice(hydratedStart), (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
       };
       if (outlined) {
         await hydrateVisible();
@@ -528,9 +570,9 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       if (outlined) {
         for (const summary of historyWorkSummaries(items)) summary.revision += `:${outlineRevision}`;
       }
-      let pageStart = historyPageStart(items, safeStarts, true);
+      let pageStart = Math.max(hydratedStart, historyPageStart(items, safeStarts, true, processFolds, !before));
       const leading = items[pageStart];
-      if (insideTurn && leading?.type === 'messages' && isTurnCommentary(leading.messages[0])
+      if (insideTurn && cut && leading?.type === 'messages' && isTurnCommentary(leading.messages[0])
         && pageStart + 1 < items.length && safeStarts.has(firstId(items[pageStart + 1]))) pageStart += 1;
       const selected = items.slice(pageStart);
       const hasMore = !exhausted || selected.length < items.length;

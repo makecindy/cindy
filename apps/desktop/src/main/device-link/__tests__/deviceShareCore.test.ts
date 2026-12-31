@@ -22,7 +22,7 @@ const mutations: DeviceShareAction[] = [
 ];
 
 function setup() {
-  const root = mkdtempSync(join(tmpdir(), 'device-share-'));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'device-share-')));
   roots.push(root);
   const workspace: DeviceShareWorkspace = { open: vi.fn(async (cwd: string) => ({ cwd })), run: vi.fn(async () => ({ text: 'output' })) };
   const host = new DeviceShareHost(root, workspace, () => true);
@@ -76,7 +76,7 @@ describe('device sharing host', () => {
   });
 
   it('reads bounded project data from the selected non-Git root and excludes linked and personal files', async () => {
-    const base = realpathSync(setup().root);
+    const base = setup().root;
     const projectRoot = join(base, 'project');
     const workingDir = join(projectRoot, 'task');
     const skills = join(projectRoot, '.agents', 'skills');
@@ -257,7 +257,7 @@ describe('device sharing host', () => {
   });
 
   it.each([false, true])('keeps the selected Git prefix across prepare and restart with a colliding sibling=%s', async sibling => {
-    const base = realpathSync(setup().root);
+    const base = setup().root;
     const repo = mkdtempSync(join(base, 'repo-'));
     const projectRoot = join(repo, 'selected [1]');
     const workingDir = join(projectRoot, 'task');

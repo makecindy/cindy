@@ -8,7 +8,7 @@ import {
   type VoiceInputDataSnapshot,
   type VoiceInputSettings,
 } from '../../../shared/voiceInputData';
-import { useVoiceInputSettings } from '../useVoiceInputSettings';
+import { suspendVoiceInputGlobalShortcut, useVoiceInputSettings } from '../useVoiceInputSettings';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -54,9 +54,11 @@ function installElectronApi(): void {
 }
 
 describe('useVoiceInputSettings global shortcut sync', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     settings = { ...getDefaultVoiceInputSettings('win32'), shortcut };
     installElectronApi();
+    await suspendVoiceInputGlobalShortcut();
+    setGlobalShortcut.mockClear();
   });
 
   afterEach(() => {

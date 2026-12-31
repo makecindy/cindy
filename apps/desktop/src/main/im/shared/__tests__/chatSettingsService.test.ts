@@ -114,9 +114,9 @@ describe('im chat settings service', () => {
     expect(groupsOf(await listImChatSettingsForUi('feishu')).map(g => g.chatId)).toEqual(['oc_b']);
   });
 
-  it('keeps companion approval and guest access scoped to the selected companion and chat', async () => {
+  it('keeps companion approval, model, project and member permission scoped to the selected companion and chat', async () => {
     fakeIm(async () => ({ items: [] }));
-    await saveImChatSettings('feishu', 'oc_a', { permissionMode: 'bypassPermissions', members: true }, '群 A');
+    await saveImChatSettings('feishu', 'oc_a', { permissionMode: 'bypassPermissions', members: true, memberPermission: 'all' }, '群 A');
     const gate = createPersonalGuestGate('feishu', () => 'paused');
     const notify = vi.fn(async () => {});
     const event = {
@@ -126,25 +126,67 @@ describe('im chat settings service', () => {
 
     writePersonalChannelChoice('feishu', { companionBotId: 'companion-a' });
     expect(groupsOf(await listImChatSettingsForUi('feishu'))).toMatchObject([
-      { chatId: 'oc_a', permissionMode: null, members: false },
+      { chatId: 'oc_a', permissionMode: null, members: false, memberPermission: 'default' },
     ]);
     expect(await gate.admit(event, notify)).toBe(false);
-    await expect(saveImChatSettings('feishu', 'oc_a', { permissionMode: 'bypassPermissions' }, '群 A'))
+    await expect(saveImChatSettings('feishu', 'oc_a', { memberPermission: 'all' }, '群 A'))
       .rejects.toThrow('IM_CHAT_SETTINGS_INVALID');
-    expect(await saveImChatSettings('feishu', 'oc_a', { permissionMode: 'ask', members: true }, '群 A'))
-      .toMatchObject({ permissionMode: 'ask', members: true });
+    expect(await saveImChatSettings('feishu', 'oc_a', {
+      permissionMode: 'bypassPermissions',
+      members: true,
+      memberPermission: 'all',
+      receiveTopicVideos: true,
+    }, '群 A')).toMatchObject({
+      permissionMode: 'bypassPermissions',
+      members: true,
+      memberPermission: 'all',
+      receiveTopicVideos: true,
+    });
     expect(await gate.admit(event, notify)).toBe(true);
     expect(await gate.admit({ ...event, senderId: encodeFeishuLaneUserId('oc_b', '') }, notify)).toBe(false);
 
     writePersonalChannelChoice('feishu', { companionBotId: 'companion-b' });
     expect(await gate.admit(event, notify)).toBe(false);
+    expect(groupsOf(await listImChatSettingsForUi('feishu'))).toMatchObject([
+      { chatId: 'oc_a', permissionMode: null, members: false, memberPermission: 'default' },
+    ]);
     writePersonalChannelChoice('feishu', { companionBotId: null });
     expect(groupsOf(await listImChatSettingsForUi('feishu'))).toMatchObject([
-      { chatId: 'oc_a', permissionMode: 'bypassPermissions', members: true },
+      { chatId: 'oc_a', permissionMode: 'bypassPermissions', members: true, memberPermission: 'all' },
     ]);
     writePersonalChannelChoice('feishu', { companionBotId: 'companion-a' });
-    await saveImChatSettings('feishu', 'oc_a', { members: false }, '群 A');
+    expect(await saveImChatSettings('feishu', 'oc_a', { members: false }, '群 A'))
+      .toMatchObject({ members: false, memberPermission: 'default' });
     expect(await gate.admit(event, notify)).toBe(false);
+  });
+
+  it('prevents Mode B Telegram member enablement from leaking into Mode A and supports groupActivation', async () => {
+    const approval = new Map<string, boolean>([['-100333', false]]);
+    const activation = new Map<string, 'mention' | 'always'>([['-100333', 'mention']]);
+    registerImChatSource('telegram', {
+      botId: () => 'bot1',
+      connected: () => true,
+      known: async () => [{ chatId: '-100333', name: '同步群', avatarUrl: null, kind: 'group' as const }],
+      members: {
+        get: (chatId) => approval.get(chatId) === true,
+        set: (chatId, on) => { approval.set(chatId, on); return true; },
+      },
+      groupActivation: {
+        get: (chatId) => activation.get(chatId) ?? 'mention',
+        set: (chatId, mode) => { activation.set(chatId, mode); },
+      },
+    });
+
+    writePersonalChannelChoice('telegram', { companionBotId: 'companion-a' });
+    expect(await saveImChatSettings('telegram', '-100333', { members: true, memberPermission: 'all', groupActivation: 'always' }, '同步群'))
+      .toMatchObject({ members: true, memberPermission: 'all', groupActivation: 'always' });
+
+    writePersonalChannelChoice('telegram', { companionBotId: null });
+    expect(groupsOf(await listImChatSettingsForUi('telegram'))).toMatchObject([
+      { chatId: '-100333', members: false, memberPermission: 'default', groupActivation: 'always' },
+    ]);
+    expect(await saveImChatSettings('telegram', '-100333', { members: true }, '同步群'))
+      .toMatchObject({ members: true, memberPermission: 'default' });
   });
 
   it('群名单读不到时退回机器人用过的群, 已保存设置的群也列出, 移出侧栏的项目标为不可用', async () => {
