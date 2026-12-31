@@ -431,7 +431,7 @@ it('skips quiet archival and unused cleanup when another scheduled run is in-fli
   expect(wrote).toBe(false);
 });
 
-it('waits for pending turn-end PR publish fallback before archiving and keeps tasks with active bound schedules open', async () => {
+it('keeps an active bound PR follow-up open when either quiet archive entry point runs', async () => {
   const fallback = Promise.withResolvers<void>();
   trackPendingPrPublishFallback('pr-task', fallback.promise);
 
@@ -500,6 +500,7 @@ it('waits for pending turn-end PR publish fallback before archiving and keeps ta
     );
     fallback.resolve();
     await archiving;
+    await archiveQuietScheduledTarget('pr-task', 1000, null);
     expect(h.patch).not.toHaveBeenCalled();
 
     db.prepare("UPDATE schedules SET status = 'paused' WHERE id = 'sched-pr-1'").run();
@@ -511,6 +512,15 @@ it('waits for pending turn-end PR publish fallback before archiving and keeps ta
     );
     await archiveQuietSilentTask('pr-task', 1000, null);
     expect(h.patch).not.toHaveBeenCalled();
+
+    await archiveQuietScheduledTarget('pr-task', 1000, null);
+    expect(h.patch).toHaveBeenCalledOnce();
+    h.patch.mockClear();
+
+    db.prepare('UPDATE schedules SET pr_trigger = ? WHERE id = ?').run(JSON.stringify(null), 'sched-oneshot-1');
+    await archiveQuietScheduledTarget('pr-task', 1000, null);
+    expect(h.patch).toHaveBeenCalledOnce();
+    h.patch.mockClear();
 
     db.prepare("UPDATE schedules SET status = 'expired' WHERE id = 'sched-oneshot-1'").run();
     await archiveQuietSilentTask('pr-task', 1000, null);

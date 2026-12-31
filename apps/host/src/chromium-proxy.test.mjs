@@ -17,11 +17,12 @@ import {
   ANSWER_WAIT_MS, ChromiumProxyUnavailableError, FIRST_BACKOFF_MS, PING_TIMEOUT_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, WARMUP_WAIT_MS, createChromiumProxyHelper, helperEnv, helperUrl,
 } from './chromium-proxy.ts';
 import {
-  getHostOutboundPathSnapshotFor, resolveHostOutboundProxy, startHostSystemProxySettings, useHostChromiumProxySession, useHostSystemProxySettings,
+  getHostOutboundPathSnapshotFor, resolveHostOutboundProxy, startHostSystemProxySettings, useHostChromiumProxySession, useHostManualProxySettings, useHostSystemProxySettings,
 } from './outbound-proxy.ts';
 
 import { hostAuthFetch } from './auth-fetch.mjs';
 
+const SERVE_STARTS_PROXY = 'proxyWarmup = startProxy();\n';
 const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'];
 const savedEnv = Object.fromEntries(PROXY_ENV_KEYS.map(key => [key, process.env[key]]));
 for (const key of PROXY_ENV_KEYS) delete process.env[key];
@@ -280,7 +281,49 @@ test('the first login reaches the PAC proxy after a three-second cold start', as
   assert.deepEqual(seen, [['POST', url]]);
 });
 
-function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn }) {
+function launchPreparation(args, ports) {
+  const source = fs.readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
+  const preparation = source.slice(source.indexOf('const command ='), source.indexOf("if (command === 'providers') {"));
+  const body = ts.transpileModule(preparation, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const values = { process: { argv: ['node', 'main.ts', ...args] }, console, warmHostSystemCaInBackground: async () => false, ...ports };
+  new Function(...Object.keys(values), body)(...Object.values(values));
+}
+
+test('no way of starting Host for a profile starts the helper before its checks, and only login and pi start it at once', () => {
+  const phases = ['coordinate', 'preflight', 'start', 'check', 'one-added-later'].map(phase => ['serve', `--managed-handover=${phase}`]);
+  for (const args of [[], ['serve'], ['serve', '--handover-to-host'], ...phases, ['login'], ['pi'], ['status']]) {
+    const calls = [];
+    launchPreparation(args, {
+      startHostSystemProxySettings: async () => { calls.push('helper'); },
+      useHostManualProxySettings: () => { calls.push('manual settings'); },
+    });
+    const expected = args.length === 0 || args[0] === 'serve' ? ['manual settings'] : args[0] === 'status' ? [] : ['helper'];
+    assert.deepEqual(calls, expected, args.join(' '));
+  }
+});
+
+test('macOS uses its manual proxy settings until the helper is started, then what the helper finds', async t => {
+  const { spawned, spawnImpl } = standIn({ onRequest: answer('PROXY 127.0.0.1:3130') });
+  const helper = helperFor(spawnImpl);
+  t.after(() => helper.close());
+  const readSettings = async () => '<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 3129\n  ProxyAutoDiscoveryEnable : 1\n}\n';
+  useHostManualProxySettings('darwin', readSettings);
+  assert.equal(await resolveHostOutboundProxy('https://before-the-checks.example.test/'), 'http://127.0.0.1:3129');
+  assert.equal(spawned.length, 0);
+  const started = track(startHostSystemProxySettings({ platform: 'darwin', readSettings, makeHelper: () => helper }));
+  await settle();
+  ready(spawned[0]);
+  await settle();
+  assert.equal(started.settled, true);
+  assert.equal(await resolveHostOutboundProxy('https://after-the-checks.example.test/'), 'http://127.0.0.1:3130');
+});
+
+function launchServe(t, {
+  startHostSystemProxySettings,
+  resolveAccountUser,
+  warn,
+  warmHostSystemCaInBackground = () => Promise.resolve(false),
+}) {
   const server = createHostServer({ token: 'fixture-token' });
   const listen = server.listen.bind(server);
   server.listen = (port, host, onListening) => listen(port, host, () => setImmediate(() => {
@@ -311,13 +354,15 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     configureUserDataDir() {}, configureAppDataDir() {},
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },
-    startHostSystemProxySettings, resolveAccountUser,
+    startHostSystemProxySettings, useHostManualProxySettings, resolveAccountUser,
+    warmHostSystemCaInBackground,
     unattended: undefined, stop() {},
     disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
   };
   const body = ts.transpileModule(`return async () => {
     let startup, removeEndpoint;
     ${preparation}
+    ${SERVE_STARTS_PROXY}
     ${listener}
     return () => startup;
   }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -335,8 +380,13 @@ test('serve answers health before the cold PAC is ready and sends its first logi
   t.after(() => helper.close());
   const loginUrl = 'http://listen-first.example.test/v1/session/refresh';
   let loginStarted = false;
+  let caWarmupCalls = 0;
   const { server, listening } = launchServe(t, {
     startHostSystemProxySettings: () => startHostSystemProxySettings({ platform: 'win32', makeHelper: () => helper }),
+    warmHostSystemCaInBackground: () => {
+      caWarmupCalls += 1;
+      return new Promise(() => {});
+    },
     resolveAccountUser: async () => {
       loginStarted = true;
       const response = await hostAuthFetch(loginUrl, { method: 'POST' });
@@ -345,7 +395,8 @@ test('serve answers health before the cold PAC is ready and sends its first logi
     },
   });
   await settle();
-  assert.ok(server.listening, 'serve must listen while proxy warmup is still pending');
+  assert.equal(caWarmupCalls, 1, 'serve must start system CA warmup once');
+  assert.ok(server.listening, 'serve must listen while proxy and system CA warmups are still pending');
   const startup = await listening;
   const health = await fetch(`http://127.0.0.1:${server.address().port}/health`);
   assert.equal(health.status, 200);
@@ -364,12 +415,17 @@ test('serve answers health before the cold PAC is ready and sends its first logi
 test('serve keeps listening and continues startup after proxy warmup rejects', async t => {
   const warnings = [];
   let loginRoute;
+  let caWarmupCalls = 0;
   const { server, listening } = launchServe(t, {
     startHostSystemProxySettings: () => startHostSystemProxySettings({
       platform: 'darwin',
       makeHelper: () => { throw new TypeError('private profile path'); },
       readSettings: async () => '<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 3129\n}\n',
     }),
+    warmHostSystemCaInBackground: () => {
+      caWarmupCalls += 1;
+      return Promise.resolve(false);
+    },
     resolveAccountUser: async () => {
       loginRoute = await resolveHostOutboundProxy('https://warmup-error.example.test/');
       return null;
@@ -378,10 +434,39 @@ test('serve keeps listening and continues startup after proxy warmup rejects', a
   });
   const startup = await listening;
   await settle();
+  assert.equal(caWarmupCalls, 1);
   assert.ok(server.listening);
   await startup();
   assert.equal(loginRoute, 'http://127.0.0.1:3129', 'startup reached login using the static fallback');
   assert.deepEqual(warnings, [['[host] system proxy warmup failed:', 'TypeError']]);
+});
+
+test('serve answers health and continues startup when system CA warmup rejects', async t => {
+  const warnings = [];
+  let caWarmupCalls = 0;
+  let loginReached = false;
+  const { server, listening } = launchServe(t, {
+    startHostSystemProxySettings: async () => undefined,
+    warmHostSystemCaInBackground: () => {
+      caWarmupCalls += 1;
+      return Promise.reject(new TypeError('ca warmup failed'));
+    },
+    resolveAccountUser: async () => {
+      loginReached = true;
+      return null;
+    },
+    warn: (...args) => warnings.push(args),
+  });
+  const startup = await listening;
+  await settle();
+  assert.equal(caWarmupCalls, 1);
+  assert.ok(server.listening);
+  const health = await fetch(`http://127.0.0.1:${server.address().port}/health`);
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).service, 'cindy-host');
+  await startup();
+  assert.equal(loginReached, true);
+  assert.deepEqual(warnings, [['[host] system CA warmup failed:', 'TypeError']]);
 });
 
 test('startup continues at the warmup deadline with the first route unknown', async t => {

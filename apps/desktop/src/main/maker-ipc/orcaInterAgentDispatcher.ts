@@ -85,7 +85,7 @@ export interface DispatchOrcaInterAgentMessageParams {
   senderMessageClientId?: string;
   queueNoticeIfCurrent?: () => boolean;
   autoBridge?: true;
-  followUpEvent?: { agentText: string };
+  followUpEvent?: { agentText: string; preserveTools?: true };
   verifyQueueNotice?: () => Promise<boolean>;
   hostContinuation?: (item: AgentInputQueuedMessage) => boolean | Promise<boolean>;
   delivery?: 'queue' | 'steer';
@@ -204,6 +204,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     rollback: () => void | Promise<void>;
   } | undefined;
   onDirectInputDispatched?: (sessionId: string, interruptedAckAt: number) => void | Promise<void>;
+  onDirectSendSettled?: (sessionId: string) => void;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   createId: () => string;
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
@@ -635,7 +636,9 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       });
       if (params.followUpEvent) {
         queued.durableDelivery = true;
-        queued.toolsDisabled = true;
+        if (params.followUpEvent.preserveTools !== true) {
+          queued.toolsDisabled = true;
+        }
       } else if (peerCollabActive) {
         queued.orcaPeerDelivery = peerDeliveryPayload();
       } else if (params.source === 'worker' && params.workerId) {
@@ -1253,29 +1256,33 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   const result = await resolveCollabDispatchResult(
     async () => {
       params.onSendAttempt();
-      const sendResult = await session.send(outgoingMessage, {
-        planMode: false,
-        throwOnStartFailure: true,
-        [AUTO_REVIEW_SOURCE_CONTENT]: '',
-        [AUTO_REVIEW_USER_INTENT]: humanIntent,
-        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
-        onAccepted: async () => {
-          await deps.createDbMessage(session.id, {
-            clientId,
-            role: 'user',
-            content: dbContent,
-            agentMeta: { ...(origin ? { origin } : {}), autoReviewUserText: { kind: 'delegated-continuation' }, delivery: 'turn' },
-          });
-          await deps.beginDirectTurnChangeSet(session.id, clientId);
-          turnChangeSetStarted = true;
-          await runAcceptedCallback(onAccepted, session.id, clientId, deps.log ?? defaultLog);
-        },
-      });
-      rejected = !sendResult.accepted;
-      if (sendResult.accepted) rosterNote?.accept();
-      if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
-      if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id, interruptedAckAt);
-      return sendResult;
+      try {
+        const sendResult = await session.send(outgoingMessage, {
+          planMode: false,
+          throwOnStartFailure: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+          [AUTO_REVIEW_USER_INTENT]: humanIntent,
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          onAccepted: async () => {
+            await deps.createDbMessage(session.id, {
+              clientId,
+              role: 'user',
+              content: dbContent,
+              agentMeta: { ...(origin ? { origin } : {}), autoReviewUserText: { kind: 'delegated-continuation' }, delivery: 'turn' },
+            });
+            await deps.beginDirectTurnChangeSet(session.id, clientId);
+            turnChangeSetStarted = true;
+            await runAcceptedCallback(onAccepted, session.id, clientId, deps.log ?? defaultLog);
+          },
+        });
+        rejected = !sendResult.accepted;
+        if (sendResult.accepted) rosterNote?.accept();
+        if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
+        if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id, interruptedAckAt);
+        return sendResult;
+      } finally {
+        deps.onDirectSendSettled?.(session.id);
+      }
     },
     { source, context },
   );

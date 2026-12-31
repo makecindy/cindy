@@ -12,6 +12,7 @@ import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionAc
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -22,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { getSingleIndexReplacementRoot } from '@/lib/streamingArrayLineage';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { collectOrcaDispatchEvidence, projectOrcaDispatchReceipt, resolveOrcaDispatchTargets, orcaDispatchToolFromCall, ORCA_DISPATCH_NAME_LIMIT, truncateOrcaDispatchName } from '@cindy/maker-shared/orca-team';
+import { isSendToSessionCall } from '@cindy/maker-shared/task-dispatch-outcome';
 import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
@@ -41,6 +43,7 @@ import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
+import { useSessionTurnActiveTruth } from '@/features/cc-agent/hooks/useSessionTurnActiveTruth';
 import { revalidateWorkersProjection, useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { switchOrcaWorkerFocus } from '@/features/cc-agent/lib/workerSelectionActions';
 import type { RenderItem } from './messageWorkGroups';
@@ -55,14 +58,7 @@ export interface BotStartedTask {
   orcaWorkerId?: string;
 }
 
-function isSendToSession(message: ChatMessage): boolean {
-  const name = message.toolName ?? '';
-  if (/send_to_session$/.test(name)) return true;
-  if (!/call_tool$/.test(name)) return false;
-  let input = message.toolInput as { name?: unknown } | string | null | undefined;
-  if (typeof input === 'string') { try { input = JSON.parse(input) as { name?: unknown }; } catch { return false; } }
-  return typeof input === 'object' && input?.name === 'send_to_session';
-}
+const isSendToSession = (message: ChatMessage): boolean => isSendToSessionCall(message.toolName ?? '', message.toolInput);
 
 function readToolResult(value: unknown): Record<string, unknown> | null {
   if (typeof value === 'string') {
@@ -319,14 +315,20 @@ export function useLinkedTaskStatus(sessionId: string, hostSessionId: string | u
   const attention = useSessionAttentionKind(deviceId ? '' : id);
   const record = useSyncExternalStore(
     (onChange) => sessionsStore.subscribe(onChange),
-    () => (deviceId ? undefined : sessionsStore.findById(id)?.status),
+    () => (deviceId ? null : sessionsStore.findById(id)),
   );
-  if (record === 'archived' || record === 'deleted') return null;
+  const hasUnfinishedTurn = (record?.activeTurnStartedAt ?? 0) > (record?.lastTurnEndedAt ?? 0);
+  const initialTurnActive = useSessionTurnActiveTruth({
+    session: record,
+    deviceId: null,
+    online: isSidebarWindow() && record?.status === 'active' && hasUnfinishedTurn && !run && !localLive,
+  });
+  if (record?.status === 'archived' || record?.status === 'deleted') return null;
   return resolveLinkedTaskStatus({
     run,
-    livePhase: deviceId ? remoteLive?.phase : localLive?.phase,
+    livePhase: deviceId ? remoteLive?.phase : localLive?.phase ?? (initialTurnActive ? 'running' : undefined),
     attention: deviceId ? undefined : attention,
-    known: record === 'active',
+    known: record?.status === 'active',
   });
 }
 
@@ -351,6 +353,19 @@ function LinkedTaskStatusText({ status, id }: { status: LinkedTaskStatus | null;
       <span aria-hidden>·</span>
       {dot ? <AttentionDot tone={dot} /> : null}
       <span>{t(STATUS_LABEL[status])}</span>
+    </span>
+  );
+}
+
+export function LinkedTaskAttention({ sessionId, hostSessionId }: { sessionId: string; hostSessionId?: string }) {
+  const { t } = useTranslation();
+  const status = useLinkedTaskStatus(sessionId, hostSessionId);
+  const dot = status ? STATUS_DOT[status] : undefined;
+  if (!status || !dot) return null;
+  return (
+    <span className="inline-flex items-center">
+      <AttentionDot tone={dot} />
+      <span className="sr-only">{t(STATUS_LABEL[status])}</span>
     </span>
   );
 }

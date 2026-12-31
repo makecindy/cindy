@@ -43,9 +43,19 @@ function merge(into: SkillLastUse, from: SkillLastUse): void {
   for (const [name, seenAt] of from) record(into, name, seenAt);
 }
 
+const SKILL_MD_DELIMITER = /[/\\"'`\n\r<>|;]/;
+
 export function skillNamesInToolCall(text: string): string[] {
   const names: string[] = [];
-  for (const match of text.matchAll(/([^/\\"'`\n\r<>|;]+)[/\\]+SKILL\.md/gi)) names.push(match[1]);
+  let prevEnd = 0;
+  for (const match of text.matchAll(/(?<![/\\])[/\\]+SKILL\.md/gi)) {
+    let start = match.index;
+    while (start > prevEnd && !SKILL_MD_DELIMITER.test(text[start - 1]!)) start -= 1;
+    if (start < match.index) {
+      names.push(text.slice(start, match.index));
+      prevEnd = match.index + match[0].length;
+    }
+  }
   for (const match of text.matchAll(/[/\\]skills[/\\]+([^/\\"'`\s]+)(?:[/\\]+([^/\\"'`\s]+))?/gi)) {
     names.push(match[1]);
     if (match[2]) names.push(match[2]);

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { awaitAgentInputQueueSnapshotPersistence } from '../localDb/agentInputQueueSnapshots.js';
-import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import {
   getSchedulerTargetLiveSession,
@@ -45,6 +45,16 @@ const quietArchivePorts: QuietRunArchivePorts = {
   hasInflightScheduledRun,
   pendingTurnEndWork: (id: string) => pendingPrPublishFallback(id),
   flushQueueSnapshots: (id: string) => awaitAgentInputQueueSnapshotPersistence(id).catch(() => undefined),
+  async shouldKeepOpen({ id, automation }) {
+    if (!automation) return false;
+    const activePrFollow = await getDbClient().queryOne(
+      `SELECT 1 FROM schedules
+       WHERE target_session_id = ? AND status = 'active' AND pr_trigger <> 'null'
+       LIMIT 1`,
+      [id],
+    );
+    return Boolean(activePrFollow);
+  },
   async writeArchive(id, { beforeWrite, beforeCleanup, archivedAt }) {
     await patchSessionMetaInDb(id, { status: 'archived' }, { routeLockHeld: true, beforeWrite, beforeCleanup, archivedAt });
   },

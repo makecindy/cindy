@@ -316,8 +316,8 @@ export function AgentActivityBridge() {
       const nowMs = Date.now();
       const homeMetadata = readHomeTaskFilterMetadata(accountId);
       const filterInputs = { nowMs, cloudTeammateIds: cloudIds, cindyTeammateIds: cindyIds, homeMetadata };
-      const sessions = remoteSessionStore.getHomeSessions();
-      scheduleSnoozeWake(sessions, nowMs, homeMetadata?.autoRuns);
+      const homeSessions = remoteSessionStore.getHomeSessions();
+      scheduleSnoozeWake(homeSessions, nowMs, homeMetadata?.autoRuns);
       const deviceOnline = new Map<string, boolean>();
       const isDeviceOnline = (deviceId: string) => {
         const known = deviceOnline.get(deviceId);
@@ -329,6 +329,18 @@ export function AgentActivityBridge() {
         deviceOnline.set(deviceId, reachable);
         return reachable;
       };
+      const readActivity = (session: RemoteSession) =>
+        remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId);
+      const isRunning = (session: RemoteSession) =>
+        remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId);
+      const companionChats = isAndroid ? [] : remoteSessionStore.getSessions().filter((session) => {
+        const deviceId = session.deviceLinkDeviceId;
+        if (session.source !== "bot" || session.companion?.role !== "canonical" ||
+            session.creationPreviewOnly || !deviceId) return false;
+        if (isDeviceOnline(deviceId)) return readActivity(session)?.phase === "running" || isRunning(session);
+        return lastSent?.row.id === session.id && lastSent.row.deviceLinkDeviceId === deviceId;
+      });
+      const sessions = companionChats.length > 0 ? [...homeSessions, ...companionChats] : homeSessions;
       const online = sessions.filter(
         (session) => !!session.deviceLinkDeviceId && isDeviceOnline(session.deviceLinkDeviceId),
       );
@@ -343,11 +355,7 @@ export function AgentActivityBridge() {
       );
       const projected = projectAgentActivity(
         online,
-        (session) =>
-          remoteSessionStore.getSessionLiveActivity(
-            session.id,
-            session.deviceLinkDeviceId,
-          ),
+        readActivity,
         {
           attention: translate("devices.companions.avatarStatus.awaiting"),
           running: translate("devices.companions.avatarStatus.running"),
@@ -365,7 +373,7 @@ export function AgentActivityBridge() {
           ...filterInputs,
           scope: currentScope,
           ongoingOnly: isAndroid,
-          isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId),
+          isRunning,
           hasRunningWorker: (session) => leadsWithRunningWorkers.has(session.id),
           pendingInteractionCount: (session) => pendingCounts.get(session.id) ?? 0,
           visibleWorkerIds: visibleWorkers,

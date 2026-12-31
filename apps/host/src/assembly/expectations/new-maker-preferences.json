@@ -1,3 +1,7 @@
 {
-  "replyChannels": ["maker:get-new-maker-worktree-branch-pref"]
+  "replyChannels": [
+    "maker:get-new-maker-worktree-branch-pref",
+    "maker:new-maker-defaults:get-snapshot",
+    "maker:new-maker-defaults:import-window"
+  ]
 }

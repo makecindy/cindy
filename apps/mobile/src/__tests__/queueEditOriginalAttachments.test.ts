@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { createComposerDraftSource } from '@/session/composerDraftSource';
 import {
   composerDocumentHasContent,
   composerDocumentProjectedText,
@@ -22,6 +23,7 @@ import {
   resolveQueueEditTextSubmission,
 } from '@/session/inputProjection';
 import { createQueueEditDraftScope } from '@/session/queueEditDraft';
+import { discardComposerAnnotationSnapshot } from '@/session/composerAnnotationSnapshot';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import type { QueuedRemoteMessage, RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
@@ -73,13 +75,18 @@ function editPage() {
   const deleted: string[] = [];
   const released: string[] = [];
   const draft = textComposerDocument('');
+  const composerDraftSource = createComposerDraftSource(draft);
   const composerDocumentRef = { current: draft };
   const attachmentsRef = { current: [image('draft')] };
   const noop = () => undefined;
   const bindings: Record<string, unknown> = {
-    sessionId: 'task', deviceId: 'device', currentSession: session, t: (key: string) => key,
+    sessionId: 'task', deviceId: 'device', deviceIdRef: { current: 'device' }, currentSession: session, currentSessionRef: { current: session },
+    sessionRemovedKeyRef: { current: null }, t: (key: string) => key,
     queueEditDraftScope: createQueueEditDraftScope({ accountKey: 'account', accountId: 'account', generation: 1 }, 'device', 'task'),
-    composerDocumentRef, attachmentsRef, draftRef: { current: '' }, messageEditingRef: { current: null },
+    composerDraftSource, activeComposerDraftSourceRef: { current: composerDraftSource }, composerDocumentRef, attachmentsRef,
+    attachmentPreviewsRef: { current: {} }, mediaAssetAttachmentsRef: { current: {} },
+    discardComposerAnnotationSnapshot,
+    draftRef: { current: '' }, messageEditingRef: { current: null },
     queueEditingRef: { current: null }, queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
     queueEditSaveInFlightRef: { current: null }, queueEditScopeExitAttachmentsRef: { current: null },
     discardQueueEditTransientAttachmentResourcesRef: { current: null },
@@ -173,9 +180,13 @@ it.each((['cancel', 'switch', 'leave'] as const).flatMap(exit => (
   else if (exit === 'switch') edit.begin(edit.other);
   else edit.leavePage();
   expect(edit.deleted).not.toContain('original');
-  expect(edit.deleted).toContain('new-upload');
-  expect(edit.released).toContain('new-upload');
-  expect(edit.released.includes('original')).toBe(exit === 'leave' || state !== 'queued');
+  if (exit === 'leave' && state === 'queued') {
+    expect(edit.deleted).not.toContain('new-upload');
+  } else {
+    expect(edit.deleted).toContain('new-upload');
+    expect(edit.released).toContain('new-upload');
+    expect(edit.released.includes('original')).toBe(exit === 'leave' || state !== 'queued');
+  }
 });
 
 it.each(['finish', 'leave'] as const)('keeps a new image that the computer accepted before the message left (%s)', async (exit) => {
@@ -233,7 +244,7 @@ describe('taking an original image off a queued message', () => {
     else if (exit === 'switch') edit.begin(edit.other);
     else edit.leavePage();
     expect(edit.deleted).not.toContain('original');
-    expect(edit.deleted.includes('annotated')).toBe(how === 'replaced');
+    expect(edit.deleted.includes('annotated')).toBe(how === 'replaced' && exit !== 'leave');
   });
 
   it('keeps it when the save fails, and deletes it once a later save is confirmed', async () => {
