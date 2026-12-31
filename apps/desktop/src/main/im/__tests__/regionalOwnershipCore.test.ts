@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs, { appendFileSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -233,4 +234,101 @@ it('retires a previously drained host receipt via retireCleanly(previous) withou
   expect(host.retireCleanly(active)).toMatchObject({ operationId: 'move', epoch: 2, phase: 'abort', holder: 'host' });
   expect(desktop.inspectRecovery(d).epoch).toBe(2);
   expect(desktop.inspectRecovery(d).previous?.phase).toBe('abort');
+});
+
+it.skipIf(process.platform === 'win32')('keeps the regional ledger readable after a reboot changes st_dev, still rejects replaced files or same-run dev drift, and accepts legacy dev-seeded ledgers', () => {
+  const { desktop, d, state, profile, identity, guard, proof } = fixture();
+  const realDev = fs.lstatSync(profile, { bigint: true }).dev;
+  let shift = 0n;
+  const rewrite = <T>(stat: T): T => {
+    if (shift === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
+    const entry = stat as { dev: bigint | number };
+    if (BigInt(entry.dev) === realDev) {
+      entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+    }
+    return stat;
+  };
+  const realLstat = fs.lstatSync.bind(fs);
+  const realFstat = fs.fstatSync.bind(fs);
+  vi.spyOn(fs, 'lstatSync').mockImplementation((...args: Parameters<typeof fs.lstatSync>) =>
+    rewrite(realLstat(...args)));
+  vi.spyOn(fs, 'fstatSync').mockImplementation((...args: Parameters<typeof fs.fstatSync>) =>
+    rewrite(realFstat(...args)));
+
+  desktop.recover(d, 'boot-1', 0);
+  desktop.active(d, 'boot-1', 1);
+  state.drained = true;
+  desktop.retireCleanly();
+
+  const ledgerFile = join(profile, readdirSync(profile).find(f => f.endsWith('.receipts'))!);
+  const beforeStat = fs.lstatSync(ledgerFile, { bigint: true });
+
+  shift += 3n;
+  const afterStat = fs.lstatSync(ledgerFile, { bigint: true });
+  expect(afterStat.dev).not.toBe(beforeStat.dev);
+  expect(afterStat.ino).toBe(beforeStat.ino);
+  expect(afterStat.birthtimeNs).toBe(beforeStat.birthtimeNs);
+
+  expect(() => desktop.tail()).toThrow(/Regional IM ownership could not be verified/);
+
+  const desktopAfterReboot = createRegionalOwnership('desktop', { ...identity, instance: 'desktop-2' }, guard, proof);
+  const d2 = { ...d, peerInstance: 'host-2', connectionId: 'conn-after-reboot' };
+  expect(desktopAfterReboot.tail()).toMatchObject({ operationId: 'boot-1', epoch: 1, phase: 'abort' });
+  expect(desktopAfterReboot.inspectRecovery(d2).epoch).toBe(1);
+  const next = desktopAfterReboot.recover(d2, 'boot-2', 1);
+  expect(next.receipt).toMatchObject({ operationId: 'boot-2', epoch: 2, phase: 'take', holder: 'desktop' });
+  desktopAfterReboot.active(d2, 'boot-2', 2);
+  desktopAfterReboot.retireCleanly();
+
+  const anchorFile = join(profile, readdirSync(profile).find(f => f.endsWith('.binding'))!);
+  const savedContent = readFileSync(ledgerFile);
+  fs.unlinkSync(ledgerFile);
+  fs.unlinkSync(anchorFile);
+  fs.writeFileSync(ledgerFile, savedContent, { mode: 0o600 });
+  fs.linkSync(ledgerFile, anchorFile);
+  const desktopReplaced = createRegionalOwnership('desktop', { ...identity, instance: 'desktop-3' }, guard, proof);
+  expect(() => desktopReplaced.inspectRecovery(d2)).toThrow(/Regional IM ownership could not be verified/);
+});
+
+it.skipIf(process.platform === 'win32')('accepts a legacy dev-seeded regional ledger on the same dev and continues chaining new epochs', () => {
+  const { desktop, d, state, profile, identity, guard, proof } = fixture();
+  const hash = (...values: string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
+  const partition = hash(identity.realm, identity.dataOwnerId);
+  const root = fs.realpathSync.native(profile);
+  const prefix = join(root, `regional-im-${partition}`);
+  const lockFile = `${prefix}.lock.sqlite`;
+  const journal = `${prefix}.receipts`;
+  const anchor = `${prefix}.binding`;
+  fs.writeFileSync(lockFile, '', { mode: 0o600 });
+  fs.writeFileSync(journal, '', { mode: 0o600 });
+  fs.linkSync(journal, anchor);
+  const legacyKey = (s: fs.BigIntStats) => [s.dev, s.ino, s.birthtimeNs].join('/');
+  const seed = hash(
+    partition,
+    legacyKey(fs.lstatSync(root, { bigint: true })),
+    legacyKey(fs.lstatSync(lockFile, { bigint: true })),
+    legacyKey(fs.lstatSync(journal, { bigint: true })),
+  );
+  const row1 = {
+    operationId: 'legacy-boot',
+    epoch: 1,
+    phase: 'take',
+    generation: identity.ownerGeneration,
+    source: d.peerInstance,
+    target: identity.instance,
+    holder: 'desktop',
+    connection: hash(d.connectionId),
+  };
+  const h1 = hash(seed, JSON.stringify(row1));
+  const row2 = { ...row1, phase: 'abort' };
+  const h2 = hash(h1, JSON.stringify(row2));
+  fs.writeFileSync(journal, `${JSON.stringify([row1, h1])}\n${JSON.stringify([row2, h2])}\n`, 'utf8');
+
+  expect(desktop.tail()).toMatchObject({ operationId: 'legacy-boot', epoch: 1, phase: 'abort' });
+  expect(desktop.inspectRecovery(d).epoch).toBe(1);
+  const next = desktop.recover(d, 'after-upgrade', 1);
+  expect(next.receipt).toMatchObject({ operationId: 'after-upgrade', epoch: 2, phase: 'take', holder: 'desktop' });
+  state.drained = true;
+  desktop.retireCleanly();
+  expect(desktop.tail()).toMatchObject({ operationId: 'after-upgrade', epoch: 2, phase: 'abort' });
 });

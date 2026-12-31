@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
+import { restartStableIdentity } from '../restartStableIdentityCore.js';
 import type { DomesticPlatform, DomesticProcess } from './domesticImOwnershipCore.js';
 
 export interface RegionalIdentity {
@@ -50,10 +51,13 @@ function id(value: string) { if (typeof value !== 'string' || !value || value !=
 const digest = (...values: string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 const inspectEntry = (file: string) => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const key = (s: fs.BigIntStats) => [s.dev, s.ino, s.birthtimeNs].join('/');
-function fileKey(file: string, links = 1n) {
+function readFileStat(file: string, links = 1n) {
   const s = inspectEntry(file);
   if (!s?.isFile() || !s.ino || s.nlink !== links) refuse();
-  return key(s);
+  return s;
+}
+function fileKey(file: string, links = 1n) {
+  return key(readFileStat(file, links));
 }
 function ensureFile(file: string) {
   if (!inspectEntry(file)) {
@@ -93,7 +97,9 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
   lifetime: RegionalGuard, evidence: RegionalEvidence) {
   const identity = Object.freeze({ ...original });
   const root = fs.realpathSync.native(identity.profile);
-  const physical = key(fs.lstatSync(root, { bigint: true }));
+  const rootStat = fs.lstatSync(root, { bigint: true });
+  const physical = key(rootStat);
+  const stablePhysical = process.platform === 'win32' ? physical : restartStableIdentity(rootStat);
   const partition = digest(id(identity.realm), id(identity.dataOwnerId));
   id(identity.instance);
   if (!Number.isSafeInteger(identity.ownerGeneration) || identity.ownerGeneration < 0) refuse();
@@ -158,19 +164,33 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
   }
   function readLedger(fd: number): Ledger {
     const k = journalKey();
-    if (key(fs.fstatSync(fd, { bigint: true })) !== k) refuse();
+    const fdStat = fs.fstatSync(fd, { bigint: true });
+    if (key(fdStat) !== k) refuse();
+    const lockStat = readFileStat(lockFile);
     const buf = fs.readFileSync(fd);
     const complete = buf.lastIndexOf(10) + 1;
-    const ledger: Ledger = { rows: new Map(), checksum: digest(partition, physical, fileKey(lockFile), k), bytes: buf.length, complete };
+    const legacySeed = digest(partition, physical, key(lockStat), k);
+    const stableSeed = process.platform === 'win32'
+      ? legacySeed
+      : digest(partition, stablePhysical, restartStableIdentity(lockStat), restartStableIdentity(fdStat));
+    const parsedLines: Array<[RegionalReceipt, string]> = [];
     for (const line of buf.subarray(0, complete).toString('utf8').split('\n').slice(0, -1)) {
       let parsed: unknown;
       try { parsed = JSON.parse(line); } catch { refuse(); }
       if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[1] !== 'string' || !validReceipt(parsed[0])) refuse();
-      const [row, checksum] = parsed as [RegionalReceipt, string];
-      if (checksum !== digest(ledger.checksum, JSON.stringify(row))) refuse();
-      assertLedgerStep(ledger.last, row, ledger.rows);
-      ledger.checksum = checksum; ledger.last = Object.freeze(row); ledger.rows.set(row.operationId, row);
+      parsedLines.push(parsed as [RegionalReceipt, string]);
     }
+    const verify = (seed: string): Ledger | null => {
+      const ledger: Ledger = { rows: new Map(), checksum: seed, bytes: buf.length, complete };
+      for (const [row, checksum] of parsedLines) {
+        if (checksum !== digest(ledger.checksum, JSON.stringify(row))) return null;
+        assertLedgerStep(ledger.last, row, ledger.rows);
+        ledger.checksum = checksum; ledger.last = Object.freeze(row); ledger.rows.set(row.operationId, row);
+      }
+      return ledger;
+    };
+    const ledger = verify(stableSeed) ?? (stableSeed !== legacySeed && parsedLines.length > 0 ? verify(legacySeed) : null);
+    if (!ledger) refuse();
     journalKey(); return ledger;
   }
   function requestIdentity(control: RegionalControl, op: string) {
