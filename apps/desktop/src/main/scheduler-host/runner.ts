@@ -640,7 +640,11 @@ export interface SchedulerRunnerRuntime {
   beginCindyGroupDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>):
     Promise<{
       hasTarget: boolean;
-      finish(text: string, silent?: boolean): Promise<string | { needsConfirmation: true } | undefined>;
+      finish(
+        text: string,
+        silent?: boolean,
+        turn?: import('../maker-ipc/chatServerGroupAttachmentsCore.js').ScheduledGroupTurnContext,
+      ): Promise<string | { needsConfirmation: true } | undefined>;
       advanceHostScheduleUpdate?(previous: Schedule, next: Schedule): Promise<void>;
     } | undefined>;
   didSystemSuspendSince?(sinceMs: number): boolean | undefined;
@@ -3731,6 +3735,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
           this.runtime.noteSilentStopUserSend(session.id);
           try {
             acceptedMessageClientId = randomUUID();
+            holder.groupDeliveryTurn = {
+              inputClientId: acceptedMessageClientId,
+              workingDir: session.workDir ?? null,
+              turnStartedAt: Date.now(),
+            };
             await this.runtime.createMessage(session.id, {
               clientId: acceptedMessageClientId,
               role: 'user',
@@ -4844,6 +4853,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       return this.settleDuplicateQueuedFire(schedule, ctx, sessionId);
     }
     const { clientId } = enqueueResult;
+    holder.groupDeliveryTurn = {
+      inputClientId: clientId,
+      workingDir: this.deps.maker.getSession(sessionId)?.workDir ?? null,
+      turnStartedAt: Date.now(),
+    };
     const stopWaitingForRecovery = sq.onAutoResumeFailed?.(sessionId, ctx.runId, (error) => {
       if (!dispatched) failDispatch(new Error(formatAutoResumeFailure(error || pendingRecoveryFailure)));
     });
@@ -5587,7 +5601,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     let groupNeedsConfirmation = false;
     if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && holder.cindyGroupDelivery) {
-      const outcome = await holder.cindyGroupDelivery.finish(deliveryText, silent);
+      const turnWorkingDir = holder.groupDeliveryTurn?.workingDir
+        ?? this.deps.maker.getSession(sessionId)?.workDir
+        ?? (await this.runtime.getSessionRowSnapshot(sessionId).catch(() => null))?.workingDir
+        ?? null;
+      const outcome = await holder.cindyGroupDelivery.finish(deliveryText, silent, {
+        sessionId,
+        workingDir: turnWorkingDir,
+        ...(holder.groupDeliveryTurn?.inputClientId ? { inputClientId: holder.groupDeliveryTurn.inputClientId } : {}),
+        turnStartedAt: holder.groupDeliveryTurn?.turnStartedAt ?? ctx.firedAt,
+      });
       if (typeof outcome === 'string') runError = [runError, outcome].filter(Boolean).join('\n');
       else groupNeedsConfirmation = outcome?.needsConfirmation === true;
     }
@@ -6287,6 +6310,7 @@ interface EphemeralSessionHolder {
   feishuDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>>>;
   closeGroupOutput?: () => void;
   cindyGroupDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginCindyGroupDelivery']>>>;
+  groupDeliveryTurn?: { inputClientId?: string; workingDir?: string | null; turnStartedAt?: number };
   assertOwner?: () => void;
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;
   modelGroupStart?: string;
