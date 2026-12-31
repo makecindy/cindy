@@ -756,12 +756,10 @@ test('once the desktop app signs Cindy out of the main ChatGPT account, nothing 
   assert.deepEqual(f.launchedAs(), [SECOND, SECOND, SECOND]);
 });
 
-for (const [name, id, result] of [
-  ['an account', 'account-task', 'keeps the old task on that account'],
-  ['an API key', 'key-task', 'lets the old task start on another account of the same connection, but not resume'],
-  ['an API key recorded by an older version', 'legacy-task', 'never moves the old task to the main account, but it can be given another one'],
+for (const [name, id, onItsKey] of [
+  ['an account', 'account-task', false], ['an API key', 'key-task', true], ['an API key recorded by an older version', 'legacy-task', true],
 ] as const) {
-  test(`deleting a connection that ${name} was merged into ${result}`, unix, async t => {
+  test(`deleting a connection that ${name} was merged into never moves the old task to the main account, but it can be given another one`, unix, async t => {
     const f = await fixture(t);
     const work = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
     await placeSubscriptionAccount('openai', SECOND, 'merged');
@@ -772,16 +770,51 @@ for (const [name, id, result] of [
 
     await detachRemovedProviders(providerId => providerId === 'merged', () => {});
 
-    if (id === 'account-task') await f.runTask(id, work);
-    else {
-      for (const extra of id === 'key-task' ? [{ resumeSessionId: THREAD }] : [{}, { resumeSessionId: THREAD }])
+    if (onItsKey) {
+      for (const extra of [{}, { resumeSessionId: THREAD }])
         await assert.rejects(f.runTask(id, 'openai', extra), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
-      if (id === 'legacy-task') await writeAccountBindings([`task:${id}`], 'openai', THIRD);
+      await writeAccountBindings([`task:${id}`], 'openai', THIRD);
       await f.runTask(id, 'openai');
-    }
-    assert.deepEqual([f.launchedAs(), f.sentAs()], [[{ 'account-task': SECOND, 'key-task': MAIN, 'legacy-task': THIRD }[id]], []]);
+    } else await f.runTask(id, work);
+    assert.deepEqual([f.launchedAs(), f.sentAs()], [[onItsKey ? THIRD : SECOND], []]);
   });
 }
+
+for (const choice of ['another connection', 'an account of the same connection'] as const) {
+  test(`a conversation whose API key was deleted sends nothing until its user picks ${choice}`, unix, async t => {
+    const f = await fixture(t);
+    const work = await createSubscriptionProvider('openai', THIRD, 'Work', () => 'aaaaaaaa');
+    await f.startedTask('task', 'openai');
+    await saveApiKeyPoolMembers('openai', [{ connectionId: 'my-key' }], () => {});
+    await writeAccountBindings(['task:task'], 'openai', apiKeyMemberForConnection('my-key')!.id, 'openai');
+    await detachRemovedProviders(providerId => providerId === 'my-key', () => {});
+
+    for (let attempt = 0; attempt < 2; attempt++) await assert.rejects(f.sendNext('task'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    assert.deepEqual([f.launchedAs(), (await f.taskRow('task')).providerId], [[MAIN], 'openai']);
+
+    if (choice === 'another connection') await f.chooseConnection('task', work);
+    else await f.routeTo('task', { providerId: 'openai', accountId: SECOND }, true);
+    await f.sendNext('task');
+    assert.deepEqual(f.launchedAs(), [MAIN, choice === 'another connection' ? THIRD : SECOND]);
+  });
+}
+
+test('a message sent after its API key was deleted stays unanswered, and is answered once its user picks another account', unix, async t => {
+  const f = await fixture(t);
+  const chat = await f.chat('task', 'openai');
+  assert.equal(await chat.say('first'), null);
+  await saveApiKeyPoolMembers('openai', [{ connectionId: 'my-key' }], () => {});
+  await writeAccountBindings(['task:task'], 'openai', apiKeyMemberForConnection('my-key')!.id, 'openai');
+  await detachRemovedProviders(providerId => providerId === 'my-key', () => {});
+
+  assert.match(await chat.say('question') ?? '', /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+  assert.deepEqual([f.launchedAs(), f.calls('reply').length], [[MAIN], 1]);
+
+  await f.routeTo('task', { providerId: 'openai', accountId: SECOND }, true);
+  assert.equal(await chat.retry(), null);
+  assert.deepEqual([f.launchedAs(), f.calls('reply').length], [[MAIN, SECOND], 2]);
+  assert.deepEqual(await chat.said(), ['first', 'question']);
+});
 
 for (const [name, from, to] of [['to a separately added ChatGPT account', MAIN, SECOND], ['back to the main ChatGPT account', SECOND, MAIN]] as const) {
   test(`switching a Codex task in progress ${name} starts a new thread on the chosen account`, unix, async t => {

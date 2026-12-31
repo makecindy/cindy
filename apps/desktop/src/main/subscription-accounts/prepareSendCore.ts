@@ -14,6 +14,7 @@ export interface PrepareAccountSendDeps {
   resolveCodexHistoryHome?(threadId: string): Promise<string | undefined>;
   rebuild(id: string, assertCurrent: () => void): Promise<void>;
   moveRoute?(id: string, providerId: string, assertCurrent: () => void, fromProviderId: string): Promise<void>;
+  assertReplaceable?(accountId: string): void;
 }
 
 async function prepareCodexSourceReselection(
@@ -106,6 +107,7 @@ export async function prepareSubscriptionAccountForSend(
   const original = pool.accounts.find(account => account.id === task.accountId)
     ?? (provider === 'openai' ? apiKeyPoolMember(task.accountId) : undefined);
   if (original && !original.paused) return false;
+  deps.assertReplaceable?.(task.accountId);
   if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
   const orphan = row?.agentKind === 'codex' && row.providerId === 'openai' && task.providerId === 'openai'
     && runtime.isOrphanedCodexAccount(sessionId, task.accountId);

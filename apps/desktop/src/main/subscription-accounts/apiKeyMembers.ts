@@ -79,6 +79,9 @@ function keyAccountId(connectionId: string): string {
   return `cindy-${hash.slice(0, 12)}-${hash.slice(12, 48)}`;
 }
 
+export const isRemovedApiKeyAccount = (id: string): boolean =>
+  /^cindy-[a-f0-9]{12}-[a-f0-9]{36}$/.test(id) && !apiKeyPoolMember(id);
+
 function read(): MembershipFile {
   store.invalidateIfChanged();
   return store.read();

@@ -207,6 +207,10 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const modelIds = account().models ?? ['${CODEX_MODEL}', '${CODEX_MODEL_ALT}'];
   const thread = { thread: { id: threadId }, model: '${CODEX_MODEL}', modelProvider: 'openai', cwd: process.cwd() };
   const window = usedPercent => ({ usedPercent, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 });
+  if (method === 'account/rateLimits/read' && account().usedPercent === null) {
+    send({ id, error: { code: -32603, message: 'failed to fetch codex rate limits' } });
+    return;
+  }
   send({ id, result: {
     initialize: { userAgent: 'fixture/0.156.0', codexHome: home, platformOs: process.platform },
     'account/login/start': { type: 'chatgptAuthTokens' },
@@ -225,7 +229,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 `;
 
 interface FakeClaudeAccount { signedIn?: boolean; broken?: boolean; usedPercent?: number | null }
-interface FakeCodexAccount { signedIn?: boolean; usedPercent?: number; models?: string[] }
+interface FakeCodexAccount { signedIn?: boolean; usedPercent?: number | null; models?: string[] }
 
 async function createJointFixture(
   context: TestContext,
@@ -1017,36 +1021,39 @@ test('5b. a group task whose extra account is paused, signed out or removed goes
   }
 });
 
-test('5c. a Claude task whose account is down to the kept-back quota, or cannot show its quota, sends nothing until another account has enough, then goes on there with its conversation', unix, async t => {
-  for (const [reason, usedPercent, refusal] of [['at the reserve', 96, /belowReserve|REMOTE_AGENT_GROUP_UNAVAILABLE/], ['quota unreadable', null, /quotaUnreadable/]] as const) {
-    for (const chosenByUser of [false, true]) {
-      await t.test(`${reason}, account chosen by ${chosenByUser ? 'the user' : 'Cindy'}`, async st => {
-        const f = await createJointFixture(st, { claude: { default: { usedPercent: 10 }, [SECOND]: { usedPercent }, [THIRD]: { usedPercent: 97 } } });
-        const id = 'grp-reserve-claude';
-        const send = (text: string) => f.sendGroupTurn(id, 'claude-code', 'anthropic', CLAUDE_MODEL, text);
-        await f.registerGroup('anthropic');
-        await openOnly('anthropic', SECOND, THIRD);
-        await writeAccountBindings([`task:${id}`], 'anthropic', SECOND);
-        await f.createSessionRow(id, 'claude-code', 'anthropic', CLAUDE_MODEL);
-        assert.equal((await send('before the reserve')).terminal?.type, 'done');
-        await f.recordPersistedHistory(id, f.graph.maker.getSession(id)!.sdkSessionId!);
+test('5c. a task whose account is down to the kept-back quota, or cannot show its quota, sends nothing until another account has enough, then goes on there with its conversation', unix, async t => {
+  for (const [kind, agentKind, model, refusals] of [
+    ['anthropic', 'claude-code', CLAUDE_MODEL, [/belowReserve|REMOTE_AGENT_GROUP_UNAVAILABLE/, /quotaUnreadable/]],
+    ['openai', 'codex', CODEX_MODEL, [/belowReserve|REMOTE_AGENT_GROUP_UNAVAILABLE/, /belowReserve|quotaUnreadable|REMOTE_AGENT_GROUP_UNAVAILABLE/]],
+  ] as const) for (const [index, usedPercent] of [96, null].entries()) for (const chosenByUser of [false, true]) {
+    await t.test(`${agentKind}: ${usedPercent === null ? 'quota unreadable' : 'at the reserve'}, account chosen by ${chosenByUser ? 'the user' : 'Cindy'}`, async st => {
+      const refusal = refusals[index]!;
+      const f = await createJointFixture(st, { [kind === 'openai' ? 'codex' : 'claude']: {
+        default: { usedPercent: 10 }, [SECOND]: { usedPercent }, [THIRD]: { usedPercent: 97 } } });
+      const id = `grp-reserve-${agentKind}`;
+      const send = (text: string) => f.sendGroupTurn(id, agentKind, kind, model, text);
+      await f.registerGroup(kind);
+      await openOnly(kind, SECOND, THIRD);
+      await writeAccountBindings([`task:${id}`], kind, SECOND);
+      await f.createSessionRow(id, agentKind, kind, model);
+      assert.equal((await send('before the reserve')).terminal?.type, 'done');
+      await f.recordPersistedHistory(id, f.graph.maker.getSession(id)!.sdkSessionId!);
 
-        const candidate = { agentKind: 'cc' as const, providerId: 'anthropic', model: CLAUDE_MODEL, accountId: SECOND };
-        writeModelGroupsConfig({ autoReservePercent: { [autoRouteIdForProviderReserve('anthropic')!]: 5 },
-          routes: chosenByUser ? [{ id: 'mine', name: 'Mine', strategy: 'order', reservePercent: 5, candidates: [candidate] }] : [] });
-        if (chosenByUser) assert.equal(bindModelGroupSession(id, { type: 'route', id: 'mine' }, modelGroupCandidateKey(candidate)), true);
-        const refused = await send('nowhere to go');
-        assert.match(JSON.stringify(refused.terminal), refusal);
-        assert.deepEqual([f.receivedBy('nowhere to go'), readAccountBinding(`task:${id}`, 'anthropic')?.accountId], [[], SECOND]);
+      const candidate = { agentKind: agentKind === 'codex' ? 'codex' as const : 'cc' as const, providerId: kind, model, accountId: SECOND };
+      writeModelGroupsConfig({ autoReservePercent: { [autoRouteIdForProviderReserve(kind)!]: 5 },
+        routes: chosenByUser ? [{ id: 'mine', name: 'Mine', strategy: 'order', reservePercent: 5, candidates: [candidate] }] : [] });
+      if (chosenByUser) assert.equal(bindModelGroupSession(id, { type: 'route', id: 'mine' }, modelGroupCandidateKey(candidate)), true);
+      const refused = await send('nowhere to go');
+      assert.match(JSON.stringify(refused), refusal);
+      assert.deepEqual([f.receivedBy('nowhere to go'), readAccountBinding(`task:${id}`, kind)?.accountId], [[], SECOND]);
 
-        await openOnly('anthropic', 'default', SECOND, THIRD);
-        const after = await send('one has enough');
-        if (chosenByUser) assert.match(JSON.stringify(after.terminal), refusal);
-        else assert.equal(after.terminal?.type, 'done', JSON.stringify(after.terminal));
-        assert.deepEqual([f.receivedBy('one has enough'), readAccountBinding(`task:${id}`, 'anthropic')?.accountId],
-          chosenByUser ? [[], SECOND] : [[[MAIN, 'with the conversation']], 'default']);
-      });
-    }
+      await openOnly(kind, 'default', SECOND, THIRD);
+      const after = await send('one has enough');
+      if (chosenByUser) assert.match(JSON.stringify(after), refusal);
+      else assert.equal(after.terminal?.type, 'done', JSON.stringify(after.terminal));
+      assert.deepEqual([f.receivedBy('one has enough'), readAccountBinding(`task:${id}`, kind)?.accountId],
+        chosenByUser ? [[], SECOND] : [[[MAIN, 'with the conversation']], 'default']);
+    });
   }
 });
 
@@ -1179,7 +1186,7 @@ test('7. unbound primary account (#26730) is never picked or launched as fallbac
   assert.equal(readAccountBinding('task:grp-claude-unbound-skip', 'anthropic')?.accountId, SECOND);
 });
 
-test('8. deleted API key connection (#26830) refuses bound tasks while its connection has no account open, and moves them once one is', unix, async t => {
+test('8. deleted API key connection (#26830) refuses bound tasks without primary fallback and succeeds after switching to a valid account', unix, async t => {
   const f = await createJointFixture(t);
   await createCustomProvider({
     id: 'merged-key',
@@ -1200,7 +1207,6 @@ test('8. deleted API key connection (#26830) refuses bound tasks while its conne
   );
   const deletedKeyMemberId = apiKeyMemberForConnection('merged-key')!.id;
   await writeAccountBindings(['task:grp-deleted-apikey'], 'openai', deletedKeyMemberId, 'merged-key');
-  await writeAccountBindings(['task:grp-deleted-apikey-moves'], 'openai', deletedKeyMemberId, 'merged-key');
 
   await detachRemovedProviders(providerId => providerId === 'merged-key', () => {});
   await deleteCustomProvider('merged-key');
@@ -1211,21 +1217,19 @@ test('8. deleted API key connection (#26830) refuses bound tasks while its conne
   await f.config.list();
   await f.registerGroup(work3);
 
-  await openOnly('openai');
   await f.createSessionRow('grp-deleted-apikey', 'codex', 'openai', CODEX_MODEL);
   const directRefused = await f.sendGroupTurn('grp-deleted-apikey', 'codex', 'openai', CODEX_MODEL, 'deleted api key binding');
   assert.equal(directRefused.terminal?.type ?? 'rejected', directRefused.terminal ? 'error' : 'rejected',
     `test8 directRefused=${JSON.stringify(directRefused.terminal)}`);
-  assert.match(JSON.stringify(directRefused), /REMOTE_AGENT_GROUP_UNAVAILABLE/);
+  assert.match(JSON.stringify(directRefused), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/i);
 
   await f.createSessionRow('grp-deleted-legacy-key', 'codex', 'openai', CODEX_MODEL);
   const legacyRefused = await f.sendGroupTurn('grp-deleted-legacy-key', 'codex', 'openai', CODEX_MODEL, 'deleted legacy api key binding');
   assert.equal(legacyRefused.terminal?.type ?? 'rejected', legacyRefused.terminal ? 'error' : 'rejected',
     `test8 legacyRefused=${JSON.stringify(legacyRefused.terminal)}`);
-  assert.match(JSON.stringify(legacyRefused), /REMOTE_AGENT_GROUP_UNAVAILABLE/);
+  assert.match(JSON.stringify(legacyRefused), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/i);
   assert.deepEqual(f.codexLaunchedAccounts(), [], 'deleted API key bindings must never fall back to primary ChatGPT account');
 
-  await openOnly('openai', 'default', SECOND, THIRD);
   await writeAccountBindings(['task:grp-deleted-apikey'], 'openai', THIRD);
   await f.groupStore.storage.bindings.writeProviderGroupBinding('grp-deleted-apikey', null);
   const directRecovered = await f.sendGroupTurn('grp-deleted-apikey', 'codex', 'openai', CODEX_MODEL, 'recovered on third account');
@@ -1240,12 +1244,6 @@ test('8. deleted API key connection (#26830) refuses bound tasks while its conne
   assert.deepEqual(f.codexLaunchedAccounts(), [THIRD, THIRD], 'recovered tasks must run on the selected extra account with zero primary launches');
   assert.equal(f.codexLaunches()[0]!.home, f.codexDirOf(THIRD));
   assert.equal(f.codexLaunches()[1]!.home, f.codexDirOf(THIRD));
-
-  await openOnly('openai', 'default');
-  await f.createSessionRow('grp-deleted-apikey-moves', 'codex', 'openai', CODEX_MODEL);
-  const moved = await f.sendGroupTurn('grp-deleted-apikey-moves', 'codex', 'openai', CODEX_MODEL, 'the key is gone');
-  assert.equal(moved.terminal?.type, 'done', JSON.stringify(moved.terminal));
-  assert.deepEqual(f.receivedBy('the key is gone').map(([account]) => account), [MAIN]);
 });
 
 test('9. #26606 production group-storage wiring refuses deleted custom providers, admits configured groups and active bindings, and routes mixed pools without primary fallback', unix, async t => {
