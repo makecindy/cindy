@@ -6,7 +6,7 @@ import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/m
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { buildMobileToolInputDetail, MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
-import { observeUnlistedSideChats } from '@/session/runningSideChats';
+import { observeDeviceSideChats, observeUnlistedSideChats } from '@/session/runningSideChats';
 import { runningSideChatIds, countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { goalStartId } from '@/session/sessionStarting';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
@@ -144,6 +144,25 @@ it('resolves running side chats omitted by the home list in one device read and 
     remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'late', phase: 'running' });
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
     expect(remoteSessionStore.getSessionDeviceId('late')).toBeUndefined();
+  } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
+});
+
+it('discovers running side chats only for the foreground project device and stops on blur', async () => {
+  remoteSessionStore.clear();
+  setMobileAuthOwner('user-1');
+  remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('main')]);
+  const child = session('side', { source: 'side-chat', parentSessionId: 'main' });
+  const invoke = vi.fn().mockResolvedValue([child]);
+  remoteSessionStore.applySessionActivity('dev-2', { sessionId: 'other', phase: 'running' });
+  const off = observeDeviceSideChats(invoke, 'dev-1');
+  try {
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'side', phase: 'running' });
+    await vi.waitFor(() => expect(runningSideChatIds('dev-1', 'main')).toEqual(['side']));
+    off();
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'late', phase: 'running' });
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:sessions:get-many', [['side']]);
   } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
 });
 

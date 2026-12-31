@@ -10,6 +10,10 @@ function sameDevice(left: string, right: string): boolean {
   return !!canonicalLeft && canonicalLeft === remoteSessionStore.resolveCanonicalDeviceId(right);
 }
 
+export function observeDeviceSideChats(invoke: RemoteInvoke, deviceId: string) {
+  return observeUnlistedSideChats(invoke, id => sameDevice(id, deviceId));
+}
+
 export function observeUnlistedSideChats(invoke: RemoteInvoke, isTarget: (id: string) => boolean) {
   let active = true;
   let requested = new Map<string, string>();

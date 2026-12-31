@@ -4852,20 +4852,33 @@ export const remoteSessionStore = {
   ): boolean {
     const shard = shards.get(deviceId);
     if (!shard || shard.pages !== expected) return false;
-    const ids = new Set(shard.sessions.map(row => row.id));
-    const additions: RemoteSession[] = [];
+    const indexes = new Map(shard.sessions.map((row, index) => [row.id, index]));
+    const seen = new Set<string>();
     const epochs = shard.sideChatCountEpochs ?? new Map<string, number>();
+    let next: RemoteSession[] | undefined;
     for (const row of rows) {
-      if (ids.has(row.id) || sessionPendingWrites.pendingFields(row.id).length) continue;
-      ids.add(row.id);
-      additions.push(reconcileTaskPageSideChatCount(
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      const index = indexes.get(row.id);
+      if (index !== undefined) {
+        const local = shard.sessions[index];
+        const { sideChatCount } = reconcileTaskPageSideChatCount(deviceId, row, local, sideChatCountOrder, epochs);
+        if (sideChatCount !== local.sideChatCount) {
+          next ??= [...shard.sessions];
+          next[index] = { ...local, sideChatCount };
+        }
+        continue;
+      }
+      if (sessionPendingWrites.pendingFields(row.id).length) continue;
+      next ??= [...shard.sessions];
+      next.push(reconcileTaskPageSideChatCount(
         deviceId, stamp(row, deviceId, shard.deviceName), undefined, sideChatCountOrder, epochs,
       ));
     }
     if (epochs.size) shard.sideChatCountEpochs = epochs;
     shard.pages = pages;
-    if (additions.length) {
-      shard.sessions = [...shard.sessions, ...additions];
+    if (next) {
+      shard.sessions = next;
       sessionCatalogNotifyPending = true;
       recomputeSessions();
     } else {

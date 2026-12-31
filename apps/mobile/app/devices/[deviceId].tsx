@@ -1,6 +1,8 @@
 import { useOrcaQuestionRows } from '@/session/useOrcaQuestionRows';
 import { TaskSnoozeSheet } from '@/session/TaskSnoozeSheet';
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
+import { observeDeviceSideChats } from '@/session/runningSideChats';
 import { readHomeSessionList } from '@/session/homeDeviceSync';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
 import { EarlierTasksFooter } from '@/session/EarlierTasksFooter';
@@ -8,7 +10,7 @@ import { firstRemoteTaskPage, type RemoteTaskPages } from '@/session/remoteTaskP
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { Redirect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSharedValue } from 'react-native-reanimated';
 import {
   AppState,
@@ -185,7 +187,13 @@ function DeviceDetailScreenContent() {
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const { width: screenWidth } = useWindowDimensions();
-  const { connectionIssue, getPresenceAvailability, getSubscriptionIdentity, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const { connectionEpoch, connectionIssue, getPresenceAvailability, getSubscriptionIdentity, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const ownerGeneration = useSyncExternalStore(subscribeMobileAuthOwner, getMobileAuthOwner).generation;
+  const relayGeneration = useSyncExternalStore(subscribeSelfHostedRelayRoute, getSelfHostedRelayRouteGeneration);
+  useEffect(() => {
+    if (!screenFocused || !appStateActive || !deviceId || status !== 'online') return;
+    return observeDeviceSideChats(invoke, deviceId);
+  }, [screenFocused, appStateActive, deviceId, status, invoke, connectionEpoch, ownerGeneration, relayGeneration]);
   const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const scheduleEventSnapshot = useRemoteScheduleEventSnapshot(deviceId);
