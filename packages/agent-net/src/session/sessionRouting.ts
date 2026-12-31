@@ -2,7 +2,7 @@ import {
   DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   DeviceLinkError, DeviceLinkUnsentInvokeError, OutboundOpenings, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isLatestHistoryRead, isScopedPeer,
-  type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type DeviceLinkPeerTransportReset, type Envelope, type InvokePayload, type LinkClosePayload,
+  type CloseLinkOptions, type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type DeviceLinkPeerTransportReset, type Envelope, type InvokePayload, type LinkClosePayload,
 } from '@cindy/device-link';
 import { readWithLinkRecovery, readWithSessionRecovery } from './focusedHistoryRead.js';
 import { isSessionUnlinkedPushChannel, type AgentNetSessionLinks } from './sessionLinks.js';
@@ -398,9 +398,9 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         }
       }
     }),
-    closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound', requestId?: string) => {
+    closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound', requestId?: string, options?: CloseLinkOptions) => {
       if (direction !== 'inbound') {
-        openings.cancel(dst, reason);
+        if (!options?.keepUnsentOpenings) openings.cancel(dst, reason);
         targetOutboundPeers.delete(dst);
         targetReturnStalled.delete(dst);
         silentHistoryStreams.delete(dst);
@@ -409,12 +409,13 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       const session = direction === 'inbound' ? links.ownsInbound(dst) : links.ownsOutbound(dst) || links.needsLinkRecovery(dst);
       if (session) {
         links.closeLink(dst, reason, direction);
-        if (direction !== 'inbound' && (target.isLinkReady(dst) || target.needsLinkRecovery(dst) || target.hasOutboundControl?.(dst))) {
-          target.closeLink(dst, reason, direction, requestId);
+        if (direction !== 'inbound' && (target.isLinkReady(dst) || target.needsLinkRecovery(dst)
+          || (!options?.keepUnsentOpenings && target.hasOutboundControl?.(dst)))) {
+          target.closeLink(dst, reason, direction, requestId, options);
         } else if (direction === 'inbound' && reason !== 'transport-timeout') {
           target.retireInboundPendingFrames?.(dst);
         }
-      } else target.closeLink(dst, reason, direction, requestId);
+      } else target.closeLink(dst, reason, direction, requestId, options);
     },
     invoke,
     canCancelInvokeBeforeWrite,

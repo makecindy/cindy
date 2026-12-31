@@ -35,7 +35,7 @@ import { isProviderSharePeer, parseProviderSharePeer } from './providerSharePeer
 import { isSharedTaskPeer, parseSharedTaskPeer } from './sharedTaskPeer.js';
 import { isDeviceSharePeer, parseDeviceSharePeer } from './deviceSharePeer.js';
 import { DEVICE_SHARE_CHANNEL, DEVICE_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY, ROUTED_KINDS, SHARED_TASK_RELAY_CAPABILITY } from '@cindy/device-link-protocol';
-import { LinkClosedLocallyError, OutboundOpenings } from './outboundOpenings.js';
+import { OutboundOpenings } from './outboundOpenings.js';
 import { PeerOfflineGate } from './peerOfflineGate.js';
 import {
   requestSessionTagCatalog,
@@ -848,6 +848,10 @@ export interface OpenLinkOptions {
   preSendAsync?: () => Promise<void>;
   beforeDispatch?: () => void;
   watchRecovery?: WatchLinkRecovery;
+}
+
+export interface CloseLinkOptions {
+  keepUnsentOpenings?: boolean;
 }
 
 export class DeviceLinkClient {
@@ -2099,10 +2103,11 @@ export class DeviceLinkClient {
     reason: LinkCloseReason,
     direction?: 'outbound' | 'inbound',
     _requestId?: string,
+    options?: CloseLinkOptions,
   ): void {
     const opened = this.openings.has(dst) || this.peerTransport.get(dst)?.linkOpenedOutbound === true
       || this.recentOutboundLinkOpens.has(dst);
-    if (direction !== 'inbound') this.openings.cancel(dst, reason);
+    if (direction !== 'inbound' && !options?.keepUnsentOpenings) this.openings.cancel(dst, reason);
     const answeringPeer = this.pendingInboundLinkOffers.has(dst)
       && (opened ? direction !== 'inbound' && reason === 'user' : direction === 'outbound');
     const peer = answeringPeer ? this.getPeerTransport(dst) : this.peerTransport.get(dst);
@@ -2132,7 +2137,11 @@ export class DeviceLinkClient {
       this.listingReadCoalescer.cancelPeer(dst, localCloseError);
       this.retiredReadInvokes.clear(dst);
       this.cancelRelayQueuedControl(dst);
-      this.rejectPendingLinkOpen(dst, () => new LinkClosedLocallyError(dst, `control link closed locally (${reason})`));
+      this.rejectPendingLinkOpen(
+        dst,
+        'LINK_NOT_OPEN',
+        `control link closed locally (${reason})`,
+      );
       if (peer) {
         this.supersededInboundPeers.delete(dst);
         this.markPeerLinkDown(peer, 'local-close');
@@ -2162,7 +2171,7 @@ export class DeviceLinkClient {
     this.retiredReadInvokes.clear(dst);
     this.invokeScheduler.cancel(dst, new DeviceLinkError('NOT_CONNECTED', message));
     this.cancelRelayQueuedControl(dst, true);
-    this.rejectPendingLinkOpen(dst, () => new LinkClosedLocallyError(dst, message));
+    this.rejectPendingLinkOpen(dst, 'LINK_NOT_OPEN', message);
     for (const [id, pending] of this.pending) {
       if (pending.dst !== dst || pending.expectKind !== 'invoke-result') continue;
       this.pending.delete(id);
@@ -3083,8 +3092,7 @@ export class DeviceLinkClient {
           detachCancel();
           clearTimeout(timer);
           clearLinkOpenRetry();
-          const failure = err instanceof LinkClosedLocallyError
-            ? new LinkClosedLocallyError(err.dst, err.message) : new DeviceLinkError(err.code, err.message);
+          const failure = new DeviceLinkError(err.code, err.message);
           failure.inFlight = firstWriteAt !== undefined;
           logFinished('error', failure);
           reject(failure);
@@ -4615,7 +4623,8 @@ export class DeviceLinkClient {
           }
           this.pendingInboundLinkOffers.delete(env.src);
           const toggleOffDisabled = close?.reason === 'toggle-off' && !isScopedPeer(env.src);
-          this.rejectPendingLinkOpen(env.src, () => new DeviceLinkError(
+          this.rejectPendingLinkOpen(
+            env.src,
             close?.reason === 'revoked'
               ? 'ACCESS_REVOKED'
               : toggleOffDisabled
@@ -4626,7 +4635,7 @@ export class DeviceLinkClient {
               : toggleOffDisabled
                 ? 'remote control disabled on target device'
                 : 'control link closed by peer',
-          ));
+          );
           const peer = this.getPeerTransport(env.src);
           peer.linkAcceptedInbound = false;
           this.markPeerLinkDown(peer, 'peer-close');
@@ -6617,7 +6626,7 @@ export class DeviceLinkClient {
       if (env.id) this.settleOutboundRouteAttemptsForId(dst, env.id);
       if (pending && env.id && this.pending.get(env.id) === pending) {
         this.pending.delete(env.id);
-        pending.reject(new LinkClosedLocallyError(dst, 'control link closed before socket write'));
+        pending.reject(new DeviceLinkError('LINK_NOT_OPEN', 'control link closed before socket write'));
       }
     }
   }
@@ -8670,13 +8679,14 @@ export class DeviceLinkClient {
 
   private rejectPendingLinkOpen(
     dst: string,
-    createError: () => DeviceLinkError,
+    code: 'LINK_NOT_OPEN' | 'ACCESS_REVOKED' | 'REMOTE_DISABLED',
+    message: string,
   ): void {
     for (const [id, pending] of this.pending) {
       if (pending.expectKind !== 'link-accept' || pending.dst !== dst) continue;
       this.pending.delete(id);
       this.settleOutboundRouteAttemptsForId(dst, id);
-      pending.reject(createError());
+      pending.reject(new DeviceLinkError(code, message));
     }
   }
 

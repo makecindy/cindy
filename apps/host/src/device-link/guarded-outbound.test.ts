@@ -37,11 +37,12 @@ const CATALOG = { providers: [] };
 const SHARE_A = providerShareHostPeer('share-a', 'desk');
 const SHARE_B = providerShareHostPeer('share-b', 'desk');
 const IDENTITIES: Record<string, string> = {
-  host: 'host', desk: 'desk', old: 'old', odd: 'odd', next: 'next', ready: 'ready', d1: 'd1', d2: 'd2', d3: 'd3', d4: 'd4',
+  host: 'host', desk: 'desk', old: 'old', odd: 'odd', next: 'next', ready: 'ready', plain: 'plain', d1: 'd1', d2: 'd2', d3: 'd3', d4: 'd4',
   'share-a': SHARE_A, 'share-b': SHARE_B, 'share-c': providerShareHostPeer('share-c', 'desk'),
   guest: providerShareGuestPeer('share-a', 'member', 'desk'),
 };
 const ACCEPT_CAPS: Record<string, unknown> = {
+  plain: [],
   old: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
   odd: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, { name: DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1 }],
   next: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, 'agent-status-binary-only-v2'],
@@ -273,6 +274,15 @@ test('unknown evidence, old ends and malformed capabilities send zero status que
   assert.deepEqual(await f.host.invokeGuardedAgentStatus('ready', 'codex', startRequest().guard), { ok: true, result: CATALOG });
   await f.settle();
   assert.deepEqual(invoked.map(([name, payload]) => [name, payload.channel, payload.args]), [['ready', 'maker:agent:status', ['codex', { binaryOnly: true }]]]);
+});
+
+test('reports an unsupported background link and spares openings that are not sent yet', { timeout: 8_000 }, async t => {
+  const f = await fixture(t, ['plain']);
+  if (!f.trusted) return f.refusesUntrusted();
+  const close = t.mock.method(DeviceLinkClient.prototype, 'closeLink');
+  await assert.rejects(f.catalog('plain'), /UNSUPPORTED_CAPABILITY/);
+  assert.deepEqual(close.mock.calls.map(call => call.arguments), [['plain', 'user', 'outbound', undefined, { keepUnsentOpenings: true }]]);
+  await f.settle();
 });
 
 test('an untrusted profile keeps every Desktop-owned outbound read closed with zero frames', { timeout: 8_000 }, async t => {

@@ -308,23 +308,108 @@ describe('closing a link that is still opening', () => {
     h.client.stop();
   });
 
-  it.each(['waiting for its accept', 'waiting for its send check'] as const)('moves a concurrent attempt still %s to the main connection too', async (stage) => {
+  it('fails a concurrent attempt still waiting for its accept when another attempt moves to the main connection', async () => {
+    const h = await setup();
+    const first = await h.open();
+    const second = await h.open();
+    await h.accept(h.legacy, [V2], 0);
+    expect(second.mock.calls).toEqual([['failed', 'LINK_NOT_OPEN']]);
+    await h.accept(h.primary, [V2]);
+    expect(first.mock.calls).toEqual([['opened', expect.anything()]]);
+    expect(h.kinds(h.primary).filter(kind => kind === 'link-open')).toHaveLength(1);
+    h.client.stop();
+  });
+
+  it('settles a concurrent attempt within its own time limit when the move comes late', async () => {
+    const h = await setup();
+    await h.open();
+    const startedAt = Date.now();
+    const settled = vi.fn();
+    void h.client.openLink(PEER, {}, 1_000).catch(error => settled(error.code, Date.now() - startedAt));
+    await vi.advanceTimersByTimeAsync(990);
+    await h.accept(h.legacy, [V2], 0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(settled.mock.calls[0]![0]).toBe('LINK_NOT_OPEN');
+    expect(settled.mock.calls[0]![1]).toBeLessThanOrEqual(1_000);
+    expect(new Set(h.primary.sent.filter(frame => frame.kind === 'link-open').map(frame => frame.id)).size).toBe(1);
+    h.client.stop();
+  });
+
+  it('lets a concurrent attempt still in its send check continue and moves it on its own accept', async () => {
     const h = await setup();
     let approve = () => {};
     const first = await h.open();
     const second = vi.fn();
-    void h.client.openLink(PEER, {}, undefined, stage === 'waiting for its accept' ? undefined
-      : { preSendAsync: () => new Promise<void>(resolve => { approve = resolve; }) })
-      .then(value => second('opened', value), error => second('failed', error.code));
+    void h.client.openLink(PEER, {}, undefined, { preSendAsync: () => new Promise<void>(resolve => { approve = resolve; }) })
+      .then(() => second('opened'), error => second(error.code));
     await h.tick();
     await h.accept(h.legacy, [V2], 0);
-    for (let i = 0; i < 5; i++) { approve(); await h.tick(); }
-    for (const request of h.primary.sent.filter(frame => frame.kind === 'link-open')) h.primary.push({
-      v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: PEER, payload: { appVersion: '1', allowlistHash: 'main', capabilities: [V2] } });
+    await h.accept(h.primary, [V2]);
+    expect(first.mock.calls).toEqual([['opened', expect.anything()]]);
+    expect(second).not.toHaveBeenCalled();
+    approve();
     await h.tick();
-    expect(first.mock.calls).toEqual([['opened', expect.objectContaining({ allowlistHash: 'main' })]]);
-    expect(second.mock.calls).toEqual([['opened', expect.objectContaining({ allowlistHash: 'main' })]]);
+    expect(h.kinds(h.legacy).filter(kind => kind === 'link-open')).toHaveLength(2);
+    await h.accept(h.legacy, [V2]);
+    for (let i = 0; i < 3; i++) { approve(); await h.tick(); }
+    await h.accept(h.primary, [V2]);
+    expect(second.mock.calls).toEqual([['opened']]);
     h.client.stop();
+  });
+
+  it.each(['main', 'compatibility'] as const)('keeps an attempt still in its send check on the %s connection when a program cleanup asks for it', async (route) => {
+    const h = await setup(route === 'main' ? { probeForPeer: () => false } : { useForPeer: () => true });
+    let approve = () => {};
+    const settled = vi.fn();
+    void h.client.openLink(PEER, {}, undefined, { preSendAsync: () => new Promise<void>(resolve => { approve = resolve; }) })
+      .then(() => settled('opened'), error => settled(error.code));
+    await h.tick();
+    h.client.closeLink(PEER, 'user', 'outbound', undefined, { keepUnsentOpenings: true });
+    approve();
+    await h.tick();
+    await h.accept(route === 'main' ? h.primary : h.legacy);
+    expect(settled.mock.calls).toEqual([['opened']]);
+    h.client.stop();
+  });
+
+  it.each(['during the move', 'after the move'] as const)('cancels a concurrent attempt still in its send check when the user closes %s', async (moment) => {
+    let onMove = () => {};
+    const h = await setup({ openOnPrimary: async (_peer, _payload, _timeout, primary) => { onMove(); return primary(); } });
+    if (moment === 'during the move') onMove = () => h.client.closeLink(PEER, 'user');
+    let approve = () => {};
+    const first = await h.open();
+    const second = vi.fn();
+    void h.client.openLink(PEER, {}, undefined, { preSendAsync: () => new Promise<void>(resolve => { approve = resolve; }) })
+      .then(() => second('opened'), error => second(error.code));
+    await h.tick();
+    await h.accept(h.legacy, [V2], 0);
+    if (moment === 'after the move') h.client.closeLink(PEER, 'user');
+    for (let i = 0; i < 5; i++) { approve(); await h.tick(); }
+    expect(first.mock.calls).toEqual([['failed', 'LINK_NOT_OPEN']]);
+    expect(second.mock.calls).toEqual([['LINK_NOT_OPEN']]);
+    expect(h.kinds(h.legacy).filter(kind => kind === 'link-open')).toHaveLength(1);
+    expect(h.client.hasActiveOutboundLink(PEER)).toBe(false);
+    h.client.stop();
+  });
+
+  it('opens the main connection only once when a timeout cleanup crosses the move', async () => {
+    const primaryOpens: number[] = [];
+    for (let microtasks = 0; microtasks < 12; microtasks++) {
+      const h = await setup();
+      await h.open();
+      const second = await h.open();
+      const request = h.legacy.sent.find(frame => frame.kind === 'link-open')!;
+      h.legacy.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: PEER,
+        payload: { appVersion: '1', allowlistHash: 'unit', capabilities: [V2] } });
+      for (let i = 0; i < microtasks; i++) await Promise.resolve();
+      h.client.legacyConnection()!.closeLink(PEER, 'transport-timeout', 'outbound');
+      await h.tick();
+      expect(second.mock.calls).toEqual([['failed', 'LINK_NOT_OPEN']]);
+      primaryOpens.push(h.kinds(h.primary).filter(kind => kind === 'link-open').length);
+      h.client.stop();
+    }
+    expect(primaryOpens).toEqual(Array.from({ length: 12 }, () => 1));
   });
 
   it.each([
@@ -376,7 +461,7 @@ describe('closing a link that is still opening', () => {
     h.client.stop();
   });
 
-  it('moves a concurrent attempt still queued for the relay challenge to the main connection too', async () => {
+  it('fails a concurrent attempt still queued for the relay challenge when another attempt moves', async () => {
     let challenge: 'ready' | 'needed' = 'ready';
     const session = {};
     const h = await setup({}, () => ({ sign: () => ({ signature: 'unit' }), verify: () => true, peerChallenge: { session, state: () => challenge } }) as never);
@@ -385,11 +470,9 @@ describe('closing a link that is still opening', () => {
     const second = await h.open();
     expect(h.kinds(h.legacy).filter(kind => kind === 'link-open')).toHaveLength(1);
     await h.accept(h.legacy, [V2], 0);
-    for (const request of h.primary.sent.filter(frame => frame.kind === 'link-open')) h.primary.push({
-      v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: PEER, payload: { appVersion: '1', allowlistHash: 'main', capabilities: [V2] } });
-    await h.tick();
-    expect(first.mock.calls).toEqual([['opened', expect.objectContaining({ allowlistHash: 'main' })]]);
-    expect(second.mock.calls).toEqual([['opened', expect.objectContaining({ allowlistHash: 'main' })]]);
+    expect(second.mock.calls).toEqual([['failed', 'LINK_NOT_OPEN']]);
+    await h.accept(h.primary, [V2]);
+    expect(first.mock.calls).toEqual([['opened', expect.anything()]]);
     h.client.stop();
   });
 
@@ -410,7 +493,7 @@ describe('closing a link that is still opening', () => {
     h.client.stop();
   });
 
-  it('routes a moved attempt afresh when the client restarted before its send check finished', async () => {
+  it('routes a kept attempt afresh when the client restarted before its send check finished', async () => {
     const h = await setup({ useForPeer: () => true });
     let approve = () => {};
     await h.open();

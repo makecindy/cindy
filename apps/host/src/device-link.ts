@@ -1210,7 +1210,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     preSend?.();
     assertBackgroundLinkAccepted(accepted, {
       hasOutboundSubscriptions: () => false,
-      closeLink: () => client.closeLink(peer, 'user', 'outbound'),
+      closeLink: () => client.closeLink(peer, 'user', 'outbound', undefined, { keepUnsentOpenings: true }),
     });
     acceptedLinks.record(peer, accepted.capabilities);
   }
