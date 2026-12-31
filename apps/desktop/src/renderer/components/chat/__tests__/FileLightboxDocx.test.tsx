@@ -7,6 +7,7 @@ import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContex
 import { FileLightbox } from '@/components/chat/FileLightbox';
 import { FileChangedBadge } from '@/components/chat/FilePreviewLightboxHost';
 import { Tooltip } from '@/components/ui/tooltip';
+import type { ChatFileFetchOutcome } from '@/lib/remoteFileOpen';
 import {
   __testing as dataOwnerGenerationTesting,
   setDataOwnerGeneration,
@@ -111,9 +112,7 @@ function refreshBadge() {
   return screen.getByRole('button', { name: i18n.t('chat.filePreview.changed') });
 }
 
-type RemoteDownload =
-  | { ok: true; cachePath: string; stale: boolean; size: number }
-  | { ok: false; code: 'FETCH_FAILED' | 'FORBIDDEN' | 'NOT_FOUND'; message?: string };
+type RemoteDownload = ChatFileFetchOutcome;
 
 const REMOTE_WORKDIR = '/remote/work';
 const REMOTE_FILE = '/remote/work/docs/brief.docx';
@@ -723,6 +722,221 @@ it('keeps the stale prompt and recovers a failed remote DOCX download refresh wi
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
   expect(readDocxPreview).toHaveBeenCalledTimes(2);
+});
+
+it('shows the controlled failure on an initial remote DOCX forbidden refresh and recovers on retry', async () => {
+  const cachePath = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  chatFetch
+    .mockResolvedValueOnce({ ok: false, code: 'FORBIDDEN', message: 'synthetic denial' })
+    .mockResolvedValueOnce({ ok: true, cachePath, stale: false, size: 1234 });
+  renderRemoteDocx();
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText(i18n.t('logic.errors.openFileFailed'))).toBeTruthy();
+  expect(screen.getByRole('button', { name: i18n.t('attachmentPreview.retry') })).toBeTruthy();
+  expect(screen.queryByText(i18n.t('chat.remoteFile.staleBadge'))).toBeNull();
+  expect(readFile).not.toHaveBeenCalled();
+  expect(stat).not.toHaveBeenCalled();
+  expect(readDocxPreview).not.toHaveBeenCalled();
+
+  const retryRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+  const retryStat = deferred<ReturnType<typeof cacheMeta>>();
+  const retryParse = deferred<ReturnType<typeof headingData>>();
+  readFile.mockReturnValueOnce(retryRead.promise);
+  stat.mockReturnValueOnce(retryStat.promise);
+  readDocxPreview.mockReturnValueOnce(retryParse.promise);
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('attachmentPreview.retry') }));
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(1));
+  await resolveStage(retryRead, { ok: false, code: 'BINARY_FILE' });
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(1));
+  await resolveStage(retryStat, cacheMeta(cachePath, 1234, 1000));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+  await resolveStage(retryParse, headingData('初始恢复标题', '初始恢复正文'));
+  expect(await screen.findByRole('heading', { name: '初始恢复标题' })).toBeTruthy();
+  expect(screen.queryByText(i18n.t('logic.errors.openFileFailed'))).toBeNull();
+  expect(readFile).toHaveBeenCalledTimes(1);
+  expect(stat).toHaveBeenCalledTimes(1);
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+});
+
+it('clears loaded remote DOCX on a forbidden refresh, ignores a waiting parse, and recovers fresh reads', async () => {
+  const onRefreshed = vi.fn();
+  const oldCache = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  const refreshCache = '/cache/source-a-v2-22222222222222222222-brief.docx';
+  const loaded = await loadRemoteDocx({ cachePath: oldCache, props: { onRefreshed } });
+  const refreshDownload = deferred<RemoteDownload>();
+  const refreshRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+  const refreshStat = deferred<ReturnType<typeof cacheMeta>>();
+  const waitingParse = deferred<ReturnType<typeof headingData>>();
+  chatFetch
+    .mockReturnValueOnce(refreshDownload.promise)
+    .mockResolvedValueOnce({ ok: false, code: 'FORBIDDEN' });
+  readFile.mockReturnValueOnce(refreshRead.promise);
+  stat.mockReturnValueOnce(refreshStat.promise);
+  readDocxPreview.mockReturnValueOnce(waitingParse.promise);
+
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  await resolveStage(refreshDownload, { ok: true, cachePath: refreshCache, stale: false, size: 2345 });
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  await resolveStage(refreshRead, { ok: false, code: 'BINARY_FILE' });
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+  await resolveStage(refreshStat, cacheMeta(refreshCache, 2345, 2000));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('heading', { name: '远程旧版标题' })).toBe(loaded.heading);
+
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(3));
+  expect(await screen.findByText(i18n.t('logic.errors.openFileFailed'))).toBeTruthy();
+  expect(screen.getByRole('button', { name: i18n.t('attachmentPreview.retry') })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+  expect(loaded.heading.isConnected).toBe(false);
+  expect(screen.queryByText(i18n.t('chat.remoteFile.staleBadge'))).toBeNull();
+  expect(onRefreshed).toHaveBeenLastCalledWith(false);
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+
+  await resolveStage(waitingParse, headingData('等待解析结果', '等待解析正文'));
+  expect(screen.queryByRole('heading', { name: '等待解析结果' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+  expect(screen.getByText(i18n.t('logic.errors.openFileFailed'))).toBeTruthy();
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+
+  const retryDownload = deferred<RemoteDownload>();
+  const retryRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+  const retryStat = deferred<ReturnType<typeof cacheMeta>>();
+  const retryParse = deferred<ReturnType<typeof headingData>>();
+  const retryCache = '/cache/source-a-v2-33333333333333333333-brief.docx';
+  chatFetch.mockReturnValueOnce(retryDownload.promise);
+  readFile.mockReturnValueOnce(retryRead.promise);
+  stat.mockReturnValueOnce(retryStat.promise);
+  readDocxPreview.mockReturnValueOnce(retryParse.promise);
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('attachmentPreview.retry') }));
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(4));
+  await resolveStage(retryDownload, { ok: true, cachePath: retryCache, stale: false, size: 3456 });
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(3));
+  await resolveStage(retryRead, { ok: false, code: 'BINARY_FILE' });
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(3));
+  await resolveStage(retryStat, cacheMeta(retryCache, 3456, 2000));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(3));
+  await resolveStage(retryParse, headingData('恢复新版标题', '恢复新版正文'));
+  expect(await screen.findByRole('heading', { name: '恢复新版标题' })).toBeTruthy();
+  expect(screen.queryByText(i18n.t('logic.errors.openFileFailed'))).toBeNull();
+  expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+  expect(screen.queryByText(i18n.t('chat.remoteFile.staleBadge'))).toBeNull();
+  expect(onRefreshed).toHaveBeenLastCalledWith(true);
+  expect(chatFetch).toHaveBeenCalledTimes(4);
+  expect(readFile).toHaveBeenCalledTimes(3);
+  expect(stat).toHaveBeenCalledTimes(3);
+  expect(readDocxPreview).toHaveBeenCalledTimes(3);
+});
+
+it('stops reading an older remote DOCX copy after a forbidden refresh and ignores its late reply', async () => {
+  const oldCache = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  const acceptedCache = '/cache/source-a-v2-22222222222222222222-brief.docx';
+  const loaded = await loadRemoteDocx({ cachePath: oldCache });
+  const acceptedDownload = deferred<RemoteDownload>();
+  const acceptedRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+  const forbiddenDownload = deferred<RemoteDownload>();
+  chatFetch
+    .mockReturnValueOnce(acceptedDownload.promise)
+    .mockReturnValueOnce(forbiddenDownload.promise);
+  readFile.mockReturnValueOnce(acceptedRead.promise);
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  await resolveStage(acceptedDownload, { ok: true, cachePath: acceptedCache, stale: false, size: 2345 });
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('heading', { name: '远程旧版标题' })).toBe(loaded.heading);
+
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(3));
+  await resolveStage(forbiddenDownload, { ok: false, code: 'FORBIDDEN' });
+  expect(await screen.findByText(i18n.t('logic.errors.openFileFailed'))).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+  expect(loaded.heading.isConnected).toBe(false);
+
+  await resolveStage(acceptedRead, { ok: false, code: 'BINARY_FILE' });
+  expect(stat).toHaveBeenCalledTimes(1);
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+  expect(screen.getByText(i18n.t('logic.errors.openFileFailed'))).toBeTruthy();
+});
+
+it('ignores a late forbidden refresh after switching the remote DOCX target and loads the new target', async () => {
+  const oldCache = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  const nextCache = '/cache/source-a-v2-22222222222222222222-brief.docx';
+  const loaded = await loadRemoteDocx({ cachePath: oldCache });
+  const oldRefresh = deferred<RemoteDownload>();
+  const nextDownload = deferred<RemoteDownload>();
+  chatFetch.mockReturnValueOnce(oldRefresh.promise).mockReturnValueOnce(nextDownload.promise);
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  const oldRequestId = chatFetch.mock.calls[1][0].requestId;
+
+  const nextRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+  const nextStat = deferred<ReturnType<typeof cacheMeta>>();
+  const nextParse = deferred<ReturnType<typeof headingData>>();
+  readFile.mockReturnValueOnce(nextRead.promise);
+  stat.mockReturnValueOnce(nextStat.promise);
+  readDocxPreview.mockReturnValueOnce(nextParse.promise);
+  loaded.view.rerender(remoteDocxTree({ filePath: '/remote/work/docs/other.docx' }));
+  expect(chatFetch).toHaveBeenCalledTimes(3);
+  expect(chatCancel).toHaveBeenCalledWith(oldRequestId);
+  expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+
+  await resolveStage(oldRefresh, { ok: false, code: 'FORBIDDEN', message: 'late old target denial' });
+  expect(screen.queryByText(i18n.t('logic.errors.openFileFailed'))).toBeNull();
+  expect(screen.queryByText(i18n.t('chat.remoteFile.staleBadge'))).toBeNull();
+  expect(readFile).toHaveBeenCalledTimes(1);
+  expect(stat).toHaveBeenCalledTimes(1);
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+  await resolveStage(nextDownload, { ok: true, cachePath: nextCache, stale: false, size: 2345 });
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  await resolveStage(nextRead, { ok: false, code: 'BINARY_FILE' });
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+  await resolveStage(nextStat, cacheMeta(nextCache, 2345, 2000));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  await resolveStage(nextParse, headingData('切换后标题', '切换后正文'));
+  expect(await screen.findByRole('heading', { name: '切换后标题' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+  expect(screen.queryByText(i18n.t('logic.errors.openFileFailed'))).toBeNull();
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+});
+
+it('keeps non-DOCX remote refresh behavior on a forbidden download', async () => {
+  const cachePath = '/cache/source-a-v2-11111111111111111111-notes.txt';
+  chatFetch
+    .mockResolvedValueOnce({ ok: true, cachePath, stale: false, size: 12 })
+    .mockResolvedValueOnce({ ok: false, code: 'FORBIDDEN' });
+  readFile.mockResolvedValueOnce({
+    ok: true,
+    data: {
+      content: '远程旧文本',
+      relPath: cacheBase(cachePath),
+      size: 12,
+      mtimeMs: 1000,
+      truncated: false,
+    },
+  });
+  renderRemoteDocx({ filePath: '/remote/work/docs/notes.txt' });
+  const editor = (await screen.findByTestId('mock-plaintext-editor')) as HTMLTextAreaElement;
+  expect(editor.value).toBe('远程旧文本');
+
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText(i18n.t('chat.remoteFile.staleBadge'))).toBeTruthy();
+  expect(screen.getByTestId('mock-plaintext-editor')).toBe(editor);
+  expect(editor.value).toBe('远程旧文本');
+  expect(screen.queryByText(i18n.t('logic.errors.openFileFailed'))).toBeNull();
+  expect(readFile).toHaveBeenCalledTimes(1);
+  expect(stat).not.toHaveBeenCalled();
+  expect(readDocxPreview).not.toHaveBeenCalled();
 });
 
 it('clears old remote DOCX on unreadable cache refresh and recovers fresh content', async () => {

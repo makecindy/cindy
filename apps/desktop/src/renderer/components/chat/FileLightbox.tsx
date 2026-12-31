@@ -203,6 +203,11 @@ export function FileLightbox({
       .then((result) => {
         if (cancelled) return;
         if (!result.ok) {
+          if (result.code === 'FORBIDDEN' && isDocxPath(filePath)) {
+            pendingRefresh.current = null;
+            displayedDocxRef.current = null;
+            setLocal(null);
+          }
           setFailed(true);
           setCopyStale(true);
           reportRefresh(false);
