@@ -1543,9 +1543,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         String(heldMouse.has(button)),
       );
   }
-  function pressControlButton(button) {
+  function consumeActiveScreenGesture() {
     clearTimeout(hold);
     if (start) start.usedMouseButton = true;
+  }
+  function pressControlButton(button) {
+    consumeActiveScreenGesture();
     if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
     const pressPoint = { x: cx, y: cy };
     queue({ kind: "button", button, down: true, x: cx, y: cy });
@@ -1592,6 +1595,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     listenMouse(el, "lostpointercapture", up);
     listenMouse(el, "click", (e) => {
       if (e.detail === 0 && control && showMouseButtons) {
+        consumeActiveScreenGesture();
+        if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
         click(button);
         flush();
       }
@@ -1634,6 +1639,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   listenMouse(wheel, "lostpointercapture", cancelWheel);
   listenMouse(wheel, "click", (e) => {
     if (e.detail === 0 && control && showMouseButtons) {
+      consumeActiveScreenGesture();
+      if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
       click(1);
       flush();
     }
@@ -3730,6 +3737,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             !heldTouchpadButtons.size &&
             !(nativeTouchpad?.down && nativeTouchpad.usedMouseButton)
           ) {
+            consumeActiveScreenGesture();
             click(button);
             flush();
           }
@@ -3748,6 +3756,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             Math.min(2000, Math.trunc(message.scrollDy)),
           );
           if (dx || dy) {
+            consumeActiveScreenGesture();
             lastTap = null;
             nativeTouchpad ??= { down: false };
             queue({ kind: "scroll", dx, dy });
@@ -3756,6 +3765,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           break;
         }
         if (!Number.isFinite(message.dx) || !Number.isFinite(message.dy)) break;
+        if (message.dx || message.dy) consumeActiveScreenGesture();
         nativeTouchpad ??= { down: false };
         moveTouchpad(message.dx, message.dy);
         queue({ kind: "move", x: cx, y: cy });
