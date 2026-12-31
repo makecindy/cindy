@@ -228,12 +228,14 @@ export function createProviderSyncSwitch(ports: ProviderSyncSwitchPorts): Provid
       if (!adopt()) throw new AccountPreferenceError('AUTH_REQUIRED');
       const at = epoch;
       const by = ports.deviceId();
-      await ports.preferences.update(PROVIDER_SYNC_SWITCH_KEY, (raw) => {
+      const assertCurrent = () => {
         if (!current(at)) throw new AccountPreferenceError('ACCOUNT_CHANGED');
+      };
+      await ports.preferences.update(PROVIDER_SYNC_SWITCH_KEY, (raw) => {
         const existing = parseProviderSyncSwitch(raw);
         if (existing?.on === value) return undefined;
         return providerSyncSwitchValue(value, Math.max(ports.now(), (existing?.updatedAt ?? 0) + 1), by);
-      });
+      }, assertCurrent);
       settle(at, value);
       ports.log.info('provider sync switch changed', { on: value });
       return state();

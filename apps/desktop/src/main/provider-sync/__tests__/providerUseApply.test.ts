@@ -6,7 +6,9 @@ import { createProviderSync } from '../providerSyncCore.js';
 import { createProviderUseRecorder } from '../providerUseRecorderCore.js';
 import { buildProviderUseView, providerListingAllowed, providerUseDecisionFor, setProviderUseCell } from '../providerUseViewCore.js';
 import { createModelGroupResolver } from '../../model-groups/resolver.js';
-import type { ModelGroupsConfig } from '../../../shared/modelGroups.js';
+import { recordRouteSourceFailure, resetRouteSourceCooldownsForTests } from '../../model-groups/sourceCooldown.js';
+import { augmentRouteWithSameAccountRemoteFailovers } from '../../model-groups/sourceRoutes.js';
+import { modelGroupCandidateKey, type ModelGroupRoute, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ProviderUseSetCellInput } from '../../../shared/providerUseView.js';
 import { chatServer, disk, type Session } from './providerSyncFixtures.js';
@@ -404,5 +406,51 @@ describe('smart routing follows the provider use table', () => {
       expect(offResult.route.agentDeviceId).toBeUndefined();
       expect(offResult.trace[0]).toMatchObject({ providerId: 'anthropic', state: 'skipped', why: 'notUsedHere' });
     }
+  });
+
+  it('keeps the same-account backup on its own computer, and drops it when the provider is off here', async () => {
+    const view = {
+      id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'oauth' }, connected: true,
+      routing: { codex: {} }, subscriptionAccountKeys: ['acct-shared'],
+      models: { codex: [{ id: 'gpt-x', name: 'GPT X', group: 'gpt', sortOrder: 0, contextWindow: 200_000, efforts: ['medium'], defaultEffort: 'medium' }] },
+    } as unknown as ProviderView;
+    const catalog = { views: [view], agents: ['codex'] as const, remote: new Map([[STUDIO, [view]]]), available: () => true };
+    const route: ModelGroupRoute = {
+      id: 'route-1', name: 'Route', strategy: 'order', candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-x' }],
+    };
+    const localKey = modelGroupCandidateKey(route.candidates[0]!);
+    let decision: { mode: 'direct' } | { mode: 'via'; via: string } | { mode: 'off' } = { mode: 'direct' };
+    const remoteViews = vi.fn(async () => ({ views: [view], stale: false }));
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [route] }),
+      views: async () => [view],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      locations: async () => ({ locations: [{ agentDeviceId: STUDIO }] }),
+      remoteViews,
+      providerUseFor: () => decision,
+      augmentFailoverRoute: (target, config) => augmentRouteWithSameAccountRemoteFailovers(target, catalog, config),
+      scope: () => 'provider-use-backup',
+      now: () => START,
+    });
+    recordRouteSourceFailure('provider-use-backup', { providerId: 'openai' }, 'connection', { now: START, providerWide: true });
+
+    const backup = await resolver.resolve({ selection: { type: 'route', id: 'route-1' }, dryRun: true });
+    expect(backup).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', agentDeviceId: STUDIO } });
+
+    const augmented = augmentRouteWithSameAccountRemoteFailovers(route, catalog);
+    const direct = await resolver.candidateFacts(augmented.route, undefined, { failoverCovers: augmented.failoverCovers });
+    expect(direct).toMatchObject([{ available: true }, { available: true, sameAccountFailoverFor: [localKey] }]);
+    decision = { mode: 'via', via: STUDIO };
+    const via = await resolver.candidateFacts(augmented.route, undefined, { failoverCovers: augmented.failoverCovers });
+    expect(via).toMatchObject([{ available: true }, { sameAccountFailoverFor: [localKey] }]);
+
+    decision = { mode: 'off' };
+    remoteViews.mockClear();
+    const off = await resolver.resolve({ selection: { type: 'route', id: 'route-1' }, dryRun: true });
+    expect(off).toMatchObject({ outcome: 'unavailable', trace: [{ why: 'notUsedHere' }, { why: 'notUsedHere' }] });
+    expect(remoteViews).not.toHaveBeenCalled();
+    resetRouteSourceCooldownsForTests();
   });
 });

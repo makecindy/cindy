@@ -184,6 +184,17 @@ describe('recording providers only while the account switch is on', () => {
     expect(c.server.log.filter((line) => line === 'POST providers.sync.v1').length).toBe(writes);
   });
 
+  it('does not save the switch to another account when the account changes on the way out', async () => {
+    const c = computer();
+    c.use.start();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    c.server.onLeaving((call) => {
+      if (call.method === 'POST' && call.key === PROVIDER_SYNC_SWITCH_KEY) c.session.account = 'bob';
+    });
+    await expect(c.toggle.set(true)).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+    expect([c.server.value(PROVIDER_SYNC_SWITCH_KEY), c.server.value(PROVIDER_SYNC_SWITCH_KEY, 'bob')]).toEqual([undefined, undefined]);
+  });
+
   it('goes by the last switch it saw while the account cannot be reached, and settles once it can', async () => {
     const c = computer();
     c.kept.seed({ v: 1, on: true });
