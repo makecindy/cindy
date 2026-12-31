@@ -26,7 +26,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 interface ChatMe {
   actor: { id: string };
   deviceId?: string | null;
-  capabilities?: { companionHome?: boolean; directRoomClaim?: boolean; companionStore?: number; companionDeleteDisposition?: number };
+  capabilities?: { companionHome?: boolean; directRoomClaim?: boolean; companionStore?: number; companionDeleteDisposition?: number; companionLiveBlackCatAvatar?: number };
 }
 
 export interface HostCompanionHome {
@@ -47,6 +47,7 @@ interface HomeSnapshot {
   directRoomClaim: boolean;
   companionStore: boolean;
   companionDeleteDisposition?: boolean;
+  supportsLiveBlackCat?: boolean;
   registeredActors: CompanionRuntimeActor[];
   actors: HomeActors;
 }
@@ -206,7 +207,8 @@ export function createHostCompanionEntry(ports: {
       const enabled = me.capabilities?.companionHome === true;
       const capabilities = { enabled, directRoomClaim: enabled && me.capabilities?.directRoomClaim === true,
         companionStore: enabled && me.capabilities?.companionStore === 1,
-        companionDeleteDisposition: enabled && me.capabilities?.companionDeleteDisposition === 1 };
+        companionDeleteDisposition: enabled && me.capabilities?.companionDeleteDisposition === 1,
+        supportsLiveBlackCat: me.capabilities?.companionLiveBlackCatAvatar === 1 };
       if (!enabled) return { ...capabilities, humanActorId: me.actor.id, registeredActors: [], actors: new Map() };
       const actors = await raceWithAbort(ports.request<CompanionRuntimeActor[]>('/actors', abort.signal), abort.signal);
       assertCurrent(entry);

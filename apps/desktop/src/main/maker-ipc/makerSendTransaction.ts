@@ -1,5 +1,6 @@
 import { DeviceLinkError } from '@cindy/device-link';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
+import type { SharedCommandHandoff } from '../remote-agent/controller/sharedBackgroundHandoff.js';
 import { remoteAgentLinkError, remoteAgentLinkGuidanceCode } from '../remote-agent/controller/runClient.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
@@ -88,7 +89,7 @@ import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
 import { isUndispatchedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
-import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
+import { effectiveRoutineLivePlanMode, routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   attachHandoffToUserMessage,
@@ -97,7 +98,7 @@ import {
   prependNoteToWireUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import type { AcpMediaRecovery } from './contextOverflowRollover.js';
+import { isPlainShortText, isShortTextFollowup, type AcpMediaRecovery } from './contextOverflowRollover.js';
 import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
@@ -136,7 +137,10 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
-import { resolveSharedTaskGuestTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
+import {
+  resolveExecutionActorFromTurnContext,
+  resolveSharedTaskGuestTurnPermissionPolicy,
+} from '../policy/executionPolicyBridgeCore.js';
 import {
   canAttachSharedGuestMemoryPolicy,
   withBlockedSharedGuestMemory,
@@ -381,6 +385,7 @@ export interface MakerSendTransactionLog {
 }
 
 export interface CapturedSharedReconnectRecovery {
+  commands?: SharedCommandHandoff;
   signal: AbortSignal;
   ownerSignal?: AbortSignal;
   isCurrent(): boolean;
@@ -548,6 +553,7 @@ export interface MakerSendTransactionDeps {
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
     acpMediaRecovery?: AcpMediaRecovery,
+    codexPlainTextFollowup?: true,
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -629,6 +635,7 @@ type ResolveSessionResult =
   | { kind: 'failure'; result: DesktopMakerSendResult };
 
 export interface SharedReconnectRecovery {
+  commands?: SharedCommandHandoff;
   error: unknown;
   clientId: string;
   shareDeviceId: string;
@@ -1606,7 +1613,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       try {
         setSendToSessionLockStage(sessionId, 'prepare-unhealthy-session');
-        if (acpMediaRecovery) {
+        const agentKind = (createOpts as CreateOpts | undefined)?.agentKind;
+        const codexPlainTextFollowup = freshInputClientId && desktopTurn && (!agentKind || agentKind === 'codex')
+          && requestedSendOpts[DEVICE_INPUT_ORIGIN] === 'local' && isDeviceInputSource(requestedSendOpts.persistUserMessage)
+          && !isContinueAfterErrorPrompt && !safetyRebuild && !receipt && !hasImages
+          && isPlainShortText(nextInputText) && isShortTextFollowup(requestedSendOpts.persistUserMessage?.content)
+          && (typeof nextInput === 'string' || (Array.isArray(nextInput) && nextInput.every(block => block?.type === 'text')));
+        if (codexPlainTextFollowup) {
+          await deps.prepareUnhealthySession?.(sessionId, undefined, freshInputClientId, userInitiatedRecovery, acpMediaRecovery, true);
+        } else if (acpMediaRecovery) {
           await deps.prepareUnhealthySession?.(sessionId, undefined, freshInputClientId, userInitiatedRecovery, acpMediaRecovery);
         } else {
           await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
@@ -1986,6 +2001,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           });
         }
       };
+      if (requestedSendOpts.signal?.aborted) {
+        await cleanupRejectedMaterialization();
+        return toCompatibleMakerSendResult(
+          toDesktopSessionDispatchOutcome(
+            { accepted: false, reason: 'cancelled-before-dispatch' },
+            { source: 'maker-ipc', context: `SEND/${sessionId}/materialize` },
+          ),
+        );
+      }
       let normalized: IpcUserMessage;
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
@@ -2004,12 +2028,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const withRecoveryNote = workdirRecoveryNote
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
+      const retryHandoffClientId = requestedSendOpts.persistUserMessage?.handoffRetryClientId
+        ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId;
       const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
-        ? (await deps.peekPendingHandoff?.(
-            sessionId,
-            requestedSendOpts.persistUserMessage?.handoffRetryClientId
-              ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
-          )) ?? null
+        ? (await deps.peekPendingHandoff?.(sessionId, retryHandoffClientId)) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry
@@ -2271,7 +2293,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
       const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
         permissionMode: plannedModes?.permissionMode ?? sess.stablePermissionModeState?.mode,
-        planModeEnabled: plannedModes?.planMode ?? sess.stablePlanModeState?.enabled,
+        planModeEnabled: plannedModes?.planMode ?? effectiveRoutineLivePlanMode(sess),
       }) : null;
       let latestScheduledModes: { permissionMode: unknown; planModeEnabled: unknown } | null = null;
       const assertScheduledModes = () => {
@@ -2599,8 +2621,24 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const vendorInput = rosterNote
           ? prependNoteToWireUserMessage(outgoing as HandoffWireMessage, rosterNote.note)
           : outgoing;
-        const send = () => withInputPolicy(questionOptions => sess.send(vendorInput as never, {
+        const send = () => withInputPolicy(questionOptions => {
+          const resolvedOriginKind = (so.origin ?? so[TELEGRAM_QUESTION_ORIGIN] ?? persistUserMessage?.origin)?.kind;
+          const executionActor = resolveExecutionActorFromTurnContext({
+            sessionId,
+            sharedTaskGuest: Boolean(sharedTaskAuthor),
+            peerInboxGuest: Boolean(so.peerInbox),
+            feishuGuest: Boolean(so.feishuGuestScope),
+            channelGuest: so.channelGuestInput === true,
+            turnPolicyRequesterAuthority: questionOptions?.turnPermissionPolicy?.autoReviewContext?.requesterAuthority,
+            originKind: typeof resolvedOriginKind === 'string' ? resolvedOriginKind : undefined,
+            autoResume: persistUserMessage?.autoResume === true,
+            sourcePlugin: Boolean(persistUserMessage?.sourcePlugin),
+            forwardedRequest: Boolean(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]),
+            fromMobileClient: so.fromMobileClient === true,
+          });
+          return sess.send(vendorInput as never, {
           ...questionOptions,
+          executionActor,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
           ...(assertAppCurrent || deps.assertQuotaContinuation
@@ -2663,6 +2701,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             : {}),
           ...(typeof (createOpts as { planMode?: unknown } | undefined)?.planMode === 'boolean'
             ? { planMode: (createOpts as { planMode: boolean }).planMode }
+            : {}),
+          ...((createOpts as { preservePlanMode?: unknown } | undefined)?.preservePlanMode === true
+            ? { preservePlanMode: true }
             : {}),
           ...(sess.agentKind === 'pi' &&
           transcriptUserClientId &&
@@ -2863,7 +2904,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             providerDispatchRejected = true;
             deps.onProviderDispatchRejected?.(sessionId, message);
           },
-        }));
+        });
+        });
         setSendToSessionLockStage(sessionId, 'send-to-provider');
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());
@@ -3119,6 +3161,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                       error: err, clientId: persistUserMessage.clientId, shareDeviceId,
                       signal,
                       runtimeContext, offer, assertCurrent,
+                      commands: reconnect.commands,
                       ...(liveQuota ? { liveQuotaNativeId } : {}),
                       ...(reopenOffer ? { reopenQuotaNativeId, assertQuotaReopenOffer: reopenOffer.assertBeforeOpen } : {}),
                       ...(guardReplacement ? { undispatchedClientIds: persistedBatchRows } : {}),

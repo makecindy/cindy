@@ -1,9 +1,17 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
+import { shouldExplainUnreadableAcpMedia } from '@cindy/maker-shared/message-presentation';
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
-import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
+import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+  isContextOverflowErrorMessage,
+  isContextOverflowReason,
+} from '@cindy/maker-shared/context-overflow-error';
 import {
   ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   formatAcpActionRequiredMessage,
   readAcpActionRequiredDetails,
   CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -56,8 +64,18 @@ function isRequestContextOverflow(message: string, reason: unknown): boolean {
     && !isRemoteCompactEncryptedContentError(message, reason);
 }
 
+function localizeContextOverflow(message: string, reason: unknown): string {
+  if (reason === CONTEXT_OVERFLOW_REASON && message.startsWith(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE)) {
+    const details = message.slice(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE.length);
+    if (details === '' || /^ Estimated input: \d+ tokens\. Available input: \d+ tokens \(\d+ window, \d+ reserved for output\)\.$/.test(details)) {
+      return i18n.t('session.tail.piContextWindowEstimate');
+    }
+  }
+  return i18n.t('session.tail.contextOverflow');
+}
+
 export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return false;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isProviderSafetyRefusalError(message, reasonStr)) return false;
   if (parseGeminiInputRateLimit(message) !== null) return false;
@@ -79,7 +97,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return null;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return null;
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
   if (text.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
@@ -90,7 +108,7 @@ export function describeNonRetryableAgentError(text: string, reason?: unknown): 
   if (authGuidance) return authGuidance;
   if (/thread not found/i.test(text)) return i18n.t('session.tail.codexThreadLost');
   if (isRemoteCompactEncryptedContentError(text, reason)) return null;
-  if (isRequestContextOverflow(text, reason)) return i18n.t('session.tail.contextOverflow');
+  if (isRequestContextOverflow(text, reason)) return localizeContextOverflow(text, reason);
   if (/invalid_encrypted_content/i.test(text)) return i18n.t('session.tail.encryptedContentInvalid');
   return null;
 }
@@ -150,8 +168,12 @@ export function localizeAgentError(
     actionRequired?: unknown;
     pluginEngineName?: string;
     queuedModelUnavailable?: boolean;
+    networkRecoveryWait?: { reason?: 'network' | 'remote-device' } | null;
   },
 ): string | null {
+  if (reason === ACP_POLICY_REFUSAL_REASON) {
+    return message.trim() || i18n.t('session.tail.acpPolicyRefusal');
+  }
   if (reason === ACP_ACTION_REQUIRED_REASON) {
     return formatAcpActionRequiredMessage(
       message,
@@ -164,12 +186,15 @@ export function localizeAgentError(
   if (companionGuidance) return companionGuidance;
   if (message.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
   if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return i18n.t('session.tail.claudeSessionLoginMismatch');
+  const remoteRunKey = remoteRunInterruptionKey(reason, message, providerCtx?.networkRecoveryWait);
+  if (remoteRunKey) return i18n.t(`session.tail.${remoteRunKey}`);
   const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
   if (budgetGuidance) return budgetGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
+  if (shouldExplainUnreadableAcpMedia(message, reasonStr)) return i18n.t('session.tail.acpUnreadableMedia');
   if (isAcpTransientExecutorStepErrorMessage(message, reasonStr)) return i18n.t('session.tail.acpExecutorStepInterrupted');
   if (isProviderSafetyRefusalError(message, reasonStr)) {
     if (message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return i18n.t('session.tail.claudeRefusalFallbackUnavailable');
@@ -187,9 +212,7 @@ export function localizeAgentError(
   const subscriptionGuidance = localizeSubscriptionSelectionError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance && !providerCtx?.queuedModelUnavailable) return subscriptionGuidance;
   if (isRemoteCompactEncryptedContentError(message, reason)) return i18n.t('session.tail.remoteCompactEncryptedContent');
-  if (isRequestContextOverflow(message, reason)) {
-    return i18n.t('session.tail.contextOverflow');
-  }
+  if (isRequestContextOverflow(message, reason)) return localizeContextOverflow(message, reason);
   if (reason === 'user_model_access_denied') {
     return provider
       ? i18n.t('session.tail.modelAccessDeniedWithProvider', { provider })
@@ -301,7 +324,7 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const attachmentKey = attachmentTransferErrorI18nKey(message);
   if (attachmentKey) return attachmentKey;
-  const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT)\]/.exec(message)?.[1];
+  const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT|MEMBER_RELAY_RATE)\]/.exec(message)?.[1];
   if (limitReason) return `session.remoteError.REMOTE_AGENT_${limitReason}`;
   const parsed = parseAgentErrorCode(message);
   const code = parsed?.code === 'AUTO_REVIEW_UNAVAILABLE'
@@ -322,6 +345,7 @@ export function remoteActionErrorI18nKey(message: string): string | null {
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const attachmentKey = attachmentTransferErrorI18nKey(message);
   if (attachmentKey) return attachmentKey;
+  if (message.includes('[REMOTE_AGENT_BUSY] [MEMBER_RELAY_RATE]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_RELAY_RATE';
   const code = parseAgentErrorCode(message)?.code;
   const key = code ? `session.remoteError.${code}` : null;
   return key && i18n.exists(key) ? key : null;

@@ -2,10 +2,11 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { marketSourceKey, pluginMarketFetchAddress, pluginMarketRepositoryFromUrl } from '../../../shared/pluginMarket';
+import { marketSourceKey, pluginMarketFetchAddress, pluginMarketRepositoryFromUrl, type MarketSource } from '../../../shared/pluginMarket';
 import { MarketSourceManager, marketCloneSlug } from '../sources/index';
 import { cloneMarketplace, hasBranchConditionalConfig, resolveFetchUrl, type GitExecutor } from '../sources/git';
 import { MarketSourceStore } from '../sources/store';
@@ -18,7 +19,7 @@ afterEach(() => {
 function isolatedGit(config: string | ((root: string) => string)): {
   executor: GitExecutor; root: string; setConfig: (text: string) => void; env: NodeJS.ProcessEnv;
 } {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-fetch-url-')));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-fetch-url-'))).split(path.sep).join('/');
   roots.push(root);
   const globalConfig = path.join(root, 'gitconfig');
   const setConfig = (text: string) => fs.writeFileSync(globalConfig, `[init]\n\tdefaultBranch = main\n${text}`);
@@ -35,7 +36,7 @@ function isolatedGit(config: string | ((root: string) => string)): {
   };
   const executor: GitExecutor = (args, options) =>
     new Promise((resolve, reject) => {
-      execFile('git', [...args], { cwd: options.cwd ?? root, timeout: options.timeoutMs, env }, (error, stdout, stderr) => {
+      execFile('git', ['-c', 'core.longpaths=true', ...args], { cwd: options.cwd ?? root, timeout: options.timeoutMs, env }, (error, stdout, stderr) => {
         if (error) reject(Object.assign(error, { stderr }));
         else resolve({ stdout, stderr });
       });
@@ -105,7 +106,7 @@ describe('fetch address context and refresh target with real git', () => {
     const { executor, root } = isolatedGit((dir) => {
       fs.writeFileSync(path.join(dir, 'inner.gitconfig'),
         '[url "https://mirror.example.test/tenant/"]\n\tinsteadOf = https://origin.example.test/acme/\n');
-      return `[includeIf "gitdir:${dir}/sources/"]\n\tpath = ${dir}/inner.gitconfig\n`;
+      return `[includeIf "gitdir:**/sources/"]\n\tpath = "${dir}/inner.gitconfig"\n`;
     });
     const repo = path.join(root, 'sources', 'repo');
     fs.mkdirSync(repo, { recursive: true });
@@ -121,7 +122,7 @@ describe('fetch address context and refresh target with real git', () => {
     const { executor, root } = isolatedGit((dir) => {
       fs.writeFileSync(path.join(dir, 'inner.gitconfig'),
         '[url "https://mirror.example.test/tenant/"]\n\tinsteadOf = https://origin.example.test/acme/\n');
-      return `[includeIf "onbranch:main"]\n\tpath = ${dir}/inner.gitconfig\n`;
+      return `[includeIf "onbranch:main"]\n\tpath = "${dir}/inner.gitconfig"\n`;
     });
     const repo = path.join(root, 'repo');
     const git = (args: string[]) => executor(args, { cwd: repo, timeoutMs: 10_000 });
@@ -144,10 +145,10 @@ describe('fetch address context and refresh target with real git', () => {
       await git(['commit', '-q', '-m', name], work);
       await git(['clone', '-q', '--bare', work, path.join(root, `${name}.git`)]);
     }
-    const configured = `file://${path.join(root, 'a.git')}`;
+    const configured = pathToFileURL(path.join(root, 'a.git')).href;
     fs.writeFileSync(path.join(root, 'inner.gitconfig'),
-      `[url "file://${path.join(root, 'b.git')}"]\n\tinsteadOf = ${configured}\n`);
-    setConfig(`[includeIf "onbranch:main"]\n\tpath = ${path.join(root, 'inner.gitconfig')}\n`);
+      `[url "${pathToFileURL(path.join(root, 'b.git')).href}"]\n\tinsteadOf = ${configured}\n`);
+    setConfig(`[includeIf "onbranch:main"]\n\tpath = "${root}/inner.gitconfig"\n`);
 
     const samples = [await resolveFetchUrl(configured, executor)];
     const dest = path.join(root, 'sources', 'clone');
@@ -164,8 +165,10 @@ describe('fetch address context and refresh target with real git', () => {
     expect(await hasBranchConditionalConfig(executor)).toBe(false);
   });
 
-  it('clones afresh when the rewritten repository is behind the cached commit', async () => {
-    const { executor, root, setConfig } = isolatedGit('');
+  it('clones afresh under a long cache path when the rewritten repository is behind the cached commit', async () => {
+    const { executor, root, setConfig, env } = isolatedGit('');
+    env.GIT_ALLOW_PROTOCOL = 'file';
+    const name = 'windows-market-cache';
     const git = (args: string[], cwd?: string) => executor(args, { ...(cwd ? { cwd } : {}), timeoutMs: 30_000 });
     const work = path.join(root, 'work');
     await git(['init', '-q', work]);
@@ -173,7 +176,7 @@ describe('fetch address context and refresh target with real git', () => {
     fs.writeFileSync(path.join(work, 'p', 'ghost.json'), JSON.stringify({ schemaVersion: 2, id: 'alpha', name: 'Alpha', version: '1.0.0', entry: 'main.js', slots: ['notify'] }));
     fs.writeFileSync(path.join(work, 'p', 'main.js'), '// entry');
     fs.mkdirSync(path.join(work, '.agents', 'plugins'), { recursive: true });
-    fs.writeFileSync(path.join(work, '.agents', 'plugins', 'marketplace.json'), JSON.stringify({ name: 'hub', plugins: [{ name: 'alpha', source: 'p' }] }));
+    fs.writeFileSync(path.join(work, '.agents', 'plugins', 'marketplace.json'), JSON.stringify({ name, plugins: [{ name: 'alpha', source: 'p' }] }));
     await git(['add', '-A'], work);
     await git(['commit', '-q', '-m', 'first'], work);
     const first = (await git(['rev-parse', 'HEAD'], work)).stdout.trim();
@@ -185,12 +188,20 @@ describe('fetch address context and refresh target with real git', () => {
     await git(['update-ref', 'refs/heads/main', first], path.join(root, 'b.git'));
 
     const configured = 'https://origin.example.test/acme/plugins.git';
-    const rewriteTo = (bare: string) => setConfig(`[url "file://${path.join(root, bare)}"]\n\tinsteadOf = ${configured}\n`);
+    const source: MarketSource = { type: 'git', url: configured, sparsePaths: [] };
+    const slug = marketCloneSlug(name, source);
+    const baseCloneRoot = path.join(root, 'sources');
+    const legacyClonePath = path.join(baseCloneRoot, slug, 'incoming', `${'x'.repeat(24)}.staging-${'x'.repeat(36)}`);
+    const padding = 218 - legacyClonePath.length;
+    const cloneRoot = process.platform === 'win32' && padding > 1
+      ? path.join(baseCloneRoot, 'x'.repeat(padding - 1))
+      : baseCloneRoot;
+    const rewriteTo = (bare: string) => setConfig(`[url "${pathToFileURL(path.join(root, bare)).href}"]\n\tinsteadOf = ${configured}\n`);
     rewriteTo('a.git');
     const store = new MarketSourceStore(path.join(root, 'sources.v1.json'));
-    const manager = new MarketSourceManager({ store, cloneRoot: path.join(root, 'sources'), homeDir: root, gitExecutor: executor });
+    const manager = new MarketSourceManager({ store, cloneRoot, homeDir: root, gitExecutor: executor });
     await manager.addSource({ source: configured });
-    const slot = path.join(root, 'sources', marketCloneSlug('hub', { type: 'git', url: configured, sparsePaths: [] }));
+    const slot = path.join(cloneRoot, slug);
     const currentHead = async () => {
       const version = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
       return (await git(['rev-parse', 'HEAD'], path.join(slot, 'versions', version))).stdout.trim();
@@ -198,8 +209,10 @@ describe('fetch address context and refresh target with real git', () => {
     expect(await currentHead()).not.toBe(first);
 
     rewriteTo('b.git');
-    await manager.refreshSource('hub');
+    await manager.refreshSource(name);
     expect(await currentHead()).toBe(first);
-    expect(marketSourceKey(store.get('hub')!.source)).toContain(configured);
+    expect(store.get(name)?.lastRevision).toBe(first);
+    expect(fs.readdirSync(path.join(slot, 'incoming'))).toEqual([]);
+    expect(marketSourceKey(store.get(name)!.source)).toContain(configured);
   });
 });

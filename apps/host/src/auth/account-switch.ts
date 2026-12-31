@@ -42,6 +42,11 @@ import {
 } from './refresh.mjs';
 import { assertHostSessionRegion } from './region-policy.ts';
 import { assertRequestCurrent } from '../agent/profile-hold.ts';
+import {
+  prepareExplicitLoginRecovery,
+  type ExplicitLoginRecoveryHandle,
+  type RecoverableAuthStore,
+} from './unreadable-login-recovery.ts';
 
 export const RUNNING_TURNS_CONFIRMATION_REQUIRED = 'RUNNING_TURNS_CONFIRMATION_REQUIRED';
 
@@ -79,7 +84,7 @@ export interface HostAccountSwitcherDeps {
   readonly userDataDir: string;
   readonly packageRegion: AuthRegion;
   readonly getDeviceId: () => string;
-  readonly openStore: () => Promise<AuthVaultStore>;
+  readonly openStore: () => Promise<RecoverableAuthStore>;
   readonly withVaultLock: <T>(task: () => Promise<T>) => Promise<T>;
   readonly createAuthClient: (realm: AuthRegion) => HostAccountAuthClient;
   readonly isProfileHeld: () => boolean | Promise<boolean>;
@@ -107,6 +112,7 @@ export interface HostAccountSwitcherDeps {
     realm: AuthRegion;
   }) => Promise<void>;
   readonly commitVolatileCloud: (ownerId: string) => void;
+  readonly persistCloudSessionMode?: () => Promise<void> | void;
   readonly enterErrorState: (reason: HostStartFailureReason) => void;
   readonly clearUnavailable: () => void;
   readonly clearEvents: () => void;
@@ -427,7 +433,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
   }
 
   async function commitAndActivateAccount(input: {
-    store: AuthVaultStore;
+    store: RecoverableAuthStore;
     pair: AuthTokenPair;
     realm: AuthRegion;
     accountRefreshToken?: string | null;
@@ -472,6 +478,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       }
     })();
 
+    const explicitRecovery: { handle: ExplicitLoginRecoveryHandle | null } = { handle: null };
     const writeNextSessionAndOwner = async (): Promise<void> => {
       await runWithOwnerCommit(async (commitOwner) => {
         await commitLoginSessionAndOwner({
@@ -482,9 +489,33 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           sessionKey: AUTH_SESSION_KEY,
           previousOwnerId: previousBoundaryOwnerId,
           withVaultLock: deps.withVaultLock,
+          skipPreviousSessionRead: input.recoverInvalidForExplicitLogin === true,
           writeVault: () => {
+            if (input.recoverInvalidForExplicitLogin) {
+              const recovery = prepareExplicitLoginRecovery(input.store, deps.log);
+              explicitRecovery.handle = recovery;
+              try {
+                applyLoginCredentialsToVault(recovery.baseVault, {
+                  pair: input.pair,
+                  realm: input.realm,
+                  passportId: input.pair.membership.passportId,
+                  accountRefreshToken: input.accountRefreshToken,
+                  memberships: recovery.tombstonesUnreadable ? [input.pair.membership] : input.memberships,
+                  restoreLoggedOutAccount: input.restoreLoggedOutAccount,
+                });
+                recovery.replaceVaultAndTombstones(recovery.baseVault);
+              } catch (error) {
+                recovery.rollback();
+                explicitRecovery.handle = null;
+                throw error;
+              }
+              return () => {
+                recovery.rollback();
+                explicitRecovery.handle = null;
+              };
+            }
             const vault = readAuthAccountVaultFromStore(input.store, {
-              recoverInvalidForExplicitLogin: input.recoverInvalidForExplicitLogin,
+              recoverInvalidForExplicitLogin: false,
             });
             const previousActive = vault.activeAccountKey;
             const previousSignedOutAt = vault.signedOutAt;
@@ -515,6 +546,11 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
 
     const restoreSessionRecordToPrevious = async (): Promise<void> => {
       await deps.withVaultLock(async () => {
+        if (explicitRecovery.handle?.recovered) {
+          explicitRecovery.handle.rollback();
+          explicitRecovery.handle = null;
+          return;
+        }
         if (input.previousSessionRaw === null) input.store.remove(AUTH_SESSION_KEY);
         else input.store.write(AUTH_SESSION_KEY, input.previousSessionRaw);
         try {
@@ -567,6 +603,25 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     ): Promise<BoundaryFinalization> => {
       const primaryCode = toFixedErrorCode(primaryError, 'ACCOUNT_SWITCH_FAILED');
       if (!previousOwnerId || !previousRealm || input.previousSessionRaw === null) {
+        if (needsOwnerRollbackFromB && explicitRecovery.handle?.recovered) {
+          try {
+            await runWithAppBoundary(async () => {
+              try { await deps.disposeRuntime(); } catch { }
+              await restoreSessionRecordToPrevious();
+              if (previousBoundaryOwnerId && previousBoundaryOwnerId !== nextOwnerId) {
+                try {
+                  await runReconcileOwner({
+                    userDataDir: deps.userDataDir,
+                    ownerId: previousBoundaryOwnerId,
+                    previousOwnerId: nextOwnerId,
+                  });
+                } catch {
+                }
+              }
+            });
+          } catch {
+          }
+        }
         return fallIntoTier3Error(primaryError);
       }
 
@@ -614,11 +669,13 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       deps.commitVolatileCloud(nextOwnerId);
       try {
         await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+        await deps.persistCloudSessionMode?.();
       } catch (error) {
         try { await deps.disposeRuntime(); } catch { }
+        const wasRecovered = explicitRecovery.handle?.recovered === true;
         await restoreSessionRecordToPrevious();
         if (
-          input.previousSessionRaw !== null &&
+          (input.previousSessionRaw !== null || wasRecovered) &&
           previousBoundaryOwnerId &&
           previousBoundaryOwnerId !== nextOwnerId
         ) {
@@ -641,6 +698,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         deps.publishAuthChanged();
         throw new HostAccountError(reason, 409);
       }
+      explicitRecovery.handle?.finalizeSuccess();
       deps.clearUnavailable();
       deps.resumeOwnerRequests?.();
       deps.clearEvents();
@@ -691,6 +749,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       if (commitPhase?.kind === 'committed-next') {
         try {
           await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+          await deps.persistCloudSessionMode?.();
           deps.clearUnavailable();
           outcome = { kind: 'success' };
         } catch (openError) {
@@ -711,6 +770,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     }
 
     if (outcome.kind === 'success') {
+      explicitRecovery.handle?.finalizeSuccess();
       if (teardownErrors.length > 0) {
         deps.log?.('warn', 'account switch succeeded with outgoing runtime teardown errors', {
           errorCount: teardownErrors.length,
@@ -792,7 +852,17 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       try {
         const store = await deps.openStore();
         const current = deps.getCurrentAccount();
-        const previousSessionRaw = store.read(AUTH_SESSION_KEY);
+        const previousSessionRaw = (() => {
+          if (store.readDetailed) {
+            const read = store.readDetailed(AUTH_SESSION_KEY);
+            return read.status === 'ok' ? read.value : null;
+          }
+          try {
+            return store.read(AUTH_SESSION_KEY);
+          } catch {
+            return null;
+          }
+        })();
         const hadRunningTurns = deps.hasRunningTurns();
         await commitAndActivateAccount({
           store,

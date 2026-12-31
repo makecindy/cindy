@@ -13,6 +13,9 @@ const state = vi.hoisted(() => ({
   release: vi.fn(async () => undefined),
   invoke: vi.fn(async () => ({ ok: true })),
   setLastAssistantTranscriptUuid: vi.fn(),
+  refreshCompanion: vi.fn(),
+  notifyWindows: vi.fn(),
+  ownerScopeKey: 'owner-a:1',
   boundFork: { createSideChat: vi.fn(), forkSessionAtMessage: vi.fn(), forkSessionStripEncrypted: vi.fn() },
   boundRewind: { previewRewindAtMessage: vi.fn(), commitRewindAtMessage: vi.fn() },
 }));
@@ -32,6 +35,9 @@ vi.mock('../../remote-agent/controller/providerShareTaskLocation.js', () => ({
   authorizeSharedTaskExecutor: state.authorizeExecutor,
   releaseSharedTaskAuthorization: state.release,
 }));
+vi.mock('../../maker-ipc/botRemoteResourceInvalidation.js', () => ({ scheduleBotRemoteResourceChangedForSession: state.refreshCompanion }));
+vi.mock('../../localDb/ipc/bots.js', () => ({ sendBotProfileChangedToWindows: state.notifyWindows }));
+vi.mock('../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: state.ownerScopeKey }) }));
 vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   setLastAssistantTranscriptUuid: state.setLastAssistantTranscriptUuid,
 }));
@@ -41,12 +47,23 @@ const fork = await import('../fork.desktop.js');
 const rewind = await import('../rewind.desktop.js');
 
 describe('Desktop assembly of the orchestration ports', () => {
+  it('refreshes the companion only after a rewind is committed', async () => {
+    state.boundRewind.commitRewindAtMessage.mockRejectedValueOnce(new Error('refused'))
+      .mockImplementationOnce(async () => { state.ownerScopeKey = 'owner-b:2'; return { id: 'topic' }; });
+    await expect(rewind.commitRewindAtMessage('topic', 'message')).rejects.toThrow('refused');
+    expect(state.refreshCompanion).not.toHaveBeenCalled();
+    await expect(rewind.commitRewindAtMessage('topic', 'message')).resolves.toEqual({ id: 'topic' });
+    expect(state.boundRewind.commitRewindAtMessage).toHaveBeenLastCalledWith('topic', 'message');
+    expect(state.refreshCompanion.mock.calls).toEqual([['topic', 'owner-a:1', expect.any(Function)]]);
+    state.refreshCompanion.mock.calls[0][2]('bot-1');
+    expect(state.notifyWindows).toHaveBeenCalledWith({ botId: 'bot-1', change: 'updated' });
+  });
+
   it('loads without a runtime and reaches the Desktop runtime only when a port is called', () => {
     expect(state.getMaker).not.toHaveBeenCalled();
     expect(fork.forkSessionAtMessage).toBe(state.boundFork.forkSessionAtMessage);
     expect(fork.createSideChat).toBe(state.boundFork.createSideChat);
     expect(fork.forkSessionStripEncrypted).toBe(state.boundFork.forkSessionStripEncrypted);
-    expect(rewind.commitRewindAtMessage).toBe(state.boundRewind.commitRewindAtMessage);
     expect(rewind.previewRewindAtMessage).toBe(state.boundRewind.previewRewindAtMessage);
     expect(() => state.fork!.getMaker()).toThrow(state.runtimeError);
     expect(() => state.rewind!.getMaker()).toThrow(state.runtimeError);

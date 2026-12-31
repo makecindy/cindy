@@ -2220,6 +2220,81 @@ describe('[New-D] retryUnsubscribeAfterWindowGone — 窗口销毁后退订有�
     }
   });
 
+  it('连续重载后退订重试耗尽，不累积已无交接的批次', async () => {
+    refcountTesting.reset();
+    const { recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    const unsubscribe = vi.fn().mockRejectedValue(new DeviceLinkError('NOT_CONNECTED', 'down'));
+    const deps = makeDeps({ unsubscribe });
+    const sleep = vi.fn(noSleep);
+    for (let i = 0; i < 3; i++) {
+      await handleSubscribe(deps, 'dev-2', [`session:s${i}`], 1);
+      const [batch] = recordWindowGone(1);
+      await retryUnsubscribeAfterWindowGone(unsubscribe, batch.deviceId, batch.topics, { batch, sleep });
+    }
+    expect(unsubscribe).toHaveBeenCalledTimes(9);
+    expect(sleep.mock.calls).toEqual([[500], [1000], [500], [1000], [500], [1000]]);
+    expect(refcountTesting.retiredBatchCount()).toBe(0);
+  });
+
+  it('末次退订期间发生交接，仅为回滚的主题恢复清理', async () => {
+    refcountTesting.reset();
+    const { recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    const deps = makeDeps();
+    await handleSubscribe(deps, 'dev-2', ['sessions', 'session:s1', 'session:s2'], 1);
+    await handleSubscribe(deps, 'dev-3', ['sessions'], 2);
+    const [batch] = recordWindowGone(1);
+    const reply = Promise.withResolvers<Awaited<ReturnType<DeviceLinkIpcDeps['subscribe']>>>();
+    const cleanup = retryUnsubscribeAfterWindowGone(async () => {
+      await handleSubscribe(deps, 'dev-2', ['session:s2'], 1);
+      return { ok: false, error: { code: 'NOT_CONNECTED', message: 'down' } };
+    }, batch.deviceId, batch.topics, { batch, attempts: 1 });
+    const replacement = handleSubscribe({ ...deps, subscribe: () => reply.promise }, 'dev-2', ['session:s1'], 2);
+    try {
+      await cleanup;
+      reply.resolve({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'slow' } });
+      await expect(replacement).rejects.toThrow(/DEVICE_LINK_TIMEOUT/);
+      expect(deps.unsubscribe).toHaveBeenCalledExactlyOnceWith('dev-2', ['session:s1']);
+      expect(refcountTesting.refCount('dev-2', 'session:s2')).toBe(1);
+      expect(refcountTesting.refCount('dev-3', 'sessions')).toBe(1);
+      expect(refcountTesting.retiredBatchCount()).toBe(0);
+    } finally {
+      reply.resolve({ ok: true, result: null });
+      await Promise.allSettled([cleanup, replacement]);
+      refcountTesting.reset();
+    }
+  });
+
+  it('旧退订耗尽时不截断交接回滚后已经启动的新重试', async () => {
+    refcountTesting.reset();
+    const { recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    const unsubscribe = vi.fn()
+      .mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'down'))
+      .mockResolvedValue({ ok: true, result: null });
+    const deps = makeDeps({ unsubscribe });
+    await handleSubscribe(deps, 'dev-2', ['sessions'], 1);
+    const [batch] = recordWindowGone(1);
+    vi.useFakeTimers();
+    try {
+      const last = Promise.withResolvers<Awaited<ReturnType<DeviceLinkIpcDeps['unsubscribe']>>>();
+      const cleanup = retryUnsubscribeAfterWindowGone(() => last.promise, batch.deviceId, batch.topics, { batch, attempts: 1 });
+      try {
+        const subscribe = vi.fn().mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'slow'));
+        await expect(handleSubscribe({ ...deps, subscribe }, 'dev-2', ['sessions'], 2)).rejects.toThrow(/DEVICE_LINK_TIMEOUT/);
+      } finally {
+        last.reject(new DeviceLinkError('NOT_CONNECTED', 'down'));
+        await cleanup;
+      }
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      await vi.runAllTimersAsync();
+      expect(unsubscribe).toHaveBeenCalledTimes(2);
+      expect(refcountTesting.retiredBatchCount()).toBe(0);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      refcountTesting.reset();
+    }
+  });
+
   it('返回 !ok 也算失败继续重试', async () => {
     const unsub = vi
       .fn()

@@ -37,6 +37,7 @@ import {
 import { classifyScheduleFailureReason, localizeScheduleSubscriptionError } from '@cindy/maker-shared/schedule-model';
 import { executeGlobalTidyPrompt } from '../../maker-ipc/memoryTidyTurnCore.js';
 import { createCodexModelBackfillCoordinator } from '../../maker-host/codex-model-backfill.js';
+import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
 import { refreshBuiltinProviderModels } from '../../maker-host/provider-model-refresh.js';
 import { createReadinessStageTimings } from '../../maker-host/readiness-stage-timings.js';
 const h = vi.hoisted(() => ({
@@ -441,6 +442,9 @@ import {
   readSubscriptionSessionUsage,
   readSubscriptionTaskUsage,
   readBoundSubscriptionBelowReserve,
+  readBoundSubscriptionReserveHold,
+  readLegacySubscriptionBelowReserve,
+  readSubscriptionAccountReserveHold,
   readSubscriptionSessionAccount,
   canSwitchHostedSubscriptionAccount,
   readSubscriptionPoolAccountUsages,
@@ -477,11 +481,17 @@ import * as localDbSchema from '../../localDb/schema.js';
 import { createSessionModelChoiceStore } from '../../localDb/sessionModelChoice.js';
 import { getActiveCatalog, getActiveCatalogWithClaudeModels, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders, setSubscriptionPoolProviders } from '../../maker-host/active-catalog.js';
 import { projectSubscriptionPoolCatalog } from '../../maker-host/subscriptionPoolCatalog.js';
+import { projectDesktopSubscriptionPoolCatalog } from '../../maker-host/subscriptionPoolCatalog.desktop.js';
+import { createOneShotCandidates, type OneShotCandidatesPorts } from '../../utility-model/oneShotCandidatesCore.js';
+import { createAuxiliaryModelRouteHealth } from '../../utility-model/auxiliaryModelRouteHealthCore.js';
+import { createAuxiliaryModelHealthService } from '../../utility-model/auxiliaryModelHealthServiceCore.js';
+import { hasAuxiliaryRoutingCredential } from '../../utility-model/oneshotProviderUsability.js';
 import { buildPiSubscriptionNativeProviders } from '../../maker-host/piNativeProvidersCore.js';
 import { refreshCatalogDerivedModels } from '../../maker-host/catalog-to-descriptors.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
-import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-ipc/usageLimitAutoResume.js';
+import { UsageLimitAutoResume, USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-ipc/usageLimitAutoResume.js';
+import { resolveSessionUsageReset } from '../../maker-ipc/sessionUsageReset.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, type ProviderGroupPersistedCooling } from '../../provider-group/router.js';
 import { createAutomaticContinueEligibility } from '../../maker-ipc/automaticContinueEligibility.js';
@@ -502,6 +512,8 @@ import type { TunnelHandlers } from '../../remote-agent/host/tunnel.js';
 import { createRemoteAgentHost, GROUP_SWITCH_TOKEN_TTL_MS } from '../../remote-agent/host/runHost.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, remoteAgentInvoker } from '../../remote-agent/controller/runClient.js';
 import { probeSharedReconnectQuota, startRemoteAgentSession, takeGroupSwitchState } from '../../remote-agent/controller/startRemote.js';
+import { RemoteExecutor } from '../../remote-agent/executor/executor.js';
+import { discardHeldCommands, getHeldCommands } from '../../remote-agent/controller/sharedBackgroundHandoff.js';
 import { createInputEnqueueHarness } from '../../maker-ipc/__tests__/inputEnqueueHarness.js';
 import { hasSendToSessionLock, sendToSessionLocks, trackSendToSessionLockRun,
   waitForSendToSessionLock, withSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
@@ -8832,6 +8844,60 @@ describe('native account assignment on the executing computer', () => {
     });
     expect(resetAt).toBeNull();
   });
+  it.each(['already available', 'during refresh', 'later'] as const)(
+    'schedules a local Codex wait from the latest admitted pool member: %s', async timing => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const start = Math.floor(Date.now() / 1000) * 1000;
+        vi.setSystemTime(start);
+        const later = start + 3 * 86_400_000;
+        const soon = start + 37 * 60_000;
+        const row = { status: 'active', providerId: 'openai', agentKind: 'codex' as const, model: 'gpt-6', sdkSessionId: 'thread' };
+        h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+        h.bindings.set('task:limited', { providerId: 'openai', accountId: 'default' });
+        h.usage.mockImplementation(async (_provider: string, dir: string) => {
+          const bound = dir.endsWith('default');
+          const available = !bound && (timing === 'already available' || (timing === 'during refresh' && Date.now() >= start + 500));
+          return { codexUsage: { appServerBuckets: { codex: {
+            limitId: 'codex', updatedAt: Date.now(),
+            primary: { usedPercent: available ? 10 : 100, windowMinutes: 10080, resetsAt: (bound ? later : soon) / 1000 },
+            secondary: null,
+          } }, webSnapshot: null } };
+        });
+        const route = { ...row, sessionId: 'limited', modelId: row.model, agentDeviceId: null, remoteHostId: null };
+        await readSubscriptionPoolResetAt('openai', route);
+        const canSwitchAccount = vi.fn((id: string) => canSwitchSubscriptionAccount(id, async () => row));
+        const saveWait = vi.fn(async () => true);
+        const continueSession = vi.fn(async () => 'resumed' as const);
+        const setTimer = vi.fn((_fn: () => void, _delay: number) => 1);
+        const guard = new UsageLimitAutoResume({
+          now: Date.now, random: () => 0, setTimer, clearTimer() {}, isEligible: async () => true,
+          canSwitchAccount, saveWait, continueSession, arm: () => true, isCurrent: () => true, cancel() {}, log() {},
+          resolveResetAt: (_id, signals) => resolveSessionUsageReset(route, signals, {
+            now: Date.now, scopeKey: () => h.owner, localFamilyOf: () => 'codex',
+            readRemoteProviders: vi.fn(), readRemoteLimit: vi.fn(), readLocalLimit: vi.fn(), unavailable: vi.fn(),
+            readPoolReset: async (keys, _family, onAvailable) => {
+              vi.setSystemTime(start + 1000);
+              return readSubscriptionPoolResetAt('openai', keys, { fresh: true, onAvailable });
+            },
+          }),
+        });
+        expect(await guard.onTurnError('limited', { codexErrorInfo: 'usageLimitExceeded', usageResetAt: later }, 1)).toBe(true);
+        const delay = timing === 'later' ? soon + USAGE_LIMIT_RESUME_BUFFER_MS - Date.now() : USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS;
+        expect(setTimer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), delay);
+        expect(canSwitchAccount).toHaveBeenCalledTimes(timing === 'during refresh' ? 2 : 1);
+        expect(saveWait).toHaveBeenCalledExactlyOnceWith('limited', 1, Date.now() + delay, 0, false, ...(timing === 'later' ? [] : [true]));
+        expect(h.bindings.get('task:limited')?.accountId).toBe('default');
+        const fire = setTimer.mock.calls[0][0];
+        fire();
+        fire();
+        await Promise.resolve();
+        expect(continueSession).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
   it('resolves the earliest OpenAI pool reset from native Codex buckets for Pi sessions too', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
     const nowSec = Math.round(Date.now() / 1000);
@@ -9073,6 +9139,237 @@ describe('native account assignment on the executing computer', () => {
     await expect(readBoundSubscriptionBelowReserve('anthropic', 'task-1', 'claude-sonnet-5', 9, 'sdk-1')).resolves.toBe(false);
     await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 9, 'sdk-1')).resolves.toBe(false);
     await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 10)).resolves.toBeUndefined();
+  });
+
+  describe('Claude reserve on this computer', () => {
+    const model = 'claude-sonnet-5';
+    const hour = 3600;
+    let now: number;
+    let used: Record<string, number | null>;
+    let clock: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      now = 1_800_000_000_000;
+      used = { default: 20, second: 20 };
+      clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      h.usage.mockImplementation(async (_provider: string, dir: string) => {
+        const utilization = used[dir.endsWith('second') ? 'second' : 'default'];
+        if (utilization === null) throw new Error('usage endpoint unavailable');
+        return { claudeUsage: { updatedAt: now, fiveHour: null, sevenDay: { utilization, resetsAt: now / 1000 + 24 * hour }, scoped: [] } };
+      });
+    });
+    afterEach(() => { clock.mockRestore(); vi.restoreAllMocks(); });
+
+    it('separates a readable balance, a reached reserve and an unreadable quota', async () => {
+      await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 5)).resolves.toBeNull();
+      used.second = 95;
+      await expect(readSubscriptionAccountReserveHold('anthropic', 'second', model, 5)).resolves.toBe('belowReserve');
+      used.default = null;
+      now += 5 * 60_000;
+      await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 5)).resolves.toBeNull();
+      now += 11 * 60_000;
+      await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 5)).resolves.toBe('quotaUnreadable');
+      await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 0)).resolves.toBeNull();
+    });
+
+    it('allows an account whose successful reading reports no quota windows', async () => {
+      h.usage.mockImplementation(async () => ({ claudeUsage: { updatedAt: now, fiveHour: null, sevenDay: null, scoped: [] } }));
+      await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 5)).resolves.toBeNull();
+    });
+
+    it('does not repeat a failed quota read until its retry time', async () => {
+      used.default = null;
+      await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 5)).resolves.toBe('quotaUnreadable');
+      const calls = h.usage.mock.calls.length;
+      now += 31_000;
+      await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 5)).resolves.toBe('quotaUnreadable');
+      expect(h.usage).toHaveBeenCalledTimes(calls);
+    });
+
+    it('reports an unreadable bound account as held for remote callers', async () => {
+      used.second = null;
+      h.bindings.set('task:hosted', { providerId: 'anthropic', accountId: 'second' });
+      await expect(readBoundSubscriptionReserveHold('anthropic', 'hosted', model, 5)).resolves.toBe('quotaUnreadable');
+      await expect(readBoundSubscriptionBelowReserve('anthropic', 'hosted', model, 5)).resolves.toBe(true);
+      await expect(readBoundSubscriptionBelowReserve('anthropic', 'unbound', model, 5)).resolves.toBeUndefined();
+    });
+
+    it('starts on an account with a readable balance and explains when none is readable', async () => {
+      used.default = null;
+      const lease = await acquireSubscriptionAccount('anthropic', model, [], false, { reservePercent: 5 });
+      expect(lease?.accountId).toBe('second');
+      lease?.release();
+      used.second = null;
+      now += 11 * 60_000;
+      await expect(acquireSubscriptionAccount('anthropic', model, [], false, { reservePercent: 5 }))
+        .rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["quotaUnreadable"]}');
+      const unlimited = await acquireSubscriptionAccount('anthropic', model, [], false);
+      expect(unlimited).not.toBeNull();
+      unlimited?.release();
+    });
+
+    it.each(['pooled', 'single login'] as const)('checks a directly selected Claude task before every message (%s)', async mode => {
+      if (mode === 'pooled') h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+      else delete h.pools.anthropic;
+      let reserve: number | undefined = 5;
+      vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch').mockImplementation(async () => reserve);
+      const send = vi.fn(async () => {});
+      const compactSession = vi.fn(async () => {});
+      const startSession = vi.fn(async () => ({ id: 'direct', send, compactSession, close: async () => {} }));
+      const agent = withSubscriptionAccounts({ kind: 'claude-code', startSession } as unknown as BaseAgent, {
+        getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      });
+      const options = { sessionId: 'direct-task', providerId: 'anthropic', model } as StartSessionOptions;
+      const handle = await agent.startSession(options);
+      await handle.send({ type: 'user', content: 'first' });
+      expect(send).toHaveBeenCalledTimes(1);
+
+      used.default = 96;
+      now += 4 * 60_000;
+      await expect(handle.send({ type: 'user', content: 'blocked' })).rejects.toThrow(/belowReserve/);
+      await expect(handle.compactSession!()).rejects.toThrow(/belowReserve/);
+      await expect(agent.startSession({ ...options, sessionId: 'direct-task-2' })).rejects.toThrow(/belowReserve/);
+
+      used.default = null;
+      now += 11 * 60_000;
+      await expect(handle.send({ type: 'user', content: 'unreadable' })).rejects.toThrow(/quotaUnreadable/);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(compactSession).not.toHaveBeenCalled();
+      expect(startSession).toHaveBeenCalledTimes(1);
+
+      reserve = undefined;
+      await handle.send({ type: 'user', content: 'no reserve' });
+      expect(send).toHaveBeenCalledTimes(2);
+      await handle.close();
+    });
+  });
+
+  describe('ChatGPT reserve on this computer', () => {
+    const model = 'gpt-6';
+    let now: number;
+    let used: Record<string, number | null>;
+    let clock: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      now = 1_800_000_000_000;
+      used = { default: 20, second: 20 };
+      clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      h.usage.mockImplementation(async (_provider: string, dir: string) => {
+        const usedPercent = used[dir.endsWith('second') ? 'second' : 'default'];
+        if (usedPercent === null) throw new Error('usage endpoint unavailable');
+        return { codexUsage: { webSnapshot: null, appServerBuckets: { codex: { limitId: 'codex', updatedAt: now,
+          primary: { usedPercent, windowMinutes: 10_080, resetsAt: now / 1000 + 86_400 }, secondary: null } } } };
+      });
+    });
+    afterEach(() => { clock.mockRestore(); vi.restoreAllMocks(); });
+
+    it('separates a readable balance, a reached reserve and an unreadable quota', async () => {
+      await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 5)).resolves.toBeNull();
+      used.second = 95;
+      await expect(readSubscriptionAccountReserveHold('openai', 'second', model, 5)).resolves.toBe('belowReserve');
+      used.default = null;
+      now += 5 * 60_000;
+      await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 5)).resolves.toBeNull();
+      now += 11 * 60_000;
+      await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 5)).resolves.toBe('quotaUnreadable');
+      await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 0)).resolves.toBeNull();
+    });
+
+    it('reads once more before holding a message and recovers when that read succeeds', async () => {
+      const read = h.usage.getMockImplementation()!;
+      h.usage.mockImplementationOnce(async () => { throw new Error('usage endpoint unavailable'); });
+      await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 5)).resolves.toBeNull();
+      expect(h.usage).toHaveBeenCalledTimes(2);
+      h.usage.mockImplementation(read);
+    });
+
+    it.each([
+      ['the next reading refreshes it', 'belowReserve'], ['it stays out of date', 'quotaUnreadable'],
+    ] as const)('does not let the shared limit stand in for an old limit of the chosen model when %s', async (_name, expected) => {
+      let reads = 0;
+      h.usage.mockImplementation(async () => {
+        const window = (usedPercent: number) => ({ usedPercent, windowMinutes: 10_080, resetsAt: now / 1000 + 86_400 });
+        const fresh = ++reads > 1 && expected === 'belowReserve';
+        return { codexUsage: { webSnapshot: null, appServerBuckets: {
+          codex: { limitId: 'codex', updatedAt: now, primary: window(20), secondary: null },
+          own: { limitId: 'own', limitName: model, updatedAt: fresh ? now : now - 11 * 60_000, primary: window(97), secondary: null },
+        } } };
+      });
+      await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 5)).resolves.toBe(expected);
+      expect(reads).toBe(2);
+    });
+
+    it('allows an account whose successful reading reports no quota windows', async () => {
+      h.usage.mockImplementation(async () => ({ codexUsage: null }));
+      await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 5)).resolves.toBeNull();
+    });
+
+    it.each(['signed-out state', 'read failure'] as const)('never holds a login that uses an API key (%s)', async mode => {
+      for (const read of [h.read, h.legacyRead]) {
+        if (mode === 'read failure') read.mockRejectedValue(new Error('codex_auth_mode_apikey'));
+        else read.mockResolvedValue({ authenticated: false, errorReason: 'codex_auth_mode_apikey' });
+      }
+      await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 5)).resolves.toBeNull();
+      await expect(readLegacySubscriptionBelowReserve('openai', model, 5)).resolves.toBeUndefined();
+    });
+
+    it.each([
+      ['reached its reserve', 96, /belowReserve/], ['has an unreadable quota', null, /quotaUnreadable/],
+    ] as const)('restarts a task whose account %s on another subscription, never on the paid API key', async (_name, level, reason) => {
+      h.apiMembers = [{ ...account('key-fixture'), connectionId: 'openai-key-fixture', providerId: 'openai' }];
+      h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+      h.bindings.set('task:restart', { providerId: 'openai', accountId: 'default' });
+      const start = () => acquireSubscriptionAccount('openai', model, ['task:restart'], false, {
+        resuming: false, includeApiKeys: true, agent: 'codex', reservePercent: 5,
+      });
+      used = { default: level, second: 20 };
+      const lease = await start();
+      expect(lease?.accountId).toBe('second');
+      lease?.release();
+
+      used = { default: level, second: level };
+      now += 11 * 60_000;
+      await expect(start()).rejects.toThrow(reason);
+    });
+
+    it('never holds a pay-as-you-go API-key member', async () => {
+      h.apiMembers = [{ ...account('key-fixture'), connectionId: 'openai-key-fixture', providerId: 'openai' }];
+      await expect(readSubscriptionAccountReserveHold('openai', 'key-fixture', model, 5)).resolves.toBeNull();
+      expect(h.usage).not.toHaveBeenCalled();
+    });
+
+    it.each(['pooled', 'single login'] as const)('checks a directly selected ChatGPT task before every message (%s)', async mode => {
+      if (mode === 'pooled') h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+      else delete h.pools.openai;
+      let reserve: number | undefined = 5;
+      vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch').mockImplementation(async () => reserve);
+      const send = vi.fn(async () => {});
+      const compactSession = vi.fn(async () => {});
+      const startSession = vi.fn(async () => ({ id: 'direct', send, compactSession, close: async () => {} }));
+      const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent, {
+        getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      });
+      const options = { sessionId: 'direct-task', providerId: 'openai', model } as StartSessionOptions;
+      const handle = await agent.startSession(options);
+      await handle.send({ type: 'user', content: 'first' });
+      expect(send).toHaveBeenCalledTimes(1);
+
+      used.default = 96;
+      now += 4 * 60_000;
+      await expect(handle.send({ type: 'user', content: 'blocked' })).rejects.toThrow(/belowReserve/);
+      await expect(handle.compactSession!()).rejects.toThrow(/belowReserve/);
+      await expect(agent.startSession({ ...options, sessionId: 'direct-task-2' })).rejects.toThrow(/belowReserve/);
+
+      used.default = null;
+      now += 11 * 60_000;
+      await expect(handle.send({ type: 'user', content: 'unreadable' })).rejects.toThrow(/quotaUnreadable/);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(compactSession).not.toHaveBeenCalled();
+      expect(startSession).toHaveBeenCalledTimes(1);
+
+      reserve = undefined;
+      await handle.send({ type: 'user', content: 'no reserve' });
+      expect(send).toHaveBeenCalledTimes(2);
+      await handle.close();
+    });
   });
 
   it('enforces the reserve on unpooled hosted Codex startup, send, and steer and rebinds reserve-depleted pool bindings', async () => {
@@ -10539,6 +10836,10 @@ describe('shared subscription recovery through controller and account allocation
     { original: 'default', phase: 'retry-after-limit', boundary: 'group-assigned' },
     { original: 'default', phase: 'cold', boundary: 'group-assigned' },
     { original: 'second', phase: 'cold-weekly', boundary: 'group-assigned' },
+    { original: 'second', phase: 'cold-weekly', boundary: 'group-assigned-native-only' },
+    { original: 'second', phase: 'live-weekly', boundary: 'group-assigned' },
+    { original: 'second', phase: 'live-weekly', boundary: 'group-assigned-background' },
+    { original: 'second', phase: 'live-weekly', boundary: 'group-assigned-background-retry' },
     { original: 'second', phase: 'reconnect', boundary: 'group-assigned' },
     { original: 'second', phase: 'session-reconnect', boundary: 'group-assigned' },
     { original: 'default', phase: 'run', boundary: 'none' },
@@ -10618,7 +10919,8 @@ describe('shared subscription recovery through controller and account allocation
     h.modelCacheRead.mockRejectedValue(Object.assign(new Error('synthetic missing file'), { code: 'ENOENT' }));
     const a = 'anthropic-sub-aaaaaaaa';
     const b = 'anthropic-sub-bbbbbbbb';
-    const weekly = phase.endsWith('reconnect') || phase === 'cold-weekly';
+    const liveWeekly = phase === 'live-weekly';
+    const weekly = phase.endsWith('reconnect') || phase === 'cold-weekly' || liveWeekly;
     const nextInputDuringOpen = boundary === 'new-input-during-open';
     const nextInputBeforeReplayRpc = boundary === 'registered-input-before-replay-rpc';
     let reachedReplayRpc!: () => void;
@@ -10675,7 +10977,7 @@ describe('shared subscription recovery through controller and account allocation
     const task = `guest-${phase}-${original}-${boundary}`;
     const peer = weekly ? providerShareGuestPeer('fixture-share', 'fixture-member', 'fixture-laptop') : 'share-test-guest';
     const route = 'share:isolated-test';
-    const assigned = boundary === 'group-assigned';
+    const assigned = boundary.startsWith('group-assigned');
     const group = assigned ? normalizeProviderGroupConfig({ autoSwitch: true, members: [
       { kind: 'local' }, { kind: 'share', agentDeviceId: route, providerId: published },
     ] }, 'anthropic') : null;
@@ -10761,7 +11063,9 @@ describe('shared subscription recovery through controller and account allocation
           probeEntered();
           await new Promise<void>(resolve => { resolveProbe = resolve; });
         }
-        const available = await canSwitchHostedSubscriptionAccount(input.providerId, input.hostSessionId, input.model);
+        const available = await canSwitchHostedSubscriptionAccount(
+          input.providerId, input.hostSessionId, input.model, undefined, input.nativeSessionId,
+        );
         probeResults.push(available);
         return available;
       },
@@ -10949,6 +11253,7 @@ describe('shared subscription recovery through controller and account allocation
       isTurnRunning: () => false, hasLiveSession: () => true, continueSession, fallback,
       readResetAt: () => null, now: Date.now, sleep: async () => {}, guestSwitch, log: { info() {}, warn() {} },
     });
+    let restoreBackgroundCommand: (() => void) | undefined;
     if (weekly) vi.useFakeTimers({ toFake: boundary === 'host-quit-offline' || realSendTransport
       ? ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout']
       : ['Date', 'setInterval', 'clearInterval'] });
@@ -10985,6 +11290,35 @@ describe('shared subscription recovery through controller and account allocation
         await session.send('Keep the codeword PINEAPPLE-42.');
         await settled;
 
+        let checkBackgroundCommand: ((replacement: Session) => void) | undefined;
+        const retryWithBackgroundCommand = boundary === 'group-assigned-background-retry';
+        if (boundary === 'group-assigned-background' || retryWithBackgroundCommand) {
+          const command = { taskId: 'build', taskType: 'local_bash', backgroundCommandKind: 'work' } as const;
+          let owner: RemoteExecutor | undefined;
+          const list = vi.spyOn(RemoteExecutor.prototype, 'listActiveBackgroundTasks').mockImplementation(function (this: RemoteExecutor) {
+            owner ??= this;
+            return owner === this ? [command] : [];
+          });
+          const transfer = vi.spyOn(RemoteExecutor.prototype, 'transferBackgroundJobsTo')
+            .mockImplementation(function (this: RemoteExecutor, target) {
+              expect(this).toBe(owner);
+              owner = target;
+            });
+          const close = vi.spyOn(RemoteExecutor.prototype, 'close');
+          restoreBackgroundCommand = () => { close.mockRestore(); transfer.mockRestore(); list.mockRestore(); };
+          expect(session.listBackgroundTasks()).toEqual([command]);
+          const source = owner!;
+          checkBackgroundCommand = replacement => {
+            expect(replacement).not.toBe(session);
+            expect(transfer).toHaveBeenCalledOnce();
+            expect(owner).not.toBe(source);
+            expect(close.mock.contexts).toEqual([source]);
+            expect(transfer).toHaveBeenCalledBefore(close);
+            expect(source.listActiveBackgroundTasks()).toEqual([]);
+            expect(replacement.listBackgroundTasks()).toEqual([command]);
+            expect(getHeldCommands(task)).toBeUndefined();
+          };
+        }
         const connectedTarget = boundary === 'connected-idle' || boundary === 'cold-target';
         const resetAtMs = Date.now() + 3 * 86_400_000;
         if (boundary === 'host-quit-offline') {
@@ -10993,7 +11327,7 @@ describe('shared subscription recovery through controller and account allocation
           await vi.waitFor(() => expect(session.hasReclaimedSharedRun()).toBe(true));
           expect(host.limitUsage().total).toBe(0);
           executorOnline = false;
-        } else if (!connectedTarget) {
+        } else if (!connectedTarget && !liveWeekly) {
           hostNow += 61_000;
           await vi.advanceTimersByTimeAsync(5_000);
           await vi.waitFor(() => expect(guestLog.info).toHaveBeenCalledWith(
@@ -11002,11 +11336,14 @@ describe('shared subscription recovery through controller and account allocation
           hostNow += 13 * 60 * 60_000;
           await vi.advanceTimersByTimeAsync(5_000);
           vi.mocked(guestLog.info).mockClear();
-
+        }
+        if (!connectedTarget && boundary !== 'host-quit-offline') {
           if (boundary !== 'running-target' && !originalReconnectSucceeds) {
-            const exhausted = await acquireSubscriptionAccount(published, model, [], true, { accountId: original, remote: true });
-            expect(exhausted!.observeFailure({ sdkError: 'rate_limit', usageResetAt: resetAtMs }, model, 'run')).toBe(true);
-            exhausted!.release();
+            if (!liveWeekly) {
+              const exhausted = await acquireSubscriptionAccount(published, model, [], true, { accountId: original, remote: true });
+              expect(exhausted!.observeFailure({ sdkError: 'rate_limit', usageResetAt: resetAtMs }, model, 'run')).toBe(true);
+              exhausted!.release();
+            }
             h.usage.mockImplementation(async (_kind: string, dir: string) => ({ claudeUsage: {
               updatedAt: Date.now(), fiveHour: dir.endsWith('/second') ? null : { utilization: 11, resetsAt: Date.now() / 1000 + 3600 },
               sevenDay: { utilization: dir.endsWith('/second') ? 100 : 3, resetsAt: resetAtMs / 1000 },
@@ -11041,6 +11378,11 @@ describe('shared subscription recovery through controller and account allocation
         if (phase === 'cold-weekly' || boundary === 'cold-target') {
           await session.close();
           live = undefined;
+          if (boundary === 'group-assigned-native-only') {
+            expect(h.bindings.delete(`task:${hostTask}`)).toBe(true);
+            expect(h.bindings.get(`native:${oldNative}`)?.accountId).toBe(original);
+            expect(await canSwitchHostedSubscriptionAccount(published, hostTask, model)).toBe(false);
+          }
         }
         let coordinator: AgentInputCoordinator;
         let holdEditedInput = boundary === 'edited-input' || boundary === 'mixed-merge'
@@ -11110,7 +11452,8 @@ describe('shared subscription recovery through controller and account allocation
           },
           createSessionWithRuntimePlugins: async (opts: StartSessionOptions) => {
             const firstReplacement = replacesStoppedRun && bootstrapped.mock.calls.length === 1;
-            if (firstReplacement && boundary === 'replacement-start-failed') throw new Error('Fixture replacement startup failed');
+            if ((firstReplacement && boundary === 'replacement-start-failed') || retryWithBackgroundCommand)
+              throw new Error('Fixture replacement startup failed');
             const handle = await openRemote(opts.resumeSessionId);
             if (boundary === 'replacement-id-write-failed') {
               row.sdkSessionId = oldNative;
@@ -11181,7 +11524,7 @@ describe('shared subscription recovery through controller and account allocation
               ? { ...opts, reconnectRecovery: { ...recovery, isCurrent: () => !staleInput && recovery.isCurrent() } }
               : opts)).outcome;
           };
-          return boundary === 'host-quit-offline' ? withSendToSessionLock(args[0], dispatch) : dispatch();
+          return boundary === 'host-quit-offline' || liveWeekly ? withSendToSessionLock(args[0], dispatch) : dispatch();
         });
         coordinator = new AgentInputCoordinator({
           closeSessionForRebuild: async () => {},
@@ -11210,6 +11553,10 @@ describe('shared subscription recovery through controller and account allocation
               action: 'rewrite' as const, ghostId: 'fixture', ghostName: 'Fixture', text: 'Rewritten input.',
             }),
           } : {}),
+        }, () => {
+          if (!liveWeekly || !live?.sdkSessionId || live.hasReclaimedSharedRun()) return undefined;
+          const recovery = wiring.captureSharedReconnectRecovery?.(live);
+          return recovery ? { session: live, nativeId: live.sdkSessionId, recovery } : undefined;
         });
         const registeredInput = nextInputBeforeReplayRpc ? createInputEnqueueHarness(coordinator, { remote: false }) : undefined;
         const inputItem = (clientId: string, body: string) => ({
@@ -11854,6 +12201,22 @@ describe('shared subscription recovery through controller and account allocation
         }
         const dispatched = await send.mock.results[0].value.catch((error: unknown) => error);
         expect(probeResults, 'the host must have an eligible spare').toEqual([true]);
+        if (retryWithBackgroundCommand) {
+          expect(dispatched).toBeInstanceOf(Error);
+          expect(bootstrapped).toHaveBeenCalledOnce();
+          expect(live).toBeUndefined();
+          expect(received).toHaveLength(1);
+          expect(getHeldCommands(task)?.listActiveBackgroundTasks()).toEqual([
+            { taskId: 'build', taskType: 'local_bash', backgroundCommandKind: 'work' },
+          ]);
+          guestSession = new Session({ id: task, agentKind: 'claude-code', permissionMode: 'bypassPermissions',
+            workDir: '/controller/work', agentDeviceId: route, handle: await openRemote(), capabilities: {} as never, logger: guestLog });
+          checkBackgroundCommand!(guestSession);
+          expect(starts.at(-1)?.[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('anthropic/default');
+          expect(received).toHaveLength(1);
+          return;
+        }
+        checkBackgroundCommand?.(guestSession!);
         expect(bootstrapped, 'the confirmed rejection must reopen the stale controller Session').toHaveBeenCalledOnce();
         expect(dispatched).toMatchObject({ dispatched: true });
         await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
@@ -11862,13 +12225,13 @@ describe('shared subscription recovery through controller and account allocation
         if (phase === 'session-reconnect') expect(accepted).toHaveBeenCalledOnce();
         expect(persistedError).not.toHaveBeenCalled();
         expect(onUsageLimitedTurnError).not.toHaveBeenCalled();
-        expect(opens).toHaveLength(3);
-        expect(opens[1]).toMatchObject({ acceptsGroupSwitch: true, options: { resumeSessionId: oldNative } });
+        expect(opens).toHaveLength(liveWeekly ? 2 : 3);
+        if (!liveWeekly) expect(opens[1]).toMatchObject({ acceptsGroupSwitch: true, options: { resumeSessionId: oldNative } });
         if (assigned) expect(opens.every(open => open.groupAssigned)).toBe(true);
         else expect(opens[1]).not.toHaveProperty('groupAssigned');
-        expect(opens[2]).toHaveProperty('groupSwitchToken', expect.any(String));
-        expect(opens[2].options).not.toHaveProperty('resumeSessionId');
-        expect(sendCalls).toBe(2);
+        expect(opens.at(-1)).toHaveProperty('groupSwitchToken', expect.any(String));
+        expect(opens.at(-1)!.options).not.toHaveProperty('resumeSessionId');
+        expect(sendCalls).toBe(liveWeekly ? 3 : 2);
         expect(starts).toHaveLength(2);
         expect(starts[1][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('anthropic/default');
         expect(h.bindings.get(`native:${oldNative}`)?.accountId).toBe(original);
@@ -12065,6 +12428,8 @@ describe('shared subscription recovery through controller and account allocation
       expect(fallback).not.toHaveBeenCalled();
       expect(guestSwitch.takeForOpen(task)).toBeUndefined();
     } finally {
+      restoreBackgroundCommand?.();
+      if (restoreBackgroundCommand) await discardHeldCommands(task);
       failOfflineOpen.resolve();
       settleNativeSend.resolve();
       confirmStopped();
@@ -12089,15 +12454,29 @@ describe('unreachable account service', () => {
     nativeSessionId?: (opts: StartSessionOptions) => string,
   ) {
     const sessions = new Map<string, Session>();
+    const setModel = vi.fn<NonNullable<AgentSessionHandle['setModel']>>(async () => {});
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const switchDeps: Partial<MakerSessionAgentSwitchHandlerDeps> = {
+      pendingSwitches, log: logger,
+      getLiveSession: (id: string) => sessions.get(id),
+      selectSameAgentModel: async (sessionId, intent) => {
+        const result = await applyRuntimeSetModelChange({
+          sessionId, model: intent.model, providerId: intent.providerId, contextWindowBudget: 128000,
+          maker: { getSession: id => sessions.get(id), listActiveSessions: () => [...sessions.values()],
+            closeSession: async () => { throw new Error('Unexpected Codex rebuild'); } },
+        });
+        return { deferred: result.status !== 'applied' };
+      },
+    };
     const completeNativeTurn = new Map<string, () => void>();
     const sent: Array<[string, unknown]> = [];
-    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
     const nativeStart = vi.fn<BaseAgent['startSession']>(async opts => {
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
       const done = new Promise<boolean>(resolve => { completeNativeTurn.set(opts.sessionId!, () => resolve(true)); });
       onNativeStart?.(opts);
-      return { id: nativeSessionId?.(opts) ?? opts.resumeSessionId ?? opts.sessionId!, agentKind: 'codex', model: opts.model!, steer: vi.fn(), getUsageSnapshot: vi.fn(),
+      return { id: nativeSessionId?.(opts) ?? opts.resumeSessionId ?? opts.sessionId!, agentKind: 'codex', model: opts.model!, setModel, steer: vi.fn(), getUsageSnapshot: vi.fn(),
         send: async message => { sent.push([opts.sessionId!, message]); },
         close: async () => finish(), abort: async () => {}, events: async function* () {
           if (await Promise.race([closed.then(() => false), done])) yield { type: 'done', data: {} };
@@ -12110,13 +12489,14 @@ describe('unreachable account service', () => {
     const persisted = vi.fn<NonNullable<Parameters<typeof sharedAccountSendTransaction>[0]['createDbMessage']>>(async () => {});
     const transaction = sharedAccountSendTransaction({
       ...(prepareSendUserMessage ? { prepareSendUserMessage } : {}),
+      applyPendingAgentSwitch: id => applyPendingAgentSwitchIfIdle(switchDeps as MakerSessionAgentSwitchHandlerDeps, id),
       getSession: id => sessions.get(id),
       bootstrapSession: async opts => {
         const id = opts.id!;
         const handle = await agent.startSession({ ...opts, sessionId: id, providerId: 'openai',
           resumeSessionId: 'native-' + id } as StartSessionOptions);
         const session = new Session({ id, agentKind: 'codex', workDir: opts.workingDir,
-          permissionMode: 'default', capabilities: {} as never, handle, logger });
+          permissionMode: 'default', capabilities: { switchModel: { supported: true } } as never, handle, logger });
         sessions.set(id, session);
         session.onEvent(event => {
           if (event.type === 'done') coordinator.onTurnEvent(id, 'done', undefined, undefined, event);
@@ -12141,7 +12521,7 @@ describe('unreachable account service', () => {
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
       getTurnGeneration: () => null, emitProjection() {},
     });
-    return { coordinator, nativeStart, persisted, sent, sessions, sendToAgent, steerToAgent, createUserMessage, isTurnRunning, completeNativeTurn };
+    return { coordinator, nativeStart, persisted, sent, sessions, sendToAgent, steerToAgent, createUserMessage, isTurnRunning, completeNativeTurn, setModel, pendingSwitches };
   }
 
   function enqueueCodexRetryInput(
@@ -12158,6 +12538,111 @@ describe('unreachable account service', () => {
     coordinator.enqueue(id, item);
     return item;
   }
+
+  function bindCodexDuringCatalogOutage(task: string, thread: string) {
+    const keys = [`task:${task}`, `native:${thread}`];
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    for (const key of keys) h.bindings.set(key, { providerId: 'openai', accountId: 'second' });
+    h.tokens.mockResolvedValue({ identity: 'account', chatgptAccountId: 'second', canDispatch: () => true });
+    h.rpc.mockRejectedValue(unreachable());
+    return keys;
+  }
+
+  it.each([false, true])('sends once after stopping a resumed Codex turn during a catalog outage (pending selection=%s)', async pending => {
+    vi.useFakeTimers();
+    const id = 'resume-during-catalog-outage';
+    const { coordinator, nativeStart, sent, persisted, completeNativeTurn, sessions, setModel, pendingSwitches } = createCodexAccountRetryHarness();
+    bindCodexDuringCatalogOutage(id, 'native-' + id);
+    setSessionProvider(id, 'openai');
+    try {
+      enqueueCodexRetryInput(coordinator, id, 'original');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toEqual([[id, { type: 'user', content: 'original' }]]);
+      coordinator.stop(id);
+      completeNativeTurn.get(id)!();
+      await vi.advanceTimersByTimeAsync(1);
+      if (pending) await pendingSwitches.set(id, {
+        sameAgentSelection: true, targetAgentKind: 'codex', providerId: 'openai', model: 'gpt-6',
+      });
+      enqueueCodexRetryInput(coordinator, id, 'continue');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(coordinator.getProjection(id).error).toBeFalsy();
+      expect(sent).toEqual(['original', 'continue'].map(content => [id, { type: 'user', content }]));
+      expect(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual(['original', 'continue']);
+      expect(nativeStart).toHaveBeenCalledOnce();
+      expect(setModel).toHaveBeenCalledTimes(pending ? 1 : 0);
+      if (pending) expect(setModel).toHaveBeenCalledWith('gpt-6', { providerId: 'openai', contextWindowBudget: 128000 });
+      expect(pendingSwitches.get(id)).toBeFalsy();
+    } finally {
+      coordinator.clearSession(id);
+      clearSessionProvider(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['different model', 'CODEX_ACCOUNT_SERVICE_UNREACHABLE'],
+    ['engine changed', 'CODEX_ACCOUNT_SERVICE_UNREACHABLE'],
+    ['thread changed', 'CODEX_ACCOUNT_SERVICE_UNREACHABLE'],
+    ['account changed', 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'],
+    ['task rebound', 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'],
+    ['signed out', 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'],
+    ['disabled', 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'],
+    ['limited', 'SUBSCRIPTION_ACCOUNT_LIMITED'],
+  ])('does not apply an unconfirmed Codex model when %s', async (scenario, code) => {
+    const keys = bindCodexDuringCatalogOutage('resume', 'thread');
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', keys, false, { agent: 'codex', resuming: true });
+    const apply = vi.fn(async () => {});
+    const handle = { id: 'thread', model: 'gpt-6' };
+    try {
+      if (scenario === 'engine changed') handle.model = 'model-b';
+      if (scenario === 'thread changed') handle.id = 'another-thread';
+      if (scenario === 'task rebound') h.bindings.set('task:resume', { providerId: 'openai', accountId: 'default' });
+      if (scenario === 'disabled') h.pools.openai!.accounts[0]!.paused = true;
+      if (scenario === 'account changed') h.tokens.mockResolvedValue({
+        identity: 'account', chatgptAccountId: 'different', canDispatch: () => true,
+      });
+      if (scenario === 'signed out') h.tokens.mockResolvedValue({
+        identity: 'account', chatgptAccountId: 'second', canDispatch: () => false,
+      });
+      if (scenario === 'limited') lease!.observeFailure({ codexErrorInfo: 'usageLimitExceeded' }, 'gpt-6', 'run');
+      await expect(lease!.changeModel(scenario === 'different model' ? 'model-b' : 'gpt-6', apply, handle)).rejects.toThrow(code);
+      expect(apply).not.toHaveBeenCalled();
+    } finally { lease?.release(); }
+  });
+
+  it('rejects rebinding while the live Codex model settings are being applied', async () => {
+    const keys = bindCodexDuringCatalogOutage('resume', 'thread');
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', keys, false, { agent: 'codex', resuming: true });
+    const apply = vi.fn(async () => { h.bindings.delete('native:thread'); });
+    try {
+      await expect(lease!.changeModel('gpt-6', apply, { id: 'thread', model: 'gpt-6' }))
+        .rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+      expect(apply).toHaveBeenCalledOnce();
+    } finally { lease?.release(); }
+  });
+
+  it('honors recovered and retained Codex membership after an unreachable catalog', async () => {
+    const keys = bindCodexDuringCatalogOutage('resume', 'thread');
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', keys, false, { agent: 'codex', resuming: true });
+    const apply = vi.fn(async () => {});
+    const handle = { id: 'thread', model: 'gpt-6' };
+    try {
+      await lease!.changeModel('gpt-6', apply, handle);
+      h.rpc.mockResolvedValueOnce({ data: [], nextCursor: null });
+      await refreshSubscriptionPoolCodexModels(true);
+      await expect(lease!.changeModel('gpt-6', apply, handle)).rejects.toThrow('does not offer this model');
+      await refreshSubscriptionPoolCodexModels(true);
+      await expect(lease!.changeModel('gpt-6', apply, handle)).rejects.toThrow('does not offer this model');
+      h.rpc.mockResolvedValueOnce({ data: [{ id: 'gpt-6' }], nextCursor: null });
+      await refreshSubscriptionPoolCodexModels(true);
+      await refreshSubscriptionPoolCodexModels(true);
+      await lease!.changeModel('gpt-6', apply, handle);
+      await expect(lease!.changeModel('model-b', apply, handle)).rejects.toThrow('does not offer this model');
+      expect(apply).toHaveBeenCalledTimes(2);
+    } finally { lease?.release(); }
+  });
 
   it.each([true, false])('preserves the batch follower account after the deferred head expires (account changed=%s)', async changed => {
     vi.useFakeTimers();
@@ -12918,6 +13403,122 @@ describe('unreachable account service', () => {
     } finally {
       off();
     }
+  });
+
+  describe('auxiliary model chain', () => {
+    const models = ['gpt-6', 'gpt-6-astra', 'gpt-6.1-sol'];
+
+    async function auxiliaryHarness() {
+      vi.useFakeTimers();
+      h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+      await refreshSubscriptionPool('openai', true);
+      await refreshSubscriptionPoolCodexModels(true);
+      const chain = { source: 'custom' as const, refs: models.map(model => `cat:openai:codex:${model}`) };
+      const getCatalog = () => projectDesktopSubscriptionPoolCatalog(getActiveCatalog(), false, undefined, false, true);
+      const routes = createAuxiliaryModelRouteHealth({
+        ownerScopeKey: () => h.owner, ownerPushStamp: () => ({ dataOwnerId: h.owner, ownerGeneration: 1 }),
+        isSessionBoundaryPending: () => false, getEffectiveChain: () => chain, onSettingsRead: () => {},
+      });
+      const health = createAuxiliaryModelHealthService({
+        getEffectiveRefs: () => chain.refs, getCatalog, hasCredential: hasAuxiliaryRoutingCredential,
+        readModelDisableOverrides: () => undefined, readProviderOrder: () => [], isCindyAiPaymentRequired: () => false,
+        cindyAiProviderName: () => 'Cindy AI', notify: () => {}, ownerKey: () => h.owner,
+        log: { warn: (_message, { error }) => { throw error; } },
+      });
+      const fetch = vi.fn(async () => new Response(
+        'data: {"type":"response.output_text.delta","delta":"Title"}\ndata: [DONE]\n', { status: 200 }));
+      const oneShot = createOneShotCandidates({
+        getCatalog, acquireSubscriptionAccount,
+        getChatgptBridgeAuthForDispatch: async () => ({ accessToken: 'test-token', accountId: 'second', canDispatch: () => true }),
+        undiciFetch: fetch as unknown as OneShotCandidatesPorts['undiciFetch'],
+        getEffectiveAuxiliaryModelChain: () => chain,
+        isAuxiliaryModelTemporarilyUnavailable: routes.isAuxiliaryModelTemporarilyUnavailable,
+        captureAuxiliaryHealthObserver: routes.captureAuxiliaryHealthObserver,
+        reportAuxiliaryChainOutcome: health.reportAuxiliaryChainOutcome,
+      } as OneShotCandidatesPorts);
+      const run = () => oneShot.requestUtilityText({} as Parameters<typeof oneShot.requestUtilityText>[0], 'Title', { source: 'title', sessionId: 'chat' });
+      expect(await run()).toMatchObject({ ok: true, model: models[0] });
+      return { run, routes, health, fetch };
+    }
+
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('debounces an outage across every candidate and recovers after the pause', async () => {
+      const { run, routes, health, fetch } = await auxiliaryHarness();
+      h.read.mockRejectedValue(unreachable());
+      vi.advanceTimersByTime(31_000);
+      for (let n = 1; n <= 5; n++) {
+        const result = await run();
+        expect(result.attempts?.map(attempt => [attempt.model, attempt.reason]))
+          .toEqual(models.map(model => [model, 'auth_probe_failed']));
+        expect(routes.getAuxiliaryModelHealthSnapshot().map(row => row.status))
+          .toEqual(models.map(() => n < 3 ? 'monitoring' : n < 5 ? 'warning' : 'isolated'));
+        expect(health.readAuxiliaryModelHealth()).toMatchObject(n < 3 ? { status: 'ok' } : { status: 'unavailable', kind: 'runtime' });
+      }
+      expect(projectDesktopSubscriptionPoolCatalog(getActiveCatalog()).providers.find(p => p.id === 'openai')?.models.codex).toEqual([]);
+      const reads = h.read.mock.calls.length;
+      expect((await run()).attempts?.every(attempt => attempt.paused)).toBe(true);
+      expect(h.read).toHaveBeenCalledTimes(reads);
+      expect(health.readAuxiliaryModelHealth()).toMatchObject({ status: 'unavailable', kind: 'runtime' });
+      expect(fetch).toHaveBeenCalledOnce();
+
+      h.read.mockResolvedValue({ authenticated: true, identity: 'account' });
+      vi.advanceTimersByTime(60_001);
+      expect(await run()).toMatchObject({ ok: true, model: models[0] });
+      expect(h.read.mock.calls.length).toBeGreaterThan(reads);
+      expect(routes.getAuxiliaryModelHealthSnapshot().find(row => row.model === models[0])?.status).toBe('recovered');
+      expect(health.readAuxiliaryModelHealth()).toEqual({ status: 'ok' });
+    });
+
+    it('does not report missing credentials when only paused candidates remain', async () => {
+      const { run, health } = await auxiliaryHarness();
+      h.read.mockRejectedValue(unreachable());
+      vi.advanceTimersByTime(31_000);
+      for (let n = 1; n <= 5; n++) await run();
+      health.reportAuxiliaryChainOutcome('success');
+      expect((await run()).attempts?.every(attempt => attempt.paused)).toBe(true);
+      expect(health.readAuxiliaryModelHealth()).toEqual({ status: 'ok' });
+    });
+
+    it('still reports a confirmed sign-out on the first request', async () => {
+      const { run, routes, health } = await auxiliaryHarness();
+      h.read.mockResolvedValue({ authenticated: false });
+      vi.advanceTimersByTime(31_000);
+      expect((await run()).attempts?.[0]).toMatchObject({ model: models[0], reason: 'not_authenticated' });
+      expect(routes.getAuxiliaryModelHealthSnapshot().every(row => row.status === 'isolated')).toBe(true);
+      expect(health.readAuxiliaryModelHealth()).toMatchObject({ status: 'unavailable', kind: 'config' });
+    });
+  });
+
+  it('retains only confirmed models for auxiliary routing while the service is unreachable', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.rpc.mockResolvedValue({ data: [{ id: 'kept' }, { id: 'removed' }], nextCursor: null });
+    await refreshSubscriptionPool('openai', true);
+    await refreshSubscriptionPoolCodexModels(true);
+    h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+    h.rpc.mockResolvedValue({ data: [{ id: 'kept' }], nextCursor: null });
+    await refreshSubscriptionPoolCodexModels(true);
+    const ids = (options?: Parameters<typeof readSubscriptionPoolCodexModels>[1]) =>
+      readSubscriptionPoolCodexModels('openai', options)?.map(model => model.id);
+
+    h.read.mockRejectedValue(unreachable());
+    await refreshSubscriptionPool('openai', true);
+    expect(ids()).toEqual([]);
+    expect(ids({ retainUnreachable: true })).toEqual(['kept']);
+    expect(ids({ includeLastConfirmed: true })).toEqual(['kept', 'removed']);
+    expect(ids({ includeBoundAccounts: true, retainUnreachable: true })).toEqual([]);
+    expect(hasConnectedSubscriptionPool('openai')).toBe(false);
+    expect(hasConnectedSubscriptionPool('openai', { retainUnreachable: true })).toBe(true);
+
+    h.read.mockRejectedValue(new Error('CLI read unavailable'));
+    await refreshSubscriptionPool('openai', true);
+    expect(ids({ retainUnreachable: true })).toEqual([]);
+    expect(hasConnectedSubscriptionPool('openai', { retainUnreachable: true })).toBe(false);
+
+    h.read.mockResolvedValue({ authenticated: false });
+    await refreshSubscriptionPool('openai', true);
+    expect(ids({ retainUnreachable: true })).toEqual([]);
+    expect(hasConnectedSubscriptionPool('openai', { retainUnreachable: true })).toBe(false);
   });
 
   it('keeps the provider connected and its last list with its time, without routing to it', async () => {
@@ -14806,6 +15407,70 @@ describe('subscription bindings at smart route source changes', () => {
     }
   });
 
+  it.each(['recent', 'known', 'auth-only', 'weekly', 'paused', 'mismatch', 'offline'] as const)(
+    'rechecks a cooled Codex account after its exhausted window resets for a new task (%s)', async scenario => {
+      let now = 1_800_000_000_000;
+      const reset = now + 3_600_000;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        const model = 'gpt-6-astra';
+        const scope = 'model:' + model;
+        const second = scenario === 'mismatch'
+          ? { ...account('second'), linkedLogin: { directory: '/fixture/second', identity: 'second@example.test' } }
+          : account('second');
+        h.pools.openai = { strategy: 'expiring', accounts: [account('default'), second] };
+        h.cooling = { openai: { default: { [scope]: now + 12_000_000 }, second: { [scope]: reset + 60_000 } } };
+        h.read.mockImplementation(async (_provider: string, dir: string) => ({
+          authenticated: true, plan: 'plus', identity: scenario === 'mismatch' && now >= reset && dir.endsWith('/second')
+            ? 'other@example.test' : dir.split('/').at(-1) + '@example.test',
+        }));
+        h.usage.mockImplementation(async (_provider: string, dir: string) => {
+          const isSecond = dir.endsWith('/second');
+          const renewed = isSecond && now >= reset;
+          if (renewed && scenario === 'offline') throw new Error('offline');
+          return { codexUsage: { appServerBuckets: { codex: {
+            limitId: 'codex', updatedAt: now,
+            primary: { usedPercent: renewed ? 0 : 100, windowMinutes: 300,
+              resetsAt: (isSecond && !renewed ? reset : now + 12_000_000) / 1000 },
+            secondary: { usedPercent: scenario === 'weekly' ? 100 : 0, windowMinutes: 10080, resetsAt: now / 1000 + 86400 },
+          } }, webSnapshot: null } };
+        });
+        await readSubscriptionPool('openai');
+        now = reset - (scenario === 'known' ? 2_000 : 8_000);
+        await refreshSubscriptionPool('openai', true);
+        const choose = () => acquireSubscriptionAccount('openai', model, ['task:new'], false, {
+          agent: 'codex', resuming: false, exclude: scenario === 'known' ? new Set(['default']) : undefined,
+          excludeCreditsFallback: scenario === 'paused',
+        });
+        h.usage.mockClear();
+        await expect(choose()).rejects.toThrow('No subscription account is available');
+        expect(h.usage).not.toHaveBeenCalled();
+        now = reset + 22_000;
+        if (scenario === 'paused') second.paused = true;
+        if (scenario === 'auth-only') await readSubscriptionPool('openai');
+        const recovered = scenario === 'recent' || scenario === 'known' || scenario === 'auth-only';
+        if (recovered) {
+          const lease = await choose();
+          try {
+            expect(lease?.accountId).toBe('second');
+            expect(h.clearCooling).toHaveBeenCalledWith('openai', 'second', [scope]);
+          } finally {
+            lease?.release();
+          }
+        } else {
+          await expect(choose()).rejects.toThrow('No subscription account is available');
+          if (scenario === 'offline') await expect(choose()).rejects.toThrow('No subscription account is available');
+          expect(h.clearCooling).not.toHaveBeenCalled();
+        }
+        expect(h.usage.mock.calls.map(call => call[1])).toEqual(
+          recovered || scenario === 'offline' ? ['openai/second'] : [],
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   it('reconciles Codex cooling across profile peers while isolating exhausted and repeatedly omitted model-specific buckets', async () => {
     vi.useFakeTimers();
     try {
@@ -15328,4 +15993,105 @@ it('preserves unknown quota status in readSubscriptionPoolModelQuotaAvailability
   } finally {
     clock.mockRestore();
   }
+});
+
+describe('cacheOnly pool quota identity validation', () => {
+  it('validates persisted and expired cached quota against current native identity without live quota probes', async () => {
+    let now = 1_950_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let ownerSeq = 0;
+    const clearMemoryCache = () => {
+      ownerSeq += 1;
+      h.owner = `cache-only-owner-${ownerSeq}`;
+    };
+    try {
+      const resetsAt = Math.floor(now / 1000) + 3_600;
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+      h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+      let claudeAuth: { authenticated: boolean; identity?: string; plan?: string } = {
+        authenticated: true,
+        identity: 'alice@example.test',
+        plan: 'pro',
+      };
+      let openaiAuth: { authenticated: boolean; identity?: string; planType?: string } = {
+        authenticated: true,
+        identity: 'alice@example.test',
+        planType: 'plus',
+      };
+      let openaiAccountId = 'acct-alice';
+      h.read.mockImplementation(async (provider: SubscriptionProvider) =>
+        provider === 'anthropic' ? claudeAuth : openaiAuth,
+      );
+      h.tokens.mockImplementation(async () => ({
+        accessToken: `tok-${openaiAccountId}`,
+        chatgptAccountId: openaiAccountId,
+        canDispatch: () => true,
+      }));
+      h.usage.mockImplementation(async (provider: SubscriptionProvider) =>
+        provider === 'anthropic'
+          ? { claudeUsage: { source: 'oauth-endpoint', updatedAt: now, sevenDay: { utilization: 25, resetsAt } } }
+          : {
+              codexUsage: {
+                appServerBuckets: {
+                  codex: {
+                    limitId: 'codex',
+                    updatedAt: now,
+                    primary: { usedPercent: 30, windowMinutes: 300, resetsAt },
+                    secondary: null,
+                  },
+                },
+              },
+            },
+      );
+
+      await readSubscriptionPoolAccountUsages('anthropic');
+      await readSubscriptionPoolAccountUsages('openai');
+      expect(h.storedUsage.has('anthropic:default')).toBe(true);
+      expect(h.storedUsage.has('openai:default')).toBe(true);
+      h.usage.mockClear();
+
+      clearMemoryCache();
+      const restoredClaude = await readSubscriptionPoolAccountUsages('anthropic', { cacheOnly: true });
+      const restoredOpenAi = await readSubscriptionPoolAccountUsages('openai', { cacheOnly: true });
+      expect(h.usage).not.toHaveBeenCalled();
+      expect(restoredClaude?.[0]?.usage?.claudeUsage?.sevenDay?.utilization).toBe(25);
+      expect(restoredOpenAi?.[0]?.usage?.codexUsage?.appServerBuckets?.codex?.primary?.usedPercent).toBe(30);
+
+      claudeAuth = { authenticated: true, identity: 'bob@example.test', plan: 'max' };
+      openaiAuth = { authenticated: true, identity: 'bob@example.test', planType: 'pro' };
+      openaiAccountId = 'acct-bob';
+      clearMemoryCache();
+      const switchedClaude = await readSubscriptionPoolAccountUsages('anthropic', { cacheOnly: true });
+      const switchedOpenAi = await readSubscriptionPoolAccountUsages('openai', { cacheOnly: true });
+      expect(h.usage).not.toHaveBeenCalled();
+      expect(switchedClaude).toHaveLength(1);
+      expect(switchedClaude?.[0]?.usage).toBeUndefined();
+      expect(switchedOpenAi).toHaveLength(1);
+      expect(switchedOpenAi?.[0]?.usage).toBeUndefined();
+
+      claudeAuth = { authenticated: false };
+      openaiAuth = { authenticated: false };
+      clearMemoryCache();
+      expect(await readSubscriptionPoolAccountUsages('anthropic', { cacheOnly: true })).toEqual([]);
+      expect(await readSubscriptionPoolAccountUsages('openai', { cacheOnly: true })).toEqual([]);
+      expect(h.usage).not.toHaveBeenCalled();
+
+      claudeAuth = { authenticated: true, identity: 'alice@example.test', plan: 'pro' };
+      clearMemoryCache();
+      await readSubscriptionPoolAccountUsages('anthropic');
+      h.usage.mockClear();
+
+      claudeAuth = { authenticated: true, identity: 'bob@example.test', plan: 'max' };
+      now += 31_000;
+      const expiredCacheSwitch = await readSubscriptionPoolAccountUsages('anthropic', { cacheOnly: true });
+      expect(h.usage).not.toHaveBeenCalled();
+      expect(expiredCacheSwitch).toHaveLength(1);
+      expect(expiredCacheSwitch?.[0]?.usage).toBeUndefined();
+
+      h.bound = false;
+      expect(await readSubscriptionPoolAccountUsages('anthropic', { cacheOnly: true })).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });

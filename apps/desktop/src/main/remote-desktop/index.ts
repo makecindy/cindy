@@ -150,14 +150,17 @@ import {
   displayNeededForWork,
   hostAwayAfterMs,
   isAwayCoverUp,
+  notifyLinuxAwayFailure,
   privacyScreenAvailable,
   privacyScreenEnabled,
+  setLinuxAwayBackgroundFailure,
   setLinuxPrivacyAvailable,
   supportsRemoteExitPrivacy,
   WINDOWS_PRIVACY_SCREEN_ENABLED,
 } from './awayGuardService';
 import { ControlledOverlay } from './controlledOverlay';
 import {
+  hasLinuxScreenLocker,
   LinuxAwayCoverController,
   LinuxPrivacyScreen,
   prepareLinuxPrivacy,
@@ -168,6 +171,7 @@ import { LinuxWindowActions, supportsOmarchyMenu } from './linuxWindowActions';
 import { bindWindowsMuteHelper, systemAudioMuteGuard } from '../voice-input/SystemAudioMuteGuard.js';
 import {
   readWindowsDesktopSupport,
+  readWindowsDesktopRegistration,
   configureWindowsDesktopSupport,
   prepareWindowsGpuCapture,
   WindowsDesktopSetupError,
@@ -2916,6 +2920,7 @@ export function registerRemoteDesktopIpc(
   });
   if (gpuCaptureEnabled()) prepareWindowsGpuCapture();
   ipcMain.handle(DESKTOP_LOCAL.GPU_CAPTURE, async (event, lease: unknown, operation?: unknown, offerId?: unknown) => {
+    if (isRetiringCaptureSender(event)) return operation === true ? null : false;
     const slot = findSlotForSender(event.sender);
     slot.captureWindow.assertSender(event);
     if (
@@ -3089,8 +3094,10 @@ export function registerRemoteDesktopIpc(
       permissionGuide: permissions.guideOpen,
       ...(bridge?.isDesktopStandby ? { backgroundService: true } : {}),
       ...(active?.lease ? { daemonSession: active.controlling ? 'controlling' : 'viewing' } : {}),
-      ...(enabled && checkWindowsSupport === true
-        ? { windowsSupport: await readWindowsDesktopSupport() }
+      ...(process.platform === 'win32' && checkWindowsSupport === true
+        ? enabled
+          ? { windowsSupport: await readWindowsDesktopSupport(), windowsPersistentApproval: app.isPackaged }
+          : { windowsRegistration: await readWindowsDesktopRegistration() }
         : {}),
     };
   });
@@ -3099,7 +3106,11 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     if (process.platform !== 'win32' || typeof enabled !== 'boolean')
       throwIpcError('INVALID_PARAMS', 'Invalid Windows desktop support request');
-    if (event.sender !== getDeepLinkMainWindow()?.webContents || windowsSetupBusy)
+    if (
+      event.sender !== getDeepLinkMainWindow()?.webContents ||
+      windowsSetupBusy ||
+      (enabled && !readDeviceLinkSettings().remoteDesktopEnabled)
+    )
       throwIpcError('PERMISSION_DENIED', 'Windows desktop setup unavailable');
     windowsSetupBusy = true;
     remoteDesktop.stop(undefined, undefined, 'disabled');
@@ -3379,6 +3390,7 @@ export function startLinuxAwayCover(): void {
     coverActive: () => linuxPrivacy.active,
     remoteSessionActive: () => Boolean(remoteDesktop.state),
     isUnlocked: isLinuxDesktopUnlocked,
+    hasLocker: hasLinuxScreenLocker,
     prepare: () => prepareLinuxPrivacy(() => true, true),
     readIdleMs: readLinuxPhysicalIdleMs,
     awayAfterMs: () => hostAwayAfterMs() ?? 10 * 60_000,
@@ -3386,9 +3398,20 @@ export function startLinuxAwayCover(): void {
     keepAwake: setLinuxAwayAwake,
     now: Date.now,
     onError: (error) => log.warn('Hyprland away cover unavailable', error),
+    notifyFailure: notifyLinuxAwayFailure,
+    clearFailure: () => setLinuxAwayBackgroundFailure(undefined),
   });
   void supportsLinuxPrivacy().then((available) => {
-    setLinuxPrivacyAvailable(available, available ? () => linuxPrivacy.lockOnExit() : null);
+    setLinuxPrivacyAvailable(
+      available,
+      available ? () => linuxPrivacy.lockOnExit() : null,
+      available
+        ? async () => {
+            awayCover.resetBackoff();
+            await awayCover.tick();
+          }
+        : null,
+    );
     if (!available) return;
     const timer = setInterval(() => void awayCover.tick(), 2000);
     timer.unref();

@@ -45,6 +45,8 @@ import { invokeProviderMetadataContinuity as read, invalidateProviderMetadataCon
   invalidateProviderDirectoryContinuity, isTemporaryProviderMetadataFailure,
   readProviderDirectoryContinuity, captureProviderMetadataContinuityScope, onProviderDirectoryDenied, onProviderMetadataDenied,
   providerDirectoryGeneration, handleProviderMetadataSourcePush, expireProviderMetadataFreshness } from '../providerMetadataContinuity.js';
+import { replacePoolTargets, type PoolTarget } from '../agentNetPoolTarget.js';
+import { metadataScopeChangeOf } from '../metadataScopeChange.js';
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
@@ -97,6 +99,67 @@ describe('source refresh during metadata admission', () => {
     });
     await expect(read('A', 'maker:provider:list', [], request)).rejects.toThrow('Metadata scope changed');
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['SOURCE', () => {}],
+    ['OWNER', () => { identity.owner = 'owner-b:1'; }],
+    ['ENDPOINT', () => { identity.endpoint = 'https://b.invalid'; }],
+    ['SESSION_BOUNDARY', () => { identity.pending = true; }],
+    ['TARGET_FENCE', () => invalidate('A')],
+    ['ALL_TARGETS', () => invalidate()],
+    ['LOCAL_PRECONDITION', (deny: () => void) => deny()],
+  ] as const)('labels every fenced read with %s even when the debug line is rate limited', async (change, apply) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      identity.owner = 'owner-a:1'; identity.endpoint = 'https://a.invalid'; identity.pending = false;
+      let allowed = true;
+      const error = await read('A', 'maker:get-capabilities', [], async () => {
+        handleProviderMetadataSourcePush(push());
+        apply(() => { allowed = false; });
+        return catalog();
+      }, () => allowed).catch((reason: unknown) => reason);
+      expect(error).toMatchObject({ message: 'Metadata scope changed' });
+      expect(metadataScopeChangeOf(error)).toBe(change);
+    }
+  });
+
+  it('keeps the concrete change when a joined waiter sees none', async () => {
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish = resolve; }));
+    let allowed = true;
+    const denied = read('A', 'maker:get-capabilities', [], request, () => allowed).catch((reason: unknown) => reason);
+    const joined = read('A', 'maker:get-capabilities', [], request).catch((reason: unknown) => reason);
+    allowed = false;
+    finish(await catalog());
+    const [error, joinedError] = await Promise.all([denied, joined]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(error).toMatchObject({ message: 'Metadata scope changed' });
+    expect(joinedError).toBe(error);
+    expect(metadataScopeChangeOf(error)).toBe('LOCAL_PRECONDITION');
+  });
+
+  it('records the concrete change even when a joined waiter settles before the denied initiator', async () => {
+    await read('A', 'maker:get-capabilities', [], catalog);
+    await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS);
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish = resolve; }));
+    let allowed = true;
+    const settledOrder: string[] = [];
+    const denied = read('A', 'maker:get-capabilities', [], request, () => allowed).catch((reason: unknown) => {
+      settledOrder.push('denied');
+      return { reason, change: metadataScopeChangeOf(reason) };
+    });
+    const joined = read('A', 'maker:get-capabilities', [], request, () => true, { waitForRefresh: true }).catch((reason: unknown) => {
+      settledOrder.push('joined');
+      return { reason, change: metadataScopeChangeOf(reason) };
+    });
+    allowed = false;
+    finish(await catalog());
+    const [deniedOutcome, joinedOutcome] = await Promise.all([denied, joined]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(settledOrder).toEqual(['joined', 'denied']);
+    expect(deniedOutcome).toMatchObject({ reason: { message: 'Metadata scope changed' }, change: 'LOCAL_PRECONDITION' });
+    expect(joinedOutcome).toEqual({ reason: (deniedOutcome as { reason: unknown }).reason, change: 'LOCAL_PRECONDITION' });
   });
 });
 
@@ -1620,5 +1683,59 @@ describe('controlled routed catalog continuity', () => {
       .resolves.toBe(livePrecondition);
     resolveLiveSibling({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
     await expect(liveSibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
+  });
+
+  it('invalidates and expires routed share entries on pushes and reconnects from mapped pool peers without affecting siblings', async () => {
+    const poolTarget: PoolTarget = {
+      pin: { certificate: {} as PoolTarget['pin']['certificate'], signature: 'test-sig' },
+      resourceId: 'pool-44444444-4444-4444-8444-444444444444',
+      networkId: 'account:pool',
+      rootPublicKey: 'A'.repeat(43),
+      hostDeviceId: 'pool-host',
+      memberId: 'member-1',
+      providerId: 'openai',
+      hostDeviceOnline: true,
+    };
+    const poolPeer = providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId);
+    replacePoolTargets(new Map([['a', poolTarget]]));
+    try {
+      const shareARequest = vi.fn(catalog);
+      const shareBRequest = vi.fn(catalog);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), shareARequest);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), shareBRequest);
+      expect(shareARequest).toHaveBeenCalledTimes(1);
+      expect(shareBRequest).toHaveBeenCalledTimes(1);
+
+      expect(handleProviderMetadataSourcePush({
+        v: 1,
+        kind: 'push',
+        src: poolPeer,
+        payload: { channel: 'maker:provider:changed' },
+      })).toBe(true);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), shareARequest);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), shareBRequest);
+      expect(shareARequest).toHaveBeenCalledTimes(2);
+      expect(shareBRequest).toHaveBeenCalledTimes(1);
+
+      expireProviderMetadataFreshness(poolPeer);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), shareARequest);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), shareBRequest);
+      expect(shareARequest).toHaveBeenCalledTimes(3);
+      expect(shareBRequest).toHaveBeenCalledTimes(1);
+
+      expect(handleProviderMetadataSourcePush({
+        v: 1,
+        kind: 'push',
+        src: poolPeer,
+        payload: { channel: 'maker:provider:changed', payload: { providerContinuity: { stale: true, remainingMs: 0 } } },
+      })).toBe(true);
+      await pastFreshWindow();
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), async () => { throw failure(); }))
+        .rejects.toThrow('NOT_CONNECTED');
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), async () => { throw failure(); }))
+        .resolves.toMatchObject({ ok: true, result: { providerContinuity: { stale: true } } });
+    } finally {
+      replacePoolTargets(new Map());
+    }
   });
 });

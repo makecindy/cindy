@@ -4,7 +4,10 @@ import { isAbsolute } from 'node:path';
 
 const profile = process.argv.at(-1);
 if (!profile || !isAbsolute(profile) || !process.send || !process.connected) process.exit(1);
-app.dock?.hide();
+if (process.platform === 'darwin') {
+  app.setActivationPolicy('prohibited');
+  void app.whenReady().then(() => process.on('SIGTERM', () => {}));
+}
 app.setPath('userData', realpathSync.native(profile));
 app.commandLine.appendSwitch('disable-background-networking');
 process.once('disconnect', () => app.exit(0));

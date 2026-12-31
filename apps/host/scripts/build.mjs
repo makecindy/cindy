@@ -18,7 +18,7 @@ import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
-const { releaseIdentity, stageSqliteVec, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
+const { openToOtherUsers, releaseIdentity, renderHostLauncher, stageSqliteVec, runBehindHostUntilItStops, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_NODE_WORKERS, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
 const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
@@ -260,6 +260,7 @@ try {
     const electronRoot = process.platform === 'darwin' ? path.resolve(executable, '../../../..') : path.dirname(executable);
     await fs.cp(electronRoot, path.join(resources, 'credential-runtime'), runtimeCopy);
     metadata.electronBinary = path.join('resources', 'credential-runtime', path.relative(electronRoot, executable));
+    if (process.platform === 'darwin') runBehindHostUntilItStops(path.join(resources, 'credential-runtime', 'Electron.app'));
     await fs.copyFile(path.join(host, 'src/credentials/electron-codec.cjs'), path.join(bin, 'electron-codec.cjs'));
     await fs.copyFile(path.join(host, 'src/chromium-proxy-worker.cjs'), path.join(bin, 'chromium-proxy-worker.cjs'));
     await build({ absWorkingDir: repo, entryPoints: ['apps/host/scripts/profile-singleton.cts'],
@@ -325,9 +326,7 @@ try {
   await fs.copyFile(process.execPath, path.join(bin, process.platform === 'win32' ? 'node.exe' : 'node'));
   await fs.copyFile(path.join(repo, 'LICENSE'), path.join(staging, 'LICENSE'));
   await fs.writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: '@cindy/host-release', version: metadata.version, private: true, type: 'commonjs' }, null, 2) + '\n');
-  const launcher = process.platform === 'win32'
-    ? '@echo off\r\n"%~dp0bin\\node.exe" "%~dp0bin\\host.mjs" %*\r\n'
-    : '#!/bin/sh\nset -eu\nHOST_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$HOST_ROOT/bin/node" "$HOST_ROOT/bin/host.mjs" "$@"\n';
+  const launcher = renderHostLauncher(process.platform);
   await fs.writeFile(path.join(staging, process.platform === 'win32' ? 'cindy-host.cmd' : 'cindy-host'), launcher, { mode: 0o755 });
   if (process.platform === 'linux' || process.platform === 'darwin') {
     await fs.copyFile(path.join(host, 'native/unattended-assistant.mjs'), path.join(bin, 'unattended-assistant.mjs'));
@@ -345,6 +344,7 @@ exec ./bin/node ./bin/unattended-assistant.mjs ${action}
   await fs.writeFile(path.join(staging, 'client-migration.json'), JSON.stringify(clientMigrationContract) + '\n');
   await fs.writeFile(path.join(staging, 'release.json'), JSON.stringify(metadata, null, 2) + '\n');
   await writeChecksums(staging, preserveBundles);
+  openToOtherUsers(staging);
   await fs.rename(staging, output);
   console.log(`Built Cindy Host ${metadata.version} for ${platformKey}: ${output}`);
 } catch (error) {

@@ -6,6 +6,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { WindowGeometry } from '../platform/windowGeometry';
+import { beginPendingOpen, useShownSelection } from '../session/pendingOpen';
 import { sessionPaneLayout } from '../session/sessionPaneLayout';
 import BotGroupChatRoute from '../../app/companions/groups/[groupId]';
 
@@ -125,4 +126,20 @@ it('places the routed group chat beside a persistent sidebar and keeps it mounte
   expect(state.screenOptions).toEqual({ gestureEnabled: false });
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
+});
+
+it.each([[1000, false], [430, true]])('turns the current task row dark for the next tap only with the list beside the group (width=%s)', (width, staysOn) => {
+  state.width = width;
+  vi.stubGlobal('requestAnimationFrame', () => 0);
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  let shown: boolean | undefined;
+  const CurrentRow = () => { shown = useShownSelection(true, { kind: 'task', id: 'a', deviceId: 'mac' }, false); return null; };
+  act(() => root.render(<><BotGroupChatRoute /><CurrentRow /></>));
+  expect(shown).toBe(true);
+  let request: ReturnType<typeof beginPendingOpen>;
+  act(() => { request = beginPendingOpen({ kind: 'group', id: 'g2', deviceId: 'mac' }); });
+  expect(shown).toBe(staysOn);
+  act(() => request!.cancel());
+  expect(shown).toBe(true);
+  vi.unstubAllGlobals();
 });

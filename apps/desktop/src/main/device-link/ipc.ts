@@ -130,6 +130,7 @@ import {
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
+  deviceShareCommand,
   remoteInvoke,
   providerShareHostInvoke,
   remoteSubscribe,
@@ -197,7 +198,7 @@ import {
   setDeviceControlEnabled,
   setPeerPathPreference,
 } from './settings-store.desktop';
-import { setAgentNetPeerPathPreference } from './agentNetRuntime.js';
+import { agentNetDialEvidence, setAgentNetPeerPathPreference } from './agentNetRuntime.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState';
 import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
@@ -219,6 +220,7 @@ import { getOfflineInboxIntentStore } from './offlineInboxIntentStore';
 import { enqueuePurge, hasPendingPurgeRecords } from './mirrorCachePurgeQueue';
 import { remotePluginIconCache } from './remotePluginIconCache';
 import {
+  claimRetiredCleanup,
   getWindowGeneration,
   isWindowRegistrationCurrent,
   recordSubscribe,
@@ -2274,8 +2276,9 @@ export async function retryUnsubscribeAfterWindowGone(
 ): Promise<void> {
   const attempts = opts.attempts ?? 3;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const eligible = opts.batch ? claimRetiredCleanup(opts.batch) : () => topics;
   for (let i = 0; i < attempts; i++) {
-    const eligibleTopics = opts.batch ? topicsStillUnsubscribable(opts.batch) : topics;
+    const eligibleTopics = eligible();
     if (eligibleTopics.length === 0) return;
     try {
       const r = await unsubscribe(deviceId, eligibleTopics);
@@ -2287,6 +2290,7 @@ export async function retryUnsubscribeAfterWindowGone(
     }
     if (i < attempts - 1) await sleep(Math.min(500 * 2 ** i, 3000));
   }
+  if (opts.batch) settleRetiredBatch(opts.batch, eligible());
   log.debug(`unsubscribe after window-gone gave up: ${deviceId} topics=${topics.join(',')}`);
 }
 
@@ -2307,7 +2311,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
-  );
+  undefined, agentNetDialEvidence);
   onQuit('device-link-ipc-diagnostics', diagnostics.flush, 'sync');
   const deviceCodes = new LocalDeviceCodeSessions();
   const deviceCodeScope = (event: import('electron').IpcMainInvokeEvent): string => {
@@ -2322,6 +2326,17 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     const scope = deviceCodeScope(event);
     try { return await deviceCodes.handle(scope, raw); }
     catch { throwIpcError('PRECONDITION_FAILED', 'Authorization code unavailable; retry from the current card'); }
+  });
+  ipcMain.handle('device-share:manage', async (event, raw: unknown) => {
+    const scope = deviceCodeScope(event);
+    try {
+      if (scope !== deviceCodeScope(event)) throw new Error('DEVICE_SHARE_OWNER_CHANGED');
+      const result = await deviceShareCommand(raw, remoteInvoke);
+      if (scope !== deviceCodeScope(event)) throw new Error('DEVICE_SHARE_OWNER_CHANGED');
+      return result;
+    } catch {
+      throwIpcError('PRECONDITION_FAILED', 'Device sharing unavailable');
+    }
   });
   const skillConfirmations = new Set<number>();
   ipcMain.handle('device-link:confirm-skill-mutation', async (event, raw: unknown) => {

@@ -563,7 +563,7 @@ describe('right-sidebar-window IPC', () => {
     expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true, userInitiated: false });
   });
 
-  it('forwards validated slot and reload flags in pluginPreview to detached sidebar window', async () => {
+  it('forwards validated slot, reload and pause flags in pluginPreview to detached sidebar window', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);
     const ownerStamp = getActiveDataOwnerPushStamp();
@@ -571,10 +571,12 @@ describe('right-sidebar-window IPC', () => {
       type: 'open-web-browser',
       sessionId: 's1',
       url: 'http://localhost:8792/_studio/?view=single',
-      pluginPreview: { instanceId: '_root__taptap-play', ownerStamp, reuseExisting: true as const, slot: 'studio', reload: true as const },
+      pluginPreview: { instanceId: '_root__taptap-play', ownerStamp, reuseExisting: true as const, slot: 'studio', reload: true as const, pauseWhenHidden: true as const },
     };
     await expect(handler({ sender: mainWebContents }, { command, allowOpen: true })).resolves.toBe('routed');
     expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true, userInitiated: false });
+    const invalid = { ...command, pluginPreview: { ...command.pluginPreview, pauseWhenHidden: 'yes' } };
+    await expect(handler({ sender: mainWebContents }, { command: invalid, allowOpen: true })).rejects.toThrow('INVALID_PARAMS');
   });
 
   it('routes ACP child focus once and drops the same request while switching accounts', async () => {
@@ -727,5 +729,74 @@ describe('right-sidebar-window IPC', () => {
         { command: { type: 'open-terminal', sessionId: 's1' } },
       ),
     ).rejects.toThrow(/request.allowOpen/);
+  });
+
+  it('preserves, clips, and validates background task focus hints', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+
+    const legacy = { type: 'open-background-tasks-tab', sessionId: 's1', focusTaskId: 'wf-1' };
+    await handler({ sender: mainWebContents }, { command: legacy, allowOpen: true });
+    expect(controller.routeCommand).toHaveBeenCalledWith({ command: legacy, allowOpen: true });
+
+    const bashCommand = {
+      type: 'open-background-tasks-tab',
+      sessionId: 's1',
+      focusTaskId: 'bash-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: '运行单测',
+      focusTaskCommand: 'pnpm test:unit',
+    };
+    await handler({ sender: mainWebContents }, { command: bashCommand, allowOpen: true });
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({
+      command: bashCommand,
+      allowOpen: true,
+    });
+
+    const longTitle = '标'.repeat(400);
+    const longCmd = 'x'.repeat(6000);
+    await handler(
+      { sender: mainWebContents },
+      {
+        command: {
+          type: 'open-background-tasks-tab',
+          sessionId: 's1',
+          focusTaskId: 'bash-long',
+          focusTaskKind: 'bash',
+          focusTaskTitle: longTitle,
+          focusTaskCommand: longCmd,
+        },
+        allowOpen: true,
+      },
+    );
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({
+      command: {
+        type: 'open-background-tasks-tab',
+        sessionId: 's1',
+        focusTaskId: 'bash-long',
+        focusTaskKind: 'bash',
+        focusTaskTitle: longTitle.slice(0, 256),
+        focusTaskCommand: longCmd.slice(0, 4096),
+      },
+      allowOpen: true,
+    });
+
+    for (const bad of [
+      { focusTaskId: 'a'.repeat(300) },
+      { focusTaskKind: 'workflow' },
+      { focusTaskKind: 123 },
+      { focusTaskTitle: 123 },
+      { focusTaskCommand: { cmd: 'ls' } },
+    ]) {
+      await expect(
+        handler(
+          { sender: mainWebContents },
+          {
+            command: { type: 'open-background-tasks-tab', sessionId: 's1', focusTaskId: 'b-1', ...bad },
+            allowOpen: true,
+          },
+        ),
+      ).rejects.toThrow();
+    }
   });
 });
