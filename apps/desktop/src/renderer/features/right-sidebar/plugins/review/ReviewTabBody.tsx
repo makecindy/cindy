@@ -1210,7 +1210,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       const capturedRepoPath = effectiveRepoPath;
       const capturedRepoRoot = data?.scope.repoRoot ?? null;
       const capturedWorkdir = ctx.workdir;
-      const capturedOwner = getDataOwnerGeneration();
+      const startedOwner = getDataOwnerGeneration();
       const isTargetCurrent = () =>
         mountedRef.current &&
         isWriteScopeStillCurrent(
@@ -1218,7 +1218,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           capturedRepoPath,
           capturedRepoRoot,
           capturedWorkdir,
-          capturedOwner,
+          startedOwner,
         );
       setPendingKey(key);
       clearOperationNotice();
@@ -1226,7 +1226,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         await exec(isTargetCurrent);
         return isTargetCurrent();
       } catch (err) {
-        if (!isDataOwnerGenerationCurrent(capturedOwner)) return false;
+        if (!isDataOwnerGenerationCurrent(startedOwner)) return false;
         const message = messageFromOperationError(err);
         const decorated = decorateError ? decorateError(message, err) : message;
         if (!isTargetCurrent()) {
