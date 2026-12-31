@@ -1,3 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { RemoteAgentPoller, RemoteAgentRunClient } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
+import { createRemoteAgentHost } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { providerShareGuestPeer } from '@cindy/device-link';
@@ -317,3 +323,50 @@ test('uses a saved share reserve without reading the smart routing settings', as
   assert.equal(await check(10), 'ok');
   assert.equal(await check(15), 'below-reserve');
 });
+
+async function remoteChat(overrides: Partial<HostBuiltinRemoteHostingPorts>) {
+  const reached: string[] = [];
+  let finish!: () => void;
+  const closed = new Promise<void>(resolve => { finish = resolve; });
+  const handle = { id: 'native', agentKind: 'claude-code', model: 'model-a', setInteractionResolver() {},
+    send: async () => { reached.push('send'); }, steer: async () => { reached.push('steer'); }, abort: async () => {}, close: async () => finish(),
+    events: () => ({ async *[Symbol.asyncIterator]() { await closed; } }),
+    getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }) };
+  const { hosting } = harness({
+    getMaker: () => ({ listAvailableAgents: () => ['claude-code'], startHostedAgentSession: async () => handle }) as never, ...overrides });
+  const runsRoot = await mkdtemp(path.join(tmpdir(), 'host-reserve-'));
+  const host = createRemoteAgentHost({ ...hosting, runsRoot, captureOwner: () => 'owner', isOwnerCurrent: () => true,
+    isControllerAuthorized: () => true, controllerTrust: () => 'owner' });
+  const poller = new RemoteAgentPoller(async args =>
+    JSON.parse(JSON.stringify(await host.handle(OWNER, JSON.parse(JSON.stringify(args[0]))) ?? null)));
+  const client = new RemoteAgentRunClient(randomUUID(), poller, { onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+    onRequest: async () => ({ type: 'callback', value: undefined }) }, randomUUID);
+  await client.open('claude-code', { sessionId: 'task', virtualWorkspace: true, options: { model: 'model-a', providerId: 'provider-a' },
+    workspace: { workingDir: '/controller/work', platform: 'darwin', shell: 'bash' },
+    projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [] });
+  return { reached, call: (method: 'send' | 'steer') => client.call(method, [{ content: 'hello', attachments: [] }]),
+    async close() { client.abandon('test-finished'); await host.dispose(); await rm(runsRoot, { recursive: true, force: true }); } };
+}
+
+for (const method of ['send', 'steer'] as const) {
+  test(`another computer's ${method} reaches the engine only while the reserve can be read and is not used up`, async t => {
+    let reserve = async () => 20;
+    let percentLeft = 50;
+    const task = await remoteChat({ requireInheritedReserve: () => reserve(), readInheritedReserve: () => 0,
+      readBoundSubscriptionBelowReserve: async (_p, _s, _m, minimum) => percentLeft <= minimum });
+    t.after(() => task.close());
+    await task.call(method);
+    assert.deepEqual(task.reached, [method]);
+
+    percentLeft = 5;
+    await assert.rejects(task.call(method), /belowReserve/);
+    percentLeft = 50;
+    reserve = async () => { throw new Error('[RESERVE_SETTING_UNREADABLE] settings'); };
+    await assert.rejects(task.call(method), /quotaUnreadable/);
+    assert.deepEqual(task.reached, [method]);
+
+    reserve = async () => 20;
+    await task.call(method);
+    assert.deepEqual(task.reached, [method, method]);
+  });
+}

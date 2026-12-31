@@ -38,6 +38,7 @@ import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval
 import { setPluginModelPickerAgentProvider, setPluginRouteAgentStatusProvider } from '../cindy-brain/ghostModelPicker.js';
 import { isCodexAccountProvider, setCodexAccountRetirement } from './codex-account-auth.desktop.js';
 import { withSubscriptionAccounts } from '../subscription-accounts/agent.js';
+import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { onSubscriptionPoolCodexModelsChanged, onSubscriptionPoolClaudeModelsChanged } from '../subscription-accounts/runtime.js';
@@ -2687,6 +2688,7 @@ export function getMaker(): Maker {
           getDesktopProviderModelAccessCatalog(), kind, providerId, model, budget, undefined,
           settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
         ),
+      refreshModelCatalog: () => refreshAutoModelGroupRoutes(),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     });

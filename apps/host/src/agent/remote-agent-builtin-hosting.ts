@@ -50,6 +50,7 @@ export interface HostBuiltinRemoteHostingPorts {
   piAgentHome(): string;
   settleContextWindowBudget?: HostedContextWindowBudgetResolver;
   readInheritedReserve(providerId: string): number;
+  requireInheritedReserve?(providerId: string): Promise<number>;
   readBoundSubscriptionBelowReserve(
     providerId: string,
     sessionId: string,
@@ -103,12 +104,8 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
   };
   const providerOpenTo = (controller: string, providerId: string): boolean =>
     !isProviderSharePeer(controller) && ports.isRemoteProviderInvocationAllowed(providerId);
-  const inheritedReserveOrNone = (providerId: string): number => {
-    try { return ports.readInheritedReserve(providerId); }
-    catch { return 0; }
-  };
   const hostReserveFor = (providerId: string) => {
-    const inherited = inheritedReserveOrNone(providerId);
+    const inherited = ports.readInheritedReserve(providerId);
     let hostReserve = inherited;
     try {
       const rule = ports.modelAccess()?.read(providerId);
@@ -209,8 +206,9 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       let settingFailure: { error: unknown } | undefined;
       try {
         effectiveReserve = resolveEffectiveHostedReservePercent({
-          hostReserve: requireHostShareReserve(
-            ports.modelAccess()?.read(providerId), () => ports.readInheritedReserve(providerId),
+          hostReserve: await requireHostShareReserve(
+            ports.modelAccess()?.read(providerId),
+            () => (ports.requireInheritedReserve ?? ports.readInheritedReserve)(providerId),
           ),
           controllerReserve: controllerReservePercent,
           guest: trust === 'guest',

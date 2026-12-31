@@ -100,7 +100,11 @@ export function readStoredModelGroupsConfig(): ModelGroupsConfig {
 export function requireStoredAutoReserves(): Readonly<Record<string, unknown>> {
   store.invalidateIfChanged();
   if (!store.readCachedOverrides()) store.readStrict();
-  const reserves = store.readCachedOverrides()?.autoReservePercent ?? {};
+  const overrides = store.readCachedOverrides() ?? {};
+  if (Object.keys(overrides).length === 0 && store.inspect().status === 'unreadable') {
+    throw new Error('[RESERVE_SETTING_UNREADABLE] Saved smart routing settings are unreadable');
+  }
+  const reserves = overrides.autoReservePercent ?? {};
   if (typeof reserves !== 'object' || Array.isArray(reserves)) throw new Error('[RESERVE_SETTING_UNREADABLE] Saved smart routing reserves are unreadable');
   return reserves as Readonly<Record<string, unknown>>;
 }

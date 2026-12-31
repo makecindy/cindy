@@ -392,7 +392,7 @@ export interface RemoteAgentHostDeps {
     model: string;
     nativeSessionId?: string | null;
     controllerReservePercent?: number;
-  }): Promise<'ok' | 'below-reserve' | 'quota-unreadable'>;
+  }): Promise<'ok' | 'below-reserve' | 'quota-unreadable' | 'check-failed'>;
   groupContinuity?(): boolean;
   directGuestExecution?: {
     ownerScope(): string;
@@ -4669,7 +4669,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             controllerReservePercent: run.controllerReservePercent,
           }).catch((error: unknown) => {
             checkFailure = { code: remoteAgentErrorInfo(error).code };
-            return 'quota-unreadable' as const;
+            return 'check-failed' as const;
           });
           assertCallStillActive();
           if (checkFailure && !run.reserveCheckFailing) {
@@ -4680,7 +4680,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             continue;
           }
           if (reserveStatus === 'ok') return;
-          if (allowReplacement && run.lastSendCallId === callId
+          if (allowReplacement && reserveStatus !== 'check-failed' && run.lastSendCallId === callId
             && (run.relay || run.acceptsGroupSwitch || run.groupLoad || run.localAccountSwitchOnly)) {
             const replacementFailure: RelayRunFailure = {
               message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account reached quota reserve',
@@ -4701,7 +4701,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
           }
           fail('MODEL_SELECTION_UNAVAILABLE',
-            formatUnavailableModelGroup('', [reserveStatus === 'quota-unreadable' ? 'quotaUnreadable' : 'belowReserve']));
+            formatUnavailableModelGroup('', [reserveStatus === 'below-reserve' ? 'belowReserve' : 'quotaUnreadable']));
         }
         fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
       };

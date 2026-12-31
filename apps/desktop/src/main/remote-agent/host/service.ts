@@ -146,6 +146,7 @@ export function installRemoteAgentHost(options: {
   userDataDir: string;
   managedSkills?: () => Promise<Array<{ command: string; dir: string }>>;
   settleContextWindowBudget: HostedContextWindowBudgetResolver;
+  refreshModelCatalog?: () => Promise<unknown>;
   directRouteLimits?: {
     maxRoutes?: number;
     maxStandbyRoutes?: number;
@@ -322,6 +323,8 @@ export function installRemoteAgentHost(options: {
     capacityWarnState.set(bucket, { lastAt: now, suppressed: 0 });
     log.warn(message, { ...meta, suppressed });
   };
+  const reportReserveFailure = (stage: string, code: string) =>
+    warnCapacity(`hosted_reserve:${stage}:${code}`, 'hosted reserve check could not read the quota', { stage, code });
   type DirectRouteEntry = NonNullable<ReturnType<typeof directRoutes.get>>;
   const expiredRevocations = new Map<string, DirectRouteEntry>();
   let drainingExpiredRevocations = 0;
@@ -1222,11 +1225,18 @@ export function installRemoteAgentHost(options: {
           && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
     },
     canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId, trust, controllerReservePercent }) => {
-      const reservePercent = resolveDesktopHostedReservePercent({
-        providerId,
-        controllerReserve: controllerReservePercent,
-        guest: trust === 'guest',
-      }) ?? 0;
+      let reservePercent: number;
+      try {
+        reservePercent = await requireDesktopHostedReservePercent({
+          providerId,
+          controllerReserve: controllerReservePercent,
+          guest: trust === 'guest',
+          refreshCatalog: options.refreshModelCatalog,
+        }) ?? 0;
+      } catch {
+        reportReserveFailure('replacement-reserve-setting', 'UNREADABLE');
+        return false;
+      }
       if (isPluginEngineProviderIdShape(providerId)) {
         return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId, reservePercent);
       }
@@ -1235,18 +1245,17 @@ export function installRemoteAgentHost(options: {
         && readProviderGroup(providerId)?.autoSwitch !== false;
     },
     checkHostedReserve: async ({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) => {
-      const reportFailure = (stage: string, code: string) =>
-        warnCapacity(`hosted_reserve:${stage}:${code}`, 'hosted reserve check could not read the quota', { stage, code });
       let effectiveReserve: number | undefined;
       let settingUnreadable = false;
       try {
-        effectiveReserve = requireDesktopHostedReservePercent({
+        effectiveReserve = await requireDesktopHostedReservePercent({
           providerId,
           controllerReserve: controllerReservePercent,
           guest: trust === 'guest',
+          refreshCatalog: options.refreshModelCatalog,
         });
       } catch {
-        reportFailure('reserve-setting', 'UNREADABLE');
+        reportReserveFailure('reserve-setting', 'UNREADABLE');
         settingUnreadable = true;
         effectiveReserve = UNKNOWN_RESERVE_HOLD_PERCENT;
       }
@@ -1262,13 +1271,14 @@ export function installRemoteAgentHost(options: {
           stage = pooled ? 'pool-account' : 'separate-login';
           hold = await (pooled
             ? readBoundSubscriptionReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId)
-            : readStandaloneCodexReserveHold(providerId, model, effectiveReserve, reportFailure));
+            : readStandaloneCodexReserveHold(providerId, model, effectiveReserve, reportReserveFailure));
         }
         if (!hold) return 'ok';
-        return settingUnreadable || hold === 'quotaUnreadable' ? 'quota-unreadable' : 'below-reserve';
+        if (settingUnreadable) return 'check-failed';
+        return hold === 'quotaUnreadable' ? 'quota-unreadable' : 'below-reserve';
       } catch {
-        reportFailure(stage, 'FAILED');
-        return 'quota-unreadable';
+        reportReserveFailure(stage, 'FAILED');
+        return 'check-failed';
       }
     },
     groupContinuity: hasProviderGroupContinuityHandler,
