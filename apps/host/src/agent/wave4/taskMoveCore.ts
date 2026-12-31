@@ -41,10 +41,15 @@ export function sameBindingMark(found: TaskBindings, record: OutgoingCopy) {
   return mark.peerBindings === record.peerBindings && isDeepStrictEqual(mark.bindingBasis, record.bindingBasis);
 }
 
-export async function moveRevision(
+export interface MoveRevisionDigests {
+  readonly stable: string;
+  readonly legacy: string;
+}
+
+export async function moveRevisionDigests(
   db: DbClient, profile: string, member: SourceSession, check: () => void, id: string,
   git?: { capture(proof: RepositoryProof): void } | { sent: RepositoryProof },
-) {
+): Promise<MoveRevisionDigests> {
   const opened = openTaskProject(member.workingDir, profile, true, check);
   const { entries } = await inventoryProject(opened.project, opened.verify);
   opened.verify();
@@ -65,10 +70,28 @@ export async function moveRevision(
     [member.id, 'task-move:' + id + ':out']);
   check();
   if (!messages.length) changed();
-  return createHash('sha256').update(JSON.stringify([
-    { ...member, updatedAt: undefined }, Array.from(entries).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), messages,
+  const sortedEntries = Array.from(entries).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const legacy = createHash('sha256').update(JSON.stringify([
+    { ...member, updatedAt: undefined }, sortedEntries, messages,
     ...(stamp ? [stamp] : []),
   ], (_, value) => typeof value === 'bigint' ? value.toString() : value)).digest('hex');
+  const stableEligible = process.platform !== 'win32' && sortedEntries.every(([, info]) => info.created > 0n && info.ino !== 0n);
+  const stable = stableEligible
+    ? createHash('sha256').update(JSON.stringify([
+        { ...member, updatedAt: undefined },
+        sortedEntries.map(([file, { dev: _dev, ...rest }]) => [file, rest]),
+        messages,
+        ...(stamp ? [stamp] : []),
+      ], (_, value) => typeof value === 'bigint' ? value.toString() : value)).digest('hex')
+    : legacy;
+  return { stable, legacy };
+}
+
+export async function moveRevision(
+  db: DbClient, profile: string, member: SourceSession, check: () => void, id: string,
+  git?: { capture(proof: RepositoryProof): void } | { sent: RepositoryProof },
+) {
+  return (await moveRevisionDigests(db, profile, member, check, id, git)).stable;
 }
 
 export async function finishPeerMove(record: OutgoingCopy, db: DbClient, check: () => void) {
