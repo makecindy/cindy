@@ -21,6 +21,12 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/reopenClosedSidebarTab.ts"
+  - "apps/desktop/src/shared/appShortcuts.ts"
+  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
+  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
@@ -112,12 +118,12 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
-  - "apps/desktop/src/shared/appShortcuts.ts"
-  - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
-  - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
-  - "apps/desktop/src/renderer/features/right-sidebar/lib/reopenClosedSidebarTab.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
+  - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
+  - "apps/desktop/src/main/sessionMarkdownSave.ts"
+  - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
+verified: 2026-12-31
+verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -205,6 +211,10 @@ In a writable desktop task, open **Review** in the right sidebar and expand a fi
 
 Add comments across files and edit or remove them below the diff. **Send comments** sends one message to the current task and leaves your chat draft intact. Uncheck **Clear after sending** to keep the comments. If sending fails, check the task and retry. Comments stay in this window until cleared or the window reloads.
 
+## Reopen a closed right sidebar tab
+
+On desktop, press **Cmd+Shift+T** on macOS or **Ctrl+Shift+T** on Windows and Linux to reopen the most recently closed browser, file, media preview, or review tab in the current task. Press it repeatedly to restore up to 10 recently closed tabs in reverse order. If the right sidebar is collapsed and a closed tab is available, Cindy expands the sidebar and restores it. In group chats, this shortcut still toggles the topic list. You can change the shortcut in **Settings > Keyboard Shortcuts**.
+
 ## Continue a project task from chat
 
 Select **Done** in the inbox to move a task linked to a chat to **Processed**. Ask a follow-up in the same conversation to continue with the same task and workspace. You can also select **Restore session** in **Processed**. To end the conversation, choose **Archive**. Your next message will start a new task.
@@ -267,6 +277,10 @@ The label is on by default. To hide it, open **Sidebar settings** and clear **Un
 In desktop branch review for a local worktree task, select a local target independently of the comparison branch. Preview the commit and file counts, then confirm the fast-forward. Uncommitted edits stay in the task. Nothing is pushed and the worktree is retained.
 
 If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
+
+## Hand off a failed commit to the Agent
+
+When a commit from the desktop Review tab is rejected by a pre-commit check or Git hook, the failure notice shows the reason and offers **Fix with Agent**. Selecting it adds the condensed, redacted output to the current task’s composer without sending it, keeping any existing draft and attachments so you can review before sending.
 
 ## Restore an archived task’s worktree
 
@@ -391,7 +405,6 @@ Open Settings → General → Collaboration → Buddy main chat rotation. Enter 
 
 Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.
 
-## Reopen a closed right sidebar tab
+## Export a session
 
-On desktop, press **Cmd+Shift+T** on macOS or **Ctrl+Shift+T** on Windows and Linux to reopen the most recently closed browser, file, media preview, or review tab in the current task. Press it repeatedly to restore up to 10 recently closed tabs in reverse order. If the right sidebar is collapsed and a closed tab is available, Cindy expands the sidebar and restores it. In group chats, this shortcut still toggles the topic list. You can change the shortcut in **Settings > Keyboard Shortcuts**.
-
+Open a local session’s menu on desktop and choose **Export session…**. Keep **Session bundle** to save a `.cshare` package for another Cindy desktop, or switch to **Markdown text** to save your messages and AI replies as a `.md` file without tool logs, reasoning, or image files.

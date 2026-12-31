@@ -6775,6 +6775,13 @@ interface ElectronAPI {
       path: string | null;
       kind: 'file' | 'directory' | null;
     }>;
+    saveMarkdownFile: (params: {
+      sessionId: string;
+      defaultFileName?: string;
+      content: string;
+    }) => Promise<{
+      status: 'ok' | 'canceled' | 'aborted';
+    }>;
   };
 
   // electronAPI.codex 已退役 —— auth / binary status / usage / OAuth 登录进度 全部
