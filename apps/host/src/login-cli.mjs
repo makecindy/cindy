@@ -17,6 +17,7 @@ import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { runHostLogin } from './auth/login.mjs';
 import { hostPackageRegion } from './auth/region-policy.ts';
 import { hasLocalModeTransition, persistHostSessionMode } from './auth/local-mode.ts';
+import { readBoundedFileNoFollowSyncWithStat } from '../../desktop/src/main/utils/readBoundedFile.js';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import {
   applyLoginCredentialsToVault,
@@ -73,6 +74,8 @@ export function openInSystemBrowser(url, { platform = process.platform, spawnPro
 }
 
 const PERSONAL_PROVIDER_NAMES = { apple: 'Apple', google: 'Google', wechat: 'WeChat' };
+const STARTUP_SESSION_MAX_BYTES = 64 * 1024;
+const STARTUP_READ_ATTEMPTS = 3;
 
 export class LoginMethodRequiredError extends Error {
   constructor(message) {
@@ -288,18 +291,25 @@ export async function runLoginCommand(argv, io = {}) {
       await assertNoDesktopOnProfile(deps.scanDesktops ?? createDesktopScanner(userDataDir));
       const lease = { profile: fs.realpathSync.native(userDataDir), assertCurrent() {} };
       const sessionPath = path.join(userDataDir, 'app-session.json');
-      const sessionStat = () => {
-        const stat = fs.lstatSync(sessionPath, { bigint: true, throwIfNoEntry: false });
-        return stat && `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.size}`;
-      };
+      const statIdentity = stat => stat && `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.size}`;
+      const sessionStat = () => statIdentity(fs.lstatSync(sessionPath, { bigint: true, throwIfNoEntry: false }));
       const readStartup = () => {
-        try {
-          const value = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
-          const mode = value && !Array.isArray(value) && typeof value === 'object' ? value.activeMode ?? 'signed-out' : undefined;
-          if (mode !== 'signed-out' && mode !== 'cloud' && mode !== 'local') throw new Error('invalid startup mode');
-          return { mode, stat: sessionStat() };
-        } catch (error) {
-          return { mode: error?.code === 'ENOENT' ? 'signed-out' : undefined, stat: sessionStat() };
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            const result = readBoundedFileNoFollowSyncWithStat(sessionPath, STARTUP_SESSION_MAX_BYTES);
+            if (!result) {
+              if (attempt < STARTUP_READ_ATTEMPTS) continue;
+              return { mode: undefined, stat: sessionStat() };
+            }
+            const value = JSON.parse(result.bytes.toString('utf8'));
+            const mode = value && !Array.isArray(value) && typeof value === 'object' ? value.activeMode ?? 'signed-out' : undefined;
+            if (mode !== 'signed-out' && mode !== 'cloud' && mode !== 'local') throw new Error('invalid startup mode');
+            return { mode, stat: statIdentity(result.stat) };
+          } catch (error) {
+            if (error?.code === 'ENOENT') return { mode: 'signed-out', stat: sessionStat() };
+            if (error?.code === 'EIO' && attempt < STARTUP_READ_ATTEMPTS) continue;
+            return { mode: undefined, stat: sessionStat() };
+          }
         }
       };
       const startup = readStartup();

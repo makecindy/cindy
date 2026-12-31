@@ -613,6 +613,131 @@ test('CLI login keeps a local transition that starts while the startup mode is b
   assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
 });
 
+function replaceFileAtomically(file, content) {
+  const temporary = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  fs.writeFileSync(temporary, content);
+  fs.renameSync(temporary, file);
+}
+
+function watchStartupSessionRead(session, { onRead, onClose } = {}) {
+  const originalReadFileSync = fs.readFileSync;
+  const originalOpenSync = fs.openSync;
+  const originalReadSync = fs.readSync;
+  const originalCloseSync = fs.closeSync;
+  const tracked = new Set();
+  const isSession = file => path.resolve(String(file)) === path.resolve(session);
+  fs.readFileSync = function (file, ...args) {
+    const result = originalReadFileSync.call(fs, file, ...args);
+    if (isSession(file)) onRead?.(result, 'readFileSync');
+    return result;
+  };
+  fs.openSync = function (file, ...args) {
+    const fd = originalOpenSync.call(fs, file, ...args);
+    if (isSession(file)) tracked.add(fd);
+    return fd;
+  };
+  fs.readSync = function (fd, ...args) {
+    const result = originalReadSync.call(fs, fd, ...args);
+    if (tracked.has(fd)) onRead?.(result, 'readSync');
+    return result;
+  };
+  fs.closeSync = function (fd) {
+    const wasTracked = tracked.delete(fd);
+    originalCloseSync.call(fs, fd);
+    if (wasTracked) onClose?.();
+  };
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    fs.readFileSync = originalReadFileSync;
+    fs.openSync = originalOpenSync;
+    fs.readSync = originalReadSync;
+    fs.closeSync = originalCloseSync;
+  };
+  return { restore };
+}
+
+test('CLI login keeps a signed-out Host logout made while the startup mode is read', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const session = path.join(profile, 'app-session.json');
+  fs.writeFileSync(session, JSON.stringify({ activeMode: 'local', hostMark: 'before-logout' }));
+  let replaced = false;
+  const replace = () => {
+    if (replaced) return;
+    replaced = true;
+    replaceFileAtomically(session, JSON.stringify({ activeMode: 'signed-out', hostMark: 'logged-out' }));
+  };
+  const watcher = watchStartupSessionRead(session, { onRead: (_result, via) => { if (via === 'readFileSync') replace(); }, onClose: replace });
+  t.after(watcher.restore);
+  await login({}, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  watcher.restore();
+  assert.equal(replaced, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(session, 'utf8')), { activeMode: 'signed-out', hostMark: 'logged-out' });
+  assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
+});
+
+test('CLI login keeps a same-content new startup mode file made while it is read', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const session = path.join(profile, 'app-session.json');
+  const content = JSON.stringify({ activeMode: 'local' });
+  fs.writeFileSync(session, content);
+  const beforeIno = fs.lstatSync(session, { bigint: true }).ino;
+  let replaced = false;
+  const replace = () => {
+    if (replaced) return;
+    replaced = true;
+    replaceFileAtomically(session, content);
+  };
+  const watcher = watchStartupSessionRead(session, { onRead: (_result, via) => { if (via === 'readFileSync') replace(); }, onClose: replace });
+  t.after(watcher.restore);
+  await login({}, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  watcher.restore();
+  assert.equal(replaced, true);
+  assert.equal(fs.readFileSync(session, 'utf8'), content);
+  assert.notEqual(fs.lstatSync(session, { bigint: true }).ino, beforeIno);
+  assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
+});
+
+test('CLI login treats a startup mode file that keeps changing during the read as changed', { timeout: 10_000 }, async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const session = path.join(profile, 'app-session.json');
+  fs.writeFileSync(session, JSON.stringify({ activeMode: 'local', hostMark: 'initial' }));
+  let changes = 0;
+  const change = () => {
+    changes += 1;
+    fs.writeFileSync(session, JSON.stringify({ activeMode: 'local', hostMark: `churn-${changes}`, pad: 'x'.repeat(changes) }));
+  };
+  const watcher = watchStartupSessionRead(session, { onRead: change });
+  t.after(watcher.restore);
+  await login({}, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  watcher.restore();
+  assert.equal(changes, 3, `expected retries to stop at the read limit, got ${changes} reads`);
+  assert.equal(JSON.parse(fs.readFileSync(session, 'utf8')).activeMode, 'local');
+  assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
+});
+
+test('CLI login leaves a missing startup mode file absent', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const session = path.join(profile, 'app-session.json');
+  assert.equal(fs.existsSync(session), false);
+  await login({}, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(fs.existsSync(session), false);
+  assert.doesNotMatch(diagnostics.join('\n'), /startup mode could not be updated|stays in the local space/);
+});
+
 test('CLI login recovers unreadable credentials and changes a local startup mode to cloud', async t => {
   const { root, profile } = await skillBoundaryProfile(t);
   const auth = await fakeLoginAuth({ social: [], phone: true });
