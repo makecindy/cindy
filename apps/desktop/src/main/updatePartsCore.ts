@@ -24,7 +24,6 @@ export interface UpdatePartFile {
 }
 
 export interface UpdatePartsIndex {
-  app: string;
   package: UpdatePart;
   files: UpdatePartFile[];
 }
@@ -38,6 +37,8 @@ interface PlacedFile {
 }
 
 const CONCURRENCY = 3;
+const GIB = 1024 ** 3;
+const LIMITS = { files: 2_000, fileBytes: 2 * GIB, totalBytes: 8 * GIB, edgeBytes: GIB / 16 };
 
 function requireParts(condition: unknown): asserts condition {
   if (!condition) throw new Error('invalid_update_parts');
@@ -52,21 +53,28 @@ export function isUpdatePart(value: unknown): value is UpdatePart {
     && isCount(part.size) && part.size > 0;
 }
 
-export function parseUpdatePartsIndex(raw: unknown, expected: { version: string; arch: string }): UpdatePartsIndex {
+function edgeBytes(files: UpdatePartFile[]): number {
+  return files.reduce((total, { head, tail }) => total + head + tail, 0);
+}
+
+export function parseUpdatePartsIndex(raw: unknown, expected: { version: string; arch: string; app: string }): UpdatePartsIndex {
   const index = raw as Record<string, unknown> | null;
   requireParts(index && index.schemaVersion === 1 && index.version === expected.version && index.arch === expected.arch
-    && typeof index.app === 'string' && /^[^/\\]+\.app$/.test(index.app) && isUpdatePart(index.package)
-    && Array.isArray(index.files));
+    && index.app === expected.app && isUpdatePart(index.package)
+    && Array.isArray(index.files) && index.files.length <= LIMITS.files);
   const seen = new Set<string>();
   for (const file of index.files as Partial<UpdatePartFile>[]) {
     requireParts(typeof file?.path === 'string' && !/[\\\0]/.test(file.path)
       && file.path.split('/').every((segment) => segment && segment !== '.' && segment !== '..')
       && !seen.has(file.path));
     seen.add(file.path);
-    requireParts(isCount(file.mode) && file.mode <= 0o777 && isCount(file.size) && isCount(file.head) && isCount(file.tail)
+    requireParts(isCount(file.mode) && file.mode <= 0o777 && isCount(file.size) && file.size <= LIMITS.fileBytes
+      && isCount(file.head) && isCount(file.tail)
       && file.head + file.tail < file.size && isSha256(file.sha256) && isSha256(file.bodySha256) && isUpdatePart(file.part));
   }
-  return { app: index.app, package: index.package, files: index.files as UpdatePartFile[] };
+  const files = index.files as UpdatePartFile[];
+  requireParts(files.reduce((total, { size }) => total + size, 0) <= LIMITS.totalBytes && edgeBytes(files) <= LIMITS.edgeBytes);
+  return { package: index.package, files };
 }
 
 export function totalBytes(parts: UpdatePart[]): number {
@@ -109,7 +117,8 @@ export function findChangedFiles(io: Files, installedApp: string, files: UpdateP
 }
 
 function placeFiles(io: Files, app: string, installedApp: string, files: UpdatePartFile[], edges: Buffer): PlacedFile[] {
-  const root = io.realpathSync.native(app);
+  const root = path.join(io.realpathSync.native(path.dirname(app)), path.basename(app));
+  requireParts(io.lstatSync(root).isDirectory());
   let offset = 0;
   const take = (length: number) => edges.subarray(offset, offset += length);
   const placed = files.map((entry) => {
@@ -120,6 +129,24 @@ function placeFiles(io: Files, app: string, installedApp: string, files: UpdateP
   });
   requireParts(offset === edges.length);
   return placed;
+}
+
+export async function readUpdateEdges(io: Files, file: string, files: UpdatePartFile[]): Promise<Buffer> {
+  const info = io.lstatSync(file);
+  requireParts(info.isFile() && info.size === edgeBytes(files));
+  return io.promises.readFile(file);
+}
+
+async function rejectLinksOutside(io: Files, app: string): Promise<void> {
+  const root = io.realpathSync.native(app);
+  const directories = [root];
+  for (const directory of directories) {
+    for (const item of await io.promises.readdir(directory, { withFileTypes: true })) {
+      const full = path.join(directory, item.name);
+      if (item.isDirectory()) directories.push(full);
+      if (item.isSymbolicLink()) requireParts((await io.promises.realpath(full)).startsWith(root + path.sep));
+    }
+  }
 }
 
 async function reuseInstalledFile(io: Files, { entry, head, tail, installed, target }: PlacedFile): Promise<boolean> {
@@ -188,4 +215,5 @@ export async function composeUpdate({ io, app, installedApp, files, changed, edg
     await writeDownloadedFile(io, file, archiveOf(file.entry.part));
     return true;
   });
+  await rejectLinksOutside(io, app);
 }

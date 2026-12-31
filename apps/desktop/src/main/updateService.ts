@@ -28,8 +28,8 @@ import { isRunningUnderArm64Translation } from './arm64Translation';
 import type { Manifest, PlatformAsset } from './manifestService';
 import { packageHasManagedHost } from './updateHostPackage';
 import {
-  preparedUpdateDirectory, rejectUpdateParts, removeOldUpdateParts, removeUpdatePackage, resolveUpdateParts,
-  stageUpdateParts, updatePackageExists,
+  preparedUpdateApp, rejectUpdateParts, removeOldUpdateParts, removeUpdatePackage, resolveUpdateParts,
+  stageUpdateParts, updatePackageExists, verifyPreparedApp,
 } from './updateParts';
 import { download, DownloadError } from './downloader/index';
 import { stageBetaRelease, verifyBetaRelease, type PreparedBetaRelease } from './betaRelease';
@@ -1491,6 +1491,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
       updatesDirectory: getUpdatesDir(),
       installedApp: installedMacAppPath(),
       version: latestVersion,
+      needsManagedHost: requiresManagedHost,
       download: async (part, targetPath) => {
         await downloadFile({ ...part, file: `${updateParts.directory}/${part.file}` }, targetPath);
         finishedBytes += part.size;
@@ -1797,8 +1798,8 @@ function prepareMacOSUpdate(zipPath: string): () => Promise<void> {
     log.error('pre-update stat failed:', err);
   }
 
-  const preparedDir = preparedUpdateDirectory(zipPath);
-  return () => handoffMacOSUpdate({ pid, appPath, appName, zipPath, lockFilePath, logPath, ...(preparedDir ? { preparedDir } : {}) });
+  const preparedApp = preparedUpdateApp(zipPath);
+  return () => handoffMacOSUpdate({ pid, appPath, appName, zipPath, lockFilePath, logPath, ...(preparedApp ? { preparedApp } : {}) });
 }
 
 async function executeUpdateMacOS(zipPath: string, applyAttempts: number | undefined): Promise<void> {
@@ -2140,11 +2141,15 @@ async function executeRelaunchUnguarded(
     const current = stagedPackage();
     return current.file === other.file && current.sha256 === other.sha256;
   };
-  const checkedPackage = requiresManagedHost ? stagedPackage() : undefined;
-  if (checkedPackage?.file && !(await packageHasManagedHost(
-    checkedPackage.file, process.platform, brandExecutableName(CURRENT_CINDY_REGION),
+  const preparedApp = preparedUpdateApp(readyFilePath);
+  const checkedPackage = requiresManagedHost || preparedApp ? stagedPackage() : undefined;
+  if (checkedPackage?.file && !(await (preparedApp
+    ? verifyPreparedApp(preparedApp, {
+      installedApp: installedMacAppPath(), version: readyVersion!, needsManagedHost: requiresManagedHost,
+    }).then(() => true, () => false)
+    : packageHasManagedHost(checkedPackage.file, process.platform, brandExecutableName(CURRENT_CINDY_REGION))
   ))) {
-    log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(checkedPackage.file));
+    log.error('executeRelaunch() refused staged package that does not match this computer: %s', maskPath(checkedPackage.file));
     if (checkedPackage.sha256 && fs.existsSync(checkedPackage.file)) hostlessPackageHashes.add(checkedPackage.sha256);
     rejectUpdateParts(checkedPackage.file);
     isRelaunching = false;

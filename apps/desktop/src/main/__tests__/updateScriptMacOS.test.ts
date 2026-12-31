@@ -286,15 +286,18 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
     await withSandbox('launch', async (sb) => {
       sb.params.pid = requirePid(startFakeProcess(sb, '/bin/sleep', ['1']));
       const updateRoot = path.dirname(sb.params.zipPath);
-      sb.params.preparedDir = path.join(updateRoot, 'cindy-parts');
-      fs.renameSync(path.join(updateRoot, 'stage'), sb.params.preparedDir);
+      const preparedDir = path.join(updateRoot, 'cindy-parts');
+      fs.renameSync(path.join(updateRoot, 'stage'), preparedDir);
+      const [name] = fs.readdirSync(preparedDir);
+      sb.params.preparedApp = path.join(preparedDir, name!);
+      fs.mkdirSync(path.join(preparedDir, 'A.app'));
       fs.writeFileSync(sb.params.zipPath, 'not an archive');
 
       await runScript(sb);
 
       expect(fs.readFileSync(sb.logPath, 'utf8')).toContain('PROCESS VERIFIED');
       expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('new');
-      for (const leftover of [sb.params.preparedDir, sb.params.zipPath, sb.params.extractDir]) {
+      for (const leftover of [preparedDir, sb.params.zipPath, sb.params.extractDir]) {
         expect(fs.existsSync(leftover)).toBe(false);
       }
     });
@@ -339,7 +342,7 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
       const preparedDir = path.join(path.dirname(sb.params.zipPath), 'cindy-parts');
       if (prepared) {
         fs.renameSync(path.join(path.dirname(sb.params.zipPath), 'stage'), preparedDir);
-        sb.params.preparedDir = preparedDir;
+        sb.params.preparedApp = path.join(preparedDir, fs.readdirSync(preparedDir)[0]!);
       }
       fs.writeFileSync(path.join(sb.binDir, 'codesign'), shellScript([
         `if [ "$1" = -dv ]; then echo 'TeamIdentifier=${installedTeam}' >&2; exit 0; fi`,

@@ -46,7 +46,10 @@ vi.mock('../downloader/http', () => ({ requestResponse }));
 vi.mock('../betaReleaseMetadata', () => ({ readBetaReleaseSchema }));
 const packageHasManagedHost = vi.fn(async (..._args: unknown[]) => true);
 vi.mock('../updateHostPackage', () => ({ packageHasManagedHost }));
-const runMacTool = vi.fn<(command: string, args: string[]) => void>();
+vi.mock('../releaseHandoverCore.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../releaseHandoverCore.js')>(), verifyHostRelease: vi.fn(async () => undefined),
+}));
+const runMacTool = vi.fn<(command: string, args: string[]) => string | void>();
 const hotUpdateAgentBinary = vi.fn(async () => ({ ready: true, applied: true, changed: true }));
 vi.mock('../agent-binaries/index.js', () => ({
   hotUpdate: hotUpdateAgentBinary,
@@ -222,9 +225,8 @@ vi.mock('node:child_process', async (importOriginal) => {
     spawn: spawnProcess,
     execFile: Object.assign((...args: Parameters<typeof actual.execFile>) => actual.execFile(...args), {
       [promisify.custom]: async (command: string, args: string[], options: object) => {
-        if (!['/usr/bin/ditto', '/usr/bin/codesign'].includes(command)) return run(command, args, options);
-        runMacTool(command, args);
-        return { stdout: '', stderr: '' };
+        if (!/^\/usr\/bin\/(?:ditto|codesign|zipinfo|plutil)$/.test(command)) return run(command, args, options);
+        return { stdout: runMacTool(command, args) ?? '', stderr: '' };
       },
     }),
   };
@@ -2546,7 +2548,8 @@ describe('small Mac updates', () => {
   const published = (file: string, content: string | Buffer) => ({ file, sha256: digest(content), size: content.length });
   const engineArchive = gzipSync('new engine');
   const edges = 'signed again';
-  const small = JSON.stringify({ 'Contents/Info.plist': 'new plist' });
+  const plist = (shown: string) => JSON.stringify({ CFBundleIdentifier: 'com.example.cindy', CFBundleShortVersionString: shown });
+  const small = JSON.stringify({ 'Contents/Info.plist': plist(version) });
   const index = JSON.stringify({
     schemaVersion: 1, version, arch: 'arm64', app: 'Cindy.app', package: published(`${partsBase}.zip`, small),
     files: [{
@@ -2591,7 +2594,11 @@ describe('small Mac updates', () => {
     const installed = path.join(TEST_ROOT, 'Cindy.app', engine);
     fs.mkdirSync(path.dirname(installed), { recursive: true });
     fs.writeFileSync(installed, 'old engine');
-    runMacTool.mockReset().mockImplementation((command, [, , archive, directory]) => {
+    fs.writeFileSync(path.join(TEST_ROOT, 'Cindy.app/Contents/Info.plist'), plist('0.0.64'));
+    runMacTool.mockReset().mockImplementation((command, args) => {
+      const [, key, archive, directory] = args;
+      if (command === '/usr/bin/zipinfo') return '3 files, 300 bytes uncompressed';
+      if (command === '/usr/bin/plutil') return JSON.parse(fs.readFileSync(args.at(-1)!, 'utf8'))[key];
       if (command !== '/usr/bin/ditto') return;
       fs.mkdirSync(path.join(directory, 'Cindy.app/Contents/Resources'), { recursive: true });
       for (const [name, content] of Object.entries(JSON.parse(fs.readFileSync(archive, 'utf8')) as Record<string, string>)) {
@@ -2627,7 +2634,8 @@ describe('small Mac updates', () => {
     expect(fs.readFileSync(path.join(TEST_ROOT, 'Cindy.app', engine), 'utf8')).toBe('old engine');
 
     const script = await installScript(service);
-    expect(script).toContain(`for candidate in "${updates(partsBase)}"/*.app; do`);
+    expect(script).toContain(`NEW_APP="${updates(partsBase, 'Cindy.app')}"`);
+    expect(script).not.toContain('for candidate in');
     expect(script).not.toContain('ditto');
   });
 
@@ -2635,7 +2643,7 @@ describe('small Mac updates', () => {
     const unpack = runMacTool.getMockImplementation()!;
     runMacTool.mockImplementation((command, args) => {
       if (args[0] === '--verify') throw new Error('signature rejected');
-      unpack(command, args);
+      return unpack(command, args);
     });
     const service = await freshUpdateService('darwin', 'arm64');
     service.initUpdateService();
@@ -2646,6 +2654,39 @@ describe('small Mac updates', () => {
     expect(fs.existsSync(updates(partsBase))).toBe(false);
     expect(fs.existsSync(updates(`${partsBase}.zip`))).toBe(false);
     expect(await installScript(service)).toContain(`ditto -x -k "${updates(fullName)}"`);
+  });
+
+  it.each([
+    ['another version', false, (app: string) => fs.writeFileSync(path.join(app, 'Contents/Info.plist'), plist('0.0.63'))],
+    ['a version without the Host', true, () => {}],
+  ] as const)('refuses to install a prepared app that was replaced with %s, then downloads the full package', async (_name, requiresManagedHost, replace) => {
+    fetchManifest.mockResolvedValue({ app: { version, hotfix: { ...manifest().app.hotfix, managedHost: true } } });
+    const release = 'Contents/Resources/cindy-host/release.json';
+    const unpack = runMacTool.getMockImplementation()!;
+    runMacTool.mockImplementation((command, args) => {
+      const output = unpack(command, args);
+      if (command === '/usr/bin/ditto') {
+        fs.mkdirSync(path.dirname(path.join(args[3]!, 'Cindy.app', release)));
+        for (const name of [release, release.replace('release', 'SHA256SUMS')]) fs.writeFileSync(path.join(args[3]!, 'Cindy.app', name), '{}');
+      }
+      return output;
+    });
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService({ hostClientMode: requiresManagedHost, requiresManagedHost });
+    try {
+      await expect(service.checkForUpdate()).resolves.toBe('ready');
+      expect(requested()).not.toContain(fullName);
+      const prepared = updates(partsBase, 'Cindy.app');
+      if (requiresManagedHost) fs.rmSync(path.join(prepared, release));
+      replace(prepared);
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => expect(fs.existsSync(updates(partsBase))).toBe(false));
+      expect(spawnProcess).not.toHaveBeenCalled();
+      await expect(service.checkForUpdate()).resolves.toBe('ready');
+      expect(requested().at(-1)).toBe(fullName);
+    } finally {
+      service.stopUpdateService();
+    }
   });
 
   it('waits for the next check when the network fails, without starting the full download', async () => {

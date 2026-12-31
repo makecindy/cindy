@@ -7,15 +7,14 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { runTool, verifyHostRelease } = vi.hoisted(() => ({
-  runTool: vi.fn<(command: string, args: string[]) => void>(),
+  runTool: vi.fn<(command: string, args: string[]) => string | void>(),
   verifyHostRelease: vi.fn<(...args: unknown[]) => Promise<void>>(),
 }));
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   execFile: Object.assign(vi.fn(), {
     [promisify.custom]: async (command: string, args: string[]) => {
-      runTool(command, args);
-      return { stdout: '', stderr: 'Identifier=app\nTeamIdentifier=ABCDE12345\n' };
+      return { stdout: runTool(command, args) ?? '', stderr: 'Identifier=app\nTeamIdentifier=ABCDE12345\n' };
     },
   }),
 }));
@@ -24,6 +23,7 @@ vi.mock('../releaseHandoverCore.js', async (importOriginal) => ({
 }));
 vi.mock('../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 
+import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
 import { DownloadError, type DownloadErrorCode } from '../downloader/index';
 import * as service from '../updateParts';
 import type { UpdatePart } from '../updatePartsCore';
@@ -38,6 +38,8 @@ let installedApp: string;
 let served: Map<string, Buffer>;
 let index: ReturnType<typeof buildIndex>;
 let base = '';
+let archiveSummary = '';
+let needsManagedHost = false;
 let testCount = 0;
 
 const parts = () => service.resolveUpdateParts({
@@ -63,11 +65,13 @@ function signedFile(relative: string, mode: number, head: string, body: string, 
   };
 }
 
+const plist = (version: string, identifier = 'com.example.cindy') => JSON.stringify({ CFBundleIdentifier: identifier, CFBundleShortVersionString: version });
+
 function buildIndex(extra: Record<string, string> = {}) {
   const main = signedFile(MAIN, 0o755, 'HEAD-2', 'same code', 'signature two');
   const asar = signedFile(ASAR, 0o644, '', 'new application code', '');
   const packageBytes = Buffer.from(JSON.stringify({
-    'Cindy.app/Contents/Info.plist': 'new plist', 'update-edges.bin': main.edges + asar.edges, ...extra,
+    'Cindy.app/Contents/Info.plist': plist(VERSION), 'update-edges.bin': main.edges + asar.edges, ...extra,
   }));
   return {
     schemaVersion: 1, version: VERSION, arch: process.arch as string, app: 'Cindy.app',
@@ -88,10 +92,21 @@ function failTool(argument: string, error: Error) {
   runTool.mockImplementation((command, args) => {
     if (args[0] === argument) throw error;
     if (command === '/usr/bin/ditto') unpack(args[2]!, args[3]!);
+    if (command === '/usr/bin/zipinfo') return archiveSummary;
+    if (command === '/usr/bin/plutil') return `${JSON.parse(fs.readFileSync(args.at(-1)!, 'utf8'))[args[1]!]}\n`;
+  });
+}
+
+function afterUnpacking(change: (directory: string) => void) {
+  const tool = runTool.getMockImplementation()!;
+  runTool.mockImplementation((command, args) => {
+    const output = tool(command, args);
+    if (command === '/usr/bin/ditto') change(args[3]!);
+    return output;
   });
 }
 const HOST = 'Cindy.app/Contents/Resources/cindy-host';
-const hostRelease = { commit: 'a'.repeat(40), modules: '127', region: 'global' };
+const hostRelease = { commit: 'a'.repeat(40), modules: '127', region: 'elsewhere' };
 function addHost() {
   index = buildIndex({ [`${HOST}/release.json`]: JSON.stringify(hostRelease), [`${HOST}/SHA256SUMS.json`]: '{}' });
 }
@@ -104,7 +119,7 @@ const partOf = (relative: string) => index.files.find((file) => file.path === re
 function stage() {
   return service.stageUpdateParts({
     parts: parts()!, fullSize: 1_000_000, updatesDirectory: path.join(root, 'updates'), installedApp, version: VERSION,
-    download, onTotal, onVerifying: vi.fn(),
+    needsManagedHost, download, onTotal, onVerifying: vi.fn(),
   });
 }
 
@@ -125,7 +140,9 @@ beforeEach(() => {
   installedApp = path.join(root, 'Installed/Cindy.app');
   served = new Map();
   index = buildIndex();
-  write('Contents/Info.plist', 'old plist');
+  archiveSummary = '3 files, 300 bytes uncompressed, 200 bytes compressed:  33.3%\n';
+  needsManagedHost = false;
+  write('Contents/Info.plist', plist('1.2.3'));
   write(MAIN, 'HEAD-1same codesignature one is longer', 0o755);
   write(ASAR, 'old application code');
   download.mockReset().mockImplementation(async (part: UpdatePart, targetPath: string) => {
@@ -152,9 +169,9 @@ describe('stageUpdateParts', () => {
     expect(result).toEqual({ path: packageFile(), sha256: index.package.sha256, size: total });
     expect(read(MAIN)).toBe('HEAD-2same codesignature two');
     expect(read(ASAR)).toBe('new application code');
-    expect(read('Contents/Info.plist')).toBe('new plist');
+    expect(read('Contents/Info.plist')).toBe(plist(VERSION));
     if (process.platform !== 'win32') expect(fs.statSync(prepared(`Cindy.app/${MAIN}`)).mode & 0o777).toBe(0o755);
-    expect(runTool.mock.calls.slice(-2)).toEqual([
+    expect(runTool.mock.calls.filter(([command]) => command === '/usr/bin/codesign')).toEqual([
       ['/usr/bin/codesign', ['-dv', installedApp]],
       ['/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R',
         '=anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"', prepared('composing/Cindy.app')]],
@@ -168,10 +185,10 @@ describe('stageUpdateParts', () => {
   it('checks the Host files of the finished app before it can be installed', async () => {
     addHost();
     await expect(stage()).resolves.toBeDefined();
-    const { commit, modules, region } = hostRelease;
+    const { commit, modules } = hostRelease;
     expect(verifyHostRelease.mock.lastCall!.slice(1, 4)).toEqual([
       prepared('composing/Cindy.app/Contents/Resources/cindy-host'),
-      { platform: 'darwin', arch: process.arch, version: VERSION, region, embedded: true },
+      { platform: 'darwin', arch: process.arch, version: VERSION, region: CURRENT_CINDY_REGION, embedded: true },
       { sha256: sha256('{}'), commit, modules },
     ]);
   });
@@ -205,6 +222,16 @@ describe('stageUpdateParts', () => {
     ['the index is for another chip', () => { index.arch = 'other'; }],
     ['a path leaves the app', () => { index.files[0]!.path = '../../outside'; }],
     ['the edges do not cover every file', () => { index.files[0]!.head += 1; }],
+    ['the index lists too many files', () => { index.files = Array(2_001).fill(0).map((_, i) => ({ ...index.files[1]!, path: `Contents/${i}` })); }],
+    ['the index lists a file that is too large', () => { index.files[1]!.size = 2 * 1024 ** 3 + 1; }],
+    ['the listed files are too large together', () => { for (let i = 0; i < 5; i++) index.files.push({ ...index.files[1]!, path: `Contents/${i}`, size: 2 * 1024 ** 3 }); }],
+    ['the listed edges are too large together', () => { Object.assign(index.files[1]!, { size: 1024 ** 3, tail: 1024 ** 3 / 16 }); }],
+    ['the package holds too many files', () => { archiveSummary = '200001 files, 300 bytes uncompressed'; }],
+    ['the package unpacks to too much', () => { archiveSummary = `3 files, ${4 * 1024 ** 3 + 1} bytes uncompressed`; }],
+    ['the size of the package is unknown', () => { archiveSummary = 'Empty zipfile.'; }],
+    ['the finished app is another app', () => { index = buildIndex({ 'Cindy.app/Contents/Info.plist': plist(VERSION, 'com.example.other') }); }],
+    ['the finished app is another version', () => { index = buildIndex({ 'Cindy.app/Contents/Info.plist': plist('1.2.2') }); }],
+    ['this computer needs the Host and it is missing', () => { needsManagedHost = true; }],
     ['it would not be a smaller download', () => { index.files[1]!.part.size = 1_000_000; }],
   ])('gives up on the small update when %s', async (_name, breakIt) => {
     breakIt();
@@ -214,16 +241,27 @@ describe('stageUpdateParts', () => {
     expect(parts()).toBeUndefined();
   });
 
-  it.runIf(process.platform !== 'win32')('refuses to write through a link inside the package', async () => {
+  it.runIf(process.platform !== 'win32').each([
+    'Cindy.app', 'Cindy.app/Contents/MacOS', 'Cindy.app/Contents/Resources/extra', 'update-edges.bin',
+  ])('refuses a package in which %s is a link to somewhere else', async (linked) => {
     const outside = path.join(root, 'outside');
-    fs.mkdirSync(outside);
-    runTool.mockImplementationOnce((_command, [, , archive, directory]) => {
-      unpack(archive!, directory!);
-      fs.rmdirSync(path.join(directory!, 'Cindy.app/Contents/MacOS'));
-      fs.symlinkSync(outside, path.join(directory!, 'Cindy.app/Contents/MacOS'));
+    afterUnpacking((directory) => {
+      const target = path.join(directory, linked);
+      if (fs.existsSync(target)) fs.cpSync(target, outside, { recursive: true });
+      else fs.mkdirSync(outside);
+      fs.rmSync(target, { recursive: true, force: true });
+      fs.symlinkSync(outside, target);
     });
     await expect(stage()).resolves.toBeUndefined();
-    expect(fs.readdirSync(outside)).toEqual([]);
+    const written = fs.statSync(outside).isFile() ? [] : fs.readdirSync(outside, { recursive: true }).map(String);
+    expect(written.filter((name) => /Cindy$|app\.asar$/.test(name))).toEqual([]);
+    expect(runTool.mock.calls.some(([, args]) => args[0] === '--verify')).toBe(false);
+  });
+
+  it.runIf(process.platform !== 'win32')('keeps links that stay inside the app', async () => {
+    afterUnpacking((directory) => fs.symlinkSync('../MacOS/Cindy', path.join(directory, 'Cindy.app/Contents/Resources/link')));
+    await expect(stage()).resolves.toBeDefined();
+    expect(read('Contents/Resources/link')).toBe('HEAD-2same codesignature two');
   });
 
   it('keeps finished downloads after a network failure and gives up after three', async () => {
@@ -257,6 +295,8 @@ it.each([
   { file: 'parts/cindy-1.2.4-arm64-parts.zip', sha256: sha256('index'), size: 500 },
   { file: 'parts/cindy-1.2.4-arm64-parts.json', sha256: 'abc', size: 500 },
   { file: 'parts/cindy-1.2.4-arm64-parts.json', sha256: sha256('index'), size: 0 },
+  ...['../', '/', 'a/../', 'a//', 'https://example.com/'].map((directory) => (
+    { file: `${directory}cindy-1.2.4-arm64-parts.json`, sha256: sha256('index'), size: 500 })),
 ])('ignores unusable small update information %#', (value) => {
   expect(service.resolveUpdateParts({ file: 'full.zip', sha256: sha256('full'), size: 1_000_000, parts: value })).toBeUndefined();
 });
