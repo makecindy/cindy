@@ -95,20 +95,20 @@ export async function readNativeCodexCatalog(
   options?: { ignoreExternalConfigCatalog?: boolean },
 ): Promise<CodexModelCatalog> {
   const configured = await readConfiguredCodexCatalogPath(codexHome);
-  const overrides = await inspectCodexConfigExternalOverrides(codexHome, {
-    diagnosticScope: 'codex-native-catalog',
-    warn: (message, fields) => desktopMakerLogger.warn(message, fields),
-  });
-  const skipExternalCatalog = options?.ignoreExternalConfigCatalog === true
-    || overrides.externalOpenAiBaseUrl
-    || overrides.externalChatgptBaseUrl;
+  const skipExternalCatalog = options?.ignoreExternalConfigCatalog === true;
   if (
     typeof configured === 'string'
     && (!skipExternalCatalog || isCindyManagedCodexCatalogPath(codexHome, configured))
   ) {
     return parseCodexModelCatalog(await fs.readFile(path.resolve(codexHome, configured), 'utf8'));
   }
-  if (!(skipExternalCatalog && overrides.hasExternalOverride)) {
+  const overrides = skipExternalCatalog
+    ? await inspectCodexConfigExternalOverrides(codexHome, {
+        diagnosticScope: 'codex-native-catalog',
+        warn: (message, fields) => desktopMakerLogger.warn(message, fields),
+      })
+    : null;
+  if (!(skipExternalCatalog && overrides?.hasExternalOverride)) {
     try {
       return normalizeNativeCatalog(
         parseCodexModelCatalog(await fs.readFile(path.join(codexHome, 'models_cache.json'), 'utf8')),

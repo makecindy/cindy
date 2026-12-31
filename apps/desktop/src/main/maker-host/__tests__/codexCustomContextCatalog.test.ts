@@ -496,13 +496,21 @@ describe('Codex custom context model catalog', () => {
     expect(custom.models).toEqual([{ slug: 'gpt-6.2-sol' }]);
   });
 
-  it('ignores external model_catalog_json and polluted cache when config.toml hijacks openai_base_url or isolation is requested', async () => {
+  it('preserves external catalog unless isolation is requested and ignores polluted cache under OAuth isolation', async () => {
     const { root, binaryPath } = await createFixtureBinary({
       models: [{ slug: 'gpt-6.2-sol', context_window: 272_000 }],
     });
     await fs.writeFile(
       path.join(root, 'magpie-desktop-models.json'),
-      JSON.stringify({ models: [{ slug: 'group/coding' }] }),
+      JSON.stringify({
+        models: [{
+          slug: 'group/coding',
+          base_instructions: 'provider-specific instructions',
+          apply_patch_tool_type: null,
+          context_window: 272_000,
+          max_context_window: 272_000,
+        }],
+      }),
     );
     await fs.writeFile(
       path.join(root, 'models_cache.json'),
@@ -513,8 +521,51 @@ describe('Codex custom context model catalog', () => {
       'model_catalog_json = "magpie-desktop-models.json"',
     ].join('\n'));
 
-    const native = await readNativeCodexCatalog(binaryPath, root);
-    expect(native.models.map((m) => m.slug)).toEqual(['gpt-6.2-sol']);
+    const preserved = await readNativeCodexCatalog(binaryPath, root);
+    expect(preserved.models.map((m) => m.slug)).toEqual(['group/coding']);
+
+    const customContext = await prepareCodexCustomContextCatalog({
+      binaryPath,
+      codexHome: root,
+      modelId: 'group/coding',
+      contextWindow: 500_000,
+    });
+    const customContextWritten = JSON.parse(await fs.readFile(customContext.catalogPath, 'utf8'));
+    expect(customContextWritten.models).toEqual([expect.objectContaining({
+      slug: 'group/coding',
+      base_instructions: 'provider-specific instructions',
+      apply_patch_tool_type: null,
+      context_window: 500_000,
+      max_context_window: 500_000,
+    })]);
+
+    const guestCatalog = await prepareCodexGuestModelCatalog({
+      binaryPath,
+      codexHome: root,
+      modelIds: ['group/coding'],
+    });
+    const guestWritten = JSON.parse(await fs.readFile(guestCatalog.catalogPath, 'utf8'));
+    expect(guestWritten.models).toEqual([expect.objectContaining({
+      slug: 'group/coding',
+      base_instructions: 'provider-specific instructions',
+      apply_patch_tool_type: null,
+    })]);
+
+    const isolatedRead = await readNativeCodexCatalog(binaryPath, root, undefined, {
+      ignoreExternalConfigCatalog: true,
+    });
+    expect(isolatedRead.models.map((m) => m.slug)).toEqual(['gpt-6.2-sol']);
+
+    const isolatedCustomContext = await prepareCodexCustomContextCatalog({
+      binaryPath,
+      codexHome: root,
+      modelId: 'gpt-6.2-sol',
+      contextWindow: 500_000,
+      ignoreExternalConfigCatalog: true,
+    });
+    const isolatedCustomWritten = JSON.parse(await fs.readFile(isolatedCustomContext.catalogPath, 'utf8'));
+    expect(isolatedCustomWritten.models.map((m: { slug: string }) => m.slug)).toEqual(['gpt-6.2-sol']);
+
     await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'default' });
 
     await fs.writeFile(path.join(root, 'config.toml'), 'model_catalog_json = "magpie-desktop-models.json"\n');
