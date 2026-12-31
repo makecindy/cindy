@@ -413,6 +413,7 @@ if (scenario) {
             && scenario !== 'gpu-managed-none' && scenario !== 'gpu-managed-corrupt'
             && scenario !== 'gpu-managed-verify-failed'
         ),
+        switchedByPackagedHost: () => false,
         async enterManagedDesktop(_input, _resources, verify, handoverResult) {
           enterManagedCalls += 1;
           await verify();
@@ -445,6 +446,7 @@ if (scenario) {
     } else {
       boundaries['./profileHandoverLauncher.js'] = {
         managedHandoverStarted: () => false,
+        switchedByPackagedHost: () => false,
       };
     }
     boundaries['./betaRecoveryAdmission.js'] = { acquirePendingBetaProfile: () => undefined };
@@ -614,6 +616,7 @@ if (scenario === 'startup-locale') {
   boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => noop;
   boundaries['./profileHandoverLauncher.js'] = {
     managedHandoverStarted: () => true,
+    switchedByPackagedHost: () => false,
     async enterManagedDesktop() {
       throw recoveryFailure('REBOOT');
     },
