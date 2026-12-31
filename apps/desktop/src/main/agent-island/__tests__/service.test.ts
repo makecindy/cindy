@@ -11568,6 +11568,37 @@ describe('async questions handed off across a restart', () => {
       w.accept(followUp('q1', 'good'));
       expect(w.state()).toEqual({ received: 1, cards: 4, dot: true });
     });
+
+    it('omits questions with queued follow-ups from shutdown handoff and refuses duplicate replies after restart', async () => {
+      const dir = await quitAsking({ source: twoCards });
+      const service = await restart(dir);
+      const queuedIds = new Set([followUp('q1', 'phone')]);
+      const hasQueuedFollowUp = (requestId: string, excludeClientId?: string) =>
+        [...queuedIds].some((id) => id !== excludeClientId && id.startsWith(`question-reply:followup:${requestId}:`));
+      service.setQueuedFollowUpChecker((sessionId, requestId) => sessionId === 's1' && hasQueuedFollowUp(requestId));
+
+      service.handOffCompletedUnread();
+      const handoff = JSON.parse(readFileSync(ownerScopedPath(dir, 'test-owner', 'completed-unread-handoff.json'), 'utf8'));
+      expect(handoff.awaitingQuestions).toHaveLength(1);
+      expect(handoff.awaitingQuestions[0].questions.map((item: { requestId: string }) => item.requestId)).toEqual(['q2']);
+
+      const reopened = await restart(dir);
+      expect(cardIds(reopened)).toEqual(['card-q2']);
+      expect(() => reopened.claimRestoredQuestionFollowUp(
+        's1', followUp('q1', 'desktop'), (id) => queuedIds.has(id), true, hasQueuedFollowUp,
+      )).toThrow(/\[PRECONDITION_FAILED\] RESTORED_QUESTION_ALREADY_ANSWERED/);
+      expect(() => reopened.claimRestoredQuestionFollowUp(
+        's1', followUp('q1', 'desktop'), (id) => queuedIds.has(id), false, hasQueuedFollowUp,
+      )).toThrow(/\[PRECONDITION_FAILED\] RESTORED_QUESTION_ALREADY_ANSWERED/);
+      expect(() => reopened.claimRestoredQuestionFollowUp(
+        's1', followUp('q1', 'phone'), (id) => queuedIds.has(id), true, hasQueuedFollowUp,
+      )).not.toThrow();
+
+      queuedIds.clear();
+      expect(() => reopened.claimRestoredQuestionFollowUp(
+        's1', followUp('q1', 'after-finish'), () => false, false, hasQueuedFollowUp,
+      )).not.toThrow();
+    });
   });
 
   it('marks a refused restored answer so the phone can tell it apart from other refusals', async () => {

@@ -141,6 +141,30 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
   {
+    desktopChannel: 'agent-island:restored-awaiting-questions',
+    webPath: 'agentIsland.listRestoredAwaitingQuestions',
+    hostPath: '/api/agent-island/restored-awaiting-questions',
+    trustedRenderer: true,
+    body: () => null,
+  },
+  {
+    desktopChannel: 'agent-island:restored-question-cards',
+    webPath: 'agentIsland.listRestoredQuestionCards',
+    hostPath: '/api/agent-island/restored-question-cards',
+    trustedRenderer: true,
+    body: ([sessionId, options]) => ({
+      sessionId,
+      ...(options === undefined ? {} : { options }),
+    }),
+  },
+  {
+    desktopChannel: 'agent-island:completion-action',
+    webPath: 'agentIsland.completionAction',
+    hostPath: '/api/agent-island/completion-action',
+    trustedRenderer: true,
+    body: ([sessionId, action, token]) => ({ sessionId, action, token }),
+  },
+  {
     desktopChannel: 'maker:discard-provisional-session',
     webPath: 'maker.discardProvisionalSession',
     hostPath: '/api/sessions/discard',

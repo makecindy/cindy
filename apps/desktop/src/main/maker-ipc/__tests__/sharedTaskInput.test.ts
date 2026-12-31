@@ -95,4 +95,16 @@ describe('sharedTask input uses the task Agent authority', () => {
       assertSharedTaskQueueMutation({ ...capture, isCurrent: () => false }, 'task', 'input.withdraw', stamped),
     ).toThrow(/PERMISSION_DENIED/);
   });
+
+  it('rejects reserved question-reply client ids from shared-task guests while keeping owner and live answered inputs allowed', () => {
+    const task = { agentKind: 'pi' as const, workingDir: 'host-workdir', model: 'host-model', permissionMode: 'ask' as const };
+    const reserved = { ...item, clientId: 'question-reply:followup:req-1:g1', chatMessage: { ...item.chatMessage, clientId: 'question-reply:followup:req-1:g1' } };
+    const liveAnswered = { ...item, clientId: 'question-reply:answered:req-1:digest', chatMessage: { ...item.chatMessage, clientId: 'question-reply:answered:req-1:digest' } };
+    expect(() => stampSharedTaskInput(reserved, capture, task)).toThrow(/PERMISSION_DENIED/);
+    expect(() => stampSharedTaskInput(reserved, capture, task, { allowAnsweredQuestionReply: true })).toThrow(/PERMISSION_DENIED/);
+    expect(() => stampSharedTaskInput(liveAnswered, capture, task)).toThrow(/PERMISSION_DENIED/);
+    expect(stampSharedTaskInput(liveAnswered, capture, task, { allowAnsweredQuestionReply: true }).clientId).toBe('question-reply:answered:req-1:digest');
+    expect(() => stampSharedTaskInput({ ...item, chatMessage: { ...item.chatMessage, clientId: 'question-reply:req-1:g2' } }, capture, task)).toThrow(/PERMISSION_DENIED/);
+    expect(stampSharedTaskInput(reserved, undefined, undefined).clientId).toBe('question-reply:followup:req-1:g1');
+  });
 });

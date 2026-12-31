@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { AskUserQuestionImageAttachment, InteractionDecision, InteractionRequest, SendOrigin, Session } from '@cindy/maker-core';
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
-import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../../../desktop/src/main/device-link/invoke-context.js';
 import {
   persistAskUserQuestionAttachments,
   validateAskUserQuestionAttachments,
@@ -12,6 +13,7 @@ import { stampSharedTaskInput } from '../../../desktop/src/main/maker-ipc/shared
 import {
   hasChannelQuestionRoute,
   isGuestChannelQuestionOrigin,
+  isOwnerChannelQuestionAnswer,
   isOwnerDirectImOrigin,
   questionSourceTurn,
 } from '../../../desktop/src/main/maker-ipc/telegramQuestionReply.js';
@@ -60,6 +62,7 @@ export interface HostAsyncQuestionPorts {
   settleInteraction(sessionId: string, requestId: string, decision: unknown, replyClientId?: string): boolean;
   reconcilePending(sessionId: string, requestId: string): boolean;
   reconcileHistory(sessionId: string, requestId: string): void;
+  noteUserAnswer?(sessionId: string, clientId: string): void;
   attachments?: AskUserQuestionImageIngestDeps;
 }
 
@@ -116,6 +119,7 @@ function normalizeQuestionDecision(
 
 export function createHostAsyncQuestionController(ports: HostAsyncQuestionPorts) {
   const replyClientIds = new Map<string, string>();
+  const rendererAnswer = new AsyncLocalStorage<{ session: Session; requestId: string } | null>();
 
   const bindSession = (session: Session | null | undefined): void => {
     if (!session || typeof session.setAsyncQuestionAnswerDispatcher !== 'function') return;
@@ -139,6 +143,13 @@ export function createHostAsyncQuestionController(ports: HostAsyncQuestionPorts)
       const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
       const guestChannel = channelAnswer && isGuestChannelQuestionOrigin(origin);
       const guestIm = !sharedTask && !channelAnswer && origin?.surface === 'im' && !isOwnerDirectImOrigin(origin);
+      const answer = rendererAnswer.getStore();
+      const rendererInput = answer?.session === session && answer.requestId === requestId;
+      const ownDevice = rendererInput || readDeviceLinkModelSelectionOrigin() === 'owner';
+      if (!sharedTask && (ownDevice || (channelAnswer ? isOwnerChannelQuestionAnswer(origin)
+        : origin?.surface !== 'im' || isOwnerDirectImOrigin(origin)))) {
+        ports.noteUserAnswer?.(session.id, clientId);
+      }
       const item: HostAsyncQuestionInputItem = {
         clientId,
         content: text,
@@ -239,7 +250,10 @@ export function createHostAsyncQuestionController(ports: HostAsyncQuestionPorts)
     try {
       let submitted: boolean;
       try {
-        submitted = await session.submitAsyncQuestionAnswer(input.requestId, normalized as unknown as InteractionDecision);
+        submitted = await rendererAnswer.run(
+          input.trustedLocalRenderer && !input.remote ? { session, requestId: input.requestId } : null,
+          () => session.submitAsyncQuestionAnswer(input.requestId, normalized as unknown as InteractionDecision),
+        );
       } catch (error) {
         if (isIpcError(error) && error.code === 'INVALID_PARAMS') throw error;
         return { accepted: false };

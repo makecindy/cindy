@@ -113,6 +113,7 @@ import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-i
 
 import { readImPluginEngine } from './pluginEngineCatalog';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
+import { emitRestoredQuestionOwnerInputAccepted } from '../../agent-island/restoredQuestionEvents.js';
 import { imAutoReviewReferences } from './autoReviewReferences';
 import { buildPersistedUserContent } from '../messagePersistenceCore';
 import {
@@ -2734,7 +2735,7 @@ export function createTurnRunner(
         flushPreWireSourceSwitchNotice(state, item);
         autoReviewSend.markSeededIfAccepted?.();
         if ((item.channelToolScope?.chatKind ?? 'group') === 'direct' && resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
-          try { getAgentIslandService()?.noteAcceptedUserInput(rowId); } catch (err) { log.warn(`restored question reminder update failed: ${err instanceof Error ? err.message : String(err)}`); }
+          try { getAgentIslandService()?.noteAcceptedUserInput(rowId); emitRestoredQuestionOwnerInputAccepted(rowId); } catch (err) { log.warn(`restored question reminder update failed: ${err instanceof Error ? err.message : String(err)}`); }
         }
       }
       if (pendingHandoff && sendResult.accepted) {

@@ -37,7 +37,7 @@ import {
   type AgentIslandInteractionRequest,
 } from '../../../desktop/src/main/agent-island/state.js';
 import { SessionActivityRelay } from '../../../desktop/src/main/agent-island/sessionActivityRelay.js';
-import { projectHostTaskActivity } from '../../../desktop/src/main/device-link/taskActivity.js';
+import { projectHostTaskActivity, type StartupInterruptedTask } from '../../../desktop/src/main/device-link/taskActivity.js';
 import {
   isPersistedOrcaWorkerSessionSync,
   isSessionHiddenSync,
@@ -95,6 +95,14 @@ export interface HostSessionActivityTrackerPorts {
   isSessionMuted?: (sessionId: string) => boolean;
   isSessionHidden?: (sessionId: string) => boolean;
   isOrcaWorker?: (sessionId: string) => boolean;
+  restoredQuestions?: {
+    listLiveEntries(currentNow?: number): Array<{ sessionId: string; until: number }>;
+    showsRestoredAwaiting(sessionId: string, phase: unknown, restored: ReadonlySet<string>): boolean;
+    withRestoredAwaiting(
+      list: readonly AgentIslandSessionActivity[],
+      restored: ReadonlySet<string>,
+    ): AgentIslandSessionActivity[];
+  };
   minIntervalMs?: number;
   streamCoalesceMs?: number;
   now?: () => number;
@@ -333,9 +341,38 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     return buildAllSessionActivitySnapshots(state, currentNow).map(toSessionActivity);
   };
 
-  const buildRelayActivityList = (currentNow = now()): AgentIslandSessionActivity[] =>
-    silencedRelayHolds
-      .apply(getSessionActivitySnapshots(currentNow));
+  const restoredAwaitingSessionIds = (currentNow = now()): Set<string> => {
+    const entries = ports.restoredQuestions?.listLiveEntries(currentNow) ?? [];
+    const ids = new Set<string>();
+    for (const { sessionId } of entries) {
+      if (archivedSessions.has(sessionId) || isSessionHidden(sessionId) || isOrcaWorker(sessionId)) continue;
+      ids.add(sessionId);
+    }
+    return ids;
+  };
+
+  const restoredAwaitingTasks = (currentNow = now()): StartupInterruptedTask[] => {
+    const tasks: StartupInterruptedTask[] = [];
+    for (const sessionId of restoredAwaitingSessionIds(currentNow)) {
+      ensureSessionMetaHydrated(sessionId);
+      tasks.push({
+        sessionId,
+        title: metaCache.get(sessionId)?.title ?? '',
+        startedAt: 0,
+        direct: true,
+        interruptions: [[sessionId, 0]],
+      });
+    }
+    return tasks;
+  };
+
+  const buildRelayActivityList = (currentNow = now()): AgentIslandSessionActivity[] => {
+    const base = silencedRelayHolds.apply(getSessionActivitySnapshots(currentNow));
+    const restored = restoredAwaitingSessionIds(currentNow);
+    return restored.size && ports.restoredQuestions
+      ? ports.restoredQuestions.withRestoredAwaiting(base, restored)
+      : base;
+  };
 
   const clearSilencedRunTimer = (runId: string) => {
     const timer = silencedRunClearTimers.get(runId);
@@ -563,7 +600,12 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     ensureManualUnreadHydrated();
     const currentNow = now();
     pruneAgentIslandSessions(state, currentNow);
+    const restored = restoredAwaitingSessionIds(currentNow);
     for (const snapshot of buildAllSessionActivitySnapshots(state, currentNow)) {
+      if (ports.restoredQuestions?.showsRestoredAwaiting(snapshot.sessionId, snapshot.phase, restored)) {
+        map.set(snapshot.sessionId, { phase: 'needs-interaction', attention: true });
+        continue;
+      }
       map.set(snapshot.sessionId, {
         phase: snapshot.phase,
         attention: snapshot.attention,
@@ -1070,11 +1112,35 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
     getSessionActivityMap(ids?: Iterable<string>): Map<string, HostSessionActivitySummary> {
       ensureManualUnreadHydrated();
-      return ids ? readSessionActivityFlags(state, ids, now()) : buildActivityMap();
+      if (!ids) return buildActivityMap();
+      const currentNow = now();
+      const flags = readSessionActivityFlags(state, ids, currentNow);
+      const restored = restoredAwaitingSessionIds(currentNow);
+      if (restored.size && ports.restoredQuestions) {
+        for (const id of ids) {
+          const existing = flags.get(id);
+          if (ports.restoredQuestions.showsRestoredAwaiting(id, existing?.phase, restored)) {
+            flags.set(id, { phase: 'needs-interaction', attention: true });
+          }
+        }
+      }
+      return flags;
     },
 
     getPublishableActivityMap(): Map<string, PublishableHostSessionActivitySummary> {
       return buildPublishableActivityMap();
+    },
+
+    onRestoredQuestionsChanged(sessionId: string, details: { cleared: boolean }): void {
+      if (disposed) return;
+      if (details.cleared) {
+        const session = state.sessions.get(sessionId);
+        if (session?.phase === 'completed') session.completionNotification = 'silent';
+        ensureManualUnreadHydrated();
+        syncDisplaySuppression();
+        relay.replay(buildRelayActivityList(), undefined, sessionId);
+      }
+      publishNow();
     },
 
     releaseSilentTurnHold(sessionId: string): void {
@@ -1088,7 +1154,11 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       const currentNow = now();
       pruneAgentIslandSessions(state, currentNow);
       syncDisplaySuppression();
-      const summary = projectHostTaskActivity(buildLocalAgentIslandTaskOverview(state, currentNow));
+      const awaitingAnswer = restoredAwaitingTasks(currentNow);
+      const summary = projectHostTaskActivity(
+        buildLocalAgentIslandTaskOverview(state, currentNow),
+        awaitingAnswer.length ? { awaitingAnswer } : undefined,
+      );
       const key = JSON.stringify(summary);
       if (key !== foregroundSummaryKey) {
         foregroundSummaryKey = key;

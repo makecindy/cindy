@@ -206,3 +206,27 @@ describe('local-db:sessions:update', () => {
     expect(body()).toEqual({ sessionId: 's', patch: {} });
   });
 });
+
+it('maps restored question agent-island routes with trustedRenderer admission and keeps them out of web', () => {
+  const handlers = createHostChannelHandlers(async () => ({ ok: true }));
+  for (const [desktopChannel, hostPath, webPath] of [
+    ['agent-island:restored-awaiting-questions', '/api/agent-island/restored-awaiting-questions', 'agentIsland.listRestoredAwaitingQuestions'],
+    ['agent-island:restored-question-cards', '/api/agent-island/restored-question-cards', 'agentIsland.listRestoredQuestions'],
+    ['agent-island:completion-action', '/api/agent-island/completion-action', 'agentIsland.dismissRestoredQuestions'],
+  ] as const) {
+    const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === desktopChannel);
+    expect(entry, desktopChannel).toBeDefined();
+    expect(entry?.hostPath).toBe(hostPath);
+    expect(entry?.trustedRenderer).toBe(true);
+    expect(handlers[webPath]).toBeUndefined();
+  }
+  expect(Object.keys(handlers).some(key => key.startsWith('agentIsland.'))).toBe(false);
+  const cards = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'agent-island:restored-question-cards')!;
+  expect(cards.body?.(['s1', { verify: true }])).toEqual({ sessionId: 's1', options: { verify: true } });
+  const action = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'agent-island:completion-action')!;
+  expect(action.body?.(['s1', 'dismiss-restored-questions', 'batch-1'])).toEqual({
+    sessionId: 's1',
+    action: 'dismiss-restored-questions',
+    token: 'batch-1',
+  });
+});

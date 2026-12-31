@@ -27275,7 +27275,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     supersedeRetriedUserTurn,
     getLastAssistantTranscriptUuid,
     onSteerAccepted: async (sessionId, item) => {
-      noteRestoredQuestionInputAccepted(sessionId, item.clientId);
+      if (!item.sharedTaskAuthor && !item.channelGuestInput) noteRestoredQuestionInputAccepted(sessionId, item.clientId);
       if (shouldTouchInputActivity(item, true)) void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
@@ -27384,7 +27384,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     bindSchedulerRetryDispatch,
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
-      noteRestoredQuestionInputAccepted(sessionId, item.clientId);
+      if (!item.sharedTaskAuthor && !item.channelGuestInput) noteRestoredQuestionInputAccepted(sessionId, item.clientId);
       if (shouldTouchInputActivity(item, true)) {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
@@ -27797,9 +27797,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
   const claimRestoredQuestionFollowUp = (sessionId: string, clientId: unknown, opts?: unknown) => {
-    if (typeof clientId === 'string') {
+    if (typeof clientId === 'string' && !getDeviceLinkInvokeContext()?.sharedTask) {
       getAgentIslandService()?.claimRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other),
-        (opts as { restoredQuestion?: unknown } | undefined)?.restoredQuestion === true);
+        (opts as { restoredQuestion?: unknown } | undefined)?.restoredQuestion === true,
+        (requestId, exclude) => inputCoordinator.hasKnownFollowUp(sessionId, requestId, exclude));
     }
   };
   const releaseRestoredQuestionFollowUp = (sessionId: string, clientId: unknown) => {
@@ -27847,6 +27848,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   getAgentIslandService()?.setCompletionDeferResolver((sessionId) =>
     inputCoordinator.hasPendingQueuedWork(sessionId) ||
     orcaTeamServiceForEvents?.hasPendingWorkerReports(sessionId) === true,
+  );
+  getAgentIslandService()?.setQueuedFollowUpChecker((sessionId, requestId) =>
+    inputCoordinator.hasKnownFollowUp(sessionId, requestId),
   );
 
   schedulerQueuedPromptDiscardWatchers.clear();

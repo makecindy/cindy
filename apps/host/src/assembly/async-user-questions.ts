@@ -21,6 +21,7 @@ export interface WireAsyncUserQuestionsInput {
     ): boolean;
     reconcilePendingAsyncQuestionNotPending(sessionId: string, requestId: string): boolean;
   };
+  noteUserAnswer?: (sessionId: string, clientId: string) => void;
   attachments: NonNullable<HostAsyncQuestionPorts['attachments']>;
 }
 
@@ -43,6 +44,7 @@ export function wireAsyncUserQuestions(input: WireAsyncUserQuestionsInput) {
       input.interactionBroker.reconcilePendingAsyncQuestionNotPending(sessionId, requestId),
     reconcileHistory: (sessionId, requestId) =>
       input.getInputQueue().reconcileAsyncQuestionNotPending(sessionId, requestId),
+    noteUserAnswer: input.noteUserAnswer,
     attachments: input.attachments,
   });
 }

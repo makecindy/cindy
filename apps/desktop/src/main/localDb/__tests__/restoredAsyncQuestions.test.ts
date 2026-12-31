@@ -23,7 +23,8 @@ describe('verifyRestoredAsyncQuestions', () => {
     raw.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, cleared_at INTEGER);
       CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
-        content TEXT NOT NULL, created_at INTEGER NOT NULL, rewind_at INTEGER);
+        content TEXT NOT NULL, agent_meta TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
     `);
     raw.prepare('INSERT INTO sessions (id, status, cleared_at) VALUES (?, ?, ?)').run('s1', status, clearedAt);
     const handle = raw;
@@ -46,9 +47,23 @@ describe('verifyRestoredAsyncQuestions', () => {
         requestId, questions: [{ question: 'Which week?' }], delivery: 'async', status: 'cancelled', ...content,
       }), extra.createdAt ?? 100, extra.rewindAt ?? null);
   }
-  function reply(clientId: string, createdAt = 200, rewindAt: number | null = null) {
-    raw!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(`m${++seq}`, clientId, 's1', 'user', '"answer"', createdAt, rewindAt);
+  function reply(clientId: string, createdAt = 200, rewindAt: number | null = null, agentMeta: string | null = null) {
+    raw!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(`m${++seq}`, clientId, 's1', 'user', '"answer"', agentMeta, createdAt, rewindAt);
+  }
+  function snapshot(items: unknown[]) {
+    raw!.prepare('INSERT OR REPLACE INTO agent_input_queue_snapshots (session_id, payload, updated_at) VALUES (?, ?, ?)')
+      .run('s1', JSON.stringify(items), 300);
+  }
+  function queuedFollowUp(clientId: string, extra: Record<string, unknown> = {}) {
+    return {
+      clientId,
+      text: 'answer',
+      persistedContent: 'answer',
+      chatMessage: { clientId, role: 'user', content: 'answer' },
+      createOpts: { agentKind: 'claude-code', workingDir: '/tmp', model: 'test-model' },
+      ...extra,
+    };
   }
   const ref = (clientId: string, requestId: string) => ({ clientId, requestId, until: 9_999 });
   const verified = async (...cards: ReturnType<typeof ref>[]) =>
@@ -103,5 +118,43 @@ describe('verifyRestoredAsyncQuestions', () => {
     open('active', 500);
     card('c1', 'q1');
     expect(await verified(ref('c1', 'q1'))).toEqual([]);
+  });
+
+  it('counts only owner-authored persisted replies as answering a restored question', async () => {
+    open();
+    card('c1', 'q1');
+    card('c2', 'q2');
+    card('c3', 'q3');
+    card('c4', 'q4');
+    reply('question-reply:followup:q1:guest', 200, null, JSON.stringify({ sharedTaskAuthor: { memberId: 'm1' } }));
+    reply('question-reply:followup:q2:channel-guest', 200, null, JSON.stringify({ channelGuestInput: true }));
+    reply('question-reply:followup:q3:corrupt', 200, null, '{not-json');
+    reply('question-reply:followup:q4:owner', 200, null, JSON.stringify({ delivery: 'turn' }));
+    expect(await verified(ref('c1', 'q1'), ref('c2', 'q2'), ref('c3', 'q3'), ref('c4', 'q4'))).toEqual(['c1', 'c2', 'c3']);
+  });
+
+  it('excludes cards that already have an owner follow-up persisted in the pending queue snapshot', async () => {
+    open('active', 50);
+    card('c1', 'q1', {}, { createdAt: 100 });
+    card('c2', 'q2', {}, { createdAt: 100 });
+    card('c3', 'q3', {}, { createdAt: 100 });
+    card('c4', 'q4', {}, { createdAt: 100 });
+    card('c5', 'q5', {}, { createdAt: 100 });
+    card('c6', 'q6', {}, { createdAt: 100 });
+    card('c7', 'q7', {}, { createdAt: 100 });
+    reply('question-reply:followup:q6:rewound', 200, 250);
+    snapshot([
+      queuedFollowUp('question-reply:followup:q1:phone', { hostAcceptedAtMs: 200 }),
+      { type: 'unsent-input', generation: 'g1', item: queuedFollowUp('question-reply:followup:q2:unsent', { hostAcceptedAtMs: 200 }) },
+      queuedFollowUp('question-reply:followup:q3:guest', { hostAcceptedAtMs: 200, sharedTaskAuthor: { memberId: 'm1' } }),
+      queuedFollowUp('question-reply:followup:q4:channel', { hostAcceptedAtMs: 200, channelGuestInput: true }),
+      queuedFollowUp('question-reply:followup:q5:stale', { hostAcceptedAtMs: 40 }),
+      queuedFollowUp('question-reply:followup:q6:rewound', { hostAcceptedAtMs: 200 }),
+      queuedFollowUp('merged-head', { hostAcceptedAtMs: 200, mergedDeliveryClientIds: ['question-reply:followup:q7:merged'] }),
+    ]);
+    expect(await verified(
+      ref('c1', 'q1'), ref('c2', 'q2'), ref('c3', 'q3'), ref('c4', 'q4'),
+      ref('c5', 'q5'), ref('c6', 'q6'), ref('c7', 'q7'),
+    )).toEqual(['c3', 'c4', 'c5', 'c6']);
   });
 });

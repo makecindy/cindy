@@ -111,6 +111,9 @@ export interface HostCoordinatorQueueDeps {
   resolveSessionReferences?: Deps['resolveSessionReferences'];
   supersedeRetriedUserTurn?: Deps['supersedeRetriedUserTurn'];
   touchSessionActivity?: (sessionId: string, atMs?: number) => Promise<void>;
+  restoredQuestions?: {
+    noteInputAccepted(sessionId: string, clientId: string): void;
+  };
   readModelGroupAutoSwitchMode?: (
     sessionId: string,
     createOpts: { agentKind?: string | null; providerId?: string | null; model?: string | null },
@@ -506,6 +509,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }
     },
     onDispatchedUserTurn: async (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
+      if (!item.sharedTaskAuthor && !item.channelGuestInput) deps.restoredQuestions?.noteInputAccepted(id, item.clientId);
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id, preVendorDispatchAt);
       void settleTaskActionInput(item).catch(() => undefined);
       if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
@@ -520,6 +524,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }
     },
     onSteerAccepted: async (id, item) => {
+      if (!item.sharedTaskAuthor && !item.channelGuestInput) deps.restoredQuestions?.noteInputAccepted(id, item.clientId);
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id);
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
