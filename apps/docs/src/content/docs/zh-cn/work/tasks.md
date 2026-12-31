@@ -21,6 +21,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
+  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
@@ -109,8 +111,15 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
+  - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
+  - "apps/desktop/src/main/sessionMarkdownSave.ts"
+  - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
+verified: 2026-12-31
+verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -157,6 +166,8 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。如果归档的任务曾把工作派给同一台电脑上的其他任务，对方交回结果时，Cindy 会自动恢复它，静默处理后重新归档；需要你处理时，任务会留在列表里。
+
+在桌面侧栏批量归档分组或多选任务后，提示会在 8 秒内提供 **撤销** 按钮，点击可恢复本次归档成功的任务；期间已被恢复、删除或重新归档的任务保持不变。
 
 任务绑定的自动化如果 10 分钟内还会再次运行，新结果会先留在收件箱的 **进行中**。到时间后没有开始运行，任务才会移到 **待处理**。运行失败或需要你回答时，任务会立即移到 **待处理**。
 
@@ -259,6 +270,10 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 
 如果目标工作区有改动或 Git 操作尚未结束，请先处理后重新预览。分支已经分叉时，需要手动合并或变基。
 
+## 提交失败后交给 Agent 处理
+
+在桌面端审查面板提交代码时，如果被提交前检查或 Git 钩子拒绝，失败提示会显示原因并提供 **交给 Agent 处理**。点击后，Cindy 会把整理并脱敏后的失败输出填入当前任务的输入框，保留已有草稿和附件，不会自动发送，方便你确认后再发送给 Agent 排查修复。
+
 ## 恢复已归档任务的 worktree
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
@@ -276,6 +291,10 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 ## 合并排队消息
 
 在桌面端本地任务中，打开排队消息的菜单，选择**合并到上一条**。只有相邻消息可以一起发送时才会显示这个选项。对异步提问的补答会单独排队，连续合并也不会跨过补答。
+
+## 按上箭头编辑排队消息
+
+在桌面端任务中，当输入框为空、没有附件或引用、也没有在翻历史或编辑其他排队消息时，直接按 `↑` 可以编辑最新一条可编辑的排队消息，效果与打开该消息菜单选择**编辑**一致。如果没有可编辑的排队消息，按 `↑` 会继续照常翻看历史输入。编辑过程中按 `↑` 不会切换到其他排队消息，也不会覆盖正在修改的内容。
 
 ## 收起任务中的长段说明
 
@@ -377,3 +396,7 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 打开「设置」→「通用」→「协同」→「伙伴主聊轮换」。要按当前上下文占用轮换，填入 Token 数并保存。留空关闭此条件。缺少当前底层会话的读数时，仍按消息数、字节数和年龄检查。轮换保留主聊、历史、定时任务和绑定。
 
 点「重置主聊轮换」可单独恢复默认值。默认每 60 分钟检查，空闲 30 分钟后，达到 800 条消息、8 MiB，或满 30 天且至少 40 条消息即可轮换。达到 2000 条或 16 MiB 无需等空闲。
+
+## 导出任务
+
+在桌面端打开本机任务的菜单并选择**导出任务…**。默认保持**任务包**可生成用于另一台 Cindy 导入的 `.cshare` 文件；切换到**Markdown 文本**可将你和 AI 的对话文字保存为 `.md` 文件，不含工具记录、思考过程和图片文件。

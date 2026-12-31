@@ -543,7 +543,7 @@ import {
   useHostModelGroupsState,
   watchMissingHostModelGroup,
 } from '@/session/hostModelGroups';
-import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
+import { mobileSourceRouteForModel } from '@/session/sourceRouteProviders';
 import {
   findPluginEngine,
   pluginEngineModelName,
@@ -1078,35 +1078,20 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const modelGroupDraftEffort = effectiveModelGroupId && modelGroupChoice?.id === effectiveModelGroupId
     ? (modelGroupChoice.effort ?? null)
     : null;
-  const activeAttachedSourceRouteId = useMemo(
-    () => (attachedSourceRouteChoice && attachedSourceRouteChoice.controlledDeviceId === selectedDeviceId
-      ? hostModelGroupsPayload?.expandedRoutes.find((route) => route.id === attachedSourceRouteChoice.id)?.id ?? null
-      : null),
-    [attachedSourceRouteChoice, hostModelGroupsPayload, selectedDeviceId],
-  );
-  const activeImplicitSourceRouteId = useMemo(
-    () => (!effectiveModelGroupId && !activeAttachedSourceRouteId && !sourcePinned
-      ? implicitMobileSourceRouteSelection(hostModelGroupsPayload, pluginEnginePick
-          ? {
-              providerId: pluginEnginePick.providerId,
-              model: pluginEnginePick.model,
-              agentDeviceId: pluginEnginePick.agentDeviceId ?? null,
-            }
-          : {
-              providerId: remoteAgentPick ? remoteAgentPick.providerId : draft.providerId,
-              model: remoteAgentPick ? remoteAgentPick.model : draft.model,
-              agentDeviceId: remoteAgentPick?.deviceId ?? null,
-            })?.id ?? null
-      : null),
-    [effectiveModelGroupId, activeAttachedSourceRouteId, pluginEnginePick, sourcePinned, hostModelGroupsPayload, remoteAgentPick, draft.providerId, draft.model],
-  );
-  const activeDraftSourceRouteId = activeAttachedSourceRouteId ?? activeImplicitSourceRouteId;
-  const activeDraftSourceRoute = useMemo(
-    () => (activeDraftSourceRouteId
-      ? hostModelGroupsPayload?.expandedRoutes.find((route) => route.id === activeDraftSourceRouteId) ?? null
-      : null),
-    [activeDraftSourceRouteId, hostModelGroupsPayload],
-  );
+  const activeDraftSourceRoute = useMemo(() => {
+    if (effectiveModelGroupId || sourcePinned) return null;
+    const builtIn = remoteAgentPick ?? draft;
+    const selected = pluginEnginePick ?? builtIn;
+    if (!selected.providerId) return null;
+    return mobileSourceRouteForModel(hostModelGroupsPayload, {
+      agent: pluginEnginePick ? 'acp' : builtIn.agentKind,
+      providerId: selected.providerId,
+      modelId: selected.model,
+      agentDeviceId: pluginEnginePick ? pluginEnginePick.agentDeviceId ?? null : remoteAgentPick?.deviceId ?? null,
+    }, attachedSourceRouteChoice?.controlledDeviceId === selectedDeviceId ? attachedSourceRouteChoice.id : null);
+  }, [effectiveModelGroupId, sourcePinned, remoteAgentPick, draft.agentKind, draft.providerId, draft.model,
+    pluginEnginePick, hostModelGroupsPayload, attachedSourceRouteChoice, selectedDeviceId]);
+  const activeDraftSourceRouteId = activeDraftSourceRoute?.id ?? null;
   const collabLeadModel = useMemo<OrcaWorkerLeadModelDefault | null>(() => {
     if (effectiveModelGroupId) {
       return {
@@ -5287,6 +5272,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             }
           : {}),
       });
+      const explicitOrImplicitRouteId = effectiveModelGroupId ?? activeDraftSourceRouteId;
       if (!legacyPlan && !editingRecovery) {
         const fastSessionId = createNewSessionId();
         const fastClientId = clientId ?? createOutboxClientId();
@@ -5312,26 +5298,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               worktreeAccountId,
             }
           : undefined;
-        const explicitOrImplicitRouteId =
-          effectiveModelGroupId
-          ?? activeAttachedSourceRouteId
-          ?? (sourcePinned
-            ? null
-            : implicitMobileSourceRouteSelection(
-                hostModelGroupsPayload,
-                effectiveDraft.pluginEngine
-                  ? {
-                      providerId: effectiveDraft.pluginEngine.providerId,
-                      model: effectiveDraft.pluginEngine.model,
-                      agentDeviceId: effectiveDraft.pluginEngine.agentDeviceId ?? null,
-                    }
-                  : {
-                      providerId: effectiveDraft.providerId,
-                      model: effectiveDraft.model,
-                      agentDeviceId: effectiveDraft.agentDeviceId ?? null,
-                    },
-              )?.id)
-          ?? null;
         const isSourceRouteAtSend = !effectiveModelGroupId && Boolean(explicitOrImplicitRouteId);
         const customRouteTaskEffortAtSend = effectiveModelGroupId && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
         const modelRouteIntent: DurableCreationModelRouteIntent | undefined = explicitOrImplicitRouteId
@@ -5581,26 +5547,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         if (finishingAttachments) throw new Error(message);
         setError(message);
       };
-      const explicitOrImplicitRouteId =
-        effectiveModelGroupId
-        ?? activeAttachedSourceRouteId
-        ?? (sourcePinned
-          ? null
-          : implicitMobileSourceRouteSelection(
-              hostModelGroupsPayload,
-              effectiveDraft.pluginEngine
-                ? {
-                    providerId: effectiveDraft.pluginEngine.providerId,
-                    model: effectiveDraft.pluginEngine.model,
-                    agentDeviceId: effectiveDraft.pluginEngine.agentDeviceId ?? null,
-                  }
-                : {
-                    providerId: effectiveDraft.providerId,
-                    model: effectiveDraft.model,
-                    agentDeviceId: effectiveDraft.agentDeviceId ?? null,
-                  },
-            )?.id)
-        ?? null;
       const input: NewSessionCreationPreparationInput = {
         effectiveDraft,
         requiresModelRouteResolution: !!explicitOrImplicitRouteId,
@@ -6151,9 +6097,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     effectiveModelGroupId,
     effectiveModelGroupName,
     modelGroupDraftEffort,
-    activeAttachedSourceRouteId,
-    sourcePinned,
-    hostModelGroupsPayload,
+    activeDraftSourceRouteId,
+    activeDraftSourceRoute?.name,
     basePillModelSummary,
     remoteAgentCatalogs,
     remotePluginEngines.engines,
@@ -6276,26 +6221,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     };
     try {
       if (!isCurrentOwner()) return;
-      const goalRouteId =
-        effectiveModelGroupId
-        ?? activeAttachedSourceRouteId
-        ?? (sourcePinned
-          ? null
-          : implicitMobileSourceRouteSelection(
-              hostModelGroupsPayload,
-              pluginEnginePick
-                ? {
-                    providerId: pluginEnginePick.providerId,
-                    model: pluginEnginePick.model,
-                    agentDeviceId: pluginEnginePick.agentDeviceId ?? null,
-                  }
-                : {
-                    providerId: remoteAgentPick ? remoteAgentPick.providerId : draft.providerId,
-                    model: remoteAgentPick ? remoteAgentPick.model : draft.model,
-                    agentDeviceId: remoteAgentPick?.deviceId ?? null,
-                  },
-            )?.id)
-        ?? null;
+      const goalRouteId = effectiveModelGroupId ?? activeDraftSourceRouteId;
       const goalIsSourceRoute = !effectiveModelGroupId && Boolean(goalRouteId);
       const goalCustomRouteTaskEffort = effectiveModelGroupId && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
       const goalSourceEffort = pluginEnginePick?.effort || remoteAgentPick?.effort || draft.effort;
@@ -6923,8 +6849,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     effectiveModelGroupId,
     effectiveModelGroupName,
     modelGroupDraftEffort,
-    activeAttachedSourceRouteId,
-    hostModelGroupsPayload,
+    activeDraftSourceRouteId,
     basePillModelSummary,
     remoteAgentCatalogs,
     remotePluginEngines.engines,

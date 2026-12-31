@@ -9,6 +9,7 @@ import {
 import {
   codexLimitBucketKey,
   GENERIC_BUCKET_KEYS,
+  isCodexBucketStale,
   matchCodexBucketEntryForModel,
   resolveCodexBucketTable,
 } from '@cindy/maker-shared/codex-usage-buckets';
@@ -233,6 +234,31 @@ export function providerGroupCodexUsageFromReads(account: unknown, rateLimits: u
   });
 }
 
+function codexBucketFor(snapshot: ProviderGroupCodexUsageSnapshot, model: string | null | undefined, now: number, agentKind?: string) {
+  const web = !snapshot.nativeAccountPool
+    && ((agentKind !== undefined && agentKind !== 'codex') || model?.startsWith('chatgpt/') === true);
+  const entry = web ? null : matchCodexBucketEntryForModel(snapshot.appServerBuckets,
+    snapshot.nativeAccountPool ? model?.replace(/^chatgpt\//, '') : model, now);
+  return { entry, bucket: web ? snapshot.webSnapshot : entry?.[1] ?? null };
+}
+
+export function providerGroupCodexUsageReadable(
+  usage: ProviderGroupCodexUsageSnapshot | null | undefined, model: string | null | undefined, now: number,
+): boolean {
+  if (!usage) return usage === null;
+  const { bucket } = codexBucketFor(usage, model, now, 'codex');
+  if (bucket) return currentSnapshot(bucket.updatedAt, now);
+  return [...Object.values(usage.appServerBuckets ?? {}), usage.webSnapshot]
+    .some(other => currentSnapshot(other?.updatedAt, now));
+}
+
+export function providerGroupCodexUsageCurrent(usage: ProviderGroupCodexUsageSnapshot | null | undefined, now: number): boolean {
+  if (!usage) return usage === null;
+  const buckets = Object.values(usage.appServerBuckets ?? {}).filter(bucket => !isCodexBucketStale(bucket, now));
+  return buckets.length > 0 ? buckets.every(bucket => currentSnapshot(bucket.updatedAt, now))
+    : currentSnapshot(usage.webSnapshot?.updatedAt, now);
+}
+
 function codexUsageState(
   snapshot: ProviderGroupCodexUsageSnapshot,
   model: string | null | undefined,
@@ -240,11 +266,7 @@ function codexUsageState(
   agentKind?: string,
   resetCreditExpiries: readonly number[] = [],
 ) {
-  const web = !snapshot.nativeAccountPool
-    && ((agentKind !== undefined && agentKind !== 'codex') || model?.startsWith('chatgpt/') === true);
-  const entry = web ? null : matchCodexBucketEntryForModel(snapshot.appServerBuckets,
-    snapshot.nativeAccountPool ? model?.replace(/^chatgpt\//, '') : model, now);
-  const bucket = web ? snapshot.webSnapshot : entry?.[1] ?? null;
+  const { entry, bucket } = codexBucketFor(snapshot, model, now, agentKind);
   if (!bucket || !currentSnapshot(bucket.updatedAt, now)) return providerGroupUsageState(null, model, now);
   const credits = entry && GENERIC_BUCKET_KEYS.has(entry[0]) ? resetCreditExpiries : [];
   const windows = [bucket.primary, bucket.secondary].filter((w): w is CodexUsageWindow => w !== null);

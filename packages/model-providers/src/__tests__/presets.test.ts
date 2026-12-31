@@ -1467,23 +1467,26 @@ describe('官方渠道预设契约', () => {
     }
   });
 
-  it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'])(
-    '%s declares Claude Chat and three efforts for DeepSeek V4.1 Flash without switching other models',
-    (id) => {
+  it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'].flatMap(id =>
+    ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214'].map(modelId => [id, modelId] as const),
+  ))(
+    '%s declares Claude Chat and native efforts for %s without switching other models',
+    (id, modelId) => {
       const plan = sanitizePresets(bundledProviders.presets).find(candidate => candidate.id === id)!;
       const claude = plan.runtimes['claude-code']!;
-      const model = claude.models.find(m => m.id === 'deepseek-v4.1-flash');
+      const model = claude.models.find(m => m.id === modelId);
+      const efforts = modelId === 'deepseek-v4.1-flash-1214' ? ['high', 'max'] : ['low', 'high', 'max'];
       expect(model).toMatchObject({
         route: {
           baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
           wireProtocol: 'openai-chat',
         },
-        efforts: ['low', 'high', 'max'],
+        efforts,
         defaultEffort: 'high',
       });
       expect(claude.baseUrl).toBe('https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic');
-      expect(claude.models.filter(m => m.id !== 'deepseek-v4.1-flash' && m.route?.wireProtocol === 'openai-chat')).toEqual([]);
-      expect(plan.runtimes.codex!.models.find(m => m.id === 'deepseek-v4.1-flash')?.supportsImageInput).toBe(false);
+      expect(claude.models.filter(m => !['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214'].includes(m.id) && m.route?.wireProtocol === 'openai-chat')).toEqual([]);
+      expect(plan.runtimes.codex!.models.find(m => m.id === modelId)?.supportsImageInput).toBe(false);
       expect(plan.runtimes.pi!.baseUrl).toBe('https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
       for (const storedModel of [model!, { id: model!.id, name: model!.name }]) {
         const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
@@ -1491,8 +1494,27 @@ describe('官方渠道预设契约', () => {
         } }, { presets: [plan], modelRegistry: projectRegistryV5(BUNDLED_CATALOG.modelRegistry!) });
         expect(provider.models['claude-code']?.[0]).toMatchObject({
           api: 'openai-completions', route: model!.route,
-          efforts: ['low', 'high', 'max'], defaultEffort: 'high',
+          efforts, defaultEffort: 'high',
         });
+      }
+
+      const bundled = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === id)!;
+      for (const [agent, api] of [
+        ['claude-code', 'openai-completions'],
+        ['codex', 'openai-responses'],
+        ['pi', 'openai-completions'],
+      ] as const) {
+        const runtime = bundled.runtimes[agent]!;
+        const bundledModel = runtime.models.find(candidate => candidate.id === modelId)!;
+        for (const storedModel of [bundledModel, { id: modelId, name: model!.name }]) {
+          const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+            [agent]: { ...runtime, catalogPresetId: id, models: [storedModel] },
+          } }, BUNDLED_CATALOG);
+          expect(provider.models[agent]?.[0], `${id}/${agent}/${modelId}`).toMatchObject({
+            api, efforts, defaultEffort: 'high',
+          });
+          if (agent === 'claude-code') expect(provider.models[agent]?.[0]?.route).toEqual(model!.route);
+        }
       }
     },
   );

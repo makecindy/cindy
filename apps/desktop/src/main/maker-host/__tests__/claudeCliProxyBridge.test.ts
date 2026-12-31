@@ -166,11 +166,36 @@ describe('cli-proxy-bridge', () => {
     expect(resolver).not.toHaveBeenCalled();
   });
 
-  it('上游建隧道失败 → 502', async () => {
-    const stub = await startStub({ replyCode: 0x05 });
+  it.each([
+    [0x05, 'Bad Gateway - upstream connection refused'],
+    [0x02, 'Bad Gateway'],
+  ])('returns a fixed 502 reason for SOCKS5 reply %s', async (replyCode, reason) => {
+    const stub = await startStub({ replyCode });
     const url = await ensureCliProxyBridge(async () => `socks5://127.0.0.1:${stub.port}`);
-    const received = await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), '502');
-    expect(received).toContain('HTTP/1.1 502 Bad Gateway');
+    const received = await exchange(bridgePort(url), connectTo('provider.example:443'), '\r\n\r\n');
+    expect(received).toBe(`HTTP/1.1 502 ${reason}\r\n\r\n`);
+  });
+
+  it('returns a fixed timeout reason when the SOCKS5 handshake stalls', async () => {
+    const port = await listen(createServer(socket => socket.resume()));
+    const url = await ensureCliProxyBridge(async () => `socks5://127.0.0.1:${port}`, {
+      upstreamConnectTimeoutMs: 100,
+    });
+
+    const received = await exchange(bridgePort(url), connectTo('provider.example:443'), '\r\n\r\n');
+    expect(received).toBe('HTTP/1.1 502 Bad Gateway - upstream connection timed out\r\n\r\n');
+  });
+
+  it('returns a fixed timeout reason when the upstream HTTP proxy stalls', async () => {
+    const proxy = http.createServer();
+    proxy.on('connect', (_req, socket) => socket.on('end', () => socket.end()).resume());
+    const port = await listen(proxy);
+    const url = await ensureCliProxyBridge(async () => `http://127.0.0.1:${port}`, {
+      upstreamConnectTimeoutMs: 100,
+    });
+
+    const received = await exchange(bridgePort(url), connectTo('provider.example:443'), '\r\n\r\n');
+    expect(received).toBe('HTTP/1.1 502 Bad Gateway - upstream connection timed out\r\n\r\n');
   });
 
   it('复用同一个端口;新隧道用最近一次给的解析器', async () => {
