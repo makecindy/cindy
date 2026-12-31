@@ -81,6 +81,12 @@ function parseBigIntIdentity(raw: string): [string, string, string, boolean] | n
   return null;
 }
 
+export function fileIdentityDev(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const parsed = parseBigIntIdentity(raw);
+  return parsed ? parsed[0] : null;
+}
+
 export function samePersistedFileIdentity(
   live: string | null | undefined,
   expected: string | null | undefined,
@@ -151,7 +157,13 @@ export function inspectFileIdentity(
   if (old[1] !== Number(ino) || old[2] !== legacyMs || old[3] !== symlink)
     return { state: 'different', live: current };
   if (old[0] !== Number(dev)) {
-    if (!allowRebootDevDrift || process.platform === 'win32' || !Number.isSafeInteger(old[1]) || old[2] <= 0) {
+    if (
+      !allowRebootDevDrift ||
+      process.platform === 'win32' ||
+      !Number.isSafeInteger(old[0]) ||
+      !Number.isSafeInteger(old[1]) ||
+      old[2] <= 0
+    ) {
       return { state: 'different', live: current };
     }
     return { state: BigInt(old[1]) === BigInt(ino) ? 'same' : 'different', live: current };

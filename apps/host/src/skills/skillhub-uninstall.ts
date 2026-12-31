@@ -2,9 +2,9 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { listIgnoredAutoSyncSkills, ignoreAutoSyncSkill, clearIgnoredAutoSyncSkill, isKnownAutoSyncCandidateSkill } from '../../../desktop/src/main/skillhub/autoSyncPreferences.js';
-import { uninstall, retryUninstallCleanup } from '../../../desktop/src/main/skillhub/installService.js';
+import { uninstall, retryUninstallCleanup, type PinnedUninstallIdentities } from '../../../desktop/src/main/skillhub/installService.js';
 import { assertNativeSkillTrashTarget, nativeTrashLockBusy, nativeTrashStage, readNativeTrashLock, NATIVE_TRASH_TTL_MS } from '../../../desktop/src/main/skillhub/nativeTrash.js';
-import { compareFileIdentity, fileIdentity, inspectFileIdentity, listUninstallCleanups, readUninstallCleanup, samePersistedFileIdentity, writeUninstallCleanup, type UninstallCleanup } from '../../../desktop/src/main/skillhub/uninstallJournal.js';
+import { fileIdentity, fileIdentityDev, inspectFileIdentity, listUninstallCleanups, readUninstallCleanup, samePersistedFileIdentity, writeUninstallCleanup, type UninstallCleanup } from '../../../desktop/src/main/skillhub/uninstallJournal.js';
 import { isSkillMutationToken } from '../../../desktop/src/main/skillhub/sharedMutationLease.js';
 import type { LocalSkillTarget } from '../../../desktop/src/main/skillhub/localSkillTarget.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -103,31 +103,59 @@ export function createSkillhubUninstall(ports: {
     return { hostInstance: ctx.nativeHostInstance, document: ctx.callerDocument };
   }
 
-  function legacyState(cleanup: UninstallCleanup, allowRebootDevDrift = true) {
-    if (cleanup.phase === 'completed' || cleanup.cancelledBeforeTrash) return 'cleanup';
+  function inspectLegacyState(
+    cleanup: UninstallCleanup,
+    allowRebootDevDrift = true,
+    prePinned?: PinnedUninstallIdentities,
+  ): { readonly state: 'cleanup' | 'abandon-link' | 'confirm' | null; readonly pinned?: PinnedUninstallIdentities } {
+    if (cleanup.phase === 'completed' || cleanup.cancelledBeforeTrash) {
+      return { state: 'cleanup', pinned: prePinned };
+    }
     const driftOptions = allowRebootDevDrift ? { allowRebootDevDrift: true } : undefined;
-    let state: ReturnType<typeof compareFileIdentity>;
-    try { state = compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity, false, driftOptions); }
-    catch { state = 'unknown'; }
-    if (state === 'missing') return 'cleanup';
+    let op: ReturnType<typeof inspectFileIdentity>;
+    try { op = inspectFileIdentity(cleanup.operationPath, cleanup.operationIdentity, false, driftOptions); }
+    catch { op = { state: 'unknown', live: null }; }
+    if (prePinned?.operation && op.live !== prePinned.operation) {
+      return { state: null, pinned: prePinned };
+    }
+    if (op.state === 'missing') return { state: 'cleanup', pinned: prePinned };
     if (cleanup.linkOnly && cleanup.phase === 'prepared') {
       try {
         const link = cleanup.links.find(link => link.path === cleanup.operationPath);
-        if (state === 'same' && link && fs.readlinkSync(link.path) === link.value
-          && compareFileIdentity(link.path, cleanup.sourceIdentity, true, driftOptions) === 'same') return 'cleanup';
+        if (op.state === 'same' && op.live && link && fs.readlinkSync(link.path) === link.value) {
+          const src = inspectFileIdentity(link.path, cleanup.sourceIdentity, true, driftOptions);
+          if (prePinned?.source && src.live !== prePinned.source) {
+            return { state: null, pinned: prePinned };
+          }
+          if (src.state === 'same' && src.live) {
+            return { state: 'cleanup', pinned: { operation: op.live, source: src.live } };
+          }
+        }
       } catch { }
-      return 'abandon-link';
+      if (prePinned?.operation || prePinned?.source) return { state: null, pinned: prePinned };
+      return { state: 'abandon-link' };
     }
-    if (state === 'same' && cleanup.phase === 'prepared' && !cleanup.linkOnly
-      && cleanup.operationPath === cleanup.resolved) return 'confirm';
-    return null;
+    if (op.state === 'same' && op.live && cleanup.phase === 'prepared' && !cleanup.linkOnly
+      && cleanup.operationPath === cleanup.resolved) {
+      return { state: 'confirm', pinned: { operation: op.live, source: op.live } };
+    }
+    return { state: null, pinned: prePinned };
   }
 
-  async function finish(token: string, current: UninstallScope, allowRebootDevDrift = false) {
+  function legacyState(cleanup: UninstallCleanup, allowRebootDevDrift = true) {
+    return inspectLegacyState(cleanup, allowRebootDevDrift).state;
+  }
+
+  async function finish(
+    token: string,
+    current: UninstallScope,
+    allowRebootDevDrift = false,
+    prePinned?: PinnedUninstallIdentities,
+  ) {
     current.check();
     const pending = finishing.get(token);
     if (pending) return pending;
-    const result = finishOnce(token, current, allowRebootDevDrift);
+    const result = finishOnce(token, current, allowRebootDevDrift, prePinned);
     finishing.set(token, result);
     try { return await result; }
     catch (error) {
@@ -138,7 +166,12 @@ export function createSkillhubUninstall(ports: {
     } finally { finishing.delete(token); }
   }
 
-  async function finishOnce(token: string, current: UninstallScope, allowRebootDevDrift = false) {
+  async function finishOnce(
+    token: string,
+    current: UninstallScope,
+    allowRebootDevDrift = false,
+    prePinned?: PinnedUninstallIdentities,
+  ) {
     current.check();
     const cleanup = readUninstallCleanup(token, false);
     if (!cleanup) {
@@ -147,34 +180,65 @@ export function createSkillhubUninstall(ports: {
     }
     if (cleanup.ownerId !== current.owner.dataOwnerId) throwIpcError('OWNER_CHANGED', 'Skill uninstall account changed');
     const trash = cleanup.nativeTrash;
-    const legacy = !trash && legacyState(cleanup, allowRebootDevDrift);
+    const legacyInspection = !trash ? inspectLegacyState(cleanup, allowRebootDevDrift, prePinned) : null;
+    const legacy = legacyInspection?.state ?? null;
     if (!trash && !legacy) return { complete: false, removed: false };
     if (trash?.stageIdentity && nativeTrashLockBusy(token)) return { complete: false, removed: false, busy: true };
     ready.delete(token);
     const matchIdentity = (live: string | null, expected: string) =>
       allowRebootDevDrift ? samePersistedFileIdentity(live, expected) : live === expected;
     const driftOptions = allowRebootDevDrift ? { allowRebootDevDrift: true } : undefined;
+    let pinned: PinnedUninstallIdentities | undefined = legacyInspection?.pinned ?? prePinned;
+    let isTrashParentStable: (() => boolean) | null = null;
     if (trash) {
       const parent = path.dirname(cleanup.operationPath);
       const liveParent = fileIdentity(parent);
       if (fs.realpathSync.native(parent) !== parent || !matchIdentity(liveParent, trash.parentIdentity)) {
         return { complete: false, removed: false };
       }
-      const isLiveParentStable = () =>
-        fs.realpathSync.native(parent) === parent && fileIdentity(parent) === liveParent;
+      const liveParentDev = fileIdentityDev(liveParent);
+      const recordedParentDev = fileIdentityDev(trash.parentIdentity);
+      const sameVolumeAsParent = (live: string | null, expected: string) => {
+        if (!allowRebootDevDrift || !live) return true;
+        const expectedDev = fileIdentityDev(expected);
+        if (recordedParentDev !== null && expectedDev === recordedParentDev) {
+          return fileIdentityDev(live) === liveParentDev;
+        }
+        return true;
+      };
+      const isLiveParentStable = () => {
+        try {
+          return fs.realpathSync.native(parent) === parent && fileIdentity(parent) === liveParent;
+        } catch {
+          return false;
+        }
+      };
+      isTrashParentStable = isLiveParentStable;
       if (trash.stageIdentity) {
         const stage = nativeTrashStage(cleanup.operationPath, token);
         const identity = fileIdentity(stage);
-        if (identity && (!matchIdentity(identity, trash.stageIdentity) || fs.realpathSync.native(stage) !== stage)) {
+        if (
+          identity &&
+          (!matchIdentity(identity, trash.stageIdentity) ||
+            !sameVolumeAsParent(identity, trash.stageIdentity) ||
+            fs.realpathSync.native(stage) !== stage)
+        ) {
           return { complete: false, removed: false };
         }
         if (identity) {
           const staged = path.join(stage, path.basename(cleanup.operationPath));
           const { state: status, live: liveStaged } = inspectFileIdentity(staged, cleanup.operationIdentity, false, driftOptions);
           if (status === 'same') {
-            if (!liveStaged) return { complete: false, removed: false };
+            if (!liveStaged || !sameVolumeAsParent(liveStaged, cleanup.operationIdentity)) {
+              return { complete: false, removed: false };
+            }
             const original = cleanup.operationPath;
-            const atOriginal = compareFileIdentity(original, cleanup.operationIdentity, false, driftOptions);
+            const liveOriginal = fileIdentity(original);
+            const atOriginal = liveOriginal === null
+              ? 'missing'
+              : liveOriginal === liveStaged
+                ? 'same'
+                : 'different';
             const stat = fs.lstatSync(staged, { bigint: true });
             current.check();
             if (!isLiveParentStable() || fileIdentity(stage) !== identity || fileIdentity(staged) !== liveStaged) {
@@ -182,7 +246,8 @@ export function createSkillhubUninstall(ports: {
             }
             try {
               if (stat.isFile()) {
-                if (atOriginal !== 'same') fs.linkSync(staged, original);
+                if (atOriginal === 'missing') fs.linkSync(staged, original);
+                else if (atOriginal !== 'same') return { complete: false, removed: false };
                 fs.unlinkSync(staged);
               } else if (stat.isDirectory() && atOriginal === 'missing') fs.renameSync(staged, original);
               else return { complete: false, removed: false };
@@ -190,6 +255,7 @@ export function createSkillhubUninstall(ports: {
               if (['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) return { complete: false, removed: false };
               throw error;
             }
+            pinned = { operation: liveStaged, source: liveStaged };
           } else if (status !== 'missing') return { complete: false, removed: false };
           current.check();
           if (!isLiveParentStable() || fileIdentity(stage) !== identity) {
@@ -198,9 +264,30 @@ export function createSkillhubUninstall(ports: {
           fs.rmdirSync(stage);
         }
       }
+      if (!pinned?.operation) {
+        const opCheck = inspectFileIdentity(cleanup.operationPath, cleanup.operationIdentity, false, driftOptions);
+        if (opCheck.state === 'same' && opCheck.live) {
+          if (!sameVolumeAsParent(opCheck.live, cleanup.operationIdentity)) {
+            return { complete: false, removed: false };
+          }
+          pinned = { operation: opCheck.live, source: opCheck.live };
+        }
+      }
     }
-    const removed = compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity, false, driftOptions) === 'missing';
-    const complete = await retryUninstallCleanup(core, token, () => { current.check(); return true; }, Boolean(trash), true, legacy === 'abandon-link', allowRebootDevDrift);
+    const removed = fileIdentity(cleanup.operationPath) === null;
+    const complete = await retryUninstallCleanup(
+      core,
+      token,
+      () => {
+        current.check();
+        return isTrashParentStable ? isTrashParentStable() : true;
+      },
+      Boolean(trash),
+      true,
+      legacy === 'abandon-link',
+      allowRebootDevDrift,
+      pinned,
+    );
     current.check();
     if (complete) {
       executing.get(token)?.release();
@@ -239,13 +326,14 @@ export function createSkillhubUninstall(ports: {
     for (const receipt of listUninstallCleanups({ repair: false })) {
       const trash = receipt.nativeTrash;
       const allowRebootDevDrift = !trash || trash.hostInstance !== instance;
-      if (receipt.ownerId !== owner.dataOwnerId || (!trash && legacyState(receipt, allowRebootDevDrift) !== 'cleanup') || (trash &&
+      const legacy = !trash ? inspectLegacyState(receipt, allowRebootDevDrift) : null;
+      if (receipt.ownerId !== owner.dataOwnerId || (!trash && legacy?.state !== 'cleanup') || (trash &&
         trash.hostInstance === instance && trash.ownerGeneration === owner.ownerGeneration
         && trash.holdGeneration === ports.profileHoldGeneration() && trash.expiresAt > now()
       )) continue;
       current.check();
       try {
-        if ((await finish(receipt.token, current, allowRebootDevDrift)).busy) {
+        if ((await finish(receipt.token, current, allowRebootDevDrift, legacy?.pinned)).busy) {
           queueRecovery(receipt.token, owner, 50, 0, allowRebootDevDrift);
         }
       } catch (error) { ports.onError(error); }
@@ -377,12 +465,12 @@ export function createSkillhubUninstall(ports: {
       && cleanup.nativeTrash.ownerGeneration === ctx.owner.ownerGeneration
       && cleanup.nativeTrash.holdGeneration === ports.profileHoldGeneration()) return { complete: false };
     const allowRebootDevDrift = !cleanup.nativeTrash || cleanup.nativeTrash.hostInstance !== binding.hostInstance;
-    const state = !cleanup.nativeTrash && legacyState(cleanup, allowRebootDevDrift);
-    if (state === 'confirm') await authorizeSource(cleanup.operationPath);
+    const legacy = !cleanup.nativeTrash ? inspectLegacyState(cleanup, allowRebootDevDrift) : null;
+    if (legacy?.state === 'confirm') await authorizeSource(cleanup.operationPath);
     current.check();
     if (finishing.has(token) || !readUninstallCleanup(token, false)) return { complete: false };
-    const { complete } = await finish(token, current, allowRebootDevDrift);
-    return { complete, ...(state === 'confirm' && complete ? { source: cleanup.operationPath } : {}) };
+    const { complete } = await finish(token, current, allowRebootDevDrift, legacy?.pinned);
+    return { complete, ...(legacy?.state === 'confirm' && complete ? { source: cleanup.operationPath } : {}) };
   }
 
   return { native, scope, prepare, claim, begin, settle, retry, recover, handoff, legacyState,

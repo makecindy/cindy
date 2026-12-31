@@ -12,7 +12,7 @@ import { shouldProjectToClaudeSkills } from '../maker-host/shared-global-skills.
 import { createLogger } from '../logger.js';
 import os from 'node:os';
 import { isValidImportSkillName } from './importLocalSkill.pure.js';
-import { installIdentity, missing, samePersistedInstallIdentity } from './installStage.js';
+import { installIdentity, installIdentityDev, missing, samePersistedInstallIdentity } from './installStage.js';
 import { isStandaloneSkillPath } from './localSkillTarget.js';
 import { registryService, type StoredInstall } from './registry/index.js';
 import { acquireSharedSkillMutationLease, isSkillMutationToken, type SkillMutationRelease } from './sharedMutationLease.js';
@@ -23,6 +23,7 @@ import {
 } from './learnLegacyInstall.js';
 
 const log = createLogger('skillhub:install-transaction');
+const sameRunInstallTokens = new Set<string>();
 
 export interface InstallTransactionGuard {
   ownerId: string;
@@ -144,6 +145,7 @@ function complete(receipt: InstallReceipt, lease: SkillMutationRelease, check: (
   for (const file of [journal + '.bak', journal]) {
     try { fs.unlinkSync(file); } catch (error) { if (!missing(error)) throw error; }
   }
+  sameRunInstallTokens.delete(receipt.token);
 }
 
 async function projectInstalledSkill(target: string, check: () => void) {
@@ -162,18 +164,36 @@ async function projectInstalledSkill(target: string, check: () => void) {
   fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
-async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, check: () => void, publishedCheck?: () => void, recovering = false) {
+async function settle(
+  receipt: InstallReceipt,
+  lease: SkillMutationRelease,
+  check: () => void,
+  publishedCheck?: () => void,
+  recovering = false,
+  allowRebootDevDrift = false,
+) {
   if (receipt.done) { complete(receipt, lease, check); return undefined; }
   const { target, original, staged, entry, name, token } = receipt;
   const { stage, backup } = receiptPaths(receipt);
   const matches = (live: string | null, expected: string | null) =>
-    expected !== null && (recovering ? samePersistedInstallIdentity(live, expected) : live === expected);
+    expected !== null && (allowRebootDevDrift ? samePersistedInstallIdentity(live, expected) : live === expected);
   check();
   const liveParent = installIdentity(path.dirname(receipt.target), true);
   if (!matches(liveParent, receipt.parent)) {
     throwIpcError('PRECONDITION_FAILED', 'Skill installation root changed');
   }
   const pinnedParent = liveParent!;
+  const liveParentDev = installIdentityDev(pinnedParent);
+  const recordedParentDev = installIdentityDev(receipt.parent);
+  const matchesChild = (live: string | null, expected: string | null) => {
+    if (!matches(live, expected)) return false;
+    if (!allowRebootDevDrift || !live || !expected) return true;
+    const expectedDev = installIdentityDev(expected);
+    if (recordedParentDev !== null && expectedDev === recordedParentDev) {
+      return installIdentityDev(live) === liveParentDev;
+    }
+    return true;
+  };
   const verify = () => { check(); requireParent(receipt, pinnedParent); };
   verify();
   const identity = (file: string) => receipt.legacyLearn?.projection
@@ -182,10 +202,10 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
   const atTarget = identity(target);
   const atStage = installIdentity(stage, true);
   const atBackup = identity(backup);
-  const targetIsOriginal = Boolean(atTarget && matches(atTarget, original));
-  const targetIsStaged = Boolean(atTarget && matches(atTarget, staged));
-  const stageIsStaged = Boolean(atStage && matches(atStage, staged));
-  const backupIsOriginal = Boolean(atBackup && matches(atBackup, original));
+  const targetIsOriginal = Boolean(atTarget && matchesChild(atTarget, original));
+  const targetIsStaged = Boolean(atTarget && matchesChild(atTarget, staged));
+  const stageIsStaged = Boolean(atStage && matchesChild(atStage, staged));
+  const backupIsOriginal = Boolean(atBackup && matchesChild(atBackup, original));
   if ((atTarget && !targetIsOriginal && !targetIsStaged) || (atStage && !stageIsStaged)
     || (atBackup && !backupIsOriginal)) throw new Error('Skill install objects changed during recovery');
   const liveStaged = targetIsStaged ? atTarget! : (stageIsStaged ? atStage! : staged);
@@ -224,7 +244,7 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
     }
     checkTarget();
     if (receipt.legacyLearn) {
-      backupPath = settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, true, checkTarget, recovering);
+      backupPath = settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, true, checkTarget, allowRebootDevDrift);
     }
     if (atBackup && identity(backup) !== atBackup) throw new Error('Previous Skill changed');
     if (atBackup && receipt.legacyLearn?.projection) fs.unlinkSync(backup);
@@ -248,7 +268,7 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
       }
     }
   } else {
-    if (receipt.legacyLearn) settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, false, verify, recovering);
+    if (receipt.legacyLearn) settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, false, verify, allowRebootDevDrift);
     if (original && !atBackup && !targetIsOriginal) throw new Error('Previous Skill is missing');
     const preserveReplacement = (from: string, expected: string | null) => {
       const conflict = path.join(path.dirname(target), '.xdt-install-conflict-' + token);
@@ -309,6 +329,7 @@ export async function runInstallTransaction(
     fs.mkdirSync(stage, { mode: 0o700 });
     receipt.staged = installIdentity(stage, true);
     if (!receipt.staged) throw new Error('Skill staging identity unavailable');
+    sameRunInstallTokens.add(receipt.token);
     save(receipt, check);
     lease.retainUntilComplete(receipt.token);
     const checkStage = () => {
@@ -354,7 +375,10 @@ export async function runInstallTransaction(
       guard.settle();
       const persisted = readReceipt(receipt.token);
       if (persisted) await settle(persisted, lease, guard.settle);
-      else if (receipt.staged && installIdentity(stage, true) === receipt.staged) fs.rmdirSync(stage);
+      else {
+        sameRunInstallTokens.delete(receipt.token);
+        if (receipt.staged && installIdentity(stage, true) === receipt.staged) fs.rmdirSync(stage);
+      }
     } catch { }
     throw error;
   }
@@ -378,8 +402,10 @@ export async function recoverSkillInstalls(
       try {
         const current = readReceipt(token);
         if (current?.owner === owner) {
-          await settle(current, lease, check, undefined, true);
+          await settle(current, lease, check, undefined, true, !sameRunInstallTokens.has(current.token));
           if (current.entry) onInstalled?.(current.target);
+        } else if (!current) {
+          sameRunInstallTokens.delete(token);
         }
       } finally { await lease(); }
     } catch (error) { onError(error); }

@@ -16,28 +16,55 @@ import {
   samePersistedFileIdentity,
   writeUninstallCleanup,
 } from '../uninstallJournal';
-import { retryUninstallCleanup, type SkillUninstallPorts } from '../installService';
+import { retryUninstallCleanup, uninstall, type SkillUninstallPorts } from '../installService';
 import { registryService } from '../registry';
 
 function createDevRenumberer(root: string) {
   const realDev = fs.lstatSync(root, { bigint: true }).dev;
   let shift = 0n;
-  const rewrite = <T>(stat: T): T => {
-    if (shift === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
-    const entry = stat as { dev: bigint | number };
-    if (BigInt(entry.dev) !== realDev) return stat;
-    entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
-    return stat;
-  };
+  const perPathShift = new Map<string, bigint>();
+  const openFds = new Map<number, string>();
   const origLstat = fs.lstatSync;
   const origStat = fs.statSync;
   const origFstat = fs.fstatSync;
+  const origOpen = fs.openSync;
+  const origClose = fs.closeSync;
+  const origRealpath = fs.realpathSync.native;
+  const extraShiftFor = (target: unknown, follow: boolean): bigint => {
+    if (typeof target !== 'string') return 0n;
+    let resolved = path.resolve(target);
+    if (follow) {
+      try { resolved = origRealpath(resolved); } catch {}
+    }
+    let extra = 0n;
+    for (const [prefix, delta] of perPathShift) {
+      if (resolved === prefix || resolved.startsWith(prefix + path.sep)) extra += delta;
+    }
+    return extra;
+  };
+  const rewrite = <T>(stat: T, target?: unknown, follow = false): T => {
+    const total = shift + extraShiftFor(target, follow);
+    if (total === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
+    const entry = stat as { dev: bigint | number };
+    if (BigInt(entry.dev) !== realDev) return stat;
+    entry.dev = typeof entry.dev === 'bigint' ? realDev + total : Number(realDev + total);
+    return stat;
+  };
   fs.lstatSync = ((...args: Parameters<typeof fs.lstatSync>) =>
-    rewrite(Reflect.apply(origLstat, fs, args))) as typeof fs.lstatSync;
+    rewrite(Reflect.apply(origLstat, fs, args), args[0], false)) as typeof fs.lstatSync;
   fs.statSync = ((...args: Parameters<typeof fs.statSync>) =>
-    rewrite(Reflect.apply(origStat, fs, args))) as typeof fs.statSync;
+    rewrite(Reflect.apply(origStat, fs, args), args[0], true)) as typeof fs.statSync;
+  fs.openSync = ((...args: Parameters<typeof fs.openSync>) => {
+    const fd = Reflect.apply(origOpen, fs, args);
+    if (typeof args[0] === 'string') openFds.set(fd, path.resolve(args[0]));
+    return fd;
+  }) as typeof fs.openSync;
+  fs.closeSync = ((...args: Parameters<typeof fs.closeSync>) => {
+    openFds.delete(args[0]);
+    return Reflect.apply(origClose, fs, args);
+  }) as typeof fs.closeSync;
   fs.fstatSync = ((...args: Parameters<typeof fs.fstatSync>) =>
-    rewrite(Reflect.apply(origFstat, fs, args))) as typeof fs.fstatSync;
+    rewrite(Reflect.apply(origFstat, fs, args), openFds.get(args[0]), false)) as typeof fs.fstatSync;
   syncBuiltinESMExports();
   return {
     bump(files: readonly string[] = []) {
@@ -50,10 +77,18 @@ function createDevRenumberer(root: string) {
         expect(after.birthtimeNs).toBe(before[index]!.birthtimeNs);
       }
     },
+    bumpPath(prefixes: readonly string[]) {
+      for (const prefix of prefixes) {
+        const key = path.resolve(prefix);
+        perPathShift.set(key, (perPathShift.get(key) ?? 0n) + 11n);
+      }
+    },
     restore() {
       fs.lstatSync = origLstat;
       fs.statSync = origStat;
       fs.fstatSync = origFstat;
+      fs.openSync = origOpen;
+      fs.closeSync = origClose;
       syncBuiltinESMExports();
     },
   };
@@ -172,6 +207,26 @@ describe('restart-stable Skill install and uninstall recovery', () => {
       fs.lstatSync = origLstat;
       syncBuiltinESMExports();
     }
+
+    const unsafeIno = 2n ** 63n + 1n;
+    const unsafeDev = 2n ** 54n + 1n;
+    fs.lstatSync = ((...args: Parameters<typeof fs.lstatSync>) => {
+      const result = Reflect.apply(origLstat, fs, args);
+      if (result && typeof result === 'object' && 'ino' in result) {
+        (result as { ino: bigint }).ino = unsafeIno;
+      }
+      return result;
+    }) as typeof fs.lstatSync;
+    syncBuiltinESMExports();
+    try {
+      const legacyUnsafeInoMatch = JSON.stringify([Number(stat.dev) + 9, Number(unsafeIno), legacyMs, false]);
+      expect(compareFileIdentity(file, legacyUnsafeInoMatch, false, { allowRebootDevDrift: true })).toBe('different');
+    } finally {
+      fs.lstatSync = origLstat;
+      syncBuiltinESMExports();
+    }
+    const legacyUnsafeDevDrifted = JSON.stringify([Number(unsafeDev), Number(stat.ino), legacyMs, false]);
+    expect(compareFileIdentity(file, legacyUnsafeDevDrifted, false, { allowRebootDevDrift: true })).toBe('different');
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -299,6 +354,88 @@ describe('restart-stable Skill install and uninstall recovery', () => {
         expect(String(replacedErrors[0])).toMatch(/Skill install objects changed during recovery/);
         expect(fs.existsSync(targetReplaced)).toBe(false);
         fs.unlinkSync(path.join(userData, 'skillhub', 'install-switches', `${tokenReplaced}.json`));
+
+        const tokenChildMismatch = crypto.randomUUID();
+        const skillChildMismatch = 'child-dev-mismatch';
+        const targetChildMismatch = path.join(skillsParent, skillChildMismatch);
+        const backupChildMismatch = path.join(skillsParent, '.xdt-replacing-' + tokenChildMismatch);
+        fs.mkdirSync(backupChildMismatch, { recursive: true });
+        fs.writeFileSync(path.join(backupChildMismatch, 'SKILL.md'), 'orig-child');
+        const childMismatchReceipt = {
+          version: 1 as const,
+          owner: 'owner-1',
+          token: tokenChildMismatch,
+          name: skillChildMismatch,
+          target: targetChildMismatch,
+          parent: installIdentity(skillsParent, true)!,
+          original: installIdentity(backupChildMismatch, true)!,
+          staged: null,
+          skipBackup: false,
+        };
+        fs.writeFileSync(
+          path.join(userData, 'skillhub', 'install-switches', `${tokenChildMismatch}.json`),
+          JSON.stringify(childMismatchReceipt),
+        );
+        dev.bump([skillsParent, backupChildMismatch]);
+        dev.bumpPath([backupChildMismatch]);
+        const childMismatchErrors: unknown[] = [];
+        await recoverSkillInstalls('owner-1', () => {}, (err) => childMismatchErrors.push(err));
+        expect(childMismatchErrors).toHaveLength(1);
+        expect(String(childMismatchErrors[0])).toMatch(/Skill install objects changed during recovery/);
+        expect(fs.existsSync(targetChildMismatch)).toBe(false);
+        fs.unlinkSync(path.join(userData, 'skillhub', 'install-switches', `${tokenChildMismatch}.json`));
+
+        const sameRunHoldTarget = path.join(skillsParent, 'same-run-hold-commit');
+        fs.mkdirSync(sameRunHoldTarget, { recursive: true });
+        fs.writeFileSync(path.join(sameRunHoldTarget, 'SKILL.md'), 'v1');
+        const sameRunHoldOriginal = installIdentity(sameRunHoldTarget, true)!;
+        const sameRunHoldLease = (await acquireSharedSkillMutationLease(['same-run-hold-commit']))!;
+        let heldSettle = false;
+        try {
+          await expect(
+            runInstallTransaction(
+              {
+                ownerId: 'owner-1',
+                check: () => {},
+                settle: () => {
+                  heldSettle = true;
+                  throw new Error('simulated same-run profile hold');
+                },
+                ensureParent: () => {},
+                beforeSwitch: () => {},
+                original: sameRunHoldOriginal,
+              },
+              sameRunHoldLease,
+              sameRunHoldTarget,
+              async (stageDir) => {
+                fs.writeFileSync(path.join(stageDir, 'SKILL.md'), 'v2');
+              },
+              (folderHash) => ({
+                version: '2.0.0',
+                authorId: 'a',
+                origin: 'installed',
+                folderHash,
+                installedAt: 1,
+                updatedAt: 2,
+              }),
+              { name: 'same-run-hold-commit', skipBackup: true },
+            ),
+          ).rejects.toThrow(/simulated same-run profile hold/);
+        } finally {
+          await sameRunHoldLease();
+        }
+        expect(heldSettle).toBe(true);
+        const switchDir = path.join(userData, 'skillhub', 'install-switches');
+        const sameRunFiles = fs.readdirSync(switchDir).filter((f) => f.endsWith('.json'));
+        expect(sameRunFiles).toHaveLength(1);
+        const sameRunToken = sameRunFiles[0]!.replace(/\.json$/, '');
+        const sameRunBackup = path.join(skillsParent, '.xdt-replacing-' + sameRunToken);
+        dev.bump([skillsParent, sameRunHoldTarget, sameRunBackup]);
+        const sameRunRecoverErrors: unknown[] = [];
+        await recoverSkillInstalls('owner-1', () => {}, (err) => sameRunRecoverErrors.push(err));
+        expect(sameRunRecoverErrors).toHaveLength(1);
+        expect(fs.existsSync(sameRunBackup)).toBe(true);
+        fs.unlinkSync(path.join(switchDir, sameRunFiles[0]!));
 
         const liveTarget = path.join(skillsParent, 'same-run-drift');
         const liveLease = (await acquireSharedSkillMutationLease(['same-run-drift']))!;
@@ -467,7 +604,7 @@ describe('restart-stable Skill install and uninstall recovery', () => {
 
         dev.bump([skillsParent, claudeParent, linkPath]);
 
-        expect(await retryUninstallCleanup(basePorts(), token, () => true)).toBe(true);
+        expect(await retryUninstallCleanup(basePorts(), token, () => true, false, false, false, true)).toBe(true);
         if (process.platform === 'win32') {
           expect(fs.lstatSync(linkPath, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
         } else {
@@ -555,8 +692,100 @@ describe('restart-stable Skill install and uninstall recovery', () => {
             dev.bump([linkMid]);
           },
         };
-        expect(await retryUninstallCleanup(midDriftPorts, tokenMidDrift, () => true)).toBe(true);
+        const midResult = await retryUninstallCleanup(midDriftPorts, tokenMidDrift, () => true, false, false, false, true);
+        if (process.platform === 'win32') {
+          expect(midResult).toBe(true);
+        } else {
+          expect(midResult).toBe(false);
+          expect(readUninstallCleanup(tokenMidDrift, false)).not.toBeNull();
+        }
         expect(fs.lstatSync(linkMid, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+
+        if (process.platform !== 'win32') {
+          const tokenLinkOnly = crypto.randomUUID();
+          const skillLinkOnly = path.join(skillsParent, 'link-only-mid-drift');
+          fs.mkdirSync(skillLinkOnly, { recursive: true });
+          const sourceLinkOnlyId = fileIdentity(skillLinkOnly, true)!;
+          const opLinkOnly = path.join(fakeHome, '.codex', 'skills', 'link-only-mid-drift');
+          fs.symlinkSync(skillLinkOnly, opLinkOnly, linkType);
+          const opLinkOnlyId = fileIdentity(opLinkOnly)!;
+          const aliasLinkOnly = path.join(claudeParent, 'link-only-mid-drift');
+          fs.symlinkSync(skillLinkOnly, aliasLinkOnly, linkType);
+          const aliasLinkOnlyValue = fs.readlinkSync(aliasLinkOnly);
+          const aliasLinkOnlyId = fileIdentity(aliasLinkOnly)!;
+
+          const leaseLinkOnly = (await acquireSharedSkillMutationLease(['link-only-mid-drift']))!;
+          leaseLinkOnly.retainUntilComplete(tokenLinkOnly);
+          await leaseLinkOnly();
+          writeUninstallCleanup({
+            version: 2,
+            token: tokenLinkOnly,
+            ownerId: 'owner-1',
+            phase: 'removed',
+            lockNames: ['link-only-mid-drift'],
+            skillName: 'link-only-mid-drift',
+            resolved: skillLinkOnly,
+            sourceIdentity: sourceLinkOnlyId,
+            operationPath: opLinkOnly,
+            operationIdentity: opLinkOnlyId,
+            linkOnly: true,
+            registryMatch: null,
+            links: [{ path: aliasLinkOnly, value: aliasLinkOnlyValue, identity: aliasLinkOnlyId }],
+            activation: null,
+            undoIgnore: true,
+            deferIgnore: true,
+            cloudUserId: 'cloud-1',
+          });
+
+          dev.bump([skillsParent, claudeParent, skillLinkOnly, opLinkOnly, aliasLinkOnly]);
+          const linkOnlyDriftPorts: SkillUninstallPorts = {
+            ...basePorts(),
+            ignoreAutoSyncSkill: async () => {
+              dev.bumpPath([skillLinkOnly, opLinkOnly]);
+            },
+          };
+          expect(
+            await retryUninstallCleanup(linkOnlyDriftPorts, tokenLinkOnly, () => true, false, false, false, true),
+          ).toBe(false);
+          expect(fs.lstatSync(aliasLinkOnly, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+          expect(readUninstallCleanup(tokenLinkOnly, false)).not.toBeNull();
+
+          const sameRunSkill = path.join(skillsParent, 'same-run-uninstall-retry');
+          fs.mkdirSync(sameRunSkill, { recursive: true });
+          fs.writeFileSync(path.join(sameRunSkill, 'SKILL.md'), 'same-run');
+          const sameRunLink = path.join(claudeParent, 'same-run-uninstall-retry');
+          fs.symlinkSync(sameRunSkill, sameRunLink, linkType);
+          await registryService.addInstall('same-run-uninstall-retry', sameRunSkill, {
+            version: '1.0.0',
+            authorId: 'author',
+            origin: 'installed',
+            autoSynced: true,
+            folderHash: '',
+            installedAt: 1,
+            updatedAt: 1,
+          });
+          let failIgnoreOnce = true;
+          const sameRunUninstallPorts: SkillUninstallPorts = {
+            ...basePorts(),
+            trashItem: async (targetPath) => {
+              fs.rmSync(targetPath, { recursive: true });
+            },
+            isKnownAutoSyncCandidateSkill: async () => true,
+            ignoreAutoSyncSkill: async () => {
+              if (failIgnoreOnce) {
+                failIgnoreOnce = false;
+                throw new Error('transient ignore failure');
+              }
+            },
+          };
+          const uninstalled = await uninstall(sameRunUninstallPorts, sameRunSkill, undefined, () => true);
+          expect(uninstalled.success).toBe(true);
+          expect(uninstalled.cleanupToken).toBeTruthy();
+          expect(fs.lstatSync(sameRunLink, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+          dev.bump([claudeParent, sameRunLink]);
+          await retryUninstallCleanup(sameRunUninstallPorts, uninstalled.cleanupToken!, () => true, false, false, false, true);
+          expect(fs.lstatSync(sameRunLink, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+        }
 
         const tokenReplacedLink = crypto.randomUUID();
         const skillRep = path.join(skillsParent, 'replaced-link-skill');
@@ -594,7 +823,7 @@ describe('restart-stable Skill install and uninstall recovery', () => {
         dev.bump([claudeParent, linkRep]);
         fs.unlinkSync(linkRep);
         fs.symlinkSync(skillRep, linkRep, linkType);
-        expect(await retryUninstallCleanup(basePorts(), tokenReplacedLink, () => true)).toBe(true);
+        expect(await retryUninstallCleanup(basePorts(), tokenReplacedLink, () => true, false, false, false, true)).toBe(true);
         expect(fs.lstatSync(linkRep, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
       } finally {
         dev.restore();

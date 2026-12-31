@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { promisify } from 'node:util';
 import { LearnController, type LearnApplyContext } from '../../../desktop/src/main/learn-host/controllerCore.js';
 import { collectLearnProposalFiles } from '../../../desktop/src/main/learn-host/stagingCore.js';
 import { computeProposalFingerprint } from '../../../desktop/src/main/learn-host/stagingValidation.pure.js';
@@ -19,6 +21,7 @@ import type { LearnProvenance } from '../../../desktop/src/shared/learnTypes.js'
 import { captureHostLearnStorage } from '../agent/learn-storage.js';
 import { holdError } from '../agent/profile-hold.js';
 import { installDevRenumbering } from '../test-support/renumber-dev.js';
+import { slowFsScaledTimeout } from '../test-support/slow-fs-timeout.js';
 import { createHostLearnApply } from './learn-apply.js';
 
 const OWNER = 'learn-owner';
@@ -329,8 +332,9 @@ test('an upgraded Learn review rejects an execution-bit change before applying',
   assert.equal(fs.existsSync(f.installed[0]), false);
 });
 
-test('Learn recovers committed legacy directories and Claude projection after reboot st_dev drift while rejecting mid-recovery drift', {
+test('Learn recovers committed legacy directories and Claude projection after reboot st_dev drift while rejecting same-run and mid-recovery drift', {
   skip: process.platform === 'win32',
+  timeout: slowFsScaledTimeout(15_000, 'same-run rejection and restarted-process reboot st_dev recovery'),
 }, async t => {
   const f = await fixture(t);
   const dev = await installDevRenumbering(t, f.home);
@@ -361,23 +365,60 @@ test('Learn recovers committed legacy directories and Claude projection after re
   f.release();
   dev.bump([path.dirname(target), target, path.dirname(claude), path.dirname(codex)]);
 
-  let bumpedMidRecovery = false;
-  const midErrors: unknown[] = [];
-  await recoverSkillInstalls(OWNER, () => {
-    if (!bumpedMidRecovery && fs.existsSync(path.join(f.profile, 'skillhub', 'manifests'))) {
-      bumpedMidRecovery = true;
-      dev.bump([path.dirname(target)]);
-    }
-  }, error => midErrors.push(error));
-  if (bumpedMidRecovery) {
-    assert.ok(midErrors.length > 0);
-  }
+  const sameRunErrors: unknown[] = [];
+  const sameRunRecovered: string[] = [];
+  await recoverSkillInstalls(OWNER, () => {}, error => sameRunErrors.push(error), installed => sameRunRecovered.push(installed));
+  assert.equal(sameRunErrors.length, 1);
+  assert.deepEqual(sameRunRecovered, []);
+  assert.equal(fs.readdirSync(journals).length, 1);
 
-  const errors: unknown[] = [];
-  const recovered: string[] = [];
-  await recoverSkillInstalls(OWNER, () => {}, error => errors.push(error), installed => recovered.push(installed));
-  assert.deepEqual(errors, []);
-  assert.deepEqual(recovered, [target]);
+  const modules = [
+    new URL('../../../desktop/src/main/userDataPath.ts', import.meta.url).href,
+    new URL('../../../desktop/src/main/skillhub/installTransaction.ts', import.meta.url).href,
+    new URL('../test-support/renumber-dev.ts', import.meta.url).href,
+  ];
+  const script = [
+    'import assert from "node:assert/strict";',
+    'import fs from "node:fs";',
+    'import path from "node:path";',
+    `import { configureUserDataDir, configureAppDataDir } from ${JSON.stringify(modules[0])};`,
+    `import { recoverSkillInstalls } from ${JSON.stringify(modules[1])};`,
+    `import { installDevRenumbering } from ${JSON.stringify(modules[2])};`,
+    `const home = ${JSON.stringify(f.home)};`,
+    `const profile = ${JSON.stringify(f.profile)};`,
+    `const target = ${JSON.stringify(target)};`,
+    `const claude = ${JSON.stringify(claude)};`,
+    `const codex = ${JSON.stringify(codex)};`,
+    'configureUserDataDir(profile);',
+    'configureAppDataDir(path.join(profile, "app"));',
+    'const dev = await installDevRenumbering({ after() {} }, home);',
+    'dev.bump([path.dirname(target), target, path.dirname(claude), path.dirname(codex)]);',
+    'let bumpedMidRecovery = false;',
+    'const midErrors = [];',
+    `await recoverSkillInstalls(${JSON.stringify(OWNER)}, () => {`,
+    '  if (!bumpedMidRecovery && fs.existsSync(path.join(profile, "skillhub", "manifests"))) {',
+    '    bumpedMidRecovery = true;',
+    '    dev.bump([path.dirname(target)]);',
+    '  }',
+    '}, error => midErrors.push(error));',
+    'assert.equal(bumpedMidRecovery, true);',
+    'assert.ok(midErrors.length > 0);',
+    'const errors = [];',
+    'const recovered = [];',
+    `await recoverSkillInstalls(${JSON.stringify(OWNER)}, () => {}, error => errors.push(error), installed => recovered.push(installed));`,
+    'assert.deepEqual(errors, []);',
+    'assert.deepEqual(recovered, [target]);',
+  ].join('\n');
+  await promisify(execFile)(process.execPath, [
+    '--import', new URL('../loaders/test-region.mjs', import.meta.url).href,
+    '--import', 'tsx',
+    '--import', new URL('../loaders/register-raw.mjs', import.meta.url).href,
+    '--input-type=module', '--eval', script,
+  ], {
+    env: { ...process.env, HOME: f.home, USERPROFILE: f.home },
+    timeout: slowFsScaledTimeout(10_000, 'restarted host learn recovery subprocess'),
+  });
+
   assert.equal(skillContents(target), MATERIAL);
   assert.equal(fs.realpathSync.native(claude), target);
   assert.equal(fs.realpathSync.native(codex), target);

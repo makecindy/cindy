@@ -10,6 +10,7 @@ import { DeviceLinkClient, PROTOCOL_VERSION } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { findHostIpcEntry, hostIpcFingerprint, hostIpcPath, HOST_IPC_CALLER_DOCUMENT_HEADER } from '@cindy/maker-shared/host-ipc-registry';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
+import { createSkillhubUninstall } from '../skills/skillhub-uninstall.ts';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { installDevRenumbering } from '../test-support/renumber-dev.ts';
@@ -811,10 +812,12 @@ test('Skill uninstall recovery survives reboot st_dev drift while rejecting same
   let clock = Date.now();
   const refreshed = [];
   const errors = [];
-  const skillPath = path.join(root, '.agents', 'skills', 'example');
-  const mdPath = path.join(skillPath, 'SKILL.md');
+  let skillPath = path.join(root, '.agents', 'skills', 'example');
+  let mdPath = path.join(skillPath, 'SKILL.md');
   const claudeLink = path.join(root, '.claude', 'skills', 'example');
   const seed = (body = 'Body') => {
+    skillPath = path.join(root, '.agents', 'skills', 'example');
+    mdPath = path.join(skillPath, 'SKILL.md');
     fs.mkdirSync(skillPath, { recursive: true });
     fs.writeFileSync(mdPath, ['---', 'name: example', 'description: Fixture skill', '---', body].join('\n'));
     fs.mkdirSync(path.dirname(claudeLink), { recursive: true });
@@ -985,4 +988,122 @@ test('Skill uninstall recovery survives reboot st_dev drift while rejecting same
   const retried = await proxy.invoke(findHostIpcEntry('skillhub:retry-uninstall-cleanup'), [legacyPreparedToken], document);
   assert.deepEqual(retried, { complete: true, source: skillPath });
   assert.equal(readUninstallCleanup(legacyPreparedToken, false), null);
+
+  seed('Mid Async Drift');
+  const midAsyncToken = await prepare();
+  await withNativeSkillTrashLock(midAsyncToken, document.id, () => {}, async nonce => {
+    await invoke({ phase: 'claim', token: midAsyncToken, identity: fileIdentity(skillPath), nonce });
+    await invoke({ phase: 'begin', token: midAsyncToken, identity: fileIdentity(skillPath), nonce });
+    fs.renameSync(skillPath, stageFile(midAsyncToken));
+    fs.rmSync(stageFile(midAsyncToken), { recursive: true });
+  });
+  const midAsyncStage = nativeTrashStage(skillPath, midAsyncToken);
+  dev.bump([path.dirname(skillPath), midAsyncStage, claudeLink]);
+  const origRmdir = fs.rmdirSync;
+  let bumpedAfterRmdir = false;
+  const rmdirMock = t.mock.method(fs, 'rmdirSync', (dir, options) => {
+    const out = origRmdir(dir, options);
+    if (!bumpedAfterRmdir && dir === midAsyncStage) {
+      bumpedAfterRmdir = true;
+      dev.bump([path.dirname(skillPath), claudeLink]);
+    }
+    return out;
+  });
+  await recover(getActiveDataOwnerPushStamp(), 'after-reboot-host-mid-async');
+  rmdirMock.mock.restore();
+  assert.equal(bumpedAfterRmdir, true);
+  assert.equal(fs.lstatSync(claudeLink, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink(), true);
+  assert.notEqual(readUninstallCleanup(midAsyncToken, false), null);
+  await recover(getActiveDataOwnerPushStamp(), 'after-reboot-host-mid-async');
+  assert.equal(fs.lstatSync(claudeLink, { bigint: true, throwIfNoEntry: false }), undefined);
+  assert.equal(readUninstallCleanup(midAsyncToken, false), null);
+
+  seed('Child Dev Mismatch');
+  const childDevToken = await prepare();
+  await withNativeSkillTrashLock(childDevToken, document.id, () => {}, async nonce => {
+    await invoke({ phase: 'claim', token: childDevToken, identity: fileIdentity(skillPath), nonce });
+    await invoke({ phase: 'begin', token: childDevToken, identity: fileIdentity(skillPath), nonce });
+    fs.renameSync(skillPath, stageFile(childDevToken));
+  });
+  const childDevStage = nativeTrashStage(skillPath, childDevToken);
+  dev.bump([path.dirname(skillPath), childDevStage, stageFile(childDevToken)]);
+  dev.bumpPath([childDevStage]);
+  await recover(getActiveDataOwnerPushStamp(), 'after-reboot-host-child-dev');
+  assert.equal(fs.existsSync(skillPath), false);
+  assert.equal(fs.existsSync(stageFile(childDevToken)), true);
+  assert.notEqual(readUninstallCleanup(childDevToken, false), null);
+  dev.clearPathShifts();
+  await recover(getActiveDataOwnerPushStamp(), 'after-reboot-host-child-dev');
+  assert.match(fs.readFileSync(mdPath, 'utf8'), /Child Dev Mismatch/);
+  assert.equal(readUninstallCleanup(childDevToken, false), null);
+
+  fs.rmSync(skillPath, { recursive: true, force: true });
+  skillPath = path.join(root, '.agents', 'skills', 'example.md');
+  mdPath = skillPath;
+  fs.writeFileSync(skillPath, '---\nname: example\ndescription: Fixture skill\n---\nSingle File Original');
+  const singleFileToken = await prepare();
+  await withNativeSkillTrashLock(singleFileToken, document.id, () => {}, async nonce => {
+    await invoke({ phase: 'claim', token: singleFileToken, identity: fileIdentity(skillPath), nonce });
+    await invoke({ phase: 'begin', token: singleFileToken, identity: fileIdentity(skillPath), nonce });
+    fs.renameSync(skillPath, stageFile(singleFileToken));
+  });
+  fs.linkSync(stageFile(singleFileToken), skillPath);
+  dev.bump([path.dirname(skillPath), nativeTrashStage(skillPath, singleFileToken), stageFile(singleFileToken), skillPath]);
+  dev.bumpPath([skillPath]);
+  await recover(getActiveDataOwnerPushStamp(), 'after-reboot-host-single-file');
+  assert.equal(fs.existsSync(stageFile(singleFileToken)), true);
+  assert.notEqual(readUninstallCleanup(singleFileToken, false), null);
+  dev.clearPathShifts();
+  await recover(getActiveDataOwnerPushStamp(), 'after-reboot-host-single-file');
+  assert.equal(fs.existsSync(stageFile(singleFileToken)), false);
+  assert.match(fs.readFileSync(skillPath, 'utf8'), /Single File Original/);
+  assert.equal(readUninstallCleanup(singleFileToken, false), null);
+  fs.unlinkSync(skillPath);
+
+  seed('Legacy Authorize Drift');
+  const legacyAuthDriftToken = randomUUID();
+  const legacyAuthOpId = fileIdentity(skillPath);
+  const legacyAuthSrcId = fileIdentity(skillPath, true);
+  writeUninstallCleanup({
+    version: 2,
+    token: legacyAuthDriftToken,
+    ownerId: 'skill-owner',
+    phase: 'prepared',
+    lockNames: ['example'],
+    skillName: 'example',
+    resolved: skillPath,
+    sourceIdentity: legacyAuthSrcId,
+    operationPath: skillPath,
+    operationIdentity: legacyAuthOpId,
+    linkOnly: false,
+    registryMatch: null,
+    links: [],
+    activation: null,
+    undoIgnore: false,
+    deferIgnore: true,
+    cloudUserId: null,
+  });
+  dev.bump([path.dirname(skillPath), skillPath]);
+  const directRemoval = createSkillhubUninstall({
+    readCloudUserId: () => null,
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+    assertWritable: () => {},
+    profileHoldGeneration: () => 0,
+    onError: error => errors.push(error),
+  });
+  const driftedRetry = await directRemoval.retry(
+    {
+      owner: getActiveDataOwnerPushStamp(),
+      signal: document.signal,
+      nativeHostInstance: 'restarted-retry-host',
+      callerDocument: document.id,
+    },
+    legacyAuthDriftToken,
+    async () => {
+      dev.bump([path.dirname(skillPath), skillPath]);
+    },
+  );
+  assert.deepEqual(driftedRetry, { complete: false });
+  assert.notEqual(readUninstallCleanup(legacyAuthDriftToken, false), null);
 });
