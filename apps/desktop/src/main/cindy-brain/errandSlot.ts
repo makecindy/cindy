@@ -56,6 +56,7 @@ export type GhostErrandRunner = (
 ) => Promise<GhostErrandRunOutcome>;
 
 export interface GhostErrandSlotDeps {
+  onAccepted?(id: string, source: 'user' | 'automatic'): void;
   resolveSourceSessionId?(ghostId: string, callId: string): string | undefined;
   getGhost(id: string): InstalledGhost | null;
   runner?: GhostErrandRunner | null;
@@ -244,6 +245,7 @@ export class GhostErrandSlot {
     const origin = this.resolveOrigin(ghostId, userActionToken);
     const job: ErrandJob = { ghostId, startedAt: now, status: 'running', origin };
     this.jobs.set(jobId, job);
+    try { this.deps.onAccepted?.(ghostId, origin === 'user-action' ? 'user' : 'automatic'); } catch { }
     this.inFlightGhosts.add(ghostId);
 
     const message =

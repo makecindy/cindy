@@ -151,6 +151,7 @@ function colorValue(value: string): number | null {
 export function useComposerHoldToTalk({
   enabled,
   tapEnabled = true,
+  inputFocused = false,
   onAction,
   onHoldStart,
   onHoldActiveChange,
@@ -517,12 +518,12 @@ export function useComposerHoldToTalk({
     return () => subscription.remove();
   }, [handleExternalAction, useExternalHybrid]);
 
-  const tapOverlayAvailable = Boolean(
-    tapEnabled
-    && hybridDriver
+  const tapDriverAvailable = Boolean(
+    hybridDriver
     && !callActive
     && isMobileRealtimeAudioAvailable(),
   );
+  const tapOverlayAvailable = tapEnabled && tapDriverAvailable;
 
   const openTapOverlay = useCallback((options?: OpenTapOverlayOptions): boolean => {
     if (!tapEnabled || voiceCallActive() || !isMobileRealtimeAudioAvailable() || activeRunKindRef.current !== null) {
@@ -614,7 +615,7 @@ export function useComposerHoldToTalk({
     const handleAction = (kind: HoldToTalkOverlayAction) => {
       if (externalRunSeqRef.current !== seq || finishingSeqRef.current === seq) return;
       if (kind === 'minimize') {
-        if (!tapMinimizeCapable) return;
+        if (useNative && !tapMinimizeCapable) return;
         clearTapOverlaySubscription();
         activeNativeSessionIdRef.current = undefined;
         activeFallbackOverlayIdRef.current = null;
@@ -632,8 +633,8 @@ export function useComposerHoldToTalk({
         const didPresent = presentMobileVoiceOverlay({
           sessionId,
           tapMode: true,
-          minimizeSupported: tapMinimizeCapable,
-          strings: stringsRef.current,
+          minimizeSupported: true,
+          strings: { ...stringsRef.current, minimize: t('composer.holdToTalk.minimize') },
           onAction: handleAction,
         });
         if (didPresent) {
@@ -709,7 +710,7 @@ export function useComposerHoldToTalk({
     return true;
   }, [clearNotice, clearTapOverlaySubscription, draftSnapshotRef, endHold, enterMinimized, finishHybridDriverRun,
     latestOverlayRef, leaveMinimized, minimizedRef, released, resetMinimized, startHybridDriverRun,
-    tapEnabled, updateMinimized]);
+    t, tapEnabled, updateMinimized]);
 
   const cancelActiveRun = useCallback((reason: 'unmount' | 'unavailable') => {
     if (activeRunKindRef.current !== null) {
@@ -743,10 +744,11 @@ export function useComposerHoldToTalk({
 
   const usable = NativeTarget != null && available && !callActive;
   useEffect(() => {
+    if (activeRunKindRef.current === 'fallbackTap' && released.current && tapDriverAvailable) return;
     if ((!usable && !tapOverlayAvailable) || (!tapOverlayAvailable && minimizedRef.current)) {
       cancelActiveRun('unavailable');
     }
-  }, [cancelActiveRun, minimizedRef, tapOverlayAvailable, usable]);
+  }, [cancelActiveRun, minimizedRef, released, tapDriverAvailable, tapOverlayAvailable, usable]);
 
   useEffect(() => () => cancelActiveRun('unmount'), [cancelActiveRun]);
 
@@ -756,10 +758,11 @@ export function useComposerHoldToTalk({
     }
   }, []);
 
+  const holdGestureEnabled = enabled && !inputFocused && pendingSend === null;
   const element = NativeTarget && usable ? (
     <>
       <NativeTarget
-        enabled={enabled && pendingSend === null}
+        enabled={holdGestureEnabled}
         {...(useExternalHybrid ? { externalEngine: true } : {})}
         limitSeconds={useExternalHybrid ? UNLIMITED_NATIVE_OVERLAY_SECONDS : undefined}
         locale={locale}

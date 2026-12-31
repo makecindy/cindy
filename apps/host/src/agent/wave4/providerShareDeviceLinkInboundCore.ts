@@ -42,6 +42,8 @@ export type DeviceLinkShareRemoteAgentHostDeps = Pick<
   | 'bindGuestProviderRoute'
   | 'captureGuestExecution'
   | 'reshare'
+  | 'groupRelay'
+  | 'canSwitchLocalAccount'
   | 'bindOwnerProviderRoute'
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
@@ -110,8 +112,12 @@ export interface ProviderShareDeviceLinkInboundBridgeOptions {
       providerId: () => string | null | undefined,
       requireGroupPolicy?: boolean,
     ): StartSessionOptions['fastModePolicy'] | undefined;
+    bindLocalGroupFastPolicy?(providerId: string, hostSessionId: string): Promise<void>;
   } | null;
   readonly startGuestHosted?: RemoteAgentHostDeps['startHosted'];
+  readonly groupRelay?: RemoteAgentHostDeps['groupRelay'];
+  readonly sharedGroupStatus?: RemoteAgentHandler['sharedGroupStatus'];
+  readonly canSwitchLocalAccount?: RemoteAgentHostDeps['canSwitchLocalAccount'];
   remoteModels?(providerId: string): string[] | null;
   now?: () => number;
 }
@@ -246,6 +252,12 @@ export function createProviderShareDeviceLinkInboundCore(
       await token.host.builtin.purgeHostedTranscripts(hostSessionIds, nativeIds);
       if (!isTokenCurrent(token)) notBound();
     },
+    checkHostedReserve: async input => {
+      const token = liveToken();
+      if (!token?.host.builtin) return 'ok';
+      const status = await token.host.builtin.checkHostedReserve(input);
+      return isTokenCurrent(token) ? status : 'ok';
+    },
     providerAccess: {
       resolve: async (...args) => {
         const token = liveToken();
@@ -318,6 +330,9 @@ export function createProviderShareDeviceLinkInboundCore(
     builtin: builtinProxy,
     ...(options.guestHosting !== undefined ? { guestHosting: options.guestHosting } : {}),
     ...(options.startGuestHosted ? { startGuestHosted: options.startGuestHosted } : {}),
+    ...(options.groupRelay ? { groupRelay: options.groupRelay } : {}),
+    ...(options.sharedGroupStatus ? { sharedGroupStatus: options.sharedGroupStatus } : {}),
+    ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
     ...(options.now ? { now: options.now } : {}),
   };
 
@@ -601,6 +616,37 @@ export function createProviderShareDeviceLinkInboundCore(
             allows: (...args) => (isTokenActive() ? baseHostDeps.reshare!.allows(...args) : false),
           },
         } : {}),
+        ...(baseHostDeps.groupRelay ? {
+          groupRelay: {
+            plan: async input => {
+              if (!isTokenActive()) return { kind: 'unavailable' };
+              const result = await baseHostDeps.groupRelay!.plan(input);
+              if (isTokenActive()) return result;
+              if (result && result.kind !== 'unavailable') { try { result.load?.release(); } catch {} }
+              return { kind: 'unavailable' };
+            },
+            connect: device => { if (!isTokenActive()) notBound(); return baseHostDeps.groupRelay!.connect(device); },
+            ...(baseHostDeps.groupRelay.bindFastPolicy ? {
+              bindFastPolicy: async input => { if (!isTokenActive()) notBound(); await baseHostDeps.groupRelay!.bindFastPolicy!(input); if (!isTokenActive()) notBound(); },
+            } : {}),
+            ...(baseHostDeps.groupRelay.canSwitchMemberAccount ? {
+              canSwitchMemberAccount: async input => isTokenActive() && await baseHostDeps.groupRelay!.canSwitchMemberAccount!(input) === true && isTokenActive(),
+            } : {}),
+            ...(baseHostDeps.groupRelay.isMemberAllowed ? { isMemberAllowed: (...args) => isTokenActive() && baseHostDeps.groupRelay!.isMemberAllowed!(...args) } : {}),
+            ...(baseHostDeps.groupRelay.isSwitchMemberCurrent ? { isSwitchMemberCurrent: (...args) => isTokenActive() && baseHostDeps.groupRelay!.isSwitchMemberCurrent!(...args) } : {}),
+            ...(baseHostDeps.groupRelay.noteReshareDenied ? {
+              noteReshareDenied: (...args) => { if (!isTokenActive()) notBound(); baseHostDeps.groupRelay!.noteReshareDenied!(...args); },
+            } : {}),
+            noteStartFailure: (...args) => isTokenActive() && baseHostDeps.groupRelay!.noteStartFailure(...args),
+            noteRunFailure: (...args) => isTokenActive() && baseHostDeps.groupRelay!.noteRunFailure(...args),
+            trackRun: (...args) => { if (!isTokenActive()) notBound(); return baseHostDeps.groupRelay!.trackRun(...args); },
+            forget: async (device, key) => { if (isTokenActive()) await baseHostDeps.groupRelay!.forget(device, key); },
+          },
+        } : {}),
+        ...(baseHostDeps.canSwitchLocalAccount ? {
+          canSwitchLocalAccount: async input =>
+            isTokenActive() && await baseHostDeps.canSwitchLocalAccount!(input) === true && isTokenActive(),
+        } : {}),
       };
 
       return {
@@ -625,6 +671,13 @@ export function createProviderShareDeviceLinkInboundCore(
                 const result = await handler.purgeControllers!(match, requireComplete);
                 if (!isTokenActive()) notBound();
                 return result;
+              },
+            } : {}),
+            ...(handler.sharedGroupStatus ? {
+              sharedGroupStatus: async (providerId, guestController) => {
+                if (!isTokenActive()) return null;
+                const result = await handler.sharedGroupStatus!(providerId, guestController);
+                return isTokenActive() ? result : null;
               },
             } : {}),
           };

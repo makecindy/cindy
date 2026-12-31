@@ -50,6 +50,7 @@ const ALLOWED_EXACT_SCOPES: readonly string[] = [
   'localDb',
   'memory-usage',
   'remote-desktop:display-backend',
+  'plugin-contributions:upload',
   'session-start-timing',
   'explicit-stop',
 ];

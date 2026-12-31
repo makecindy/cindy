@@ -33,7 +33,7 @@ export interface GatewayVideoSettlementServicePorts {
   generation(): VideoSettlementGeneration;
   isCurrent(snapshot: CurrentDbClientSnapshot, generation: VideoSettlementGeneration): boolean;
   gatewayConnection(): { baseUrl: string; apiKey: string };
-  fetchSettlement(input: { baseUrl: string; apiKey: string; path: string; signal?: AbortSignal; assertCurrent(): void }):
+  fetchSettlement(input: { baseUrl: string; apiKey: string; path: string; taskId?: string; signal?: AbortSignal; assertCurrent(): void }):
     Promise<{ projection: GatewayVideoBillingProjection; retryAt?: number }>;
   enqueueDurableWrite<T>(label: string, write: () => Promise<T>): Promise<T>;
   refreshMediaUserTurnCost(db: DbClient, sessionId: string, clientId: string, preSend: () => void): Promise<MessageTurnCostPayload | null>;
@@ -184,7 +184,7 @@ export function createGatewayVideoSettlementService(ports: GatewayVideoSettlemen
       async fetch(record, signal) {
         const connection = ports.gatewayConnection();
         if (new URL(connection.baseUrl).origin !== record.binding.gatewayOrigin) throw new Error('Video settlement gateway changed');
-        return ports.fetchSettlement({ ...connection, path: record.binding.pollPath, signal,
+        return ports.fetchSettlement({ ...connection, path: record.binding.pollPath, taskId: record.binding.taskId, signal,
           assertCurrent: () => { if (!isCurrent()) throw new Error('Video settlement account changed'); } });
       },
       async observe(record, projection) {

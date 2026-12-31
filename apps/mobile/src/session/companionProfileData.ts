@@ -24,7 +24,7 @@ export interface ProfilePanel {
   query?: string;
   placeholder?: RemoteText;
 }
-export interface CompanionProfileData { resource: RemoteResource; panels: ProfilePanel[] }
+export interface CompanionProfileData { resource: RemoteResource; panels: ProfilePanel[]; stale?: true }
 import {
   COMPANION_MODEL_GROUP_STRATEGIES,
   type CompanionModelGroup,
@@ -253,6 +253,22 @@ export function companionEditorSections(panels: readonly ProfilePanel[]): Compan
     else sections.push({ key: panel.id, panels: [panel] });
   }
   return sections;
+}
+
+export function applySavedProfile(data: CompanionProfileData, panelId: string, input: ProfileValues): CompanionProfileData {
+  const { avatarImageBase64: _writeOnly, ...saved } = input;
+  const name = typeof saved.name === 'string' ? saved.name.trim() : '';
+  return {
+    ...data,
+    stale: true,
+    resource: name ? { ...data.resource, display: { ...data.resource.display, title: name } } : data.resource,
+    panels: data.panels.map(panel => panel.id === panelId ? { ...panel, values: { ...panel.values, ...saved } } : panel),
+  };
+}
+
+export function withoutProfileEntry(data: CompanionProfileData, resourceId: string): CompanionProfileData {
+  return { ...data, stale: true, panels: data.panels.map(panel => panel.entries
+    ? { ...panel, entries: panel.entries.filter(entry => entry.resourceId !== resourceId) } : panel) };
 }
 
 export function profileFormDirty(panel: ProfilePanel | undefined, values: ProfileValues): boolean {

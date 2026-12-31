@@ -16,8 +16,8 @@ import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConse
 import { ShortcutReservationError } from '../app-shortcuts/ShortcutReservationError.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
-import type { SetupPreviewSkill } from './setupLocalSkillPortsCore.js';
-import { reconcileSetupSelection } from './setupReconciliationCore.js';
+import type { SetupPreviewSkill, SetupSkillWrite } from './setupLocalSkillPortsCore.js';
+import { reconcileSetupSelection, settingsValuesForImport } from './setupReconciliationCore.js';
 import { splitSettingsValues } from './plan.js';
 import {
   finalizeSetupTransferStep,
@@ -57,7 +57,7 @@ export interface SetupApplyDeps {
   setPluginEnabled(ghost: InstalledGhostRef, enabled: boolean): Promise<void>;
   windowPrompt: GhostInstallConsentPrompt;
   installSkill(name: string, catalogScope: 'market' | 'team' | null, writer?: SetupWriter): Promise<{ absolutePath: string }>;
-  setSkillEnabled(absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void>;
+  setSkillEnabled(absolutePath: string, enabled: boolean, scope?: SetupSkillWrite): Promise<void>;
   findSkill(name: string, wanted?: SetupPreviewSkill): Promise<{
     absolutePath: string; enabled: boolean; version?: string | null; catalogScope?: string | null;
   } | null>;
@@ -236,7 +236,12 @@ export async function applySetupPlan(
             deps.assertCurrent();
             if (local) {
               if (local.enabled === item.enabledOnSource) return 'skipped';
-              await effect(item.key, (...writer) => deps.setSkillEnabled(local.absolutePath, item.enabledOnSource, ...writer));
+              if (execution) {
+                await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource,
+                  write => execution.effect(item.key, write, targets.get(item.key)));
+              } else {
+                await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource);
+              }
               return 'done';
             }
             const installed = await effect(item.key, (...writer) => deps.installSkill(item.name, item.catalogScope, ...writer));
@@ -259,8 +264,10 @@ export async function applySetupPlan(
   for (const item of settings) {
     await run(item.key, async () => {
       const group = deps.settingsGroup(item.id);
-      const values = snapshot.settings.find((candidate) => candidate.id === item.id)?.values;
-      if (!group || !values) return 'skipped';
+      const source = snapshot.settings.find((candidate) => candidate.id === item.id)?.values;
+      if (!group || !source) return 'skipped';
+      const values = settingsValuesForImport(item.id, source);
+      if (!Object.keys(values).length) return 'skipped';
       const readBack = resumedSettings.get(item.key);
       const previous = Object.keys(readBack ?? {});
       const outcome = await effect(item.key, async (...writer) => {

@@ -83,7 +83,7 @@ import { imText, imTextIn } from '../im/shared/imText.js';
 import { matchSystemLocaleTag } from '../../shared/locale.js';
 import { CompanionDispatchFailure, companionUnavailableSessionId } from './companionDispatchFailure.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
-import { isPathWithin } from './paths.js';
+import { availableProjectRoots, isPathWithin } from './paths.js';
 import { registerImActivityProbe } from '../worktree/imActivity.js';
 import { isHookGitProject, type HookProjectAccess } from './projectAccess.js';
 import { createAckReactions, type AckReactionTask } from './ackReactions.js';
@@ -158,6 +158,7 @@ export interface HookRunRequest {
   projectAccess?: HookProjectAccess;
   requiresProjectAccess?: boolean;
   directWorkspace?: boolean;
+  busyRetryInputId?: string;
   worktreeContinuation?: { inputId: string; handoff: string };
   replacementOfSessionId?: string;
   replacementPrompt?: string;
@@ -208,6 +209,7 @@ export interface HookRunOutcome {
   attachments?: TaskAttachment[];
   xMediaIds?: string[];
   process?: StreamingProcessRecord;
+  busyRetryInputId?: string;
   requestWorktree?: { inputId: string; handoff: string };
 }
 
@@ -2046,6 +2048,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       (task.sessionBusyDeferrals ?? 0) < MAX_SESSION_BUSY_DEFERRALS
     ) {
       turnCarrier?.close();
+      if (outcome.busyRetryInputId) task.run.busyRetryInputId = outcome.busyRetryInputId;
       waitForIdleSession(task);
       return;
     }
@@ -2303,6 +2306,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     };
   }
 
+  function projectRootsFor(connection: HookConnectionConfig, dir: string): string[] {
+    return availableProjectRoots(Object.values(connection.workspaces), connection.removedProjectRoots ?? [], dir);
+  }
+
   function dirStillAllowed(connectionId: string, dir: string, sessionId?: string): boolean {
     const config = getConnection(connectionId);
     if (!config || !config.enabled) return false;
@@ -2311,7 +2318,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return !!companion && companion.connectionId === connectionId
         && companion.botId === config.companionBotId && path.resolve(companion.workingDir) === path.resolve(dir);
     }
-    if (Object.values(config.workspaces).some((root) => isPathWithin(root, dir))) return true;
+    if (projectRootsFor(config, dir).length > 0) return true;
     return dialogue !== undefined && (dialogue.rootDirs?.() ?? [dialogue.rootDir()])
       .some((root) => isPathWithin(root, dir));
   }
@@ -2427,10 +2434,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       } };
     }
     const inWhitelistNow = (dir: string | null): boolean =>
-      dir !== null &&
-      Object.values(getConnection(connectionId)?.workspaces ?? config.workspaces).some((base) =>
-        isPathWithin(base, dir),
-      );
+      dir !== null && projectRootsFor(getConnection(connectionId) ?? config, dir).length > 0;
     const inDialogueRoot = (dir: string | null): boolean =>
       dir !== null && dialogue !== undefined && (dialogue.rootDirs?.() ?? [dialogue.rootDir()])
         .some((root) => isPathWithin(root, dir));
@@ -2438,8 +2442,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (inDialogueRoot(dir)) return { workspaceAlias: HOOK_CHAT_WORKSPACE_ALIAS };
       const connection = getConnection(connectionId) ?? config;
       const retiredNames = new Set(connection.retiredWorkspaceNames ?? []);
+      const roots = projectRootsFor(connection, dir);
       const alias = Object.entries(connection.workspaces)
-        .filter(([, root]) => isPathWithin(root, dir))
+        .filter(([, root]) => roots.includes(root))
         .sort(
           ([leftName, left], [rightName, right]) =>
             path.resolve(right).length - path.resolve(left).length ||
@@ -2526,7 +2531,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         oldWorkingDir === null
           ? null
           : (Object.entries(effectiveWorkspaces)
-              .filter(([, root]) => isPathWithin(root, oldWorkingDir))
+              .filter(([, root]) => projectRootsFor(getConnection(connectionId) ?? config, oldWorkingDir).includes(root))
               .sort(
                 ([, left], [, right]) => path.resolve(right).length - path.resolve(left).length,
               )[0]?.[0] ?? null);
@@ -2585,8 +2590,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (target === null) return false;
       if (isChat) return inDialogueRoot(target);
       if (dir === undefined) return false;
-      const root = Object.values(getConnection(connectionId)?.workspaces ?? config.workspaces)
-        .filter((candidate) => isPathWithin(candidate, target))
+      const root = projectRootsFor(getConnection(connectionId) ?? config, target)
         .sort((left, right) => path.resolve(right).length - path.resolve(left).length)[0];
       return root !== undefined && sameDirectory(root, dir);
     };
@@ -3183,7 +3187,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       const roots = Object.entries(config.workspaces)
         .filter(([name]) => !config.retiredWorkspaceNames?.includes(name)).map(([, root]) => root);
       return inboxLocationAllowed(location, roots,
-        dialogue ? (dialogue.rootDirs?.() ?? [dialogue.rootDir()]) : []);
+        dialogue ? (dialogue.rootDirs?.() ?? [dialogue.rootDir()]) : [], config.removedProjectRoots);
     },
     boundFeishuConversation(connectionId, sessionId, dir, link) {
       if (!accountActive) return;

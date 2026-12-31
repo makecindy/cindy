@@ -1,4 +1,4 @@
-import { AppServerResponseError } from './app-server/client.js';
+import { AppServerClient, AppServerResponseError } from './app-server/client.js';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -17,6 +17,7 @@ import {
   isCodexRollbackMethodRemovedError,
   isCodexRollbackUnavailableError,
   isExactNoRolloutThreadResumeError,
+  resolveCodexReasoningSummary,
   resolveCodexUpstreamIdleTimeoutMs,
   toAppServerInput,
 } from './index.js';
@@ -25,13 +26,14 @@ import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
 import { COMPACTION_STORM_MAX_SKIPPED_USAGE } from './compaction-storm.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
+import { withProjectCheckout } from '../shared/project-checkout.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.js';
 import { assembleSystemPromptSections } from '../shared/system-prompt-sections.js';
 import { readOnlyOmittedAttachmentsNotice } from '../shared/review-read-scope.js';
 import { Method, type CodexErrorInfo, type TurnStartParams } from './app-server/protocol.js';
-import type { Effort } from '../../types/common.js';
+import type { Effort, ReasoningDisplay } from '../../types/common.js';
 import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
   REVIEW_LIVE_DELIVERY,
@@ -98,6 +100,8 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
     private readonly lineHandlers = new Set<LineHandler>();
     private readonly stderrHandlers = new Set<StderrHandler>();
     private readonly closeHandlers = new Set<CloseHandler>();
+    private readonly exitConfirmedHandlers = new Set<() => void>();
+    private exitConfirmed = false;
     private readonly responseOverrides = new Map<string, {
       result?: unknown;
       error?: { code: number; message: string; data?: unknown };
@@ -257,6 +261,26 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
     onClose(handler: CloseHandler): () => void {
       this.closeHandlers.add(handler);
       return () => this.closeHandlers.delete(handler);
+    }
+
+    onExitConfirmed(handler: () => void): () => void {
+      if (this.exitConfirmed) {
+        let active = true;
+        queueMicrotask(() => {
+          if (active) handler();
+        });
+        return () => { active = false; };
+      }
+      this.exitConfirmedHandlers.add(handler);
+      return () => this.exitConfirmedHandlers.delete(handler);
+    }
+
+    confirmMockExit(): void {
+      if (this.exitConfirmed) return;
+      this.exitConfirmed = true;
+      const handlers = [...this.exitConfirmedHandlers];
+      this.exitConfirmedHandlers.clear();
+      for (const handler of handlers) handler();
     }
 
     async close(reason = 'MockCodexTransport.close()'): Promise<void> {
@@ -2375,6 +2399,7 @@ type ImProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
 type ImProjectSnapshot = NonNullable<ImProjectQuery['snapshot']>;
 
 async function startCodexSnapshotSession(options: {
+  message?: string;
   snapshot?: Partial<ImProjectSnapshot> | null;
   query?: Partial<Pick<ImProjectQuery, 'requested' | 'invoke' | 'allowGroupHistory' | 'imLazyWorktree'>>;
   deps?: Partial<AgentDeps>;
@@ -2416,7 +2441,7 @@ async function startCodexSnapshotSession(options: {
     readOnlyTools: true,
     imProjectQuery: query,
   });
-  await handle.send({ type: 'user', content: 'Inspect the project.' }, options.sendOptions);
+  await handle.send({ type: 'user', content: options.message ?? 'Inspect the project.' }, options.sendOptions);
   const handlers = host.getThreadHandlers()!;
   const callTool = (
     tool: string,
@@ -3110,7 +3135,7 @@ describe('CodexAgent permissions', () => {
       if (mode === 'ordinary') {
         expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
           kind: 'permission', toolName: 'cindy_request_worktree', input: {},
-          description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+          description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
         }));
       }
       expect(imProjectQuery.requested).toBe(true);
@@ -3165,30 +3190,153 @@ describe('CodexAgent permissions', () => {
     }
   });
 
+  it('explains blocked Windows snapshot tools without suggesting checkout for invalid review reads', async () => {
+    const session = await startCodexSnapshotSession();
+    try {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+      for (const namespace of [null, 'cindy']) {
+        expect.soft(await session.callTool('ghost_call', {}, { namespace })).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(await session.callTool('review_read_file', {})).toMatchObject({
+        success: false, contentItems: [{ text: expect.stringContaining('Review refused this read') }],
+      });
+      expect(session.query.requested).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      await session.handle.close();
+    }
+  });
+
+  it('explains blocked snapshot tools and restores the plugin catalog for the original query after checkout', async () => {
+    const agent = new CodexAgent(createDeps());
+    const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, snapshot, invoke: vi.fn() };
+    const opts = { sessionId: 'query', sessionInstanceId: 'query-instance', model: 'gpt-5.5',
+      workingDir: await fs.mkdtemp(path.join(os.tmpdir(), 'codex-query-')) };
+    tempRoots.push(opts.workingDir);
+    let turns = 0;
+    const buildSessionMcpConfig = vi.fn(() => ({ 'mcp_servers.cindy.command': 'fixture' }));
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ThreadStart || method === Method.ThreadResume) return { thread: { id: threadId }, model: opts.model };
+      if (method === Method.TurnStart) return { turn: { id: 'turn-' + ++turns } };
+      if (method === Method.McpServerStatusList) return { data: !buildSessionMcpConfig.mock.calls.length ? [] : [
+        { name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {}, ghost_call: {} } },
+      ], nextCursor: null };
+    }, { userAgent: 'mock-codex/0.156.0', buildSessionMcpConfig });
+    const initial = await agent.startSession({ ...opts, readOnlyTools: true, imProjectQuery: query });
+    const handle = withProjectCheckout(initial, query, previous => agent.startSession({ ...opts, resumeSessionId: previous.id }));
+    const results: unknown[] = [];
+    const events = (async () => {
+      for await (const event of handle.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'tool_result_full') results.push(event.data);
+      }
+    })();
+    try {
+      const message = 'Read local request history with the plugin.';
+      handle.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+      await handle.send({ type: 'user', content: message });
+      const starts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params);
+      expect.soft(starts()[0]).toMatchObject({ input: [expect.objectContaining({ text: expect.stringContaining('desktop actions') })] });
+      expect(host.getSessionMcpConfig).not.toHaveBeenCalled();
+      const handlers = host.getThreadHandlers()!;
+      const call = (tool: string, args: unknown) => handlers.dynamicToolCall!({
+        threadId, turnId: 'turn-1', callId: tool, namespace: null, tool, arguments: args,
+      }, { requestId: tool });
+      for (const tool of ['ghost_call', 'desktop_click']) {
+        expect.soft(await call(tool, {})).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(query.requested).toBe(false);
+      expect(await call('cindy_request_worktree', { purpose: 'external_read' })).toMatchObject({ success: true });
+      handlers.turnCompleted!({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+      await vi.waitFor(() => expect(starts()).toHaveLength(2));
+      expect(snapshot.activate).toHaveBeenCalledOnce();
+      expect(host.getSessionMcpConfig).toHaveBeenCalled();
+      expect(starts()[1]).toMatchObject({ threadId, input: [expect.objectContaining({ text: expect.stringContaining(message) })] });
+      expect((await handle.readMcpServerTools!('cindy'))?.tools).toEqual([{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+      const resumed = host.getThreadHandlers()!;
+      const item = { type: 'mcpToolCall', id: 'history', server: 'cindy', tool: 'ghost_call',
+        arguments: { ghost_id: 'fixture', tool: 'get_gemini_requests', args: {} } };
+      resumed.itemStarted!({ threadId, turnId: 'turn-2', item });
+      resumed.itemCompleted!({ threadId, turnId: 'turn-2', item: {
+        ...item, status: 'completed', result: { content: [{ type: 'text', text: 'one request' }] },
+      } });
+      await vi.waitFor(() => expect(results).toContainEqual(expect.objectContaining({
+        toolUseId: 'history', isError: false, fullText: 'one request',
+      })));
+      resumed.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    } finally {
+      await handle.close();
+      await events;
+      await agent.dispose();
+    }
+  });
+
+  it.each(['allow', 'deny', 'cancel'] as const)('requires checkout confirmation for a desktop action from a snapshot: %s', async outcome => {
+    const session = await startCodexSnapshotSession({ message: 'Click 7 in the open Calculator app.' });
+    try {
+      const start = session.host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
+      expect(start).toMatchObject({
+        permissions: 'cindy-review-readonly',
+        dynamicTools: expect.arrayContaining([expect.objectContaining({
+          name: 'cindy_request_worktree',
+          description: expect.stringMatching(/purpose "task" for .*explicitly requested desktop actions .*snapshot cannot perform/),
+          inputSchema: expect.objectContaining({
+            properties: { purpose: expect.objectContaining({ description: expect.stringMatching(/"task".*desktop actions/) }) },
+          }),
+        })]),
+      });
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'task' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission', toolName: 'cindy_request_worktree', input: {},
+        description: expect.stringContaining('continue this task'),
+      })));
+      expect(session.query.requested).toBe(false);
+      if (outcome === 'cancel') await session.handle.abort();
+      decision.resolve({ kind: 'permission', behavior: outcome === 'deny' ? 'deny' : 'allow' });
+      await expect(pending).resolves.toMatchObject({
+        success: outcome === 'allow',
+        contentItems: [{ text: expect.stringContaining(outcome === 'allow' ? 'continue the request' : 'Stay in the snapshot') }],
+      });
+      expect(session.query.requested).toBe(outcome === 'allow');
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
   it.each([
     {
       label: 'empty',
       input: {},
       approval: {},
-      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
     },
     {
       label: 'missing',
       input: undefined,
       approval: {},
-      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
     },
     {
       label: 'task',
       input: { purpose: 'task' },
       approval: {},
-      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
     },
     {
       label: 'external_read',
       input: { purpose: 'external_read' },
       approval: { purpose: 'external_read' },
-      description: 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue the external query. This does not approve commands, network access, plugin calls or desktop actions.',
     },
   ])('routes a snapshot checkout request to the expected permission card for $label input', async ({ input, approval, description }) => {
     const session = await startCodexSnapshotSession();
@@ -9791,6 +9939,58 @@ describe('CodexAgent send', () => {
     await handle.close();
   });
 
+  it('distinguishes ultra automatic parallel subagent delegation from max and persistent in effort metadata and effort clamping', () => {
+    const agent = new CodexAgent(createDeps());
+    const effortsById = new Map(agent.capabilities.effortLevels.map((level) => [level.id, level]));
+    expect(effortsById.get('ultra')?.description).toMatch(/automatic parallel subagent/i);
+    expect(effortsById.get('max')?.description).toMatch(/without proactive subagent/i);
+    expect(effortsById.get('persistent')?.description).toMatch(/without proactive subagent/i);
+    expect(clampEffortForCodex('gpt-6.3-astra', 'max', { supportsPersistent: true })).toBe('max');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'ultra', { supportsPersistent: true })).toBe('ultra');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: true })).toBe('persistent');
+  });
+
+  it.each([
+    [undefined, 'detailed'],
+    ['summarized', 'detailed'],
+    ['full', 'detailed'],
+    ['off', 'none'],
+  ] as ReadonlyArray<readonly [ReasoningDisplay | undefined, 'detailed' | 'none']>)(
+    'maps displayReasoning=%s to Codex summary=%s in thread/start config and turn/start',
+    async (displayReasoning, expectedSummary) => {
+      expect(resolveCodexReasoningSummary(displayReasoning)).toBe(expectedSummary);
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent);
+      const handle = await agent.startSession({
+        sessionId: `session-reasoning-summary-${displayReasoning ?? 'default'}`,
+        model: 'gpt-6.3-astra',
+        effort: 'max',
+        workingDir: '/repo',
+        ...(displayReasoning !== undefined ? { displayReasoning } : {}),
+      });
+
+      await handle.send({ type: 'user', content: 'hello' });
+
+      expect(host.request).toHaveBeenCalledWith(
+        Method.ThreadStart,
+        expect.objectContaining({
+          config: expect.objectContaining({
+            model_reasoning_summary: expectedSummary,
+          }),
+        }),
+        expect.any(Object),
+      );
+      expect(host.request).toHaveBeenCalledWith(
+        Method.TurnStart,
+        expect.objectContaining({
+          summary: expectedSummary,
+        }),
+        expect.objectContaining({ timeoutMs: expect.any(Number) }),
+      );
+      await handle.close();
+    },
+  );
+
   it('clamps minimal effort set during a session to low before turn/start', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
@@ -11639,6 +11839,180 @@ describe('CodexAgent MCP thread context hooks', () => {
     await expect(handle.close()).rejects.toThrow('account transport retirement failed');
     MockCodexTransport.closeError = null;
     await agent.dispose();
+  });
+
+  it('settles a failed single-session account host retirement automatically once late process exit is confirmed', async () => {
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-late-exit',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      const closeSpy = vi.spyOn(transport, 'close');
+      MockCodexTransport.closeError = new Error('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+      await expect(handle.close()).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+      expect(internals.retiringHosts.size).toBe(1);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      const unrelatedQuery = {
+        sessionId: 'unrelated-schedule',
+        threadId: 'thread-unrelated',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      };
+      await expect(agent.requiresCodexThreadHostTransfer(unrelatedQuery)).rejects.toThrow('exit was not confirmed after SIGKILL');
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      expect(internals.retiringHosts.size).toBe(1);
+
+      MockCodexTransport.closeError = null;
+      transport.confirmMockExit();
+      await vi.waitFor(() => expect(internals.retiringHosts.size).toBe(0));
+      expect(closeSpy).toHaveBeenCalledTimes(3);
+      expect(createdTransports).toHaveLength(1);
+      await expect(agent.requiresCodexThreadHostTransfer(unrelatedQuery)).resolves.toBe(false);
+    } finally {
+      MockCodexTransport.closeError = null;
+      await agent.dispose();
+    }
+  });
+
+  it('settles retirement when late exit confirmation arrives before the initial retirement rejection settles', async () => {
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-exit-race',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      let closeCalls = 0;
+      const closeSpy = vi.spyOn(transport, 'close').mockImplementation(async () => {
+        closeCalls += 1;
+        if (closeCalls === 1) {
+          transport.confirmMockExit();
+          throw new Error('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+        }
+      });
+
+      await expect(handle.close()).rejects.toThrow('exit was not confirmed after SIGKILL');
+      await vi.waitFor(() => expect(internals.retiringHosts.size).toBe(0));
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      await expect(agent.requiresCodexThreadHostTransfer({
+        sessionId: 'unrelated-after-race',
+        threadId: 'thread-after-race',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      })).resolves.toBe(false);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('retries an idle failed retirement during requiresCodexThreadHostTransfer even without onExitConfirmed and stays fail-closed until exit succeeds', async () => {
+    MockCodexTransport.onCreate = (transport) => {
+      (transport as { onExitConfirmed?: unknown }).onExitConfirmed = undefined;
+    };
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-no-exit-hook',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      const closeSpy = vi.spyOn(transport, 'close');
+      MockCodexTransport.closeError = new Error('exit not confirmed');
+      await expect(handle.close()).rejects.toThrow('exit not confirmed');
+      expect(internals.retiringHosts.size).toBe(1);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      const query = {
+        sessionId: 'other-session',
+        threadId: 'thread-other',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      };
+      await expect(agent.requiresCodexThreadHostTransfer(query)).rejects.toThrow('exit not confirmed');
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      expect(internals.retiringHosts.size).toBe(1);
+
+      MockCodexTransport.closeError = null;
+      await expect(agent.requiresCodexThreadHostTransfer(query)).resolves.toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(3);
+      expect(internals.retiringHosts.size).toBe(0);
+    } finally {
+      MockCodexTransport.onCreate = null;
+      MockCodexTransport.closeError = null;
+      await agent.dispose();
+    }
+  });
+
+  it('does not retry a live-observed writer that fails retirement mid-flight during requiresCodexThreadHostTransfer', async () => {
+    const deps = createDeps({}, {
+      isCodexAccountProvider: (id) => id === 'account-a',
+      resolveCodexLocalAuthPolicy: async () => ({ policy: 'legacy-shared' as const, isCurrent: () => true }),
+    });
+    const agent = new CodexAgent(deps);
+    const internals = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+      retireHostKey(key: string, reason: string, opts: { failIfActive: boolean; logPrefix: string }): Promise<void>;
+    };
+    let releaseResolve = () => {};
+    const resolveGate = new Promise<void>((resolve) => { releaseResolve = resolve; });
+    try {
+      const source = await agent.startSession({
+        sessionId: 'live-source',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      await source.close();
+      const host = internals.hosts.get('local')!;
+      const retireSpy = vi.spyOn(host, 'retire').mockRejectedValue(new Error('mid-flight writer exit failed'));
+      let entered = false;
+      const originalResolve = deps.resolveCodexLocalAuthPolicy!;
+      deps.resolveCodexLocalAuthPolicy = async (...args) => {
+        entered = true;
+        await resolveGate;
+        return originalResolve(...args);
+      };
+
+      const decision = agent.requiresCodexThreadHostTransfer({
+        sessionId: 'live-source',
+        threadId: source.id,
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+      });
+      await vi.waitFor(() => expect(entered).toBe(true));
+      await internals.retireHostKey('local', 'mid-flight retire', { failIfActive: false, logPrefix: 'test' });
+      expect(internals.retiringHosts.has('local')).toBe(true);
+      expect(retireSpy).toHaveBeenCalledTimes(1);
+
+      releaseResolve();
+      await expect(decision).rejects.toThrow('mid-flight writer exit failed');
+      expect(retireSpy).toHaveBeenCalledTimes(1);
+
+      retireSpy.mockRestore();
+      await host.retire('cleanup');
+    } finally {
+      releaseResolve();
+      await agent.dispose();
+    }
   });
 
   it('collapses in-flight turn state with a terminal transport error when the local host is force-retired', async () => {
@@ -14298,7 +14672,8 @@ describe('CodexAgent MCP thread context hooks', () => {
         if (method === 'thread/read') return { thread: { id: nativeId, modelProvider: savedProvider } };
         if (method === Method.TurnInterrupt) return {};
         return undefined;
-      }, { codexProxyActive: true, cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
+      }, { codexProxyActive: true, remoteCompactionProviderId: 'cindy_openai',
+        cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
         ...(reviewMode ? { userAgent: 'mock-codex/0.156.0' } : {}) });
       return { agent, host };
     }
@@ -14323,10 +14698,23 @@ describe('CodexAgent MCP thread context hooks', () => {
       message: 'unexpected status 413 Payload Too Large: {"error":{"type":"proxy_error","reason":"request_body_too_large"}}',
       codexErrorInfo: 'other' as const,
     };
+    const budgetMessage = 'Request text exceeds the local 32 MiB request budget after image recovery.';
+    const budgetBody = JSON.stringify({ error: { type: 'request_too_large', message: budgetMessage } });
+    const compactPrefix = 'Error running remote compact task: unexpected status 413 Payload Too Large: ';
+    const trailer = ', url: http://127.0.0.1:50626/responses';
+    const splitBudgetError = {
+      message: 'Error running remote compact task',
+      additionalDetails: 'unexpected status 413 Payload Too Large: ' + budgetBody + trailer,
+      codexErrorInfo: 'other' as const,
+    };
     it.each([
       { partial: false, error: failure },
       { partial: true, error: failure },
       { partial: true, error: proxy413 },
+      { partial: true, error: splitBudgetError },
+      { partial: true, error: { message: compactPrefix + budgetMessage + trailer, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: compactPrefix + budgetBody + trailer, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'unexpected status 413 Payload Too Large', additionalDetails: budgetBody, codexErrorInfo: 'other' as const } },
       { partial: true, error: { message: 'HTTP 413: request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes', codexErrorInfo: 'other' as const } },
       { partial: true, error: { message: 'unexpected status 413', additionalDetails: 'request body too large: >33554432 bytes exceeds proxy limit of 33554432 bytes', codexErrorInfo: 'other' as const } },
     ])('retains task history via a native fork for $error.message, with partial output=$partial', async ({ partial, error }) => {
@@ -14353,10 +14741,169 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
       await handle.close();
     });
+    const statusError = (body: string) => ({
+      message: 'unexpected status 413 Payload Too Large',
+      additionalDetails: body + trailer,
+      codexErrorInfo: 'other' as const,
+    });
+    it.each([
+      'connect ECONNREFUSED 127.0.0.1:50626', 'Request timed out', 'upstream unreachable',
+      'unexpected status 502 Bad Gateway', 'HTTP 403 Forbidden', 'unknown failure', 'fork unavailable',
+      new AppServerResponseError(Method.ThreadFork, { code: -32001, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'currently overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'at capacity' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'overloaded_error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 500 Internal Server Error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'connection refused' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'broken pipe' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'Cannot fork thread', data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Cannot fork thread',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      ...[-32600, -32601, -32602, -32603].map(code =>
+        new AppServerResponseError(Method.ThreadFork, { code, message: 'Cannot fork thread' })),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: `no rollout found for thread id ${nativeId}`,
+        data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'no rollout found for thread id 0199ae4e-d6b0-7755-a755-66754cd7a848' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'failed to load configuration: Model provider `other` not found' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found: connection refused' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: '401 Unauthorized' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'HTTP 403 Forbidden' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 502 Bad Gateway' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Request timed out' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'failed to load configuration',
+        data: { reason: 'cloudRequirements', action: 'relogin' } }),
+    ])('preserves the actual fork error after a compact proxy rejection: %s', async failure => {
+      const { host, handle, events } = await start();
+      try {
+        const error = typeof failure === 'string' ? new Error(failure) : failure;
+        const original = host.request.getMockImplementation()!;
+        host.request.mockImplementation(async (method, params) => {
+          if (method === Method.ThreadFork) throw error;
+          return original(method, params);
+        });
+        compact(host);
+        fail(host, 'turn-1', { message: compactPrefix
+          + 'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes' + trailer, codexErrorInfo: 'other' });
+        const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({ message: `Codex automatic recovery failed: ${String(error)}` });
+        expect(handle.isTurnRunning?.()).toBe(false);
+        expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
+    it.each([
+      { code: -32601, message: 'Method not found' },
+      { code: -32600, message: `no rollout found for thread id ${nativeId}` },
+      { code: -32600, message: `session ${nativeId} is archived. Run \`codex unarchive ${nativeId}\` to unarchive it first.` },
+      { code: -32600, message: 'failed to load configuration: Model provider `cindy_summary` not found' },
+      'mismatch', 'start', 'rpc-start', 'response', 'completion',
+    ] as const)(
+      'keeps the local proxy limit when OpenAI summary recovery fails at %s', async stage => {
+        const { agent, host } = setup();
+        const handle = await agent.startSession({ sessionId: 'audio-task', providerId: 'openai',
+          model: 'gpt-6.3-astra', workingDir: '/repo' });
+        const events: AgentEvent[] = [];
+        void (async () => { for await (const event of handle.events()) events.push(event); })();
+        try {
+          await handle.send({ type: 'user', content: 'Adjust vocals and verify the mix.' });
+          expect(host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1])
+            .toMatchObject({ modelProvider: 'cindy_openai' });
+          const original = host.request.getMockImplementation()!;
+          const detail = (bytes: number) => `request body too large: >${bytes} bytes exceeds proxy limit of 44040192 bytes`;
+          host.request.mockImplementation(async (method, params) => {
+            if (method === Method.ThreadFork) {
+              if (typeof stage === 'object') {
+                const transport = new MockCodexTransport();
+                transport.setMockResponse(method, { error: stage });
+                const client = new AppServerClient({ createTransport: () => transport, logger: createNoopLogger() });
+                client.start();
+                try { return await client.request(method, params); }
+                finally { await client.close(); }
+              }
+              if (stage === 'mismatch') return { thread: { id: 'wrong-provider' }, modelProvider: 'cindy_openai' };
+            }
+            if (method === Method.TurnStart && (stage === 'start' || stage === 'rpc-start')) {
+              const message = 'unexpected status 413 Payload Too Large: ' + detail(397063340) + trailer;
+              throw stage === 'start' ? new Error(message) : new AppServerResponseError(method, { code: -32600, message });
+            }
+            return original(method, params);
+          });
+          host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId: 'turn-1',
+            item: { id: 'analysis', type: 'commandExecution', command: 'analyze vocals.wav', cwd: '/repo' } });
+          compact(host);
+          fail(host, 'turn-1', { message: compactPrefix + detail(346732205) + trailer, codexErrorInfo: 'other' });
+          const threadId = 'fork-thread-id';
+          const forkFailed = typeof stage === 'object' || stage === 'mismatch';
+          if (!forkFailed) {
+            await waitForExpectation(() => expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)[1]?.[1])
+              .toMatchObject({ threadId, input: [] }));
+          }
+          if (stage === 'response' || stage === 'completion') {
+            await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+            const error = statusError(JSON.stringify({ error: { type: 'proxy_error',
+              reason: 'attachment_recovery_unavailable', message: detail(397063340) } }));
+            if (stage === 'completion') {
+              host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+            } else fail(host, 'turn-2', error, threadId);
+          }
+          const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+          await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+          expect(terminal()[0].data).toMatchObject({
+            message: compactPrefix + detail(forkFailed ? 346732205 : 397063340),
+          });
+          expect(handle.isTurnRunning?.()).toBe(false);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(forkFailed ? 1 : 2);
+        } finally { await handle.close(); }
+      },
+    );
+    it.each([
+      { completedOnly: false, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: false, error: statusError(budgetMessage), observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: statusError(budgetBody), observed: '>33554432', limit: '33554432' },
+      ...[false, true].map(completedOnly => ({
+        completedOnly, observed: '>322142586', limit: '44040192',
+        error: statusError(JSON.stringify({ error: { type: 'proxy_error', reason: 'attachment_recovery_unavailable',
+          message: 'request body too large: >322142586 bytes exceeds proxy limit of 44040192 bytes' } })),
+      })),
+    ])('keeps proxy limit $limit when summary compaction also fails with $error.message (completed only=$completedOnly)', async ({ completedOnly, error, observed, limit }) => {
+      const { host, handle, events } = await start();
+      try {
+        compact(host);
+        fail(host, 'turn-1', {
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes',
+          codexErrorInfo: 'other',
+        });
+        await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+        const threadId = 'fork-thread-id';
+        compact(host, 'turn-2', threadId);
+        if (completedOnly) {
+          host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+        } else fail(host, 'turn-2', error, threadId);
+        await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
+        const terminal = () => events.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            `request body too large: ${observed} bytes exceeds proxy limit of ${limit} bytes`,
+        });
+        expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
     it.each([
       { compacting: true, message: 'unexpected status 413 Payload Too Large' },
       { compacting: true, message: 'HTTP 413: {"reason":"request_body_too_large"}' },
       { compacting: true, message: proxy413.message + ' HTTP 403' },
+      { compacting: true, message: compactPrefix + budgetBody.replace(budgetMessage, 'Upstream rejected this request as too large.') },
+      { compacting: true, message: compactPrefix + budgetBody.replace('request_too_large', 'permission_error') },
+      { compacting: false, message: compactPrefix + budgetBody },
       { compacting: false, message: proxy413.message },
     ])('does not fork for $message with compacting=$compacting', async ({ compacting, message }) => {
       const { host, handle } = await start();
@@ -29963,6 +30510,84 @@ describe('CodexAgent rewind', () => {
     await handle.close();
   });
 
+  it('probes thread/turns/list on unversioned codex-remote servers and rejects known-old versions before probing', async () => {
+    const remoteAgent = new CodexAgent(createDeps());
+    const remoteHost = installFakeHost(remoteAgent, (method) => {
+      if (method === Method.ThreadTurnsList) {
+        return {
+          data: [
+            { id: 'target-retry', status: 'completed', startedAt: 200 },
+            { id: 'source-failed', status: 'failed', startedAt: 100 },
+          ],
+          nextCursor: null,
+        };
+      }
+    }, { userAgent: 'codex-remote' });
+    const remoteHandle = await remoteAgent.startSession({
+      sessionId: 'session-active-turns-unversioned-remote',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(remoteHandle.getActiveNativeTurns?.()).resolves.toEqual([
+        { id: 'source-failed', startedAt: 100 },
+        { id: 'target-retry', startedAt: 200 },
+      ]);
+      await expect(remoteHandle.getActiveBranchUserEntryIds?.()).resolves.toEqual([
+        'source-failed',
+        'target-retry',
+      ]);
+      expect(remoteHost.request).toHaveBeenCalledWith(
+        Method.ThreadTurnsList,
+        expect.objectContaining({ threadId: 'start-thread-id' }),
+      );
+    } finally {
+      await remoteHandle.close();
+    }
+
+    const unsupportedRemoteAgent = new CodexAgent(createDeps());
+    const unsupportedRemoteHost = installFakeHost(unsupportedRemoteAgent, (method) => {
+      if (method === Method.ThreadTurnsList) {
+        throw Object.assign(new Error('unknown variant `thread/turns/list`'), { code: -32600 });
+      }
+    }, { userAgent: 'codex-remote' });
+    const unsupportedRemoteHandle = await unsupportedRemoteAgent.startSession({
+      sessionId: 'session-active-turns-unversioned-unsupported',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(unsupportedRemoteHandle.getActiveNativeTurns?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      expect(unsupportedRemoteHost.request).toHaveBeenCalledWith(
+        Method.ThreadTurnsList,
+        expect.objectContaining({ threadId: 'start-thread-id' }),
+      );
+    } finally {
+      await unsupportedRemoteHandle.close();
+    }
+
+    const oldAgent = new CodexAgent(createDeps());
+    const oldHost = installFakeHost(oldAgent, undefined, { userAgent: 'mock-codex/0.153.3' });
+    const oldHandle = await oldAgent.startSession({
+      sessionId: 'session-active-turns-known-old',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(oldHandle.getActiveNativeTurns?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      await expect(oldHandle.getActiveBranchUserEntryIds?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      expect(oldHost.request).not.toHaveBeenCalledWith(Method.ThreadTurnsList, expect.anything());
+    } finally {
+      await oldHandle.close();
+    }
+  });
+
   it('classifies the 0.156 unknown-variant rejection as rollback unavailable (#4994)', () => {
     expect(isCodexRollbackMethodRemovedError(new Error(ROLLBACK_REMOVED_ERROR_TEXT))).toBe(true);
     expect(isCodexRollbackUnavailableError(new Error(ROLLBACK_REMOVED_ERROR_TEXT))).toBe(true);
@@ -34907,6 +35532,37 @@ describe('CodexAgent plan mode', () => {
     await handle.close();
   });
 
+  it.each(['timeout', 'User denied', 'wechat_user_denied', 'card send failed: retry'])('still revises the plan when the user writes %s', async (reason) => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-literal-feedback');
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'deny', reason }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({
+      input: [{ type: 'text', text: reason }], collaborationMode: { mode: 'plan' },
+    });
+    await handle.close();
+  });
+
+  it('ends a dismissed plan without a revision turn and accepts the next message', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-dismissed');
+    handle.setInteractionResolver(async () => ({
+      kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true,
+    }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+    expect(turnStartCalls(host)).toHaveLength(1);
+    await handle.send({ type: 'user', content: 'next message' });
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({ input: [{ type: 'text', text: 'next message' }] });
+    await handle.close();
+  });
+
   it('emits a terminal event and ends the plan cycle when revision profile restoration fails', async () => {
     const agent = new CodexAgent(createDeps());
     let turnSeq = 0;
@@ -35411,6 +36067,182 @@ describe('CodexAgent plan mode', () => {
     expect(sawPlanModeChanged).toBe(true);
     await handle.close();
   });
+
+  it('preserves armed plan mode without emitting plan_mode_changed(false) when preservePlanMode is set', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-retry');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    await Promise.resolve();
+
+    const firstTurnParams = turnStartCalls(host)[0]?.[1] as
+      | { collaborationMode?: { mode?: string } }
+      | undefined;
+    expect(firstTurnParams?.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'completed', items: [] },
+    });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'done')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    const secondTurnParams = turnStartCalls(host)[1]?.[1] as
+      | { collaborationMode?: { mode?: string } }
+      | undefined;
+    expect(secondTurnParams?.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('preserves armed plan mode across plan review revisions and approval when preservePlanMode is set', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-revision');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return reviewCount === 1
+        ? { kind: 'plan_review', behavior: 'deny', reason: 'Add rollback steps' }
+        : { kind: 'plan_review', behavior: 'allow' };
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    runPlanTurn(host, 'turn-1', '1. draft plan');
+
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+    const [, reviseParams] = turnStartCalls(host)[1] as [string, {
+      input: Array<{ type: string; text?: string }>;
+      collaborationMode?: { mode: string };
+    }];
+    expect(reviseParams.input).toEqual([{ type: 'text', text: 'Add rollback steps' }]);
+    expect(reviseParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    runPlanTurn(host, 'turn-2', '1. revised plan\n2. rollback');
+
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(3);
+    });
+    const [, implParams] = turnStartCalls(host)[2] as [string, {
+      input: Array<{ type: string; text?: string }>;
+      collaborationMode?: { mode: string };
+    }];
+    expect(implParams.input).toEqual([{ type: 'text', text: 'Implement the plan.' }]);
+    expect(implParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-3', status: 'completed', items: [] },
+    });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'done')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    const [, nextTurnParams] = turnStartCalls(host)[3] as [string, {
+      collaborationMode?: { mode: string };
+    }];
+    expect(nextTurnParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('keeps preserved armed selection out of execution plan mode during approved implementation and normal retries', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-exec-snapshot');
+    const session = new Session({
+      id: 'session-plan-exec-snapshot',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'allow' }));
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    runPlanTurn(host, 'turn-1', '1. apply fix');
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed', items: [] },
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried normal message' },
+      { planMode: false, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    await session.close();
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {
@@ -35783,6 +36615,319 @@ describe('CodexAgent upstream-response-idle watchdog', () => {
             (ev.data as { reason?: string } | null)?.reason === 'upstream_response_idle_timeout',
         ),
       ).toBe(true);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('原生提问等待用户回答期间停表，回答送达后从完整上限重新计时', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      const host = installIdleHost(agent);
+      const handle = await startIdleSession(agent, 'session-idle-native-user-input');
+      const seen = collectEvents(handle);
+      const answerDeferred = deferred<InteractionDecision>();
+      handle.setInteractionResolver(async () => answerDeferred.promise);
+      await handle.send({ type: 'user', content: 'make a plan' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.requestUserInput) throw new Error('expected requestUserInput handler');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS / 2);
+      const responsePromise = handlers.requestUserInput({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'ask-1',
+        questions: [{
+          id: 'q1',
+          header: 'Choice',
+          question: 'Pick A or B?',
+          isOther: false,
+          isSecret: false,
+          options: [
+            { label: 'A', description: 'Option A' },
+            { label: 'B', description: 'Option B' },
+          ],
+        }],
+      }, { requestId: 'req-ask-idle-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 5);
+
+      expect(
+        seen.some(
+          (ev) =>
+            ev.type === 'error' &&
+            (ev.data as { reason?: string } | null)?.reason === 'upstream_response_idle_timeout',
+        ),
+      ).toBe(false);
+      expect(
+        host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+      ).toBe(false);
+      expect(handle.isTurnRunning?.()).toBe(true);
+
+      answerDeferred.resolve({ kind: 'ask_user_question', answers: { 'Pick A or B?': 'A' } });
+      await expect(responsePromise).resolves.toEqual({ answers: { q1: { answers: ['A'] } } });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(
+        seen.some(
+          (ev) =>
+            ev.type === 'error' &&
+            (ev.data as { reason?: string } | null)?.reason === 'upstream_response_idle_timeout',
+        ),
+      ).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({
+          reason: 'upstream_response_idle_timeout',
+          isTerminal: true,
+        }),
+      }));
+      expect(
+        host.request.mock.calls.some(
+          ([method, params]) =>
+            method === Method.TurnInterrupt &&
+            (params as { turnId?: string }).turnId === 'turn-1',
+        ),
+      ).toBe(true);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('审批与 MCP 表单等用户期间停表，须全部处理完后才恢复计时', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      const host = installIdleHost(agent);
+      const handle = await startIdleSession(agent, 'session-idle-approval-and-form');
+      const seen = collectEvents(handle);
+      const approvalDeferred = deferred<InteractionDecision>();
+      const formDeferred = deferred<InteractionDecision>();
+      handle.setInteractionResolver(async (req) =>
+        req.kind === 'permission' ? approvalDeferred.promise : formDeferred.promise,
+      );
+      await handle.send({ type: 'user', content: 'run with approval and form' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.permissionsApproval || !handlers.mcpServerElicitation) {
+        throw new Error('expected approval and elicitation handlers');
+      }
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS / 2);
+      const approvalPromise = handlers.permissionsApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'perm-1',
+        permissions: { network: true },
+        reason: 'Need network access',
+      }, { requestId: 'req-perm-1' });
+      const formPromise = handlers.mcpServerElicitation({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        serverName: 'custom-mcp',
+        mode: 'form',
+        message: 'Fill details',
+        requestedSchema: {
+          type: 'object',
+          required: ['note'],
+          properties: { note: { type: 'string', title: 'Note' } },
+        },
+      }, { requestId: 'req-form-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      approvalDeferred.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(approvalPromise).resolves.toEqual({
+        permissions: { network: true },
+        scope: 'turn',
+      });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      formDeferred.resolve({ kind: 'ask_user_question', answers: { note: 'ok' } });
+      await expect(formPromise).resolves.toEqual({
+        action: 'accept',
+        content: { note: 'ok' },
+        _meta: null,
+      });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serverRequestResolved 取消原生提问后恢复计时，不永久停表', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      const host = installIdleHost(agent);
+      const handle = await startIdleSession(agent, 'session-idle-user-input-cancelled');
+      const seen = collectEvents(handle);
+      handle.setInteractionResolver(() => new Promise<InteractionDecision>(() => undefined));
+      await handle.send({ type: 'user', content: 'ask then cancel' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.requestUserInput || !handlers.serverRequestResolved) {
+        throw new Error('expected requestUserInput and serverRequestResolved handlers');
+      }
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      const responsePromise = handlers.requestUserInput({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'ask-cancel',
+        questions: [{
+          id: 'q1',
+          header: 'Choice',
+          question: 'Pick A or B?',
+          isOther: false,
+          isSecret: false,
+          options: [{ label: 'A', description: 'Option A' }],
+        }],
+      }, { requestId: 'req-ask-cancel-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      handlers.serverRequestResolved({
+        threadId: 'start-thread-id',
+        requestId: 'req-ask-cancel-1',
+      });
+      await expect(responsePromise).resolves.toEqual({ answers: {} });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serverRequestResolved 取消只读 cindy_project_query 确认后释放停表令牌并恢复计时', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-idle-project-query-'));
+    tempRoots.push(workspace);
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      let turnSeq = 0;
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) return { turn: { id: `turn-${++turnSeq}` } };
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      }, { userAgent: 'mock-codex/0.156.0' });
+      const handle = await agent.startSession({
+        sessionId: 'session-idle-project-query-cancelled',
+        sessionInstanceId: 'session-idle-project-query-cancelled-instance',
+        model: 'gpt-5.4',
+        workingDir: workspace,
+        permissionMode: 'bypassPermissions',
+        readOnlyTools: true,
+        imProjectQuery: {
+          requested: false,
+          invoke: vi.fn(async () => 'query-result'),
+          snapshot: {
+            commit: 'c'.repeat(40),
+            read: vi.fn(async () => 'pinned'),
+            document: vi.fn(async () => 'saved-doc'),
+            activate: vi.fn(async () => {}),
+            isOwnerTurn: vi.fn(() => true),
+          },
+        },
+      });
+      const seen = collectEvents(handle);
+      let requestedId = '';
+      handle.setInteractionResolver((req) => {
+        requestedId = req.requestId;
+        return new Promise<InteractionDecision>(() => undefined);
+      });
+      await handle.send({ type: 'user', content: 'write snapshot doc' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.dynamicToolCall || !handlers.serverRequestResolved) {
+        throw new Error('expected dynamicToolCall and serverRequestResolved handlers');
+      }
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      const toolPromise = handlers.dynamicToolCall({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        callId: 'req-project-doc-1',
+        namespace: null,
+        tool: 'cindy_project_query',
+        arguments: {
+          operation: 'snapshot_document',
+          arguments_json: JSON.stringify({ format: 'md', content: 'notes' }),
+        },
+      }, { requestId: 'req-project-doc-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(requestedId).toMatch(/^project-document-/);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      handlers.serverRequestResolved({
+        threadId: 'start-thread-id',
+        requestId: 'req-project-doc-1',
+      });
+      await expect(toolPromise).resolves.toMatchObject({ success: false });
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'interaction_dismissed',
+        data: expect.objectContaining({
+          requestId: requestedId,
+          reason: 'server_request_resolved',
+          resolvedAs: 'deny',
+        }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
       await handle.close();
     } finally {
       vi.useRealTimers();

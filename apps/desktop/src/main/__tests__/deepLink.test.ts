@@ -45,9 +45,11 @@ import {
   openMainWindowSession,
   openMainWindowPluginEngineSettings,
   openMainWindowDeviceManagement,
+  sendWindowDeepLink,
   setDeepLinkMainWindow,
   takePendingDeepLink,
   takePendingDeepLinkFromRenderer,
+  mayRegisterWithOs,
   registerDeepLinkProtocol,
 } from '../deepLink';
 import { commitVolatileAppSession, getActiveAppSession } from '../appSessionState';
@@ -97,6 +99,7 @@ describe('OS deep-link registration', () => {
     process.argv = ['cindy', flag];
     try {
       registerDeepLinkProtocol();
+      expect(mayRegisterWithOs()).toBe(false);
       expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
       expect(registerWindowsDeepLinkName).not.toHaveBeenCalled();
     } finally {
@@ -254,6 +257,32 @@ describe('chat invitation handoff', () => {
   });
 });
 
+describe('shared device invitation handoff', () => {
+  it('validates the receipt kind, notifies a running window, and redacts buffered links', () => {
+    const receipt = { v: 2, kind: 'device-share', invitation: 'A'.repeat(43), networkId: 'network', rootPublicKey: 'B'.repeat(42) + 'A',
+      resourceId: 'device-share-id', hostDeviceId: 'host', region: 'cn' };
+    const token = 'an2.' + Buffer.from(JSON.stringify(receipt)).toString('base64url');
+    const link = 'cindy://device-share/join?invitation=' + token + '&server=https%3A%2F%2Frelay.example.test';
+    const send = vi.fn();
+    setDeepLinkMainWindow({ isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+      show: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(), webContents: { isLoading: () => false, send } } as never);
+    try {
+      handleIncomingDeepLink(link, 'test');
+      expect(send).toHaveBeenCalledWith('deep-link:navigate', { type: 'device-share-join', link });
+      expect(takePendingDeepLink()).toEqual({ type: 'device-share-join', link });
+      expect(takePendingDeepLink()).toBeNull();
+      expect(parseDeepLink(link.replace('device-share/', 'shared-task/'))).toBeNull();
+      expect(parseDeepLink(link + '&server=https://invalid.example')).toBeNull();
+      expect(JSON.stringify(Object.values(logs).map(log => log.mock.calls))).not.toContain(token);
+      const argv = ['cindy.exe', link, 'cindy://device-share/join?invitation=bad'];
+      redactConsumedDeepLinkInArgv(argv, link);
+      expect(argv).toEqual(['cindy.exe', 'cindy://consumed', 'cindy://consumed']);
+    } finally {
+      setDeepLinkMainWindow(null);
+    }
+  });
+});
+
 describe('shared task invitation handoff', () => {
   it('buffers until the authenticated renderer takes it, without logging the secret', () => {
     const invitation = 'A'.repeat(43);
@@ -329,6 +358,60 @@ describe('user-initiated main-window focus', () => {
 });
 
 describe('internal main-window navigation', () => {
+  describe('plugin details from a detached group topic', () => {
+    const plugin = { type: 'plugin', pluginId: 'c' + '7'.repeat(24) } as const;
+    const generation = owner.generation;
+
+    function readyWindow(send = vi.fn()) {
+      return {
+        isDestroyed: () => false,
+        webContents: { isDestroyed: () => false, isLoading: () => false, send },
+      } as unknown as BrowserWindow;
+    }
+
+    afterEach(() => {
+      takePendingDeepLink();
+      setDeepLinkMainWindow(null);
+      owner.generation = generation;
+    });
+
+    it('makes the plugin available exactly once when the main layout receives the wake-up', () => {
+      const send = vi.fn(() => mountMainLayout());
+      const main = readyWindow(send);
+      setDeepLinkMainWindow(main);
+      expect(sendWindowDeepLink(main, plugin)).toBe(true);
+      expect(send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate', plugin);
+      expect(send).toHaveReturnedWith(plugin);
+      expect(mountMainLayout()).toBeNull();
+    });
+
+    it('drops a plugin request if the account changes before the main layout pulls it', () => {
+      const main = readyWindow();
+      setDeepLinkMainWindow(main);
+      expect(sendWindowDeepLink(main, plugin)).toBe(true);
+      owner.generation++;
+      expect(mountMainLayout()).toBeNull();
+    });
+
+    it('leaves an unrelated pending navigation intact', () => {
+      openMainWindowSession('pending-task');
+      const main = readyWindow();
+      setDeepLinkMainWindow(main);
+      expect(sendWindowDeepLink(main, plugin)).toBe(false);
+      expect(main.webContents.send).not.toHaveBeenCalled();
+      expect(mountMainLayout()).toEqual({ type: 'session', id: 'pending-task' });
+    });
+
+    it('keeps ordinary window navigation direct and out of the main queue', () => {
+      const main = readyWindow();
+      setDeepLinkMainWindow(main);
+      const message = { type: 'chat-message', groupId: 'group', messageId: 'message' } as const;
+      expect(sendWindowDeepLink(main, message)).toBe(true);
+      expect(main.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate', message);
+      expect(mountMainLayout()).toBeNull();
+    });
+  });
+
   it('drops a pending App settings link when the data owner changes', () => {
     const link = parseMcpAppCindyLink('cindy://settings-link/providers?device=test-device');
     expect(link).not.toBeNull();

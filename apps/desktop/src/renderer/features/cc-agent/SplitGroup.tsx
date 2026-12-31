@@ -53,6 +53,11 @@ import {
   type SplitPaneNode,
 } from './splitGroupStore';
 import { SplitPaneFocusContext } from './splitPaneFocus';
+import {
+  SessionReminderFrame,
+  SingleSessionReminder,
+  SplitPaneStatusIndicator,
+} from './SplitPaneStatus';
 
 const CompanionPane = lazy(() => import('../bots/CompanionSplitPane'));
 
@@ -148,6 +153,7 @@ export function SplitGroup({ children, activeSessionId }: SplitGroupProps) {
         }}
       >
         {children}
+        <SingleSessionReminder sessionId={activeSessionId} />
       </SplitDropTarget>
     );
   }
@@ -955,6 +961,7 @@ function SplitPaneContent({
           >
             {title}
           </button>
+          {session && <SplitPaneStatusIndicator session={session} />}
           <button
             type="button"
             data-split-pane-no-focus
@@ -986,6 +993,7 @@ function SplitPaneContent({
           </SplitPaneFocusContext.Provider>
         </div>
       </div>
+      {session && <SessionReminderFrame session={session} focusedPane={isOwner} />}
     </SplitDropTarget>
   );
 }

@@ -29,7 +29,7 @@ export function useSessionImportJob(acceptJob: AcceptJob) {
     };
   }, [acceptJob]);
 
-  const load = useCallback(async (request: { keys: string[] } | { signal?: AbortSignal } = {}) => {
+  const load = useCallback(async (request: { keys: string[] } | { signal?: AbortSignal; restoreLatest?: boolean } = {}) => {
     const starting = 'keys' in request;
     if (!starting && pending.current?.starting) return;
     const read = { starting, events: new Map<string, ImportJobView>() };
@@ -43,6 +43,8 @@ export function useSessionImportJob(acceptJob: AcceptJob) {
       setJob(current => {
         if (starting) return view;
         if (!current) return acceptJob(view, 'status') ? view : null;
+        if (request.restoreLatest && current.requestId !== view.requestId && view.startedAt > current.startedAt
+          && acceptJob(view, 'status')) return view;
         return current.requestId === view.requestId ? applyProgress(current, view) : current;
       });
     } finally {

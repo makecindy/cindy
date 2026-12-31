@@ -132,7 +132,7 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
         continue;
       }
       const catalog = plugin.pluginId ? input.catalog.get(plugin.pluginId) : undefined;
-      plugins.push({ ...base, state: 'ready', consent: catalog?.consent ?? null });
+      plugins.push({ ...base, state: 'ready', consent: catalog?.consent ?? null, version: catalog?.version ?? plugin.version });
       continue;
     }
     const catalog = plugin.pluginId ? input.catalog.get(plugin.pluginId) : undefined;

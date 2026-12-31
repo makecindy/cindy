@@ -196,7 +196,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
           ? ports.hasModelRegistry()
           : ports.hasModelRegistry === true,
         'tasks.hiddenTasks': true,
-        'tasks.pluginDefaultModel': false,
+        'tasks.pluginDefaultModel': isWritable() && ports.queries?.canPluginDefaultModel?.() === true,
         'card.liveSlots': true,
         'card.taskArchive': true,
         'card.copyLink': true,

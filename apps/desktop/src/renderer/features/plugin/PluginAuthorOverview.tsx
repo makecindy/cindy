@@ -2,14 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { ChevronRight, Info, Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { PluginAuthorMetric as Metric, PluginAuthorUsage } from '@cindy/plugin-protocol';
+import type { PluginMarketDetail } from '../../../shared/pluginMarket';
 import { Button } from '@/components/ui/button';
+import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { Tip } from '@/components/ui/tooltip';
 import { PluginShareButton } from './PluginShareButton';
 import { usePluginReviews } from './lib/usePluginReviews';
 
 const copy = 'settings.ghosts.contribution';
+const maxPreviewCandidates = 12;
+const singleColumnPreviewHeight = 240;
+const fallbackPreviewCount = 3;
+const maxLinesPerReview = 3;
 type Day = PluginAuthorUsage['days'][number];
-const reviewFilters = ['allRatings', 'currentRatings', 'lowRatings'] as const;
 
 function total(days: Day[], metric: Metric) {
   let sum = 0;
@@ -24,13 +29,10 @@ function total(days: Day[], metric: Metric) {
 export type AuthorPreferences = {
   pluginId: string;
   metric: Metric;
-  expanded: boolean;
-  filter?: typeof reviewFilters[number];
-  loadedReviews?: number;
 };
 
 function InstallationTrend({ ref, usage, publishedAt, version, preferences, change }: {
-  ref: Ref<HTMLElement>;
+  ref?: Ref<HTMLElement>;
   usage: PluginAuthorUsage;
   publishedAt?: string;
   version: string;
@@ -55,7 +57,7 @@ function InstallationTrend({ ref, usage, publishedAt, version, preferences, chan
   const published = days.findIndex(day => day.date === publishedAt?.slice(0, 10));
   const x = (i: number) => i * 100 / (days.length - 1);
   const y = (v: number) => 100 - v * 25 / step;
-  return <section ref={ref} className="flex min-h-0 min-w-0 flex-col">
+  return <section ref={ref} className="plugin-author-trend flex min-h-0 min-w-0 flex-col">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="inline-flex items-center gap-1.5 text-16 font-medium">
         {t(`${copy}.trend`)}
@@ -120,30 +122,37 @@ function InstallationTrend({ ref, usage, publishedAt, version, preferences, chan
   </section>;
 }
 
-function fitReviews(list: HTMLElement, trend: HTMLElement) {
-  const bottom = trend.getBoundingClientRect().bottom;
-  if (list.getBoundingClientRect().top >= bottom) return { count: list.childElementCount };
-
-  for (const [index, row] of Array.from(list.children).entries()) {
+function fitReviews(list: HTMLElement, budget: number) {
+  const rows = Array.from(list.children) as HTMLElement[];
+  if (!rows.length) return { count: 0 };
+  const listTop = list.getBoundingClientRect().top;
+  const firstRect = rows[0].getBoundingClientRect();
+  if (firstRect.height <= 0 || budget <= 0) {
+    return { count: Math.min(rows.length, fallbackPreviewCount) };
+  }
+  const bottom = listTop + budget;
+  for (const [index, row] of rows.entries()) {
     const overflow = row.getBoundingClientRect().bottom - bottom;
-    if (overflow <= 0) continue;
+    if (overflow <= 1) continue;
     const text = row.querySelector('p');
     if (text) {
       const available = text.getBoundingClientRect().height - overflow;
-      const lines = Math.floor(available / parseFloat(getComputedStyle(text).lineHeight));
-      if (lines > 0) return { count: index + 1, lines };
+      const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 22;
+      const lines = Math.min(maxLinesPerReview, Math.floor((available + 1) / lineHeight));
+      if (lines >= 1) return { count: index + 1, lines };
     }
-    return { count: index };
+    return index === 0 ? { count: 1, lines: 1 } : { count: index };
   }
-  return { count: list.childElementCount };
+  return { count: rows.length };
 }
 
-export function PluginAuthorOverview({ pluginId, publishedAt, version, refresh, preferences, onChange, onViewReviews, versionKeys, onVersion }: {
+export function PluginAuthorOverview({ pluginId, published, version, refresh, preferences, hasFeedback = false, onChange, onViewReviews, versionKeys, onVersion }: {
   pluginId: string;
-  publishedAt?: string;
+  published?: PluginMarketDetail | null;
   version: string;
   refresh: string;
   preferences?: AuthorPreferences;
+  hasFeedback?: boolean;
   onChange: (next: AuthorPreferences) => void;
   onViewReviews?: () => void;
   versionKeys: ReadonlyMap<string, string>;
@@ -153,10 +162,9 @@ export function PluginAuthorOverview({ pluginId, publishedAt, version, refresh, 
   const [usage, setUsage] = useState<PluginAuthorUsage | 'failed' | null>(null);
   const [retry, setRetry] = useState(0);
   const [view, setView] = useState<AuthorPreferences>(preferences?.pluginId === pluginId ? preferences
-    : { pluginId, metric: 'installs', expanded: false });
+    : { pluginId, metric: 'installs' });
   const change = (next: Partial<AuthorPreferences>) => {
     const value = { ...view, ...next };
-    if (!value.expanded && (value.filter ?? 'allRatings') === 'allRatings') delete value.loadedReviews;
     setView(value);
     onChange(value);
   };
@@ -167,118 +175,115 @@ export function PluginAuthorOverview({ pluginId, publishedAt, version, refresh, 
     }).catch(() => { if (current) setUsage('failed'); });
     return () => { current = false; };
   }, [pluginId, refresh, retry]);
-  const reviews = usePluginReviews({ pluginId }, { includePublic: true, includeMine: false, initialTextOnly: false, refreshKey: refresh });
-  const { page, summary, loadMore, loadingMore, pageError } = reviews;
-  const filter = view.filter ?? 'allRatings';
-  const items = (page?.items ?? []).filter(item => filter === 'currentRatings' ? item.version === version
-    : filter === 'lowRatings' ? item.stars <= 2 : true);
-  const distribution = page?.summary.distribution;
-  const more = Boolean(page?.nextCursor) && (filter !== 'lowRatings' || !distribution ||
-    items.length < distribution[1] + distribution[2]);
-  const seeking = filter !== 'allRatings' && !items.length && more;
-  const loaded = page?.items.length ?? 0;
-  const rememberDepth = view.expanded || filter !== 'allRatings';
-  const restoring = more && loaded < (view.loadedReviews ?? 0);
+  const reviews = usePluginReviews({ pluginId }, { includePublic: true, includeMine: false, initialTextOnly: true, refreshKey: refresh });
+  const { page, summary, textOnly, setTextOnly } = reviews;
+  const fallbackToAll = Boolean(!reviews.error && textOnly && page && !page.items.length && summary?.count);
   useEffect(() => {
-    if (rememberDepth && loaded > (view.loadedReviews ?? 0)) change({ loadedReviews: loaded });
-  }, [rememberDepth, loaded]);
-  const [searchedNextPage, setSearchedNextPage] = useState(false);
-  useEffect(() => { setSearchedNextPage(false); }, [filter, version, refresh]);
-  useEffect(() => {
-    if ((!restoring && (!seeking || searchedNextPage)) || loadingMore || pageError) return;
-    setSearchedNextPage(true);
-    void loadMore();
-  }, [seeking, restoring, searchedNextPage, loadMore, loadingMore, pageError]);
+    if (fallbackToAll) setTextOnly(false);
+  }, [fallbackToAll, setTextOnly]);
+  const allItems = page?.items ?? [];
+  const candidates = [...allItems.filter(item => item.text.trim()), ...allItems.filter(item => !item.text.trim())].slice(0, maxPreviewCandidates);
+  const more = Boolean(page?.nextCursor);
+  const loading = !page || fallbackToAll;
+  const showFooter = Boolean(onViewReviews && ((!loading && (candidates.length > 0 || more)) || hasFeedback));
   const trend = useRef<HTMLElement>(null);
-  const heading = useRef<HTMLDivElement>(null);
+  const section = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const footer = useRef<HTMLDivElement>(null);
+  const lastObserved = useRef({ width: -1, height: -1 });
   const [preview, setPreview] = useState<ReturnType<typeof fitReviews>>();
   useLayoutEffect(() => {
-    const reset = () => setPreview(undefined);
-    reset();
-    if (view.expanded || !trend.current || !heading.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(reset);
-    observer.observe(trend.current);
-    observer.observe(heading.current);
+    setPreview(undefined);
+    if (!section.current || typeof ResizeObserver === 'undefined') return;
+    lastObserved.current = {
+      width: Math.round(section.current.getBoundingClientRect().width),
+      height: Math.round(trend.current?.getBoundingClientRect().height ?? -1),
+    };
+    const observer = new ResizeObserver(() => {
+      const width = Math.round(section.current?.getBoundingClientRect().width ?? -1);
+      const height = Math.round(trend.current?.getBoundingClientRect().height ?? -1);
+      if (width === lastObserved.current.width && height === lastObserved.current.height) return;
+      lastObserved.current = { width, height };
+      setPreview(undefined);
+    });
+    observer.observe(section.current);
+    if (trend.current) observer.observe(trend.current);
     return () => observer.disconnect();
-  }, [usage, page, filter, view.expanded, versionKeys, i18n.language]);
+  }, [usage, page, showFooter, versionKeys, i18n.language]);
   useLayoutEffect(() => {
-    if (!view.expanded && !preview && trend.current && list.current) {
-      setPreview(fitReviews(list.current, trend.current));
-    }
+    if (preview !== undefined || !list.current || !candidates.length) return;
+    const trendRect = trend.current?.getBoundingClientRect();
+    const sectionRect = section.current?.getBoundingClientRect();
+    const listRect = list.current.getBoundingClientRect();
+    const sideBySide = Boolean(trendRect && sectionRect && trendRect.height > 0 && Math.abs(trendRect.top - sectionRect.top) < 8);
+    const footerSpace = footer.current ? footer.current.getBoundingClientRect().height + 8 : 0;
+    const budget = sideBySide && trendRect
+      ? Math.max(0, trendRect.bottom - listRect.top - footerSpace)
+      : singleColumnPreviewHeight;
+    setPreview(fitReviews(list.current, budget));
   });
-  const displayed = view.expanded ? items : items.slice(0, preview?.count);
-  const canExpand = Boolean((usage && !preview) || displayed.length < items.length || preview?.lines || more);
-  const openAll = filter === 'allRatings' && !view.expanded && summary?.count ? onViewReviews : undefined;
+  const items = preview ? candidates.slice(0, preview.count) : candidates;
   return <div className="plugin-author-overview">
-    {usage === 'failed' ? <section ref={trend} className="flex min-w-0 flex-col">
+    {usage === 'failed' ? <section ref={trend} className="plugin-author-trend flex min-w-0 flex-col">
       <h2 className="text-16 font-medium">{t(`${copy}.trend`)}</h2>
       <div className="flex flex-1 flex-col items-center justify-center gap-3">
         <p role="status" className="text-13 text-[var(--text-secondary)]">{t(`${copy}.statsUnavailable`)}</p>
         <Button size="sm" variant="secondary" onClick={() => setRetry(value => value + 1)}>{t('settings.ghosts.remote.retry')}</Button>
       </div>
-    </section> : usage ? <InstallationTrend ref={trend} usage={usage} publishedAt={publishedAt} version={version} preferences={view} change={change} /> : null}
-    <section className="flex min-h-0 min-w-0 flex-col">
-      <div ref={heading} className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+    </section> : usage ? <InstallationTrend ref={trend} usage={usage} publishedAt={published?.publishedAt} version={version} preferences={view} change={change} /> : null}
+    <section ref={section} className="flex min-h-0 min-w-0 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-16 font-medium">
           {t(`${copy}.feedback`)}
           {summary?.average != null && summary.count > 0 ? <span className="inline-flex items-center gap-1 text-14 text-[var(--text-secondary)]">
             <Star size={14} fill="currentColor" />{summary.average.toFixed(1)}
           </span> : null}
         </h2>
-        {openAll || (items.length > 0 && (view.expanded || canExpand)) ? <button type="button" aria-expanded={openAll ? undefined : view.expanded}
-          className="inline-flex items-center gap-1 rounded text-13 text-[var(--text-secondary)]"
-          onClick={openAll ?? (() => change({ expanded: !view.expanded }))}>
-          {view.expanded ? t('settings.ghosts.detail.descriptionCollapse')
-            : filter === 'allRatings' ? t('settings.ghosts.reviews.all') : t('settings.ghosts.detail.descriptionExpand')}
-          {summary && filter === 'allRatings' ? ` (${summary.count})` : ''}<ChevronRight size={14} />
-        </button> : summary?.count && filter === 'allRatings' ? <span className="text-13 text-[var(--text-secondary)]">
+        {summary?.count ? <span className="text-13 tabular-nums text-[var(--text-secondary)]">
           {t('settings.ghosts.reviews.count', { count: summary.count })}
         </span> : null}
-        {summary?.count ? <div className="mt-1 flex w-full flex-wrap gap-1 text-13">
-          {reviewFilters.map(key => <button type="button" key={key} aria-pressed={filter === key}
-            onClick={() => change({ filter: key, expanded: false })}
-            className="rounded-lg px-2.5 py-1 text-[var(--text-secondary)] aria-pressed:bg-[var(--surface-chip)] aria-pressed:text-[var(--text-primary)]">
-            {t(`${copy}.${key}`, { release: version })}
-          </button>)}
-        </div> : null}
       </div>
       {reviews.error ? <Button variant="secondary" size="sm" className="mt-4 self-start" onClick={reviews.retry}>{t('settings.ghosts.remote.retry')}</Button>
-        : !page || (seeking && loadingMore) ? <p role="status" className="mt-5 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.loading')}</p>
-          : seeking ? null
-          : !items.length && summary?.count ? <p role="status" className="mt-5 text-13 text-[var(--text-secondary)]">
-            {t(`${copy}.noMatchingReviews`)}
-          </p>
+        : loading ? <p role="status" className="mt-5 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.loading')}</p>
           : !items.length ? <div className="mt-5 grid justify-items-start gap-3 text-14 text-[var(--text-secondary)]">
             {t('settings.ghosts.reviews.noPublicReviews')}
-            <PluginShareButton pluginId={pluginId} label={t(`${copy}.invite`)} />
-          </div> : null}
-      <div key={view.expanded ? 'expanded' : filter} className="plugin-author-reviews min-h-0 overflow-y-auto" ref={list}>
-        {displayed.map((review, index) => {
-          const key = versionKeys.get(review.version);
-          const lines = !view.expanded && index === displayed.length - 1 ? preview?.lines : undefined;
-          return <div key={review.id} className={`flex flex-col items-start text-[var(--text-secondary)] ${view.expanded ? 'gap-2 pt-4' : 'gap-1 pt-3'}`}>
-            <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 text-12 text-[var(--text-tertiary)]">
-              {review.isMine ? <span className="text-[var(--text-secondary)]">{t('settings.ghosts.reviews.mine')}</span> : null}
-              <span className="flex gap-0.5 text-[var(--text-secondary)]" role="img"
-                aria-label={t('settings.ghosts.reviews.stars', { count: review.stars })}>
-                {[1, 2, 3, 4, 5].map(n => <Star key={n} size={13} fill={n <= review.stars ? 'currentColor' : 'none'} aria-hidden />)}
-              </span>
-              <span className="break-all">v{review.version}</span>
-              <time className="ms-auto" dateTime={review.updatedAt}>{new Date(review.updatedAt).toLocaleDateString(i18n.language)}</time>
-            </div>
-            {lines ? <button type="button" title={t('settings.ghosts.detail.descriptionExpand')} onClick={() => change({ expanded: true })}
-              className="w-full text-start text-14 leading-relaxed">
-              <span dir="auto" className="line-clamp-1 whitespace-pre-wrap [overflow-wrap:anywhere]" style={{ WebkitLineClamp: lines }}>{review.text}</span>
-            </button> : review.text.trim() ? <p dir="auto" className="max-w-full select-text whitespace-pre-wrap text-14 leading-relaxed [overflow-wrap:anywhere]">{review.text}</p> : null}
-            {key ? <button type="button" className="inline-flex items-center gap-1 rounded text-12" onClick={() => onVersion(key)}>
-              {t(`${copy}.viewChanges`)}<ChevronRight size={12} />
-            </button> : null}
-          </div>;
-        })}
-      </div>
-      {more && (view.expanded || (seeking && !loadingMore)) ? <Button size="sm" variant="secondary" className="mt-4 self-start" loading={loadingMore}
-        onClick={() => void loadMore()}>{t(pageError ? 'settings.ghosts.remote.retry' : `${copy}.loadMore`)}</Button> : null}
+            {!summary?.count ? <PluginShareButton pluginId={pluginId} label={t(`${copy}.invite`)} /> : null}
+          </div> : <div ref={list} className="plugin-author-reviews mt-2 min-h-0 min-w-0 overflow-hidden divide-y divide-[var(--border-default)]">
+            {items.map((review, index) => {
+              const key = review.version && versionKeys.get(review.version);
+              const lines = preview?.lines && index === items.length - 1 ? preview.lines : undefined;
+              return <div key={review.id} className="py-2.5 text-[var(--text-secondary)]">
+                <div className="flex min-w-0 items-center gap-2 text-12">
+                  {review.isMine ? <span>{t('settings.ghosts.reviews.mine')}</span> : null}
+                  <span className="flex shrink-0 gap-0.5" role="img"
+                    data-five-stars={review.stars === 5 || undefined}
+                    aria-label={t('settings.ghosts.reviews.stars', { count: review.stars })}>
+                    {[1, 2, 3, 4, 5].map(n => <span key={n} className="plugin-review-glyph" data-filled={n <= (review.stars ?? 0) || undefined}>
+                      <Star className="plugin-review-star-icon" size={12} fill={n <= (review.stars ?? 0) ? 'currentColor' : 'none'} strokeWidth={1.7} aria-hidden="true" />
+                    </span>)}
+                  </span>
+                  {review.version ? <span className="truncate">v{review.version}</span> : null}
+                  {key ? <button type="button" className="truncate hover:text-[var(--text-primary)]" onClick={() => onVersion(key)}>
+                    {t(`${copy}.viewChanges`)}
+                  </button> : null}
+                  <time className="ms-auto shrink-0" dateTime={review.updatedAt}>{new Date(review.updatedAt).toLocaleDateString(i18n.language)}</time>
+                </div>
+                {review.text.trim() ? <p dir="auto"
+                  className="mt-1 line-clamp-3 select-text whitespace-pre-wrap text-14 leading-relaxed text-[var(--text-primary)] [overflow-wrap:anywhere]"
+                  style={lines ? { WebkitLineClamp: lines } : undefined}>
+                  {review.text}
+                </p> : null}
+              </div>;
+            })}
+          </div>}
+      {showFooter ? <div ref={footer} className={items.length ? 'mt-2 shrink-0' : 'mt-4 shrink-0'}>
+        <button type="button" onClick={onViewReviews}
+          className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[color-mix(in_srgb,var(--surface-chip)_60%,transparent)] px-3 text-13 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
+          {hasFeedback ? <AttentionDot tone="done" /> : null}
+          <span>{t('settings.ghosts.reviews.viewMore')}</span>
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+      </div> : null}
     </section>
   </div>;
 }

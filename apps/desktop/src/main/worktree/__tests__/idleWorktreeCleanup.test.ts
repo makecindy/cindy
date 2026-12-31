@@ -60,6 +60,7 @@ afterAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
   _resetRepositoryCheckWarningsForTest();
   invalidateWorktreeSizeCache();
   _setWorktreeAutoCleanupPolicyStoreForTest(makeMemoryPolicyStore());
@@ -70,6 +71,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   _setWorktreeAutoCleanupPolicyStoreForTest(null);
   worktreeStore._setStoreForTests(null);
 });

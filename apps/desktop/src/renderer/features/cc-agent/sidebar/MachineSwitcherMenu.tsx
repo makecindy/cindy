@@ -52,11 +52,7 @@ function fallbackLocalPlatform(): string | null {
   return null;
 }
 
-export function MachineSwitcherMenu(): ReactNode {
-  const { t } = useTranslation();
-  const navigate = useNavigate();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const { devices, selectedDeviceId, select, toggle } = useMachineSwitcher();
+function useMachineIdentities() {
   const deviceDirectory = useDeviceLinkDeviceList() ?? [];
   const selfDevice = deviceDirectory.find((device) => device.isSelf);
   const deviceDirectoryById = new Map(
@@ -73,9 +69,45 @@ export function MachineSwitcherMenu(): ReactNode {
     };
   };
   const localIdentity = selfDevice ? identityOf(selfDevice.deviceId, '') : undefined;
+  return { selfDevice, deviceDirectoryById, identityOf, localIdentity };
+}
+
+export function useMachineScopeTitle() {
+  const { t } = useTranslation();
+  const { devices, selectedDeviceId } = useMachineSwitcher();
+  const { identityOf, localIdentity } = useMachineIdentities();
+  const remoteSessionBootstrapLoading = useRemoteSessionBootstrapLoading(selectedDeviceId);
+  const triggerLabel = t('ccAgent.sidebar.machineSwitcher.menuTrigger');
+  let triggerText = t('ccAgent.sidebar.allSessions');
+  let triggerIdentity: ReturnType<typeof identityOf> | undefined;
+  if (devices.length > 0 && selectedDeviceId !== MACHINE_ALL) {
+    if (selectedDeviceId.length === 1) {
+      const only = selectedDeviceId[0];
+      if (only === MACHINE_LOCAL) {
+        triggerText = t('ccAgent.sidebar.scopeLocalSessions');
+        triggerIdentity = localIdentity;
+      } else {
+        triggerIdentity = identityOf(only, devices.find((device) => device.deviceId === only)?.name ?? triggerLabel);
+        triggerText = triggerIdentity.name;
+      }
+    } else {
+      triggerText = t('ccAgent.sidebar.machineSwitcher.selectedCount', {
+        count: selectedDeviceId.length,
+      });
+    }
+  }
+  const ariaLabel = `${triggerLabel}: ${[triggerText, triggerIdentity?.suffix, triggerIdentity?.development ? 'DEV' : undefined].filter(Boolean).join(' · ')}`;
+  return { triggerText, triggerIdentity, ariaLabel, remoteSessionBootstrapLoading };
+}
+
+export function MachineMenuItems({ onClose }: { onClose: () => void }): ReactNode {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const { devices, selectedDeviceId, select, toggle } = useMachineSwitcher();
+  const { selfDevice, deviceDirectoryById, identityOf, localIdentity } = useMachineIdentities();
   const showDeviceList = devices.length > 0;
   useEffect(() => {
-    if (!menuOpen || !showDeviceList) return;
+    if (!showDeviceList) return;
     const read = window.electronAPI?.deviceLink?.cloudComputerList;
     if (typeof read !== 'function') return;
     const owner = getDataOwnerGeneration();
@@ -94,8 +126,7 @@ export function MachineSwitcherMenu(): ReactNode {
       .catch(() => {
         warmedCloudListOwners.delete(ownerKey);
       });
-  }, [menuOpen, showDeviceList]);
-  const remoteSessionBootstrapLoading = useRemoteSessionBootstrapLoading(selectedDeviceId);
+  }, [showDeviceList]);
   const { navigateToView } = useActiveMainView();
   const docBrowseMatch = useMatch('/cc-agent/files/:sessionId');
   const ensureConversationListVisible = () => {
@@ -115,9 +146,8 @@ export function MachineSwitcherMenu(): ReactNode {
     ensureConversationListVisible();
   };
 
-  const triggerLabel = t('ccAgent.sidebar.machineSwitcher.menuTrigger');
   const openRemoteDesktopForDevice = (deviceId: string, name: string) => {
-    setMenuOpen(false);
+    onClose();
     void window.electronAPI
       .openRemoteDesktop({ deviceId, name })
       .catch(() => toast.error(t('remoteDesktop.connectionError')));
@@ -134,31 +164,106 @@ export function MachineSwitcherMenu(): ReactNode {
     </DropdownMenuItem>
   );
 
-  let triggerText = t('ccAgent.sidebar.allSessions');
-  let triggerIdentity: ReturnType<typeof identityOf> | undefined;
-  if (showDeviceList && selectedDeviceId !== MACHINE_ALL) {
-    if (selectedDeviceId.length === 1) {
-      const only = selectedDeviceId[0];
-      if (only === MACHINE_LOCAL) {
-        triggerText = t('ccAgent.sidebar.scopeLocalSessions');
-        triggerIdentity = localIdentity;
-      } else {
-        triggerIdentity = identityOf(only, devices.find((device) => device.deviceId === only)?.name ?? triggerLabel);
-        triggerText = triggerIdentity.name;
-      }
-    } else {
-      triggerText = t('ccAgent.sidebar.machineSwitcher.selectedCount', {
-        count: selectedDeviceId.length,
-      });
-    }
-  }
+  return (
+    <>
+      {showDeviceList ? (
+        <>
+          <MachineMenuItem
+            label={t('ccAgent.sidebar.machineSwitcher.allMachines')}
+            selected={selectedDeviceId === MACHINE_ALL}
+            onSelect={() => applySelect(MACHINE_ALL)}
+          />
+          <MachineMenuItem
+            icon={
+              <DeviceIcon
+                deviceId={selfDevice?.deviceId}
+                platform={selfDevice?.platform ?? fallbackLocalPlatform()}
+                isMobile={false}
+                modelLabel={selfDevice?.deviceInfo?.modelLabel}
+                osVersion={selfDevice?.deviceInfo?.osVersion}
+                name={selfDevice?.selfName || selfDevice?.name}
+                app={selfDevice?.app}
+                size={14}
+              />
+            }
+            label={t('ccAgent.sidebar.machineSwitcher.localMachine')}
+            suffix={localIdentity?.suffix}
+            development={localIdentity?.development}
+            selected={isMachineSelected(selectedDeviceId, MACHINE_LOCAL)}
+            onSelect={() => applySelect([MACHINE_LOCAL])}
+            onToggle={() => applyToggle(MACHINE_LOCAL)}
+          />
+          {devices.map((device) => {
+            const rejected = device.status === 'rejected';
+            const connecting = device.status === 'connecting';
+            const directoryDevice = deviceDirectoryById.get(device.deviceId);
+            const identity = identityOf(device.deviceId, device.name);
+            const isMobile = isMobilePlatform(directoryDevice?.platform ?? null);
+            const canOpenRemoteDesktop =
+              !rejected &&
+              Boolean(directoryDevice) &&
+              !directoryDevice!.isSelf &&
+              !isMobile &&
+              directoryDevice!.online &&
+              directoryDevice!.remoteControlEnabled &&
+              directoryDevice!.controlEnabled &&
+              directoryDevice!.remoteDesktopEnabled !== false;
+            return (
+              <MachineMenuItem
+                key={device.deviceId}
+                icon={
+                  <DeviceIcon
+                    deviceId={device.deviceId}
+                    platform={directoryDevice?.platform ?? null}
+                    isMobile={isMobile}
+                    modelLabel={directoryDevice?.deviceInfo?.modelLabel}
+                    osVersion={directoryDevice?.deviceInfo?.osVersion}
+                    name={device.name}
+                    app={directoryDevice?.app}
+                    size={14}
+                  />
+                }
+                label={identity.name}
+                suffix={identity.suffix}
+                development={identity.development}
+                selected={isMachineSelected(selectedDeviceId, device.deviceId)}
+                shimmer={connecting}
+                rejected={rejected}
+                onSelect={
+                  rejected
+                    ? () => toast.warning(t('settings.remoteControl.accessRevokedByPeer'))
+                    : () => applySelect([device.deviceId])
+                }
+                onToggle={rejected ? undefined : () => applyToggle(device.deviceId)}
+                onOpenRemoteDesktop={
+                  canOpenRemoteDesktop
+                    ? () => openRemoteDesktopForDevice(
+                        device.deviceId,
+                        formatDeviceInstanceName(identity.name, identity.suffix, identity.development),
+                      )
+                    : undefined
+                }
+              />
+            );
+          })}
+          <DropdownMenuSeparator />
+        </>
+      ) : null}
+      {settingsItems}
+    </>
+  );
+}
 
+export function MachineSwitcherMenu(): ReactNode {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const { triggerText, triggerIdentity, ariaLabel, remoteSessionBootstrapLoading } =
+    useMachineScopeTitle();
   return (
     <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          aria-label={`${triggerLabel}: ${[triggerText, triggerIdentity?.suffix, triggerIdentity?.development ? 'DEV' : undefined].filter(Boolean).join(' · ')}`}
+          aria-label={ariaLabel}
           aria-busy={remoteSessionBootstrapLoading}
           className={cn(
             'flex min-w-0 items-center gap-1 focus:outline-none',
@@ -184,90 +289,7 @@ export function MachineSwitcherMenu(): ReactNode {
         sideOffset={4}
         className="min-w-48 max-w-[340px]"
       >
-        {showDeviceList ? (
-          <>
-            <MachineMenuItem
-              label={t('ccAgent.sidebar.machineSwitcher.allMachines')}
-              selected={selectedDeviceId === MACHINE_ALL}
-              onSelect={() => applySelect(MACHINE_ALL)}
-            />
-            <MachineMenuItem
-              icon={
-                <DeviceIcon
-                  deviceId={selfDevice?.deviceId}
-                  platform={selfDevice?.platform ?? fallbackLocalPlatform()}
-                  isMobile={false}
-                  modelLabel={selfDevice?.deviceInfo?.modelLabel}
-                  osVersion={selfDevice?.deviceInfo?.osVersion}
-                  name={selfDevice?.selfName || selfDevice?.name}
-                  app={selfDevice?.app}
-                  size={14}
-                />
-              }
-              label={t('ccAgent.sidebar.machineSwitcher.localMachine')}
-              suffix={localIdentity?.suffix}
-              development={localIdentity?.development}
-              selected={isMachineSelected(selectedDeviceId, MACHINE_LOCAL)}
-              onSelect={() => applySelect([MACHINE_LOCAL])}
-              onToggle={() => applyToggle(MACHINE_LOCAL)}
-            />
-            {devices.map((device) => {
-              const rejected = device.status === 'rejected';
-              const connecting = device.status === 'connecting';
-              const directoryDevice = deviceDirectoryById.get(device.deviceId);
-              const identity = identityOf(device.deviceId, device.name);
-              const isMobile = isMobilePlatform(directoryDevice?.platform ?? null);
-              const canOpenRemoteDesktop =
-                !rejected &&
-                Boolean(directoryDevice) &&
-                !directoryDevice!.isSelf &&
-                !isMobile &&
-                directoryDevice!.online &&
-                directoryDevice!.remoteControlEnabled &&
-                directoryDevice!.controlEnabled &&
-                directoryDevice!.remoteDesktopEnabled !== false;
-              return (
-                <MachineMenuItem
-                  key={device.deviceId}
-                  icon={
-                    <DeviceIcon
-                      deviceId={device.deviceId}
-                      platform={directoryDevice?.platform ?? null}
-                      isMobile={isMobile}
-                      modelLabel={directoryDevice?.deviceInfo?.modelLabel}
-                      osVersion={directoryDevice?.deviceInfo?.osVersion}
-                      name={device.name}
-                      app={directoryDevice?.app}
-                      size={14}
-                    />
-                  }
-                  label={identity.name}
-                  suffix={identity.suffix}
-                  development={identity.development}
-                  selected={isMachineSelected(selectedDeviceId, device.deviceId)}
-                  shimmer={connecting}
-                  rejected={rejected}
-                  onSelect={
-                    rejected
-                      ? () => toast.warning(t('settings.remoteControl.accessRevokedByPeer'))
-                      : () => applySelect([device.deviceId])
-                  }
-                  onToggle={rejected ? undefined : () => applyToggle(device.deviceId)}
-                  onOpenRemoteDesktop={
-                    canOpenRemoteDesktop
-                      ? () => openRemoteDesktopForDevice(
-                          device.deviceId,
-                          formatDeviceInstanceName(identity.name, identity.suffix, identity.development),
-                        )
-                      : undefined
-                  }
-                />
-              );
-            })}
-            <DropdownMenuSeparator />
-          </>
-        ) : null}
-        {settingsItems}
+        <MachineMenuItems onClose={() => setMenuOpen(false)} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

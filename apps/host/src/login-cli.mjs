@@ -1,7 +1,8 @@
 import {initializeCloudHostAccess,readCloudGuest,cloudGuestAuthorization,cloudGuestSaved,markCloudGuestSaved} from '@cindy/auth-client/linux-cloud';
 import { readHostProcessStatus } from './control.mjs';
-import { getOrCreateHostDeviceId, readSessionDeviceId } from './auth/device-identity.mjs';
+import { hasAdoptedDesktopProfileMarker, readSessionDeviceId, resolveAdoptedOrHostDeviceId } from './auth/device-identity.mjs';
 
+import { createRequire } from 'node:module';
 import { Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -17,12 +18,12 @@ import { hostPackageRegion } from './auth/region-policy.ts';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import {
   applyLoginCredentialsToVault,
-  readAuthAccountVaultFromStore,
-  writeAuthAccountVaultToStore,
 } from '../../desktop/src/main/authAccountVaultCore.ts';
+import { prepareExplicitLoginRecovery } from './auth/unreadable-login-recovery.ts';
 import { isGhostSkillProjectionBoundaryStableForOwner, readGhostSkillProjectionBoundaryState, withGhostSkillProjectionOwnerCommit } from '../../desktop/src/main/authBoundaryQuarantine.ts';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.ts';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.ts';
+import { resolveRuntimeDeviceId } from '../../desktop/src/main/deviceId.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { createDesktopScanner } from './agent/profile-coexistence.ts';
 import { allowSkillProjectionOwnerCommit, commitLoginSessionAndOwner } from './agent/skill-projection-owner.ts';
@@ -56,11 +57,11 @@ import { hostAuthFetch } from './auth-fetch.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 
 
-function openInSystemBrowser(url) {
-  const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+export function openInSystemBrowser(url, { platform = process.platform, spawnProcess = spawn } = {}) {
+  const command = platform === 'darwin' ? 'open' : platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
+  const args = platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+    const child = spawnProcess(command, args, { detached: true, stdio: 'ignore' });
     child.once('error', reject);
     child.once('spawn', () => {
       child.unref();
@@ -80,26 +81,42 @@ export class LoginMethodRequiredError extends Error {
   }
 }
 
-async function readSecret(io, label) {
+function isInteractive(io) {
+  return Boolean((io.stdin ?? process.stdin).isTTY && (io.stdoutStream ?? process.stdout).isTTY);
+}
+
+async function readSecret(io, label, { signal, allowEmpty = false, cancelMessage = 'Phone sign-in cancelled. Run login again to retry.' } = {}) {
   const input = io.stdin ?? process.stdin;
   const output = io.stdoutStream ?? process.stdout;
-  if (!input.isTTY || !output.isTTY) throw new Error('Run phone login in an interactive terminal.');
+  if (!isInteractive(io)) throw new Error('Run phone login in an interactive terminal.');
   const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
   const terminal = createInterface({ input, output: silent, terminal: true, historySize: 0 });
   const controller = new AbortController();
-  const cancelled = new Error('Phone sign-in cancelled. Run login again to retry.');
-  terminal.once('close', () => controller.abort());
+  const cancelled = new Error(cancelMessage);
+  const stop = () => controller.abort();
+  terminal.once('close', stop);
+  signal?.addEventListener('abort', stop, { once: true });
   try {
     output.write(`${label} (hidden): `);
     const answer = (await terminal.question('', { signal: controller.signal })).trim();
-    if (answer) return answer;
+    if (answer || allowEmpty) return answer;
   } catch {
+    if (signal?.aborted) return null;
     throw cancelled;
   } finally {
+    signal?.removeEventListener('abort', stop);
     terminal.close();
     output.write('\n');
   }
   throw cancelled;
+}
+
+async function readCallbackAddress(io, signal) {
+  while (!signal.aborted) {
+    const answer = await readSecret(io, 'Browser address', { signal, allowEmpty: true, cancelMessage: 'Sign-in cancelled. Run login again to retry.' });
+    if (answer !== '') return answer;
+  }
+  return null;
 }
 
 async function choosePersonalLoginMethod(methods, io, out) {
@@ -177,7 +194,16 @@ export async function runLoginCommand(argv, io = {}) {
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   });
 
-  const deviceId = getOrCreateHostDeviceId(userDataDir);
+  const adopted = hasAdoptedDesktopProfileMarker(userDataDir);
+  const deviceId = resolveAdoptedOrHostDeviceId(
+    userDataDir,
+    () => resolveRuntimeDeviceId(
+      deps.machineIdSync ?? createRequire(import.meta.url)('node-machine-id').machineIdSync,
+      '',
+      userDataDir,
+    ),
+    adopted,
+  );
   const createRealm = (region) => {
     const endpoints = readAuthEndpoints(region);
     const options = {
@@ -265,33 +291,50 @@ export async function runLoginCommand(argv, io = {}) {
       }
       const stable = readGhostSkillProjectionBoundaryState();
       const previousOwnerId = stable?.phase === 'stable' ? stable.ownerId : discoverHostOwner(userDataDir).ownerId;
+      let recovery = null;
       await commitLoginSessionAndOwner({
         userDataDir, record, nextOwnerId: membership.id, store, sessionKey: AUTH_SESSION_KEY, previousOwnerId,
+        skipPreviousSessionRead: true,
         withVaultLock: (task) => withCrossProcessLock(path.join(userDataDir, AUTH_ACCOUNT_VAULT_LOCK_FILE),
           { label: 'auth-account-vault', waitMs: 5000 }, async (lock) => {
             if (!lock.held) throw new Error('Saved account credentials are busy; retry cindy-host login');
             return task();
           }),
-        writeVault: pair ? () => {
-          const vault = readAuthAccountVaultFromStore(store, { recoverInvalidForExplicitLogin: true });
-          applyLoginCredentialsToVault(vault, {
-            pair,
-            realm: region,
-            passportId: pair.membership?.passportId,
-            accountRefreshToken: pair.accountRefreshToken,
-            memberships: [pair.membership],
-            restoreLoggedOutAccount: true,
-          });
-          return writeAuthAccountVaultToStore(store, vault);
-        } : undefined,
+        writeVault: () => {
+          recovery = prepareExplicitLoginRecovery(store);
+          if (pair) {
+            try {
+              applyLoginCredentialsToVault(recovery.baseVault, {
+                pair,
+                realm: region,
+                passportId: pair.membership?.passportId,
+                accountRefreshToken: pair.accountRefreshToken,
+                memberships: [pair.membership],
+                restoreLoggedOutAccount: true,
+              });
+              recovery.replaceVaultAndTombstones(recovery.baseVault);
+            } catch (error) {
+              recovery.rollback();
+              recovery = null;
+              throw error;
+            }
+          }
+          return () => {
+            recovery?.rollback();
+            recovery = null;
+          };
+        },
         commitOwner: (options) => withGhostSkillProjectionOwnerCommit(options),
       });
+      recovery?.finalizeSuccess();
     },
     authApiBaseUrl: endpoints.authApiBaseUrl,
     readSecret: label => readSecret(io, label),
     showChallenge: url => out(`Open this link on a device with a browser. After verification, paste the full address here, including #cindy-captcha=. Keep it private.\n${url}`),
-    hostedCallbackUrl: endpoints.authDesktopCallbackUrl,
-    openBrowser: async (url) => {
+    readCallbackAddress: noOpen && isInteractive(io)
+      ? signal => readCallbackAddress(io, signal)
+      : undefined,
+    openBrowser: async (url, { port }) => {
       out(organization
         ? noOpen
           ? 'Open the following Cindy login page on a device with a browser.'
@@ -300,6 +343,14 @@ export async function runLoginCommand(argv, io = {}) {
           ? 'Complete verification in your browser. Open the Cindy sign-in link below on a device with a browser.'
           : 'Complete verification in your browser. Opening the Cindy sign-in page…');
       out(`If it does not open, visit:\n${url}`);
+      if (!noOpen) out('To use a browser on another device, run login again with --no-open.');
+      else if (isInteractive(io)) {
+        out(`If that browser is on another device, its last page will not load. Copy the full address (it starts with http://127.0.0.1:${port}/) and paste it here within 60 seconds.`
+          + '\nPaste it only into this terminal. Never send it to anyone: it signs in to your account.');
+      } else {
+        out(`The browser returns to 127.0.0.1:${port} on this computer. To use a browser on another device, run login in an interactive terminal, `
+          + `or forward the port first: ssh -L ${port}:127.0.0.1:${port} <this computer>`);
+      }
       if (!noOpen) {
         try { await openInSystemBrowser(url); }
         catch { err('The browser could not open automatically. Open the link above; login is still waiting.'); }
