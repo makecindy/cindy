@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { samePersistedIdentity } from '../restartStableIdentityCore.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 
@@ -33,7 +34,7 @@ export function readModelVisibilityAdoption(target: string): 'adopted' | 'absent
     if (!bytes) return 'pending';
     const marker = JSON.parse(bytes.toString('utf8'));
     if (marker?.version !== 1 || typeof marker.identity !== 'string') return 'pending';
-    return marker.identity === identity(target) ? 'adopted' : 'absent';
+    return samePersistedIdentity(identity(target), marker.identity, { expectedParts: 3, requirePositiveBirthtimeIndex: 2 }) ? 'adopted' : 'absent';
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'pending';
     return fs.existsSync(`${target}${SUFFIX}.bak`) ? 'pending' : 'absent';
@@ -45,7 +46,8 @@ export function readPublishedProviderKeyBatch(target: string): string | null {
     const bytes = readBoundedFileNoFollowSync(target + SUFFIX, 1024);
     const marker = bytes && JSON.parse(bytes.toString('utf8'));
     if (marker?.version === 1 && typeof marker.providerKeyBatch === 'string' &&
-        /^[0-9a-f-]{36}$/.test(marker.providerKeyBatch) && marker.identity === identity(target)) {
+        /^[0-9a-f-]{36}$/.test(marker.providerKeyBatch) &&
+        samePersistedIdentity(identity(target), marker.identity, { expectedParts: 3, requirePositiveBirthtimeIndex: 2 })) {
       return marker.providerKeyBatch;
     }
   } catch { }

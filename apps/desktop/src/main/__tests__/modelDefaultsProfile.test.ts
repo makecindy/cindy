@@ -4,7 +4,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ownerDatabasePath, prepareModelDefaultsProfile, readModelDefaultsProfileOrigin } from '../localDb/modelDefaultsProfile';
-import { recordModelVisibilityAdoption } from '../localDb/modelVisibilityAdoption';
+import {
+  readModelVisibilityAdoption,
+  readPublishedProviderKeyBatch,
+  recordModelVisibilityAdoption,
+} from '../localDb/modelVisibilityAdoption';
 
 let root: string;
 let database: string;
@@ -140,4 +144,76 @@ describe('model defaults profile creation provenance', () => {
     prepareModelDefaultsProfile(database);
     expect(readModelDefaultsProfileOrigin(database)).toBe('new');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps adoption and provider-key batch readable across reboot st_dev drift while rejecting replaced databases',
+    () => {
+      const batch = '11111111-1111-4111-8111-111111111111';
+      fs.writeFileSync(database, 'adopted-local-db');
+      recordModelVisibilityAdoption(database, database, batch);
+      const markerPath = `${database}.model-visibility-adoption.v1.json`;
+      const rawBefore = JSON.parse(fs.readFileSync(markerPath, 'utf8')) as {
+        version: number;
+        identity: string;
+        providerKeyBatch?: string;
+      };
+      expect(rawBefore.version).toBe(1);
+      expect(rawBefore.identity.split(':')).toHaveLength(3);
+
+      const realDev = fs.statSync(database, { bigint: true }).dev;
+      let shift = 0n;
+      const realStat = fs.statSync.bind(fs);
+      vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
+        const result = realStat(...args);
+        if (shift !== 0n && result && typeof result === 'object' && 'dev' in result) {
+          const entry = result as { dev: bigint | number };
+          if (BigInt(entry.dev) === realDev) {
+            entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+          }
+        }
+        return result;
+      }) as typeof fs.statSync);
+
+      shift = 4n;
+      expect(readModelVisibilityAdoption(database)).toBe('adopted');
+      expect(readPublishedProviderKeyBatch(database)).toBe(batch);
+      expect(readModelDefaultsProfileOrigin(database)).toBe('adopted-local');
+
+      fs.unlinkSync(database);
+      fs.writeFileSync(database, 'replaced-cloud-db');
+      expect(readModelVisibilityAdoption(database)).toBe('absent');
+      expect(readPublishedProviderKeyBatch(database)).toBeNull();
+      expect(readModelDefaultsProfileOrigin(database)).toBe('existing');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects adoption and provider-key batch after st_dev drift when the filesystem reports no creation time',
+    () => {
+      const batch = '22222222-2222-4222-8222-222222222222';
+      fs.writeFileSync(database, 'adopted-local-db');
+      const realDev = fs.statSync(database, { bigint: true }).dev;
+      let shift = 0n;
+      const realStat = fs.statSync.bind(fs);
+      vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
+        const result = realStat(...args);
+        if (result && typeof result === 'object' && 'dev' in result && 'birthtimeNs' in result) {
+          const entry = result as { dev: bigint | number; birthtimeNs: bigint };
+          entry.birthtimeNs = 0n;
+          if (shift !== 0n && BigInt(entry.dev) === realDev) {
+            entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+          }
+        }
+        return result;
+      }) as typeof fs.statSync);
+
+      recordModelVisibilityAdoption(database, database, batch);
+      expect(readModelVisibilityAdoption(database)).toBe('adopted');
+      expect(readPublishedProviderKeyBatch(database)).toBe(batch);
+
+      shift = 4n;
+      expect(readModelVisibilityAdoption(database)).toBe('absent');
+      expect(readPublishedProviderKeyBatch(database)).toBeNull();
+    },
+  );
 });

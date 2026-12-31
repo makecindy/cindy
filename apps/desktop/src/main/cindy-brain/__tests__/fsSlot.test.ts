@@ -325,6 +325,151 @@ describe('GhostFsSlot', () => {
     slot.disposeAll();
   });
 
+  it.skipIf(process.platform === 'win32')(
+    '亲选目录跨重启容忍磁盘号漂移，但拒绝同名卷根换盘、删除重建、无创建时间和同运行漂移',
+    async () => {
+      const ghost = makeGhost(false);
+      ghost.manifest.agent = { hostTools: ['files'] };
+      const realWorkdir = await fs.promises.realpath(workdir);
+      const baseStat = await fs.promises.lstat(realWorkdir, { bigint: true });
+      await fs.promises.writeFile(path.join(realWorkdir, 'item.txt'), 'ok');
+
+      let devShift = 0n;
+      let overrideBirthtime: bigint | null = null;
+      let overrideIno: bigint | null = null;
+      const origLstat = fs.promises.lstat.bind(fs.promises);
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (
+        target: fs.PathLike,
+        opts?: fs.StatOptions,
+      ) => {
+        const st = await origLstat(target, opts as never);
+        const targetStr = String(target);
+        if (targetStr === realWorkdir && typeof st.dev === 'bigint') {
+          const cloned = Object.assign(Object.create(Object.getPrototypeOf(st)), st);
+          cloned.dev = st.dev + devShift;
+          if (overrideIno !== null) cloned.ino = overrideIno;
+          if (overrideBirthtime !== null) cloned.birthtimeNs = overrideBirthtime;
+          return cloned;
+        }
+        return st;
+      }) as typeof fs.promises.lstat);
+
+      const makePickedSlot = (directory: {
+        ref: string;
+        path: string;
+        dev: string;
+        ino: string;
+        birthtimeNs?: string;
+      }) => {
+        const { deps } = makeHarness(dataRoot);
+        const slot = new GhostFsSlot({
+          ...deps,
+          getGhost: () => ghost,
+          resolvePickedDirectory: (id, ref) => (id === GHOST_ID && ref === directory.ref ? directory : null),
+        });
+        const list = () => slot.handleFsRequest(GHOST_ID, { root: 'picked', directoryRef: directory.ref, op: 'list' });
+        return { slot, list };
+      };
+
+      try {
+        const newRecord = {
+          ref: 'picked-new',
+          path: realWorkdir,
+          dev: baseStat.dev.toString(),
+          ino: baseStat.ino.toString(),
+          birthtimeNs: baseStat.birthtimeNs.toString(),
+        };
+        const legacyRecord = {
+          ref: 'picked-legacy',
+          path: realWorkdir,
+          dev: baseStat.dev.toString(),
+          ino: baseStat.ino.toString(),
+        };
+
+        devShift = 5n;
+        const afterRebootNew = makePickedSlot(newRecord);
+        expect(await afterRebootNew.list()).toMatchObject({ ok: true });
+        afterRebootNew.slot.disposePlugin(GHOST_ID);
+        expect(await afterRebootNew.list()).toMatchObject({ ok: true });
+        devShift = 9n;
+        expect(await afterRebootNew.list()).toMatchObject({ ok: false });
+        afterRebootNew.slot.disposeAll();
+
+        devShift = 5n;
+        const afterRebootLegacy = makePickedSlot(legacyRecord);
+        expect(await afterRebootLegacy.list()).toMatchObject({ ok: false });
+        afterRebootLegacy.slot.disposeAll();
+
+        devShift = 0n;
+        const sameBootLegacy = makePickedSlot(legacyRecord);
+        expect(await sameBootLegacy.list()).toMatchObject({ ok: true });
+        sameBootLegacy.slot.disposeAll();
+        devShift = 5n;
+
+        overrideBirthtime = baseStat.birthtimeNs + 1000n;
+        const swappedDriveDifferentDev = makePickedSlot(newRecord);
+        expect(await swappedDriveDifferentDev.list()).toMatchObject({ ok: false });
+        swappedDriveDifferentDev.slot.disposeAll();
+
+        devShift = 0n;
+        const swappedDriveReusedDev = makePickedSlot(newRecord);
+        expect(await swappedDriveReusedDev.list()).toMatchObject({ ok: false });
+        swappedDriveReusedDev.slot.disposeAll();
+
+        devShift = 5n;
+        overrideBirthtime = 0n;
+        const zeroBirthNew = makePickedSlot(newRecord);
+        expect(await zeroBirthNew.list()).toMatchObject({ ok: false });
+        zeroBirthNew.slot.disposeAll();
+
+        const zeroBirthLegacy = makePickedSlot(legacyRecord);
+        expect(await zeroBirthLegacy.list()).toMatchObject({ ok: false });
+        zeroBirthLegacy.slot.disposeAll();
+
+        const zeroBirthRecorded = makePickedSlot({ ...newRecord, birthtimeNs: '0' });
+        expect(await zeroBirthRecorded.list()).toMatchObject({ ok: false });
+        zeroBirthRecorded.slot.disposeAll();
+
+        overrideBirthtime = baseStat.birthtimeNs + 2000n;
+        const reusedInodeRecreated = makePickedSlot(newRecord);
+        expect(await reusedInodeRecreated.list()).toMatchObject({ ok: false });
+        reusedInodeRecreated.slot.disposeAll();
+
+        overrideBirthtime = null;
+        overrideIno = baseStat.ino + 77n;
+        const newInodeRecreated = makePickedSlot(newRecord);
+        expect(await newInodeRecreated.list()).toMatchObject({ ok: false });
+        newInodeRecreated.slot.disposeAll();
+
+        overrideIno = null;
+        devShift = 5n;
+        const realRecreated = makePickedSlot(newRecord);
+        const releaseWatch = vi.fn(async () => {});
+        const { deps: watchDeps } = makeHarness(dataRoot);
+        const watchedSlot = new GhostFsSlot({
+          ...watchDeps,
+          getGhost: () => ghost,
+          resolvePickedDirectory: (id, ref) => (id === GHOST_ID && ref === newRecord.ref ? newRecord : null),
+          watchDirectory: async () => releaseWatch,
+        });
+        expect(
+          await watchedSlot.handleFsRequest(GHOST_ID, { root: 'picked', directoryRef: newRecord.ref, op: 'watch' }),
+        ).toMatchObject({ ok: true });
+        await fs.promises.rename(realWorkdir, `${realWorkdir}-deleted`);
+        await fs.promises.mkdir(realWorkdir);
+        expect(
+          await watchedSlot.handleFsRequest(GHOST_ID, { root: 'picked', directoryRef: newRecord.ref, op: 'list' }),
+        ).toMatchObject({ ok: false });
+        expect(releaseWatch).toHaveBeenCalledOnce();
+        expect(await realRecreated.list()).toMatchObject({ ok: false });
+        watchedSlot.disposeAll();
+        realRecreated.slot.disposeAll();
+      } finally {
+        lstatSpy.mockRestore();
+      }
+    },
+  );
+
   it('同一文件服务读取真实任务目录，并拒绝计划模式写入或借用插件目录引用', async () => {
     const session = { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null };
     const { slot, deps } = makeHarness(dataRoot, { session });

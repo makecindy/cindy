@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { fork, type ChildProcess } from 'node:child_process';
 import fs, { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -512,4 +513,132 @@ describe('schema migration lease', () => {
 
     hold(await acquireSchemaMigrationReaderLease(filePath));
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'recovers corrupt writer and reader locks across reboot st_dev drift, handles legacy observations, and rejects replaced files or same-run dev drift',
+    async () => {
+      const filePath = dbPath();
+      const writerLock = `${filePath}.schema-writer.lock`;
+      const readersDir = `${filePath}.schema-readers`;
+      const readerLock = path.join(readersDir, 'corrupt.json');
+      const realDev = fs.lstatSync(path.dirname(filePath), { bigint: true }).dev;
+      let shift = 0n;
+      const realLstat = fs.lstatSync.bind(fs);
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((...args: Parameters<typeof fs.lstatSync>) => {
+        const result = realLstat(...args);
+        if (shift !== 0n && result && typeof result === 'object' && 'dev' in result) {
+          const entry = result as { dev: bigint | number };
+          if (BigInt(entry.dev) === realDev) {
+            entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+          }
+        }
+        return result;
+      }) as typeof fs.lstatSync);
+
+      fs.writeFileSync(writerLock, '{corrupt-writer');
+      expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+        acquired: false,
+        reason: 'lock-corrupt',
+      });
+      boot.id = 'test:22222222-2222-2222-2222-222222222222';
+      shift = 3n;
+      const recoveredWriter = hold(await acquireSchemaMigrationWriterLease(filePath));
+      recoveredWriter.release();
+
+      fs.mkdirSync(readersDir, { recursive: true });
+      fs.writeFileSync(readerLock, '{corrupt-reader');
+      expect(await acquireSchemaMigrationWriterLease(filePath)).toMatchObject({
+        acquired: false,
+        reason: 'lock-corrupt',
+      });
+      boot.id = 'test:33333333-3333-3333-3333-333333333333';
+      shift = 6n;
+      const recoveredReader = hold(await acquireSchemaMigrationWriterLease(filePath));
+      recoveredReader.release();
+      expect(fs.readdirSync(readersDir)).toEqual([]);
+
+      fs.writeFileSync(writerLock, '{legacy-no-drift');
+      const legacyStat = fs.lstatSync(writerLock, { bigint: true });
+      const legacyBytes = fs.readFileSync(writerLock);
+      const legacyFp = crypto
+        .createHash('sha256')
+        .update(
+          [
+            legacyStat.dev,
+            legacyStat.ino,
+            legacyStat.size,
+            legacyStat.mtimeNs,
+            legacyStat.ctimeNs,
+            legacyStat.birthtimeNs,
+          ].join(':'),
+        )
+        .update(legacyBytes)
+        .digest('hex');
+      fs.writeFileSync(
+        `${writerLock}.recovery-observation`,
+        JSON.stringify({ boot: 'test:legacy-boot-1', fingerprint: legacyFp }),
+      );
+      boot.id = 'test:44444444-4444-4444-4444-444444444444';
+      const recoveredLegacy = hold(await acquireSchemaMigrationWriterLease(filePath));
+      recoveredLegacy.release();
+
+      fs.writeFileSync(writerLock, '{legacy-drifted');
+      const driftedBeforeStat = fs.lstatSync(writerLock, { bigint: true });
+      const driftedLegacyFp = crypto
+        .createHash('sha256')
+        .update(
+          [
+            driftedBeforeStat.dev,
+            driftedBeforeStat.ino,
+            driftedBeforeStat.size,
+            driftedBeforeStat.mtimeNs,
+            driftedBeforeStat.ctimeNs,
+            driftedBeforeStat.birthtimeNs,
+          ].join(':'),
+        )
+        .update(fs.readFileSync(writerLock))
+        .digest('hex');
+      fs.writeFileSync(
+        `${writerLock}.recovery-observation`,
+        JSON.stringify({ boot: 'test:legacy-boot-2', fingerprint: driftedLegacyFp }),
+      );
+      shift = 9n;
+      boot.id = 'test:55555555-5555-5555-5555-555555555555';
+      expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+        acquired: false,
+        reason: 'lock-corrupt',
+      });
+      shift = 12n;
+      boot.id = 'test:66666666-6666-6666-6666-666666666666';
+      const healedAfterUpgrade = hold(await acquireSchemaMigrationWriterLease(filePath));
+      healedAfterUpgrade.release();
+
+      fs.writeFileSync(writerLock, '{replaced-lock');
+      expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+        acquired: false,
+        reason: 'lock-corrupt',
+      });
+      fs.unlinkSync(writerLock);
+      fs.writeFileSync(writerLock, '{replaced-lock');
+      shift = 15n;
+      boot.id = 'test:77777777-7777-7777-7777-777777777777';
+      expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+        acquired: false,
+        reason: 'lock-corrupt',
+      });
+
+      boot.id = 'test:88888888-8888-8888-8888-888888888888';
+      const realRename = fs.renameSync.bind(fs);
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (String(from) === writerLock) shift = 18n;
+        realRename(from, to);
+      });
+      expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+        acquired: false,
+        reason: 'recovery-busy',
+      });
+      renameSpy.mockRestore();
+      expect(fs.existsSync(writerLock)).toBe(true);
+    },
+  );
 });

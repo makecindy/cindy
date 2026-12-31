@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { samePersistedIdentity } from '../../restartStableIdentityCore.js';
 import {
   DownloadError,
   createDownloadProgressReporter,
@@ -195,7 +196,9 @@ export class LocalAsrModelStore {
       const stamp = fileStamp(file, asset.bytes);
       if (stamp === null) return false;
       const marker = JSON.parse(fs.readFileSync(markerPath(file), 'utf8')) as { sha256?: unknown; stamp?: unknown };
-      return marker.sha256 === asset.sha256 && marker.stamp === stamp;
+      return marker.sha256 === asset.sha256
+        && typeof marker.stamp === 'string'
+        && samePersistedIdentity(stamp, marker.stamp, { expectedParts: 5 });
     } catch {
       return false;
     }
