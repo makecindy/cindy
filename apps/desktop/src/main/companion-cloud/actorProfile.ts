@@ -81,7 +81,7 @@ export async function publishCompanionActorProfile(input: {
       throw new CompanionAvatarSyncError(code);
     }
     input.warnAvatar?.(stage, stage === 'read' ? 'AVATAR_READ_FAILED' : code);
-    if (actor.name !== profile.displayName) {
+    if ((portrait || code === 'AVATAR_UPLOAD_FAILED') && actor.name !== profile.displayName) {
       const { profile: latest } = await readCompanionActorProfile(profile.id);
       if (latest.status === 'active' && latest.displayName === profile.displayName) await fallback();
     }

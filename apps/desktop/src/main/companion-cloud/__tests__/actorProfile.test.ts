@@ -93,16 +93,24 @@ describe('companion actor profile publication', () => {
     expect(f.readAvatar).not.toHaveBeenCalled();
   });
 
-  it.each(['missing', 'invalid', 'failed', 'bad-url'])('publishes the rename and retries the avatar after %s', async failure => {
+  it.each(['failed', 'bad-url'])('publishes the rename and retries the avatar after upload %s', async failure => {
     const f = fixture();
-    if (failure === 'missing') f.readAvatar.mockRejectedValueOnce(new Error('missing'));
-    if (failure === 'invalid') f.readAvatar.mockResolvedValueOnce({ buffer: Buffer.alloc(0), mimeType: 'text/plain' });
     if (failure === 'failed') f.uploadAvatar.mockRejectedValueOnce(new Error('AVATAR_UPLOAD_FAILED'));
     if (failure === 'bad-url') f.uploadAvatar.mockResolvedValueOnce('file:///private/photo.png');
-    await expect(f.publish()).rejects.toMatchObject({ message: failure === 'missing' || failure === 'invalid' ? 'INVALID_AVATAR' : 'AVATAR_UPLOAD_FAILED' });
+    await expect(f.publish()).rejects.toMatchObject({ message: 'AVATAR_UPLOAD_FAILED' });
     expect(f.api).toHaveBeenCalledWith('/actors/bot/profile', 'POST', { name: 'New', ...previous });
     expect(await f.publish()).toBeUndefined();
     expect(f.actor.avatar).toBe(uploaded);
+  });
+
+  it.each(['missing', 'invalid'])('propagates managed avatar %s without publishing a fallback rename', async failure => {
+    const f = fixture();
+    if (failure === 'missing') f.readAvatar.mockRejectedValueOnce(new Error('missing'));
+    if (failure === 'invalid') f.readAvatar.mockResolvedValueOnce({ buffer: Buffer.alloc(0), mimeType: 'text/plain' });
+    await expect(f.publish()).rejects.toMatchObject({ message: 'INVALID_AVATAR' });
+    expect(f.api).not.toHaveBeenCalled();
+    expect(await f.publish()).toBeUndefined();
+    expect(f.actor).toMatchObject({ name: 'New', avatar: uploaded });
   });
 
   it('limits read diagnostics to a controlled stage and code, and suppresses repeats', async () => {
@@ -110,14 +118,15 @@ describe('companion actor profile publication', () => {
     f.readAvatar.mockRejectedValue(Object.assign(new Error('/private/photo.png'), { code: 'EACCES' }));
     await expect(f.publish()).rejects.toThrow('INVALID_AVATAR');
     await expect(f.publish()).rejects.toThrow('INVALID_AVATAR');
+    expect(f.api).not.toHaveBeenCalled();
     expect(f.warn.mock.calls).toEqual([['Companion avatar sync failed', { stage: 'read', code: 'AVATAR_READ_FAILED' }]]);
   });
 
-  it('does not publish a stale rename after a read failure', async () => {
+  it('does not publish a stale rename after an upload failure', async () => {
     const f = fixture();
     f.profile.displayName = 'Stale';
-    f.readAvatar.mockRejectedValueOnce(new Error('missing'));
-    await expect(f.publish()).rejects.toThrow('INVALID_AVATAR');
+    f.uploadAvatar.mockRejectedValueOnce(new Error('AVATAR_UPLOAD_FAILED'));
+    await expect(f.publish()).rejects.toThrow('AVATAR_UPLOAD_FAILED');
     expect(f.api).not.toHaveBeenCalled();
   });
 
