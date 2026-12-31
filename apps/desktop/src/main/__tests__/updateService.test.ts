@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -245,17 +245,23 @@ const acquirePiSubagentLaunchFenceSpy = vi.fn<PiSubagentRunsModule['acquirePiSub
 const hasActivePiSubagentRunsSyncSpy = vi.fn<PiSubagentRunsModule['hasActivePiSubagentRunsSync']>();
 type ChildListener = (...args: unknown[]) => void;
 
+const realSetImmediate = globalThis.setImmediate;
+
 function trackChildListeners() {
   const listeners = new Map<string, ChildListener>();
-  const waiters = new Map<string, Array<() => void>>();
-  const on = vi.fn((event: string, listener: ChildListener) => {
-    listeners.set(event, listener);
-    for (const wake of waiters.get(event) ?? []) wake();
-    waiters.delete(event);
-  });
-  const registered = (event: string) => listeners.has(event)
-    ? Promise.resolve()
-    : new Promise<void>((resolve) => { waiters.set(event, [...(waiters.get(event) ?? []), resolve]); });
+  let testFinished = false;
+  onTestFinished(() => { testFinished = true; });
+  const on = vi.fn((event: string, listener: ChildListener) => { listeners.set(event, listener); });
+  const registered = async (event: string, finished?: Promise<unknown>) => {
+    let settled = false;
+    void finished?.then(() => { settled = true; }, () => { settled = true; });
+    while (!listeners.has(event)) {
+      if (settled) throw new Error(`the updater finished without registering its '${event}' listener`);
+      if (testFinished) throw new Error(`the test ended before the updater registered its '${event}' listener`);
+      await vi.advanceTimersByTimeAsync(50);
+      await new Promise<void>((resolve) => { realSetImmediate(resolve); });
+    }
+  };
   return { listeners, on, registered };
 }
 
@@ -1218,22 +1224,21 @@ describe('agent-facing managed app update check', () => {
         unref: vi.fn(),
         on: spawned.on,
       }));
-      try {
-        const pending = service.applyConfirmedAppUpdateForAgent({
-          expectedVersion: '0.0.65', beforeRelaunch: async () => true,
-        });
-        await spawned.registered('error');
-        childListeners.get('error')?.(Object.assign(new Error('spawn denied'), { code: 'EACCES' }));
-        await vi.advanceTimersByTimeAsync(200);
-        await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
-        expect(exitSpy).not.toHaveBeenCalled();
-      } finally {
+      onTestFinished(() => {
         service.stopUpdateService();
         tmpdirSpy.mockRestore();
         exitSpy.mockRestore();
         if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
         else Reflect.deleteProperty(process, 'resourcesPath');
-      }
+      });
+      const pending = service.applyConfirmedAppUpdateForAgent({
+        expectedVersion: '0.0.65', beforeRelaunch: async () => true,
+      });
+      await spawned.registered('error', pending);
+      childListeners.get('error')?.(Object.assign(new Error('spawn denied'), { code: 'EACCES' }));
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
+      expect(exitSpy).not.toHaveBeenCalled();
     });
 
     it('kills a late-spawning Windows updater without calling forceQuit after the 5 s spawn timeout', async () => {
@@ -1259,29 +1264,28 @@ describe('agent-facing managed app update check', () => {
         kill,
         on: spawned.on,
       }));
-      try {
-        const pending = service.applyConfirmedAppUpdateForAgent({
-          expectedVersion: '0.0.65', beforeRelaunch: async () => true,
-        });
-        await spawned.registered('spawn');
-        await vi.advanceTimersByTimeAsync(5_000);
-        await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
-        expect(kill).toHaveBeenCalledTimes(1);
-        expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'))).toBe(false);
-        expect(service.getUpdateStatus()).toBe('error');
-
-        await vi.advanceTimersByTimeAsync(200);
-        childListeners.get('spawn')?.();
-        expect(unref).not.toHaveBeenCalled();
-        expect(exitSpy).not.toHaveBeenCalled();
-        expect(kill).toHaveBeenCalledTimes(2);
-      } finally {
+      onTestFinished(() => {
         service.stopUpdateService();
         tmpdirSpy.mockRestore();
         exitSpy.mockRestore();
         if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
         else Reflect.deleteProperty(process, 'resourcesPath');
-      }
+      });
+      const pending = service.applyConfirmedAppUpdateForAgent({
+        expectedVersion: '0.0.65', beforeRelaunch: async () => true,
+      });
+      await spawned.registered('spawn', pending);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'))).toBe(false);
+      expect(service.getUpdateStatus()).toBe('error');
+
+      await vi.advanceTimersByTimeAsync(200);
+      childListeners.get('spawn')?.();
+      expect(unref).not.toHaveBeenCalled();
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(kill).toHaveBeenCalledTimes(2);
     });
 
     it('ignores a late Windows updater error after spawn timeout so a newly staged patch stays ready', async () => {
@@ -1306,32 +1310,31 @@ describe('agent-facing managed app update check', () => {
         kill,
         on: spawned.on,
       }));
-      try {
-        const pending = service.applyConfirmedAppUpdateForAgent({
-          expectedVersion: '0.0.65', beforeRelaunch: async () => true,
-        });
-        await spawned.registered('error');
-        await vi.advanceTimersByTimeAsync(5_000);
-        await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
-
-        fetchManifest.mockResolvedValue(updateManifest('0.0.66'));
-        expect(await service.checkForUpdate()).toBe('ready');
-        const patchInfoPath = path.join(TEST_USER_DATA, 'updates', 'patch-info.json');
-        expect(JSON.parse(fs.readFileSync(patchInfoPath, 'utf8')).version).toBe('0.0.66');
-
-        await vi.advanceTimersByTimeAsync(200);
-        childListeners.get('error')?.(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
-        expect(fs.existsSync(patchInfoPath)).toBe(true);
-        expect(JSON.parse(fs.readFileSync(patchInfoPath, 'utf8')).version).toBe('0.0.66');
-        expect(service.getUpdateStatus()).toBe('ready');
-        expect(exitSpy).not.toHaveBeenCalled();
-      } finally {
+      onTestFinished(() => {
         service.stopUpdateService();
         tmpdirSpy.mockRestore();
         exitSpy.mockRestore();
         if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
         else Reflect.deleteProperty(process, 'resourcesPath');
-      }
+      });
+      const pending = service.applyConfirmedAppUpdateForAgent({
+        expectedVersion: '0.0.65', beforeRelaunch: async () => true,
+      });
+      await spawned.registered('error', pending);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
+
+      fetchManifest.mockResolvedValue(updateManifest('0.0.66'));
+      expect(await service.checkForUpdate()).toBe('ready');
+      const patchInfoPath = path.join(TEST_USER_DATA, 'updates', 'patch-info.json');
+      expect(JSON.parse(fs.readFileSync(patchInfoPath, 'utf8')).version).toBe('0.0.66');
+
+      await vi.advanceTimersByTimeAsync(200);
+      childListeners.get('error')?.(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+      expect(fs.existsSync(patchInfoPath)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(patchInfoPath, 'utf8')).version).toBe('0.0.66');
+      expect(service.getUpdateStatus()).toBe('ready');
+      expect(exitSpy).not.toHaveBeenCalled();
     });
 
     it('clears the Windows spawn timeout and ignores late errors after a timely spawn', async () => {
@@ -1357,31 +1360,30 @@ describe('agent-facing managed app update check', () => {
         kill,
         on: spawned.on,
       }));
-      try {
-        const pending = service.applyConfirmedAppUpdateForAgent({
-          expectedVersion: '0.0.65', beforeRelaunch: async () => true,
-        });
-        await spawned.registered('spawn');
-        await vi.advanceTimersByTimeAsync(200);
-        childListeners.get('spawn')?.();
-        expect(unref).toHaveBeenCalledTimes(1);
-        expect(exitSpy).toHaveBeenCalledTimes(1);
-        expect(kill).not.toHaveBeenCalled();
-
-        await vi.advanceTimersByTimeAsync(6_000);
-        childListeners.get('error')?.(Object.assign(new Error('late'), { code: 'EPIPE' }));
-        await vi.advanceTimersByTimeAsync(4_000);
-        await expect(pending).resolves.toEqual({ status: 'relaunching', targetVersion: '0.0.65' });
-        expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'))).toBe(true);
-        expect(service.getUpdateStatus()).not.toBe('error');
-        expect(kill).not.toHaveBeenCalled();
-      } finally {
+      onTestFinished(() => {
         service.stopUpdateService();
         tmpdirSpy.mockRestore();
         exitSpy.mockRestore();
         if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
         else Reflect.deleteProperty(process, 'resourcesPath');
-      }
+      });
+      const pending = service.applyConfirmedAppUpdateForAgent({
+        expectedVersion: '0.0.65', beforeRelaunch: async () => true,
+      });
+      await spawned.registered('spawn', pending);
+      await vi.advanceTimersByTimeAsync(200);
+      childListeners.get('spawn')?.();
+      expect(unref).toHaveBeenCalledTimes(1);
+      expect(exitSpy).toHaveBeenCalledTimes(1);
+      expect(kill).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      childListeners.get('error')?.(Object.assign(new Error('late'), { code: 'EPIPE' }));
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(pending).resolves.toEqual({ status: 'relaunching', targetVersion: '0.0.65' });
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'))).toBe(true);
+      expect(service.getUpdateStatus()).not.toBe('error');
+      expect(kill).not.toHaveBeenCalled();
     });
 
     it('re-checks the caller condition right before the updater spawns', async () => {
@@ -1857,29 +1859,28 @@ describe('binary version checks after an applied update', () => {
       on: spawned.on,
     }));
     service.initUpdateService();
-    try {
-      await service.checkForUpdate(updateManifest());
-      ipcListeners.get('update-relaunch')?.({}, 'dark');
-      await spawned.registered('error');
-      const [, updaterArgs, updaterOptions] = spawnProcess.mock.calls.at(-1)! as unknown as [string, string[], { env: Record<string, string> }];
-      expect(updaterArgs).not.toContain('--install-key');
-      expect(updaterOptions.env.CINDY_VERSION_SYNC_KEY).toMatch(/^[0-9a-f-]{36}$/);
-      const markerPath = path.join(TEST_USER_DATA, 'agent-binary-update-once.json');
-      const resumeMarkerPath = path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json');
-      expect(fs.existsSync(markerPath)).toBe(true);
-      expect(fs.existsSync(resumeMarkerPath)).toBe(true);
-      childListeners.get('error')?.(Object.assign(new Error('spawn denied'), { code: 'EACCES' }));
-      expect(fs.existsSync(markerPath)).toBe(false);
-      expect(fs.existsSync(resumeMarkerPath)).toBe(false);
-      expect(service.getUpdateStatus()).toBe('error');
-      expect(exitSpy).not.toHaveBeenCalled();
-    } finally {
+    onTestFinished(() => {
       service.stopUpdateService();
       tmpdirSpy.mockRestore();
       exitSpy.mockRestore();
       if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
       else Reflect.deleteProperty(process, 'resourcesPath');
-    }
+    });
+    await service.checkForUpdate(updateManifest());
+    ipcListeners.get('update-relaunch')?.({}, 'dark');
+    await spawned.registered('error');
+    const [, updaterArgs, updaterOptions] = spawnProcess.mock.calls.at(-1)! as unknown as [string, string[], { env: Record<string, string> }];
+    expect(updaterArgs).not.toContain('--install-key');
+    expect(updaterOptions.env.CINDY_VERSION_SYNC_KEY).toMatch(/^[0-9a-f-]{36}$/);
+    const markerPath = path.join(TEST_USER_DATA, 'agent-binary-update-once.json');
+    const resumeMarkerPath = path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json');
+    expect(fs.existsSync(markerPath)).toBe(true);
+    expect(fs.existsSync(resumeMarkerPath)).toBe(true);
+    childListeners.get('error')?.(Object.assign(new Error('spawn denied'), { code: 'EACCES' }));
+    expect(fs.existsSync(markerPath)).toBe(false);
+    expect(fs.existsSync(resumeMarkerPath)).toBe(false);
+    expect(service.getUpdateStatus()).toBe('error');
+    expect(exitSpy).not.toHaveBeenCalled();
   });
 
   it('launches the bundled Windows updater with the existing CLI before quitting Cindy', async () => {
@@ -1892,55 +1893,55 @@ describe('binary version checks after an applied update', () => {
     const tmpdirSpy = vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const unref = vi.fn();
-    const childListeners = new Map<string, (...args: unknown[]) => void>();
+    const spawned = trackChildListeners();
+    const childListeners = spawned.listeners;
     spawnProcess.mockImplementationOnce(() => ({
       unref,
-      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => { childListeners.set(event, listener); }),
+      on: spawned.on,
     }));
     service.initUpdateService();
-    try {
-      const manifest = updateManifest('0.0.65', 'app/win32-x64/cindy-0.0.65.zip');
-      manifest.app.hotfix.sha256 = 'AB'.repeat(32);
-      await expect(service.checkForUpdate(manifest)).resolves.toBe('ready');
-      const zipPath = path.join(TEST_USER_DATA, 'updates', 'cindy-0.0.65.zip');
-      expect(download).toHaveBeenCalledWith(expect.objectContaining({
-        targetPath: zipPath, sha256: 'ab'.repeat(32), expectedSize: 123,
-      }));
-
-      ipcListeners.get('update-relaunch')?.({}, 'dark');
-      await vi.waitFor(() => { expect(childListeners.has('spawn')).toBe(true); });
-      const [updaterPath, updaterArgs, updaterOptions] = spawnProcess.mock.calls.at(-1)! as unknown as [
-        string, string[], { detached: boolean; stdio: string; windowsHide: boolean; env: Record<string, string> },
-      ];
-      const workDir = path.dirname(updaterPath);
-      expect(path.dirname(workDir)).toBe(TEST_ROOT);
-      expect(fs.readFileSync(updaterPath, 'utf8')).toBe('installed updater');
-      expect(updaterArgs).toEqual([
-        '--zip', zipPath,
-        '--app-dir', path.dirname(TEST_EXE),
-        '--exe-name', path.basename(TEST_EXE),
-        '--pid', String(process.pid),
-        '--log', path.join(TEST_USER_DATA, 'logs', 'cindy-update.log'),
-        '--lock', path.join(TEST_USER_DATA, 'updates', '.updating'),
-        '--theme', 'dark',
-        '--workdir', workDir,
-      ]);
-      expect(stageBundledWindowsUpdaterRuntime).toHaveBeenCalledWith(resourcesPath, workDir);
-      expect(updaterOptions).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: false });
-      expect(updaterOptions.env.CINDY_VERSION_SYNC_KEY).toMatch(/^[0-9a-f-]{36}$/);
-      expect(exitSpy).not.toHaveBeenCalled();
-
-      childListeners.get('spawn')?.();
-      expect(unref).toHaveBeenCalledOnce();
-      expect(exitSpy).toHaveBeenCalledWith(0);
-      expect(JSON.parse(fs.readFileSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'), 'utf8'))).toMatchObject({ applyAttempts: 1 });
-    } finally {
+    onTestFinished(() => {
       service.stopUpdateService();
       tmpdirSpy.mockRestore();
       exitSpy.mockRestore();
       if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
       else Reflect.deleteProperty(process, 'resourcesPath');
-    }
+    });
+    const manifest = updateManifest('0.0.65', 'app/win32-x64/cindy-0.0.65.zip');
+    manifest.app.hotfix.sha256 = 'AB'.repeat(32);
+    await expect(service.checkForUpdate(manifest)).resolves.toBe('ready');
+    const zipPath = path.join(TEST_USER_DATA, 'updates', 'cindy-0.0.65.zip');
+    expect(download).toHaveBeenCalledWith(expect.objectContaining({
+      targetPath: zipPath, sha256: 'ab'.repeat(32), expectedSize: 123,
+    }));
+
+    ipcListeners.get('update-relaunch')?.({}, 'dark');
+    await spawned.registered('spawn');
+    const [updaterPath, updaterArgs, updaterOptions] = spawnProcess.mock.calls.at(-1)! as unknown as [
+      string, string[], { detached: boolean; stdio: string; windowsHide: boolean; env: Record<string, string> },
+    ];
+    const workDir = path.dirname(updaterPath);
+    expect(path.dirname(workDir)).toBe(TEST_ROOT);
+    expect(fs.readFileSync(updaterPath, 'utf8')).toBe('installed updater');
+    expect(updaterArgs).toEqual([
+      '--zip', zipPath,
+      '--app-dir', path.dirname(TEST_EXE),
+      '--exe-name', path.basename(TEST_EXE),
+      '--pid', String(process.pid),
+      '--log', path.join(TEST_USER_DATA, 'logs', 'cindy-update.log'),
+      '--lock', path.join(TEST_USER_DATA, 'updates', '.updating'),
+      '--theme', 'dark',
+      '--workdir', workDir,
+    ]);
+    expect(stageBundledWindowsUpdaterRuntime).toHaveBeenCalledWith(resourcesPath, workDir);
+    expect(updaterOptions).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: false });
+    expect(updaterOptions.env.CINDY_VERSION_SYNC_KEY).toMatch(/^[0-9a-f-]{36}$/);
+    expect(exitSpy).not.toHaveBeenCalled();
+
+    childListeners.get('spawn')?.();
+    expect(unref).toHaveBeenCalledOnce();
+    expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(JSON.parse(fs.readFileSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'), 'utf8'))).toMatchObject({ applyAttempts: 1 });
   });
 
   it('keeps Cindy open until the independent macOS task acknowledges and the launch succeeds', async () => {
