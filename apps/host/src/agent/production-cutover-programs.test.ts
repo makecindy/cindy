@@ -2,15 +2,17 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
 import { beginDesktopDevInstance } from '../../../desktop/src/main/devStartupStatus.js';
 import { admitHostProfile } from './handover-admission.js';
 import { acquireDesktopStartupBarrier } from './platform-startup-barrier.js';
+import { createDesktopScanner } from './profile-coexistence.js';
 import { captureCutoverStartup, openProductionCutover, userProcessTable } from './production-cutover.js';
 
 const RESTART = { code: 'WRITER_RESTART_REQUIRED' };
@@ -136,6 +138,22 @@ test('quitting Cindy and opening it again while other programs open does not ask
   await mine.finish(startup);
   await mine.run(program(apps, 'Notes.app/Contents/MacOS/Notes'));
   await mine.finish({ ...await mine.begin(), revision: 'changed' });
+});
+
+test('a clean exit recorded without the registration asks for a restart', mac, async t => {
+  const apps = temporary(t, 'cutover-old-record-');
+  const mine = await computer(t);
+  await mine.finish(await mine.begin());
+  const db = new DatabaseSync(join(mine.profile, 'handover-reboot.sqlite'));
+  try {
+    const cohort: [number, unknown][] = JSON.parse(String(db.prepare('SELECT cohort FROM clean_exit').get()!.cohort));
+    assert.equal(cohort.filter(([pid]) => pid === 0).length, 1);
+    db.prepare('UPDATE clean_exit SET cohort=?').run(JSON.stringify(cohort.filter(([pid]) => pid !== 0)));
+  } finally { db.close(); }
+  await mine.run(program(apps, 'left-behind'));
+  symlinkSync('old-cindy', join(mine.profile, 'SingletonLock'));
+  unlinkSync(join(mine.profile, 'SingletonLock'));
+  await assert.rejects(mine.finish(await mine.begin()), RESTART);
 });
 
 test('Cindy opened while the profile is being checked is still refused until it has gone', { ...mac, concurrency: true }, async t => {
@@ -315,5 +333,49 @@ for (const [answer, seconds] of [['in time', 59], ['too late', 60]] as const) {
       await barrier.release();
     }
     assert.equal(child.exitCode !== null || child.signalCode !== null, true);
+  });
+}
+
+function placeholder(profile: string, code: string) {
+  const lock = join(profile, 'SingletonLock');
+  const child = spawn(process.execPath, ['-e', code + IDLE], { stdio: ['ignore', 'pipe', 'ignore', 'ipc'] });
+  rmSync(lock, { force: true });
+  symlinkSync('fixture-' + child.pid, lock);
+  return child;
+}
+
+for (const [moment, answer] of [['before it answers', ''], ['after it answered', "process.send('acquired');"]] as const) {
+  test('a placeholder that hangs ' + moment + ' is ended and does not block the next opening', { ...mac, timeout: 30_000 }, async t => {
+    const profile = temporary(t, 'cutover-stuck-');
+    const children: ChildProcess[] = [];
+    t.after(() => { for (const child of children) child.kill('SIGKILL'); });
+    const open = (code: string) => acquireDesktopStartupBarrier(profile, () => {
+      const child = placeholder(profile, code);
+      children.push(child);
+      return child;
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const opening = open("process.on('SIGTERM', () => {}); process.on('disconnect', () => {}); console.log('ready');" + answer);
+    void opening.catch(() => {});
+    const [stuck] = children;
+    await once(stuck.stdout!, 'data');
+    if (answer) {
+      const released = (await opening).release();
+      t.mock.timers.tick(10_000);
+      await released;
+    } else {
+      t.mock.timers.tick(60_000);
+      await new Promise(setImmediate);
+      assert.equal(stuck.signalCode, null);
+      t.mock.timers.tick(3_000);
+      await assert.rejects(opening);
+    }
+    assert.equal(stuck.signalCode, 'SIGKILL');
+    assert.equal(readlinkSync(join(profile, 'SingletonLock')), 'fixture-' + stuck.pid);
+    assert.deepEqual(await createDesktopScanner(profile)(), []);
+    const next = await open("process.once('disconnect', () => process.exit()); process.send('acquired');");
+    next.assertCurrent();
+    await next.release();
+    assert.equal(children[1].exitCode, 0);
   });
 }

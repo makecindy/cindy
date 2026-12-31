@@ -61,9 +61,15 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
   child.once('exit', lost);
   child.on('error', lost);
   const exited = new Promise<void>(resolve => child.once(child.pid ? 'exit' : 'close', () => resolve()));
-  const release = async () => {
+  const exitsWithin = (ms: number) => new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void exited.then(() => { clearTimeout(timer); resolve(true); });
+  });
+  const release = async (patience = 10_000) => {
     if (child.pid && child.connected) child.disconnect();
-    await exited;
+    if (await exitsWithin(patience)) return;
+    child.kill('SIGKILL');
+    await exitsWithin(3000);
   };
   let mutexReleased = false;
   const controller = new AbortController();
@@ -107,10 +113,10 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
       lifetime.signal.throwIfAborted();
     };
     assertCurrent();
-    return { singletonPid: child.pid, signal: lifetime.signal, assertCurrent, release };
+    return { singletonPid: child.pid, signal: lifetime.signal, assertCurrent, release: () => release() };
   } catch (error) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
-    await release();
+    await release(3000);
     throw error;
   } finally {
     if (!mutexReleased) await startupMutex?.release();

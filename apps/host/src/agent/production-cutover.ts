@@ -387,7 +387,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       verifyReceipt();
       const cohort: typeof snapshot.before | undefined = typeof clean.cohort === 'string' ? new Map(JSON.parse(clean.cohort)) : undefined;
       if (clean.ledger !== ledgerId() || clean.fingerprint !== fingerprint || !cohort ||
-          (cohort.get(REGISTRATION_ROW)?.identity ?? snapshot.registered) !== snapshot.registered) {
+          cohort.get(REGISTRATION_ROW)?.identity !== snapshot.registered) {
         db.exec('DELETE FROM clean_exit');
         return false;
       }
