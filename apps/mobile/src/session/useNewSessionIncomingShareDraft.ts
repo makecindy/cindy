@@ -11,6 +11,7 @@ import {
   type NewSessionSelection,
 } from './newSessionForm';
 import type { RemoteSerializedAttachment } from './types';
+import { incomingShareSlotOrder } from './mobileLocalAttachmentUpload';
 import { useIncomingShareComposer } from './useIncomingShareComposer';
 import type { useMobileLocalAttachments } from './useMobileLocalAttachments';
 import {
@@ -45,6 +46,8 @@ export interface UseNewSessionIncomingShareDraftOptions {
   voiceDictionaryLearningTrackerRef: NewSessionDraftEditTarget['voiceDictionaryLearningTrackerRef'];
   setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
   enqueueUploads: ReturnType<typeof useMobileLocalAttachments>['enqueueUploads'];
+  getUploadedSource?: ReturnType<typeof useMobileLocalAttachments>['getUploadedSource'];
+  releaseUploadedSources?: ReturnType<typeof useMobileLocalAttachments>['releaseUploadedSources'];
   getPendingUploadCount: () => number;
   onAttachmentError: (message: string | null) => void;
 }
@@ -84,6 +87,8 @@ export function useNewSessionIncomingShareDraft(
     voiceDictionaryLearningTrackerRef,
     setDraft,
     enqueueUploads,
+    getUploadedSource,
+    releaseUploadedSources,
     getPendingUploadCount,
     onAttachmentError,
   } = options;
@@ -132,10 +137,12 @@ export function useNewSessionIncomingShareDraft(
       setFirstMessage(text);
     },
     onApplyRemoteAttachments: (nextAttachments) => {
-      attachmentsRef.current = nextAttachments;
-      setAttachments(nextAttachments);
+      const ordered = getUploadedSource ? incomingShareSlotOrder(nextAttachments.map((item) => getUploadedSource(item.id)?.incomingShareOrder)).map((index) => nextAttachments[index]!) : nextAttachments;
+      attachmentsRef.current = ordered;
+      setAttachments(ordered);
     },
     onRemoteCleared: () => {
+      releaseUploadedSources?.(attachmentsRef.current.map((item) => item.id));
       firstMessageRef.current = '';
       firstMessageSelectionRef.current = { start: 0, end: 0 };
       setFirstMessageAndSelection('', { start: 0, end: 0 });

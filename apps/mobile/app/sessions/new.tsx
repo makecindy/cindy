@@ -4999,6 +4999,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     voiceDictionaryLearningTrackerRef,
     setDraft,
     enqueueUploads,
+    getUploadedSource,
+    releaseUploadedSources,
     getPendingUploadCount,
     onAttachmentError: setAttachmentError,
   });

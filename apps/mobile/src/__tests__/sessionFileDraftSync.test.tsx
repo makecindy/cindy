@@ -48,6 +48,7 @@ const {
   mergePathIntoComposerDraft,
   mergePathIntoComposerDraftAfterSyncLoad,
 } = fileBrowserActions;
+import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import {
   hasSyncedComposerDraft,
   isSyncedComposerDraftObserved,
@@ -320,7 +321,12 @@ async function mountSyncedSession(
   host: ReturnType<typeof createHostDraftBackend>,
   initialParams: RouteParams = {},
   initialRemoteHistoryAvailable = true,
-  mountOptions?: { invoke?: RemoteInvoke; keepExistingRoot?: boolean },
+  mountOptions?: {
+    invoke?: RemoteInvoke;
+    keepExistingRoot?: boolean;
+    getUploadedSource?: (id: string) => { incomingShareOrder?: { batchId: string; index: number } } | undefined;
+    releaseUploadedSources?: (ids: readonly string[]) => void;
+  },
 ) {
   const deviceId = 'mac-host';
   const applyToInput = vi.fn();
@@ -361,6 +367,9 @@ async function mountSyncedSession(
     readSyncedComposerDraft,
     useSyncedComposerDraft,
     appendPathToComposerDocument: (fileBrowserActions as Record<string, unknown>).appendPathToComposerDocument,
+    incomingShareSlotOrder,
+    getUploadedSource: mountOptions?.getUploadedSource ?? (() => undefined),
+    releaseUploadedSources: mountOptions?.releaseUploadedSources ?? (() => undefined),
     mergePathIntoComposerDraft,
     isSharedTaskPeer: () => false,
     parentRelPath: () => '',
@@ -2256,6 +2265,54 @@ describe('session file send draft sync', () => {
 
     expect(reopened.inputText()).toBe('rewritten body @src/a.ts ');
     expect(host.drafts.get(sessionId)?.text).toBe('rewritten body @src/a.ts ');
+  });
+
+  it('keeps the picked order when the computer echoes uploads in finish order, and frees them on remote clear', async () => {
+    const sessionId = 'picked-order-echoed-back';
+    const picked = ['a', 'b', 'c'];
+    const releaseUploadedSources = vi.fn();
+    const session = await mountSyncedSession(sessionId, createHostDraftBackend(), {}, true, {
+      getUploadedSource: (id) =>
+        picked.includes(id) ? { incomingShareOrder: { batchId: 'picker-1', index: picked.indexOf(id) } } : undefined,
+      releaseUploadedSources,
+    });
+    const attachment = (id: string): ComposerDraftAttachment => ({
+      id,
+      name: `${id}.png`,
+      ext: '.png',
+      size: 16,
+      category: 'image',
+      mimeType: 'image/png',
+      stagedPath: `/tmp/${id}.png`,
+      addedAt: 1000,
+    });
+    const push = async (event: ComposerDraftChangedEvent) => {
+      act(() => {
+        for (const listener of draftPushListeners) listener(session.deviceId, event);
+      });
+      await settleAsync();
+    };
+
+    await push({
+      sessionKey: sessionId,
+      op: 'addAttachment',
+      revision: 1,
+      updatedAt: 1000,
+      draft: {
+        sessionKey: sessionId,
+        text: '',
+        attachments: ['c', 'desk', 'b', 'a'].map(attachment),
+        revision: 1,
+        updatedAt: 1000,
+      },
+    });
+    expect(session.current().attachments.map((item) => item.id)).toEqual(['a', 'desk', 'b', 'c']);
+    expect(releaseUploadedSources).not.toHaveBeenCalled();
+
+    await push({ sessionKey: sessionId, op: 'clear', revision: 2, updatedAt: 2000, draft: null });
+    expect(session.current().attachments).toEqual([]);
+    expect(releaseUploadedSources).toHaveBeenCalledTimes(1);
+    expect(releaseUploadedSources).toHaveBeenLastCalledWith(['a', 'desk', 'b', 'c']);
   });
 
   describe('sendToSession file chip while editing queued or sent messages', () => {

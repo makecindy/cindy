@@ -6468,10 +6468,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
     },
     onApplyRemoteAttachments: (nextAttachments) => {
-      attachmentsRef.current = nextAttachments;
-      setAttachments(nextAttachments);
+      const ordered = incomingShareSlotOrder(nextAttachments.map((item) => getUploadedSource(item.id)?.incomingShareOrder)).map((index) => nextAttachments[index]!);
+      attachmentsRef.current = ordered;
+      setAttachments(ordered);
     },
     onRemoteCleared: () => {
+      releaseUploadedSources(attachmentsRef.current.map((item) => item.id));
       replaceComposerDraft('', { persist: true });
       attachmentsRef.current = [];
       setAttachments([]);
