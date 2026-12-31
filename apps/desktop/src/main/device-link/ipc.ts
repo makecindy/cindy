@@ -156,6 +156,7 @@ import {
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
+import { withoutLocalSourceMissing } from '../../shared/attachmentSafety';
 import { createDraftAttachmentUploads, readDraftAttachmentRequest, reportInterruptedAdd } from './draftAttachmentUploads.js';
 import { createSentImageRetainer } from './remoteMediaPersistentCache';
 import { withOutboundReviewConfirmation } from '../maker-ipc/reviewOutboundInput.js';
@@ -1400,7 +1401,7 @@ export async function handleInvoke(
         && 'requireStructuredHistoryMiss' in scheduling && scheduling.requireStructuredHistoryMiss === true) {
       throwIpcError('INTERNAL', result.error.message);
     }
-    throw new Error(result.error.message);
+    throw new Error(withoutLocalSourceMissing(result.error.message));
   }
   if (channel === 'local-db:messages:around-client-id' && result.error.code === 'NOT_FOUND') {
     throwIpcError('NOT_FOUND', result.error.message.replace(/^\[NOT_FOUND\]\s*/, ''));

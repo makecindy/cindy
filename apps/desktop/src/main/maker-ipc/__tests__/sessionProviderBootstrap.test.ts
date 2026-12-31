@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  bindHostedSessionProvider,
   clearAllSessionProviders,
   clearSessionProvider,
   getSessionProvider,
+  getSessionProviderSignal,
   hydrateSessionProvider,
+  reconcileSessionProvider,
   setSessionProvider,
 } from '../../maker-host/session-provider-store.js';
 import { hydrateProviderIdBeforeSessionStart, persistAndHydrateSessionProvider } from '../sessionProviderBootstrap.js';
@@ -119,5 +122,22 @@ describe('persistAndHydrateSessionProvider', () => {
 
     expect(getSessionProvider(TEST_SESSION_ID)).toBeNull();
     expect(getSessionProvider('session-provider-bootstrap-other')).toBeNull();
+  });
+
+  it('reconciles a local session provider without aborting active provider signals or overriding hosted bindings', () => {
+    setSessionProvider(TEST_SESSION_ID, 'provider-b');
+    const signal = getSessionProviderSignal(TEST_SESSION_ID);
+
+    reconcileSessionProvider(TEST_SESSION_ID, 'provider-a');
+    expect(getSessionProvider(TEST_SESSION_ID)).toBe('provider-a');
+    expect(signal.aborted).toBe(false);
+
+    const hosted = bindHostedSessionProvider('hosted-session', 'hosted-provider');
+    try {
+      reconcileSessionProvider('hosted-session', 'provider-a');
+      expect(getSessionProvider('hosted-session')).toBe('hosted-provider');
+    } finally {
+      hosted.release();
+    }
   });
 });

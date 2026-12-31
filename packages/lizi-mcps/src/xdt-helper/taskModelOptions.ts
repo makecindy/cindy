@@ -12,7 +12,12 @@ const validPluginProviderId = (id: string) => id.startsWith('acp-plugin:')
   && (validId(id) || (validModelId(id) && /^acp-plugin:[^@\s]+:[^@\s~]+@[A-Za-z0-9_~:-]+$/u.test(id)));
 const label = (value: string) => value.replace(/\S+@\S+/gu, '…').replace(/[\p{C}\p{Z}<>`]/gu, ' ').trim().slice(0, 56);
 
-export function taskModelOptions(catalog: Catalog, device: string, location = 'local') {
+export function taskModelOptions(
+  catalog: Catalog,
+  device: string,
+  location = 'local',
+  preferredPluginProviderId?: string | null,
+) {
   const local = device === 'local';
   const provider_device_id = location === device ? 'local' : location;
   if ((catalog.agentDeviceId ?? 'local') !== provider_device_id || !validId(device) || !validId(location)) return {};
@@ -49,20 +54,40 @@ export function taskModelOptions(catalog: Catalog, device: string, location = 'l
       }
     }
   }
-  function* plugins(): Generator<Choice> {
-    if (catalog.pluginEngineCatalogUnavailable) return;
-    for (const engine of catalog.pluginEngines ?? []) {
-      if (!engine.available || !validPluginProviderId(engine.providerId)) continue;
-      for (const model of engine.models) {
-        if (validModelId(model.id)) yield {
-          select: { ...target, provider_device_id, agent_kind: 'acp', provider_id: engine.providerId, model: model.id },
-          source: label(engine.name),
-        };
+  type PluginEngine = NonNullable<Catalog['pluginEngines']>[number];
+  function* pluginEngine(engine: PluginEngine): Generator<Choice> {
+    for (const model of engine.models) {
+      if (validModelId(model.id)) yield {
+        select: { ...target, provider_device_id, agent_kind: 'acp', provider_id: engine.providerId, model: model.id },
+        source: label(engine.name),
+      };
+    }
+  }
+  function* plugins(engines: readonly PluginEngine[]): Generator<Choice> {
+    const active = engines.map(pluginEngine);
+    while (active.length) {
+      for (const stream of [...active]) {
+        const { done, value } = stream.next();
+        if (done) active.splice(active.indexOf(stream), 1);
+        else yield value;
       }
     }
   }
-  const streams = [groups(true), groups(false), builtin('codex', catalog.codex),
-    builtin('claude-code', catalog.claude_code), builtin('pi', catalog.pi), plugins()];
+  const availablePlugins = catalog.pluginEngineCatalogUnavailable
+    ? []
+    : (catalog.pluginEngines ?? []).filter(engine => engine.available && validPluginProviderId(engine.providerId));
+  const preferredId = typeof preferredPluginProviderId === 'string' ? preferredPluginProviderId.trim() : '';
+  const preferredPlugins = preferredId && validPluginProviderId(preferredId)
+    ? availablePlugins.filter(engine => engine.providerId === preferredId)
+    : [];
+  const otherPlugins = preferredPlugins.length
+    ? availablePlugins.filter(engine => engine.providerId !== preferredId)
+    : availablePlugins;
+  const streams = [
+    ...(preferredPlugins.length ? [plugins(preferredPlugins)] : []),
+    groups(true), groups(false), builtin('codex', catalog.codex),
+    builtin('claude-code', catalog.claude_code), builtin('pi', catalog.pi), plugins(otherPlugins),
+  ];
   const choices: Choice[] = [];
   let remaining = 3000;
   let more = false;

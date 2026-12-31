@@ -28,12 +28,13 @@ export class HostSessionMissingError extends Error {
 }
 
 export class HostRefreshDeferredError extends Error {
-  /** @param {string} message @param {{retryAt?: number, networkFailure?: boolean}} [options] */
+  /** @param {string} message @param {{retryAt?: number, networkFailure?: boolean, status?: number}} [options] */
   constructor(message, options = {}) {
     super(message);
     this.name = 'HostRefreshDeferredError';
     this.retryAt = options.retryAt;
     this.networkFailure = options.networkFailure === true;
+    this.status = options.status;
   }
 }
 
@@ -210,7 +211,7 @@ export async function refreshHostSession(deps) {
     const action = run.failureAction ?? { kind: 'transient-failure' };
     if (action.kind === 'definitive-failure' || action.kind === 'foreign-device') throw result.error;
     throw new HostRefreshDeferredError(`the renewal failed for now (${result.error?.code ?? result.status}): ${result.error?.message ?? 'no response'}`,
-      { retryAt: result.retryAt, networkFailure: result.status === 0 });
+      { retryAt: result.retryAt, networkFailure: result.status === 0, status: result.status });
   }
   const pair = result.data;
   if (!pair?.accessToken) throw new Error('refresh response contained no access token');
