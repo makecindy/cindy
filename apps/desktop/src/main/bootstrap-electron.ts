@@ -1011,7 +1011,7 @@ import {
   handleDeviceLinkSystemResume,
   onDeviceLinkConnectivitySignal,
   handleDeviceLinkSystemSuspend,
-  handleDeviceLinkUserActive,
+  installDeviceLinkUserActiveReconnect,
   getControllerName,
   hasDirectDesktopFilePath,
   notifyRemoteDesktopEnabledChanged,
@@ -12894,8 +12894,7 @@ async function initializeReadyDesktop(): Promise<void> {
   const stopNoteSystemSuspend = onPowerMonitorEvent('suspend', noteSystemSuspend);
   const stopNoteSystemResume = onPowerMonitorEvent('resume', noteSystemResume);
   const stopDeviceLinkSystemSuspend = onPowerMonitorEvent('suspend', handleDeviceLinkSystemSuspend);
-  const stopDeviceLinkUnlock = onPowerMonitorEvent('unlock-screen', handleDeviceLinkUserActive);
-  const stopDeviceLinkUserActive = onPowerMonitorEvent('user-did-become-active', handleDeviceLinkUserActive);
+  const stopDeviceLinkUserActive = installDeviceLinkUserActiveReconnect();
 
   const stopVoiceInputPowerRelease = installVoiceInputPowerRelease({
     powerMonitor,
@@ -12983,7 +12982,6 @@ async function initializeReadyDesktop(): Promise<void> {
       stopNoteSystemSuspend();
       stopNoteSystemResume();
       stopDeviceLinkSystemSuspend();
-      stopDeviceLinkUnlock();
       stopDeviceLinkUserActive();
       stopVoiceInputPowerRelease();
       stopSystemResume();

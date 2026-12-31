@@ -174,7 +174,7 @@ const TRANSPORT_ATTESTATION_LOG_THROTTLE_MS = 30_000;
 const SLOW_REQUEST_WARN_MS = 1_000;
 export const SYSTEM_SUSPEND_RECONNECT_HOLD_MS = 60_000;
 const SYSTEM_SUSPEND_WAKE_CHECK_MS = 5_000;
-const SYSTEM_SUSPEND_SLEEP_GAP_MS = 15_000;
+const SYSTEM_SUSPEND_SLEEP_SLACK_MS = 2_000;
 const SLOW_PONG_RECONNECT_BASE_ONLINE_MS = 30_000;
 const SLOW_PONG_STABLE_MS = 10 * 60_000;
 const HEARTBEAT_HIGH_RTT_THRESHOLD_MS = 500;
@@ -1306,13 +1306,15 @@ export class DeviceLinkClient {
     }
 
     let checkedAt = this.monotonicNow();
+    let expectedAt = checkedAt;
     const holdUntil = checkedAt + SYSTEM_SUSPEND_RECONNECT_HOLD_MS;
     let sustainedAt = holdUntil;
     let mustSustain = false;
     const noteSleep = () => {
       const now = this.monotonicNow();
-      const slept = now - checkedAt > SYSTEM_SUSPEND_SLEEP_GAP_MS;
+      const slept = now - expectedAt > SYSTEM_SUSPEND_SLEEP_SLACK_MS;
       checkedAt = now;
+      expectedAt = now;
       if (slept) {
         sustainedAt = now + SYSTEM_SUSPEND_RECONNECT_HOLD_MS;
         mustSustain = false;
@@ -1321,13 +1323,18 @@ export class DeviceLinkClient {
     };
     const schedule = () => {
       const dueIn = Math.ceil((mustSustain ? sustainedAt : holdUntil) - checkedAt);
-      hold.timer = setTimeout(() => void check(), Math.min(SYSTEM_SUSPEND_WAKE_CHECK_MS, dueIn));
+      const delay = Math.min(SYSTEM_SUSPEND_WAKE_CHECK_MS, dueIn);
+      expectedAt = checkedAt + delay;
+      hold.timer = setTimeout(() => void check(), delay);
     };
     const check = async () => {
       noteSleep();
       while (checkedAt < sustainedAt) {
         if (mustSustain || checkedAt < holdUntil) return schedule();
-        const required = await requiresSustainedWake().catch(() => false);
+        let required = false;
+        try {
+          required = await requiresSustainedWake();
+        } catch {}
         if (this.systemSuspendHold !== hold) return;
         if (noteSleep()) continue;
         if (!required) break;

@@ -9634,6 +9634,7 @@ describe('DeviceLinkClient', () => {
       ['没有提供判断', undefined],
       ['网络唤醒开着', async () => false],
       ['读取失败', async () => { throw new Error('unavailable'); }],
+      ['读取函数同步抛错', () => { throw new Error('unavailable'); }],
     ])('%s时与固定等待的上线时间相同', async (_name, requiresSustainedWake) => {
       const awake = await suspended(requiresSustainedWake);
       try {
@@ -9702,14 +9703,14 @@ describe('DeviceLinkClient', () => {
       } finally { cleanup(h); }
     });
 
-    it('读取期间又睡着时丢弃旧结果并重新读取', async () => {
+    it.each([8_000, 16 * 60_000])('读取期间又睡着 %i 毫秒时丢弃旧结果并重新读取', async (sleptMs) => {
       const answers: Array<(required: boolean) => void> = [];
       const h = await suspended(() => new Promise<boolean>(resolve => { answers.push(resolve); }));
       try {
         sleepFor(16 * 60_000);
         await vi.advanceTimersByTimeAsync(5_000);
         expect(answers).toHaveLength(1);
-        sleepFor(16 * 60_000);
+        sleepFor(sleptMs);
         answers[0]!(false);
         await vi.advanceTimersByTimeAsync(0);
         expect(h.sockets.length).toBe(h.held);
@@ -9717,6 +9718,19 @@ describe('DeviceLinkClient', () => {
         answers[1]!(true);
         await vi.advanceTimersByTimeAsync(45_000);
         expect(h.sockets.length).toBe(h.held);
+      } finally { cleanup(h); }
+    });
+
+    it.each([1_000, 52_000, 58_000])('已连续清醒 %i 毫秒后再睡 8 秒会重新计时', async (awakeMs) => {
+      const h = await suspended(async () => true);
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000 + awakeMs);
+        sleepFor(8_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+        expect(h.sockets.length).toBe(h.held);
+        await vi.advanceTimersByTimeAsync(5_001);
+        expect(h.sockets.length).toBe(h.held + 1);
       } finally { cleanup(h); }
     });
 

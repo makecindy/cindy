@@ -15,8 +15,10 @@ export function isNetworkWakeDisabled(): Promise<boolean> {
         ['-g'],
         { timeout: READ_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 16_384 },
         (error, stdout) => {
-          const current = stdout?.split('Currently in use:')[1];
-          finish(!error && current !== undefined && /^\s*womp\s+0\s*$/m.test(current));
+          const current = stdout?.split(/^Currently in use:[ \t]*\n/m) ?? [];
+          const settings = current[1]?.match(/^[ \t]*womp\b.*$/gm) ?? [];
+          finish(!error && current.length === 2 && !/^\S/m.test(current[1]!)
+            && settings.length === 1 && /^\s*womp\s+0\s*$/.test(settings[0]!));
         },
       );
     } catch {

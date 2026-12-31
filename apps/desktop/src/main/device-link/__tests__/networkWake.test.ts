@@ -17,6 +17,13 @@ describe('isNetworkWakeDisabled', () => {
     ['enabled', null, output(' womp                 1\n'), false],
     ['missing', null, output(''), false],
     ['outside the settings in use', null, ' womp 0\nCurrently in use:\n sleep 1\n', false],
+    ['repeated setting', null, output(' womp 0\n womp 1\n'), false],
+    ['repeated settings in use', null, output(' womp 0\n') + output(' womp 0\n'), false],
+    ['followed by another section', null, output(' womp 0\n') + 'AC Power:\n sleep 1\n', false],
+    ['setting only in a later section', null, output('') + 'Battery Power:\n womp 0\n', false],
+    ['unexpected number', null, output(' womp 2\n'), false],
+    ['unexpected text', null, output(' womp 0 (unknown)\n'), false],
+    ['empty value', null, output(' womp\n'), false],
     ['command failure', new Error('failed'), output(' womp 0\n'), false],
   ])('%s', async (_name, error, stdout, expected) => {
     reply(error, stdout);
