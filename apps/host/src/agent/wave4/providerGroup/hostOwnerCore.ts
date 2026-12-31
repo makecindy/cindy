@@ -7,6 +7,7 @@ export interface ProviderGroupHostCommandOwner {
   readonly inbound?: ProviderGroupLinkedCommands;
   readonly dispatchFastPolicy?: ProviderGroupDispatchFastPolicy;
   captureShareRecovery?(): (agentDeviceIds: readonly string[]) => Promise<void>;
+  captureShareWatchConnection?(deviceId: string): () => void;
 }
 
 export interface ProviderGroupHostOwnerSources<Owner extends { close(): Promise<void> }> {
