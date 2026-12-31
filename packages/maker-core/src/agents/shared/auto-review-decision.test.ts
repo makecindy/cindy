@@ -1182,6 +1182,16 @@ describe('high-risk actions return to the agent before the user is asked', () =>
     for (let index = 0; index < 3; index += 1) expect(context.settle(request, ask)).toEqual(ask);
   });
 
+  it('counts returns across mid-turn intent updates and starts over on a new user message', () => {
+    const context = createAutoReviewActionContext();
+    expect(context.settle(review('deploy a'), ask)).toMatchObject({ returned: true });
+    expect(context.settle(review('deploy b'), ask)).toMatchObject({ returned: true });
+    context.advance(true, false);
+    expect(context.settle(review('deploy c'), ask)).toEqual(ask);
+    context.advance(true);
+    expect(context.settle(review('deploy d'), ask)).toMatchObject({ returned: true });
+  });
+
   it('starts over after a reviewed action is allowed, but not after a local read or a host shortcut', () => {
     const context = createAutoReviewActionContext();
     const returnTwice = () => { context.settle(review('deploy a'), ask); context.settle(review('deploy b'), ask); };

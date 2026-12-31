@@ -3612,6 +3612,7 @@ export class AcpSession {
     this.autoReviewActionContext.advance(
       typeof content !== 'string'
       && sameAutoReviewAuthority(this.currentAutoReviewAuthority, nextAuthority),
+      newUserInput,
     );
     if (newUserInput) this.autoReviewAgentText.beginUserInput();
     this.currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);

@@ -794,9 +794,10 @@ export function createAutoReviewActionContext() {
     while (blocked.length && JSON.stringify(blocked).length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) blocked.shift();
   };
   return {
-    advance(sameAuthority: boolean): void {
+    advance(sameAuthority: boolean, newUserInput = true): void {
       preceding = sameAuthority ? blocked : [];
       blocked = [];
+      if (!newUserInput) return;
       consecutiveReturns = 0;
       totalReturns = 0;
     },

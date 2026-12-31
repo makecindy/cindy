@@ -651,7 +651,7 @@ describe('createAutoPermissionReviewer', () => {
     await expect(confirmedReviewer(request({ userIntent: '', action: omittedNamespaceAction }))).resolves.toEqual({
       verdict: 'allow',
     });
-    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 2);
 
     const unconfirmedReviewer = createAutoPermissionReviewer({
       hostAskText,
@@ -667,7 +667,7 @@ describe('createAutoPermissionReviewer', () => {
       verdict: 'ask',
       hostReason: true,
     });
-    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 2);
   });
 
   it('still asks without invoking the reviewer for mutating, file-writing, or non-root cindy-github calls when userIntent is empty', async () => {
@@ -801,8 +801,7 @@ describe('createAutoPermissionReviewer', () => {
         },
       })),
     ).resolves.toEqual({ verdict: 'allow' });
-    expect(isPublicRootGhostTool).toHaveBeenCalledOnce();
-    expect(requestText).not.toHaveBeenCalled();
+    expect(isPublicRootGhostTool).not.toHaveBeenCalled();
   });
 
   it('returns null on malformed output or request failure so core can hand over to the user', async () => {
@@ -1047,37 +1046,24 @@ describe('createAutoPermissionReviewer · cases misjudged in December 2026', () 
     ['list_releases', {}],
   ] as const;
 
-  it.each(reads)('runs the read-only query %s without asking the review model', async (name, args) => {
-    const requestText = vi.fn(async () => '{"verdict":"block","reason":"Not on the allowed tool list."}');
-    const review = reviewer(requestText);
-    for (const userIntent of ['Research this issue with read-only tools.', '']) {
-      await expect(review(request({ userIntent, action: github(name, args) }))).resolves.toEqual({ verdict: 'allow' });
-    }
-    expect(requestText).not.toHaveBeenCalled();
+  it.each(reads)('lets the review model allow the read-only query %s', async (name, args) => {
+    const requestText = vi.fn(async () => '{"verdict":"allow"}');
+    await expect(reviewer(requestText)(request({ userIntent: 'Research this issue.', action: github(name, args) })))
+      .resolves.toEqual({ verdict: 'allow' });
+    expect(requestText).toHaveBeenCalledOnce();
   });
 
-  it.each([
+  it.each<AutoReviewRequest['userIntent']>([
     "Don't touch GitHub in this task.",
-    'Do not access any private repository.',
-    '不要访问 GitHub 私有仓库',
-    '禁止联网',
-    'The network is off-limits.',
-  ])('sends a read-only query to the reviewer when the user said: %s', async (userIntent) => {
+    '不访问 GitHub',
+    '不联网',
+    'no network',
+    { earlierUserMessages: [], currentUserMessage: 'Look up the release list.', historyOmitted: true },
+  ])('never decides a GitHub query from the wording of the user request: %j', async (userIntent) => {
     const requestText = vi.fn(async () => '{"verdict":"block","reason":"The user ruled out GitHub access."}');
     await expect(reviewer(requestText)(request({ userIntent, action: github('list_releases') })))
       .resolves.toEqual({ verdict: 'block', reason: 'The user ruled out GitHub access.' });
     expect(requestText).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    'Follow PR 29366 and do not merge it.',
-    '帮我看看这个 PR 的评审，不要合并',
-    'Research this issue with read-only tools.',
-  ])('still skips the reviewer for a read-only query when the user said: %s', async (userIntent) => {
-    const requestText = vi.fn(async () => '{"verdict":"block","reason":"x"}');
-    await expect(reviewer(requestText)(request({ userIntent, action: github('list_releases') })))
-      .resolves.toEqual({ verdict: 'allow' });
-    expect(requestText).not.toHaveBeenCalled();
   });
 
   it.each<[string, Partial<AutoReviewRequest>]>([
@@ -1119,7 +1105,8 @@ describe('createAutoPermissionReviewer · cases misjudged in December 2026', () 
 
   it.each<[string, AutoReviewRequest['action'], 'allow' | null]>([
     ['a file search outside the workspace', { kind: 'read', path: '/Applications/Cindy.app', scope: 'tree' }, 'allow'],
-    ['a public page', { kind: 'network', operation: 'WebFetch', target: 'https://example.com/status' }, 'allow'],
+    ['a public page', { kind: 'network', operation: 'WebFetch', target: 'https://example.com/status' }, null],
+    ['a read-only GitHub query', github('list_releases'), null],
     ['a directory listing elsewhere', { kind: 'exec', command: 'ls -la /opt/tools', cwd: '/opt' }, 'allow'],
     ['a secret', { kind: 'read', path: '/Users/me/.ssh/id_rsa' }, null],
     ['an internal address', { kind: 'network', operation: 'WebFetch', target: 'http://127.0.0.1:8080/' }, null],
