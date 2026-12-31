@@ -11,10 +11,10 @@ is outside the scope of this repository.
 
 ## Before you start
 
-- Read the installation section in [`README.md`](README.md), the applicable
-  [engineering rules](AGENTS.md), and the "Change admission and PR rejection
-  criteria" section below. `AGENTS.md` lists core verification commands and
-  guardrails; it is not a replacement for this contribution guide.
+- Read the installation section in [`README.md`](README.md), the "How we
+  evaluate changes" section below, and the applicable
+  [engineering rules](AGENTS.md). `AGENTS.md` lists core verification commands
+  and guardrails; it is not a replacement for this contribution guide.
 - Follow [`CODE_OF_CONDUCT.en.md`](CODE_OF_CONDUCT.en.md) when participating in
   the community. For ordinary usage questions, see [`SUPPORT.en.md`](SUPPORT.en.md).
 - Do not commit credentials, tokens, authorization files, personal data, or
@@ -61,21 +61,21 @@ and each workspace's `package.json`, with the core verification commands summari
 in [AGENTS.md](AGENTS.md). Every pull request must state the commands that were run
 and their results; explain why any highly relevant check was not run.
 
-## Change admission and PR rejection criteria
+## How we evaluate changes
 
-Before writing code or opening a pull request, review these admission criteria (full workflow details are in [`docs/dev-rules/development-workflow.md`](docs/dev-rules/development-workflow.md)):
+We value every contributor's time and want to be upfront about how we weigh pull requests so effort goes toward changes that have a clear path to landing (see [`docs/dev-rules/development-workflow.md`](docs/dev-rules/development-workflow.md) for the full workflow notes):
 
-- **Evaluate necessity before coding**: Ask whether the goal can be met without a code change and whether a niche or low-frequency need is being imposed on every user. Green CI, extensive unit tests, or multiple rounds of iteration do not justify merging.
-- **Keep scope, maintenance cost, and value proportional**: Prefer reusing existing primitives over bespoke customization and cross-module coupling. File count, diff size, and any new IPC channels, settings, dependencies, or always-on resource overhead must match real user value. Anything that can live in a plugin or theme belongs in a plugin or theme, not in core (see [`docs/product-rules/core-product-principles.md`](docs/product-rules/core-product-principles.md)).
-- **Reject scope creep and bloated mixes**: If an edge or heavy feature requires piling on new channels, multi-platform glue, or complex state machines just to feel "complete", cut scope or drop it rather than making it heavier. Pull requests with the wrong direction, a severe size-to-value mismatch, or a small useful core bundled with large redundant changes will be rejected directly; external pull requests will be closed with an explanation instead of iterating indefinitely. If a high-value minimal sub-problem exists, open a separate minimal pull request.
-- **Shared UX and historical consistency**: Keep the main UI focused on helping users get work done and reducing noise—pure decoration, easter eggs, and gratuitous micro-animations belong in themes or plugins. UI changes must include real before/after screenshots in both light and dark modes. Check git history and related pull requests before changing prior decisions; **never edit [`DESIGN.md`](docs/design-rules/DESIGN.md) or [product rule docs](docs/product-rules/core-product-principles.md) inside a pull request to justify that pull request**.
-- **External contributions and CI gating**: To keep repository CI compute sustainable, first-time external contributors' pull requests have full CI approved only after review confirms the direction and code meet repository standards—we do not run full CI prematurely on unreviewed pull requests. After pushing updates, contributors do not need to wait on `action_required`; run local verification and request re-review directly.
+- **Start from real need and reuse**: Before writing code, ask three questions: can the goal be reached without a code change? What is the smallest version that builds on what Cindy already has? And does it serve the shared experience of everyday users? Cindy is built for a broad audience, so we weigh user value against long-term maintenance cost—not diff size, test count, or rounds of iteration.
+- **Keep core lean and let the ecosystem carry customization**: Any new IPC channels, settings, dependencies, or background overhead should be proportionate to the value they add. Vertical workflows, custom visuals, and playful touches belong in plugins, themes, or Skills, where they have more freedom and stay optional for users (see [`docs/product-rules/core-product-principles.md`](docs/product-rules/core-product-principles.md)).
+- **Align early and respect everyone's time**: When a direction carries too much ongoing maintenance cost, or when making an edge feature feel "complete" pulls in heavy multi-platform glue and state machinery for a small slice of value, maintainers will explain the trade-off candidly and close the pull request early rather than asking for endless rework. If there is a focused, high-value improvement inside, we genuinely welcome it as a separate small pull request.
+- **Respect history and shared design agreements**: Before changing existing interactions or behavior, check git history and recent related pull requests—many quiet details reflect past trade-offs. Keep the main UI calm and focused, and attach real before/after screenshots in both light and dark modes for UI changes. Product principles and [`DESIGN.md`](docs/design-rules/DESIGN.md) are shared repository agreements: if a guideline itself should change, discuss it separately rather than updating it inside a feature or fix pull request.
+- **Review and CI flow for first-time contributors**: To keep shared CI capacity focused on aligned changes, maintainers approve full CI runs for first-time external pull requests once the direction and implementation look right. After pushing updates and running local checks, feel free to request re-review directly without waiting on `action_required`.
 
 ## Opening a pull request
 
-1. Create a short-lived branch from the latest `main`, check git history and
-   related pull requests first, and keep each pull request focused on one clear,
-   necessary problem.
+1. Create a short-lived branch from the latest `main`, check relevant git
+   history and related pull requests before changing existing behavior, and
+   keep each pull request focused on one clear problem.
 2. Use `<type>(<scope>): <short description>` for the pull request title, for
    example `docs(readme): clarify local mode`. See the
    [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for available
@@ -92,10 +92,10 @@ Before writing code or opening a pull request, review these admission criteria (
    upstream maintainers edit workflows in the fork, which can potentially
    reveal Actions secrets or grant access to other branches. Only enable it if
    you accept that permission scope.
-6. Wait for review and CI (for first-time external contributors, full CI is
-   approved after review confirms the direction and code quality; once local
-   verification passes, request re-review without waiting on `action_required`);
-   do not push directly to `main`.
+6. Wait for review and CI (for first-time external contributors, maintainers
+   approve full CI once the direction and implementation look right—after
+   local verification passes, request re-review without waiting on
+   `action_required`); do not push directly to `main`.
 
 Encode recurring invariants, troubleshooting conclusions, and regression boundaries
 directly as executable tests, types, or static guards (such as
