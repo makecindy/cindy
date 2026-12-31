@@ -8749,6 +8749,183 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each([
+    'empty-host-missed-push',
+    'empty-host-in-flight-push',
+    'synced-draft-unseen-peer-clear',
+    'synced-draft-unseen-peer-clear-newer-edit',
+    'empty-host-missed-own-push-later-peer-push',
+    'empty-host-missed-own-push-later-peer-push-newer-edit',
+    'retry-missed-push-unseen-peer-clear',
+    'retry-missed-push-newer-edit',
+  ] as const)(
+    'rebases verified empty manual clear successors while protecting against intervening peer clears: %s',
+    async mode => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `remote-sess-empty-manual-${mode}`;
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      const nowBase = Date.now();
+      const clearedAt = nowBase + 1000;
+
+      if (mode === 'synced-draft-unseen-peer-clear' || mode === 'synced-draft-unseen-peer-clear-newer-edit') {
+        remoteInvoke.mockResolvedValueOnce({
+          applied: true,
+          revision: 1,
+          draft: {
+            sessionKey,
+            text: 'synced old draft',
+            attachments: [],
+            revision: 1,
+            updatedAt: nowBase,
+          },
+        });
+        const initial = plainTextToComposerDocument('synced old draft');
+        activeText.set(sessionKey, initial);
+        await bridge.pushText(sessionKey, initial);
+        remoteInvoke.mockClear();
+      }
+
+      const clear = Promise.withResolvers<unknown>();
+      if (mode === 'retry-missed-push-unseen-peer-clear') {
+        remoteInvoke
+          .mockReturnValueOnce(clear.promise)
+          .mockResolvedValueOnce({ applied: false, revision: 3, draft: null, clearedAt: clearedAt + 1 });
+      } else if (mode === 'retry-missed-push-newer-edit') {
+        remoteInvoke
+          .mockReturnValueOnce(clear.promise)
+          .mockResolvedValueOnce({ applied: false, revision: 3, draft: null, clearedAt })
+          .mockResolvedValueOnce({
+            applied: true,
+            revision: 4,
+            draft: {
+              sessionKey,
+              text: 'typed after clear',
+              attachments: [],
+              revision: 4,
+              updatedAt: clearedAt + 500,
+            },
+          });
+      } else {
+        remoteInvoke
+          .mockReturnValueOnce(clear.promise)
+          .mockResolvedValueOnce({
+            applied: true,
+            revision: 4,
+            draft: {
+              sessionKey,
+              text: 'typed after clear',
+              attachments: [],
+              revision: 4,
+              updatedAt: clearedAt + 500,
+            },
+          });
+      }
+
+      activeText.set(sessionKey, null);
+      const clearing = bridge.pushClear(sessionKey, 'manual');
+      const next = plainTextToComposerDocument('typed after clear');
+      activeText.set(sessionKey, next);
+      const newerThanPeer =
+        mode === 'synced-draft-unseen-peer-clear-newer-edit' ||
+        mode === 'empty-host-missed-own-push-later-peer-push-newer-edit' ||
+        mode === 'retry-missed-push-newer-edit';
+      const writing = bridge.pushText(
+        sessionKey,
+        next,
+        newerThanPeer ? { gestureAt: clearedAt + 500, minUpdatedAt: clearedAt + 500 } : undefined,
+      );
+
+      if (mode === 'empty-host-in-flight-push') {
+        remotePushCb?.({
+          deviceId: 'mac-mini',
+          channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+          payload: { sessionKey, op: 'clear', draft: null, revision: 1, updatedAt: clearedAt, clearedAt },
+        });
+      }
+      if (
+        mode === 'empty-host-missed-own-push-later-peer-push' ||
+        mode === 'empty-host-missed-own-push-later-peer-push-newer-edit'
+      ) {
+        remotePushCb?.({
+          deviceId: 'mac-mini',
+          channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+          payload: {
+            sessionKey,
+            op: 'clear',
+            draft: null,
+            revision: 2,
+            updatedAt: clearedAt + 1,
+            clearedAt: clearedAt + 1,
+          },
+        });
+      }
+
+      if (mode === 'retry-missed-push-unseen-peer-clear' || mode === 'retry-missed-push-newer-edit') {
+        clear.reject(new Error('timeout'));
+        await clearing;
+        await writing;
+        bridge.markRemoteDeviceReconnected('mac-mini');
+        if (mode === 'retry-missed-push-unseen-peer-clear') {
+          await vi.waitFor(() =>
+            expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+              expect.objectContaining({ op: 'clear', reason: 'manual' }),
+            ]),
+          );
+          await vi.waitFor(() => expect(activeText.get(sessionKey)).toBeNull());
+          expect(
+            remoteInvoke.mock.calls.filter(
+              ([, channel, args]) =>
+                channel === COMPOSER_DRAFT_MUTATE_CHANNEL && (args as [{ op: string }])[0].op === 'setText',
+            ),
+          ).toEqual([]);
+          expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())).toEqual([]);
+          return;
+        }
+        await vi.waitFor(() =>
+          expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+            expect.objectContaining({ op: 'setText', text: 'typed after clear', baseRevision: 3 }),
+          ]),
+        );
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('typed after clear');
+        return;
+      }
+
+      const replyRevision =
+        mode === 'synced-draft-unseen-peer-clear' || mode === 'synced-draft-unseen-peer-clear-newer-edit'
+          ? 3
+          : 1;
+      clear.resolve({ applied: false, revision: replyRevision, draft: null, clearedAt });
+      await clearing;
+      await writing;
+
+      if (
+        mode === 'synced-draft-unseen-peer-clear' ||
+        mode === 'empty-host-missed-own-push-later-peer-push'
+      ) {
+        expect(remoteInvoke).toHaveBeenCalledTimes(1);
+        expect(activeText.get(sessionKey)).toBeNull();
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())).toEqual([]);
+        return;
+      }
+
+      const expectedBaseRevision =
+        mode === 'empty-host-missed-own-push-later-peer-push-newer-edit'
+          ? 2
+          : replyRevision;
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+      expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        expect.objectContaining({
+          op: 'setText',
+          text: 'typed after clear',
+          baseRevision: expectedBaseRevision,
+        }),
+      ]);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('typed after clear');
+      expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot.text).toEqual(next);
+    },
+  );
+
   it('preserves post-clear edits when the locally initiated clear push echoes before or after RPC completion, while honoring later remote clears', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();
