@@ -7043,11 +7043,10 @@ function CCAgentSessionContent({
             editLocks: queueEditLocks,
             interactionLocks: queueInteractionLocks,
             readOnly: readOnly || queueAbortPending,
-            editingClientId: activeQueueComposerEdit?.clientId ?? null,
+            editingClientId: null,
           })
         : null,
     [
-      activeQueueComposerEdit?.clientId,
       canEditLatestQueuedMessageFromComposer,
       queueAbortPending,
       queueEditLocks,

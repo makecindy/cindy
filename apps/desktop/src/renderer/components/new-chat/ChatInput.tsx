@@ -1364,20 +1364,10 @@ export function ChatInput({
   onEditLatestQueuedMessageRef.current = onEditLatestQueuedMessage;
   const hasPendingFilesRef = useRef(hasPendingFiles);
   hasPendingFilesRef.current = hasPendingFiles;
+  const hasPendingFolderTransfersRef = useRef(false);
   const queueEditArrowUpBlockedRef = useRef(disabled || sendBlocked);
   const composerMenuOpenRef = useRef(false);
   const composerEmptyForQueueEditRef = useRef<() => boolean>(() => false);
-  composerEmptyForQueueEditRef.current = () => {
-    const draftKeyForCheck = storageKeyForDraftRef.current;
-    return (
-      latestAttachmentsRef.current.length === 0 &&
-      !hasPendingFilesRef.current &&
-      browserCommentsRef.current.length === 0 &&
-      voiceDraftTextRef.current.length === 0 &&
-      !voiceBusyOnCurrentComposerRef.current &&
-      !(draftKeyForCheck && getComposerDraft(draftKeyForCheck)?.quotes?.length)
-    );
-  };
   const queueEditCancelAllowedRef = useRef(true);
   const mergedCardRef = useRef<HTMLDivElement | null>(null);
   const paletteAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -4280,6 +4270,20 @@ export function ChatInput({
     },
   });
   const hasPreparedOrPendingAttachments = hasAttachments || hasPendingFiles || folderTransfers.hasPending;
+  hasPendingFolderTransfersRef.current = folderTransfers.hasPending;
+  composerEmptyForQueueEditRef.current = () => {
+    const draftKeyForCheck = storageKeyForDraftRef.current;
+    return (
+      latestAttachmentsRef.current.length === 0 &&
+      !hasPendingFilesRef.current &&
+      !hasPendingFolderTransfersRef.current &&
+      !waitingForFoldersRef.current &&
+      browserCommentsRef.current.length === 0 &&
+      voiceDraftTextRef.current.length === 0 &&
+      !voiceBusyOnCurrentComposerRef.current &&
+      !(draftKeyForCheck && getComposerDraft(draftKeyForCheck)?.quotes?.length)
+    );
+  };
   const waitForFolders = useCallback(async () => {
     if (waitingForFoldersRef.current) return false;
     if (!folderTransfers.hasPending) return true;

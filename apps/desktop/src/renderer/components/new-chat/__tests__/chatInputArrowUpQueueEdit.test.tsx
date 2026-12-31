@@ -20,6 +20,8 @@ const h = vi.hoisted(() => ({
     success: true,
     commands: [{ name: 'clear', description: 'Clear', source: 'desktop' }],
   })),
+  uploadChatFolder: vi.fn(),
+  chatCancel: vi.fn(async () => undefined),
 }));
 
 vi.mock('@/features/bots/botStore', async (original) => ({
@@ -126,6 +128,13 @@ const api = new Proxy(
     get: (_obj, key) => {
       if (key === 'peekPendingInstall') return async () => null;
       if (key === 'listDesktopCommands') return h.listDesktopCommands;
+      if (key === 'fileBrowser') {
+        return {
+          uploadChatFolder: h.uploadChatFolder,
+          chatCancel: h.chatCancel,
+          onTransferProgress: () => noOp,
+        };
+      }
       if (key === 'listAgentCommands') return async () => ({ success: true, commands: [] });
       if (key === 'listAgentSkills') return async () => ({ success: true, skills: [] });
       if (key === 'listSync') return () => ({ ghosts: [] });
@@ -224,6 +233,8 @@ function dispatchKeyDown(
 
 beforeEach(() => {
   h.editor = null;
+  h.uploadChatFolder.mockReset();
+  h.chatCancel.mockReset().mockResolvedValue(undefined);
   setComposerDraftOwner('arrow-up-test-owner');
   setVimModeEnabled(false);
   clearDraft('session-arrow-up');
@@ -577,5 +588,32 @@ describe('ChatInput ArrowUp queue edit shortcut', () => {
 
     dispatchKeyDown('ArrowDown');
     expect(h.editor!.getText()).toBe('');
+  });
+
+  it('does not trigger queue edit or cancel an active remote folder upload on ArrowUp', async () => {
+    let consumed = false;
+    h.uploadChatFolder.mockReturnValue(new Promise(() => {}));
+    const onEditLatestQueuedMessage = vi.fn(() => true);
+    renderComposer({
+      deviceLinkDeviceId: 'remote-dev-1',
+      attachmentState: makeAttachmentState({
+        pendingFoldersVersion: 1,
+        consumePendingFolders: () => {
+          if (consumed) return [];
+          consumed = true;
+          return [{ path: '/tmp/folder-a', source: 'local', file: new File([], 'folder-a') }];
+        },
+      }),
+      onEditLatestQueuedMessage,
+    });
+
+    await waitFor(() => {
+      expect(h.editor).toBeTruthy();
+      expect(h.uploadChatFolder).toHaveBeenCalledTimes(1);
+    });
+
+    dispatchKeyDown('ArrowUp');
+    expect(onEditLatestQueuedMessage).not.toHaveBeenCalled();
+    expect(h.chatCancel).not.toHaveBeenCalled();
   });
 });
