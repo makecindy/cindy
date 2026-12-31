@@ -60,6 +60,8 @@ export interface LocalProfileDatabaseAdoptionOptions {
   selection?: GuestAdoptionDbSelection;
   workspaces?: readonly GuestAdoptionWorkspace[];
   replaceEmptyTarget?: (targetDb: string) => boolean | Promise<boolean>;
+  confirmSelection?: () => void;
+  grantProviderKeysOnClaim?: boolean;
   onProgress?: (phase: LocalProfileDatabaseAdoptionPhase, fraction: number) => void;
 }
 
@@ -1042,6 +1044,7 @@ async function copyDatabaseAtomically(
   targetDb: string,
   owner: string,
   options: LocalProfileDatabaseAdoptionOptions = {},
+  preparePublication?: () => Promise<void>,
 ): Promise<boolean> {
   const { selection, onProgress } = options;
   await cleanupTemps(deps, targetDb);
@@ -1061,6 +1064,7 @@ async function copyDatabaseAtomically(
       if (options.workspaces?.length) await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces);
       else await deps.fs.pruneDatabase(dbTmp, selection, reportPruning);
     }
+    await preparePublication?.();
     onProgress?.('publishing', 0);
     try {
       const grant = selection?.customProviders === false
@@ -1166,10 +1170,20 @@ export async function adoptLocalProfileDatabase(
   > | null = null;
   try {
     lockDb = await acquireLocalProfileMigrationLock(marker);
-    const reservation = reserveLocalProfileDataOwnerWhileLocked(normalizedOwnerId, marker, false);
-    if (reservation.status === 'owned-by-other') return { status: 'claimed-by-other-owner' };
-    if (reservation.status === 'failed') {
-      throw new Error('failed to reserve local profile owner');
+    const reserve = () => reserveLocalProfileDataOwnerWhileLocked(
+      normalizedOwnerId, marker, false, options.grantProviderKeysOnClaim,
+    );
+    if (options.confirmSelection) {
+      recoverPendingLocalProfileMigrationMarker(marker);
+      const claim = readLocalProfileDataOwner(deps);
+      if (claim.status === 'claimed' && claim.ownerId !== normalizedOwnerId) return { status: 'claimed-by-other-owner' };
+      if (claim.status === 'unreadable' || fs.existsSync(`${marker}.release`)) {
+        throw new Error('failed to verify local profile owner before guest adoption');
+      }
+    } else {
+      const reservation = reserve();
+      if (reservation.status === 'owned-by-other') return { status: 'claimed-by-other-owner' };
+      if (reservation.status === 'failed') throw new Error('failed to reserve local profile owner');
     }
     const recovery = await recoverIncompleteDatabasePublication(deps, targetDb);
     if (recovery === 'ambiguous') {
@@ -1226,13 +1240,28 @@ export async function adoptLocalProfileDatabase(
     if (guardedDeps.hasExclusiveSourceAccess && !guardedDeps.hasExclusiveSourceAccess()) {
       throw new Error('local profile database adoption deferred: concurrent live instance');
     }
-    if (replaceEmptyTarget) await setAsideEmptyTargetDatabase(deps, targetDb);
     const adopted = await copyDatabaseAtomically(
       guardedDeps,
       sourceDb,
       targetDb,
       normalizedOwnerId,
       options,
+      async () => {
+        if (replaceEmptyTarget && !await options.replaceEmptyTarget?.(targetDb)) {
+          throw new Error('target database is no longer empty');
+        }
+        if (guardedDeps.hasExclusiveSourceAccess && !guardedDeps.hasExclusiveSourceAccess()) {
+          throw new Error('local profile database adoption deferred: concurrent live instance');
+        }
+        if (options.confirmSelection) {
+          const reservation = reserve();
+          if (reservation.status === 'failed' || reservation.status === 'owned-by-other') {
+            throw new Error('failed to reserve local profile owner');
+          }
+          options.confirmSelection();
+        }
+        if (replaceEmptyTarget) await setAsideEmptyTargetDatabase(deps, targetDb);
+      },
     );
     return adopted ? { status: 'adopted', sourceDb, targetDb } : { status: 'target-exists' };
   } catch (error) {

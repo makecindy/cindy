@@ -1,3 +1,6 @@
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+
 import { guestAdoptionPathMapper, guestAdoptionPathMatcher, type GuestAdoptionWorkspace } from '../guestAdoptionPaths.js';
 import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
@@ -487,7 +490,25 @@ function assertNoUnmigratedCheckoutBindings(
 ): void {
   const checkouts = workspaces.flatMap(({ linkedCheckouts }) => linkedCheckouts ?? []);
   if (!checkouts.length) return;
-  const matches = guestAdoptionPathMatcher(checkouts);
+  const lexicalMatch = guestAdoptionPathMatcher(checkouts);
+  const realPaths = new Map<string, string | null>();
+  const real = (value: string): string | null => {
+    if (!path.isAbsolute(value) || value.startsWith('\\\\')) return null;
+    if (!realPaths.has(value)) {
+      try {
+        realPaths.set(value, realpathSync.native(value));
+      } catch {
+        realPaths.set(value, null);
+      }
+    }
+    return realPaths.get(value) ?? null;
+  };
+  const physicalMatch = guestAdoptionPathMatcher(checkouts.map((file) => real(file) ?? file));
+  const matches = (value: string): boolean => {
+    if (lexicalMatch(value)) return true;
+    const resolved = real(value);
+    return resolved !== null && physicalMatch(resolved);
+  };
   for (const [table, candidates] of [
     ['sessions', [...WORKSPACE_COLUMNS.sessions, 'worktree_path']],
     ['schedules', WORKSPACE_COLUMNS.schedules],
@@ -495,8 +516,15 @@ function assertNoUnmigratedCheckoutBindings(
     if (!hasTable(db, table)) continue;
     const columns = candidates.filter((column) => hasColumn(db, table, column));
     if (!columns.length) continue;
-    const local = hasColumn(db, table, 'remote_host_id') ? ' WHERE remote_host_id IS NULL' : '';
-    const rows = db.prepare(`SELECT ${columns.map(quoted).join(', ')} FROM ${quoted(table)}${local}`).iterate();
+    const filters = hasColumn(db, table, 'remote_host_id') ? ['remote_host_id IS NULL'] : [];
+    if (table === 'sessions' && hasColumn(db, table, 'status')) {
+      const scheduled = hasColumn(db, 'schedules', 'target_session_id')
+        ? ' OR EXISTS (SELECT 1 FROM schedules WHERE schedules.target_session_id = sessions.id)'
+        : '';
+      filters.push(`(status IS NULL OR status <> 'deleted'${scheduled})`);
+    }
+    const where = filters.length ? ` WHERE ${filters.join(' AND ')}` : '';
+    const rows = db.prepare(`SELECT ${columns.map(quoted).join(', ')} FROM ${quoted(table)}${where}`).iterate();
     for (const row of rows as Iterable<Record<string, unknown>>) {
       for (const column of columns) {
         const value = row[column];

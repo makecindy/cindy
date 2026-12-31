@@ -23,6 +23,7 @@ export interface GuestAdoptionRecord {
   status: GuestAdoptionRecordStatus;
   selection?: GuestAdoptionSelection;
   nativeTransferPending?: true;
+  selectionPending?: true;
   decidedAt: number;
 }
 
@@ -134,6 +135,7 @@ export function parseGuestAdoptionRecord(raw: string | null): GuestAdoptionRecor
       decidedAt: value.decidedAt,
       ...(selection ? { selection } : {}),
       ...(value.nativeTransferPending === true ? { nativeTransferPending: true as const } : {}),
+      ...(value.status === 'adopting' && value.selectionPending === true ? { selectionPending: true as const } : {}),
     };
   } catch {
     return null;
@@ -150,9 +152,11 @@ function writeRecord(
   status: GuestAdoptionRecordStatus,
   selection?: GuestAdoptionSelection,
   nativeTransferPending = false,
+  selectionPending = false,
 ): void {
   const record: GuestAdoptionRecord = {
     status,
+    ...(selectionPending ? { selectionPending: true } : {}),
     decidedAt: deps.now(),
     ...(selection ? { selection } : {}),
     ...(nativeTransferPending ? { nativeTransferPending: true as const } : {}),
@@ -188,9 +192,10 @@ type OfferInspection =
   | { kind: 'skipped' }
   | { kind: 'offer'; inspected: InspectedOffer };
 
-function inspectAdoptionCandidate(deps: GuestAdoptionCoreDeps, ownerId: string): OfferInspection {
+function inspectAdoptionCandidate(deps: GuestAdoptionCoreDeps, ownerId: string, allowPendingSelection = false): OfferInspection {
   if (!isCloudOwner(deps, ownerId)) return { kind: 'not-applicable' };
-  if (readRecord(deps, ownerId)) return { kind: 'not-applicable' };
+  const record = readRecord(deps, ownerId);
+  if (record && !(allowPendingSelection && record.selectionPending)) return { kind: 'not-applicable' };
   if (!guestDataBelongsTo(deps, ownerId)) return { kind: 'not-applicable' };
   const targetDb = deps.ownerDbPath(ownerId);
   if (deps.fileExists(targetDb) && (deps.isOwnerDbOpen(ownerId) || !deps.isDbEmpty(targetDb))) {
@@ -366,6 +371,7 @@ async function applyAdoption(
   resumed: boolean,
   listener: GuestAdoptionProgressListener | undefined,
   alreadyCommitted = false,
+  selectionPending = false,
 ): Promise<ApplyAdoptionResult> {
   const report = createProgressReporter(resumed, listener);
   if (!alreadyCommitted) {
@@ -379,8 +385,12 @@ async function applyAdoption(
           partners: selection.partners,
         }),
       );
+      const confirm = selectionPending ? () => writeRecord(deps, ownerId, 'adopting', selection) : undefined;
+      const validateCheckout = workspaces?.some(({ linkedCheckouts }) => linkedCheckouts?.length);
+      if (!validateCheckout) confirm?.();
       await atStep('database', () =>
         adoptDatabase(deps, ownerId, selection, {
+          ...(validateCheckout && confirm ? { confirmSelection: confirm } : {}),
           ...(workspaces?.length ? { workspaces } : {}),
           replaceEmptyTarget: (targetDb) => !deps.isOwnerDbOpen(ownerId) && deps.isDbEmpty(targetDb),
           onProgress: (phase, fraction) => {
@@ -461,6 +471,14 @@ export async function resolveGuestAdoption(
       deps.keepNativeSubscriptionsWithGuest(ownerId);
       return { kind: 'declined' };
     }
+    if (record.selectionPending && commitState.kind === 'uncommitted' && decision?.accept) {
+      await atStep('discard', () => deps.discardCopiedOwnerFiles(ownerId));
+      const inspection = inspectAdoptionCandidate(deps, ownerId, true);
+      if (inspection.kind !== 'offer') return { kind: inspection.kind };
+      const selection = normalizeSelection(decision.selection, inspection.inspected);
+      writeRecord(deps, ownerId, 'adopting', selection, false, selection.partners);
+      return applyAdoption(deps, ownerId, selection, true, listener, false, selection.partners);
+    }
     return applyAdoption(
       deps,
       ownerId,
@@ -468,6 +486,7 @@ export async function resolveGuestAdoption(
       true,
       listener,
       commitState.kind === 'committed',
+      record.selectionPending,
     );
   }
   if (decision?.accept === false) {
@@ -490,6 +509,6 @@ export async function resolveGuestAdoption(
   }
   if (!decision) return { kind: 'decision-required', offer: inspection.inspected.offer };
   const selection = normalizeSelection(decision.selection, inspection.inspected);
-  writeRecord(deps, ownerId, 'adopting', selection);
-  return applyAdoption(deps, ownerId, selection, false, listener);
+  writeRecord(deps, ownerId, 'adopting', selection, false, selection.partners);
+  return applyAdoption(deps, ownerId, selection, false, listener, false, selection.partners);
 }

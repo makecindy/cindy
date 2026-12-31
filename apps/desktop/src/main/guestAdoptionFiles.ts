@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { activeMemoryScopeDirNames, localScopeDirectory, readStoredScope } from '@cindy/maker-core/memory-scope-directory';
+import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { memoryScopeDirNames } from '@cindy/maker-core/memory-storage';
 import { isManagedWorktreeDirectoryName } from '../shared/managedWorktreePaths.js';
 
 import { guestAdoptionPathMapper, guestAdoptionPathMatcher, type GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
 import { ownerScopedPath } from './dataOwnerPath.js';
+import { TEAMMATE_MEMORY_MOVE_RECEIPT_FILE } from './maker-ipc/botProjectGitignore.js';
 
 export const GUEST_ADOPTION_SETTINGS_FILES = [
   'model-groups.json',
@@ -265,14 +267,66 @@ async function removeCopiedDirectory(target: string, identity: string, assertWri
 type MetadataRewrite = (raw: string) => string;
 
 type WorkspaceCopy = {
+  sourceRoot: string;
+  freshTarget: boolean;
   deferredMetadata: Array<{ source: string; target: string }>;
   excluded: string[];
   linkedCheckouts: string[];
 };
 
-async function hasGitPointer(directory: string): Promise<boolean> {
+async function readGitText(file: string): Promise<string | null> {
+  const stat = await fs.promises.lstat(file, { bigint: true });
+  if (!stat.isFile() || stat.size > 64n * 1024n) return null;
+  return fs.promises.readFile(file, 'utf8');
+}
+
+async function gitPointer(directory: string): Promise<string | null> {
+  const file = path.join(directory, '.git');
   try {
-    return !(await fs.promises.lstat(path.join(directory, '.git'), { bigint: true })).isDirectory();
+    if ((await fs.promises.lstat(file, { bigint: true })).isDirectory()) return null;
+    return await readGitText(file) ?? '';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+function plainRelativeGitPath(value: string): boolean {
+  return value.length > 0 && !path.isAbsolute(value) && !/[:\\\r\n\0"]/.test(value);
+}
+
+async function isSelfContainedSubmodule(source: string, pointer: string, workspace: WorkspaceCopy): Promise<boolean> {
+  if (!workspace.freshTarget) return false;
+  const gitdir = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(pointer)?.[1];
+  if (!gitdir || !plainRelativeGitPath(gitdir)) return false;
+  const metadata = path.resolve(source, gitdir);
+  const relative = path.relative(workspace.sourceRoot, metadata);
+  const segments = relative.split(path.sep);
+  const gitIndex = segments.indexOf('.git');
+  if (segments[0] === '..' || path.isAbsolute(relative) || gitIndex < 0 ||
+      segments[gitIndex + 1] !== 'modules' || segments.length <= gitIndex + 2 ||
+      segments.some((segment) => isManagedWorktreeDirectoryName(segment) || isSkippedEntry(segment, true))) return false;
+  try {
+    let directory = workspace.sourceRoot;
+    for (const segment of segments) {
+      directory = path.join(directory, segment);
+      if (!(await fs.promises.lstat(directory, { bigint: true })).isDirectory()) return false;
+    }
+    for (const name of ['commondir', 'gitdir', 'config.worktree', 'objects/info/alternates', 'worktrees']) {
+      if (await pathExists(path.join(metadata, name))) return false;
+    }
+    for (const name of ['objects', 'refs']) {
+      if (!(await fs.promises.lstat(path.join(metadata, name), { bigint: true })).isDirectory()) return false;
+    }
+    if (!(await fs.promises.lstat(path.join(metadata, 'HEAD'), { bigint: true })).isFile()) return false;
+    const index = path.join(metadata, 'index');
+    if (await pathExists(index) && !(await fs.promises.lstat(index, { bigint: true })).isFile()) return false;
+    const config = await readGitText(path.join(metadata, 'config'));
+    if (!config || /^\s*\[(?:include|includeIf|extensions)\b/im.test(config) || /^[ \t]*(?:hooksPath|worktreeConfig)\s*=/im.test(config)) return false;
+    const backLinks = [...config.matchAll(/^[ \t]*worktree[ \t]*=[ \t]*([^\r\n]*)$/gim)];
+    const worktree = backLinks[0]?.[1]?.trim();
+    return backLinks.length === 1 && worktree !== undefined && plainRelativeGitPath(worktree) &&
+      path.resolve(metadata, worktree) === path.resolve(source);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return false;
     throw error;
@@ -287,8 +341,10 @@ async function copyDirectoryIfPresent(
   metadata?: { name: string; rewrite: MetadataRewrite },
   deferWorkbench = true,
 ): Promise<void> {
+  const pointer = workspace ? await gitPointer(source) : null;
   if (workspace) {
-    if (await hasGitPointer(source) || await hasGitPointer(target)) {
+    if ((pointer !== null && !await isSelfContainedSubmodule(source, pointer, workspace)) ||
+        await gitPointer(target) !== null) {
       workspace.excluded.push(source);
       workspace.linkedCheckouts.push(source);
       return;
@@ -309,7 +365,8 @@ async function copyDirectoryIfPresent(
       workspace.linkedCheckouts.push(from);
       continue;
     }
-    if ((workspace && entry.name === '.git' && !entry.isDirectory()) || isSkippedEntry(entry.name, workspace !== undefined)) {
+    if ((workspace && entry.name === '.git' && !entry.isDirectory() && pointer === null) ||
+        isSkippedEntry(entry.name, workspace !== undefined)) {
       workspace?.excluded.push(from);
       continue;
     }
@@ -319,6 +376,11 @@ async function copyDirectoryIfPresent(
     } else if (entry.isFile()) {
       if (workspace && deferWorkbench && entry.name === 'workbench.json') {
         workspace.deferredMetadata.push({ source: from, target: to });
+      } else if (entry.name === '.git' && pointer !== null) {
+        await copyFileIfAbsent(from, to, journal, (raw) => {
+          if (raw !== pointer) throw new Error('Git directory pointer changed before guest adoption');
+          return raw;
+        });
       } else {
         await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
       }
@@ -390,11 +452,14 @@ async function copyMakerMemory(
         continue;
       }
       const legacy = memoryScopeDirNames(key)[1] === entry.name;
-      if (localScopeDirectory(source, key) !== from) continue;
+      const activeSource = localScopeDirectory(source, key) === from;
+      if (!activeSource) {
+        if (!legacy || !teammateFolderOfProjectPath(key) || !(await readStoredScope(from))) continue;
+        if (await pathExists(path.join(path.dirname(key), TEAMMATE_MEMORY_MOVE_RECEIPT_FILE))) continue;
+      }
       const [active, legacyName] = activeMemoryScopeDirNames(target, updated);
-      if (await pathExists(path.join(target, active)) ||
-          (legacyName !== undefined && await pathExists(path.join(target, legacyName)))) continue;
       const destination = path.join(target, legacy ? (legacyName ?? active) : active);
+      if (await pathExists(destination)) continue;
       if (!(await ensureCopyDirectory(target, journal))) continue;
       if (!(await ensureCopyDirectory(destination, journal, false))) continue;
       await copyDirectoryIfPresent(from, destination, journal, undefined, {
@@ -446,7 +511,9 @@ export async function copyGuestOwnerFiles(
           if (entry.isDirectory()) {
             const excluded: string[] = [];
             const linkedCheckouts: string[] = [];
-            await copyDirectoryIfPresent(source, target, journal, { deferredMetadata, excluded, linkedCheckouts });
+            await copyDirectoryIfPresent(source, target, journal, {
+              sourceRoot: source, freshTarget: !(await pathExists(target)), deferredMetadata, excluded, linkedCheckouts,
+            });
             workspaces.push({ source, target, excluded, linkedCheckouts });
           } else if (entry.isFile()) await copyFileIfAbsent(source, target, journal);
         }

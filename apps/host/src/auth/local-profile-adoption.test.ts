@@ -8,6 +8,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createBetterSqliteDatabase } from '../../../desktop/src/main/localDb/betterSqliteFactory.js';
+import { withTeammateHomeGuard } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import {
   createProductionLocalProfileDataMigrationDeps,
@@ -137,36 +138,74 @@ function localMarkerPath(profileDir: string): string {
   return path.join(profileDir, `cindy-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
 }
 
-test('guest adoption refuses to publish a session or schedule bound to an excluded checkout', async (t) => {
-  for (const table of ['sessions', 'schedules']) {
+for (const binding of ['session', 'schedule alias', 'deleted without reference', 'deleted schedule target', 'pruned schedule target']) {
+  test(`guest adoption checkout publication: ${binding}`, async (t) => {
     const profileDir = makeTempDir(t, 'cindy-host-adoption-worktree-');
     const { localDbPath } = seedLocalProfileData(profileDir);
     const ownerId = 'cloud-owner-worktree';
     const checkout = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots', 'bot-local-1', '.cindy-worktrees', 'task');
     fs.mkdirSync(checkout, { recursive: true });
     fs.writeFileSync(path.join(checkout, 'ordinary-file'), 'guest only');
+    const cloudDbPath = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
+    const emptyTarget = createBetterSqliteDatabase(cloudDbPath);
+    emptyTarget.exec("CREATE TABLE fixture_only (marker TEXT); INSERT INTO fixture_only VALUES ('empty target')");
+    emptyTarget.close();
+    const savedTarget = fs.readFileSync(cloudDbPath);
+    const alias = path.join(profileDir, 'checkout-alias');
+    fs.symlinkSync(checkout, alias, 'junction');
     const db = createBetterSqliteDatabase(localDbPath);
     try {
       db.exec("CREATE TABLE bot_profiles (id TEXT PRIMARY KEY); INSERT INTO bot_profiles VALUES ('bot-local-1')");
-      if (table === 'sessions') {
-        db.exec('ALTER TABLE sessions ADD COLUMN working_dir TEXT; ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
-        db.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ?').run(path.join(checkout, 'sub'), checkout);
-      } else {
+      if (binding === 'schedule alias') {
         db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, source TEXT, working_dir TEXT)");
-        db.prepare("INSERT INTO schedules VALUES ('schedule', 'project', ?)").run(checkout);
+        db.prepare("INSERT INTO schedules VALUES ('schedule', 'user', ?)").run(alias);
+        const runner = withTeammateHomeGuard({
+          fire: async ({ workingDir }) => {
+            assert.equal(fs.realpathSync(workingDir ?? ''), fs.realpathSync(checkout));
+            return { sessionId: 'fixture-dispatch' };
+          },
+        }, () => [], async () => null, async () => null);
+        const result = await runner.fire({ source: 'user', workingDir: alias } as Parameters<typeof runner.fire>[0], {
+          runId: 'fixture-run', firedAt: 1, signal: new AbortController().signal,
+        });
+        assert.equal(result.sessionId, 'fixture-dispatch');
+      } else {
+        db.exec('ALTER TABLE sessions ADD COLUMN working_dir TEXT; ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+        db.prepare('UPDATE sessions SET status = ?, working_dir = ?, worktree_path = ?')
+          .run(binding === 'session' ? 'active' : 'deleted', path.join(checkout, 'sub'), checkout);
+        db.exec("INSERT INTO sessions (id, title, source) VALUES ('live-unbound', 'Live', 'desktop')");
+        if (binding.endsWith('schedule target')) {
+          db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, source TEXT, target_session_id TEXT)");
+          db.exec("INSERT INTO schedules VALUES ('schedule', 'project', 'sess-local-1')");
+        }
       }
     } finally {
       db.close();
     }
     const { coordinator, setState } = makeCoordinator(profileDir, ownerId);
     setState('awaiting');
-    const result = await coordinator.ensureReadyForClient(ownerId, { accept: true, selection: ALL_TRUE_SELECTION });
-    assert.equal(result.ready, false, table);
-    assert.equal(fs.existsSync(localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId)), false);
+    const shouldAdopt = binding === 'deleted without reference' || binding === 'pruned schedule target';
+    const selection = { ...ALL_TRUE_SELECTION, schedules: binding !== 'pruned schedule target' };
+    const result = await coordinator.ensureReadyForClient(ownerId, { accept: true, selection });
+    assert.equal(result.ready, shouldAdopt, binding);
+    if (!shouldAdopt) {
+      assert.deepEqual(fs.readFileSync(cloudDbPath), savedTarget, binding);
+      assert.equal(fs.existsSync(localMarkerPath(profileDir)), false, binding);
+      if (binding === 'schedule alias') {
+        const edited = await coordinator.ensureReadyForClient(ownerId, {
+          accept: true, selection: { ...selection, schedules: false },
+        });
+        assert.equal(edited.ready, true, 'reselecting a safe subset');
+      } else {
+        const declined = await coordinator.ensureReadyForClient(ownerId, { accept: false });
+        assert.equal(declined.ready, true, 'declining after a rejected selection');
+        assert.deepEqual(fs.readFileSync(cloudDbPath), savedTarget, binding);
+      }
+    }
     assert.equal(fs.readFileSync(path.join(checkout, 'ordinary-file'), 'utf8'), 'guest only');
     assert.equal(fs.existsSync(ownerScopedPath(profileDir, ownerId, 'bots', 'bot-local-1', '.cindy-worktrees')), false);
-  }
-});
+  });
+}
 
 test('Host guest adoption maps retained projects to the workspace copy and excludes groups', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-guest-workspace-');
