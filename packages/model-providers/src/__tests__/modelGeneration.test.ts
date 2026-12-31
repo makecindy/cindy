@@ -653,6 +653,38 @@ describe('dated model snapshot inheritance', () => {
     expect(isolated.maxOutputTokens).toBeUndefined();
   });
 
+  it('validates original chatgpt/ IDs before stripping prefix or inheriting OpenAI generations', () => {
+    const id = 'chatgpt/gpt-6.2-1214';
+    const registry: ModelRegistry = {
+      schemaVersion: 6,
+      updatedAt: '2026-12-30T00:00:00Z',
+      baseModels: [{
+        id: 'gpt-6.1',
+        aliases: [],
+        defaults: { contextWindow: 2_048_000, efforts: ['high', 'max'], supportsImageInput: true },
+      }],
+      models: [{
+        id: 'gpt-6.2-1214',
+        name: 'GPT 6.2 1214',
+        routes: [{ providerId: 'openai', modelId: 'gpt-6.2-1214', agents: ['codex'], defaults: { maxOutputTokens: 16_384 } }],
+      }],
+    };
+    expect(resolveModelMetadata(registry, 'openai', id)).toMatchObject({
+      contextWindow: 2_048_000, efforts: ['high', 'max'], supportsImageInput: true, maxOutputTokens: 16_384,
+    });
+    const isolatedRegistry: ModelRegistry = {
+      ...registry,
+      modelIdentity: { families: [{ id: 'distinct-chatgpt', label: 'Distinct ChatGPT', ids: [id] }] },
+    };
+    for (const candidate of [id, `${id}[1m]`]) {
+      const isolated = resolveModelMetadata(isolatedRegistry, 'openai', candidate);
+      expect(isolated.contextWindow, candidate).toBeUndefined();
+      expect(isolated.efforts, candidate).toBeUndefined();
+      expect(isolated.supportsImageInput, candidate).toBeUndefined();
+      expect(isolated.maxOutputTokens, candidate).toBeUndefined();
+    }
+  });
+
   it('respects published modelIdentity exact IDs during capability inheritance across public, local, and metadata paths', () => {
     const baseRegistry: ModelRegistry = {
       schemaVersion: 6,

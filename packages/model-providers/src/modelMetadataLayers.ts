@@ -220,8 +220,12 @@ export function resolveModelMetadata(
 ): ResolvedModelMetadata {
   const identity = registry ? registryModelIdentity(registry) : undefined;
   const ids = [modelId];
-  if (providerId === "openai" && modelId.startsWith("chatgpt/"))
-    ids.push(modelId.slice(8));
+  if (providerId === "openai" && modelId.startsWith("chatgpt/")) {
+    const stripped = modelId.slice(8);
+    if (!identity || identity.matchAllowed(modelId, new Set([stripped])) !== undefined) {
+      ids.push(stripped);
+    }
+  }
   if (providerId === "xai" && !modelId.startsWith("xai/"))
     ids.push(`xai/${modelId}`);
   if (providerId === "anthropic" && /-\d{8}$/.test(modelId)) {
@@ -260,8 +264,9 @@ export function resolveModelMetadata(
           catalogDefaults,
           providerDefaults,
         );
+  const baseGenerationId = modelId.endsWith("[1m]") ? modelId.slice(0, -4) : modelId;
   const familyDefaults = generationDefaults ?? mergeModelMetadata(
-    ...previousModelGenerations(ids.at(-1)!, registry?.baseModels?.flatMap(model =>
+    ...previousModelGenerations(baseGenerationId, registry?.baseModels?.flatMap(model =>
       [model.id, ...model.aliases].map(id => ({ id, defaults: model.defaults }))) ?? [], model => model.id, identity)
       .map(model => generationCapabilities(model.defaults)),
     ...previousModelGenerations(modelId,

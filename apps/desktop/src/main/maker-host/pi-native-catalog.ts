@@ -349,10 +349,22 @@ export function buildPiNativeProvidersFromConfigs(
     });
     const runtimeApi =
       rt.wireProtocol === undefined ? undefined : wireProtocolToPiApi(rt.wireProtocol);
-    const bundledModels = rt.models.map((model) => {
+    const vertexCatalog = vertexPublisherModelsUrl(rt.baseUrl);
+    const implicitVertex = rt.wireProtocol === 'google-generative-ai' && !rt.requestPath && vertexCatalog &&
+      (!rt.modelsUrl || rt.modelsUrl.trim() === vertexCatalog);
+    const resolvedCatalogProvider = resolvedCatalog?.providers.find(provider => provider.id === cfg.id);
+    const resolvedModelApis = rt.models.map(
+      (model) =>
+        model.api ?? model.piApi ??
+        (model.route ? wireProtocolToPiApi(model.route.wireProtocol) : undefined) ??
+        (implicitVertex ? 'google-vertex' : undefined) ??
+        resolvedCatalogProvider?.models.pi?.find(item => item.id === model.id)?.api,
+    );
+    const bundledModels = rt.models.map((model, index) => {
       if (model.piApi) return undefined;
       const bundled = resolvePiBundledModelById(bundledModelsByProvider, model.id, rt.baseUrl);
-      if (!bundled || !runtimeApi || bundled.api === runtimeApi) return bundled;
+      const expectedApi = resolvedModelApis[index] ?? runtimeApi;
+      if (!bundled || !expectedApi || bundled.api === expectedApi) return bundled;
       return undefined;
     });
     const official =
@@ -366,22 +378,23 @@ export function buildPiNativeProvidersFromConfigs(
       officialPiRouteMatches('openai', rt.baseUrl, rt.wireProtocol)
         ? officialPiModels('openai')?.find((model) => model.id === 'gpt-6-astra')
         : undefined;
-    const catalogUpstreams = rt.models.map(model => {
+    const catalogUpstreams = rt.models.map((model, index) => {
       const upstream = model.route?.baseUrl ?? rt.baseUrl;
-      const api = model.api ?? model.piApi ?? model.route?.wireProtocol ?? rt.wireProtocol;
+      const api = resolvedModelApis[index] ?? model.route?.wireProtocol ?? rt.wireProtocol;
       return api === 'anthropic-messages' && authMethod !== 'oauth' && !rt.requestPath && !model.route
         ? rootForV1Endpoint(upstream) ?? upstream : upstream;
     });
     const standardModels = rt.models.map((model, index) => {
       if (model.route?.requestPath || rt.requestPath) return undefined;
       const upstream = catalogUpstreams[index]!;
-      const row = providerModelRecord(model.id, upstream,
-        model.api ?? model.piApi ?? (model.route ? model.route.wireProtocol : rt.wireProtocol),
-        !model.api && !model.piApi && !model.route)
-        ?? ((model.api ?? model.piApi) ? providerPresetModelRecord(rt.catalogPresetId, model.id, model.api ?? model.piApi, upstream) : undefined)
-        ?? providerModelGenerationRecord(model.id, upstream,
-          model.api ?? model.piApi ?? (model.route ? model.route.wireProtocol : rt.wireProtocol), rt.catalogPresetId, modelIdentity);
+      const explicitApi = model.api ?? model.piApi;
+      const resolvedApi = resolvedModelApis[index];
+      const lookupProtocol = resolvedApi ?? (model.route ? model.route.wireProtocol : rt.wireProtocol);
+      const row = providerModelRecord(model.id, upstream, lookupProtocol, !resolvedApi && !model.route)
+        ?? (explicitApi ? providerPresetModelRecord(rt.catalogPresetId, model.id, explicitApi, upstream) : undefined)
+        ?? providerModelGenerationRecord(model.id, upstream, lookupProtocol, rt.catalogPresetId, modelIdentity);
       if (!row || !PI_NATIVE_APIS.has(row.execution.pi.api as PiNativeApi)) return undefined;
+      if (resolvedApi && row.execution.pi.api !== resolvedApi) return undefined;
       return {
         id: row.id, name: row.name, baseUrl: row.upstream,
         ...row.execution.pi, api: row.execution.pi.api as PiModelApi,
@@ -399,15 +412,9 @@ export function buildPiNativeProvidersFromConfigs(
         (model.id === openaiAddition?.id && !model.route &&
           (!model.piApi || model.piApi === openaiAddition.api) ? openaiAddition : undefined),
     );
-    const vertexCatalog = vertexPublisherModelsUrl(rt.baseUrl);
-    const implicitVertex = rt.wireProtocol === 'google-generative-ai' && !rt.requestPath && vertexCatalog &&
-      (!rt.modelsUrl || rt.modelsUrl.trim() === vertexCatalog);
     const modelApis = rt.models.map(
-      (model, index) =>
-        model.api ?? model.piApi ??
-        (model.route ? wireProtocolToPiApi(model.route.wireProtocol) : undefined) ??
-        (implicitVertex ? 'google-vertex' : undefined) ??
-        resolvedCatalog?.providers.find(provider => provider.id === cfg.id)?.models.pi?.find(item => item.id === model.id)?.api ??
+      (_model, index) =>
+        resolvedModelApis[index] ??
         standardModels[index]?.api ??
         runtimeApi ??
         metadataModels[index]?.api,

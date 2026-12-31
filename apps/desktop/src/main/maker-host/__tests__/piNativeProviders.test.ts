@@ -4818,3 +4818,47 @@ it('skips custom providers whose pi runtime has headersState unknown even when a
   expect(Object.values(result.env)).toEqual(['invalid-healthy-key']);
   expect(skipped).toEqual([{ id: 'broken-headers', reason: 'custom headers are unreadable' }]);
 });
+
+it('uses the resolved native Pi API before inheriting snapshot execution metadata for Mistral presets', () => {
+  const mistralPreset = BUNDLED_CATALOG.presets!.find((preset) => preset.id === 'mistral')!;
+  const cfg = {
+    id: 'mistral-discovered-snapshot',
+    name: 'Mistral Snapshot',
+    auth: { method: 'apiKey' as const },
+    runtimes: {
+      pi: {
+        ...mistralPreset.runtimes.pi!,
+        catalogPresetId: 'mistral',
+        wireProtocol: 'openai-chat' as const,
+        models: [
+          {
+            id: 'deepseek-v4-1-flash-0901',
+            name: 'deepseek-v4-1-flash-0901',
+            discoveredMetadata: { contextWindow: 128_000 },
+          },
+        ],
+      },
+    },
+  };
+  const userProvider = buildUserProvider(cfg, {
+    presets: BUNDLED_CATALOG.presets,
+    modelRegistry: BUNDLED_CATALOG.modelRegistry,
+  });
+  expect(userProvider.models.pi![0]!.api).toBe('mistral-conversations');
+  const resolvedCatalog: Catalog = {
+    ...BUNDLED_CATALOG,
+    providers: [...BUNDLED_CATALOG.providers, userProvider],
+  };
+  const result = buildPiNativeProvidersFromConfigs(
+    [cfg],
+    () => 'fixture-mistral-key',
+    undefined,
+    undefined,
+    resolvedCatalog,
+  );
+  const provider = result.providers.find((entry) => entry.id === cfg.id)!;
+  const spec = provider.models.find((entry) => entry.id === 'deepseek-v4-1-flash-0901')!;
+  expect(spec.api ?? provider.api).toBe('mistral-conversations');
+  expect(spec.contextWindow).toBe(128_000);
+  expect(spec.maxTokens).toBeUndefined();
+});
