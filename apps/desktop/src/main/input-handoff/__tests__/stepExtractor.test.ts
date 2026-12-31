@@ -2876,6 +2876,80 @@ describe('logical field plans', () => {
       },
     );
 
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'keeps offscreen embedded OTP inputs past bare 发送 when the frame has no own submit while splitting self-submitted frames and non-contact forms (%s)',
+      (iframeUrl) => {
+        const embeddedOtpStep = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', fp: 'phone', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: '发送', fp: 'send', frame: [420, 100, 100, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, fp: 'frame', frame: [0, 950, 600, 200] }),
+          node('0.3.1', 'AXTextField', { title: '验证码', depth: 3, fp: 'code', frame: [100, 1000, 300, 30] }),
+          node('0.4', 'AXButton', { title: '登录', fp: 'login', frame: [100, 1180, 140, 36] }),
+        ]));
+        expect(embeddedOtpStep.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual([
+          '手机号',
+          '验证码',
+        ]);
+        expect(embeddedOtpStep.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+        expect(applyFieldPlan(embeddedOtpStep, [
+          { label: '手机号', contentType: 'text', targets: [{ label: '手机号' }] },
+          { label: '验证码', contentType: 'one-time-code', targets: [{ label: '验证码' }] },
+        ])).toBe(true);
+        expect(embeddedOtpStep.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+        const selfSubmittedFrame = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: '发送', frame: [420, 100, 100, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 950, 600, 200] }),
+          node('0.3.1', 'AXTextField', { title: '验证码', depth: 3, frame: [100, 1000, 300, 30] }),
+          node('0.3.2', 'AXButton', { title: '确认', depth: 3, frame: [100, 1060, 140, 36] }),
+        ]));
+        expect(selfSubmittedFrame.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号']);
+        expect(selfSubmittedFrame.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送']);
+
+        const nonContactBeforeEmbeddedOtp = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/contact', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '姓名', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: '发送', frame: [420, 100, 100, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 950, 600, 200] }),
+          node('0.3.1', 'AXTextField', { title: '验证码', depth: 3, frame: [100, 1000, 300, 30] }),
+          node('0.4', 'AXButton', { title: '登录', frame: [100, 1180, 140, 36] }),
+        ]));
+        expect(nonContactBeforeEmbeddedOtp.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['姓名']);
+        expect(nonContactBeforeEmbeddedOtp.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送']);
+      },
+    );
+
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'defers outer-page added submit actions behind an iframe form own submit while keeping outer fallback when alone (%s)',
+      (iframeUrl) => {
+        const iframeWithOwnSubmit = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 80, 600, 300] }),
+          node('0.1.1', 'AXTextField', { title: 'Email', depth: 3, frame: [100, 100, 300, 30] }),
+          node('0.1.2', 'AXTextField', { title: 'Password', secure: true, depth: 3, frame: [100, 150, 300, 30] }),
+          node('0.1.3', 'AXButton', { title: 'Sign in to Example', depth: 3, frame: [100, 210, 200, 36] }),
+          node('0.2', 'AXButton', { title: '确认', frame: [100, 420, 140, 36] }),
+        ]));
+        expect(iframeWithOwnSubmit.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([
+          'Sign in to Example',
+        ]);
+
+        const iframeWithOuterOnly = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 80, 600, 240] }),
+          node('0.1.1', 'AXTextField', { title: 'Email', depth: 3, frame: [100, 100, 300, 30] }),
+          node('0.1.2', 'AXTextField', { title: 'Password', secure: true, depth: 3, frame: [100, 150, 300, 30] }),
+          node('0.2', 'AXButton', { title: '确认', frame: [100, 360, 140, 36] }),
+        ]));
+        expect(iframeWithOuterOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([
+          '确认',
+        ]);
+      },
+    );
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);

@@ -560,6 +560,18 @@ function formContext(
   return { scoped, hasContact, hasCodeField };
 }
 
+function isEmbeddedOtpContinuation(
+  controls: readonly ScreenControl[],
+  index: number,
+  otpFieldIds?: ReadonlySet<string>,
+  controlAreas?: ReadonlyMap<string, string>,
+): boolean {
+  const candidate = controls[index];
+  return isOtpCodeField(candidate, false, otpFieldIds) && !controls.some((control, j) =>
+    j > index && sameWebArea(control, candidate, controlAreas) &&
+    isSubmitAction(control) && !isSendCodeHelper(control) && !isBareSendAction(control));
+}
+
 function isInlineOtpSend(
   controls: ScreenControl[],
   index: number,
@@ -581,7 +593,10 @@ function isInlineOtpSend(
   let loneDestination = false;
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
-    if (!sameWebArea(candidate, button, controlAreas)) continue;
+    if (!sameWebArea(candidate, button, controlAreas)) {
+      if (!hasOtp && isEmbeddedOtpContinuation(controls, i, otpFieldIds, controlAreas)) return true;
+      continue;
+    }
     if (isOwnerField(candidate)) {
       if (isOtpCodeField(candidate, true, otpFieldIds)) return true;
       if (candidate.multiline) return false;
@@ -605,6 +620,15 @@ function isForeignNestedAddedAction(
 ): boolean {
   return isAddedSubmitAction(control) && !!areaOf(control, controlAreas) &&
     fields.some((field) => !sameWebArea(field, control, controlAreas));
+}
+
+function isDetachedAddedAction(
+  control: ScreenControl,
+  fields: readonly ScreenControl[],
+  controlAreas?: ReadonlyMap<string, string>,
+): boolean {
+  return isForeignNestedAddedAction(control, fields, controlAreas) ||
+    (isAddedSubmitAction(control) && fields.length > 0 && fields.every((field) => !sameWebArea(field, control, controlAreas)));
 }
 
 function primaryActionIndex(
@@ -689,7 +713,7 @@ function primaryActionIndex(
     if (submitAction >= 0) return submitAction;
     return find(lastInput, isCandidate);
   };
-  const attached = choose((control) => !isForeignNestedAddedAction(control, activeFields, controlAreas));
+  const attached = choose((control) => !isDetachedAddedAction(control, activeFields, controlAreas));
   return attached >= 0 ? attached : choose(() => true);
 }
 
