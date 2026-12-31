@@ -724,10 +724,10 @@
         "title": "Mindest-Kontingentreserve für Remote & Teilen",
         "followRouting": "Smartes Routing folgen",
         "followRoutingValue": "Smartes Routing folgen · {{percent}}%",
-        "hintFollowActive": "Folgt standardmäßig lokalem Smartes Routing (blockiert Remote- & geteilte Aufrufe sofort bei ≤ {{percent}}% Rest; keine Warteschlange, kein automatischer Neuversuch). Bei direkter lokaler Auswahl wird nur Claude anhand der Mindest-Kontingentreserve aus „Smartes Routing“ geprüft.",
-        "hintFollowOff": "Folgt standardmäßig lokalem Smartes Routing (aktuell 0% / aus; bei 1–99% wird bei Erreichen sofort ohne Warteschlange blockiert). Bei direkter lokaler Auswahl wird nur Claude anhand der Mindest-Kontingentreserve aus „Smartes Routing“ geprüft.",
+        "hintFollowActive": "Folgt standardmäßig lokalem Smartes Routing (blockiert Remote- & geteilte Aufrufe sofort bei ≤ {{percent}}% Rest; keine Warteschlange, kein automatischer Neuversuch). Bei direkter lokaler Auswahl gilt die Mindest-Kontingentreserve aus „Smartes Routing“.",
+        "hintFollowOff": "Folgt standardmäßig lokalem Smartes Routing (aktuell 0% / aus; bei 1–99% wird bei Erreichen sofort ohne Warteschlange blockiert). Bei direkter lokaler Auswahl gilt die Mindest-Kontingentreserve aus „Smartes Routing“.",
         "hintOff": "Auf 0% (aus) gesetzt. Remote- und geteilte Aufrufe werden nicht blockiert und können das gesamte Kontingent nutzen.",
-        "hintCustom": "Blockiert Remote- & geteilte Aufrufe für ein Konto sofort bei ≤ {{percent}}% Rest (Fehler statt Warteschlange, wenn kein Ersatz verfügbar ist). Bei direkter lokaler Auswahl wird nur Claude anhand der Mindest-Kontingentreserve aus „Smartes Routing“ geprüft.",
+        "hintCustom": "Blockiert Remote- & geteilte Aufrufe für ein Konto sofort bei ≤ {{percent}}% Rest (Fehler statt Warteschlange, wenn kein Ersatz verfügbar ist). Bei direkter lokaler Auswahl gilt die Mindest-Kontingentreserve aus „Smartes Routing“.",
         "presetsAria": "Voreinstellungen für die geteilte Kontingentreserve"
       }
     },
@@ -23245,7 +23245,8 @@
         "unarchived_one": "{{count}} Aufgabe wiederhergestellt",
         "unarchived_other": "{{count}} Aufgaben wiederhergestellt",
         "partialFailure": "{{ok}} wiederhergestellt, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
-        "empty": "Keine archivierten Aufgaben zum Wiederherstellen in diesem Projekt"
+        "empty": "Keine archivierten Aufgaben zum Wiederherstellen in diesem Projekt",
+        "nothingToRestore": "Keine archivierten Aufgaben zum Wiederherstellen"
       },
       "bulkSelection": {
         "selected": "{{count}} ausgewählt",
@@ -30454,7 +30455,7 @@
       "limitedUntil": "Kontingent aufgebraucht bis {{reset}}",
       "belowReserve": "Mindest-Kontingentreserve erreicht",
       "belowReservePercent": "Mindest-Kontingentreserve von {{percent}}% erreicht",
-      "quotaUnreadable": "Claude-Kontingent derzeit nicht lesbar; zum Schutz der Mindest-Kontingentreserve wird nicht gesendet. Bitte später erneut versuchen",
+      "quotaUnreadable": "Kontingent derzeit nicht lesbar; zum Schutz der Mindest-Kontingentreserve wird nicht gesendet. Bitte später erneut versuchen",
       "tight": "Das 5-Stunden-Kontingent ist fast voll und wird vorerst übersprungen",
       "cheapest": "Niedrigster Listenpreis",
       "cheapestFree": "Abo-Kontingent übrig, keine Zusatzkosten",

@@ -730,10 +730,10 @@
         "title": "Réserve minimale de quota pour le partage et le distant",
         "followRouting": "Suivre Routage intelligent",
         "followRoutingValue": "Suivre Routage intelligent · {{percent}}%",
-        "hintFollowActive": "Suit par défaut Routage intelligent local (bloque immédiatement les appels distants et partagés à ≤ {{percent}}% restant, sans file d’attente ni nouvelle tentative). En sélection directe sur cet ordinateur, seul Claude est vérifié selon la réserve du Routage intelligent.",
-        "hintFollowOff": "Suit par défaut Routage intelligent local (actuellement 0% / désactivé ; entre 1 et 99%, bloque immédiatement au seuil sans mise en file). En sélection directe sur cet ordinateur, seul Claude est vérifié selon la réserve du Routage intelligent.",
+        "hintFollowActive": "Suit par défaut Routage intelligent local (bloque immédiatement les appels distants et partagés à ≤ {{percent}}% restant, sans file d’attente ni nouvelle tentative). En sélection directe sur cet ordinateur, la réserve du Routage intelligent s’applique.",
+        "hintFollowOff": "Suit par défaut Routage intelligent local (actuellement 0% / désactivé ; entre 1 et 99%, bloque immédiatement au seuil sans mise en file). En sélection directe sur cet ordinateur, la réserve du Routage intelligent s’applique.",
         "hintOff": "Réglé sur 0% (désactivé). Les appels distants et partagés ne sont pas bloqués et peuvent utiliser tout le quota.",
-        "hintCustom": "Bloque immédiatement les appels distants et partagés d’un compte à ≤ {{percent}}% restant (erreur immédiate sans file ni nouvelle tentative s’il n’y a aucune alternative). En sélection directe sur cet ordinateur, seul Claude est vérifié selon la réserve du Routage intelligent.",
+        "hintCustom": "Bloque immédiatement les appels distants et partagés d’un compte à ≤ {{percent}}% restant (erreur immédiate sans file ni nouvelle tentative s’il n’y a aucune alternative). En sélection directe sur cet ordinateur, la réserve du Routage intelligent s’applique.",
         "presetsAria": "Préréglages de réserve de quota partagée"
       }
     },
@@ -23519,7 +23519,8 @@
         "unarchived_other": "{{count}} tâches restaurées",
         "partialFailure": "{{ok}} restaurées, {{fail}} en échec, veuillez réessayer",
         "empty": "Aucune tâche archivée à restaurer dans ce projet",
-        "unarchived_many": "{{count}} tâches restaurées"
+        "unarchived_many": "{{count}} tâches restaurées",
+        "nothingToRestore": "Aucune tâche archivée à restaurer"
       },
       "bulkSelection": {
         "selected": "{{count}} sélectionnées",
@@ -30845,7 +30846,7 @@
       "limitedUntil": "Quota épuisé jusqu'au {{reset}}",
       "belowReserve": "Réserve minimale de quota atteinte",
       "belowReservePercent": "Réserve minimale de quota de {{percent}}% atteinte",
-      "quotaUnreadable": "Quota Claude illisible pour le moment ; rien n’a été envoyé afin de protéger la réserve minimale de quota. Réessayez plus tard",
+      "quotaUnreadable": "Quota de ce modèle illisible pour le moment ; rien n’a été envoyé afin de protéger la réserve minimale de quota. Réessayez plus tard",
       "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
       "cheapest": "Prix affiché le plus bas",
       "cheapestFree": "Il reste du quota d'abonnement, sans coût supplémentaire",

@@ -724,10 +724,10 @@
         "title": "Cadangan kuota minimum untuk jarak jauh & berbagi",
         "followRouting": "Ikuti Grup model",
         "followRoutingValue": "Ikuti Grup model · {{percent}}%",
-        "hintFollowActive": "Secara default mengikuti Grup model lokal (langsung memblokir panggilan jarak jauh & berbagi saat sisa ≤ {{percent}}%, tanpa antre atau coba ulang). Saat model dipilih langsung di komputer ini, hanya Claude yang diperiksa terhadap cadangan Grup model.",
-        "hintFollowOff": "Secara default mengikuti Grup model lokal (saat ini 0% / nonaktif; jika diatur 1–99%, panggilan langsung diblokir saat mencapai batas tanpa antre). Saat model dipilih langsung di komputer ini, hanya Claude yang diperiksa terhadap cadangan Grup model.",
+        "hintFollowActive": "Secara default mengikuti Grup model lokal (langsung memblokir panggilan jarak jauh & berbagi saat sisa ≤ {{percent}}%, tanpa antre atau coba ulang). Saat model dipilih langsung di komputer ini, cadangan Grup model yang berlaku.",
+        "hintFollowOff": "Secara default mengikuti Grup model lokal (saat ini 0% / nonaktif; jika diatur 1–99%, panggilan langsung diblokir saat mencapai batas tanpa antre). Saat model dipilih langsung di komputer ini, cadangan Grup model yang berlaku.",
         "hintOff": "Diatur ke 0% (nonaktif). Panggilan jarak jauh dan berbagi tidak diblokir dan dapat memakai seluruh kuota.",
-        "hintCustom": "Langsung memblokir panggilan jarak jauh & berbagi pada akun saat sisa ≤ {{percent}}% (langsung gagal tanpa antre atau coba ulang jika tidak ada cadangan). Saat model dipilih langsung di komputer ini, hanya Claude yang diperiksa terhadap cadangan Grup model.",
+        "hintCustom": "Langsung memblokir panggilan jarak jauh & berbagi pada akun saat sisa ≤ {{percent}}% (langsung gagal tanpa antre atau coba ulang jika tidak ada cadangan). Saat model dipilih langsung di komputer ini, cadangan Grup model yang berlaku.",
         "presetsAria": "Preset cadangan kuota berbagi"
       }
     },
@@ -23188,7 +23188,8 @@
         "unarchived_one": "Dipulihkan {{count}} tugas",
         "unarchived_other": "Dipulihkan {{count}} tugas",
         "partialFailure": "Dipulihkan {{ok}}, {{fail}} gagal. Coba lagi.",
-        "empty": "Tidak ada tugas terarsip yang bisa dipulihkan di proyek ini"
+        "empty": "Tidak ada tugas terarsip yang bisa dipulihkan di proyek ini",
+        "nothingToRestore": "Tidak ada tugas terarsip yang bisa dipulihkan"
       },
       "bulkSelection": {
         "selected": "{{count}} dipilih",
@@ -30363,7 +30364,7 @@
       "limitedUntil": "Kuota habis, pulih {{reset}}",
       "belowReserve": "Mencapai cadangan kuota minimum",
       "belowReservePercent": "Mencapai cadangan kuota minimum {{percent}}%",
-      "quotaUnreadable": "Kuota Claude belum bisa dibaca; pesan tidak dikirim demi menjaga cadangan kuota minimum. Coba lagi nanti",
+      "quotaUnreadable": "Kuota model ini belum bisa dibaca; pesan tidak dikirim demi menjaga cadangan kuota minimum. Coba lagi nanti",
       "tight": "Kuota 5 jam hampir penuh, jadi dilewati dulu",
       "cheapest": "Harga terdaftar terendah",
       "cheapestFree": "Langganan masih punya kuota, tanpa biaya tambahan",
