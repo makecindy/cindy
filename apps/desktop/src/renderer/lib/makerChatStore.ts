@@ -1146,7 +1146,9 @@ type RemoteClearRollbackSnapshot = Pick<
   | 'sdkSessionId'
   | 'agentStatus'
   | 'pendingQueue'
->;
+> & {
+  pendingUserPositions: ReadonlyMap<string, readonly string[] | undefined>;
+};
 
 interface RemoteClearFence {
   sessionId: string;
@@ -1247,9 +1249,20 @@ function isRemoteClearFenceExpired(fence: RemoteClearFence): boolean {
 
 function captureRemoteClearRollbackSnapshot(
   state: SessionChatState,
+  preClearState: SessionChatState | undefined,
 ): RemoteClearRollbackSnapshot {
+  const pendingUserPositions = new Map<string, ChatMessage['localSendPrecedingClientIds']>();
+  for (const item of preClearState?.pendingQueue ?? []) {
+    pendingUserPositions.set(item.clientId, undefined);
+  }
+  for (const message of preClearState?.messages ?? []) {
+    if (message.role === 'user' && message.isPendingPersist) {
+      pendingUserPositions.set(message.clientId, message.localSendPrecedingClientIds);
+    }
+  }
   return {
     messages: state.messages.filter((message) => !message.isPendingPersist),
+    pendingUserPositions,
     taskUpdates: new Map(state.taskUpdates),
     historyWindowIslands: state.historyWindowIslands,
     hasMoreMessages: state.hasMoreMessages,
@@ -1322,13 +1335,31 @@ function abandonExpiredRemoteClearFence(
   if (fence.rollbackSnapshot && sessions.has(sessionId)) {
     const snapshot = fence.rollbackSnapshot;
     setState(sessionId, (s) => {
-      const messages =
-        snapshot.messages.length > 0
-          ? mergeMessages(snapshot.messages, s.messages, { addOnly: true })
-          : s.messages;
+      let messages = s.messages;
+      if (snapshot.messages.length > 0) {
+        const beforeClear = new Map(snapshot.pendingUserPositions);
+        for (const message of snapshot.messages) {
+          beforeClear.set(message.clientId, message.localSendPrecedingClientIds);
+        }
+        messages = messages.map((message) => {
+          const preceding = message.localSendPrecedingClientIds;
+          if (!preceding) return message;
+          const restoredPreceding = beforeClear.has(message.clientId)
+            ? beforeClear.get(message.clientId)
+            : [...new Set([...beforeClear.keys(), ...preceding])];
+          return restoredPreceding === preceding
+            ? message
+            : { ...message, localSendPrecedingClientIds: restoredPreceding };
+        });
+        messages = mergeMessages(snapshot.messages, messages, { addOnly: true });
+      }
       const existingQueueIds = new Set(s.pendingQueue.map((item) => item.clientId));
+      const echoedUserIds = new Set(s.messages
+        .filter((message) => message.role === 'user' && !message.isPendingPersist)
+        .map((message) => message.clientId));
       const restoredQueue = snapshot.pendingQueue.filter(
-        (item) => !existingQueueIds.has(item.clientId),
+        (item) => !existingQueueIds.has(item.clientId)
+          && (item.pendingBatchDispatch || !echoedUserIds.has(item.clientId)),
       );
       const pendingQueue =
         restoredQueue.length > 0 ? [...restoredQueue, ...s.pendingQueue] : s.pendingQueue;
@@ -19543,7 +19574,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       if (remoteDeviceId) {
         const activeFence = remoteClearFences.get(sessionId);
         if (activeFence && activeFence.clearedAt === clearedAt && !activeFence.rollbackSnapshot) {
-          activeFence.rollbackSnapshot = captureRemoteClearRollbackSnapshot(s);
+          activeFence.rollbackSnapshot = captureRemoteClearRollbackSnapshot(s, preClearState);
         }
       }
       return {
