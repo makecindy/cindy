@@ -5871,6 +5871,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           uploadChunkBytes: REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
           maxPayloadBytes: REMOTE_AGENT_MAX_PAYLOAD_BYTES,
           virtualWorkspace: true,
+          ...(!guest && !poolGuest ? { deviceShareWorkspace: true as const } : {}),
           ...(!guest && deps.providerAccess && deps.bindOwnerProviderRoute && deps.runtimeSelectionDeviceId?.()
             ? { runtimeSelectionReceipt: true as const } : {}),
           localApplication: true,

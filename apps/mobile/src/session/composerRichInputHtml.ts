@@ -604,6 +604,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   root.addEventListener('compositionend', finishComposition);
   root.addEventListener('compositioncancel', finishComposition);
   root.addEventListener('focus', () => post({ type: 'focus' }));
+  const allowKeyboard = () => { root.inputMode = ''; };
+  root.addEventListener('pointerdown', allowKeyboard);
   // A resize-to-collapsed gesture blurs the WebView immediately. Flush any
   // settled DOM edits before native changes state. A pending paste has already
   // deleted its selection; let commitPaste publish the completed replacement.
@@ -811,6 +813,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         reconciledDraftDetachId = 0;
         pendingSendCapture = null;
       }
+      if (focusAfter) allowKeyboard();
       render(value, focusAfter === true && !caret);
       if (!caret) return;
       // Without focusAfter, restore the caret only for an editor that already has
@@ -834,8 +837,15 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       }
       reportSelection();
     },
-    focus() { reportUserSelection = true; placeCaretAtEnd(); },
+    focus() {
+      allowKeyboard();
+      reportUserSelection = true;
+      lastSelection = null;
+      placeCaretAtEnd();
+      reportSelection();
+    },
     blur() { root.blur(); },
+    hideKeyboard() { root.inputMode = 'none'; },
     insertNode(node) { insertAtSelection(node); },
     commitPaste(requestId, nodes) { commitPaste(requestId, nodes); },
     resolveSessionLink(href, label) { resolveSessionLink(href, label); },

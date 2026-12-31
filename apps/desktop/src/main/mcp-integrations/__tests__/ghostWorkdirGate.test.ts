@@ -3241,6 +3241,30 @@ describe('ghost_call 兜底拒绝', () => {
 });
 
 describe('session-context 宿主铸造', () => {
+  it.each([undefined, 'true', false, true, 'revoked', 'v2'])('only injects shared paths for an opted-in plugin (%s)', async optIn => {
+    const sessionId = '5dae147a-fd24-468d-b9ab-e38ad5169064';
+    const workingDir = path.join(tmpUserData, 'device-share-workspaces', sessionId);
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.writeFileSync(workingDir + '.json', JSON.stringify({
+      shareId: 'test', clientId: sessionId, workspaceId: 'a'.repeat(64), permissionMode: 'ask',
+      projectRoot: '/repo', workingDir: '/repo/sub', platform: 'linux',
+    }));
+    const extension = optIn === undefined ? {} : { sharedWorkspaceContext: optIn === 'revoked' || optIn === 'v2' ? true : optIn };
+    listMock.mockReturnValue([chipGhost('art', ['tool', 'session-context'], { schemaVersion: optIn === 'v2' ? 2 : 3, ...extension })]);
+    sessionSnapshotMock.mockImplementationOnce(async () => {
+      if (optIn === 'revoked') listMock.mockReturnValue([chipGhost('art', ['tool', 'session-context'], { schemaVersion: 3 })]);
+      return { workingDir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null };
+    });
+    const result = await makeDeps('claude-code', sessionId).callGhostTool({
+      ghostId: 'art', tool: 'run', args: { session_context: { shared_workspace: { project_root: '/forged' } } },
+    });
+    expect(result.ok).toBe(true);
+    expect(dispatchMock.mock.calls.at(-1)?.[0].args.session_context).toStrictEqual({
+      session_id: sessionId, workdir_is_local: false, workdir_is_read_only: true,
+      ...(optIn === true ? { workdir: '/repo/sub', shared_workspace: { project_root: '/repo', platform: 'linux' } } : { workdir: null }),
+    });
+  });
+
   it.each([null, 'acme'])('pins namespace %s across revalidation when a twin exists', async (namespace) => {
     listMock.mockReturnValue([
       chipGhost('art', ['tool', 'session-context']),

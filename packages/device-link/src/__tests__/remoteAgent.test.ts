@@ -29,6 +29,12 @@ it.each([true, false, undefined, 'false'])('parses the optional live capacity hi
     .toBe(typeof value === 'boolean' ? value : undefined);
 });
 
+it.each([true, false, undefined, 'true', 1])('accepts shared workspace support only for literal true (%s)', value => {
+  const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+  expect(parseRemoteAgentCaps({ ...caps, deviceShareWorkspace: value }).deviceShareWorkspace)
+    .toBe(value === true ? true : undefined);
+});
+
 describe('shared image request', () => {
   const request = {
     op: 'shared-image', action: 'start', requestId: runId, providerId: 'openai',

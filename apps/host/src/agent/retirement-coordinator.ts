@@ -19,6 +19,7 @@ import { importLinuxProfileOnce } from './linux-profile-import.js';
 import { readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks } from './managedSkillLinksCore.js';
 import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
 
 export interface WriterBoot {
@@ -111,6 +112,7 @@ const DESKTOP_SERVICE_DIR = 'remote-desktop-service';
 const RECOVERY_GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RECOVERY_SCOPE = /^[0-9a-f]{64}$/;
 const RECOVERY_JSON_MAX_BYTES = 64n * 1024n;
+const log = createLogger('profile-check');
 const MAX_BLOCKING_MS = 10;
 const SINGLE_THREAD_ENTRIES = 500;
 const TOO_MANY_ENTRIES = new Error('Profile needs a threaded scan');
@@ -240,7 +242,10 @@ export async function scanSharedProfile(root: string, hostOwned = false, fencedR
   catch (error) { if (error !== TOO_MANY_ENTRIES) throw error; }
   const pool = openPool(root, hostOwned);
   try { return await scan(pool); }
-  catch (error) { if (!pool.failed()) throw error; }
+  catch (error) {
+    if (!pool.failed()) throw error;
+    log.warn('Profile check fell back to one thread', { error: String(error) });
+  }
   finally { await pool.close(); }
   return scan();
 }
@@ -350,7 +355,7 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
     }
   }
   async function visit(directory: string, only?: string[]) {
-    const names = new Set(readdirSync(directory).sort());
+    const names = new Set(only ?? readdirSync(directory).sort());
     if (pool && directory === root) for (const name of names) {
       const path = join(root, name);
       if (path !== fencedRegistry && !isSpecial(path) && lstatSync(path, { bigint: true, throwIfNoEntry: false })?.isDirectory()) void pool.scan(path);
@@ -358,7 +363,7 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
     const recoveryFileName = directory === desktopServiceStateDir
       ? await authorizedRecoveryFileName(root, desktopServiceDir)
       : null;
-    for (const name of only ?? names) {
+    for (const name of names) {
       if (--limit < 0) throw TOO_MANY_ENTRIES;
       if (performance.now() - turnStarted >= MAX_BLOCKING_MS) {
         await nextTurn();
