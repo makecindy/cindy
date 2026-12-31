@@ -303,7 +303,13 @@ test('an account change whose saved-list removal is still queued when a hold sta
   f.discovery.accountChanged({ clear: true });
   f.discovery.pauseForHold();
   await waitForXaiDiscoveryIdleForTest();
+  assert.ok(fs.readFileSync(cacheFile('xai'), 'utf8').includes('grok-old'));  f.discovery.pauseForHold();
+  await waitForXaiDiscoveryIdleForTest();
   assert.ok(fs.readFileSync(cacheFile('xai'), 'utf8').includes('grok-old'));
+  f.failing.add('token-xai');
+  await f.discovery.resume();
+  await waitForXaiDiscoveryIdleForTest();
+  assert.equal(fs.existsSync(cacheFile('xai')), false);
 });
 
 test('resuming after a hold sends a new request instead of reusing the one on its way before the hold', async () => {

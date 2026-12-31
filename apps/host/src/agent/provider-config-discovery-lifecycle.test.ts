@@ -195,3 +195,31 @@ test('a default Grok account whose identity is unknown is cleared before the ref
   await config.nativeModelDiscovery.onProfileWritable();
   assert.deepEqual(calls, ['xai.accountChanged(true)', 'media.xaiAccountChanged(true)', 'xai.resume', 'media.resume']);
 });
+
+test('starting while held still compares the Grok account once the profile is writable', async t => {
+  const { config, state, credentials, storageKey } = await world(t);
+  credentials.write(storageKey, grokLogin('a@example.invalid'));
+  const calls = spyOnGrokAndMedia(t, config);
+  t.mock.method(config.xaiModelDiscovery, 'accountChanged', (options: { clear: boolean }) => { calls.push(`xai.accountChanged(${options.clear})`); });
+  t.mock.method(config.mediaModelDiscovery, 'xaiAccountChanged', (options: { clear: boolean }) => { calls.push(`media.xaiAccountChanged(${options.clear})`); });
+  state.held = true;
+  await config.nativeModelDiscovery.resume();
+  credentials.write(storageKey, grokLogin('b@example.invalid'));
+  state.held = false;
+  await config.nativeModelDiscovery.onProfileWritable();
+  assert.deepEqual(calls, ['xai.accountChanged(true)', 'media.xaiAccountChanged(true)', 'xai.resume', 'media.resume']);
+});
+
+test('a Grok identity that cannot be read after a hold is only refreshed, not cleared', async t => {
+  const { config, state, credentials, storageKey } = await world(t);
+  credentials.write(storageKey, grokLogin('a@example.invalid'));
+  const calls = spyOnGrokAndMedia(t, config);
+  t.mock.method(config.xaiModelDiscovery, 'accountChanged', (options: { clear: boolean }) => { calls.push(`xai.accountChanged(${options.clear})`); });
+  state.held = true;
+  config.nativeModelDiscovery.pauseForHold();
+  credentials.write(storageKey, 'unreadable-key');
+  state.held = false;
+  calls.length = 0;
+  await config.nativeModelDiscovery.onProfileWritable();
+  assert.deepEqual(calls, ['xai.resume', 'media.resume']);
+});

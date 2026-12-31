@@ -23,6 +23,7 @@ export interface HostMediaModelDiscoveryPorts {
 type MediaSnapshot = Parameters<typeof setDiscoveredProviderMediaModels>[1] & object;
 
 const log = createLogger('host-media-model-discovery');
+const HOLD_STEP = 2 ** 20;
 
 export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPorts) {
   const invalidation = createXaiAuthInvalidationHost(ports.grok);
@@ -32,6 +33,7 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
   let closed = false;
   let xaiStarted = false;
   let holdEpoch = 0;
+  let imagesKeyApplied: string | null = null;
   const held = () => ports.isHeld?.() === true;
   let openAiCredentialGeneration = 0;
   let openAiCredentialSeen = '';
@@ -48,7 +50,7 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
   };
   const imagesApiKey = () => ports.readImagesApiKey()?.trim() ?? '';
   const common = {
-    getOwnerScopeKey: () => (held() ? 'profile-held' : `${activeOwnerScopeKey()}#${holdEpoch}`),
+    getOwnerScopeKey: () => activeOwnerScopeKey(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending(),
     fetchImplementation: ports.fetchImpl,
     log,
@@ -57,7 +59,7 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
     ...common,
     hasOAuthLogin: () => ports.isCurrent() && !held() && ports.grok.hasGrokOAuthLogin('xai'),
     getAccessToken: () => ports.grok.getGrokAccessToken('xai'),
-    getCredentialGeneration: () => ports.grok.getGrokOAuthCredentialGeneration('xai'),
+    getCredentialGeneration: () => ports.grok.getGrokOAuthCredentialGeneration('xai') + holdEpoch * HOLD_STEP,
     applySnapshot: guardedApply('xai'),
     onAuthRejected: async failure => (held() ? 'ignored' as const : invalidation.invalidateXaiBridgeAuth(failure)),
   });
@@ -71,7 +73,7 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
     getCredentialGeneration: () => {
       const key = imagesApiKey();
       if (key !== openAiCredentialSeen) { openAiCredentialSeen = key; openAiCredentialGeneration += 1; }
-      return openAiCredentialGeneration;
+      return openAiCredentialGeneration + holdEpoch * HOLD_STEP;
     },
     applySnapshot: guardedApply('openai'),
   });
@@ -113,6 +115,7 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
     },
     credentialChanged() {
       if (closed || held() || !ports.isCurrent()) return;
+      imagesKeyApplied = imagesApiKey();
       setImagesKeyConfigured(Boolean(imagesApiKey()));
       openai.clear();
       if (imagesApiKey()) void scoped('openai', unscopedOperation(), () => openai.refresh()).catch(() => undefined);
@@ -120,7 +123,10 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
     pauseForHold() { holdEpoch += 1; },
     resume() {
       if (closed || held() || !ports.isCurrent()) return;
-      setImagesKeyConfigured(Boolean(imagesApiKey()));
+      const key = imagesApiKey();
+      if (imagesKeyApplied !== null && key !== imagesKeyApplied) openai.clear();
+      imagesKeyApplied = key;
+      setImagesKeyConfigured(Boolean(key));
       xaiStarted = true;
       void scoped('xai', unscopedOperation(), () => xai.refresh()).catch(() => undefined);
       void scoped('openai', unscopedOperation(), () => openai.refresh()).catch(() => undefined);

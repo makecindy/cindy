@@ -301,3 +301,14 @@ test('resuming after a hold sends a new request instead of reusing the one on it
   assert.equal(f.urls.filter(entry => entry.url.endsWith('/image-generation-models')).length, before + 1);
   release();
 });
+
+test('a hold that changes nothing keeps the published media lists, also if the refresh then fails', async () => {
+  const f = fixture();
+  f.discovery.resume();
+  await settle(() => f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
+  f.discovery.pauseForHold();
+  f.applied.length = 0;
+  f.discovery.resume();
+  await settle(() => f.urls.filter(entry => entry.url.endsWith('/image-generation-models')).length >= 2);
+  assert.equal(f.applied.filter(entry => entry.snapshot === null).length, 0);
+});

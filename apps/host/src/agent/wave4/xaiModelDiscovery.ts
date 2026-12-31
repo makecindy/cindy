@@ -87,6 +87,15 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     return { ...built, getScopeKey: () => (held() ? 'profile-held' : `${built.getScopeKey()}#${holdEpoch}`) };
   };
 
+  const cacheOwed = new Set<string>();
+  const discardCache = (providerId: string) => {
+    cacheOwed.add(providerId);
+    const epoch = holdEpoch;
+    return discardXaiModelsDiskCache(deps(providerId, false)).then(() => {
+      if (!held() && holdEpoch === epoch) cacheOwed.delete(providerId);
+    }).catch(() => undefined);
+  };
+
   const ids = () => ['xai', ...ports.accountIds().filter(id => id !== 'xai')];
 
   const refreshAccount = async (providerId: string, assertCurrent?: () => void) => {
@@ -105,6 +114,8 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     pauseForHold() { holdEpoch += 1; },
     async resume() {
       if (closed || held()) return;
+      await Promise.all([...cacheOwed].map(id => (clear(id), discardCache(id))));
+      if (closed || held()) return;
       await Promise.all(ids().map(id => refreshAccount(id).catch(() => false)));
     },
     async hydrateFromCache() {
@@ -119,16 +130,14 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     },
     accountChanged(options: { clear: boolean }) {
       if (closed || !started || held()) return;
-      const dropped = options.clear
-        ? (clear('xai'), discardXaiModelsDiskCache(deps('xai', false)).catch(() => undefined))
-        : Promise.resolve();
+      const dropped = options.clear ? (clear('xai'), discardCache('xai')) : Promise.resolve();
       void dropped.then(() => guarded('xai', undefined, () => refreshXaiModelsFromHttp(deps('xai')))).catch(() => false);
     },
     knownAccountIds: () => [...new Set([...ids(), ...touched])].filter(id => id !== 'xai'),
     dropAccount(providerId: string) {
       if (closed || held()) return;
       clear(providerId);
-      void discardXaiModelsDiskCache(deps(providerId, false)).catch(() => undefined);
+      void discardCache(providerId);
     },
     close() {
       if (closed) return;

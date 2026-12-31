@@ -256,16 +256,19 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   let grokIdentitiesBeforeHold: Map<string, string | null | undefined> | undefined;
   const readGrokIdentity = (id: string): string | null | undefined => {
     if (id === 'xai') return readXaiIdentity();
-    try { return grok.grokAccountIdentity(id); } catch { return undefined; }
+    try { return grok.hasGrokOAuthLogin(id) ? grok.grokAccountIdentity(id) : null; } catch { return undefined; }
+  };
+  const recordGrokIdentitiesBeforeHold = () => {
+    grokIdentitiesBeforeHold ??= new Map(['xai', ...xaiModelDiscovery.knownAccountIds()].map(id => [id, readGrokIdentity(id)]));
   };
   const resumeGrokAndMediaDiscovery = () => {
-    if (profileHeld()) { mediaDiscoveryOwed = true; return; }
+    if (profileHeld()) { mediaDiscoveryOwed = true; recordGrokIdentitiesBeforeHold(); return; }
     mediaDiscoveryOwed = false;
     const before = grokIdentitiesBeforeHold;
     grokIdentitiesBeforeHold = undefined;
     for (const [id, was] of before ?? []) {
-      const sameKnownAccount = was !== undefined && was !== null && was !== '' && was === readGrokIdentity(id);
-      if (sameKnownAccount) continue;
+      const now = readGrokIdentity(id);
+      if (was === undefined || now === undefined || (was !== null && was !== '' && was === now)) continue;
       if (id !== 'xai') { xaiModelDiscovery.dropAccount(id); continue; }
       xaiModelDiscovery.accountChanged({ clear: true });
       mediaModelDiscovery.xaiAccountChanged({ clear: true });
@@ -284,7 +287,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     },
     pauseForHold() {
       hostNativeModelDiscovery.pauseForHold();
-      grokIdentitiesBeforeHold ??= new Map(['xai', ...xaiModelDiscovery.knownAccountIds()].map(id => [id, readGrokIdentity(id)]));
+      recordGrokIdentitiesBeforeHold();
       xaiModelDiscovery.pauseForHold();
       mediaModelDiscovery.pauseForHold();
       mediaDiscoveryOwed = true;
