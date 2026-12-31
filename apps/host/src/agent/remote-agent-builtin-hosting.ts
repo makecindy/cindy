@@ -26,6 +26,7 @@ import {
   purgeClaudeHostedTranscripts,
   purgePiHostedSubagentRuns,
 } from '../../../desktop/src/main/remote-agent/host/transcripts.js';
+import type { PoolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 
 export interface HostRemoteModelAccess {
@@ -57,14 +58,14 @@ export interface HostBuiltinRemoteHostingPorts {
     model: string,
     reservePercent: number,
     nativeSessionId?: string | null,
-  ): Promise<boolean | undefined>;
+  ): Promise<PoolReserveHold | false | undefined>;
   readBoundPluginEngineBelowReserve(
     providerId: string,
     sessionId: string,
     model: string | undefined,
     reservePercent: number,
     nativeSessionId?: string | null,
-  ): Promise<boolean | undefined>;
+  ): Promise<PoolReserveHold | false | undefined>;
   createFastModePolicy?(
     hostSessionId: string,
     providerId: () => string | null | undefined,
@@ -218,12 +219,12 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
         effectiveReserve = UNKNOWN_RESERVE_HOLD_PERCENT;
       }
       if (!effectiveReserve) return 'ok';
-      const readBelowReserve = pluginEngineKeyFromProviderId(providerId)
+      const readReserveHold = pluginEngineKeyFromProviderId(providerId)
         ? ports.readBoundPluginEngineBelowReserve : ports.readBoundSubscriptionBelowReserve;
-      const below = await readBelowReserve(providerId, hostSessionId, model, effectiveReserve, nativeSessionId);
-      if (below !== true) return 'ok';
+      const hold = await readReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId);
+      if (!hold) return 'ok';
       if (settingFailure) throw settingFailure.error;
-      return 'below-reserve';
+      return hold === 'quotaUnreadable' ? 'quota-unreadable' : 'below-reserve';
     },
   };
 }
