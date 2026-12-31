@@ -13,7 +13,7 @@ import * as desktopRuntime from '../sessionImportRuntime.desktop';
 
 installImportRuntime(desktopRuntime);
 
-const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[], encodedProject: null as string | null, listDelayMs: 0, lists: 0 }));
+const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[], encodedProject: null as string | null, listDelayMs: 0, lists: 0, imported: [] as string[] }));
 vi.mock('../sources/index.js', async () => {
   const { withDecodedProjectPaths } = await import('../directoryProbe');
   return { SOURCE_ADAPTERS: [{ id: 'codex', label: 'Codex', list: withDecodedProjectPaths(async (_ctx, decode) => {
@@ -32,7 +32,7 @@ vi.mock('../../localDb/client/current.js', () => ({
   getCurrentDbClientSnapshot: () => null,
   getDbClient: () => ({
     query: async (sql: string) => sql.includes('JOIN sessions')
-      ? [{ sessionId: 'existing', source: 'codex', sourceSessionId: 'imported', status: 'active' }]
+      ? ['imported', ...fixtures.imported].map(id => ({ sessionId: id, source: 'codex', sourceSessionId: id, status: 'active' }))
       : [],
   }),
 }));
@@ -41,6 +41,7 @@ afterEach(() => {
   invalidateImportScan();
   fixtures.encodedProject = null;
   fixtures.listDelayMs = 0;
+  fixtures.imported = [];
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -475,6 +476,65 @@ it('updates folder groups from any repository found and drops a group that no lo
   info = { exists: true, worktreeRoot: null };
   await elapsed(() => resolveSourceSessions(['codex:gone']));
   expect((await scanImportSources()).candidates).toMatchObject([{ missingDir: false, groupName: 'folder-0' }]);
+});
+
+it.each([[true, 'folder-0'], [false, 'root']])('drops a repository group on a joined recheck only after a complete answer (%s)', async (complete, group) => {
+  vi.useFakeTimers();
+  folders(2);
+  let answered = 0;
+  mockHelpers((child, request) => {
+    child.emit('message', { started: true });
+    if (request !== 'folder-0') return;
+    const info = { exists: true, worktreeRoot: answered++ === 0 ? 'root' : null };
+    child.emit('message', complete || info.worktreeRoot ? info : { partial: info });
+  });
+  const { value: [, forced] } = await elapsed(() => Promise.all([scanImportSources(), scanImportSources(true)]));
+  expect(answered).toBe(2);
+  expect(forced.candidates[0]).toMatchObject({ missingDir: false, groupName: group });
+});
+
+it('does not offer a task that was imported while its source stopped being listed', async () => {
+  vi.useFakeTimers();
+  folders(1);
+  mockHelpers(child => {
+    child.emit('message', { started: true });
+    child.emit('message', { exists: true, worktreeRoot: null });
+  });
+  await elapsed(() => scanImportSources());
+  fixtures.sessions = [];
+  const listed = await elapsed(() => resolveSourceSessions(['codex:0', 'codex:gone']));
+  expect([...listed.value.keys()]).toEqual(['codex:0']);
+  invalidateImportScan();
+  folders(1);
+  await elapsed(() => scanImportSources());
+  fixtures.sessions = [];
+  fixtures.imported = ['0'];
+  const imported = await elapsed(() => resolveSourceSessions(['codex:0', 'codex:gone']));
+  expect([...imported.value.keys()]).toEqual([]);
+});
+
+it('does not list sources again once a joined recheck has used up the request', async () => {
+  vi.useFakeTimers();
+  folders(18);
+  let recovered = false;
+  mockHelpers((child, request) => {
+    setTimeout(() => {
+      child.emit('message', { started: true });
+      if (recovered && request === 'folder-0') child.emit('message', { exists: true, worktreeRoot: null });
+    }, 100);
+  });
+  const lists = fixtures.lists;
+  const initial = scanImportSources();
+  const resolved = resolveSourceSessions(['codex:0', 'codex:gone']);
+  await vi.advanceTimersByTimeAsync(15_000);
+  const forced = scanImportSources(true);
+  recovered = true;
+  await vi.runAllTimersAsync();
+  await initial;
+  expect([...(await resolved).keys()]).toEqual(['codex:0']);
+  expect((await forced).candidates[0]!.missingDir).toBe(false);
+  expect(fixtures.lists).toBe(lists + 1);
+  expect((await scanImportSources()).candidates[0]!.missingDir).toBe(false);
 });
 
 it.each([false, true])('gives a reused helper the full start window (forced %s)', async (force) => {

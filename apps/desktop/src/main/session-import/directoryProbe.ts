@@ -115,7 +115,7 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
             return;
           }
           if (info && typeof info === 'object' && 'partial' in info) {
-            partial = info.partial;
+            partial = Object.assign(info.partial, { incomplete: true as const });
             return;
           }
           finish();

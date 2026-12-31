@@ -4,6 +4,7 @@ import path from 'node:path';
 export interface DirectoryInfo {
   exists: boolean | null;
   worktreeRoot: string | null;
+  incomplete?: true;
 }
 
 export function* gitMarkers(cwd: string, platform: NodeJS.Platform): Generator<string> {

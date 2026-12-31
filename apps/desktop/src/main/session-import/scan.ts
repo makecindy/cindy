@@ -390,8 +390,9 @@ async function snapshot(force: boolean, deadline: number, previous?: ScanSnapsho
   const joined = await active.promise;
   if (s !== scope()) throw Error('account changed during import scan');
   importExecution.getStore()?.preSend();
-  if (previous && joined.listedAt <= previous.listedAt) return snapshot(force, deadline, previous);
-  if (!force || active.force || performance.now() >= deadline || joined.result.candidates.every(c => c.missingDir !== null)) return joined;
+  if (performance.now() >= deadline) return joined;
+  if (previous && joined.listedAt <= previous.listedAt) return snapshot(force, deadline, joined);
+  if (!force || active.force || joined.result.candidates.every(c => c.missingDir !== null)) return joined;
   if (inFlight?.scope === s) return inFlight.recheckOf === joined ? inFlight.promise : joined;
   return publish(s, true, recheckDirectories(joined, deadline), joined);
 }
@@ -420,8 +421,8 @@ export async function resolveSourceSessions(
   }
   const out = new Map<string, SourceSession>();
   for (const k of keys) {
-    const snap = latest.sessions.has(k) ? latest : first;
-    if (usable(snap, k)) out.set(k, snap.sessions.get(k)!);
+    const session = latest.sessions.get(k) ?? first.sessions.get(k);
+    if (session && (options.includeImported === true || !latest.imported.has(k))) out.set(k, session);
   }
   return out;
 }

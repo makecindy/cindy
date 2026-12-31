@@ -26,7 +26,7 @@ export async function scanCandidateDirectories(
       if (!info) continue;
       for (const candidate of entry.candidates) {
         if (info.exists !== null) candidate.missingDir = !info.exists;
-        if (info.worktreeRoot) Object.assign(candidate, groupFor(candidate.cwd, false, env, info.worktreeRoot));
+        if (info.worktreeRoot || (info.exists !== null && !info.incomplete)) Object.assign(candidate, groupFor(candidate.cwd, false, env, info.worktreeRoot));
       }
     }
   }, { waitForSlowDirectory: force });
