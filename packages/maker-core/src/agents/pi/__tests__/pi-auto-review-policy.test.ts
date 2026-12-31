@@ -85,8 +85,8 @@ describe('classifyPiToolForAutoReview', () => {
     expect(verdict('bash', {})).not.toBe('auto-approve');
   });
 
-  it('routes Pi 0.84.3 powershell through the same shell classifier, not unknown-tool gray', () => {
-    expect(verdict('powershell', { command: 'git status' })).toBe('auto-approve');
+  it('reviews Pi powershell as a PowerShell command, not unknown-tool gray', () => {
+    expect(verdict('powershell', { command: 'git status' })).toBe('prompt');
     expect(verdict('powershell', { command: 'sudo whoami' })).toBe('prompt-each-time');
     expect(verdict('powershell', { command: 'rm -rf /' })).toBe('prompt-each-time');
     expect(verdict('powershell', {})).not.toBe('auto-approve');

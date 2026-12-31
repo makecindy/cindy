@@ -9,7 +9,7 @@ import { createPluginInstanceRegistryStore, pluginInstanceRegistryPath } from '.
 import { projectPluginPublishingSource } from '../../../../desktop/src/main/cindy-brain/pluginPublishingSource.js';
 import { PluginMarketLedger, pluginMarketLedgerRevision } from '../../../../desktop/src/main/plugin-market/ledger.js';
 import { marketOperation, refreshMarketCredential, runMarketOperation } from '../../../../desktop/src/main/plugin-market/stage5MarketCatalogCore.js';
-import { createLocalMarketSharing, prepareMarketShare, type MarketSharePorts } from '../../../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
+import { createLocalMarketSharing, prepareMarketShare, readMarketSharePreview, type MarketSharePorts } from '../../../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
 import { ServerApiError, type ApiFetchOptions } from '../../../../desktop/src/main/serverApiClient.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { requireString, throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -223,6 +223,8 @@ export function registerMarketShareOwner(ports: ShareSources, registration: Regi
     async close() { lifetime.abort(); await cleanup; },
     'plugin-market:prepare-share': (call: Call, id: string, options?: ShareOptions) =>
       run(call, () => prepare(() => prepareMarketShare(publicShare, id, options && structuredClone(options)))),
+    'plugin-market:public-share-preview': (call: Call, url: string) =>
+      run(call, () => readMarketSharePreview(publicShare, requireString(url, 'url'))),
     'plugin-market:local-share-detail': (call: Call, snapshot: string) =>
       run(call, () => local.readLocalPluginShare(requireString(snapshot, 'snapshotId'))),
     'plugin-market:prepare-local-share': (call: Call, instance: string, id: string, options: ShareOptions,

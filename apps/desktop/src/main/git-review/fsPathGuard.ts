@@ -29,7 +29,8 @@ export function repoRelativeFsPath(repoRoot: string, gitPath: string): string {
 export function isPathInside(parent: string, child: string): boolean {
   const pathApi = path.posix.isAbsolute(parent) ? path.posix : path;
   const relative = pathApi.relative(parent, child);
-  return relative === '' || (!relative.startsWith('..') && !pathApi.isAbsolute(relative));
+  if (relative === '') return true;
+  return relative !== '..' && !relative.startsWith(`..${pathApi.sep}`) && !pathApi.isAbsolute(relative);
 }
 
 export async function resolveRepoContainedRealPath(

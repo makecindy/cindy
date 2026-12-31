@@ -1,12 +1,13 @@
+import { logicalPoolShare, receivedHostPeer } from '../agentNetPoolTarget.js';
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, WEB_TUNNEL_CHANNEL, parseProviderSharePeer, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, WEB_TUNNEL_CHANNEL, parseProviderSharePeer, providerShareHostPeer, isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
-import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
+import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import { PushTiming } from '../../remote-agent/controller/pushTiming';
 import { invalidateProviderMetadataContinuity, invokeProviderMetadataContinuity, isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
@@ -33,9 +34,9 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
+    DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink,
     acceptedHandshakeByPeer: new Map(),
-    parseProviderSharePeer, providerShareHostPeer,
+    isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, parseProviderSharePeer, providerShareHostPeer, logicalPoolShare, receivedHostPeer,
     isLiveShareCatalogRead, PLUGIN_ENGINES_INVOKE,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShare: () => null, canCancelCrossRegionInvokeBeforeWrite: () => false,
@@ -861,8 +862,8 @@ it.each([
     const epochs = new Map<string, number>();
     let onlineWaitCount = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
-      parseProviderSharePeer, providerShareHostPeer,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink,
+      parseProviderSharePeer, providerShareHostPeer, logicalPoolShare, receivedHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
       activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
@@ -882,6 +883,7 @@ it.each([
       invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
       openOutboundLinkViaRemoteDaemon: async () => ({ appVersion: '1', allowlistHash: 'h' }),
       closeOutboundLinkViaRemoteDaemon: () => {},
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY,
       isProviderSharePeer: () => false,
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
@@ -1056,8 +1058,8 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const epochs = new Map<string, number>();
     let authorized = true;
     const dependencies = {
-      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
-      parseProviderSharePeer, providerShareHostPeer,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink,
+      parseProviderSharePeer, providerShareHostPeer, logicalPoolShare, receivedHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
       activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
@@ -1077,6 +1079,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
       invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
       openOutboundLinkViaRemoteDaemon: async () => ({ appVersion: '1', allowlistHash: 'h' }),
       closeOutboundLinkViaRemoteDaemon: () => {},
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY,
       isProviderSharePeer: () => false,
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
@@ -1168,8 +1171,8 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const epochs = new Map<string, number>();
     let waitCalls = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
-      parseProviderSharePeer, providerShareHostPeer,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink,
+      parseProviderSharePeer, providerShareHostPeer, logicalPoolShare, receivedHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
       activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
@@ -1189,6 +1192,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
       invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
       openOutboundLinkViaRemoteDaemon: async () => ({ appVersion: '1', allowlistHash: 'h' }),
       closeOutboundLinkViaRemoteDaemon: () => {},
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY,
       isProviderSharePeer: () => false,
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
@@ -1308,8 +1312,8 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
 
     const epochs = new Map<string, number>();
     const dependencies = {
-      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
-      parseProviderSharePeer, providerShareHostPeer,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink,
+      parseProviderSharePeer, providerShareHostPeer, logicalPoolShare, receivedHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
       activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
@@ -1330,6 +1334,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       openOutboundLinkViaRemoteDaemon: daemonOpenLink,
       invokeOutboundViaRemoteDaemon: daemonInvoke,
       closeOutboundLinkViaRemoteDaemon: () => {},
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY,
       isProviderSharePeer: () => false,
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,

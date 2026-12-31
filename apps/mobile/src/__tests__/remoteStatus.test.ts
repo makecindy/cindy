@@ -3,6 +3,7 @@ import { DeviceLinkError } from '@cindy/device-link';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import {
   classifyOutboxCreationFailure,
+  connectionHealthCopy,
   connectionRecoverySyncRetryDelayMs,
   connectionIssueHint,
   connectionIssueTitle,
@@ -30,6 +31,16 @@ beforeAll(async () => {
 });
 
 describe('remoteStatus', () => {
+  it('explains a slow computer without calling it offline, and lets a confirmed offline state win', () => {
+    const online = { network: 'available', status: 'online', issue: null } as const;
+    expect(connectionHealthCopy({ ...online, deviceSlow: true })).toEqual({
+      title: '连接较慢，正在重试', hint: '当前网络较慢，连上后会自动同步。',
+    });
+    expect(connectionHealthCopy({ ...online, deviceSlow: true, deviceDisconnected: true })?.title)
+      .toBe(i18n.t('deviceLink.cachedHistory.title'));
+    expect(connectionHealthCopy(online)).toBeNull();
+    expect(connectionHealthCopy({ ...online, network: 'unavailable', deviceSlow: true })).toBeNull();
+  });
   it('localizes nested Harness errors without exposing the technical fallback', async () => {
     const previousLanguage = i18n.language;
     try {

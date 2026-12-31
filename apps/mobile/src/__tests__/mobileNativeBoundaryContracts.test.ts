@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -696,6 +697,30 @@ describe('mobile file open-with native boundary contracts', () => {
   });
 });
 
+describe('android save-as native boundary contracts', () => {
+  it('passes the resolved MIME type and sanitized title from the native save entry to the document picker', () => {
+    const module = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-incoming-share/android/src/main/java/app/cindy/incomingshare/CindyIncomingShareModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const saveStart = module.indexOf('AsyncFunction("saveFileAs")');
+    const resultStart = module.indexOf('OnActivityResult', saveStart);
+    expect(saveStart).toBeGreaterThan(-1);
+    expect(resultStart).toBeGreaterThan(saveStart);
+    const saveEntry = module.slice(saveStart, resultStart);
+    expect(saveEntry).toMatch(
+      /FileSaveSupport\.resolveSaveRequest\(mimeType, fileName\)\s*\{\s*extension\s*->\s*MimeTypeMap\.getSingleton\(\)\.getMimeTypeFromExtension\(extension\)\s*\}/,
+    );
+    expect(saveEntry).toMatch(/type\s*=\s*request\.mimeType/);
+    expect(saveEntry).toMatch(/putExtra\(Intent\.EXTRA_TITLE,\s*request\.title\)/);
+    expect(saveEntry).not.toMatch(/type\s*=\s*FileSaveSupport\.normalizeMimeType\(/);
+    expect(saveEntry).not.toMatch(/putExtra\(Intent\.EXTRA_TITLE,\s*FileSaveSupport\.normalizeFileName\(/);
+  });
+});
+
 describe('iOS Live Activity lock screen banner colors', () => {
   const widgets = resolve(process.cwd(), 'plugins/usage-widgets');
   const activity = readFileSync(resolve(widgets, 'CindyAgentActivityWidget.swift'), 'utf8').replace(/\r\n/g, '\n');
@@ -707,6 +732,18 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(to, end).toBeGreaterThan(from);
     return activity.slice(from, to);
   };
+
+  it.runIf(process.platform === 'darwin')('renders a primary title without overriding system activity tints', () => {
+    const banner = between('private struct AgentActivityBanner: View', '\n}\n') + '\n}';
+    const probe = readFileSync(resolve(process.cwd(), 'scripts/test-agent-activity-banner.swift'), 'utf8');
+    const result = spawnSync('xcrun', ['swift', '-'], {
+      input: [banner, probe].join('\n'),
+      encoding: 'utf8',
+      timeout: 90_000,
+    });
+    if (result.error) throw result.error;
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+  }, 100_000);
 
   it.each(['running', 'attention', 'completed'])('keeps %s text legible on light and unchanged on dark', (status) => {
     const background = palette.match(/static let background = dynamic\(rgb\(0x([0-9A-F]{6})\), rgb\(0x([0-9A-F]{6})\)\)/);

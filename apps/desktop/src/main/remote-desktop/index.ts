@@ -92,7 +92,12 @@ import {
   xwaylandSessionEvidence,
 } from './waylandCapture';
 import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
-import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
+import {
+  desktopClipboardCanClear,
+  desktopClipboardEmptyIsCleared,
+  transferDesktopClipboard,
+  transferDesktopClipboardContent,
+} from './clipboard';
 import {
   NativeDesktopCapture,
   clearX11CaptureDisplayCache,
@@ -145,14 +150,17 @@ import {
   displayNeededForWork,
   hostAwayAfterMs,
   isAwayCoverUp,
+  notifyLinuxAwayFailure,
   privacyScreenAvailable,
   privacyScreenEnabled,
+  setLinuxAwayBackgroundFailure,
   setLinuxPrivacyAvailable,
   supportsRemoteExitPrivacy,
   WINDOWS_PRIVACY_SCREEN_ENABLED,
 } from './awayGuardService';
 import { ControlledOverlay } from './controlledOverlay';
 import {
+  hasLinuxScreenLocker,
   LinuxAwayCoverController,
   LinuxPrivacyScreen,
   prepareLinuxPrivacy,
@@ -163,6 +171,7 @@ import { LinuxWindowActions, supportsOmarchyMenu } from './linuxWindowActions';
 import { bindWindowsMuteHelper, systemAudioMuteGuard } from '../voice-input/SystemAudioMuteGuard.js';
 import {
   readWindowsDesktopSupport,
+  readWindowsDesktopRegistration,
   configureWindowsDesktopSupport,
   prepareWindowsGpuCapture,
   WindowsDesktopSetupError,
@@ -559,7 +568,7 @@ function warnIfXWaylandCapture(): void {
 let privacyExcluded: number[] = [];
 let overlayExcluded: number[] = [];
 let awayExcluded: number[] = [];
-let preparingPrivacy = false;
+let preparingPrivacyCount = 0;
 const hasExcludedWindows = () =>
   privacyExcluded.length > 0 || overlayExcluded.length > 0 || awayExcluded.length > 0;
 const switchHostToNativeVideo = () => {
@@ -585,7 +594,8 @@ const switchHostToNativeVideo = () => {
 const applyExcludedWindows = (switchToNative = true) => {
   const excluded = [...privacyExcluded, ...overlayExcluded, ...awayExcluded];
   for (const slot of slots) slot.nativeCapture.setExcludedWindows(excluded);
-  if (switchToNative && !preparingPrivacy && excluded.length > 0) switchHostToNativeVideo();
+  if (switchToNative && preparingPrivacyCount === 0 && excluded.length > 0)
+    switchHostToNativeVideo();
 };
 export function setAwayCaptureExcludedWindows(ids: number[]): void {
   awayExcluded = ids;
@@ -601,7 +611,7 @@ const pauseInputForPrivacy = (): Promise<() => Promise<void>> =>
 const privacyScreen = new PrivacyScreen(
   (ids) => {
     privacyExcluded = ids;
-    applyExcludedWindows(!preparingPrivacy);
+    applyExcludedWindows(preparingPrivacyCount === 0);
   },
   () => {
     return remoteDesktop
@@ -1462,6 +1472,16 @@ async function offer(
     if (process.platform === 'win32' && !nativeAvailable) {
       await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
     }
+    if (
+      process.platform === 'win32' &&
+      nativeAvailable &&
+      source &&
+      (settings || !cursorOverlay)
+    ) {
+      const lockState = await readWindowsLockStateSafely();
+      if (!offerCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (lockState === 'locked') source = null;
+    }
     const nativeAudio = settings?.audio === true && usesLinuxNativeAudio();
     slot.captureGrant = source || (gpuOnly && settings?.audio)
       ? {
@@ -2147,6 +2167,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       clipboardContent: desktopClipboard,
       clipboardSync: desktopClipboard,
       clipboardInline: desktopClipboard,
+      clipboardClear: desktopClipboard && desktopClipboardCanClear(),
+      clipboardEmptyIsCleared: desktopClipboard && desktopClipboardEmptyIsCleared(),
       privacyScreen:
         supportsNativePrivacyScreen() ||
         (enabled && nativeWayland() && (await supportsLinuxPrivacy())) ||
@@ -2346,7 +2368,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       enabled &&
       (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&
       Array.from(slots).some((slot) => Boolean(slot.videoLease && slot.nativeDisplay));
-    if (prepareNative) preparingPrivacy = true;
+    if (prepareNative) preparingPrivacyCount++;
     let restoreOverlay = !enabled;
     try {
       if (enabled) {
@@ -2373,8 +2395,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       throw error;
     } finally {
       if (prepareNative) {
-        preparingPrivacy = false;
-        if (hasExcludedWindows()) switchHostToNativeVideo();
+        preparingPrivacyCount--;
+        if (preparingPrivacyCount === 0 && hasExcludedWindows()) switchHostToNativeVideo();
       }
       if (restoreOverlay && current()) {
         privacyRequested = false;
@@ -2873,7 +2895,7 @@ export function registerRemoteDesktopIpc(
       if (isRetiringCaptureSender(event)) return null;
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture lease');
     }
-    if (slot.videoPaused || preparingPrivacy) return null;
+    if (slot.videoPaused || preparingPrivacyCount > 0) return null;
     const generation = slot.offerGeneration;
     const current = () =>
       generation === slot.offerGeneration &&
@@ -3071,8 +3093,10 @@ export function registerRemoteDesktopIpc(
       permissionGuide: permissions.guideOpen,
       ...(bridge?.isDesktopStandby ? { backgroundService: true } : {}),
       ...(active?.lease ? { daemonSession: active.controlling ? 'controlling' : 'viewing' } : {}),
-      ...(enabled && checkWindowsSupport === true
-        ? { windowsSupport: await readWindowsDesktopSupport() }
+      ...(process.platform === 'win32' && checkWindowsSupport === true
+        ? enabled
+          ? { windowsSupport: await readWindowsDesktopSupport(), windowsPersistentApproval: app.isPackaged }
+          : { windowsRegistration: await readWindowsDesktopRegistration() }
         : {}),
     };
   });
@@ -3081,7 +3105,11 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     if (process.platform !== 'win32' || typeof enabled !== 'boolean')
       throwIpcError('INVALID_PARAMS', 'Invalid Windows desktop support request');
-    if (event.sender !== getDeepLinkMainWindow()?.webContents || windowsSetupBusy)
+    if (
+      event.sender !== getDeepLinkMainWindow()?.webContents ||
+      windowsSetupBusy ||
+      (enabled && !readDeviceLinkSettings().remoteDesktopEnabled)
+    )
       throwIpcError('PERMISSION_DENIED', 'Windows desktop setup unavailable');
     windowsSetupBusy = true;
     remoteDesktop.stop(undefined, undefined, 'disabled');
@@ -3361,6 +3389,7 @@ export function startLinuxAwayCover(): void {
     coverActive: () => linuxPrivacy.active,
     remoteSessionActive: () => Boolean(remoteDesktop.state),
     isUnlocked: isLinuxDesktopUnlocked,
+    hasLocker: hasLinuxScreenLocker,
     prepare: () => prepareLinuxPrivacy(() => true, true),
     readIdleMs: readLinuxPhysicalIdleMs,
     awayAfterMs: () => hostAwayAfterMs() ?? 10 * 60_000,
@@ -3368,9 +3397,20 @@ export function startLinuxAwayCover(): void {
     keepAwake: setLinuxAwayAwake,
     now: Date.now,
     onError: (error) => log.warn('Hyprland away cover unavailable', error),
+    notifyFailure: notifyLinuxAwayFailure,
+    clearFailure: () => setLinuxAwayBackgroundFailure(undefined),
   });
   void supportsLinuxPrivacy().then((available) => {
-    setLinuxPrivacyAvailable(available, available ? () => linuxPrivacy.lockOnExit() : null);
+    setLinuxPrivacyAvailable(
+      available,
+      available ? () => linuxPrivacy.lockOnExit() : null,
+      available
+        ? async () => {
+            awayCover.resetBackoff();
+            await awayCover.tick();
+          }
+        : null,
+    );
     if (!available) return;
     const timer = setInterval(() => void awayCover.tick(), 2000);
     timer.unref();

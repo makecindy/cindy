@@ -8,9 +8,13 @@ import { lstatSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
+import {
+  inspectCustomVersionHandoverState,
+  prepareCustomVersionForHandoverWithRollback,
+} from './profileHandoverCustomVersion.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import {
-  evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, isManagedStartFailure, profileWitnessScope,
+  evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, exitUnadoptedError, isManagedStartFailure, profileWitnessScope,
   sameCheckpointRecord, spawnNotStartedError, verifyAdoptedRebootRoute, type RecoveryWitness,
 } from './profileHandoverRecoveryCore.js';
 import { AdmissionError, admissionDiagnosticCode, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
@@ -30,6 +34,10 @@ import {
   resolveVerifiedWindowsPhysicalPath,
   sameVerifiedWindowsPhysicalPath,
 } from './windowsPhysicalPathCore.js';
+import { isWindowsUpdateRunning } from './windowsUpdateLock.js';
+import { CREDENTIAL_KEY_FD, receiveCredentialKey, sendCredentialKey } from './managedCredentialKey.js';
+import type { DesktopCredentialKey } from './desktopCredentialKey.js';
+import { managedHostEnvironment } from './managedHostEnvironment.js';
 
 type Context = Readonly<{
   packaged: boolean;
@@ -396,6 +404,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
               guard();
               const endpointFile = join(target, 'host-endpoint.json');
               const snap = platform === 'linux' ? null : ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+              const linuxSealed = platform === 'linux' ? present(join(paths.receipt, 'registry', 'sealed')) : undefined;
               const rollback = evaluateFirstStartRollback({
                 failure: error,
                 platform,
@@ -408,12 +417,14 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
                 expectedWitnessBoot: checkpoint.witnessBoot ?? checkpoint.boot,
                 expectedFingerprint: checkpoint.fingerprint,
                 witness: snap?.reboot ?? null,
+                linuxTargetSealed: linuxSealed,
               });
               if (rollback !== 'block') {
                 verify(true);
                 await publish({ ...checkpoint, started: false });
                 verify(true);
-                requireMatch(ports.hostState(plan) === 'absent' && !present(endpointFile) && !isHostProfileAdopted(target));
+                requireMatch(ports.hostState(plan) === 'absent' && !present(endpointFile) && !isHostProfileAdopted(target) &&
+                  (platform !== 'linux' || !present(join(paths.receipt, 'registry', 'sealed'))));
                 return { stage: rollback === 'reboot' ? 'awaiting_system_reboot' : 'endpoint' };
               }
               stage = 'startup';
@@ -483,7 +494,7 @@ function locations(input: Installation) {
   const source = verifiedSource(rawSource, paths.source, platform);
   requireMatch(['darwin', 'linux', 'win32'].includes(platform) && version && version.trim() === version);
   const linux = platform === 'linux';
-  return { paths, target: linux ? paths.target : source,
+  return { paths, source, target: linux ? paths.target : source,
     file: linux ? paths.receipt : join(source, 'handover-reboot.sqlite') };
 }
 
@@ -506,7 +517,7 @@ function verifyLinuxTarget(paths: LinuxPaths, allowPending: boolean): 'sealed' |
 }
 
 export async function managedRoute(input: Installation, result?: string, diagnostic?: StartupDiagnostic) {
-  const { paths, target, file } = locations(input);
+  const { paths, source, target, file } = locations(input);
   if (result && result !== 'CLIENT') {
     if (result === 'REBOOT') {
       const checkpoint = loadCheckpoint(input);
@@ -559,7 +570,12 @@ export async function managedRoute(input: Installation, result?: string, diagnos
     return 'coordinate';
   }
   if (result) throw recoveryFailure('VERIFY');
-  return present(file) ? 'coordinate' : 'retire';
+  if (!present(file)) {
+    const customVersion = inspectCustomVersionHandoverState(source, input.platform);
+    if (customVersion === 'defer' || customVersion === 'refuse') return 'legacy';
+    return 'retire';
+  }
+  return 'coordinate';
 }
 
 function bundle(resources: string, input: Installation) {
@@ -579,44 +595,86 @@ function bundle(resources: string, input: Installation) {
   return { node: verifiedNode, main: verifiedMain, desktop: verifiedDesktop };
 }
 
-function cleanEnvironment() {
-  const env = { ...process.env };
-  for (const name of Object.keys(env)) {
-    if (/^(?:CINDY_HOST_|XDT_USER_DATA_DIR|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)/i.test(name)) delete env[name];
-  }
-  return env;
+async function started(child: ReturnType<typeof hostChild>, key: Buffer | undefined) {
+  await once(child, 'spawn');
+  if (!key) return;
+  const channel = child.stdio[CREDENTIAL_KEY_FD];
+  requireMatch(channel && 'write' in channel);
+  await sendCredentialKey(channel, key);
 }
 
 function hostChild(input: Installation, resources: string, phase: Phase, binding: string) {
   const { node, main } = bundle(resources, input);
   requireMatch(binding === managedBinding(input));
-  const env = { ...cleanEnvironment(), CINDY_HOST_REGION: input.region, CINDY_HOST_APP_DATA_DIR: input.appData,
+  const mac = input.platform === 'darwin';
+  const useSystemCa = process.env.NODE_USE_SYSTEM_CA !== '0';
+  const env = { ...managedHostEnvironment(input.platform), ...(useSystemCa ? {} : { NODE_USE_SYSTEM_CA: '0' }),
+    CINDY_HOST_REGION: input.region, CINDY_HOST_APP_DATA_DIR: input.appData,
     CINDY_HOST_DATA_DIR: locations(input).target, CINDY_HOST_PORT: '0', CINDY_MANAGED_HANDOVER: '1' };
-  const args = [main, 'serve', '--handover-to-host', '--managed-handover=' + phase, '--profile-binding=' + binding];
+  const args = [...(useSystemCa ? ['--use-system-ca'] : []), ...(mac ? ['--disable-sigusr1'] : []),
+    main, 'serve', '--handover-to-host', '--managed-handover=' + phase, '--profile-binding=' + binding];
   if (phase === 'coordinate') args.push('--retiring-pid=' + process.pid);
-  return spawn(node, args, { detached: true, windowsHide: true, stdio: 'ignore', env });
+  return spawn(node, args, { detached: true, windowsHide: true, env,
+    stdio: mac && phase !== 'preflight' ? ['ignore', 'ignore', 'ignore', 'pipe'] : 'ignore' });
 }
 
-let retirement: { input: Installation; resources: string; scope: string; owner?: Owner; check: () => void } | undefined;
+let retirement: {
+  input: Installation; resources: string; scope: string; owner?: Owner; check: () => void;
+  credential?: DesktopCredentialKey; key?: Buffer; keyRefused?: boolean;
+} | undefined;
 export function hasManagedRetirement() { return !!retirement; }
-export function requestManagedRetirement(owner: Owner) {
-  if (!retirement || retirement.owner || !owner.dataOwnerId?.trim() || !Number.isSafeInteger(owner.generation)) return false;
+export function requestManagedRetirement(owner: Owner, diagnostic?: StartupDiagnostic) {
+  if (!retirement || retirement.owner || retirement.keyRefused || !owner.dataOwnerId?.trim() || !Number.isSafeInteger(owner.generation)) return false;
+  const customVersion = inspectCustomVersionHandoverState(retirement.input.source, retirement.input.platform);
+  if (customVersion === 'defer' || customVersion === 'refuse') {
+    retirement = undefined;
+    return false;
+  }
+  if (retirement.input.platform === 'darwin') {
+    try {
+      requireMatch(retirement.credential);
+      retirement.key = retirement.credential.read(diagnostic);
+    } catch {
+      retirement.keyRefused = true;
+      return false;
+    }
+  }
   retirement.owner = { ...owner };
   return true;
 }
 export function pendingManagedRetirement(profile: string, owner: Owner) {
   if (!retirement?.owner || retirement.owner.dataOwnerId !== owner.dataOwnerId || retirement.owner.generation !== owner.generation) return;
-  const { input, resources, scope, check } = retirement;
+  const { input, resources, scope, check, key } = retirement;
   check();
   const checkProfile = () => requireMatch(physical(verifiedSource(profile, input.source, input.platform)) === scope);
   checkProfile();
-  return async () => {
+  const prepared = prepareCustomVersionForHandoverWithRollback(input.source, input.platform);
+  if (!prepared.ready) {
+    retirement = undefined;
+    return;
+  }
+  const launch = async () => {
     check();
     checkProfile();
     const child = hostChild(input, resources, 'coordinate', managedBinding(input));
-    await once(child, 'spawn');
+    await started(child, key);
     child.unref();
   };
+  return Object.assign(launch, {
+    restoreCustomVersionSelection: prepared.restoreIfAborted,
+  });
+}
+
+export function managedHandoverStarted(input: Pick<Context, 'platform' | 'source' | 'appData'> & { region: string },
+  diagnostic?: StartupDiagnostic) {
+  try {
+    if (input.platform === 'linux') return present(linuxCutoverPaths(input.appData, input.region).receipt);
+    return (input.platform === 'win32' && isWindowsUpdateRunning(input)) ||
+      present(join(input.source, 'handover-reboot.sqlite')) || isHostProfileAdopted(input.source, diagnostic);
+  } catch (error) {
+    diagnostic?.('managed-route', admissionDiagnosticCode(error));
+    return true;
+  }
 }
 
 export async function enterManagedDesktop(
@@ -625,22 +683,30 @@ export async function enterManagedDesktop(
   verify: () => Promise<(() => void) & { readonly release?: CutoverReleaseIdentity }>,
   result?: string,
   diagnostic?: StartupDiagnostic,
+  credential?: DesktopCredentialKey,
 ) {
   try {
+    if (input.platform === 'win32' && isWindowsUpdateRunning(input)) return 'coordinate';
     const check = await verify();
     const verifiedInput: Installation = check.release && input.commit === undefined
       ? { ...input, commit: check.release.commit }
       : input;
     const route = await managedRoute(verifiedInput, result, diagnostic);
     check();
-    if (route === 'attach') return route;
+    if (route === 'attach' || route === 'legacy') return route;
     assertSamePhysicalFile(process.execPath, bundle(resources, input).desktop, input.platform);
     if (route === 'retire') {
-      retirement = { input, resources, scope: physical(input.source, input.platform), check };
+      retirement = { input, resources, scope: physical(input.source, input.platform), check, credential };
       return route;
     }
+    let key: Buffer | undefined;
+    if (input.platform === 'darwin') {
+      requireMatch(credential);
+      key = await credential.readOrCreate(diagnostic);
+      check();
+    }
     const child = hostChild(input, resources, 'coordinate', managedBinding(input));
-    await once(child, 'spawn');
+    await started(child, key);
     child.unref();
     return route;
   } catch (error) {
@@ -806,6 +872,10 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
             requireMatch(staleOnly);
             throw exitRebootError(75);
           }
+          if (input.platform === 'linux' && launched && launched.exitCode !== null && launched.exitCode !== 0 &&
+            !launched.signalCode && !present(endpointFile)) {
+            throw exitUnadoptedError(launched.exitCode);
+          }
           requireMatch(launched && launched.exitCode === null && !launched.signalCode);
           await delay(100, undefined, { signal });
         }
@@ -908,7 +978,7 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
 }
 
 export async function managedServe(layout: { packaged: boolean; version: string; commit?: string }, appData: string, region: string,
-  target: string, readBoot: () => Promise<{ machine: string; boot: string }>) {
+  target: string, readBoot: () => Promise<{ machine: string; boot: string }>, adoptKey: (key: Buffer) => void) {
   requireMatch(region === 'cn' || region === 'global');
   const input = { region, appData, platform: process.platform, version: layout.version,
     ...(layout.commit !== undefined ? { commit: layout.commit } : {}),
@@ -918,6 +988,7 @@ export async function managedServe(layout: { packaged: boolean; version: string;
   const install = bundle(resources, input);
   assertSamePhysicalFile(process.execPath, install.node, input.platform);
   assertSamePhysicalFile(process.argv[1], install.main, input.platform);
+  const key = process.platform === 'darwin' && phase !== 'preflight' ? await receiveCredentialKey() : undefined;
   if (phase === 'coordinate') {
     if (process.platform === 'darwin' && process.uptime() < 1.1) await delay(1100);
     const result = await runManagedCoordinator({ ...input, ...await readBoot(), managed: true, packaged: true, windowsEnabled: true },
@@ -930,7 +1001,7 @@ export async function managedServe(layout: { packaged: boolean; version: string;
         async start() {
           const child = hostChild(input, resources, 'start', binding);
           try {
-            await once(child, 'spawn');
+            await started(child, key);
           } catch (error) {
             if (child.pid === undefined) throw spawnNotStartedError(error);
             throw error;
@@ -941,12 +1012,16 @@ export async function managedServe(layout: { packaged: boolean; version: string;
       });
     if (result) {
       const next = spawn(install.desktop, ['--profile-handover-result=' + result], {
-        detached: true, stdio: 'ignore', env: cleanEnvironment(),
+        detached: true, stdio: 'ignore', env: {
+          ...managedHostEnvironment(process.platform),
+          ...(process.env.NODE_USE_SYSTEM_CA === '0' ? { NODE_USE_SYSTEM_CA: '0' } : {}),
+        },
       });
       await once(next, 'spawn');
       next.unref();
     }
     process.exit(0);
   }
+  if (key) adoptKey(key);
   return phase;
 }

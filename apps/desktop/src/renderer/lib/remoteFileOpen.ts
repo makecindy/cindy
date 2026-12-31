@@ -1,6 +1,6 @@
 import { chatWorkdirKey, MissingChatWorkdirs, type ChatFileStatResult } from '../../shared/chatFileStat';
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
-import { isDangerousAttachmentName } from '../../shared/attachmentSafety';
+import { isRemoteFileOpenBlocked } from '../../shared/remoteFileOpenSafety';
 
 import {
   getDataOwnerGeneration,
@@ -8,7 +8,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
-import { createFileTransferToast } from './fileTransferProgress';
+import { createFileTransferToast, type FileTransferObserver } from './fileTransferProgress';
 import { toast } from './toast';
 import type { SessionFileOrigin } from './sessionFileOrigin';
 
@@ -60,9 +60,10 @@ export async function fetchChatFileWithToasts(
   origin: RemoteFileOrigin,
   workdir: string,
   absPath: string,
+  observer?: FileTransferObserver,
 ): Promise<string | null> {
   const owner = getDataOwnerGeneration();
-  const progress = createFileTransferToast(absPath);
+  const progress = createFileTransferToast(absPath, observer);
   try {
     const res = await fetchChatFileToCache(origin, workdir, absPath, progress.requestId);
     if (progress.cancelled || !isDataOwnerGenerationCurrent(owner)) return null;
@@ -82,13 +83,13 @@ export async function openRemoteChatFile(
   workdir: string,
   absPath: string,
 ): Promise<void> {
-  if (isDangerousAttachmentName(absPath)) {
+  if (isRemoteFileOpenBlocked(absPath)) {
     await downloadRemoteChatEntry(origin, workdir, absPath);
     return;
   }
   const cachePath = await fetchChatFileWithToasts(origin, workdir, absPath);
   if (!cachePath) return;
-  if (isDangerousAttachmentName(cachePath)) {
+  if (isRemoteFileOpenBlocked(cachePath)) {
     await downloadRemoteChatEntry(origin, workdir, absPath);
     return;
   }

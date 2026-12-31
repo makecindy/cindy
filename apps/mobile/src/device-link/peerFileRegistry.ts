@@ -3,6 +3,7 @@ import type { InvokeResultPayload, DeviceFileResult } from '@cindy/device-link';
 import type { FilePeerPreview, FilePeerRange, FilePeerVideoCompat } from '@cindy/device-link';
 import type { PeerAttachment } from '@cindy/device-link';
 export interface PeerUploadOptions {
+  trace?: number;
   requireDirectStream?: boolean;
   requireAgentNetStream?: boolean;
   assertCurrent?: () => void;
@@ -161,7 +162,10 @@ export function recordPeerMedia(
   });
   return true;
 }
-type FileVersionMetadata = Pick<DeviceFileResult, 'version' | 'size' | 'mimeType'> & { skipCache?: boolean };
+type FileVersionMetadata = Pick<DeviceFileResult, 'version' | 'size' | 'mimeType'> & {
+  skipCache?: boolean;
+  yieldsToReads?: boolean;
+};
 type Download = (
   device: string,
   url: string,
@@ -175,11 +179,27 @@ type Download = (
   videoCompat?: FilePeerVideoCompat,
 ) => Promise<LocalPeerMedia | null>;
 let download: Download | null = null;
+const downloadWaiters = new Set<() => void>();
 export function installPeerFileDownload(value: Download) {
   download = value;
+  for (const ready of [...downloadWaiters]) ready();
   return () => {
     if (download === value) download = null;
   };
+}
+export function waitForPeerFileDownload(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  if (download || signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      downloadWaiters.delete(finish);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    downloadWaiters.add(finish);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
 }
 export async function tryMobilePeerFile(
   device: string,

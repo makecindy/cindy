@@ -254,6 +254,52 @@ describe('Model route source switches', () => {
 });
 
 describe('ModelGroupsSection route type selector', () => {
+  it.each([
+    ['name', 'Unsaved edit'],
+    ['note', 'Unsaved edit'],
+    ['reservePercent', '17'],
+    ['reservePercent', '0'],
+    ['reservePercent', ''],
+    ['weight', '17'],
+  ] as const)('retains a local route %s draft %j after a version conflict and saves on retry', async (field, draft) => {
+    h.config = { routes: [{ id: 'r-1', name: 'Original', strategy: 'weighted', reservePercent: 25, candidates: [
+      { providerId: 'openai', model: 'gpt-5', agentKind: 'codex' },
+    ] }] };
+    h.useRealSaveQueue = true;
+    await refreshModelGroups();
+    const set = vi.mocked(window.electronAPI.modelGroups.set);
+    set.mockImplementationOnce(async () => {
+      const route = h.config.routes[0]!;
+      h.config = { routes: [{ ...route, name: 'Other name', note: 'Other note', reservePercent: 12,
+        candidates: [{ ...route.candidates[0]!, weight: 3 }] }] };
+      for (const listener of h.listeners) listener();
+      throw new Error("Error invoking remote method 'model-groups:set': Error: [REVISION_CONFLICT] changed");
+    });
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(screen.getByTestId('model-group-route-detail'));
+    if (field === 'name') fireEvent.click(detail.getByRole('button', { name: 'modelGroups.settings.name' }));
+    const label = field === 'weight' ? 'weightAria' : field === 'reservePercent' ? 'reservePercent.title' : field;
+    const input = detail.getByRole('textbox', { name: 'modelGroups.settings.' + label });
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: draft } });
+    await act(async () => { fireEvent.blur(input); });
+    expect(h.toastError).toHaveBeenCalledWith('modelGroups.settings.saveConflict');
+    expect((input as HTMLInputElement).value).toBe(draft || '0');
+    expect(set).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.focus(input); fireEvent.blur(input); });
+    expect(set).toHaveBeenCalledTimes(2);
+    const route = h.config.routes[0]!;
+    if (field === 'reservePercent') {
+      expect(route.reservePercent ?? 0).toBe(Number(draft));
+      expect(route.name).toBe('Other name');
+    } else if (field === 'weight') {
+      expect(route.candidates[0]?.weight).toBe(Number(draft));
+    } else {
+      expect(route[field]).toBe(draft);
+    }
+  });
+
   it.each(['model', 'provider'] as const)('keeps the editor visible when a %s conversion publishes before save returns', async (from) => {
     const route = { id: 'r-1', name: 'New route', strategy: 'order' as const };
     h.config = from === 'model'

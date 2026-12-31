@@ -37,6 +37,7 @@ export interface GhostPluginListItem {
   retirement?: InstalledGhost['retirement'];
   restartRequired?: true;
   oauthAuthorizationExpired?: boolean;
+  oauthReauthorizationSuggested?: InstalledGhost['oauthReauthorizationSuggested'];
   installedAt?: number;
   updatedAt?: number;
   trust?: GhostTrustInfo;
@@ -296,6 +297,8 @@ export function toGhostPluginListItem(
     retirement: ghost.retirement,
     restartRequired: ghost.restartRequired,
     oauthAuthorizationExpired: ghost.oauthAuthorizationExpired !== undefined,
+    ...(ghost.oauthReauthorizationSuggested && ghost.oauthAuthorizationExpired === undefined
+      ? { oauthReauthorizationSuggested: ghost.oauthReauthorizationSuggested } : {}),
     ...(ghost.installedAt !== undefined ? { installedAt: ghost.installedAt } : {}),
     ...(ghost.updatedAt !== undefined ? { updatedAt: ghost.updatedAt } : {}),
     installationSource: ghost.installationSource,

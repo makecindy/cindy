@@ -382,6 +382,36 @@ describe('send_to_session tool', () => {
     expect(firstParagraph).toContain('project_path');
   });
 
+  it('requires a valid sparse_profile on a new worktree and reports the selected profile while queued', async () => {
+    const { registry, sendToSession } = setup({ result: {
+      ok: true, targetSessionId: 'new', agentKind: 'codex', wakeKind: 'provisioning',
+      targetTitle: null, targetLastUserSendAt: null, worktreeStatus: 'provisioning', worktreeSparseProfile: 'docs',
+    } });
+    const call = async (extra: object) => parse(await registry.call('send_to_session', { message: 'Fix docs', sparse_profile: 'docs', ...extra }));
+    for (const args of [{}, { use_worktree: false }, { target_session_id: UUID, use_worktree: true }]) {
+      expect(await call(args)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    for (const sparse_profile of ['', '../docs', 'a'.repeat(65)]) {
+      expect(await call({ use_worktree: true, sparse_profile })).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    }
+    expect(sendToSession).not.toHaveBeenCalled();
+    expect(await call({ use_worktree: true })).toMatchObject({ ok: true, worktree_sparse_profile: 'docs', worktree_status: 'provisioning' });
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ useWorktree: true, sparseProfile: 'docs' }));
+  });
+
+  it('does not report a full checkout receipt as sparse when an idempotency key is reused', async () => {
+    const { registry, sendToSession } = setup({ result: {
+      ok: true, targetSessionId: 'existing', agentKind: 'codex', wakeKind: 'created',
+      targetTitle: null, targetLastUserSendAt: null, worktreePath: '/wt',
+    } });
+    const args = { message: 'Docs', use_worktree: true, idempotency_key: 'same-request' };
+    expect(parse(await registry.call('send_to_session', args))).toMatchObject({ ok: true });
+    expect(parse(await registry.call('send_to_session', { ...args, sparse_profile: 'docs' }))).toMatchObject({
+      ok: false, errorCode: 'DELIVERY_UNKNOWN', data: { target_session_id: 'existing' },
+    });
+    expect(sendToSession).toHaveBeenCalledOnce();
+  });
+
   it('create + use_worktree=true → host 收到 useWorktree=true, worktree_path 回显', async () => {
     const { registry, sendToSession } = setup({
       result: {
@@ -998,6 +1028,7 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     expect(deviceText(s.registry)).toContain('当前宿主尚不支持');
     expect(deviceText(s.registry)).not.toContain('list_machines');
     expect(deviceText(remoteSetup().registry)).toContain('list_machines');
+    expect(tool.description).not.toMatch(/远程新建|远程创建|device 指向另一台电脑|list_machines|deviceId::sessionId|REMOTE_DEVICE_OFFLINE/);
     expect(tool.description).not.toContain('需要对方升级');
     const local = parse(await s.registry.call('send_to_session', { target_session_id: 'local-1', message: 'hi' }));
     expect(local).toMatchObject({ ok: true, target_session_id: 'local-1' });
@@ -1044,6 +1075,8 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     expect(tool.description).toContain('deviceId::sessionId');
     expect(tool.description).toContain('DELIVERY_UNKNOWN');
     expect(tool.description).toContain('需要对方升级');
+    expect(tool.description).toContain('【远程新建】');
+    expect(tool.description).toContain('list_projects(device)');
     expect(tool.description).toContain('subagent');
     expect(tool.description).toContain('侧边栏可见');
     const rejected = await s.registry.call('send_to_session', { message: 'hi', hidden: true });
@@ -1584,7 +1617,7 @@ describe('send_to_session · sessionUrl receipt', () => {
         },
       ],
     });
-    expect(listSessionQueue).toHaveBeenCalledWith('target-1');
+    expect(listSessionQueue).toHaveBeenCalledWith('target-1', 'caller-1');
 
     const remoteQueued = parse(await registry.call('send_to_session', {
       target_session_id: 'studio::r-1',

@@ -553,6 +553,7 @@ export function ScheduleFormDialog({
       ? {
           engines: pluginEngineChoices,
           active: pluginEngineChoice,
+          speedConfigurable: true,
           readCatalogue: readPluginEngineCatalogues,
           onSelect: (selection: PluginEngineSelection) => {
             const sameChoice = selection.providerId === pluginEngineChoice?.providerId
@@ -563,6 +564,7 @@ export function ScheduleFormDialog({
               modelId: selection.modelId,
               ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
               ...(effort ? { effort } : {}),
+              ...(selection.fastMode ? { fastMode: selection.fastMode } : {}),
             });
           },
         }
@@ -2545,12 +2547,6 @@ export function ScheduleFormDialog({
                           </label>
                         )}
                       </div>
-                      {!isRemoteHost && window.electronAPI?.hostClientMode
-                        && (form.notifyFeishu || form.notifyWecomGroup === true) && (
-                        <p className="mt-1.5 text-12 leading-relaxed text-[var(--text-secondary)]">
-                          {t('scheduler.editor.fields.hostChatNotifyPaused')}
-                        </p>
-                      )}
                       {!isProjectAutomationMode && form.groupDelivery && (
                         <div className="mt-2 flex flex-wrap items-center gap-2">
                           <Popover open={groupPickerOpen} onOpenChange={setGroupPickerOpen}>

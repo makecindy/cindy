@@ -124,13 +124,13 @@ export function createExecutorProof(inputs: ExecutorProofInputs) {
       changes.rows.length !== grants.rows.length) return unknown;
 
     const current = new Set<string>();
-    const peers = new Set<string>();
+    const pairs = new Set<string>();
     for (const row of changes.rows) {
       if (row.state !== 'current' || row.source !== 'legacy') return unknown;
       const key = targetKey(epoch, row);
-      const peer = providerShareGuestPeer(epoch.shareId, row.memberId, row.guestDeviceId);
-      if (!key || peers.has(peer)) return unknown;
-      peers.add(peer);
+      const pair = JSON.stringify([providerShareGuestPeer(epoch.shareId, row.memberId, row.guestDeviceId), row.executorDeviceId]);
+      if (!key || pairs.has(pair)) return unknown;
+      pairs.add(pair);
       current.add(key);
     }
 

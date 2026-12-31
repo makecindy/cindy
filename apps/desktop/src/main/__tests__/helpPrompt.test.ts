@@ -75,6 +75,13 @@ describe('buildHelpPrompt', () => {
     { role: 'user', content: 'not import, archive' },
   ];
 
+  it('explains the Worker restriction on guest messages in sharing help', () => {
+    const docs = HELP_KNOWLEDGE.filter(doc => doc.id === 'shared-tasks');
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain('Guest messages cannot trigger Worker assignments');
+    expect(prompt).toContain('the permission mode you selected for the task, including **Full access**');
+  });
+
   it('injects the locale name', () => {
     expect(buildHelpPrompt(history, 'zh-CN', 'claude-code', [])).toContain('Simplified Chinese');
     expect(buildHelpPrompt(history, 'ja', 'claude-code', [])).toContain('Japanese');

@@ -38,6 +38,7 @@ type DeliveryPorts = {
   sendToGhostLogic(id: string, event: Parameters<GhostSubscriptionGatewayDeps['sendToGhost']>[1]): boolean;
   broadcastGhostWindowPush(channel: string, payload: unknown, owner?: DataOwnerPushStamp): void;
   ghostOwnerScope?: GhostOwnerScope;
+  onHookDelivered?(pluginId: string, source: 'user' | 'automatic'): void;
   hookDeliveryPauseSignal?: GhostSubscriptionGatewayDeps['hookDeliveryPauseSignal'];
   log: Pick<Logger, 'warn' | 'info'>;
 };
@@ -63,6 +64,9 @@ export function createSubscriptionGatewayReader(ports: DeliveryPorts) {
           if (!ghost?.enabled || ('topic' in payload && !ghost.manifest.subscribe?.topics?.includes(payload.topic))
             || !sendToGhostLogic(installedGhostStoragePart(ghost), payload)) {
             throw new Error('ghost pipe send failed');
+          }
+          if ('hookId' in payload && payload.hookId) {
+            try { ports.onHookDelivered?.(installedGhostStoragePart(ghost), payload.name === 'will-start-task' ? 'user' : 'automatic'); } catch { }
           }
         },
         now: () => Date.now(),

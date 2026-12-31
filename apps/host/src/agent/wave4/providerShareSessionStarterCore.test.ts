@@ -126,6 +126,7 @@ function createFixture(options: { withOutbound?: boolean; codexPath?: string } =
     nextTransport: null as ReturnType<typeof makeTransport> | null,
     nextHandle: null as ReturnType<typeof makeFakeHandle> | null,
     beforeStartResolve: null as null | (() => Promise<void> | void),
+    startupSignals: [] as AbortSignal[],
   };
   const changeListeners = new Set<() => void>();
   const outbound: ShareSessionOutboundPort = {
@@ -155,8 +156,9 @@ function createFixture(options: { withOutbound?: boolean; codexPath?: string } =
     readProviderGroupBinding: id => state.bindings.get(id) ?? null,
     codexPath: () => state.codexPath,
     onDiagnostic: diag => state.diagnostics.push(diag),
-    async startRemoteSession({ options: startOpts }) {
+    async startRemoteSession({ options: startOpts, startupSignal }) {
       state.remoteStarts++;
+      state.startupSignals.push(startupSignal);
       await state.beforeStartResolve?.();
       const made = state.nextHandle ?? makeFakeHandle(startOpts.model);
       state.nextHandle = made;
@@ -406,4 +408,24 @@ test('malformed share: deviceId rejects without falling back and pool leave rele
   leavePool!();
   assert.equal(f.state.nextTransport?.isReleased(), true);
   assert.equal(fLeave.poolForPeer(capturedWirePeer), null);
+});
+
+test('stopping the task cancels a shared start, and so does losing access while it starts', async () => {
+  for (const cause of ['task', 'access'] as const) {
+    const f = createFixture();
+    const stop = new AbortController();
+    f.state.beforeStartResolve = () => {
+      if (cause === 'task') stop.abort(new Error('stopped by the user'));
+      else {
+        f.state.ownerScope = 'owner-b';
+        f.emitChange();
+      }
+      f.state.startupSignals[0]!.throwIfAborted();
+    };
+    await assert.rejects(f.starter.startDeviceAgentSession({
+      deviceId: DEVICE_ID, agentKind: 'claude-code', options: f.baseOptions({ startupSignal: stop.signal }),
+    }), cause === 'task' ? /stopped by the user/ : /account changed/);
+    assert.equal(f.state.startupSignals[0]!.aborted, true);
+    assert.equal(f.state.nextTransport!.isReleased(), true);
+  }
 });

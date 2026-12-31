@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import { ChatSessionFileProvider, useChatSessionFile } from '@/components/chat/ChatSessionFileContext';
 import {
   FileChangedBadge,
   FilePreviewLightboxProvider,
@@ -76,9 +76,10 @@ function Harness() {
 
 function OpenPreview({ filePath }: { filePath: string }) {
   const previewHost = useFilePreviewLightbox();
+  const file = useChatSessionFile();
   useEffect(() => {
-    previewHost?.open({ kind: 'document', sessionId: SESSION_ID, filePath });
-  }, [previewHost, filePath]);
+    previewHost?.open({ kind: 'document', sessionId: SESSION_ID, filePath, file });
+  }, [previewHost, filePath, file]);
   return null;
 }
 
@@ -162,6 +163,8 @@ beforeEach(() => {
       },
       fileBrowser: {
         chatFetch,
+        chatCancel: async () => {},
+        onTransferProgress: () => () => {},
         readFile,
         stat,
         onEvent: () => () => {},
@@ -461,3 +464,21 @@ it.each(['/remote/workdir/启动台+.dmg', '/remote/workdir/archive.zip'])(
     expect(showItemInFolder).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ['/remote/workdir/image.iso', false],
+  ['/remote/workdir/archive.zip', true],
+])('offers the system app for remote %s: %s', async (remoteFilePath, offered) => {
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  render(
+    <ChatSessionFileProvider
+      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: { kind: 'device', deviceId: 'device-1' } }}
+    >
+      <FileLightbox filePath={remoteFilePath} onClose={() => {}} />
+    </ChatSessionFileProvider>,
+  );
+  await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
+  const openButton = screen.queryByRole('button', { name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem') });
+  expect(openButton !== null).toBe(offered);
+  expect(screen.getByRole('button', { name: i18n.t('chat.media.saveAs') })).toBeTruthy();
+});

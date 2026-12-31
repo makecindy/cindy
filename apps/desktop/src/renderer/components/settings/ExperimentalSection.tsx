@@ -14,6 +14,7 @@ import {
 import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { LspBetaCell } from './LspBetaCell';
 import { BetaChannelCell } from './BetaChannelCell';
+import { HostSwitchCell } from './HostSwitchCell';
 import { additionalSettings } from './AdditionalSettings.settings-search';
 
 export function ExperimentalSection() {
@@ -24,6 +25,7 @@ export function ExperimentalSection() {
   const rows: { key: string; node: ReactNode }[] = [
     { key: 'lsp', node: <LspBetaCell /> },
     ...(betaChannelSupported ? [{ key: 'beta-channel', node: <BetaChannelCell /> }] : []),
+    ...(window.electronAPI?.hostSwitch ? [{ key: 'host-switch', node: <HostSwitchCell /> }] : []),
     ...EXPERIMENTAL_FEATURES.map((feature) => ({
       key: feature.key,
       node: <ExperimentalFeatureRow feature={feature} />,

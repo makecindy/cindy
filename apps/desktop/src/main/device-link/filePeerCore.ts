@@ -71,6 +71,13 @@ type FileVersionMetadata = Pick<DeviceFileResult, 'version' | 'size' | 'mimeType
   assertCacheCurrent?: () => void;
 };
 
+export interface PartialDownload {
+  yieldsToReads?: boolean;
+  keep(file: string, received: number, source: { version?: string; size: number }): Promise<unknown>;
+}
+const YIELD_AFTER_BYTES = 4 * FILE_PEER_RANGE_BYTES;
+const YIELD_MIN_REMAINING_BYTES = 8 * FILE_PEER_RANGE_BYTES;
+
 export interface FilePeerPorts {
   tempRoot(): string;
   readDeviceLinkSettings(): { remoteControlEnabled: boolean; revokedControllers: readonly string[] };
@@ -164,6 +171,8 @@ interface Source {
   chain?: Promise<unknown>;
 }
 interface PendingFileResume {
+  partial?: PartialDownload;
+  staged?: { path: string; received: number; source: FilePeerFile; dispose(): Promise<void> };
   blocks: string[];
   range?: FilePeerRange;
   mimeType?: string;
@@ -597,10 +606,11 @@ async function streamReceive(conn: Connection, c: { connection: string; ticket: 
     if (!window || window.path !== path) window = createFileStreamReadWindow(path, streamRtt(conn.peer));
     const active = window;
     while (pending.length < active.limit && !queuedEnd && !conn.abort.signal.aborted) {
+      const { limit } = active;
       const bytes = Math.min(active.bytes, c.size - next);
       const started = performance.now();
       const data = read(next, Math.max(1, bytes)).then(result => {
-        active.observe(bytes, performance.now() - started);
+        active.observe(bytes, performance.now() - started, limit);
         return result;
       });
       data.catch(() => undefined);
@@ -1178,7 +1188,23 @@ type Invoke = (
   channel: string,
   args: unknown[],
 ) => Promise<{ ok: boolean; result?: unknown }>;
-const queuePeerRead = createFileReadQueue();
+const queueRead = createFileReadQueue();
+const waitingReads = new Map<string, number>();
+function queuePeerRead<T>(peer: string, read: () => Promise<T>, signal?: AbortSignal, yieldsToReads = false): Promise<T> {
+  if (yieldsToReads) return queueRead(peer, read, signal);
+  let waiting = true;
+  waitingReads.set(peer, (waitingReads.get(peer) ?? 0) + 1);
+  const settle = () => {
+    if (!waiting) return;
+    waiting = false;
+    const left = waitingReads.get(peer)! - 1;
+    if (left) waitingReads.set(peer, left);
+    else waitingReads.delete(peer);
+  };
+  const result = queueRead(peer, () => { settle(); return read(); }, signal);
+  result.then(settle, settle);
+  return result;
+}
 function tryPeerFile(
   peer: string,
   url: string,
@@ -1187,12 +1213,14 @@ function tryPeerFile(
   onProgress?: (received: number, total: number) => void,
   metadata?: FileVersionMetadata,
   preview?: FilePeerPreview,
+  partial?: PartialDownload,
 ) {
   const normalizedPreview = parseFilePeerPreview(preview);
   const access = captureReceive(peer, signal);
   const isCurrent = captureFilePeerScope(peer);
   refreshCooldownOwner();
-  return queuePeerRead(
+  const resume: PendingFileResume = { blocks: [], ...(normalizedPreview ? {} : { partial }) };
+  const received = queuePeerRead(
     peer,
     async () => {
       if (!isCurrent()) throw new Error('FILE_PEER_CANCELLED');
@@ -1215,7 +1243,6 @@ function tryPeerFile(
         }
       }
       if (!isCurrent()) throw new Error('FILE_PEER_CANCELLED');
-      const resume: PendingFileResume = { blocks: [] };
       let result = await receivePeerFile(
         peer,
         url,
@@ -1244,7 +1271,18 @@ function tryPeerFile(
       return result;
     },
     signal,
+    partial?.yieldsToReads,
   );
+  return partial ? received.finally(async () => {
+    const { staged } = resume;
+    if (!staged) return;
+    resume.staged = undefined;
+    try {
+      if (isCurrent()) await partial.keep(staged.path, staged.received, staged.source);
+    } catch (error) {
+      log.debug(`download not kept peer=${short(peer)} reason=${errorText(error)}`);
+    } finally { await staged.dispose(); }
+  }) : received;
 }
 async function copyReceivedFile(source: ReceivedFile, peer?: string): Promise<ReceivedFile> {
   if (ports.captureGuard) {
@@ -1360,6 +1398,8 @@ async function receivePeerFile(
   }
   const startedAt = Date.now();
   let resumeSource: { file: FilePeerFile; sink: Sink } | undefined;
+  let staged: { path: string; file: FilePeerFile; sink: Sink } | undefined;
+  let yielded = false;
   let step = 'setup';
   const owner = captureDataOwnerBroadcastScope();
   const isCurrent = captureFilePeerScope(peer);
@@ -1513,8 +1553,15 @@ async function receivePeerFile(
           onProgress?.(receiving.offset, receiving.size);
         } catch {
         }
+        if (!yielded && staged && resume?.partial?.yieldsToReads && out.stream && out.rangeReads && out.rpc
+          && waitingReads.has(peer) && receiving.offset >= YIELD_AFTER_BYTES
+          && receiving.size - receiving.offset >= YIELD_MIN_REMAINING_BYTES) {
+          yielded = true;
+          stopConnection(id, 'yield');
+        }
       },
     };
+    if (resume?.partial && !range && !access && !file.preview) staged = { path: destination, file, sink: receiving };
     if (resume && !range && !preview && !file.preview && out.stream && out.rangeReads && out.rpc
       && file.version && file.size <= FILE_PEER_RANGE_BYTES) {
       receiving.savedBlocks = resume.blocks;
@@ -1596,8 +1643,17 @@ async function receivePeerFile(
       dispose: () => discard(ownedDirectory),
     };
   } catch (error) {
+    if (staged && directory && step === 'receive' && isCurrent() && staged.sink.offset >= FILE_PEER_RANGE_BYTES) {
+      const left = directory;
+      directory = undefined;
+      resume!.staged = { path: staged.path, received: staged.sink.offset, source: staged.file, dispose: () => discard(left) };
+    }
     if (signal?.aborted || !isCurrent())
       throw new Error('FILE_PEER_CANCELLED');
+    if (resume?.staged && (yielded || isInterruptedFileRead(error) || out.sessionClosed) && streamTransport(peer)) {
+      log.debug(`download paused peer=${short(peer)} received=${resume.staged.received}/${resume.staged.source.size} yielded=${yielded}`);
+      return null;
+    }
     if (resume && resumeSource?.file.version && step === 'receive'
       && (isInterruptedFileRead(error) || (out.sessionClosed && error instanceof Error && error.message === 'FILE_PEER_CLOSED'))
       && streamTransport(peer) && isDataOwnerBroadcastScopeCurrent(owner)) {
@@ -1627,13 +1683,14 @@ async function receivePeerFile(
   }
 }
 
-function tryPeerFileRange(peer: string, url: string, invoke: Invoke, range: FilePeerRange, signal?: AbortSignal) {
+function tryPeerFileRange(peer: string, url: string, invoke: Invoke, range: FilePeerRange, signal?: AbortSignal,
+  yieldsToReads = false) {
   const current = captureFilePeerScope(peer);
   const access = captureReceive(peer, signal);
   return queuePeerRead(peer, async () => {
     if (!current()) throw new Error('FILE_PEER_CANCELLED');
     return receivePeerFile(peer, url, invoke, signal, undefined, undefined, range, false, access);
-  }, signal);
+  }, signal, yieldsToReads);
 }
 
 interface PeerAttachmentCaps {

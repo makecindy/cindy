@@ -6,7 +6,6 @@ import path from 'node:path';
 
 import { captureImportRequest, withImportRequest, currentImportRequest, importRuntime, importPath, importExecution, ImportAdmissionError } from './sessionImportOwnership.js';
 
-import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
@@ -249,11 +248,6 @@ function isPluginEngineUsable(view: PluginEngineView): boolean {
     && (view.defaultModelAllowed !== false || view.models.length > 0);
 }
 
-function isDeepSeekPluginEngine(view: PluginEngineView): boolean {
-  const hay = `${view.ghostId} ${view.harnessId} ${view.providerId} ${view.name}`.toLowerCase();
-  return hay.includes('deepseek') || /(?:^|[:_-])dsh(?:$|[:_-])/.test(hay);
-}
-
 export function pickPluginEngineRoute(
   preferred: SourceAdapter['preferredPluginEngine'],
   selectedPlugin: NewTaskPluginEngineSelection | undefined,
@@ -269,12 +263,7 @@ export function pickPluginEngineRoute(
   const usable = views.filter(isPluginEngineUsable);
   if (usable.length === 0) return null;
 
-  let chosen: PluginEngineView | undefined;
-  if (preferred === 'antigravity') {
-    chosen = usable.find((v) => isAntigravityEngine(v));
-  } else if (preferred === 'deepseek') {
-    chosen = usable.find(isDeepSeekPluginEngine);
-  }
+  let chosen = preferred && usable.find(preferred);
   if (!chosen && selectedPlugin && !selectedPlugin.deviceId) {
     chosen = usable.find((v) => v.providerId === selectedPlugin.providerId);
   }

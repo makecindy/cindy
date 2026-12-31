@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { underCpuPressure } from './cpu-pressure.js';
 
 import type {
   AgentProcessPriority,
@@ -19,9 +20,11 @@ export function computeToolchainThreadCapEnv(
   baseEnv: NodeJS.ProcessEnv,
   cores?: number,
   platform: NodeJS.Platform = process.platform,
+  underPressure = false,
 ): Record<string, string> {
   if (!settings.capToolchainThreads) return {};
-  const threads = recommendedToolchainThreads(settings.processPriority, cores);
+  const normalThreads = recommendedToolchainThreads(settings.processPriority, cores);
+  const threads = underPressure ? Math.ceil(normalThreads / 2) : normalThreads;
   const desired: Record<string, string> = {
     VITEST_MAX_FORKS: String(threads),
     VITEST_MAX_THREADS: String(threads),
@@ -40,5 +43,7 @@ export function computeToolchainThreadCapEnv(
 }
 
 export function toolchainThreadCapEnv(baseEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  return computeToolchainThreadCapEnv(readAgentResourceSettings(), baseEnv);
+  const settings = readAgentResourceSettings();
+  return computeToolchainThreadCapEnv(settings, baseEnv, undefined, process.platform,
+    settings.capToolchainThreads && underCpuPressure());
 }

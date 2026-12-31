@@ -9,7 +9,8 @@ import { MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
 import { shortDeviceRef, type WsWireGuard } from '@cindy/device-link';
 import { isWsWireGuardAuthorized } from './portableSocket.js';
 import type { AgentNetSocketOptions } from './socket.js';
-import type { PeerRule } from './socketPorts.js';
+import { formatPeerDialReport, shouldLogPeerDial } from './peerDialLog.js';
+import type { PeerDialReport, PeerRule } from './socketPorts.js';
 import { DRAIN_LOW_WATER_BYTES, type PathPreference, type RelayRoute, type UdpRebindReason } from './types.js';
 import type { SessionConfig, SessionHandle } from './session/peer.js';
 import { WorkerSessions } from './session/workerSessions.js';
@@ -74,7 +75,8 @@ function freezeDelegationSnapshot(delegation: Delegation): Delegation {
 }
 
 const RELAY_SEND_BUFFER_CAP_BYTES = 1024 * 1024;
-export type AgentNetWorkerSocketOptions = AgentNetSocketOptions & {
+export type AgentNetWorkerSocketOptions = Omit<AgentNetSocketOptions, 'hasRoute'> & {
+  hasRoute?: never;
   observeUdpTraffic?(read: () => { sent: number; received: number }): () => void;
   log?: AgentNetSocketLog;
   uplinkKeepalive?: AgentNetUplinkKeepalive;
@@ -238,9 +240,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       socket.worker.once('error', () => { finish(new Error('AGENT_NET_WORKER_FAILED')); socket.dispose(1006); });
       socket.worker.once('exit', () => { finish(new Error('AGENT_NET_WORKER_EXITED')); socket.dispose(1006); });
     });
-    const { onDirectory: _directory, onDelegationRequests: _requests, onDelegations: _grants, onPathChanged: _path, onRelayReplaced, tap: _tap, client: _client, workerFile: _file, assertCurrent: _guard,
+    const { onDirectory: _directory, onDelegationRequests: _requests, onDelegations: _grants, onPathChanged: _path, onPeerDial: _peerDial, onPeerDialSlow: _peerDialSlow, onRelayReplaced, tap: _tap, client: _client, workerFile: _file, assertCurrent: _guard,
       log: _log, onLog: _onLog, uplinkKeepalive: _keepalive, uplinkMaxQueueDelayMs: _queueDelay, networkChangeProbeMs: _probe, pathMoveLogIntervalMs: _moveLog,
-      relayStuckMs: _stuck, onRelayClosed: _relayClosed, onUdpRebound: _udpRebound, observeUdpTraffic, native, webrtcRuntime, webrtcRole, ...portable } = options;
+      relayStuckMs: _stuck, onRelayClosed: _relayClosed, onUdpRebound: _udpRebound, hasRoute: _hasRoute,
+      observeUdpTraffic, native, webrtcRuntime, webrtcRole, ...portable } = options;
     if (webrtcRuntime) {
       socket.rtcHost = createAgentNetRtcHost({ create(id, events) {
         let peer;
@@ -638,6 +641,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     }
     if (message.type === 'buffered') { this.setRemoteQueued(message.queued); return; }
     if (message.type === 'path') { this.logPath(message.id, message.path); this.options.onPathChanged?.(message.id, message.path); return; }
+    if (message.type === 'peer-dial') { this.notePeerDial(message.id, message.report); return; }
     if (message.type === 'frame-in') { this.emit('message', { toString: () => message.frame }); return; }
     if (message.type === 'log' && typeof message.message === 'string') {
       if (message.level === 'warn') this.options.log?.warn(message.message);
@@ -822,6 +826,13 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     }, intervalMs);
     timer.unref?.();
     ws.once('close', () => clearInterval(timer));
+  }
+  private notePeerDial(id: unknown, report: PeerDialReport): void {
+    if (typeof id !== 'string') return;
+    this.options.onPeerDial?.(id, report);
+    if (!this.options.log || !shouldLogPeerDial(report)) return;
+    const line = `agent-net dial peer=${shortDeviceRef(id)} ${formatPeerDialReport(report)}`;
+    if (report.outcome === 'failed') this.options.log.warn(line); else this.options.log.info(line);
   }
   private logPath(id: unknown, path: unknown, moved = false): void {
     if (typeof id !== 'string' || !this.options.log) return;

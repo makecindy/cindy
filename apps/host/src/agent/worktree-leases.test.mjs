@@ -222,7 +222,7 @@ test('the Maker the Host assembles releases the lease on a dead start failure, a
     userDataDir: f.profile,
     harnessRoot: fixtureHarnessRoot(f.profile),
     gateway: null,
-    binaryPath: path.join(f.profile, 'claude'),
+    binaryPath: () => path.join(f.profile, 'claude'),
     piBinaryPath: path.join(f.profile, 'pi'),
     mcpRuntime: mcp,
     mcpProviders: [],

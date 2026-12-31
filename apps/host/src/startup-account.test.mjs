@@ -109,6 +109,9 @@ function setup(overrides = {}) {
     LOCAL_PROFILE_DATA_OWNER_ID: 'local-v1',
     isHostRuntimeLivenessOpen,
     getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
+    inputQueue: { isHeldForDesktop: () => false, profileHoldGeneration: () => 0 },
+    hostGuestAdoption: { prepareCloudOwner: async () => ({ kind: 'proceed' }) },
+    realpathSync: { native: (value) => value },
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
     profileOccupancy: { admission: null },
     maintenanceSupervision: {
@@ -139,6 +142,19 @@ function setup(overrides = {}) {
     hostPackageRegion: () => 'global',
     hostAuthFetch: (_input, _init, beforeDispatch) => beforeDispatch(),
     hostProfile: createHostProfile({}),
+    hostDeviceIdentity: {
+      isAdoptedDesktopProfile: false,
+      isAdoptedDesktopIdentityCurrent: () => false,
+      assertAdoptedWritable() {},
+      setResolvedDevice() {},
+      clearRemoteIdentity() {},
+      isRemoteIdentityReady: () => false,
+      syncIfAdopted() {},
+      resolveProfileDeviceId: () => 'test-device',
+      resolveSessionDeviceId: () => 'test-device',
+      activateAccountDevice: () => 'test-device',
+      isAuthHeldByAdoptionLoss: () => false,
+    },
     ...overrides,
   };
   deps.readHostAccountUser = testAccountReader(deps);
@@ -484,6 +500,19 @@ function renewalHarness(t, server) {
     readAuthEndpoints: () => ({ authApiBaseUrl: 'https://example.invalid' }),
     hostAuthFetch: (_input, _init, beforeDispatch) => beforeDispatch(),
     hostProfile: createHostProfile({}),
+    hostDeviceIdentity: {
+      isAdoptedDesktopProfile: false,
+      isAdoptedDesktopIdentityCurrent: () => false,
+      assertAdoptedWritable() {},
+      setResolvedDevice() {},
+      clearRemoteIdentity() {},
+      isRemoteIdentityReady: () => false,
+      syncIfAdopted() {},
+      resolveProfileDeviceId: () => 'test-device',
+      resolveSessionDeviceId: () => 'test-device',
+      activateAccountDevice: () => 'test-device',
+      isAuthHeldByAdoptionLoss: () => false,
+    },
     createCredentialStore: async () => store, createRequire: () => () => ({ machineIdSync: () => 'test-device' }),
     CindyAuthClient: class {
       constructor(options) { this.fetch = options.fetch; }
@@ -496,6 +525,7 @@ function renewalHarness(t, server) {
     refreshHostSession: realRefreshHostSession, hostAccountVaultLock: () => task => task(),
     AuthRefreshBackoff, accessTokenRefreshDelayMs, isDefinitiveRefreshError, HostSessionMissingError, HostRefreshDeferredError,
     HostCrossRegionPersonalAccountError,
+    getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
     eventHub: { publish() {} }, projectAuthState: () => ({}),
     invalidateHostSession: async (reason) => { invalidated.push(reason); },
   };
@@ -721,9 +751,11 @@ test('source serve keeps health responsive and refreshes an empty native profile
   const profile = path.join(root, 'profile');
   const launches = path.join(root, 'child-launches');
   writeFileSync(launches, '');
+  const noTsxCacheBacklogAfterListening = { TSX_DISABLE_CACHE: '1' };
   const env = isolatedServeEnv(root, path.join(root, 'bin'), {
     CINDY_HOST_DATA_DIR: profile, CINDY_HOST_PORT: '0', XDT_DEVICE_ID_OVERRIDE: 'synthetic-host',
     HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost',
+    ...noTsxCacheBacklogAfterListening,
   });
   const preload = path.join(host, 'monitor.mjs');
   writeFileSync(path.join(host, 'warm.ts'), 'export const n: number = 1;');
