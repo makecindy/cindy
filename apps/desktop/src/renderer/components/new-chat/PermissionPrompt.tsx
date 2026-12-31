@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Hash, Send, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -188,6 +188,7 @@ export function PermissionPrompt({
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const cardRef = useRef<HTMLDivElement>(null);
+  const filesRef = useRef<HTMLDivElement>(null);
   const { requestId } = permission;
   const [interaction, setInteraction] = useState({ ...initialInteraction, requestId, generation: 0 });
   const { pointerId, spaceDown, showAll, showAllAttachments, linkOpenFailed } = interaction;
@@ -247,6 +248,31 @@ export function PermissionPrompt({
     () => (!avatar && !isMcpUrl && !isPluginInstallConsent && !isReviewReply ? parsePermissionAttachmentSummary(permission.attachmentSummary) : undefined),
     [avatar, isMcpUrl, isPluginInstallConsent, isReviewReply, permission.attachmentSummary],
   );
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    const files = filesRef.current;
+    if (!card || !files || typeof ResizeObserver === 'undefined') return;
+    const session = card.closest('[data-chat-composer-stack]')?.closest('section');
+    const fit = () => {
+      if (session) {
+        const top = Math.max(0, session.getBoundingClientRect().top);
+        const bottom = Math.min(window.innerHeight, card.getBoundingClientRect().bottom);
+        card.style.maxHeight = `${Math.max(0, Math.floor(bottom - top))}px`;
+      }
+      if (files.scrollHeight > files.clientHeight) files.tabIndex = 0;
+      else files.removeAttribute('tabindex');
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    if (session) observer.observe(session);
+    observer.observe(card);
+    observer.observe(files);
+    if (files.firstElementChild) observer.observe(files.firstElementChild);
+    return () => {
+      observer.disconnect();
+      card.style.removeProperty('max-height');
+    };
+  }, [attachmentSummary, interaction.generation, requestId]);
   const attachmentMessageText = attachmentSummary && typeof input.text === 'string' && input.text.trim().length > 0
     ? input.text.trim()
     : null;
@@ -377,6 +403,7 @@ export function PermissionPrompt({
       className={cn(
         'w-full max-w-[914px] rounded-xl border p-4',
         'border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
+        attachmentSummary && 'flex max-h-[calc(100dvh-2.5rem)] flex-col',
       )}
     >
       <div className="flex items-center gap-2.5">
@@ -431,7 +458,7 @@ export function PermissionPrompt({
           <div
             data-testid="perm-attach-box"
             className={cn(
-              'mt-3 overflow-hidden rounded-lg border bg-[var(--perm-code-bg)]',
+              'mt-3 flex min-h-0 flex-col overflow-hidden rounded-lg border bg-[var(--perm-code-bg)]',
               attachmentSummary.isExternal
                 ? 'border-[color-mix(in_srgb,var(--warning-accent)_45%,var(--perm-code-border))]'
                 : 'border-[var(--perm-code-border)]',
@@ -442,7 +469,7 @@ export function PermissionPrompt({
               data-has-topic={attachmentSummary.threadTitle ? 'true' : 'false'}
               data-external={attachmentSummary.isExternal ? 'true' : 'false'}
               className={cn(
-                'flex flex-col gap-1 border-b px-3.5 py-2.5',
+                'flex shrink-0 flex-col gap-1 border-b px-3.5 py-2.5',
                 attachmentSummary.isExternal
                   ? 'border-l-[3px] border-l-[var(--warning-accent)] border-b-[color-mix(in_srgb,var(--warning-accent)_28%,var(--perm-code-border))] bg-[var(--warning-bg-soft)]'
                   : 'border-b-[var(--perm-code-border)] bg-[var(--surface-on-card)]',
@@ -490,7 +517,7 @@ export function PermissionPrompt({
               )}
             </div>
 
-            <div className="px-3.5 pb-2.5 pt-2">
+            <div className="flex min-h-0 flex-col px-3.5 pb-2.5 pt-2">
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <span className="text-12 tabular-nums text-[var(--status-bar-meta)]">
                   {filesHeaderText}
@@ -505,92 +532,101 @@ export function PermissionPrompt({
                 </span>
               </div>
 
-              <ul
-                data-testid="perm-file-list"
-                data-file-count={String(attachmentSummary.files.length)}
-                data-visible-count={String(visibleFiles.length)}
-                data-expanded={showAllAttachments ? 'true' : 'false'}
-                className="m-0 flex list-none flex-col gap-0.5 p-0"
+              <div
+                key={requestId}
+                ref={filesRef}
+                data-testid="perm-files-scroll"
+                role="region"
+                aria-label={filesHeaderText}
+                className="-mx-3.5 min-h-0 overscroll-contain px-3.5 [&[tabindex]]:overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
               >
-                {visibleFiles.map((file, index) => {
-                  const { head, tail, truncated, length } = middleTruncateFilename(file.name);
-                  const needsTip = truncated || length > ATTACHMENT_NAME_TIP_THRESHOLD;
-                  const fileNameNode = (
-                    <span
-                      data-testid="perm-file-name"
-                      data-truncated={truncated ? 'true' : 'false'}
-                      data-full-name={file.name}
-                      tabIndex={needsTip ? 0 : undefined}
-                      className={cn(
-                        'inline-flex min-w-0 max-w-full items-center text-13 leading-snug text-[var(--chat-input-text)]',
-                        truncated && 'cursor-help border-b border-dotted border-[var(--text-tertiary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
-                        !truncated && needsTip && 'cursor-help focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
-                      )}
-                    >
-                      <span className="min-w-0 truncate">{head}</span>
-                      {tail && (
-                        <span data-testid="perm-file-name-tail" className="shrink-0 whitespace-nowrap">
-                          {tail}
-                        </span>
-                      )}
-                    </span>
-                  );
-                  return (
-                    <li
-                      key={`${index}-${file.name}`}
-                      data-testid={`perm-file-row-${index}`}
-                      className="-mx-1.5 flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-0.5 hover:bg-[var(--surface-hover)]"
-                    >
+                <ul
+                  data-testid="perm-file-list"
+                  data-file-count={String(attachmentSummary.files.length)}
+                  data-visible-count={String(visibleFiles.length)}
+                  data-expanded={showAllAttachments ? 'true' : 'false'}
+                  className="m-0 flex list-none flex-col gap-0.5 p-0"
+                >
+                  {visibleFiles.map((file, index) => {
+                    const { head, tail, truncated, length } = middleTruncateFilename(file.name);
+                    const needsTip = truncated || length > ATTACHMENT_NAME_TIP_THRESHOLD;
+                    const fileNameNode = (
                       <span
-                        data-testid={index === 0 ? 'perm-pdf-badge' : undefined}
-                        className="inline-flex shrink-0 items-center justify-center rounded bg-[var(--file-badge-pdf)] px-1.5 py-0.5 text-10 font-semibold leading-none tracking-[0.02em] text-[var(--file-badge-fg)]"
+                        data-testid="perm-file-name"
+                        data-truncated={truncated ? 'true' : 'false'}
+                        data-full-name={file.name}
+                        tabIndex={needsTip ? 0 : undefined}
+                        className={cn(
+                          'inline-flex min-w-0 max-w-full items-center text-13 leading-snug text-[var(--chat-input-text)]',
+                          truncated && 'cursor-help border-b border-dotted border-[var(--text-tertiary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
+                          !truncated && needsTip && 'cursor-help focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
+                        )}
                       >
-                        PDF
-                      </span>
-                      <span className="flex min-w-0 flex-1 items-center">
-                        {needsTip ? (
-                          <Tip
-                            text={file.name}
-                            side="top"
-                            contentClassName="max-w-[min(480px,var(--radix-tooltip-content-available-width))] break-all text-left"
-                          >
-                            {fileNameNode}
-                          </Tip>
-                        ) : (
-                          fileNameNode
+                        <span className="min-w-0 truncate">{head}</span>
+                        {tail && (
+                          <span data-testid="perm-file-name-tail" className="shrink-0 whitespace-nowrap">
+                            {tail}
+                          </span>
                         )}
                       </span>
-                      <span className="shrink-0 text-12 tabular-nums text-[var(--status-bar-meta)]">
-                        {formatAttachmentSize(file.size)}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
+                    );
+                    return (
+                      <li
+                        key={`${index}-${file.name}`}
+                        data-testid={`perm-file-row-${index}`}
+                        className="-mx-1.5 flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-0.5 hover:bg-[var(--surface-hover)]"
+                      >
+                        <span
+                          data-testid={index === 0 ? 'perm-pdf-badge' : undefined}
+                          className="inline-flex shrink-0 items-center justify-center rounded bg-[var(--file-badge-pdf)] px-1.5 py-0.5 text-10 font-semibold leading-none tracking-[0.02em] text-[var(--file-badge-fg)]"
+                        >
+                          PDF
+                        </span>
+                        <span className="flex min-w-0 flex-1 items-center">
+                          {needsTip ? (
+                            <Tip
+                              text={file.name}
+                              side="top"
+                              contentClassName="max-w-[min(480px,var(--radix-tooltip-content-available-width))] break-all text-left"
+                            >
+                              {fileNameNode}
+                            </Tip>
+                          ) : (
+                            fileNameNode
+                          )}
+                        </span>
+                        <span className="shrink-0 text-12 tabular-nums text-[var(--status-bar-meta)]">
+                          {formatAttachmentSize(file.size)}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
 
-              {hasOverflow && (
-                <button
-                  type="button"
-                  data-testid="perm-files-toggle"
-                  aria-expanded={showAllAttachments}
-                  onClick={() => updateInteraction({ showAllAttachments: !showAllAttachments })}
-                  className="mt-1.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[var(--perm-code-border)] bg-transparent px-2.5 py-1 text-12 font-medium text-[var(--status-bar-meta)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--chat-input-text)]"
-                >
-                  {showAllAttachments
-                    ? <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
-                    : <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />}
-                  <span>{toggleLabel}</span>
-                </button>
-              )}
+                {hasOverflow && (
+                  <button
+                    type="button"
+                    data-testid="perm-files-toggle"
+                    aria-expanded={showAllAttachments}
+                    onClick={() => updateInteraction({ showAllAttachments: !showAllAttachments })}
+                    className="mt-1.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[var(--perm-code-border)] bg-transparent px-2.5 py-1 text-12 font-medium text-[var(--status-bar-meta)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--chat-input-text)]"
+                  >
+                    {showAllAttachments
+                      ? <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
+                      : <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />}
+                    <span>{toggleLabel}</span>
+                  </button>
+                )}
 
-              {attachmentMessageText && (
-                <p
-                  data-testid="perm-attachment-message"
-                  className="mt-1.5 max-h-[72px] overflow-y-auto whitespace-pre-wrap break-words border-t border-[var(--perm-code-border)] pt-1.5 text-12 leading-snug text-[var(--status-bar-meta)]"
-                >
-                  {t('newChat.permissionPrompt.attachmentMessageNote', { text: attachmentMessageText })}
-                </p>
-              )}
+                {attachmentMessageText && (
+                  <p
+                    data-testid="perm-attachment-message"
+                    className="mt-1.5 max-h-[72px] overflow-y-auto whitespace-pre-wrap break-words border-t border-[var(--perm-code-border)] pt-1.5 text-12 leading-snug text-[var(--status-bar-meta)]"
+                  >
+                    {t('newChat.permissionPrompt.attachmentMessageNote', { text: attachmentMessageText })}
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         );
