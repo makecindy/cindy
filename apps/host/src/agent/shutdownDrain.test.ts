@@ -1110,13 +1110,17 @@ test('usagePricing drain does not wait on a never-resolving model sync and skips
   assert.equal(fs.existsSync(path.join(profile, 'cache', 'model-pricing.json')), false);
 });
 
-test('manual stop while a window request waits on sign-in extends request grace to 14s and records clean_exit, while OS shutdown budgets stay unchanged', async t => {
+test('shutdownRequestGraceMsForStop only extends control stop to 9.5s when waiting for sign-in', () => {
   assert.equal(
     shutdownRequestGraceMsForStop(
       { source: 'control' },
       { waitingForSignIn: true, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'darwin' },
     ),
     CONTROL_STOP_REFRESH_GRACE_MS + SIGN_IN_WAIT_REQUEST_GRACE_HEADROOM_MS,
+  );
+  assert.equal(
+    CONTROL_STOP_REFRESH_GRACE_MS + SIGN_IN_WAIT_REQUEST_GRACE_HEADROOM_MS,
+    9_500,
   );
   assert.equal(
     shutdownRequestGraceMsForStop(
@@ -1134,12 +1138,42 @@ test('manual stop while a window request waits on sign-in extends request grace 
   );
   assert.equal(
     shutdownRequestGraceMsForStop(
+      { source: 'sigterm' },
+      { waitingForSignIn: true, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'linux' },
+    ),
+    undefined,
+  );
+  assert.equal(
+    shutdownRequestGraceMsForStop(
+      { source: 'sigint' },
+      { waitingForSignIn: true, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'darwin' },
+    ),
+    undefined,
+  );
+  assert.equal(
+    shutdownRequestGraceMsForStop(
+      { source: 'ownership' },
+      { waitingForSignIn: true, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'darwin' },
+    ),
+    undefined,
+  );
+  assert.equal(
+    shutdownRequestGraceMsForStop(
+      { source: 'internal' },
+      { waitingForSignIn: true, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'darwin' },
+    ),
+    undefined,
+  );
+  assert.equal(
+    shutdownRequestGraceMsForStop(
       { source: 'windows-shutdown' },
       { waitingForSignIn: true, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'win32' },
     ),
     WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
   );
+});
 
+test('manual stop while a window request waits on sign-in extends request grace to 9.5s and records clean_exit', async t => {
   let authClosed = false;
   const authRefreshControl = createAuthRefreshAbortControl({ isClosed: () => authClosed });
   t.after(() => authRefreshControl.dispose());
@@ -1189,7 +1223,7 @@ test('manual stop while a window request waits on sign-in extends request grace 
     waitingForSignIn,
     windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
   });
-  assert.equal(requestGraceMs, 14_000);
+  assert.equal(requestGraceMs, 9_500);
   authRefreshControl.abort(authRefreshGraceMsForStop(owner));
 
   const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {} });
@@ -1220,5 +1254,139 @@ test('manual stop while a window request waits on sign-in extends request grace 
   assert.equal(windowResponse.status, 200);
   assert.equal(outcome.status, 'completed');
   assert.equal(cleanExitWritten, true);
-  assert.ok(elapsedMs >= 7_500 && elapsedMs < 14_500, `expected manual stop to finish right after 8s auth grace (< 15s), got ${elapsedMs}ms`);
+  assert.ok(elapsedMs >= 7_500 && elapsedMs < 9_800, `expected manual stop to finish inside 9.5s grace right after 8s auth abort, got ${elapsedMs}ms`);
+});
+
+test('manual stop with both hanging sign-in refresh and hanging unrelated request enters dispose within 10s, flushes data, closes db, and skips clean_exit', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-sign-in-and-hang-')));
+  const profile = path.join(root, 'profile');
+  const appData = path.join(root, 'appData');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.mkdirSync(appData, { recursive: true });
+  configureUserDataDir(profile);
+  configureAppDataDir(appData);
+  const ownerId = 'owner-hang';
+  configureHostOwner({ userDataDir: profile, ownerId });
+  const layout = hostRuntimeLayout();
+  configureSqliteVecExtPath(layout.sqliteVecPath);
+  const { db, drizzle } = await openOwnerDatabase({
+    userDataDir: profile,
+    ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  let dbClosed = false;
+  t.after(() => {
+    if (!dbClosed) db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const flushFile = path.join(profile, 'flushed-during-dispose.txt');
+
+  let authClosed = false;
+  const authRefreshControl = createAuthRefreshAbortControl({ isClosed: () => authClosed });
+  t.after(() => authRefreshControl.dispose());
+
+  let signInStarted!: () => void;
+  const signInEntered = new Promise<void>(resolve => { signInStarted = resolve; });
+  const authRefreshFlight = authRefreshControl.track(({ inFlightSignal }) => new Promise<void>((_resolve, reject) => {
+    signInStarted();
+    inFlightSignal.addEventListener('abort', () => {
+      reject(Object.assign(new Error('sign-in aborted on stop'), { name: 'AbortError' }));
+    }, { once: true });
+  }));
+  authRefreshFlight.catch(() => undefined);
+  await signInEntered;
+
+  let unrelatedEntered!: () => void;
+  const unrelatedStarted = new Promise<void>(resolve => { unrelatedEntered = resolve; });
+  let releaseUnrelated!: () => void;
+  const unrelatedHang = new Promise<void>(resolve => { releaseUnrelated = resolve; });
+  const server = createHostServer({
+    token: 'tok-hang-both',
+    instanceId: 'inst-hang-both',
+    probe: async () => {
+      unrelatedEntered();
+      await unrelatedHang;
+      return { pid: process.pid, runtime: { state: 'ready' } };
+    },
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    releaseUnrelated();
+    server.closeAllConnections();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+
+  const unrelatedFetch = fetch(`http://127.0.0.1:${address.port}/control/attachment`, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer tok-hang-both',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ capabilities: [] }),
+  }).catch(() => undefined);
+  await unrelatedStarted;
+
+  const owner = { source: 'control' as const, intent: 'user' as const, handoff: false };
+  authClosed = true;
+  const waitingForSignIn = Boolean(authRefreshFlight || authRefreshControl.hasActive());
+  const requestGraceMs = shutdownRequestGraceMsForStop(owner, {
+    waitingForSignIn,
+    windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
+  });
+  assert.equal(requestGraceMs, 9_500);
+  authRefreshControl.abort(authRefreshGraceMsForStop(owner));
+
+  const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {} });
+  let cleanExitWritten = false;
+  let disposeStartedAt = 0;
+  let disposeFinished = false;
+  const startedAt = Date.now();
+  const outcome = await settleHostStop(owner, {
+    shutdown: () => finishHostShutdown(ownerBoundary, server, {
+      requestGraceMs,
+      handoff: async () => {},
+      prepare: async errors => {
+        const settled = await Promise.allSettled([
+          settleAuthRefreshFlightForBoundary(authRefreshFlight),
+        ]);
+        errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
+      },
+      dispose: async () => {
+        disposeStartedAt = Date.now();
+        await drizzle.insert(sessions).values({
+          id: 'flushed-during-dispose',
+          title: 'Flushed before exit',
+          status: 'active',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+        await fs.promises.writeFile(flushFile, 'flushed-before-exit', 'utf8');
+        db.close();
+        dbClosed = true;
+        disposeFinished = true;
+      },
+      stopProxy: async () => {},
+      closeResources: () => { authRefreshControl.dispose(); },
+      releaseService: () => {},
+    }),
+    finishClean: async () => { cleanExitWritten = true; },
+    closeAfter: async () => {},
+    ownershipLost: () => false,
+  });
+  releaseUnrelated();
+  await unrelatedFetch;
+
+  assert.ok(disposeStartedAt > 0, 'dispose must run even when an unrelated request hangs');
+  const disposeDelayMs = disposeStartedAt - startedAt;
+  assert.ok(disposeDelayMs >= 9_000 && disposeDelayMs < 10_000, `expected dispose to start within 10s (after 9.5s grace), got ${disposeDelayMs}ms`);
+  assert.equal(disposeFinished, true);
+  assert.equal(dbClosed, true);
+  assert.equal(db.open, false);
+  assert.equal(fs.readFileSync(flushFile, 'utf8'), 'flushed-before-exit');
+  assert.equal(outcome.status, 'failed');
+  assert.equal(cleanExitWritten, false);
 });
