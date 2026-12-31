@@ -1,3 +1,5 @@
+import { withoutLocalMediaUrlKey } from './localMediaUrl';
+
 export const REMOTE_MEDIA_SCHEME = 'cindy-remote-media';
 export const REMOTE_MEDIA_HOST = 'm';
 
@@ -150,11 +152,12 @@ export function parseRemoteMediaUrl(
 }
 
 export function rewriteToRemoteMediaOrigin(
-  url: string,
+  localUrl: string,
   origin: RemoteMediaOrigin | undefined,
 ): string {
-  if (!origin) return url;
-  if (isRemoteMediaUrl(url)) return url;
+  if (!origin) return localUrl;
+  if (isRemoteMediaUrl(localUrl)) return localUrl;
+  const url = withoutLocalMediaUrlKey(localUrl);
   if (origin.kind === 'device') {
     if (!isRewritableMediaUrl(url)) return url;
     const targetUrl = origin.ssh ? appendDeviceSshContext(url, origin.ssh) : url;

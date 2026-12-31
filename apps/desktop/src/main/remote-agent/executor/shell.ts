@@ -280,7 +280,7 @@ async function writeScriptFile(
 ): Promise<ScriptFile> {
   const dir = await fsp.mkdtemp(path.join(baseDir, 'cindy-run-'));
   const content = shell.dialect === 'cmd'
-    ? `@echo off\r\ncd /d "${cwd.replace(/"/g, '')}" || exit /b 1\r\n${body}\r\n`
+    ? `@echo off\r\nchcp.com 65001 >nul 2>&1 || ver >nul\r\ncd /d "${cwd.replace(/"/g, '')}" || exit /b 1\r\n${body}\r\n`
     : `${trackMsysGroup ? 'read -r __cindy_winpid < /proc/$$/winpid 2>/dev/null; printf \'%s %s\\n\' "$$" "$__cindy_winpid" > .cindy-pgid\n' : ''}cd -- ${shellQuote(cwd)} || exit 1\n${body}\n`;
   await fsp.writeFile(path.join(dir, shell.scriptName), content);
   return {
@@ -494,6 +494,20 @@ function stopBackgroundChild(job: BackgroundJob): Promise<void> {
   return Promise.resolve();
 }
 
+async function removeBackgroundOutput(job: BackgroundJob): Promise<void> {
+  if (job.shell.dialect !== 'cmd') {
+    await fsp.rm(job.outputPath, { force: true });
+    return;
+  }
+  try {
+    await fsp.rm(job.outputPath, { force: true, recursive: true, maxRetries: 8, retryDelay: 50 });
+  } catch (error) {
+    createLogger('remote-agent-executor').warn('Background command output cleanup failed', {
+      code: (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN',
+    });
+  }
+}
+
 export interface ShellSessionOptions {
   env?: () => NodeJS.ProcessEnv;
   onLocalProcess?(child: ChildProcess): void;
@@ -593,6 +607,7 @@ export class ShellSession {
     startedEpochOverride?: number,
     timeoutMs?: number,
     label?: string,
+    onSettled?: () => void,
   ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const startedEpoch = startedEpochOverride ?? (this.opts.backgroundNotificationEpoch?.() ?? 0);
@@ -627,21 +642,24 @@ export class ShellSession {
       });
       return { text: 'Failed to open background command output.', isError: true };
     }
+    const cmd = shell.dialect === 'cmd';
+    if (cmd) fs.closeSync(out);
     let child: ChildProcess;
     try {
-      child = spawn(shell.file, shell.args, {
+      const args = cmd ? [...shell.args, '>>', '..\\' + id + '.output', '2>&1'] : shell.args;
+      child = spawn(shell.file, args, {
         cwd: file.dir,
         env: this.opts.env?.() ?? process.env,
-        stdio: ['ignore', out, out],
+        stdio: cmd ? 'ignore' : ['ignore', out, out],
         detached: process.platform !== 'win32',
         windowsHide: true,
       });
     } catch (error) {
-      fs.closeSync(out);
+      if (!cmd) fs.closeSync(out);
       void file.cleanup();
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
-    fs.closeSync(out);
+    if (!cmd) fs.closeSync(out);
     this.opts.onLocalProcess?.(child);
     const kind = classifyBackgroundCommand(command);
     const notifyOnExit = this.opts.onBackgroundJobExit !== undefined && kind === 'work';
@@ -695,6 +713,7 @@ export class ShellSession {
       job.exitCode = exitCode;
       job.errored = errored;
       job.done = true;
+      onSettled?.();
       if (job.timedOut && workTimeoutMs !== undefined) {
         try {
           fs.appendFileSync(
@@ -747,13 +766,26 @@ export class ShellSession {
     this.emitBackgroundTaskUpdate(job, 'running');
     const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
       || this.opts.backgroundNotificationEpoch() === startedEpoch;
-    const autoNotifyHint = notifyOnExit && stillCurrentEpoch
-      ? ' You will be notified automatically when it finishes; no need to poll or set a timer.'
+    const autoNotifyHint = this.opts.onBackgroundJobExit !== undefined && stillCurrentEpoch
+      ? this.describeExitNotification(job)
       : '';
     return {
       text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.${autoNotifyHint}`,
       isError: false,
     };
+  }
+
+  private describeExitNotification(job: BackgroundJob): string {
+    const others = [...this.jobs.values()].filter(other => other !== job && !other.killed);
+    if (job.notifyOnExit) {
+      return others.some(other => !other.done)
+        ? ' Other background commands are still running, so you will only be notified after all of them finish. If you need this result, check it with BashOutput before ending your turn; do not start it again or poll in a loop.'
+        : ' You will be notified automatically when it finishes; no need to poll or set a timer.';
+    }
+    const unreported = others.some(other => other.notifyOnExit && !other.completedObserved && other.startedEpoch === job.startedEpoch);
+    return unreported
+      ? ' While this keeps running, you will not be notified when other background commands finish. If you need their results, check them with BashOutput before ending your turn; do not poll in a loop.'
+      : '';
   }
 
   private resolveBackgroundWorkTimeoutMs(requestedMs?: number): number | undefined {
@@ -980,10 +1012,10 @@ export class ShellSession {
       }
     }
     await Promise.all(stopping);
-    for (const job of this.jobs.values()) {
+    await Promise.all([...this.jobs.values()].map(async (job) => {
       await job.file.cleanup();
-      await fsp.rm(job.outputPath, { force: true });
-    }
+      await removeBackgroundOutput(job);
+    }));
     this.jobs.clear();
   }
 
@@ -991,7 +1023,7 @@ export class ShellSession {
     if (this.jobs.size < MAX_BACKGROUND_JOBS * 2) return;
     for (const [id, job] of this.jobs) {
       if (job.done && job.exited) {
-        void fsp.rm(job.outputPath, { force: true });
+        void removeBackgroundOutput(job);
         this.jobs.delete(id);
       }
     }

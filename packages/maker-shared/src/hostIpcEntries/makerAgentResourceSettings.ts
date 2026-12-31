@@ -7,6 +7,7 @@ const AGENT_RESOURCE_VALUES: HostIpcSchema = {
     processPriority: { type: 'string', enum: ['normal', 'low', 'lowest'] },
     capToolchainThreads: { type: 'boolean' },
     maxDelegationDepth: { type: 'number', integer: true, optional: true },
+    saveWhenPowerIsShort: { type: 'boolean', optional: true },
   },
 };
 
@@ -17,6 +18,7 @@ const AGENT_RESOURCE_WIRE: HostIpcSchema = {
     processPriority: { type: 'string', enum: ['normal', 'low', 'lowest'] },
     capToolchainThreads: { type: 'boolean' },
     maxDelegationDepth: { type: 'number', integer: true, optional: true },
+    saveWhenPowerIsShort: { type: 'boolean', optional: true },
     isCustomized: { type: 'boolean' },
     customizedKeys: { type: 'array', items: { type: 'string', maxLength: 64 }, maxItems: 8 },
     defaults: AGENT_RESOURCE_VALUES,
@@ -52,7 +54,7 @@ export const MAKER_AGENT_RESOURCE_SETTINGS_IPC: readonly HostIpcEntry[] = [
       {
         type: 'object',
         properties: {
-          key: { type: 'string', enum: ['maxConcurrentCommands', 'processPriority', 'capToolchainThreads', 'maxDelegationDepth'] },
+          key: { type: 'string', enum: ['maxConcurrentCommands', 'processPriority', 'capToolchainThreads', 'maxDelegationDepth', 'saveWhenPowerIsShort'] },
           value: {
             type: 'oneOf',
             variants: [{ type: 'number' }, { type: 'string' }, { type: 'boolean' }],

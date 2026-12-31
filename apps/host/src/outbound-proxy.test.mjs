@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { describeHostOutboundProxy, getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from './outbound-proxy.ts';
+import {
+  describeHostOutboundProxy, getHostOutboundPathSnapshotFor, resolveHostOutboundProxy,
+  startHostSystemProxySettings, useHostChromiumProxySession,
+} from './outbound-proxy.ts';
 
 const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'CINDY_CLI_PROXY_BRIDGE_URL'];
 
@@ -36,6 +39,35 @@ test('the Host forwards through the same proxy for every proxy-variable setting 
       assert.equal(await resolveHostOutboundProxy(upstream), expected);
     }));
   }
+});
+
+test('the CLI bridge preserves the Host direct path on platforms without system proxy support', async t => {
+  await withProxyEnv(t, {}, async () => {
+    const url = 'https://cli-no-system-proxy.example.test/';
+    t.after(() => useHostChromiumProxySession(null));
+    await startHostSystemProxySettings({ platform: 'linux', makeHelper: () => assert.fail('unexpected helper') });
+    assert.deepEqual(await resolveHostOutboundProxy.resolveCliProxyRoute(url), { proxy: null });
+    assert.equal(getHostOutboundPathSnapshotFor([url]).kind, 'unknown');
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:3128';
+    const { proxy } = await resolveHostOutboundProxy.resolveCliProxyRoute(url);
+    assert.equal(proxy.port, 3128);
+    assert.equal(proxy.hostname, '127.0.0.1');
+  });
+});
+
+test('the CLI bridge rejects a missing or failed system session on supported hosts', async t => {
+  await withProxyEnv(t, {}, async () => {
+    const url = 'https://cli-session-unavailable.example.test/';
+    t.after(() => useHostChromiumProxySession(null));
+    await startHostSystemProxySettings({ platform: 'linux' });
+    await assert.rejects(startHostSystemProxySettings({
+      platform: 'win32', makeHelper: () => { throw new Error('synthetic helper startup failure'); },
+    }), /synthetic helper startup failure/);
+    await assert.rejects(resolveHostOutboundProxy.resolveCliProxyRoute(url), /route resolution failed/);
+    useHostChromiumProxySession({ async resolveProxy() { throw new Error('synthetic PAC failure'); } });
+    await assert.rejects(resolveHostOutboundProxy.resolveCliProxyRoute(url), /route resolution failed/);
+    assert.equal(await resolveHostOutboundProxy(url), null);
+  });
 });
 
 test('without proxy variables the Host records an unresolved path, not a confirmed direct one', async t => {

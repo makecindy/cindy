@@ -3,18 +3,19 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { AdmissionError, type AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { SharedTaskClientIdentity, createSharedTaskRetirement } from './device-link/sharedTaskClientHandoff.js';
+import { restartStableIdentity, restartStableScope } from './restartStableIdentityCore.js';
 
 export type Surrender = Awaited<ReturnType<ReturnType<typeof createSharedTaskRetirement>['retire']>>;
 type Receipt = { id: string; boot: string; owner: string; generation: number; shared?: unknown };
 type Current = () => SharedTaskClientIdentity;
 function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
 
-export function cutoverScope(directory: string): string {
+function recordedScope(directory: string): string {
   try {
     const profile = realpathSync.native(directory);
     const stat = lstatSync(profile, { bigint: true });
     if (!stat.isDirectory() || !stat.ino) return refuse();
-    return createHash('sha256').update(JSON.stringify([profile, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
+    return restartStableScope(profile, stat);
   } catch { return refuse(); }
 }
 
@@ -23,11 +24,18 @@ export function retiredWriterPath(root: string, owner: string) {
   return join(root, 'device-link-ownership-' + owner + '.lock.db');
 }
 
-export function retirementFileKey(file: string) {
+function retiredFile(file: string) {
   const s = lstatSync(file, { bigint: true });
   if (!s.isFile() || !s.ino || s.nlink !== 1n) return refuse();
-  return [s.dev, s.ino, s.birthtimeNs].join('/');
+  return s;
 }
+
+export function retirementFileKey(file: string) {
+  const s = retiredFile(file);
+  return [s.dev, restartStableIdentity(s)].join('/');
+}
+
+export function recordedFileKey(file: string) { return restartStableIdentity(retiredFile(file)); }
 
 function validGeneration(n: number) { return Number.isSafeInteger(n) && n >= 0; }
 
@@ -35,9 +43,9 @@ function payload(source: string, target: string, receipt: Receipt, original: Sha
   const { owner, ownerGeneration, deviceId, realm, dbEpoch } = original;
   if (owner !== receipt.owner || ownerGeneration !== receipt.generation || !validGeneration(ownerGeneration) ||
       !validGeneration(dbEpoch) || !['global', 'cn'].includes(realm) || typeof deviceId !== 'string' || !deviceId.trim() ||
-      cutoverScope(original.profile) !== cutoverScope(source)) return refuse();
+      recordedScope(original.profile) !== recordedScope(source)) return refuse();
   return { version: 1, boot: receipt.boot, owner, ownerGeneration, dbEpoch, deviceId, realm,
-    source: cutoverScope(source), target: cutoverScope(target), lock: retirementFileKey(retiredWriterPath(source, owner)),
+    source: recordedScope(source), target: recordedScope(target), lock: recordedFileKey(retiredWriterPath(source, owner)),
     drained: true, disconnected: true, writerReleased: true };
 }
 
@@ -87,7 +95,7 @@ export function sharedRetirementBinder(source: string, target: string, receipt: 
       if (receiptId(shared, source !== target) !== id ||
           JSON.stringify({ nonce: value.nonce, ...payload(source, target, { id, boot, owner, generation }, original) }) !== shared)
         return refuse();
-      if (cutoverScope(lease.profile) !== value.target || cutoverScope(now.profile) !== value.target ||
+      if (recordedScope(lease.profile) !== value.target || recordedScope(now.profile) !== value.target ||
           now.owner !== owner || now.realm !== original.realm || now.deviceId !== original.deviceId ||
           !validGeneration(now.ownerGeneration) || !validGeneration(now.dbEpoch) ||
           now.ownerGeneration !== captured.ownerGeneration || now.dbEpoch !== captured.dbEpoch) return refuse();

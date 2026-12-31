@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -200,6 +200,110 @@ describe('exportSessionShare', () => {
 
   afterAll(() => {
     rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+
+  it.each(['query', 'publish'] as const)('preserves a new destination occupied during %s', async (phase) => {
+    const folder = await fsp.mkdtemp(path.join(tmpRoot, 'new-destination-'));
+    const targetPath = path.join(folder, 'export.xdtshare');
+    const incoming = path.join(folder, 'incoming');
+    await fsp.writeFile(incoming, 'incoming package');
+    const identity = await fsp.stat(incoming, { bigint: true });
+    const open = fsp.open;
+    const openSpy = vi.spyOn(fsp, 'open').mockImplementation(async (...args) => {
+      const output = await open(...args);
+      if (phase === 'publish' && String(args[0]).startsWith(targetPath + '.')) {
+        const close = output.close.bind(output);
+        vi.spyOn(output, 'close').mockImplementationOnce(async () => {
+          await close();
+          await fsp.rename(incoming, targetPath);
+        });
+      }
+      return output;
+    });
+    if (phase === 'query') {
+      messageQueryRef.handler = () => {
+        renameSync(incoming, targetPath);
+        return messagesRef.rows;
+      };
+    }
+    try {
+      await expect(exportSessionShare({ sessionId: 'xdt-session-1', targetPath, targetIdentity: null }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await fsp.readFile(targetPath, 'utf8')).toBe('incoming package');
+      expect((await fsp.stat(targetPath, { bigint: true })).ino).toBe(identity.ino);
+      expect(await fsp.readdir(folder)).toEqual(['export.xdtshare']);
+    } finally {
+      openSpy.mockRestore();
+      messageQueryRef.handler = null;
+    }
+  });
+
+  it('publishes an unoccupied destination and removes its temporary file', async () => {
+    const folder = await fsp.mkdtemp(path.join(tmpRoot, 'empty-destination-'));
+    const targetPath = path.join(folder, 'export.xdtshare');
+    await expect(exportSessionShare({ sessionId: 'xdt-session-1', targetPath, targetIdentity: null }))
+      .resolves.toMatchObject({ status: 'ok', filePath: targetPath });
+    expect(await unzipOf(targetPath)).toBeInstanceOf(JSZip);
+    expect(await fsp.readdir(folder)).toEqual(['export.xdtshare']);
+  });
+
+  it.each(['replaced', 'edited', 'unchanged'] as const)('checks an approved destination that is %s', async (change) => {
+    const folder = await fsp.mkdtemp(path.join(tmpRoot, 'approved-destination-'));
+    const targetPath = path.join(folder, 'export.xdtshare');
+    const incoming = path.join(folder, 'incoming');
+    await fsp.writeFile(targetPath, 'approved package');
+    await fsp.writeFile(incoming, 'incoming package');
+    const targetIdentity = await fsp.lstat(targetPath, { bigint: true });
+    const incomingIdentity = await fsp.lstat(incoming, { bigint: true });
+    messageQueryRef.handler = () => {
+      if (change === 'replaced') renameSync(incoming, targetPath);
+      if (change === 'edited') appendFileSync(targetPath, ' edited');
+      return messagesRef.rows;
+    };
+    try {
+      const result = exportSessionShare({ sessionId: 'xdt-session-1', targetPath, targetIdentity });
+      if (change === 'unchanged') {
+        await expect(result).resolves.toMatchObject({ status: 'ok', filePath: targetPath });
+        expect(await unzipOf(targetPath)).toBeInstanceOf(JSZip);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(await fsp.readFile(targetPath, 'utf8'))
+          .toBe(change === 'replaced' ? 'incoming package' : 'approved package edited');
+        expect((await fsp.stat(targetPath, { bigint: true })).ino)
+          .toBe(change === 'replaced' ? incomingIdentity.ino : targetIdentity.ino);
+      }
+      expect((await fsp.readdir(folder)).filter((file) => file.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      messageQueryRef.handler = null;
+    }
+  });
+
+  it.each(['symlink', 'directory'] as const)('rejects a destination changed into a %s', async (kind) => {
+    const folder = await fsp.mkdtemp(path.join(tmpRoot, 'changed-destination-'));
+    const targetPath = path.join(folder, 'export.xdtshare');
+    const outsideFolder = await fsp.mkdtemp(path.join(tmpRoot, 'outside-'));
+    const outside = path.join(outsideFolder, 'outside-package');
+    await fsp.writeFile(outside, 'outside bytes');
+    await fsp.writeFile(targetPath, 'approved package');
+    const targetIdentity = await fsp.lstat(targetPath, { bigint: true });
+    messageQueryRef.handler = () => {
+      unlinkSync(targetPath);
+      if (kind === 'directory') mkdirSync(targetPath);
+      else if (process.platform === 'win32') symlinkSync(outsideFolder, targetPath, 'junction');
+      else symlinkSync(outside, targetPath, 'file');
+      return messagesRef.rows;
+    };
+    try {
+      await expect(exportSessionShare({ sessionId: 'xdt-session-1', targetPath, targetIdentity }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      const current = await fsp.lstat(targetPath);
+      expect(kind === 'symlink' ? current.isSymbolicLink() : current.isDirectory()).toBe(true);
+      expect(await fsp.readFile(outside, 'utf8')).toBe('outside bytes');
+      expect(await fsp.readdir(folder)).toEqual(['export.xdtshare']);
+    } finally {
+      messageQueryRef.handler = null;
+    }
   });
 
   it('orders same-millisecond messages by rowid and preserves session and clear boundaries', async () => {

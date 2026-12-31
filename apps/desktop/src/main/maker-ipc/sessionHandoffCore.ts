@@ -203,6 +203,7 @@ export interface SessionHandoffControlDeps {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
+    reportUnsupportedPiPermissionMode?: true;
     patch: {
       harness?: EngineKind;
       agentDeviceId?: string | null;
@@ -788,6 +789,7 @@ async function handleRemoteSessionControlAction(
         targetSessionId,
         ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
         beforeMutation,
+        reportUnsupportedPiPermissionMode: true,
         patch: normalizedPatch,
       });
     } catch (error) {
@@ -986,7 +988,7 @@ export function registerSessionHandoffHandlers(
     const request = requireObject(value, 'request');
     if (request.action === 'task-action-capability') return {
       ...SESSION_HANDOFF_CAPABILITY,
-      ...(deps.create ? { ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1 } : {}),
+      ...(deps.create ? { ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1, ordinaryCreateSparseProfile: 1 } : {}),
       ...(deps.create && deps.supportsPluginEngineCreate ? { ordinaryCreatePluginEngine: 1 } : {}),
       ...(deps.create && deps.supportsModelGroupCreate ? { ordinaryCreateModelGroup: 1 } : {}),
       ...(deps.create && deps.supportsAsyncWorktreeCreate ? { ordinaryCreateAsyncWorktree: 1 } : {}),

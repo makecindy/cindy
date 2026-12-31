@@ -2,11 +2,12 @@ import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { admitImportedPluginWriter } from './m7/pluginTaskRetirementCore.js';
 import { pluginImportStamp } from './m7/linuxPluginRetirementCore.js';
 import Database from 'better-sqlite3';
-import { retiredWriterPath, retirementFileKey, sharedRetirementBinder } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
+import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
+import { recordedFileKey, retiredWriterPath, retirementFileKey, sharedRetirementBinder } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
 import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, watch } from 'node:fs';
 import { basename, join } from 'node:path';
 import { AdmissionError, withUnadoptedProfile } from '@cindy/maker-core/handover-gate';
-import { linuxCutoverPaths, ownedDirectory, publishLinuxRecord, readLinuxCutover, readLinuxRecord, type LinuxPaths } from '../../../desktop/src/main/linuxCutoverBinding.js';
+import { linuxCutoverPaths, ownedDirectory, publishLinuxRecord, readLinuxCutover, readLinuxRecord, recordedDirectory, type LinuxPaths } from '../../../desktop/src/main/linuxCutoverBinding.js';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { captureDirIdentity } from '../device-link/fsDomainKey.js';
 import { resolveHostAppDataDir, resolveHostRegion } from '../profile-path.mjs';
@@ -33,16 +34,21 @@ async function currentBoot() {
 }
 
 export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, receipt = readLinuxCutover(paths)) {
+  const registry = join(paths.source, '.dev-instances');
+  const opened = () => {
+    try { return [paths.source, registry, paths.target, paths.receipt].map(ownedDirectory).join(); }
+    catch { return refuse(); }
+  };
+  const directories = opened();
   const assertReceipt = () => {
     const bound = readLinuxCutover(paths);
-    if (bound.source !== receipt.source || bound.target !== receipt.target || bound.id !== receipt.id ||
+    if (directories !== opened() || bound.source !== receipt.source || bound.target !== receipt.target || bound.id !== receipt.id ||
         bound.registry !== receipt.registry || bound.boot !== receipt.boot || bound.owner !== receipt.owner ||
         bound.generation !== receipt.generation || bound.shared !== receipt.shared) return refuse();
   };
   assertReceipt();
   const { boot, startNs } = await clock();
   if (receipt.boot === boot) throw new AdmissionError('WRITER_RESTART_REQUIRED');
-  const registry = join(paths.source, '.dev-instances');
   if ([paths.source, registry, paths.target, paths.receipt].some(directory =>
     captureDirIdentity(directory).kind !== 'directory')) return refuse();
   const pin = openSync(registry, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -65,8 +71,8 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
     if (initial.mtimeNs >= startNs) throw new AdmissionError('WRITER_RESTART_REQUIRED');
     const record = join(paths.receipt, 'registry');
     const stamp = String(initial.mtimeNs);
-    const key = ownedDirectory(registry);
-    if (key !== receipt.registry || key !== [initial.dev, initial.ino, initial.birthtimeNs].join('/')) return refuse();
+    const key = recordedDirectory(registry);
+    if (key !== receipt.registry || ownedDirectory(registry) !== [initial.dev, restartStableIdentity(initial)].join('/')) return refuse();
     const closedRecord = join(record, 'sealed');
     if (lstatSync(closedRecord, { bigint: true, throwIfNoEntry: false })) {
       const priorSeal = readLinuxRecord(closedRecord);
@@ -130,8 +136,8 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
           const name = basename(lock);
           const locks = imported.entries.filter((entry: { name: string }) => entry.name === name);
           targetLock = retirementFileKey(lock);
-          if (locks.length !== 1 || locks[0].key !== targetLock ||
-              locks[0].key === retirementFileKey(join(paths.source, name))) return refuse();
+          if (locks.length !== 1 || locks[0].key !== recordedFileKey(lock) ||
+              locks[0].key === recordedFileKey(join(paths.source, name))) return refuse();
           manifest = stamp;
         } finally { closeSync(fd); }
       }

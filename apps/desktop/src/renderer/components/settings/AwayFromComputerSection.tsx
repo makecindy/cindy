@@ -95,7 +95,15 @@ export function AwayFromComputerSection() {
   const permissionMissing = awayGuard.preview === 'permission' ||
     (idle && !awayGuard.readFailed && privacyOn && awayGuard.state?.permission === 'missing');
   const canTryNow = privacyOn && canPreview && !permissionMissing;
-  const failed = awayGuard.preview === 'unavailable' || (idle && !!awayGuard.state?.backgroundFailure);
+  const backgroundFailure = idle ? awayGuard.state?.backgroundFailure : undefined;
+  const failed =
+    awayGuard.preview === 'unavailable' ||
+    awayGuard.preview === 'lockerUnavailable' ||
+    !!backgroundFailure;
+  const failureMessageKey =
+    awayGuard.preview === 'lockerUnavailable' || backgroundFailure === 'lockerUnavailable'
+      ? 'settings.windowBehavior.awayGuard.lockerUnavailable'
+      : 'settings.windowBehavior.awayGuard.previewUnavailable';
   const appPath = awayGuard.state?.permissionAppPath;
   const modernPermissions = usesMacProtectionOverride(platform, window.electronAPI?.osRelease);
   const openPermission = async () => {
@@ -152,7 +160,7 @@ export function AwayFromComputerSection() {
   ) : permissionUnknown || failed ? (
     <ErrorNotice
       role="alert"
-      message={t(permissionUnknown ? 'settings.windowBehavior.awayGuard.checkFailed' : 'settings.windowBehavior.awayGuard.previewUnavailable')}
+      message={t(permissionUnknown ? 'settings.windowBehavior.awayGuard.checkFailed' : failureMessageKey)}
       actions={permissionUnknown && (
         <Button
           data-settings-search-action="Checks the current system permission again after a failed read"

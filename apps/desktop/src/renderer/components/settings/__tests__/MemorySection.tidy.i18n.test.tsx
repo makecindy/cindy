@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { MemorySection } from '../MemorySection';
+import { FILE_STATUS_KEYS, SKIP_REASON_KEYS } from '../MemoryTidyRunDiff';
 
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
@@ -52,4 +53,58 @@ it.each([
   fireEvent.click(run);
   await waitFor(() => expect(toast.success).toHaveBeenCalledOnce());
   expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(scope));
+});
+
+const TIDY_HISTORY_REQUIRED_KEYS: readonly string[] = [
+  ...Object.values(SKIP_REASON_KEYS),
+  ...Object.values(FILE_STATUS_KEYS),
+  'settings.memory.tidy.history.viewChanges',
+  'settings.memory.tidy.history.undo',
+  'settings.memory.tidy.history.undoing',
+  'settings.memory.tidy.history.undoneBadge',
+  'settings.memory.tidy.history.loadingChanges',
+  'settings.memory.tidy.history.changesUnavailable',
+  'settings.memory.tidy.history.concurrentActivityReason',
+  'settings.memory.tidy.history.incompleteRecordReason',
+  'settings.memory.tidy.history.fileTooLarge',
+  'settings.memory.tidy.history.fileUnrecorded',
+  'settings.memory.tidy.history.undoConfirm.title',
+  'settings.memory.tidy.history.undoConfirm.description',
+  'settings.memory.tidy.history.undoConfirm.confirm',
+  'settings.memory.tidy.history.undoConfirm.cancel',
+  'settings.memory.tidy.history.undoResult.allRestored',
+  'settings.memory.tidy.history.undoResult.partial',
+  'settings.memory.tidy.history.undoResult.noneRestored',
+  'settings.memory.tidy.history.undoResult.alreadyUndone',
+  'settings.memory.tidy.history.undoResult.botMissing',
+  'settings.memory.tidy.history.undoResult.workspaceMissing',
+  'settings.memory.tidy.history.undoResult.tidyRunning',
+  'settings.memory.tidy.history.undoResult.undoRunning',
+  'settings.memory.tidy.history.undoResult.notUndoable',
+  'settings.memory.tidy.history.undoResult.notFound',
+  'settings.memory.tidy.history.undoResult.failed',
+];
+
+function lookupNestedKey(root: unknown, dottedKey: string): unknown {
+  let cursor: unknown = root;
+  for (const segment of dottedKey.split('.')) {
+    if (!cursor || typeof cursor !== 'object' || !(segment in cursor)) return undefined;
+    cursor = (cursor as Record<string, unknown>)[segment];
+  }
+  return cursor;
+}
+
+it('resolves every tidy diff/undo translation key across all 13 locales at its exact path', () => {
+  const entries = Object.entries(catalogs);
+  expect(entries).toHaveLength(13);
+  for (const [catalogPath, catalog] of entries) {
+    for (const key of TIDY_HISTORY_REQUIRED_KEYS) {
+      const value = lookupNestedKey(catalog, key);
+      expect(typeof value === 'string' && value.trim().length > 0, `${catalogPath} missing ${key}`).toBe(true);
+    }
+    expect(
+      lookupNestedKey(catalog, 'providerShare.received.credentialConsent.rollbackPreserved'),
+      `${catalogPath} should not place rollbackPreserved under credentialConsent`,
+    ).toBeUndefined();
+  }
 });

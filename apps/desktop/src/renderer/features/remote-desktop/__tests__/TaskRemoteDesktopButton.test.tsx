@@ -181,6 +181,21 @@ it('does not recheck a definitive refusal on hover', async () => {
   expect(invoke).toHaveBeenCalledOnce();
 });
 
+it('hides the task shortcut while the computer says it has no remote desktop and restores it after an upgrade', async () => {
+  invoke.mockRejectedValue(
+    new Error("Error invoking remote method 'device-link:invoke': Error: [NOT_SUPPORTED] requestRemoteDesktop is not available on this Host"),
+  );
+  const view = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(screen.queryByRole('button')).toBeNull();
+  invoke.mockResolvedValue(capabilities);
+  fixture.devices = [{ ...device(), appVersion: '2' }];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+  expect(invoke).toHaveBeenCalledTimes(2);
+});
+
 it('coalesces repeated clicks and explains a failed open in StrictMode', async () => {
   let reject!: (error: Error) => void;
   open.mockReturnValue(
