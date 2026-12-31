@@ -24,8 +24,10 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { codexEffortDescription, filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { bindAgentNetGuest } from './protocol.generated'; " +
+    "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { codexEffortDescription, filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
+  minify: true,
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
     name: 'native-test-ports',
@@ -1829,7 +1831,14 @@ test('home guide preserves offline tasks, buddies and shares, rechecks disabled 
   assert.equal(home().homeGuide.reason, 'offline');
   assert.deepEqual(home().homeGuide.devices.map(row => row.name), ['Desk (1)', 'Desk (2)']);
   assert.equal(home().homeGuide.devices[0].statusDetail, '从未上线');
-  assert.equal(home({ companions: [{ key: 'buddy' }] }).homeGuide, undefined);
+  const withBuddies = home({ companions: [{ key: 'buddy' }] });
+  assert.equal(withBuddies.homeGuide, undefined);
+  assert.equal(withBuddies.companionGuide.reason, 'offline');
+  assert.equal(withBuddies.companions.length, 1);
+  assert.equal(home({ companions: [{}], networkUnavailable: true }).directoryStatus, 'offline');
+  assert.equal(home({ companions: [{}], networkUnavailable: true }).companionGuide, undefined);
+  assert.equal(home({ companions: [{}], shareLabel: 'Share' }).companionGuide, undefined);
+  assert.equal(home({ companions: [{}], homeIndex: [{ id: 'cached', host: 'a' }] }).companionGuide, undefined);
   assert.equal(home({ shareLabel: 'Share' }).homeGuide, undefined);
   assert.equal(home({ networkUnavailable: true }).homeGuide, undefined);
   cache.set(JSON.stringify(['owner', '', '', 'devices']), [{ id: 'a', title: 'Desk' }]);
@@ -2068,6 +2077,7 @@ test('a failed first directory read stays distinct from onboarding, and switchin
   ports.request = async () => { throw new Error('fixture unavailable'); };
   await assert.rejects(app.devices(), /fixture unavailable/);
   assert.equal(home().directoryStatus, 'failed');
+  assert.equal(home({ companions: [{ key: 'buddy' }] }).directoryStatus, 'failed');
   assert.equal(home().homeGuide, undefined);
   ports.request = read;
   roster.push({ deviceId: 'pc', name: 'Previous', online: true, remoteControlEnabled: true });
@@ -6787,6 +6797,30 @@ test('a voice dictionary save survives an older read that finishes storing after
   assert.equal(app.home.dictionarySaves.size, 0);
 });
 
+test('ordinary shared-task joins bypass Agent-Net even when a scoped resource is named join', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const token = 'a'.repeat(43), calls = [];
+  const app = await roomFixture('ordinary-shared-task-join', async (url, body, auth) => {
+    assert.ok(url.endsWith('/api/device-link/shared-tasks/join'));
+    assert.equal(body.invitation, token);
+    assert.equal(auth, 'test-only');
+    calls.push('ordinary');
+    return { sharedTaskId:'shared-1', memberId:'guest', status:'joined', created:true };
+  });
+  app.client = { hasServerCapability: () => true };
+  app.guestNetwork = { request: async (path, options) => {
+    assert.equal(path, '/api/device-link/shared-tasks/join');
+    assert.equal(options.method, 'GET');
+    calls.push('scoped');
+    throw Error('scoped detail');
+  } };
+  assert.equal(await app.guestTasks.join(token), 'shared-1');
+  await assert.rejects(app.guestTasks.api.get('join'), /scoped detail/);
+  app.client.hasServerCapability = () => false;
+  await assert.rejects(app.guestTasks.join(token), error => error.feedbackKey === 'action_unavailable');
+  assert.deepEqual(calls, ['ordinary', 'scoped']);
+});
+
 test('admit an invited guest, read and send on its scoped link, then clear access on revocation', async t => {
   t.after(()=>{ delete globalThis.harmonyPorts; });
   const token='a'.repeat(43), log=[], messages=[];
@@ -6834,6 +6868,17 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
     resourceId:'project',hostDeviceId:'fixture-host',region:'cn'};
   const nativeUrl='https://fixture.invalid/api/agent-net/shared-task/join#an2.'+Buffer.from(JSON.stringify(nativeOnly)).toString('base64url');
   await assert.rejects(guest.join(nativeUrl), error=>error.feedbackKey==='guest_agent_net');
+  app.external({agentNetInvitation:nativeUrl});
+  assert.equal(app.invitation,nativeUrl);
+  assert.ok(!JSON.stringify(app.state).includes(nativeUrl));
+  app.guestNetwork={join:async input=>{assert.equal(input,nativeUrl);return {sharedTaskId:'project'};}};
+  assert.equal(await guest.join(app.invitation),'project');
+  app.guestNetwork.join=async()=>({sharedTaskId:'wrong-resource'});
+  await assert.rejects(guest.join(nativeUrl));
+  app.guestNetwork.join=async()=>{throw Error('network unavailable');};
+  await assert.rejects(guest.join(nativeUrl),/network unavailable/);
+  delete app.guestNetwork;
+  app.invitation=undefined;
   assert.equal(log.length,0);
   for (const [failure, expected] of [
     [{ httpStatus: 404 }, 'guest_invite_unavailable'],
@@ -12128,6 +12173,315 @@ test('settings task detail mute updates home and rejects saving after leaving th
   app.version++;
   await assert.rejects(editor.saveProject(profile.name, profile.icon, profile.directories, false));
   assert.equal(writes.length, 1);
+});
+
+async function accountNetworkFixture(t) {
+  const identity = await build({
+    stdin: { contents: "export { generateIdentity, identityFromSeed, issueCertificate, signature, verifySignature, publicBytes } from './identity';" +
+      "export { enrollmentPayload, transportModePayload } from '@cindy/agent-net-protocol';",
+      resolveDir: fileURLToPath(new URL('../../../packages/agent-net-relay/src', import.meta.url)) },
+    platform: 'node', format: 'esm', bundle: true, write: false,
+  });
+  const keys = await import('data:text/javascript;base64,' + Buffer.from(identity.outputFiles[0].text).toString('base64'));
+  const root = keys.generateIdentity('authority').signingPrivateKey;
+  const certificate = identity => keys.issueCertificate(root, { identity, networkId: 'account:owner', subject: 'owner', role: 'member' });
+  const desk = keys.generateIdentity('desk');
+  const desktop = identity => ({ certificate: certificate(identity), online: true, remoteControlEnabled: true,
+    platform: 'darwin', name: 'Desktop ' + identity.deviceId, app: 'cindy', capabilities: [] });
+  const roster = [
+    { deviceId: 'phone', platform: 'harmonyos', isSelf: true },
+    { deviceId: 'desk', platform: 'darwin', online: false, remoteControlEnabled: false },
+    { deviceId: 'old', platform: 'win32', online: true, remoteControlEnabled: true },
+  ];
+  const encrypted = [desktop(desk), desktop(keys.generateIdentity('removed'))];
+  const probes = [];
+  const secrets = new Map(), cache = new Map(), enrollments = [], sockets = [];
+  let rejectDirectory = false, rejectAgentNet = false, pending, rosterGate;
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices', relayUrl: 'ws://fixture.invalid', async saveSession() {},
+    request: async url => {
+      if (url !== '/devices') return [];
+      if (rosterGate) {
+        rosterGate.started.resolve();
+        await rosterGate.promise;
+      }
+      if (rejectDirectory) throw Object.assign(Error('busy'), { httpStatus: 503 });
+      return { devices: structuredClone(roster) };
+    },
+    createSocket() {
+      const ws = new EventEmitter();
+      ws.close = () => ws.emit('close', 1000);
+      ws.send = raw => {
+        const frame = JSON.parse(raw);
+        if (frame.kind === 'hello') queueMicrotask(() => ws.emit('message',
+          JSON.stringify({ v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' } })));
+        if (frame.kind === 'link-open' && frame.dst === 'desk') {
+          const proof = { v: 2, deviceId: 'desk', to: 'phone', requestId: frame.id, enabled: false, at: Date.now() };
+          const signed = { ...proof, signature: keys.signature(desk.signingPrivateKey, keys.transportModePayload(proof)) };
+          probes.push({ sent: frame.payload.transportAttestation, accept(verified) {
+            ws.emit('message', JSON.stringify({ v: 1, kind: 'link-accept', src: 'desk', id: frame.id,
+              payload: { appVersion: '1', allowlistHash: 'fixture', transportAttestation: verified ? signed : undefined } }));
+          } });
+        }
+      };
+      setImmediate(() => ws.emit('open'));
+      return ws;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + encodeURIComponent(t.name));
+  const app = new Workspace(() => {});
+  app.cache = { read: async key => cache.get(JSON.stringify(key)), write: async (key, value) => cache.set(JSON.stringify(key), value),
+    forget: async () => {} };
+  app.session = { id: 'owner', name: 'Owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.native = {
+    async restorePush() {}, async disablePush() {},
+    createAgentNetPorts(app, client) {
+      return {
+        id: app.id, current: () => app.client === client && app.session?.id === 'owner',
+        owner: { accountId: 'owner', accountKey: 'cn/owner', generation: app.authEpoch },
+        readSecret: async k => secrets.get(k), writeSecret: async (v, k) => secrets.set(k, v),
+        readBook: async k => cache.get(k), writeBook: async (k, v) => cache.set(k, v),
+        engine: {
+          create(raw) {
+            const { context, seed, deviceId } = JSON.parse(raw);
+            return keys.identityFromSeed(context, seed, deviceId);
+          },
+          command(device, raw) {
+            const { op, text } = JSON.parse(raw);
+            const value = op === 'identity' ? { deviceId: device.deviceId, signingKey: device.signingKey, transportKey: device.transportKey }
+              : op === 'random' ? Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
+              : op === 'sign' ? keys.signature(device.signingPrivateKey, text)
+              : op === 'poll' ? { packets: [], connections: [] } : op === 'connect' ? 1 : null;
+            return JSON.stringify({ ok: true, value });
+          },
+          destroy() {},
+        },
+        async fetch(url, init) {
+          const path = new URL(url).pathname;
+          const rootPublicKey = keys.publicBytes(root);
+          if (path === '/api/agent-net/enroll') {
+            const body = JSON.parse(init.body);
+            enrollments.push({ device: body.deviceId, authorization: init.headers.authorization,
+              verified: keys.verifySignature(body.signingKey, keys.enrollmentPayload(body), body.signature) });
+            if (pending) await pending.promise;
+            const issued = certificate(body);
+            encrypted.push({ certificate: issued, name: 'Phone', online: true, remoteControlEnabled: false, platform: 'harmonyos' });
+            return Response.json({ rootPublicKey, certificate: issued });
+          }
+          assert.equal(path, '/api/agent-net/directory');
+          if (rejectAgentNet) return Response.json({ error: { code: 'BUSY' } }, { status: 503 });
+          return Response.json({ rootPublicKey, devices: encrypted });
+        },
+        socket(url, headers) {
+          assert.match(url, /^wss:\/\/[^/]+\/api\/agent-net\/ws$/);
+          assert.doesNotMatch(headers.authorization, /Bearer|fixture/);
+          const ws = { readyState: 1, bufferedAmount: 0, send() {}, close() { this.readyState = 3; this.onclose?.({ code: 1000 }); } };
+          sockets.push(ws);
+          queueMicrotask(() => ws.onmessage?.({ data: JSON.stringify({ type: 'hello', protocolVersion: 2,
+            deviceId: 'phone', devices: encrypted, delegations: [] }) }));
+          return ws;
+        },
+      };
+    },
+  };
+  t.after(() => { app.closeNetworks(); app.client?.stop(); delete globalThis.harmonyPorts; });
+  return { app, roster, encrypted, secrets, cache, enrollments, sockets, probes,
+    failLegacy: value => { rejectDirectory = value; }, failAgent: value => { rejectAgentNet = value; },
+    holdRoster() { rosterGate = { ...Promise.withResolvers(), started: Promise.withResolvers() }; return rosterGate; },
+    holdEnrollment() { pending = Promise.withResolvers(); return pending; } };
+}
+
+test('Harmony enrolls once, merges authorized Agent-Net computers and routes Device Link peers separately', async t => {
+  const { app, roster, encrypted, enrollments, secrets, cache, failLegacy, failAgent } = await accountNetworkFixture(t);
+  app.start();
+  await until(() => app.state.devices.length === 2 && app.state.directoryStatus === 'ready');
+  assert.deepEqual(enrollments, [{ device: 'phone', authorization: 'Bearer fixture', verified: true }]);
+  assert.equal(secrets.size, 1);
+  assert.ok(!JSON.stringify([...cache]).includes(JSON.parse([...secrets.values()][0]).seed));
+  assert.deepEqual(app.state.devices.map(row => row.id).sort(), ['desk', 'old']);
+  assert.equal(app.client.connectionFor('desk'), app.client);
+  assert.equal(app.client.connectionFor('old'), app.client.legacyConnection());
+  assert.equal((await app.management.open('devices').readDirectory()).find(row => row.deviceId === 'desk').online, true);
+  failLegacy(true);
+  await app.devices();
+  assert.equal(app.available('desk'), true);
+  assert.equal(app.state.devices.find(row => row.id === 'old').offline, true);
+  failLegacy(false);
+  failAgent(true);
+  await app.devices();
+  assert.equal(app.available('old'), true);
+  failAgent(false);
+  const certificate = encrypted[0].certificate;
+  encrypted[0].certificate = { ...certificate, subject: 'another-account' };
+  await assert.rejects(app.devices(), /UNTRUSTED_DIRECTORY/);
+  encrypted[0].certificate = certificate;
+  encrypted[0].online = encrypted[0].remoteControlEnabled = false;
+  await app.devices();
+  assert.equal(app.state.devices.find(row => row.id === 'desk').offline, true);
+  encrypted[0].online = encrypted[0].remoteControlEnabled = true;
+  app.start();
+  await until(() => app.available('desk') && app.client.getStatus() === 'online');
+  assert.equal(enrollments.length, 1);
+  roster.splice(1, 1);
+  await app.devices();
+  assert.deepEqual(app.state.devices.map(row => row.id), ['old']);
+});
+
+test('Harmony blocks restored Agent-Net credentials on roster failure and retries without reenrolling', async t => {
+  const { app, sockets, enrollments, failLegacy } = await accountNetworkFixture(t);
+  app.start();
+  await until(() => app.available('desk') && app.client.getStatus() === 'online');
+  failLegacy(true);
+  app.start();
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(app.accountNetwork.directory(), { httpStatus: 503 });
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].readyState, 3);
+  failLegacy(false);
+  app.accountNetwork.resume();
+  await until(() => sockets.length === 2 && app.client.getStatus() === 'online');
+  const { devices } = await app.accountNetwork.directory();
+  assert.equal(devices.find(row => row.deviceId === 'desk').online, true);
+  assert.equal(devices.some(row => row.deviceId === 'removed'), false);
+  assert.equal(enrollments.length, 1);
+});
+
+test('Harmony waits beyond one second for a positive roster before restoring Agent-Net', async t => {
+  const { app, sockets, holdRoster, enrollments } = await accountNetworkFixture(t);
+  app.start();
+  await until(() => app.available('desk') && app.client.getStatus() === 'online');
+  app.closeNetworks();
+  app.client.stop();
+  const gate = holdRoster();
+  t.after(() => gate.resolve());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  app.start();
+  await gate.started.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1100);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].readyState, 3);
+  t.mock.timers.reset();
+  gate.resolve();
+  await until(() => sockets.length === 2 && app.client.getStatus() === 'online');
+  assert.equal(enrollments.length, 1);
+});
+
+test('Harmony refuses to restore Agent-Net for a phone removed from the roster', async t => {
+  const { app, sockets, roster, enrollments } = await accountNetworkFixture(t);
+  app.start();
+  await until(() => app.available('desk') && app.client.getStatus() === 'online');
+  roster.shift();
+  app.start();
+  await until(() => app.client.getConnectionIssue()?.kind === 'device-removed');
+  const { devices } = await app.accountNetwork.directory();
+  assert.equal(devices.find(row => row.deviceId === 'desk').online, false);
+  assert.equal(sockets.length, 1);
+  assert.equal(enrollments.length, 1);
+});
+
+test('Harmony requires signed confirmation when an Agent-Net computer switches to Device Link', async t => {
+  const { app, roster, encrypted, probes } = await accountNetworkFixture(t);
+  app.start();
+  await until(() => app.available('desk') && app.client.getStatus() === 'online');
+  encrypted[0].online = false;
+  roster[1].online = roster[1].remoteControlEnabled = true;
+  await app.devices();
+  assert.equal(app.available('desk'), true);
+  const refused = app.client.openLink('desk', {}, 2000);
+  await until(() => probes.length === 1);
+  assert.equal(probes[0].sent?.enabled, true);
+  probes[0].accept(false);
+  await assert.rejects(refused, { code: 'CHANNEL_NOT_ALLOWED' });
+  const confirmed = app.client.openLink('desk', {}, 2000);
+  await until(() => probes.length === 2);
+  probes[1].accept(true);
+  await confirmed;
+  assert.equal(app.client.connectionFor('desk'), app.client.legacyConnection());
+});
+
+test('Harmony keeps Device Link usable while Agent-Net enrollment is pending and ignores a late certificate after sign-out', async t => {
+  const { app, enrollments, holdEnrollment, sockets, secrets } = await accountNetworkFixture(t);
+  const pending = holdEnrollment();
+  t.after(() => pending.resolve());
+  app.start();
+  await until(() => enrollments.length === 1 && app.available('old'));
+  const previous = app.accountNetwork;
+  await app.clearAccount(false, true);
+  pending.resolve();
+  await assert.rejects(previous.directory(), /AGENT_NET_OWNER_CHANGED/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sockets.length, 0);
+  assert.equal(JSON.parse([...secrets.values()][0]).certificate, undefined);
+  assert.deepEqual(app.state.devices, []);
+});
+
+test('Harmony does not enroll a missing phone or send its credentials to Agent-Net', async t => {
+  const { app, roster, enrollments, sockets } = await accountNetworkFixture(t);
+  roster.shift();
+  app.start();
+  await until(() => app.available('old'));
+  assert.deepEqual(enrollments, []);
+  assert.deepEqual(sockets, []);
+});
+
+test('Agent-Net guest joins only its pinned resource, restores its route and refuses a stale owner', async t => {
+  globalThis.harmonyPorts={};
+  const {bindAgentNetGuest}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#net-guest');
+  const book=new Map(), secrets=new Map(), routes=new Set(), calls=[];
+  let current=true, release, waiting;
+  const receipt={v:3,kind:'shared-task',networkId:'private:fixture',rootPublicKey:'A'.repeat(43),
+    resourceId:'sample-task',hostDeviceId:'fixture-host',region:'cn',invitation:'B'.repeat(43)};
+  const link='https://fixture.invalid/api/agent-net/shared-task/join#an2.'+Buffer.from(JSON.stringify(receipt)).toString('base64url');
+  const ports={
+    id:'fixture-controller',current:()=>current,owner:{accountKey:'cn/demo',accountId:'demo',generation:3},
+    readBook:async key=>book.get(key)??null,writeBook:async(key,value)=>book.set(key,value),
+    readSecret:async key=>secrets.get(key)??null,writeSecret:async(value,key)=>secrets.set(key,value),
+    engine:{
+      create:JSON.parse,destroy(){},
+      command(handle,input) {
+        const op=JSON.parse(input).op;
+        return JSON.stringify({ok:true,value:op==='identity'?{deviceId:handle.deviceId,signingKey:'A'.repeat(43),
+          transportKey:'C'.repeat(43),udpPort:null}:op==='random'?'D'.repeat(43):'E'.repeat(86)});
+      }
+    },
+    apiFetch:async()=>assert.fail('private invitation must not request an official identity'),
+    socket:()=>assert.fail('no host link in this fixture'),
+    fetch:async(url,init)=>{
+      calls.push(url);
+      assert.equal(init.method,'POST');
+      assert.equal(JSON.parse(init.body).invitation,receipt.invitation);
+      if(waiting){waiting(); await new Promise(done=>{release=done;});}
+      return {ok:true,status:200,headers:{get:()=>null},text:async()=>JSON.stringify({
+        status:'joined',sharedTaskId:receipt.resourceId,memberId:'fixture-member',created:true})};
+    }
+  };
+  const client={registerScopedConnection(route){
+    routes.add(route.resourceId);
+    return ()=>routes.delete(route.resourceId);
+  }};
+  const bind=()=>bindAgentNetGuest(ports,client,{getHello:()=>({}),logger:{debug(){},info(){},warn(){},error(){}}});
+  let binding=bind();
+  t.after(()=>binding.close());
+  assert.equal((await binding.join(link,'Guest')).sharedTaskId,receipt.resourceId);
+  assert.deepEqual([...routes],[receipt.resourceId]);
+  assert.ok(book.size && secrets.size);
+  assert.ok(!JSON.stringify([...book]).includes(receipt.invitation));
+  assert.ok(calls.every(url=>url.startsWith('https://fixture.invalid/')));
+  binding.close();
+  assert.equal(routes.size,0);
+  binding=bind();
+  await pause(5);
+  assert.deepEqual([...routes],[receipt.resourceId]);
+  const started=new Promise(done=>{waiting=done;});
+  const pending=binding.join(link,'Guest');
+  await Promise.race([started,pending]);
+  current=false;
+  release();
+  await assert.rejects(pending,/OWNER_CHANGED|ADMISSION|SUPERSEDED/);
 });
 
 test('new task retry uses updated input while keeping session id when host has no session yet', async t => {

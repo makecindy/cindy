@@ -119,9 +119,10 @@ class ManagementView {
   async readDirectory() {
     this.guard();
     const relays = this.app.settings.relays;
-    const token = relays.route ? null : await this.app.token();
+    const token = relays.route || this.app.accountNetwork ? null : await this.app.token();
     this.guard();
-    const raw = relays.route ? await relays.directory() : await request(directoryUrl, null, token);
+    const raw = relays.route ? await relays.directory() :
+      await (this.app.accountNetwork?.directory() ?? request(directoryUrl, null, token));
     this.guard();
     if (!Array.isArray(raw?.devices)) fail();
     this.rows = new Map(raw.devices.filter((d) => typeof d?.deviceId === 'string' && d.deviceId)

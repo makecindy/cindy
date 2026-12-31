@@ -478,7 +478,9 @@ it('takes over a peer redial once the existing connection is past the simultaneo
   let incoming: (channel: PeerChannel) => void = () => undefined;
   let now = 1_000;
   const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const onPeerReplaced = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
+    onPeerReplaced,
     client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
       connect: async () => uplink },
     userId: bootstrap.ownerCertificate.subject,
@@ -500,6 +502,7 @@ it('takes over a peer redial once the existing connection is past the simultaneo
     const racing = makeChannel();
     incoming(racing.channel);
     expect(racing.close).toHaveBeenCalled();
+    expect(onPeerReplaced).not.toHaveBeenCalled();
     expect(first.close).not.toHaveBeenCalled();
     request('link-open', 'superseded-open');
     now += 9_000;
@@ -513,6 +516,7 @@ it('takes over a peer redial once the existing connection is past the simultaneo
     const lostNotices = () => delivered.filter(frame => frame.kind === 'relay-error' && frame.payload?.code === LINK_OPEN_LOST).map(frame => frame.id);
     const redial = redialAfter(1_000);
     expect(redial.close).not.toHaveBeenCalled();
+    expect(onPeerReplaced).toHaveBeenCalledExactlyOnceWith('b-remote');
     expect(first.close).toHaveBeenCalled();
     expect(requests(redial)).toEqual([]);
     expect(lostNotices()).toEqual(['lost-open']);

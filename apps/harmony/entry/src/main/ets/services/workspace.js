@@ -16,7 +16,7 @@ import { TaskActions } from './taskActions';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { pendingQuestionLinks, questionHistoryLinks, questionFollowUpInput } from './taskQuestions';
 import { TaskTimeline } from './taskTimeline';
-import { RoutedDeviceLinkClient, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, projectDirectoryName } from './protocol.generated';
+import { createAgentNetAccount, RoutedDeviceLinkClient, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, projectDirectoryName } from './protocol.generated';
 import { desktopViewer, defaultProjectMark, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
 import { cachedWorkRow, taskWorkRows } from './taskWork';
 import { TaskPlanStream } from './taskPlanStream';
@@ -202,7 +202,7 @@ export class Workspace {
         id => this.homePresence?.get(id) ?? true);
     }
     if (this.home && ('devices' in patch || 'relay' in patch || 'directoryStatus' in patch)) {
-      this.state.homeGuide = this.directoryReady && !this.state.devices.some(row => !row.offline)
+      this.state.homeGuide = this.directoryReady && this.state.directoryStatus !== 'failed' && !this.state.devices.some(row => !row.offline)
         ? this.homeAccess.guide(this.locale) : undefined;
     }
     if (this.home) {
@@ -437,7 +437,10 @@ export class Workspace {
   setNetworkUnavailable(value) {
     const wasDown = this.state.networkUnavailable;
     if (wasDown !== value) this.show({ networkUnavailable: value });
-    if (wasDown && !value && !this.backgrounded) this.client?.notifyNetworkChanged?.({ urgent: true });
+    if (wasDown && !value && !this.backgrounded) {
+      this.accountNetwork?.resume(true);
+      this.client?.notifyNetworkChanged?.({ urgent: true });
+    }
   }
   setLocale(locale) {
     if (!locale || locale === this.locale) return;
@@ -704,7 +707,48 @@ export class Workspace {
   async startAccount() {
     if (await this.settings.relays.restore()) this.start();
   }
+  closeNetworks() {
+    this.guestNetwork?.close();
+    this.accountNetwork?.close();
+    this.guestNetwork = this.accountNetwork = undefined;
+    clearTimeout(this.accountRefresh);
+    this.accountRefresh = undefined;
+  }
+  async officialDirectory(current) {
+    const token = await this.token();
+    if (!current()) throw Error('AGENT_NET_OWNER_CHANGED');
+    try { return await request(directoryUrl, null, token); }
+    catch (error) {
+      if (error.httpStatus !== 401 || !current()) throw error;
+      if (this.access === token) this.expires = 0;
+      const updated = await this.token();
+      if (!current()) throw Error('AGENT_NET_OWNER_CHANGED');
+      return request(directoryUrl, null, updated);
+    }
+  }
+  accountDirectoryChanged(client, lost = [], connection) {
+    if (this.client !== client || this.state.relay !== 'online') return;
+    const ids = connection ? this.state.devices.filter(row => client.connectionFor(row.id) === connection).map(row => row.id) : lost;
+    for (const id of ids) {
+      if (this.home?.peers.get(id)?.opened || this.state.device === id && this.state.linked) this.peerClosed(id, 'offline');
+    }
+    if (this.backgrounded || this.accountRefresh) return;
+    this.accountRefresh = setTimeout(async () => {
+      await this.directoryFlight?.promise.catch(() => {});
+      if (this.client !== client) return;
+      this.accountRefresh = undefined;
+      if (this.state.relay !== 'online' || this.backgrounded) return;
+      try {
+        if (await this.devices(false, false) === false || this.client !== client) return;
+        await this.home?.sync();
+        if (this.client === client && this.state.device && !this.state.linked) this.requestPeerRecovery(this.state.device);
+      } catch {
+        if (this.client === client && !this.directoryReady) this.show({ directoryStatus: 'failed' });
+      }
+    }, 100);
+  }
   restartForRelay() {
+    this.closeNetworks();
     const client = this.client;
     this.client = undefined;
     this.authEpoch++;
@@ -732,6 +776,7 @@ export class Workspace {
     this.start();
   }
   start() {
+    this.closeNetworks();
     this.client?.stop();
     this.localCache ??= this.cache;
     this.cache = this.settings.relays.scopeCache(this.localCache);
@@ -748,9 +793,16 @@ export class Workspace {
       logger: { debug() {}, info() {}, warn() {}, error() {} }
     };
     const relays = this.settings.relays;
-    const client = relays.route ? new RoutedDeviceLinkClient({ ...official, ...relays.connection() },
-      { active: () => epoch === this.authEpoch, options: official }) : new DeviceLinkClient(official);
+    this.accountNetwork = !relays.route && this.native?.createAgentNetPorts
+      ? createAgentNetAccount(official, () => this.officialDirectory(() => this.client === client && epoch === this.authEpoch),
+        (lost, connection) => this.accountDirectoryChanged(client, lost, connection)) : undefined;
+    const client = this.accountNetwork?.client ?? (relays.route ? new RoutedDeviceLinkClient({ ...official, ...relays.connection() },
+      { active: () => epoch === this.authEpoch, options: official }) :
+      this.native?.connectGuestNetwork ? new RoutedDeviceLinkClient(official) : new DeviceLinkClient(official));
     this.client = client;
+    const ports = this.native?.createAgentNetPorts?.(this, client);
+    this.accountNetwork?.bind(ports);
+    this.guestNetwork = this.native?.connectGuestNetwork?.(this, client, official, ports);
     this.homeAccess = new HomeAccess();
     this.homePresence = new Map();
     this.suppressedPeers = new Set();
@@ -782,7 +834,7 @@ export class Workspace {
         });
       }
     }).catch(e => { if (client === this.client) this.report(e); });
-    client.onStatusChange(status => {
+    (this.accountNetwork ?? client).onStatusChange(status => {
       if (this.client !== client) return;
       this.version++;
       this.callController?.handleHostDisconnected();
@@ -1013,6 +1065,7 @@ export class Workspace {
   }
   checkHomeAccess(revokedIds) {
     if (this.accessCheck) return this.accessCheck.promise;
+    if (this.state.directoryStatus === 'failed') this.accountNetwork?.resume();
     const check = this.accessCheck = {};
     const current = () => this.accessCheck === check;
     const guide = this.state.homeGuide;
@@ -1023,12 +1076,12 @@ export class Workspace {
     }).finally(() => { if (current()) this.accessCheck = undefined; });
     return check.promise;
   }
-  async devices(syncHome = true) {
+  async devices(syncHome = true, refreshNetwork = true) {
     const client = this.client;
     if (syncHome) this.suppressedPeers?.clear();
     let flight = this.directoryFlight;
     if (!flight || flight.client !== client) {
-      flight = this.directoryFlight = { client, presence: new Map() };
+      flight = this.directoryFlight = { client, presence: new Map(), refreshNetwork };
       flight.promise = this.readDirectory(flight).catch(error => {
         if (this.directoryFlight === flight && !this.directoryReady) this.show({ directoryStatus: 'failed' });
         throw error;
@@ -1041,7 +1094,7 @@ export class Workspace {
     }
     if (syncHome) await this.home?.sync(true);
   }
-  async readDirectory({ client, presence }) {
+  async readDirectory({ client, presence, refreshNetwork }) {
     const revoked = this.directoryRead = new Set();
     const nameRevision = this.nameRevision;
     const current = () => client === this.client && this.directoryRead === revoked;
@@ -1050,15 +1103,7 @@ export class Workspace {
     const custom = !!relays.route;
     try {
       if (custom) result = await relays.directory();
-      else {
-        const token = await this.token();
-        try { result = await request(directoryUrl, null, token); }
-        catch (error) {
-          if (error.httpStatus !== 401 || !current()) throw error;
-          if (this.access === token) this.expires = 0;
-          result = await request(directoryUrl, null, await this.token());
-        }
-      }
+      else result = await (this.accountNetwork?.directory(refreshNetwork) ?? this.officialDirectory(current));
     } catch (error) {
       if (!current()) return false;
       if (!custom && this.session && [401,403].includes(error.httpStatus)) {
@@ -1087,7 +1132,9 @@ export class Workspace {
       if (!current()) return false;
     }
     const roster = result.devices.map(d => {
-      const fresh = presence.get(d.deviceId);
+      const probe = d.online && d.remoteControlEnabled && this.accountNetwork?.needsLegacyProbe(d.deviceId);
+      if (probe) this.homePresence.delete(d.deviceId);
+      const fresh = probe ? undefined : presence.get(d.deviceId);
       return { ...d, name: d.name || '', isSelf: !!d.isSelf || d.deviceId === this.id, online: !!(fresh?.online ?? d.online),
         busy: !!d.busy, lastSeenAt: d.lastSeenAt ?? null, platform: d.platform ?? null,
         remoteControlEnabled: !!d.remoteControlEnabled && !(fresh?.online && fresh.remoteControlEnabled === false) };
@@ -1107,6 +1154,12 @@ export class Workspace {
       }));
     for (const d of known) {
       if (!listed.some(row => row.id === d.id)) {
+        const row = roster.find(row => row.deviceId === d.id);
+        const offline = row && !row.online && (result.partial || this.accountNetwork?.knowsPeer(d.id));
+        if (!revoked.has(d.id) && (offline || !row && result.legacyUnavailable)) {
+          listed.push({ ...d, offline: true });
+          continue;
+        }
         await this.forgetHost(d.id, 'directory');
         if (!current()) return false;
       }
@@ -1114,7 +1167,7 @@ export class Workspace {
     if (this.home) this.homeAccess.replace(computers, revoked, this.suppressedPeers);
     const devices = listed.filter(d => !revoked.has(d.id) && !this.suppressedPeers?.has(d.id) && !this.homeAccess.revoked.has(d.id));
     this.directoryReady = true;
-    this.show({ devices, directoryStatus: 'ready',
+    this.show({ devices, directoryStatus: result.partial && !devices.some(d => !d.offline) ? 'failed' : 'ready',
       ...(['directory', 'access'].includes(this.errorSource) ? { error: '' } : {}) });
     await this.cache.write(key, devices);
     return current();
@@ -1222,6 +1275,7 @@ export class Workspace {
     if (version === this.version) this.show({ tasks: (tasks || []).map(row => drafts ? { ...row, localDraft: drafts.has(row.id) } : row) });
   }
   async reconnect() {
+    this.accountNetwork?.resume();
     if (this.state.relay !== 'online') throw feedbackError('network_offline');
     this.suppressedPeers?.clear();
     await this.recover();
@@ -3598,7 +3652,11 @@ export class Workspace {
       this.show({ relayInvitationRevision: (this.state.relayInvitationRevision || 0) + 1 });
       return;
     }
-    if (event.agentNetInvitation) { this.report(feedbackError('guest_agent_net')); return; }
+    if (typeof event.agentNetInvitation==='string') {
+      this.invitation=event.agentNetInvitation;
+      this.show({invitationRevision:(this.state.invitationRevision||0)+1});
+      return;
+    }
     if(event.invitation) {
       if(event.invitation.server!==sharedTaskInvitationServer(deviceLinkApiBaseUrl)) { this.report(feedbackError('guest_invalid')); return; }
       this.invitation=event.invitation.invitation;
@@ -3893,6 +3951,7 @@ export class Workspace {
     return read;
   }
   foreground() {
+    this.accountNetwork?.resume();
     const restoring = this.setBackgrounded(false);
     if (this.context) this.native?.cleanExpiredShares?.(this.context).catch(() => {});
     this.peerRecovery?.resume();
@@ -4456,6 +4515,7 @@ export class Workspace {
       await this.endCompanionCall();
       if (this.session?.id !== owner) return;
     }
+    this.closeNetworks();
     this.native?.invalidateExternal?.();
     this.share = null;
     this.notification = null;

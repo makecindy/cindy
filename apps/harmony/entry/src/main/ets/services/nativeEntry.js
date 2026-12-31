@@ -3,6 +3,7 @@ import bundleManager from '@ohos.bundle.bundleManager';
 import systemShare from '@hms.collaboration.systemShare';
 import pushService from '@hms.core.push.pushService';
 import notification from '@ohos.notificationManager';
+import { connectGuestNetwork, createAgentNetPorts } from './agentNetGuest';
 import { notificationTarget, taskLink } from './media';
 import { receiveWant } from './sso';
 import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview } from './nativeMedia';
@@ -50,7 +51,7 @@ export function launch(want, owner) {
   const invitation = want.uri?.startsWith('cindycn:') && parseSharedTaskInvitationIntent(want.uri);
   if (invitation) { deliver({ invitation }); return; }
   if (want.uri?.startsWith('cindycn:') && parseAgentNetSharingInvitation(want.uri, 'shared-task')) {
-    deliver({ agentNetInvitation: true });
+    deliver({ agentNetInvitation: want.uri });
     return;
   }
   const link = taskLink(want.uri);
@@ -113,6 +114,7 @@ export function installInputs(workspace) {
       return uploadFile(ctx, uri, token, transfer, existing, chatApi, name, sharedTaskId, media);
     },
     invalidateExternal() { sequence++; queued = null; },
+    connectGuestNetwork, createAgentNetPorts,
     listen(fn) { listener = fn; if (queued) { const e = queued; queued = null; fn(e); } },
     async notificationSettings(context) {
       if (typeof notification.openNotificationSettings !== 'function') throw feedbackError('push_system');
