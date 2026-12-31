@@ -31,28 +31,31 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
   const touched = new Set<string>();
   let closed = false;
 
-  const guards = new Set<() => void>();
-  const assertSomeCallerCurrent = () => {
+  const guardsByAccount = new Map<string, Set<() => void>>();
+  const assertSomeCallerCurrent = (providerId: string) => {
     let failure: unknown;
-    for (const guard of guards) {
+    for (const guard of guardsByAccount.get(providerId) ?? []) {
       try { guard(); return; } catch (error) { failure ??= error; }
     }
     if (failure !== undefined) throw failure;
   };
-  const guarded = async <T>(guard: (() => void) | undefined, work: () => Promise<T>): Promise<T> => {
-    if (!guard) return work();
-    guard();
-    guards.add(guard);
+  const guarded = async <T>(providerId: string, guard: (() => void) | undefined, work: () => Promise<T>): Promise<T> => {
+    const caller = guard ?? (() => {});
+    caller();
+    const guards = guardsByAccount.get(providerId) ?? new Set<() => void>();
+    guardsByAccount.set(providerId, guards);
+    guards.add(caller);
     try {
       const result = await work();
-      guard();
+      caller();
       return result;
     } finally {
-      guards.delete(guard);
+      guards.delete(caller);
+      if (guards.size === 0) guardsByAccount.delete(providerId);
     }
   };
 
-  const deps = (providerId: string): XaiModelDiscoveryDeps => ({
+  const deps = (providerId: string, refresh = true): XaiModelDiscoveryDeps => ({
     fetchImpl: ports.fetchImpl,
     getAccessToken: () => ports.grok.getGrokAccessToken(providerId),
     peekAccessToken: () => ports.grok.peekGrokAccessToken(providerId),
@@ -60,7 +63,7 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
       && (providerId === 'xai' || subscriptionAccountKind(providerId) === 'xai'),
     cacheFilePath: () => ownerScopedUserDataPath('model-discovery', `${providerId}-models.json`),
     applySnapshot: models => {
-      assertSomeCallerCurrent();
+      if (refresh) assertSomeCallerCurrent(providerId);
       if (!closed && ports.isCurrent()) { touched.add(providerId); apply(models, providerId); }
     },
     invalidateAuth: failure => invalidation.invalidateXaiBridgeAuth(failure, providerId),
@@ -75,13 +78,21 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
 
   return {
     refreshAccount: async (providerId: string, assertCurrent?: () => void) =>
-      await guarded(assertCurrent, () => refreshXaiModelsFromHttp(deps(providerId))) && !closed,
+      await guarded(providerId, assertCurrent, () => refreshXaiModelsFromHttp(deps(providerId))) && !closed,
     async hydrateFromCache() {
-      for (const id of ids()) await loadXaiModelsFromDiskCache(deps(id)).catch(() => false);
+      for (const id of ids()) await loadXaiModelsFromDiskCache(deps(id, false)).catch(() => false);
     },
     async discoverScoped(scope: CredentialsRotationScope): Promise<() => boolean> {
-      const applied = await guarded(() => scope.assertBeforeCommit(), () => refreshXaiModelsFromHttp(deps('xai')));
+      const applied = await guarded('xai', () => scope.assertBeforeCommit(), () => refreshXaiModelsFromHttp(deps('xai')));
       return () => applied && !closed;
+    },
+    accountSignedOut() {
+      if (closed) return;
+      clear('xai');
+    },
+    accountSignedIn() {
+      if (closed) return;
+      void guarded('xai', undefined, () => refreshXaiModelsFromHttp(deps('xai'))).catch(() => false);
     },
     close() {
       if (closed) return;

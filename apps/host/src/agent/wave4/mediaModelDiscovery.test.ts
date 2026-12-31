@@ -12,7 +12,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const cleanups: Array<() => void> = [];
 let ownerSeq = 0;
 
-function fixture(options: { imagesKey?: string | null; signedIn?: boolean; status?: number; holdXai?: Promise<void> } = {}) {
+function fixture(options: { imagesKey?: string | null; signedIn?: boolean; status?: number; holdXai?: Promise<void>; holdOpenAi?: Promise<void> } = {}) {
   const key = { value: options.imagesKey === undefined ? 'sk-images' : options.imagesKey };
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'media-discovery-')));
   configureUserDataDir(dir);
@@ -24,6 +24,7 @@ function fixture(options: { imagesKey?: string | null; signedIn?: boolean; statu
   const fetchImpl = (async (url: string, init?: { headers?: Record<string, string> }) => {
     urls.push({ url, auth: String(init?.headers?.Authorization ?? '') });
     if (options.holdXai && url.includes('x.ai')) await options.holdXai;
+    if (options.holdOpenAi && url.includes('api.openai.com')) await options.holdOpenAi;
     if (options.status && options.status !== 200) return json({}, options.status);
     if (url.includes('api.openai.com')) return json({ data: [{ id: 'gpt-image-1' }, { id: 'gpt-4o' }] });
     if (url.includes('image-generation-models')) return json({ models: [{ id: 'grok-imagine-image', input_modalities: ['text', 'image'], output_modalities: ['image'] }] });
@@ -153,4 +154,29 @@ test('removing the images key clears the published ChatGPT media list and the fl
   assert.deepEqual(f.keyFlags, [false, true]);
   assert.ok(f.urls.length > 0 && f.urls.every(call => call.auth === 'Bearer sk-new'));
   assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
+});
+
+test('a new images key is refreshed and published even when an ended ChatGPT refresh joined the same request', async () => {
+  let release!: () => void;
+  const f = fixture({ holdOpenAi: new Promise<void>(resolve => { release = resolve; }) });
+  f.discovery.credentialChanged();
+  for (let turn = 0; turn < 500 && f.urls.length < 1; turn += 1) await new Promise(resolve => setImmediate(resolve));
+  let ended = false;
+  const joined = f.discovery.discoverOpenAiMediaScoped(scope(() => ended)).then(() => 'resolved', () => 'rejected');
+  ended = true;
+  release();
+  assert.equal(await joined, 'rejected');
+  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
+});
+
+test('signing out of the Grok account clears its media list and signing in fetches it again', async () => {
+  const f = fixture();
+  await f.discovery.discoverXaiMediaScoped(scope());
+  f.applied.length = 0;
+  f.discovery.xaiAccountSignedOut();
+  assert.deepEqual(f.applied, [{ providerId: 'xai', snapshot: null }]);
+  f.discovery.xaiAccountSignedIn();
+  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
 });

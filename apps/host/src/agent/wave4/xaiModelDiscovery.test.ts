@@ -173,3 +173,40 @@ test('a refresh that finishes after the Host closed reports nothing applied', as
   assert.equal((await f.discovery.discoverScoped({ signal: new AbortController().signal, assertBeforeCommit() {} }))(), false);
   assert.deepEqual(f.applied, []);
 });
+
+test('an ended refresh of one Grok account is not kept alive by a valid refresh of another account', async () => {
+  let release!: () => void;
+  const f = fixture({ hold: new Promise<void>(resolve => { release = resolve; }) });
+  let defaultEnded = false;
+  const defaultRefresh = f.discovery.discoverScoped({ signal: new AbortController().signal, assertBeforeCommit() { if (defaultEnded) throw new Error('ended'); } })
+    .then(() => 'resolved', () => 'rejected');
+  const workRefresh = f.discovery.refreshAccount('grok-work', () => {});
+  for (let turn = 0; turn < 500 && f.calls.filter(call => !call.url.includes('/user')).length < 2; turn += 1) await new Promise(resolve => setImmediate(resolve));
+  defaultEnded = true;
+  release();
+  assert.equal(await defaultRefresh, 'rejected');
+  assert.equal(await workRefresh, true);
+  assert.deepEqual(f.applied, [{ providerId: 'grok-work', ids: ['xai/grok-work-only'] }]);
+});
+
+test('restoring the saved list at start-up is not blocked by a refresh that already ended', async () => {
+  let release!: () => void;
+  const f = fixture({ hold: new Promise<void>(resolve => { release = resolve; }) });
+  fs.mkdirSync(path.dirname(cacheFile('xai')), { recursive: true });
+  fs.writeFileSync(cacheFile('xai'), JSON.stringify({ fetchedAt: new Date().toISOString(), models: [{ id: 'grok-4.5' }] }));
+  let ended = false;
+  const refresh = f.discovery.discoverScoped({ signal: new AbortController().signal, assertBeforeCommit() { if (ended) throw new Error('ended'); } })
+    .then(() => 'resolved', () => 'rejected');
+  for (let turn = 0; turn < 500 && f.calls.filter(call => !call.url.includes('/user')).length < 1; turn += 1) await new Promise(resolve => setImmediate(resolve));
+  ended = true;
+  await f.discovery.hydrateFromCache();
+  assert.ok(f.applied.some(entry => entry.providerId === 'xai'));
+  release();
+  assert.equal(await refresh, 'rejected');
+});
+
+test('signing out of the default Grok account clears only its published list', async () => {
+  const f = fixture();
+  f.discovery.accountSignedOut();
+  assert.deepEqual(f.cleared, ['xai']);
+});

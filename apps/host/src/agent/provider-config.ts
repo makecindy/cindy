@@ -375,6 +375,14 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     } else if (channel === 'maker:claude-oauth:login') {
       claudeOAuthCommitPending = true;
       subscriptionAccounts.loginChanged('anthropic');
+    } else if (channel === 'maker:xai-oauth:logout') {
+      xaiModelDiscovery.accountSignedOut();
+      mediaModelDiscovery.xaiAccountSignedOut();
+    } else if (channel === 'maker:xai-oauth:login') {
+      xaiModelDiscovery.accountSignedOut();
+      mediaModelDiscovery.xaiAccountSignedOut();
+      xaiModelDiscovery.accountSignedIn();
+      mediaModelDiscovery.xaiAccountSignedIn();
     }
   };
   const api = {
@@ -398,9 +406,11 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         },
         store(id, value, assertCommit) {
           options.credentials.write(key(providerSecretStorageKey(id)), value, assertCommit);
+          if (id === 'openai-images') mediaModelDiscovery.credentialChanged();
         },
         remove(id, assertCommit) {
           options.credentials.remove(key(providerSecretStorageKey(id)), assertCommit);
+          if (id === 'openai-images') mediaModelDiscovery.credentialChanged();
         },
       };
     },

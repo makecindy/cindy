@@ -25,8 +25,8 @@ const log = createLogger('host-media-model-discovery');
 
 export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPorts) {
   const invalidation = createXaiAuthInvalidationHost(ports.grok);
-  const applyMedia = ports.applyMedia ?? setDiscoveredProviderMediaModels;
-  const setImagesKeyConfigured = ports.setImagesKeyConfigured ?? setOpenAiImagesApiKeyConfigured;
+  const applyMedia = ports.applyMedia ?? ((providerId, snapshot) => setDiscoveredProviderMediaModels(providerId, snapshot));
+  const setImagesKeyConfigured = ports.setImagesKeyConfigured ?? ((configured: boolean) => setOpenAiImagesApiKeyConfigured(configured));
   const activeScopes = { xai: new Set<CredentialsRotationScope>(), openai: new Set<CredentialsRotationScope>() };
   let closed = false;
   let openAiCredentialGeneration = 0;
@@ -72,6 +72,8 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
     applySnapshot: guardedApply('openai'),
   });
 
+  const unscopedOperation = (): CredentialsRotationScope => ({ signal: new AbortController().signal, assertBeforeCommit() {} });
+
   async function scoped(kind: 'xai' | 'openai', scope: CredentialsRotationScope, refresh: () => Promise<boolean>): Promise<() => boolean> {
     scope.assertBeforeCommit();
     activeScopes[kind].add(scope);
@@ -94,7 +96,15 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
       if (closed || !ports.isCurrent()) return;
       setImagesKeyConfigured(Boolean(imagesApiKey()));
       openai.clear();
-      if (imagesApiKey()) void openai.refresh().catch(() => false);
+      if (imagesApiKey()) void scoped('openai', unscopedOperation(), () => openai.refresh()).catch(() => undefined);
+    },
+    xaiAccountSignedOut() {
+      if (closed) return;
+      applyMedia('xai', null);
+    },
+    xaiAccountSignedIn() {
+      if (closed) return;
+      void scoped('xai', unscopedOperation(), () => xai.refresh()).catch(() => undefined);
     },
     close() {
       if (closed) return;
