@@ -549,7 +549,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       entry.promise = (async () => {
         const diskBeforeRead = latestDiskRef.current;
         const res = await fileBrowserApiFor(deviceId).readFile({ workdir, relPath, remoteHostId }).catch(() => null);
-        if (saveTargetRef.current !== target || latestDiskRef.current !== diskBeforeRead) {
+        const latest = latestDiskRef.current;
+        const diskChanged = latest !== diskBeforeRead && (latest === null || diskBeforeRead === null ||
+          latest.mtimeMs !== diskBeforeRead.mtimeMs || latest.content !== diskBeforeRead.content ||
+          latest.resolvedPath !== diskBeforeRead.resolvedPath);
+        if (saveTargetRef.current !== target || diskChanged) {
           clear();
           return false;
         }

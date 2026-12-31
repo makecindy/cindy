@@ -139,6 +139,9 @@ const advance = (ms: number) => act(async () => {
   await vi.advanceTimersByTimeAsync(ms);
 });
 
+const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+const realDelay = (ms: number) => new Promise<void>((resolve) => { realSetTimeout(resolve, ms); });
+
 async function openDraft(file: string, initial = 'original') {
   await writeDisk(file, initial);
   await writeDisk('other.txt', 'other');
@@ -745,17 +748,70 @@ describe('995 hidden file tab external-change save', () => {
     await hideTab();
 
     const { closing: secondClose } = await startCloseSave(tab.id);
-    await act(async () => {
-      slowWrite.release();
-      await Promise.all([firstClose, secondClose]);
+    const readsBefore = readCount();
+    readFile.mockImplementation(async ({ relPath }: { relPath: string }) => {
+      await realDelay(20);
+      return okText(relPath, readFileSync(filePath(relPath), 'utf8'), { mtimeMs: Date.now() });
     });
-    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(2));
+    slowWrite.release();
+    await Promise.all([firstClose, secondClose]);
+    await realDelay(100);
+    expect(readCount()).toBe(readsBefore + 1);
+    expect(writeFile).toHaveBeenCalledTimes(2);
     expect(writeFile.mock.calls[1][0]).toMatchObject({
       relPath: 'notes.txt',
       content: 'original my edit newer edit',
     });
     expect(await readDisk('notes.txt')).toBe('original my edit newer edit');
     expect(tabStillOpen(tab.id)).toBe(false);
+  });
+
+  it('writes the latest draft when an earlier foreground save is still writing', async () => {
+    const { tab } = await openDraft('notes.txt');
+    const slowWrite = deferNextWrite();
+    const { closing: firstClose } = await startCloseSave(tab.id);
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+
+    const editor = await waitForEditorText('original my edit');
+    await act(async () => {
+      editor.dispatch({ changes: { from: editor.state.doc.length, insert: ' newer edit' } });
+    });
+    await waitFor(() => expect(editor.state.doc.toString()).toBe('original my edit newer edit'));
+    await hideTab();
+
+    const { closing: secondClose } = await startCloseSave(tab.id);
+    const readsBefore = readCount();
+    readFile.mockImplementation(async ({ relPath }: { relPath: string }) => {
+      await realDelay(20);
+      return okText(relPath, readFileSync(filePath(relPath), 'utf8'), { mtimeMs: Date.now() });
+    });
+    slowWrite.release();
+    await Promise.all([firstClose, secondClose]);
+    await realDelay(100);
+    expect(readCount()).toBe(readsBefore + 1);
+    expect(writeFile).toHaveBeenCalledTimes(2);
+    expect(writeFile.mock.calls[1][0]).toMatchObject({
+      relPath: 'notes.txt',
+      content: 'original my edit newer edit',
+    });
+    expect(await readDisk('notes.txt')).toBe('original my edit newer edit');
+    expect(tabStillOpen(tab.id)).toBe(false);
+  });
+
+  it('blocks a hidden close Save when an external change has an older modification time', async () => {
+    const { tab, editor } = await openDraft('notes.txt');
+    await hideTab();
+    await writeDisk('notes.txt', 'restored older content');
+    readFile.mockImplementation(async ({ relPath }: { relPath: string }) =>
+      okText(relPath, 'restored older content', { mtimeMs: 1 }));
+
+    await closeAndChoose(tab.id, 'save');
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(await readDisk('notes.txt')).toBe('restored older content');
+    expect(tabStillOpen(tab.id)).toBe(true);
+    expect(editor.state.doc.toString()).toBe('original my edit');
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining(manualBlocked()));
+    expect(bodyText()).toContain(manualBlocked());
   });
 
   it('keeps a queued second save working after the first write fails', async () => {
