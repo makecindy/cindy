@@ -508,21 +508,37 @@ describe('Claude task wakes through maker:event', () => {
     expect(running()).toBe(false);
   });
 
-  it('consumes one wake per claimed segment, preserving usage and ignoring repeated starts', () => {
+  it('settles multiple completed tasks in one provider continuation', () => {
+    task('b', 'running');
+    finish(1);
+    task('a', 'completed');
+    task('b', 'completed');
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(2);
+
+    status({ providerInitiatedTurn: true });
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(0);
+    expect(running()).toBe(true);
+    finish();
+
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(0);
+    expect(running()).toBe(false);
+  });
+
+  it('consumes wakes from separate segments, preserving usage and ignoring repeated starts', () => {
     status({ tokenUsage: 42, costUsd: 1 });
     task('b', 'running');
     finish(1);
     task('a', 'failed');
-    task('b', 'completed');
     status();
     status({ providerInitiatedTurn: true }, { turnScope: 'background' });
     status({ providerInitiatedTurn: true }, { source: 'codex' });
-    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(2);
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(1);
     status({ providerInitiatedTurn: true });
     expect(makerChatStore.getSnapshot(sid)).toMatchObject({
-      pendingTaskWake: 1,
+      pendingTaskWake: 0,
       agentStatus: { tokenUsage: 42, costUsd: 1 },
     });
+    task('b', 'completed');
     status({ providerInitiatedTurn: true });
     expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(1);
     finish(2);

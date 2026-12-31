@@ -126,6 +126,12 @@ try {
 - 运行中途切换生效时机：通知在切换时即写入 stdin，不等当前 `session/prompt` 结束。支持轮中并发消费 stdin 通知的引擎自当前轮下一次工具调用起即生效（已派发执行中的调用不回溯中止）；仅在轮次间隙消费 stdin 通知的引擎由管道顺序保证最晚在下一轮 `session/prompt` 开始前生效。
 - 滚动兼容：新控制端或旧控制端收到 `acpSessionApproval` 不透明标记时按既有 `destination: "session"` 通用文案展示「本任务总是允许」，不虚报工具匹配粒度；旧执行端不发该标记与失效通知、仅发 `permissionScope: "once"` 或省略 `suggestions`；未实现 `_cindy/invalidateSessionPermissions` 的旧引擎按 JSON-RPC 2.0 / ACP `_` 前缀扩展通知规则直接忽略，无 RPC 错误；旧中转与移动端无需协议升级。
 
+## ACP 引擎请求空闲重启
+
+- 可选 ACP v1 扩展。宿主在 `initialize` 请求的 `_meta.cindy.runtimeRefresh` 追加 `{version:1}`，仅限由本机空闲回收管理的任务。只读审查、`hostToolsOnly` 与 `deviceHosted` 会话不声明，也不处理该请求。引擎无需在回包中声明。
+- 引擎以 JSON-RPC 通知 `_cindy/requestRuntimeRefresh`（`{sessionId}`，无回执）请求关闭当前进程。宿主只记在当前运行时上，每个进程一次；会话 ID 不符时忽略，会话打开期间到达的请求保留到打开完成。
+- 关闭复用插件引擎空闲回收的会话锁与守卫，并额外要求没有任何挂起的交互卡片，再以 `runtime-refresh` 且 `onlyIfIdle` 关闭。条件不满足时不报错、不强杀，等后续空闲扫描；关闭失败后退回普通空闲期限。未完成的 `/goal` 与 Orca 任务不走此路径。
+- 滚动兼容：旧引擎忽略能力字段；旧宿主不声明，引擎不得发送，误发时旧宿主也会忽略。不改 `ghost.json`、Device Link 载荷或数据库。
 
 ## 消息来源定位
 
