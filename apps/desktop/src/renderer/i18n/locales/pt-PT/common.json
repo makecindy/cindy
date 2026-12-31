@@ -15597,6 +15597,7 @@
     "rosterLoadFailed": "Não foi possível carregar os amigos",
     "rosterReload": "Recarregar amigos",
     "decisions": {
+      "label": "Decisões",
       "waiting_one": "{{count}} decisão à sua espera",
       "waiting_other": "{{count}} decisões à sua espera",
       "waiting_many": "{{count}} decisões à sua espera",
@@ -15634,6 +15635,8 @@
       "denied": "Não permitido",
       "answered": "Respondido: {{answer}}",
       "unconfirmed": "Entrega ainda não confirmada. Veja o resultado no tópico.",
+      "offlineUnconfirmed": "Esse computador está offline. A entrega ainda está por confirmar. Volte a ligá-lo antes de verificar o resultado no tópico original.",
+      "noLongerPending": "Este pedido já não está pendente.",
       "retry": "Não foi entregue. Pode tentar novamente.",
       "open": {
         "complex": "Isto tem de ser tratado no tópico original.",

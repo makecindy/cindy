@@ -15338,6 +15338,7 @@
     "rosterLoadFailed": "未能讀取同伴名冊",
     "rosterReload": "重讀同伴名冊",
     "decisions": {
+      "label": "待答之事",
       "waiting_other": "{{count}} 事待君決",
       "allDone": "諸事已決",
       "mainChat": "正談",
@@ -15371,6 +15372,8 @@
       "denied": "已拒",
       "answered": "已答：{{answer}}",
       "unconfirmed": "未知達否，往原題觀之。",
+      "offlineUnconfirmed": "彼機已離線，未知達否。俟其復連，再於原題核實。",
+      "noLongerPending": "此事已無需答覆。",
       "retry": "未達，可再點。",
       "open": {
         "complex": "此事須往原題處之。",

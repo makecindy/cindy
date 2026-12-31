@@ -15389,6 +15389,7 @@
     "rosterLoadFailed": "Tidak dapat membaca daftar rekan",
     "rosterReload": "Baca ulang rekan",
     "decisions": {
+      "label": "Keputusan",
       "waiting_other": "{{count}} menunggu keputusan Anda",
       "allDone": "Semua sudah diputuskan",
       "mainChat": "Obrolan utama",
@@ -15422,6 +15423,8 @@
       "denied": "Tidak diizinkan",
       "answered": "Dijawab: {{answer}}",
       "unconfirmed": "Belum dipastikan terkirim. Lihat hasilnya di topik.",
+      "offlineUnconfirmed": "Komputer itu sedang offline. Pengiriman belum terkonfirmasi. Sambungkan kembali komputer itu sebelum memeriksa hasilnya di topik awal.",
+      "noLongerPending": "Permintaan ini sudah tidak tertunda.",
       "retry": "Tidak terkirim. Anda bisa mencoba lagi.",
       "open": {
         "complex": "Ini harus ditangani di topik aslinya.",

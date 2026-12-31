@@ -15439,6 +15439,7 @@
     "rosterLoadFailed": "Freunde konnten nicht geladen werden",
     "rosterReload": "Freunde neu laden",
     "decisions": {
+      "label": "Entscheidungen",
       "waiting_one": "{{count}} wartet auf deine Entscheidung",
       "waiting_other": "{{count}} warten auf deine Entscheidung",
       "allDone": "Alles entschieden",
@@ -15474,6 +15475,8 @@
       "denied": "Nicht erlaubt",
       "answered": "Beantwortet: {{answer}}",
       "unconfirmed": "Zustellung noch nicht bestätigt. Sieh das Ergebnis im Thema nach.",
+      "offlineUnconfirmed": "Der Computer ist offline. Die Zustellung ist noch nicht bestätigt. Prüfe das Ergebnis im ursprünglichen Thema, sobald der Computer wieder verbunden ist.",
+      "noLongerPending": "Diese Anfrage ist nicht mehr offen.",
       "retry": "Nicht zugestellt. Du kannst es erneut versuchen.",
       "open": {
         "complex": "Das muss im ursprünglichen Thema erledigt werden.",
