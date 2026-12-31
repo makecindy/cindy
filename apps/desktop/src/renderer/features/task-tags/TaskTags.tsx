@@ -445,8 +445,9 @@ export function TaskTagEditor({ session, onClose }: { session: Session; onClose:
   useEffect(
     () => () => {
       for (const timer of clickTimer.current.values()) clearTimeout(timer);
+      clickTimer.current.clear();
     },
-    [],
+    [session.id, session.deviceLinkDeviceId],
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -502,6 +503,16 @@ export function TaskTagEditor({ session, onClose }: { session: Session; onClose:
       requestGeneration.current++;
     };
   }, [session.id, session.deviceLinkDeviceId, session.deviceLinkConnectionStatus, blocked]);
+  async function finishEditing() {
+    const pending = [...clickTimer.current.keys()];
+    for (const timer of clickTimer.current.values()) clearTimeout(timer);
+    clickTimer.current.clear();
+    for (const action of ['attach', 'detach'] as const) {
+      const tagIds = pending.filter((id) => selected.some((tag) => tag.id === id) === (action === 'detach'));
+      if (tagIds.length && !(await run({ action, sessionIds: [session.id], tagIds }))) return;
+    }
+    onClose();
+  }
   function closeEditor() {
     setPendingAttach(null);
     setFormOpen(false);
@@ -510,6 +521,7 @@ export function TaskTagEditor({ session, onClose }: { session: Session; onClose:
   }
   function edit(tag: TaskTag | null) {
     if (tag) clearTimeout(clickTimer.current.get(tag.id));
+    if (tag) clickTimer.current.delete(tag.id);
     setFormOpen(true);
     setEditing(tag);
     editName.current = tag ? tagName(tag, t) : '';
@@ -538,7 +550,7 @@ export function TaskTagEditor({ session, onClose }: { session: Session; onClose:
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open && !busy) void finishEditing();
       }}
     >
       <Dialog.Portal>
@@ -706,12 +718,15 @@ export function TaskTagEditor({ session, onClose }: { session: Session; onClose:
                     onDoubleClick={() => edit(tag)}
                     onClick={(event) => {
                       clearTimeout(clickTimer.current.get(tag.id));
-                      const toggle = () =>
+                      clickTimer.current.delete(tag.id);
+                      const toggle = () => {
+                        clickTimer.current.delete(tag.id);
                         void run({
                           action: selected.some((item) => item.id === tag.id) ? 'detach' : 'attach',
                           sessionIds: [session.id],
                           tagIds: [tag.id],
                         });
+                      };
                       if (event.detail === 0) toggle();
                       else if (event.detail === 1)
                         clickTimer.current.set(tag.id, setTimeout(toggle, 300));
@@ -943,7 +958,7 @@ export function TaskTagEditor({ session, onClose }: { session: Session; onClose:
           )}
           {!formOpen && (
             <div className="mt-3 flex shrink-0 justify-end">
-              <button className={primaryButton} disabled={busy} onClick={onClose}>
+              <button className={primaryButton} disabled={busy} onClick={finishEditing}>
                 {t('taskTags.done')}
               </button>
             </div>

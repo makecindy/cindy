@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { classifyAgentNetSharingError, createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
-import { DeviceLinkClient, SERVER_RETRY_MAX_WAIT_MS, parseSharedTaskPeer, parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
+import { DeviceLinkClient, SERVER_RETRY_MAX_WAIT_MS, parseSharedTaskPeer, parseProviderSharePeer, parseDeviceSharePeer, providerShareGuestPeer, providerShareHostPeer, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport, buildAgentNetSharingInvitation,
   isAgentNetDelegationExpired, isAgentNetGuestAuthRejection,
   parseAgentNetSharingInvitation,
@@ -37,8 +37,9 @@ import { directoryRetryDeadline, directoryThrottleMembershipOf, recordDirectoryR
 import { agentNetSelectionKey, supportsPrivateAgentNetSharing } from './agentNetRuntime.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createSharedTaskJournal } from '../localDb/sharedTasks.js';
-import { agentNetMediaBinding, agentNetSharingSubject } from '@cindy/agent-net-protocol';
+import { agentNetMediaBinding, agentNetSharingSubject, delegationPrincipalMatches, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
+import { captureDeviceShareAccess, confirmDeviceShareRevocation, readDeviceShareSource } from './deviceShareManagementCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindLinkedProviderShares, ensureLinkedProviderShares, linkedProviderShareRouteViews,
   linkedProviderShareSessionSocket, stopLinkedProviderShares } from './agentNetLinkedShares.js';
@@ -50,6 +51,7 @@ import {
 import { createLogger } from '../logger.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { wakeProviderShareDelegationRechecks } from './providerShareDelegationChecks.js';
+import { providerShareSource, shareSourceConfirmed, type ProviderShareSourceList } from './providerShareSourceCore.js';
 
 const providerListLog = createLogger('provider-share:authority');
 const SHARING_4XX_BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000] as const;
@@ -275,10 +277,12 @@ const providerListKey = (received: boolean, route?: AgentNetSharingRoute | null)
 let retiredVia: { client: RoutedDeviceLinkClient; via: Map<string, 'blocked'> } | null = null;
 function sessionRoute(peer: string): import('@cindy/agent-net').AgentNetAppSocket | 'primary' | null {
   const task = parseSharedTaskPeer(peer), provider = task ? null : parseProviderSharePeer(peer);
-  if (!task && !provider) return null;
-  const key = task ? keyOf('shared-task', task.sharedTaskId) : keyOf('provider-share', provider!.shareId);
+  const device = task || provider ? null : parseDeviceSharePeer(peer);
+  if (!task && !provider && !device) return null;
+  const key = device ? keyOf('device-share', device.shareId) : task ? keyOf('shared-task', task.sharedTaskId) : keyOf('provider-share', provider!.shareId);
   const via = binding ? binding.via.get(key) : retiredVia?.via.get(key);
   if (via === undefined) {
+    if (device) return null;
     const linked = provider && binding ? linkedProviderShareSessionSocket(peer) : undefined;
     return linked === undefined ? 'primary' : linked;
   }
@@ -975,6 +979,7 @@ function privateSubject(state: Session, route: AgentNetSharingRoute): string {
 }
 function assertPrivateGuest(route: AgentNetSharingRoute): void {
   if (route.v !== 3 || !hostClient({ ...route, memberId: undefined, guest: undefined })) return;
+  if (route.kind === 'device-share') throw new Error('DEVICE_SHARE_SELF_JOIN');
   if (route.kind === 'shared-task') throwIpcError('SHARED_TASK_SELF_JOIN', 'Use existing same-account device control');
   throwIpcError('PROVIDER_SHARE_SELF', 'This provider belongs to your own account');
 }
@@ -2011,30 +2016,25 @@ function providerListOrigins(state: Session, received: boolean, selected: AgentN
   }
   return origins;
 }
-function providerShareSource(route: AgentNetSharingRoute | null): string {
-  if (!route) return JSON.stringify(['legacy', getActiveAuthRealm()]);
-  return JSON.stringify([route.v, route.networkId, route.rootPublicKey, ...(route.networkId.startsWith('private:') ? [] : [route.region])]);
-}
 export function ownedProviderShareSource(shareId: string): string {
-  return providerShareSource(agentNetSharingRoute('provider-share', shareId));
+  return providerShareSource(agentNetSharingRoute('provider-share', shareId), getActiveAuthRealm());
 }
 export function newProviderShareSource(): string {
-  return providerShareSource(selectedAgentNetSharingRoute('provider-share'));
+  return providerShareSource(selectedAgentNetSharingRoute('provider-share'), getActiveAuthRealm());
 }
 export function legacyProviderShareSource(): string {
-  return providerShareSource(null);
+  return providerShareSource(null, getActiveAuthRealm());
 }
-function reachableProviderShareLists(): { source: string; key: string }[] {
+function reachableProviderShareLists(): ProviderShareSourceList[] {
   const selected = selectedAgentNetSharingRoute('provider-share');
   const routes = [...providerListOrigins(owner(), false, selected).values(), ...(agentNetAllowsLegacy() ? [null] : [])];
-  return routes.map(route => ({ source: providerShareSource(route), key: providerListKey(false, route) }));
+  return routes.map(route => ({ source: providerShareSource(route, getActiveAuthRealm()), key: providerListKey(false, route) }));
 }
 export function reachableProviderShareSources(): string[] {
   return [...new Set(reachableProviderShareLists().map(list => list.source))];
 }
 export function providerShareSourceConfirmed(source: string, confirmed: (listKey: string) => boolean): boolean {
-  const lists = reachableProviderShareLists().filter(list => list.source === source);
-  return lists.length > 0 && lists.every(list => confirmed(list.key));
+  return shareSourceConfirmed(reachableProviderShareLists(), source, confirmed);
 }
 function poolPinPayload(shareId: string, memberId: string,
   source: Pick<PoolTarget, 'networkId' | 'rootPublicKey' | 'hostDeviceId'>, providerId: string) {
@@ -2489,6 +2489,188 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     ...(authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained] } : {}),
     ...(hasUnavailableSources ? { retryAfterMs } : {}) };
 }
+export interface AgentNetDeviceShare {
+  shareId: string;
+  hostDeviceId: string;
+  deviceName: string;
+  expiresAt?: number;
+  memberId?: string;
+  memberVersion?: number;
+  guestSubject?: string;
+}
+
+type JoinedDeviceShare = AgentNetDeviceShare & Required<Pick<AgentNetDeviceShare, 'memberId' | 'memberVersion' | 'guestSubject'>>;
+const deviceSharesPath = '/api/device-link/device-shares';
+function checkedDeviceShare(value: AgentNetDeviceShare): AgentNetDeviceShare {
+  const id = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
+  if (!value || !id(value.shareId) || !id(value.hostDeviceId) || typeof value.deviceName !== 'string'
+    || !value.deviceName.trim() || value.deviceName.length > 128 || /[\u0000-\u001f\u007f]/u.test(value.deviceName))
+    throw new Error('INVALID_DEVICE_SHARE');
+  const { shareId, hostDeviceId, deviceName, expiresAt, memberId, memberVersion, guestSubject } = value;
+  if (expiresAt !== undefined && Number.isSafeInteger(expiresAt) && expiresAt > 0 && memberId === undefined
+    && memberVersion === undefined && guestSubject === undefined) return { shareId, hostDeviceId, deviceName, expiresAt };
+  if (expiresAt === undefined && id(memberId) && typeof guestSubject === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/.test(guestSubject)
+    && Number.isSafeInteger(memberVersion) && memberVersion! > 0) return { shareId, hostDeviceId, deviceName, memberId, memberVersion, guestSubject };
+  throw new Error('INVALID_DEVICE_SHARE');
+}
+
+export async function createAgentNetDeviceShare(deviceName: string) {
+  const origin = selectedAgentNetSharingRoute('device-share');
+  if (!origin) throw new Error('AGENT_NET_UNAVAILABLE');
+  const state = owner();
+  const created = await business(state, origin).request<AgentNetDeviceShare & { invitation: string }>(
+    deviceSharesPath, { method: 'POST', body: { deviceName } });
+  state.guard();
+  const row = checkedDeviceShare(created);
+  if (row.hostDeviceId !== origin.hostDeviceId || !row.expiresAt) throw new Error('INVALID_DEVICE_SHARE');
+  const route = resourceRoute(origin, 'device-share', row.shareId, row.hostDeviceId);
+  const invitation = buildAgentNetSharingInvitation(publicReceipt(route, created.invitation), route.server);
+  remember(state, route);
+  return { ...row, expiresAt: row.expiresAt, invitation };
+}
+
+export async function joinAgentNetDeviceShare(input: string): Promise<JoinedDeviceShare> {
+  const parsed = agentNetSharingInvitationRoute(input, 'device-share');
+  if (!parsed) throw new Error('INVALID_DEVICE_SHARE_INVITATION');
+  const { route, invitation } = parsed;
+  const state = owner();
+  const row = checkedDeviceShare(await business(state, route).request<AgentNetDeviceShare>(
+    deviceSharesPath + '/join', { method: 'POST', body: { invitation } }));
+  state.guard();
+  if (row.shareId !== route.resourceId || row.hostDeviceId !== route.hostDeviceId || !row.memberId || !row.memberVersion
+    || !row.guestSubject || row.guestSubject !== deviceShareSubject(state, route)) throw new Error('INVALID_DEVICE_SHARE_ADMISSION');
+  rememberAgentNetSharingGuest(route, row.memberId, { clearLocalPark: true });
+  return { ...row, memberId: row.memberId, memberVersion: row.memberVersion, guestSubject: row.guestSubject };
+}
+
+function deviceShareSubject(state: Session, route: AgentNetSharingRoute) {
+  return route.v === 3 ? privateSubject(state, { ...route, guest: true })
+    : agentNetSharingSubject(getCurrentUserId()!, getActiveAuthRealm(), route.region);
+}
+
+const deviceShareReads = new WeakMap<Session, Map<string, Promise<AgentNetDeviceShare[]>>>();
+function readDeviceShares(state: Session, origin: AgentNetSharingRoute, received: boolean, fresh = false): Promise<AgentNetDeviceShare[]> {
+  const key = JSON.stringify([received, listIdentityKey(origin)]);
+  const reads = deviceShareReads.get(state) ?? new Map<string, Promise<AgentNetDeviceShare[]>>();
+  deviceShareReads.set(state, reads);
+  const current = reads.get(key);
+  if (current && !fresh) return current;
+  const read = business(state, origin).request<{ shares: AgentNetDeviceShare[] }>(
+    deviceSharesPath + (received ? '/received' : ''), { method: 'GET', signal: AbortSignal.timeout(12_000) })
+    .then(value => {
+      state.guard();
+      if (!Array.isArray(value?.shares) || value.shares.length > 256) throw new Error('INVALID_DEVICE_SHARES');
+      const rows = value.shares.map(checkedDeviceShare);
+      if (new Set(rows.map(s => s.shareId)).size !== rows.length || rows.some(row => received
+        ? !row.memberId || row.guestSubject !== deviceShareSubject(state, origin)
+        : row.hostDeviceId !== origin.hostDeviceId)) throw new Error('INVALID_DEVICE_SHARES');
+      return rows;
+    }).finally(() => { if (reads.get(key) === read) reads.delete(key); });
+  reads.set(key, read);
+  return read;
+}
+
+export async function listAgentNetDeviceShares(received: boolean): Promise<AgentNetDeviceShare[]> {
+  const state = owner();
+  const known = state.vault.routes.filter(r => r.kind === 'device-share' && !r.retired && !!r.memberId === received);
+  const sources = new Map<string, AgentNetSharingRoute>();
+  for (const route of known) sources.set(listIdentityKey(route), route);
+  const result: AgentNetDeviceShare[] = [];
+  const origins = [...sources.values()];
+  let available = 0;
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(4, origins.length) }, async () => {
+    while (cursor < origins.length) {
+      const origin = origins[cursor++];
+      const rows = await readDeviceShareSource(() => readDeviceShares(state, origin, received), state.guard);
+      state.guard();
+      if (!rows) continue;
+      available++;
+      for (const row of rows) {
+        const old = agentNetSharingRoute('device-share', row.shareId);
+        if (old?.retired || old && (listIdentityKey(old) !== listIdentityKey(origin) || old.hostDeviceId !== row.hostDeviceId
+          || !!old.memberId !== received || received && old.memberId !== row.memberId)) continue;
+        const route = resourceRoute(origin, 'device-share', row.shareId, row.hostDeviceId);
+        if (!old) {
+          if (received) rememberAgentNetSharingGuest(route, row.memberId);
+          else remember(state, route);
+        }
+        result.push(row);
+      }
+      for (const route of known) {
+        if (listIdentityKey(route) !== listIdentityKey(origin) || rows.some(row => row.shareId === route.resourceId)
+          || agentNetSharingRoute('device-share', route.resourceId) !== route) continue;
+        remember(state, { ...route, retired: true });
+      }
+    }
+  }));
+  state.guard();
+  if (origins.length && !available) throw new Error('DEVICE_SHARE_UNAVAILABLE');
+  return result;
+}
+
+export async function revokeAgentNetDeviceShare(shareId: string): Promise<void> {
+  const state = owner(), route = agentNetSharingRoute('device-share', shareId);
+  if (!route || route.guest || route.memberId || route.hostDeviceId !== getDeviceId()) throw new Error('DEVICE_SHARE_NOT_OWNED');
+  await confirmDeviceShareRevocation(
+    () => business(state, route).request(deviceSharesPath + '/' + encodeURIComponent(shareId) + '/revoke', { method: 'POST', body: {} }),
+    state.guard,
+    async () => !(await readDeviceShares(state, route, false, true)).some(row => row.shareId === shareId),
+  );
+  state.guard();
+  if (!route.retired && agentNetSharingRoute('device-share', shareId) === route) remember(state, { ...route, retired: true });
+}
+
+export async function authorizeAgentNetDeviceShare(request: DelegationRequest): Promise<boolean> {
+  if (request.kind !== 'device-share' || !request.scope) return false;
+  const enabled = captureDeviceShareAccess(readDeviceLinkSettings);
+  if (!enabled()) return false;
+  const state = owner(), route = agentNetSharingRoute('device-share', request.resourceId);
+  if (!route || route.retired || route.guest || route.memberId || route.networkId !== request.networkId
+    || route.hostDeviceId !== request.hostDeviceId || request.hostDeviceId !== getDeviceId()) return false;
+  const rows = await readDeviceShares(state, route, false);
+  state.guard();
+  return enabled() && agentNetSharingRoute('device-share', request.resourceId) === route && rows.some(row =>
+    row.shareId === route.resourceId && row.hostDeviceId === route.hostDeviceId && row.memberId === request.scope.memberId
+    && row.memberVersion === request.scope.memberVersion && row.guestSubject === request.scope.guestSubject);
+}
+
+function deviceShareGrant(peer: string, role: 'guest' | 'host') {
+  try {
+    const remote = parseDeviceSharePeer(peer);
+    if (!remote || remote.role !== role || !binding || !readDeviceLinkSettings().agentNetEnabled) return null;
+    const state = binding.session;
+    state.guard();
+    const route = agentNetSharingRoute('device-share', remote.shareId);
+    if (!route || route.retired || !!route.memberId !== (role === 'host')) return null;
+    const socket = sessionRoute(peer);
+    const target = socket === 'primary' ? currentAgentNetScopedTarget(peer) : socket?.scopedPeerTarget(peer);
+    const grant = target?.delegation;
+    if (!grant?.scope || grant.kind !== 'device-share' || grant.executors !== undefined || grant.networkId !== route.networkId
+      || grant.resourceId !== route.resourceId || grant.hostDeviceId !== route.hostDeviceId || grant.expiresAt <= Date.now()
+      || (remote.role === 'guest' ? grant.hostDeviceId !== getDeviceId() || grant.scope.memberId !== remote.memberId
+        || grant.guestDeviceId !== remote.deviceId : grant.hostDeviceId !== remote.deviceId || grant.scope.memberId !== route.memberId
+        || grant.scope.guestSubject !== deviceShareSubject(state, route))
+      || !verifyDelegation(route.rootPublicKey, grant)) return null;
+    return { grant, scope: grant.scope };
+  } catch { return null; }
+}
+
+function captureDeviceShare(peer: string, role: 'guest' | 'host') {
+  const enabled = role === 'guest' ? captureDeviceShareAccess(readDeviceLinkSettings) : null;
+  if (enabled && !enabled()) return null;
+  const captured = deviceShareGrant(peer, role);
+  if (!captured) return null;
+  const { grant, scope } = captured;
+  return { ...scope, shareId: grant.resourceId, deviceId: role === 'guest' ? grant.guestDeviceId : grant.hostDeviceId,
+    isCurrent: () => {
+      const live = deviceShareGrant(peer, role);
+      return !!live && (!enabled || enabled()) && delegationPrincipalMatches(grant, live.grant);
+    } };
+}
+export function captureAgentNetDeviceShareGuest(peer: string) { return captureDeviceShare(peer, 'guest'); }
+export function captureAgentNetDeviceShareHost(peer: string) { return captureDeviceShare(peer, 'host'); }
+
 export async function joinAgentNetSharedTask(input: string, displayName: string): Promise<Awaited<ReturnType<SharedTaskApi['join']>> | null> {
   const parsed = parseAgentNetSharingInvitation(input, 'shared-task'); if (!parsed) return null;
   const state = owner(), { invitation, ...receipt } = parsed.receipt;
@@ -2719,7 +2901,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
             if (control.parked) {
               throw Object.assign(new AgentNetSharingError(control.lastStatus, control.lastCode, now + SHARING_4XX_BACKOFF_MS[SHARING_4XX_BACKOFF_MS.length - 1]), { quietBackoff: true });
             }
-            const retryAt = route.kind === 'shared-task' ? Math.max(control.retryAt, control.serverRetryAt) : control.retryAt;
+            const retryAt = route.kind === 'provider-share' ? control.retryAt : Math.max(control.retryAt, control.serverRetryAt);
             if (retryAt > now) {
               throw Object.assign(new AgentNetSharingError(control.lastStatus, control.lastCode, retryAt), { quietBackoff: true });
             }

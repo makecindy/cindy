@@ -149,6 +149,24 @@ test('an unreadable vault falls back to the server list for received shares but 
   assert.deepEqual((await allowed.list(true)).shares.map(share => share.shareId), ['legacy'], 'the fallback follows the Agent-Net legacy switch');
 });
 
+test('unreadable server lists retain only confirmed shares and back off until a fresh empty list', async () => {
+  for (const isReceived of [false, true]) {
+    const { list, setLegacy } = setup();
+    setLegacy({ shares: [isReceived ? received('a') : owned('a')] });
+    await list(isReceived);
+    for (const delay of [5_000, 10_000]) {
+      setLegacy(Promise.reject(Object.assign(new Error('empty'), { statusCode: 200, code: 'EMPTY_RESPONSE' })));
+      const partial = await list(isReceived);
+      assert.deepEqual([partial.authorityIncomplete, partial.retainedShareIds, partial.retryAfterMs, partial.unavailableShareIds],
+        [true, ['a'], delay, []]);
+    }
+    setLegacy({ shares: [] });
+    const fresh = await list(isReceived);
+    assert.deepEqual(fresh.shares, []);
+    assert.equal(fresh.authorityIncomplete, undefined);
+  }
+});
+
 test('a relay that times out keeps its last confirmed rows as retained and asks for a retry', async () => {
   const { fake, list } = setup({ services: [origin('https://relay-a.test')] });
   fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));

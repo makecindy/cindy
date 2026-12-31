@@ -163,6 +163,7 @@ import {
   type HoldToTalkHybridDriver,
 } from '@/session/useComposerHoldToTalk';
 import { useComposerImageExpansion } from '@/session/useComposerImageExpansion';
+import { KeyboardSpacer } from '@/session/chatKeyboardFollow';
 import { DockKeyboardBottomSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { composerGeometry } from '@/session/composerGeometry';
@@ -542,7 +543,7 @@ import {
   useHostModelGroupsState,
   watchMissingHostModelGroup,
 } from '@/session/hostModelGroups';
-import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
+import { implicitMobileSourceRouteSelection, matchingMobileAttachedSourceRouteId } from '@/session/sourceRouteProviders';
 import {
   findPluginEngine,
   pluginEngineModelName,
@@ -607,6 +608,7 @@ import { MobileModelIconMark } from '@/session/MobileProviderMark';
 import { draftModelMemoryFor } from '@/session/draftModelMemory';
 import { mergedModelMemory, rememberModelChoice, routeContainsModel, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
+import { codexEffortDescription } from '@/session/modelQuickConfig';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
 import { restoredRemoteAgentUnusable as restoredRemoteAgentUnusableCheck } from '@/session/remoteAgentCatalogs';
@@ -1078,9 +1080,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     : null;
   const activeAttachedSourceRouteId = useMemo(
     () => (attachedSourceRouteChoice && attachedSourceRouteChoice.controlledDeviceId === selectedDeviceId
-      ? hostModelGroupsPayload?.expandedRoutes.find((route) => route.id === attachedSourceRouteChoice.id)?.id ?? null
+      ? matchingMobileAttachedSourceRouteId(
+          hostModelGroupsPayload,
+          attachedSourceRouteChoice.id,
+          {
+            agent: pluginEnginePick ? 'acp' : (remoteAgentPick?.agentKind ?? draft.agentKind),
+            providerId: pluginEnginePick ? pluginEnginePick.providerId : (remoteAgentPick ?? draft).providerId,
+            modelId: pluginEnginePick ? pluginEnginePick.model : (remoteAgentPick ?? draft).model,
+            agentDeviceId: pluginEnginePick ? (pluginEnginePick.agentDeviceId ?? null) : (remoteAgentPick?.deviceId ?? null),
+          },
+        )
       : null),
-    [attachedSourceRouteChoice, hostModelGroupsPayload, selectedDeviceId],
+    [attachedSourceRouteChoice, hostModelGroupsPayload, selectedDeviceId, pluginEnginePick, remoteAgentPick, draft.agentKind, draft.providerId, draft.model],
   );
   const activeImplicitSourceRouteId = useMemo(
     () => (!effectiveModelGroupId && !activeAttachedSourceRouteId && !sourcePinned
@@ -3536,6 +3547,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         efforts,
         effort: resolvedEffort,
         labelOf,
+        descriptionOf: (level) => codexEffortDescription(t, remoteAgentPick.agentKind, efforts, level, { topTiersOnly: true }),
         onEffortChange: (next) => updateRemotePick({ effort: next }),
         speed: canFast
           ? {
@@ -3565,6 +3577,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       efforts,
       effort: resolvedEffort,
       labelOf,
+      descriptionOf: (level) => codexEffortDescription(t, draft.agentKind, efforts, level, { topTiersOnly: true }),
       onEffortChange: changeSelectedEffort,
       speed: canFast
         ? {
@@ -6989,7 +7002,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       <ComposerKeyboardAvoidingView
         keyboard={keyboardState}
         bottomInset={safeAreaInsets.bottom}
-        enabled={!composerDock.enabled}
+        enabled={!composerDock.enabled && Platform.OS !== 'android'}
         behavior={keyboardAvoidingBehaviorForPlatform(
           Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web',
         )}
@@ -7557,7 +7570,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             </View>
           {composerDock.enabled ? (
             <DockKeyboardBottomSpacer active={pluginScreenFocused} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap} />
-          ) : null}
+          ) : <KeyboardSpacer active={pluginScreenFocused} bottomInset={safeAreaInsets.bottom} />}
           {!nativeSelectionSheet && workspacePickerOpen && workspacePickerFrame ? (
             <View style={[styles.workspacePickerPanel, workspacePickerFrame]} testID="newSession.workspacePickerPanel">
               <ScrollView

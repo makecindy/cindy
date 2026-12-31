@@ -41,6 +41,21 @@ import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdent
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
+const DEFINITIVE_CREATE_FAILURE_CODES = new Set([
+  'INVALID_PARAMS',
+  'PRECONDITION_FAILED',
+  'NOT_FOUND',
+  'PERMISSION_DENIED',
+  'FORBIDDEN',
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+  'NOT_SUPPORTED',
+  'MODEL_VISIBILITY_NOT_READY',
+  'MODEL_SELECTION_UNAVAILABLE',
+  'PAYLOAD_TOO_LARGE',
+]);
+
 const taskView = { focusContext:[], focusClientId:'', goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, taskItem: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const sortHomeDevices = rows => rows.slice().sort((a, b) =>
@@ -1120,10 +1135,12 @@ export class Workspace {
     const response = await client.invoke(host, { channel, args }, timeout, { beforeDispatch: guard });
     guard();
     if (!response.ok) {
-      const inner = /^\[(NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT|MODEL_VISIBILITY_NOT_READY)\]/.exec(response.error.message || '');
+      const inner = /^\[(INVALID_PARAMS|NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|NOT_SUPPORTED|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT|MODEL_VISIBILITY_NOT_READY|MODEL_SELECTION_UNAVAILABLE)\](?:\s+(.*))?/.exec(response.error.message || '');
       const code = response.error.code === 'IPC_ERROR' && inner ? inner[1] : response.error.code;
+      const detail = (response.error.code === 'IPC_ERROR' && inner ? inner[2] || '' : response.error.message || '').trim();
       const error = new Error('电脑请求失败（' + code + '）');
       error.code = code;
+      if (detail) error.remoteDetail = detail;
       if (channel === 'maker:input:move' && code === 'PRECONDITION_FAILED' && isQueueMoveAnchorStaleError(response.error.message)) {
         error.queueMoveAnchorStale = true;
       }
@@ -1277,6 +1294,7 @@ export class Workspace {
     this.companion = null;
     this.botSession = false;
     this.newDraft = null;
+    this.newPermissionRequest = null;
     this.historyOrigin = undefined;
     this.localMedia.clear();
     for (const asset of this.pictureAssets.values()) asset.dispose().catch(() => {});
@@ -2107,6 +2125,7 @@ export class Workspace {
     if (!draft || !this.state.linked) return;
     const request = {};
     this.newDefaultsRequest = request;
+    this.newPermissionRequest = null;
     const current = () => this.newDraft === draft && this.newDefaultsRequest === request && this.version === version;
     if (!draft.hydrated) await this.restoreNewDraft();
     if (!current()) return;
@@ -2125,7 +2144,8 @@ export class Workspace {
     }
     if (!current()) return;
     if (!legacyPicker && !Array.isArray(directory?.providers)) throw new Error('模型目录暂不可用，请重试');
-    for (const field of ['model', 'provider', 'effort', 'fastMode', 'permission', 'agentDeviceId', 'modelGroupId', 'modelGroupName']) delete draft[field];
+    for (const field of ['model', 'provider', 'effort', 'fastMode', 'permission', 'permissionAgent', 'agentDeviceId', 'modelGroupId', 'modelGroupName']) delete draft[field];
+    draft.permissionAgent = this.newDefaultsAgent(agent);
     this.preferenceList = null;
     this.pickerSnapshot = undefined;
     this.pickerContext = undefined;
@@ -2664,15 +2684,19 @@ export class Workspace {
         else this.pickerContext.engineOverrides[overrideKey] = nextAgent;
         await this.writePickerPrefs({ presets: this.pickerContext.presets, engineOverrides: this.pickerContext.engineOverrides });
       }
+      let refreshPermission = null;
       if (this.isOptionSelected(option)) {
         if (this.newDraft) {
+          const prevDefaultsAgent = this.newDefaultsAgent(this.state.modelGroupId ? '' : this.state.agent);
           Object.assign(this.newDraft, { agent: nextAgent, model: nextModel, provider: option.provider || this.state.provider, effort: nextEffort, fastMode: nextFast });
           this.show({ agent: nextAgent, model: nextModel, effort: nextEffort, fastMode: nextFast });
+          refreshPermission = () => this.refreshNewPermission(nextAgent, prevDefaultsAgent, list.v);
         } else if (nextAgent !== this.state.agent || (normalizeAgent(this.taskRow?.agentKind) && nextAgent !== normalizeAgent(this.taskRow?.agentKind))) {
           await this.switchSessionAgent(this.state.task, nextAgent, nextModel, option.provider || null, nextEffort || null, nextFast, option.remoteDeviceId, list.v);
         }
       }
       if (this.pickerContext) this.rebuildUnifiedPicker();
+      if (refreshPermission) await refreshPermission();
       return { ...settings, agent: nextAgent, effort: nextEffort, fastMode: nextFast };
     }
     const effort = change.effort !== undefined;
@@ -2753,10 +2777,13 @@ export class Workspace {
       }
       await this.writePickerPrefs({ presets: ctx.presets, engineOverrides: ctx.engineOverrides });
     }
+    let refreshPermission = null;
     if (this.isOptionSelected(option)) {
       if (this.newDraft) {
+        const prevDefaultsAgent = this.newDefaultsAgent(this.state.modelGroupId ? '' : this.state.agent);
         Object.assign(this.newDraft, { agent: recAgent, model: recModel, effort: recEffort, fastMode: recFast });
         this.show({ agent: recAgent, model: recModel, effort: recEffort, fastMode: recFast });
+        refreshPermission = () => this.refreshNewPermission(option.kind === 'group' ? '' : recAgent, prevDefaultsAgent, list.v);
       } else if (option.kind !== 'group' && recAgent && (recAgent !== this.state.agent || (normalizeAgent(this.taskRow?.agentKind) && recAgent !== normalizeAgent(this.taskRow?.agentKind)))) {
         await this.switchSessionAgent(this.state.task, recAgent, recModel, option.provider || null, recEffort || null, recFast, option.remoteDeviceId, list.v);
       } else {
@@ -2772,6 +2799,7 @@ export class Workspace {
       }
     }
     const snapshot = ctx ? this.rebuildUnifiedPicker() : null;
+    if (refreshPermission) await refreshPermission();
     const nextOption = snapshot?.options.find(o => o.provider === option.provider && o.model === recModel) || option;
     const nextSettings = await this.modelSettings(nextOption.id, false);
     return { settings: nextSettings, snapshot, optionId: nextOption.id };
@@ -2914,6 +2942,27 @@ export class Workspace {
     return nextRow;
   }
 
+  newDefaultsAgent(agent) {
+    return agent && agent !== 'acp' ? agent : 'codex';
+  }
+
+  async refreshNewPermission(agent, prevDefaultsAgent, version = this.version) {
+    const draft = this.newDraft;
+    if (!draft || draft.permission) return;
+    const nextDefaultsAgent = this.newDefaultsAgent(agent);
+    const currentDefaultsAgent = draft.permissionAgent ?? prevDefaultsAgent;
+    if (nextDefaultsAgent === currentDefaultsAgent) {
+      this.newPermissionRequest = null;
+      return;
+    }
+    const request = {};
+    this.newPermissionRequest = request;
+    const defaults = await this.invoke('maker:get-new-maker-defaults', [nextDefaultsAgent], version);
+    if (this.newDraft !== draft || this.version !== version || draft.permission || this.newPermissionRequest !== request) return;
+    draft.permissionAgent = nextDefaultsAgent;
+    this.show({ permission: permissionModeOrAsk(defaults?.permissionMode) });
+  }
+
   async applyPreference(kind, value) {
     const list = this.preferenceList, option = this.preferenceOption(kind, value, list);
     const v = list.v, task = this.state.task;
@@ -2923,18 +2972,22 @@ export class Workspace {
     this.preferenceOption(kind, value, list);
     if (this.newDraft) {
       if (kind === 'model') {
+        const prevDefaultsAgent = this.newDefaultsAgent(this.state.modelGroupId ? '' : this.state.agent);
         if (option.kind === 'group') {
           const patch = { model: option.model, provider: MODEL_GROUPS_FILTER_ID, modelGroupId: option.modelGroupId, modelGroupName: option.title, agentDeviceId: '', effort: settings.effort, fastMode: false };
           Object.assign(this.newDraft, patch);
           this.show(patch);
+          await this.refreshNewPermission('', prevDefaultsAgent, v);
         } else {
           const provider = option.provider || option.runtimeProvider || '';
           const targetAgent = option.agent || this.state.agent;
           const patch = { agent: targetAgent, model: option.model, provider, agentDeviceId: option.remoteDeviceId || '', modelGroupId: '', modelGroupName: '', effort: settings.effort, fastMode: settings.fastMode };
           Object.assign(this.newDraft, patch);
           this.show(patch);
+          await this.refreshNewPermission(targetAgent, prevDefaultsAgent, v);
         }
       } else {
+        this.newPermissionRequest = null;
         this.newDraft.permission = value;
         this.show({ permission: value });
       }
@@ -3111,14 +3164,29 @@ export class Workspace {
       intent = { id: util.generateRandomUUID(true), title, project, firstText, engine, attachments, options, draftOnly };
       await this.cache.write(key, intent);
     }
-    const sameInput = !!intent.draftOnly === draftOnly && (intent.firstText || '') === firstText && (intent.project || '') === project && (intent.title || '') === title && (intent.engine || '') === engine &&
+    let sameInput = !!intent.draftOnly === draftOnly && (intent.firstText || '') === firstText && (intent.project || '') === project && (intent.title || '') === title && (intent.engine || '') === engine &&
       JSON.stringify((intent.attachments || []).map(a => a.id)) === JSON.stringify(attachments.map(a => a.id)) &&
       JSON.stringify(intent.options || {}) === JSON.stringify(options);
     const existing = await this.invoke('local-db:sessions:get-many', [[intent.id]], version);
     const row = existing.find(r => r.id === intent.id);
+    if (!row && !sameInput && intent.failed && !intent.uncertain && !intent.treeRequest && !intent.treePath) {
+      intent = { id: intent.id, title, project, firstText, engine, attachments, options, draftOnly };
+      await this.cache.write(key, intent);
+      this.guard(version);
+      sameInput = true;
+    }
     if (!row) {
+      const markCreateFailed = async () => {
+        if (intent.uncertain || intent.treeRequest || intent.treePath) return;
+        intent.failed = true;
+        await this.cache.write(key, intent);
+        this.guard(version);
+      };
       const requested = intent.engine || intent.options?.agent || '';
-      if (requested && requested !== 'acp' && !intent.options?.modelGroupId && !(await this.engines()).includes(requested)) throw new Error('所选引擎在当前电脑上不可用');
+      if (requested && requested !== 'acp' && !intent.options?.modelGroupId && !(await this.engines()).includes(requested)) {
+        await markCreateFailed();
+        throw new Error('所选引擎在当前电脑上不可用');
+      }
       let defaults = await this.invoke('maker:get-new-maker-defaults', [requested && requested !== 'acp' ? requested : 'codex'], version);
       let agentKind = requested || defaults.selectedAgentKind;
       let model = intent.options?.model || defaults.model;
@@ -3143,12 +3211,18 @@ export class Workspace {
         if (!agentKind) {
           const available = await this.invoke('maker:list-available-agents', [], version);
           agentKind = available.find(agent => ['codex','claude-code','pi'].includes(agent));
-          if (!agentKind) throw new Error('电脑上没有可用于新任务的引擎');
+          if (!agentKind) {
+            await markCreateFailed();
+            throw new Error('电脑上没有可用于新任务的引擎');
+          }
         }
         if (!requested && agentKind !== 'codex') defaults = await this.invoke('maker:get-new-maker-defaults', [agentKind], version);
         model = intent.options?.model || defaults.model;
         providerId = (intent.options?.model ? intent.options.provider : defaults.providerId) || undefined;
-        if (!model) throw new Error('请先在这台电脑上选择新任务的默认模型');
+        if (!model) {
+          await markCreateFailed();
+          throw new Error('请先在这台电脑上选择新任务的默认模型');
+        }
         const defaultModel = model === defaults.model && (!intent.options?.model || (intent.options.provider || '') === (defaults.providerId || ''));
         if (intent.options?.provider && agentKind !== 'acp' && !agentDeviceId && !await this.canCreateWithModel(agentKind, intent.options.provider, model, defaultModel, version)) {
           await this.cache.write(key, null);
@@ -3192,7 +3266,24 @@ export class Workspace {
         fastMode: intent.options?.fastMode ?? (resolvedGroupRoute?.fastMode ?? (defaultModel ? defaults.fastMode : undefined)),
         permissionMode: permissionModeOrAsk(intent.options?.permission || defaults.permissionMode),
       };
-      const result = await this.invoke('maker:create-session', [createPayload], version);
+      const hadUncertain = !!intent.uncertain;
+      if (!intent.uncertain || intent.failed) {
+        intent.uncertain = true;
+        delete intent.failed;
+        await this.cache.write(key, intent);
+        this.guard(version);
+      }
+      let result;
+      try {
+        result = await this.invoke('maker:create-session', [createPayload], version);
+      } catch (error) {
+        if (this.version === version && DEFINITIVE_CREATE_FAILURE_CODES.has(error?.code) && !hadUncertain && !intent.treeRequest && !intent.treePath) {
+          delete intent.uncertain;
+          intent.failed = true;
+          await this.cache.write(key, intent).catch(() => {});
+        }
+        throw error;
+      }
       if (result?.sessionId !== intent.id) throw new Error('电脑返回的任务与创建请求不一致');
       if (intent.options?.modelGroupId && resolvedGroupRoute) {
         await this.optionalRead('model-groups:bind-session', [{
@@ -3252,6 +3343,13 @@ export class Workspace {
     this.guard(version);
     if (result && typeof result === 'object') queueProjection(this, result);
     else await this.reconcile(version);
+  }
+  async cancelUsageLimitWait() {
+    if (!this.ready || !this.state.task || !this.state.linked || !this.state.taskError?.resumeAt) throw feedbackError('action_unavailable');
+    const version = this.version, error = this.state.taskError;
+    const projection = await this.invoke('maker:input:cancel-usage-limit-wait', [this.state.task], version);
+    this.guard(version);
+    if (this.state.taskError === error) queueProjection(this, projection);
   }
   async clearTaskError() {
     if (!this.ready || !this.state.task || !this.state.linked) throw feedbackError('action_unavailable');
