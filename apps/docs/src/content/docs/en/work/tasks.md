@@ -21,6 +21,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
+  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
@@ -258,6 +260,10 @@ The label is on by default. To hide it, open **Sidebar settings** and clear **Un
 In desktop branch review for a local worktree task, select a local target independently of the comparison branch. Preview the commit and file counts, then confirm the fast-forward. Uncommitted edits stay in the task. Nothing is pushed and the worktree is retained.
 
 If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
+
+## Hand off a failed commit to the Agent
+
+When a commit from the desktop Review tab is rejected by a pre-commit check or Git hook, the failure notice shows the reason and offers **Fix with Agent**. Selecting it adds the condensed, redacted output to the current task’s composer without sending it, keeping any existing draft and attachments so you can review before sending.
 
 ## Restore an archived task’s worktree
 

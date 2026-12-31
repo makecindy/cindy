@@ -35,6 +35,7 @@ import {
   getReviewCommitActionDisabledReason,
   getReviewToolbarLayout,
   getTurnReviewPartialNotice,
+  isCommitFailureTargetCurrent,
   LastTurnEmptyState,
   OperationNotice,
   lastTurnDiscardableDiffs,
@@ -914,6 +915,19 @@ describe('ReviewTabBody operation notices', () => {
     expect(screen.getByText(/lint error 0/)).toBeTruthy();
     fireEvent.click(screen.getByText('rightSidebar.review.commit.askAgentFix'));
     expect(onAskAgent).toHaveBeenCalledOnce();
+  });
+
+  it('matches commit failure handoff target only for the same session and account generation', () => {
+    const target = {
+      sessionId: 'session-a',
+      owner: { dataOwnerId: 'owner-a', generation: 1 },
+    };
+
+    expect(isCommitFailureTargetCurrent(target, 'session-a', { dataOwnerId: 'owner-a', generation: 1 })).toBe(true);
+    expect(isCommitFailureTargetCurrent(target, 'session-b', { dataOwnerId: 'owner-a', generation: 1 })).toBe(false);
+    expect(isCommitFailureTargetCurrent(target, null, { dataOwnerId: 'owner-a', generation: 1 })).toBe(false);
+    expect(isCommitFailureTargetCurrent(target, 'session-a', { dataOwnerId: 'owner-b', generation: 1 })).toBe(false);
+    expect(isCommitFailureTargetCurrent(target, 'session-a', { dataOwnerId: 'owner-a', generation: 2 })).toBe(false);
   });
 });
 

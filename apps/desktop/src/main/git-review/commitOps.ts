@@ -1,38 +1,17 @@
 import { GitRunError, runGit } from './gitRunner.js';
+import {
+  commitErrorFromGit,
+  GitReviewCommitError,
+  type GitReviewCommitErrorKind,
+} from './commitOpsCore.js';
 import type { ReviewScope, ReviewStatus } from './types.js';
+
+export { commitErrorFromGit, GitReviewCommitError, type GitReviewCommitErrorKind };
 
 const GIT_WRITE_MAX_STDOUT_BYTES = 4 * 1024 * 1024;
 
 export interface CommitStagedChangesOptions {
   includeUnstaged?: boolean;
-}
-
-export type GitReviewCommitErrorKind = 'generic' | 'commit-failed';
-
-export class GitReviewCommitError extends Error {
-  readonly stderr?: string;
-  readonly kind: GitReviewCommitErrorKind;
-
-  constructor(message: string, stderr?: string, kind: GitReviewCommitErrorKind = 'generic') {
-    super(message);
-    this.name = 'GitReviewCommitError';
-    this.stderr = stderr;
-    this.kind = kind;
-  }
-}
-
-function commitErrorFromGit(err: GitRunError): GitReviewCommitError {
-  const timedOut = err.timeoutMs !== undefined;
-  const ranCommit = err.args[0] === 'commit' && (timedOut || err.exitCode !== null);
-  const output = [timedOut ? err.message : '', err.stdout, err.stderr]
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .join('\n');
-  return new GitReviewCommitError(
-    output || err.message,
-    err.stderr,
-    ranCommit ? 'commit-failed' : 'generic',
-  );
 }
 
 function assertCanCommit(

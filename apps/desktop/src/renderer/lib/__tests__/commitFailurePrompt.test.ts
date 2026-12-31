@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AttachedFile } from '@/lib/fileTypes';
 
 vi.mock('@/state/newMakerDraft', () => ({ resetDraftWorkspaceTargets: vi.fn() }));
 
@@ -93,7 +94,17 @@ describe('commit failure handoff', () => {
   });
 
   it('appends after text the composer has not saved yet and keeps attachments', () => {
-    const attachments = [{ id: 'a1' }] as never;
+    const attachments: AttachedFile[] = [
+      {
+        id: 'a1',
+        name: 'log.txt',
+        path: '/work/demo/log.txt',
+        ext: '.txt',
+        size: 16,
+        category: 'text',
+        mimeType: 'text/plain',
+      },
+    ];
     const unregister = registerDraftFlush(DRAFT_KEY, () =>
       saveDraft(DRAFT_KEY, { text: plainTextToTiptapDoc('unfinished note'), attachments }),
     );
@@ -103,6 +114,31 @@ describe('commit failure handoff', () => {
 
     expect(draftText().indexOf('unfinished note')).toBeGreaterThan(-1);
     expect(draftText().indexOf('unfinished note')).toBeLessThan(draftText().indexOf('lint error'));
+    expect(getDraft(DRAFT_KEY)?.attachments).toBe(attachments);
+  });
+
+  it('keeps attachments without prepending an empty paragraph when existing text is blank', () => {
+    const attachments: AttachedFile[] = [
+      {
+        id: 'a2',
+        name: 'screen.png',
+        path: '/work/demo/screen.png',
+        ext: '.png',
+        size: 128,
+        category: 'image',
+        mimeType: 'image/png',
+      },
+    ];
+    saveDraft(DRAFT_KEY, {
+      text: { type: 'doc', content: [{ type: 'paragraph' }] },
+      attachments,
+    });
+
+    prefillCommitFailureDraft(t, DRAFT_KEY, 'lint error');
+
+    expect(getDraft(DRAFT_KEY)?.text).toEqual(
+      plainTextToTiptapDoc(buildCommitFailurePrompt(t, 'lint error')),
+    );
     expect(getDraft(DRAFT_KEY)?.attachments).toBe(attachments);
   });
 });

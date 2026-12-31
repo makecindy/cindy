@@ -77,6 +77,12 @@ import {
   formatConflictFilesSummary,
 } from '@/lib/branchConflictPrompt';
 import { condenseCommitFailureOutput, prefillCommitFailureDraft } from '@/lib/commitFailurePrompt';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { extractIpcError } from '@/utils/ipcError';
@@ -546,12 +552,24 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   );
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
-  const [commitFailure, setCommitFailure] = useState<{ output: string; handedOff: boolean } | null>(
-    null,
-  );
+  const [commitFailure, setCommitFailure] = useState<ReviewCommitFailureState | null>(null);
   const [operationSummary, setOperationSummary] = useState<ReviewStageOperationSummary | null>(
     null,
   );
+  const dataOwner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const activeSessionIdRef = useRef(sessionId);
+  activeSessionIdRef.current = sessionId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [jumpRequest, setJumpRequest] = useState<ReviewFileJumpRequest | null>(null);
   const [selectedCappedFileId, setSelectedCappedFileId] = useState<string | null>(null);
   const [reviewWriteVersion, setReviewWriteVersion] = useState(0);
@@ -883,6 +901,17 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   useClearReviewOperationNoticeOnSourceChange(source, clearOperationNotice);
 
+  const previousTargetScopeRef = useRef<string>(
+    JSON.stringify([dataOwner.dataOwnerId, dataOwner.generation, sessionId]),
+  );
+  useEffect(() => {
+    const nextScope = JSON.stringify([dataOwner.dataOwnerId, dataOwner.generation, sessionId]);
+    if (previousTargetScopeRef.current === nextScope) return;
+    previousTargetScopeRef.current = nextScope;
+    setPendingKey(null);
+    clearOperationNotice();
+  }, [clearOperationNotice, dataOwner.dataOwnerId, dataOwner.generation, sessionId]);
+
   const refreshAll = useCallback(() => {
     clearOperationNotice();
     sourceState.refresh();
@@ -910,21 +939,28 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       exec: () => Promise<void>,
       decorateError?: (message: string, err: unknown) => string,
     ): Promise<boolean> => {
+      const startedSessionId = sessionId;
+      const startedOwner = getDataOwnerGeneration();
+      const isTargetCurrent = () =>
+        mountedRef.current &&
+        activeSessionIdRef.current === startedSessionId &&
+        isDataOwnerGenerationCurrent(startedOwner);
       setPendingKey(key);
       clearOperationNotice();
       try {
         await exec();
-        return true;
+        return isTargetCurrent();
       } catch (err) {
+        if (!isTargetCurrent()) return false;
         const message = messageFromOperationError(err);
         setOperationError(decorateError ? decorateError(message, err) : message);
         refresh();
         return false;
       } finally {
-        setPendingKey(null);
+        if (isTargetCurrent()) setPendingKey(null);
       }
     },
-    [clearOperationNotice, messageFromOperationError, refresh],
+    [clearOperationNotice, messageFromOperationError, refresh, sessionId],
   );
   const updateReviewDataFromWrite = useCallback(
     (nextData: typeof data) => {
@@ -1310,16 +1346,26 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       pushAfterCommit: boolean,
     ): Promise<ReviewCommitRunResult> => {
       if (!sessionId) return Promise.resolve({ committed: false, completed: false });
+      const targetSessionId = sessionId;
+      const targetOwner = getDataOwnerGeneration();
+      const isTargetCurrent = () =>
+        mountedRef.current &&
+        isCommitFailureTargetCurrent(
+          { sessionId: targetSessionId, owner: targetOwner },
+          activeSessionIdRef.current,
+          getDataOwnerGeneration(),
+        );
       let committed = false;
       return runWrite(
         pushAfterCommit ? 'commit-push' : 'commit',
         async () => {
           const result = await window.electronAPI.gitReview.commit({
-            sessionId,
+            sessionId: targetSessionId,
             message,
             includeUnstaged,
           });
           committed = true;
+          if (!isTargetCurrent()) return;
           updateReviewDataFromWrite(result.data);
           if (source === 'commit') setDescriptor({ kind: 'commit', commitOid: result.commitOid });
           commitsState.refresh();
@@ -1329,7 +1375,14 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         (messageText, err) => {
           if (committed) return decoratePushError(messageText, err);
           if (extractIpcError(err)?.code !== 'COMMIT_FAILED') return messageText;
-          setCommitFailure({ output: messageText, handedOff: false });
+          if (isTargetCurrent()) {
+            setCommitFailure({
+              output: messageText,
+              handedOff: false,
+              sessionId: targetSessionId,
+              owner: targetOwner,
+            });
+          }
           return `${t('rightSidebar.review.commit.failedTitle')}\n${messageText}`;
         },
       ).then((completed) => ({ committed, completed }));
@@ -1348,16 +1401,31 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     ],
   );
 
+  const activeCommitFailure =
+    commitFailure && isCommitFailureTargetCurrent(commitFailure, sessionId, dataOwner)
+      ? commitFailure
+      : null;
+
   const askAgentToFixCommit = useCallback(() => {
-    if (!sessionId || !commitFailure) return;
+    if (
+      !commitFailure ||
+      commitFailure.handedOff ||
+      !isCommitFailureTargetCurrent(
+        commitFailure,
+        activeSessionIdRef.current,
+        getDataOwnerGeneration(),
+      )
+    ) {
+      return;
+    }
     prefillCommitFailureDraft(
       t,
-      composerDraftKeyForRightSidebarSession(sessionId),
+      composerDraftKeyForRightSidebarSession(commitFailure.sessionId),
       commitFailure.output,
     );
     setCommitFailure({ ...commitFailure, handedOff: true });
     toast.info(t('rightSidebar.review.commit.agentPromptFilled'));
-  }, [commitFailure, sessionId, t]);
+  }, [commitFailure, t]);
 
   const pushCurrentBranch = useCallback(() => {
     if (!sessionId) return;
@@ -1765,8 +1833,8 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           <OperationNotice
             error={operationError}
             summary={operationSummary}
-            commitFailed={commitFailure !== null}
-            onAskAgent={commitFailure?.handedOff === false ? askAgentToFixCommit : undefined}
+            commitFailed={activeCommitFailure !== null}
+            onAskAgent={activeCommitFailure?.handedOff === false ? askAgentToFixCommit : undefined}
           />
         )}
       </header>
@@ -3217,6 +3285,26 @@ export function lastTurnStageableTargets(diffs: readonly FileDiff[]): ReviewFile
 export function lastTurnDiscardableDiffs(diffs: readonly FileDiff[]): FileDiff[] {
   void diffs;
   return [];
+}
+
+export interface ReviewCommitFailureState {
+  readonly output: string;
+  readonly handedOff: boolean;
+  readonly sessionId: string;
+  readonly owner: DataOwnerGeneration;
+}
+
+export function isCommitFailureTargetCurrent(
+  target: Pick<ReviewCommitFailureState, 'sessionId' | 'owner'>,
+  currentSessionId: string | null,
+  currentOwner: DataOwnerGeneration,
+): boolean {
+  return (
+    currentSessionId !== null &&
+    target.sessionId === currentSessionId &&
+    target.owner.dataOwnerId === currentOwner.dataOwnerId &&
+    target.owner.generation === currentOwner.generation
+  );
 }
 
 const INLINE_ERROR_DETAIL_MAX_LINES = 3;

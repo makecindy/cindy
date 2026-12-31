@@ -9,8 +9,35 @@ vi.mock('../gitRunner.js', async (importOriginal) => ({
   runGit: vi.fn(),
 }));
 
-const scope = { repoRoot: '/repo', disabledReason: null } as unknown as ReviewScope;
-const status = { writeDisabledReasons: [], stagedCount: 1, dirty: true } as unknown as ReviewStatus;
+const scope: ReviewScope = {
+  vcs: 'git',
+  sessionId: 's1',
+  workdir: '/repo',
+  worktreePath: null,
+  workingDir: '/repo',
+  repoRoot: '/repo',
+  branch: 'main',
+  headOid: '1111111111111111111111111111111111111111',
+  isDetached: false,
+  isUnborn: false,
+  source: 'workingDir',
+  aheadBehind: { ahead: 0, behind: 0, upstream: null, stale: false },
+  disabledReason: null,
+  disabledMessage: null,
+  resolutionChain: [],
+};
+
+const status: ReviewStatus = {
+  scope,
+  files: [],
+  stagedCount: 1,
+  unstagedCount: 0,
+  untrackedCount: 0,
+  unmergedCount: 0,
+  inProgress: [],
+  writeDisabledReasons: [],
+  dirty: true,
+};
 
 function rejectCommit(failure: { stdout: string; stderr: string; timeoutMs?: number; message?: string }) {
   vi.mocked(runGit).mockRejectedValueOnce(
@@ -46,6 +73,23 @@ describe('commit failure output', () => {
   it('falls back to the git error when nothing was printed', async () => {
     await expect(rejectCommit({ stdout: '', stderr: '', message: 'git commit exited' })).rejects.toMatchObject({
       message: 'git commit exited',
+    });
+  });
+
+  it('keeps git add failures and spawn failures as generic errors', async () => {
+    vi.mocked(runGit).mockRejectedValueOnce(
+      new GitRunError({ args: ['add', '-A', '--', ':/'], exitCode: 1, stdout: '', stderr: 'add failed\n' }),
+    );
+    await expect(
+      commitStagedChanges(scope, status, 'message', { includeUnstaged: true }),
+    ).rejects.toMatchObject({ kind: 'generic', message: 'add failed' });
+
+    vi.mocked(runGit).mockRejectedValueOnce(
+      new GitRunError({ args: ['commit', '-F', '-'], exitCode: null, stdout: '', stderr: '', message: 'spawn ENOENT' }),
+    );
+    await expect(commitStagedChanges(scope, status, 'message')).rejects.toMatchObject({
+      kind: 'generic',
+      message: 'spawn ENOENT',
     });
   });
 });

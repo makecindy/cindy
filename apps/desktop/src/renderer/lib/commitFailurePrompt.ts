@@ -7,6 +7,7 @@ import {
   getDraft,
   plainTextToTiptapDoc,
   saveDraft,
+  tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
 
 const MAX_RAW_CHARS = 200_000;
@@ -106,11 +107,11 @@ export function prefillCommitFailureDraft(t: TFunction, draftKey: string, output
   flushDraft(draftKey);
   const existing = getDraft(draftKey);
   const added = plainTextToTiptapDoc(buildCommitFailurePrompt(t, output));
-  const keepExisting = draftHasContent(existing);
-  if (!keepExisting) clearComposerVoiceDictation(draftKey);
+  const keepExistingText = tiptapDocHasContent(existing?.text);
+  if (!draftHasContent(existing)) clearComposerVoiceDictation(draftKey);
   saveDraft(draftKey, {
     ...existing,
-    text: keepExisting
+    text: keepExistingText
       ? { ...added, content: [...(existing?.text?.content ?? []), ...(added.content ?? [])] }
       : added,
     attachments: existing?.attachments ?? [],
