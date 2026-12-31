@@ -658,7 +658,7 @@ async function authStateAfter(t, error) {
 
 const failedStart = (overrides, owner = 'account-b') => setup(overrides).start(owner).then(() => null, error => error);
 
-for (const [reason, start] of [
+for (const [reason, start, cause] of [
   ['HOST_ACCOUNT_MISMATCH', () => failedStart({}, 'account-a')],
   ['HOST_PROFILE_IN_USE_BY_DESKTOP', () => failedStart({ createDesktopScanner: () => async () => [4242] })],
   ['HOST_DATABASE_LOCKED', () => failedStart({ acquireHostRuntimeLease: () => ({ held: false, reason: SENTINEL }) })],
@@ -673,8 +673,27 @@ for (const [reason, start] of [
     throw new HostRefreshDeferredError('the network of the vault lock is busy', { networkFailure: false });
   } })],
   ['HOST_START_FAILED', () => failedStart({ openOwnerDatabase: async () => { throw new Error(SENTINEL); } })],
+  ...[429, 502, 503, 504, 520, 521, 522, 523, 524].flatMap(status => [
+    ['HOST_SIGN_IN_SERVICE_UNREACHABLE', () => failedStart({ refreshHostSession: async () => {
+      throw new HostRefreshDeferredError(`the renewal failed for now: ${SENTINEL}`, { status });
+    } }), `the renewal gets ${status}`],
+    ['HOST_SIGN_IN_SERVICE_UNREACHABLE', () => failedStart({
+      CindyAuthClient: class { async getMe() { throw new AuthApiError('INVALID_RESPONSE', status, SENTINEL); } },
+    }), `the account read gets ${status}`],
+  ]),
+  ...[400, 403, 404, 500, 501].flatMap(status => [
+    ['HOST_START_FAILED', () => failedStart({ refreshHostSession: async () => {
+      throw new HostRefreshDeferredError(`the renewal failed for now: ${SENTINEL}`, { status });
+    } }), `the renewal gets ${status}`],
+    ['HOST_START_FAILED', () => failedStart({
+      CindyAuthClient: class { async getMe() { throw new AuthApiError('AUTH_REQUEST_FAILED', status, SENTINEL); } },
+    }), `the account read gets ${status}`],
+  ]),
+  ['HOST_START_FAILED', () => failedStart({ refreshHostSession: async () => {
+    throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, SENTINEL);
+  } }), 'this computer cannot read its saved sign-in'],
 ]) {
-  test(`a start that fails as ${reason} tells the windows that code and nothing of its text`, async t => {
+  test(`a start that fails as ${reason}${cause ? ` (${cause})` : ''} tells the windows that code and nothing of its text`, async t => {
     const error = await start();
     assert.ok(error, 'the start failed');
     const response = await authStateAfter(t, error);
@@ -688,6 +707,9 @@ for (const [reason, start] of [
 for (const [name, start] of [
   ['no saved session', () => failedStart({ readAdoptedSessionState: async () => ({ authenticated: false, realm: 'global' }) })],
   ['the saved session is gone', () => failedStart({ refreshHostSession: async () => { throw new HostSessionMissingError(); } })],
+  ['the server rejected the session with a gateway status', () => failedStart({ refreshHostSession: async () => {
+    throw new AuthApiError('INVALID_REFRESH_TOKEN', 503, SENTINEL);
+  } })],
   ['the server rejected the session', () => failedStart({ refreshHostSession: async () => {
     throw new AuthApiError('INVALID_REFRESH_TOKEN', 401, SENTINEL);
   } })],

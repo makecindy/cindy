@@ -700,6 +700,12 @@
       "progressUnavailable": "Batas {{limit}} · data tidak tersedia",
       "paused": "Penyedia bersama ini telah mencapai batas penggunaan 30 hari yang ditetapkan pembagi. Beralih ke penyedia lain atau minta pembagi menyesuaikan batas."
     },
+    "accountPick": {
+      "title": "Pilihan akun untuk jarak jauh & berbagi",
+      "description": "Tugas baru dari berbagi atau dari komputer Anda yang lain memilih akun dengan cara ini. Tugas di komputer penyedia yang tidak memakai perutean pintar juga begitu.",
+      "saveFailed": "Pilihan ini tidak bisa disimpan. Coba lagi.",
+      "unsupported": "Komputer penyedia belum mendukung perubahan ini dari sini."
+    },
     "modelAccess": {
       "title": "Model yang diizinkan untuk pemakaian jarak jauh",
       "description": "Hanya membatasi pemakaian jarak jauh; pemakaian lokal tidak terpengaruh. Setelah disimpan, berlaku saat membuat tugas, mengganti model, dan mengirim pesan berikutnya.",
@@ -6834,6 +6840,54 @@
             "notReady": "Cindy belum siap. Coba lagi sebentar lagi.",
             "noModel": "Tidak ada model yang tersedia. Periksa pengaturan model, lalu coba lagi.",
             "failed": "Perapian tidak selesai. Coba lagi nanti."
+          },
+          "viewChanges": "Lihat perubahan ({{count}})",
+          "undo": "Urungkan",
+          "undoing": "Mengurungkan…",
+          "undoneBadge": "Diurungkan",
+          "loadingChanges": "Memuat catatan perubahan…",
+          "changesUnavailable": "Tidak ada catatan perubahan yang tersedia",
+          "concurrentActivityReason": "Rekan ini aktif saat perapian berlangsung sehingga perubahan tidak dapat dipisahkan dan tidak dapat diurungkan",
+          "incompleteRecordReason": "Sebagian perubahan tidak tercatat sepenuhnya sehingga Rekan ini tidak dapat dibatalkan",
+          "fileTooLarge": "Terlalu besar untuk dicatat; tidak dapat diurungkan",
+          "fileUnrecorded": "Konten tidak dicatat (biner, non-UTF-8, berkas tersembunyi, atau tautan simbolik); pembatalan tidak tersedia",
+          "fileStatus": {
+            "added": "Ditambahkan",
+            "modified": "Diubah",
+            "deleted": "Dihapus"
+          },
+          "undoConfirm": {
+            "title": "Urungkan perapian ini?",
+            "description": "Berkas memori dan Skill setiap Rekan hanya dipulihkan bersama jika tidak ada yang berubah setelahnya; jika ada, Rekan tersebut dilewati agar konten yang dipindahkan tidak hilang.",
+            "confirm": "Urungkan perapian",
+            "cancel": "Batal"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} file dipulihkan",
+            "partial": "{{restored}} file dipulihkan, {{skipped}} dilewati",
+            "noneRestored": "Tidak ada file yang dipulihkan; {{skipped}} dilewati",
+            "alreadyUndone": "Perapian ini sudah diurungkan",
+            "botMissing": "Rekan telah dihapus; pengurungan dihentikan",
+            "workspaceMissing": "Folder proyek rekan hilang atau dipindahkan; pengurungan dihentikan",
+            "tidyRunning": "Perapian sedang berjalan; tunggu sampai selesai sebelum mengurungkan",
+            "undoRunning": "Pengurungan lain sedang berlangsung",
+            "notUndoable": "Perubahan pada perapian ini tidak dapat diurungkan",
+            "notFound": "Catatan perubahan untuk perapian ini tidak ditemukan",
+            "failed": "Gagal mengurungkan perapian"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Diubah setelah perapian",
+            "missingAfterTidy": "Dihapus setelah perapian",
+            "existsAfterDelete": "Dibuat ulang setelah dihapus",
+            "symlink": "Tautan simbolik dilewati",
+            "invalidPath": "Jalur di luar folder yang diizinkan",
+            "tooLarge": "Terlalu besar untuk dicatat",
+            "unrecorded": "Konten asli tidak dicatat",
+            "concurrentActivity": "Rekan aktif selama perapian",
+            "botMissing": "Rekan telah dihapus",
+            "workspaceMissing": "Folder proyek hilang atau dipindahkan",
+            "writeFailed": "Gagal menulis ulang file",
+            "rollbackPreserved": "File yang dipulihkan tetap disimpan setelah rollback gagal"
           }
         }
       }
@@ -6958,7 +7012,7 @@
         "quota": "Periksa saldo atau kuotamu di penyedia."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 Flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
