@@ -10,6 +10,7 @@ import {
   type DbSlimmingRequestRecord,
 } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
 import type { OpenOwnerDatabaseOptions } from '../../../../desktop/src/main/localDb/startupCore.js';
+import { samePersistedIdentity } from '../../../../desktop/src/main/restartStableIdentityCore.js';
 import type { WorkspaceMaintenanceCheck } from '../../../../desktop/src/main/workspace-migration/service.js';
 import type { BoundReceipt } from '../../maintenance-launch.js';
 import { classifyHostDbSlimmingStartupStage } from './databaseSlimmingStartupCore.js';
@@ -152,7 +153,11 @@ async function verifyHandover(
       processIdentity: { ...record.processIdentity },
       processToken: record.processToken,
     });
-    return !fresh || readDatabaseFileIdentity(args.dbFilePath) === record.databaseIdentity;
+    return !fresh || samePersistedIdentity(
+      readDatabaseFileIdentity(args.dbFilePath),
+      record.databaseIdentity,
+      { separator: '/', expectedParts: 3, requirePositiveBirthtimeIndex: 2 },
+    );
   } catch {
     return false;
   }

@@ -1,4 +1,4 @@
-import { openMaintenanceDirectory } from '../../utils/maintenanceDirectory.js';
+import { matchesMaintenanceDirectoryIdentity, openMaintenanceDirectory } from '../../utils/maintenanceDirectory.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createLogger } from '../../logger.js';
@@ -213,9 +213,9 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
       pruneExpiredGrants();
       const directory = typeof selection === 'string' ? selection : selection.path;
       const selected = openMaintenanceDirectory(directory, typeof selection === 'string' ? {} : { expectedIdentity: selection.identity });
-      const directoryIdentity = selected.identity;
+      const directoryIdentity = selected.persistedIdentity ?? selected.identity;
       selected.close();
-      if (typeof selection !== 'string' && selection.identity !== directoryIdentity) {
+      if (typeof selection !== 'string' && !matchesMaintenanceDirectoryIdentity(selected, selection.identity)) {
         throwIpcError('PRECONDITION_FAILED', 'database backup directory changed');
       }
       directoryGrants.set(grantId, {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { dbSlimmingRequestPath, readDbSlimmingRequest, type DbSlimmingRequestRecord } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
-import { openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
+import { matchesMaintenanceDirectoryIdentity, openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { DbSlimmingScheduleInput, DbSlimmingScheduleResult } from '../../../../desktop/src/shared/localDbMaintenance.js';
 import type { RequestDocumentScope } from '../../assembly/request-document.js';
@@ -61,7 +61,7 @@ function directory(record: DbSlimmingRequestRecord) {
     if (!record.backupDirectoryIdentity) stale();
     const selected = openMaintenanceDirectory(record.backupDirectory, { expectedIdentity: record.backupDirectoryIdentity });
     selected.close();
-    if (selected.identity !== record.backupDirectoryIdentity) stale();
+    if (!matchesMaintenanceDirectoryIdentity(selected, record.backupDirectoryIdentity)) stale();
   }
 }
 
