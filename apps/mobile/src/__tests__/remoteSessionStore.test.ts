@@ -199,6 +199,36 @@ it('clears unlisted running side chats on a complete active-sessions-v2 snapshot
   } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
 });
 
+it.each(['deferred', 'in-flight'])('invalidates %s side-chat discovery on promotion without stopping the task', async timing => {
+  remoteSessionStore.clear();
+  setMobileAuthOwner('user-1');
+  const page1 = { filter: 'active' as const, cursors: [{ status: 'active' as const, before: { id: 'p1', updatedAt: 100 } }], legacy: false };
+  const page2 = { filter: 'active' as const, cursors: [], legacy: false };
+  remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('p1')], { status: 'active', subscription: 1 }, page1);
+  const child = session('side-p2', { source: 'side-chat', parentSessionId: 'p2' });
+  const read = Promise.withResolvers<RemoteSession[]>();
+  const invoke = vi.fn().mockReturnValue(read.promise);
+  const removed = vi.fn();
+  const offRemoved = remoteSessionStore.onSessionRemoved(removed);
+  const off = observeUnlistedSideChats(invoke, () => true);
+  try {
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ sessionId: child.id, isTurnRunning: true }]);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    if (timing === 'deferred') {
+      read.resolve([child]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    remoteSessionStore.applySessionPatch('dev-1', child.id, { source: 'desktop', sideChatPromoted: true });
+    if (timing === 'in-flight') read.resolve([child]);
+    expect(remoteSessionStore.appendDeviceTaskPage('dev-1', page1, page2, [session('p2')])).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(runningSideChatIds('dev-1', 'p2')).toEqual([]);
+    expect(remoteSessionStore.isSessionRunning(child.id, 'dev-1')).toBe(true);
+    expect(removed).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally { off(); offRemoved(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
+});
+
 it.each(['deleted', 'archived'] as const)(
   'invalidates deferred running side-chat discovery and unlisted runtime state on %s patch before parent arrives',
   async (terminalStatus) => {

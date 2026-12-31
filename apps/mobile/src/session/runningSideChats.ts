@@ -87,16 +87,16 @@ export function observeUnlistedSideChats(invoke: RemoteInvoke, isTarget: (id: st
       });
     }
   };
-  const unsubscribeRemoved = remoteSessionStore.onSessionRemoved((removedDeviceId, removedSessionId) => {
-    const entry = deferred.get(removedSessionId);
-    if (entry && sameDevice(entry.deviceId, removedDeviceId)) deferred.delete(removedSessionId);
-    const requestedDeviceId = requested.get(removedSessionId);
-    if (requestedDeviceId && sameDevice(requestedDeviceId, removedDeviceId)) requested.delete(removedSessionId);
-    for (const attempt of pending.get(removedSessionId) ?? []) {
-      if (sameDevice(attempt.deviceId, removedDeviceId)) attempt.cancelled = true;
+  const unsubscribeInvalidation = remoteSessionStore.onSideChatDiscoveryInvalidated((deviceId, id, reason) => {
+    const entry = deferred.get(id);
+    if (entry && sameDevice(entry.deviceId, deviceId)) deferred.delete(id);
+    const requestedDeviceId = requested.get(id);
+    if (reason === 'removed' && requestedDeviceId && sameDevice(requestedDeviceId, deviceId)) requested.delete(id);
+    for (const attempt of pending.get(id) ?? []) {
+      if (sameDevice(attempt.deviceId, deviceId)) attempt.cancelled = true;
     }
   });
   const unsubscribe = remoteSessionStore.subscribeHomeList(refresh);
   refresh();
-  return () => { active = false; deferred.clear(); pending.clear(); unsubscribeRemoved(); unsubscribe(); };
+  return () => { active = false; deferred.clear(); pending.clear(); unsubscribeInvalidation(); unsubscribe(); };
 }

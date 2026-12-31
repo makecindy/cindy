@@ -1186,6 +1186,8 @@ const sessionDeviceIndex = new Map<string, string>();
 const pendingRefreshSessions = new Map<string, object>();
 const reseedHandlers = new Map<string, Set<() => void>>();
 const sessionListRefreshListeners = new Set<(deviceId: string, sessionId?: string) => void>();
+type SideChatDiscoveryInvalidationListener = (deviceId: string, sessionId: string, reason: 'removed' | 'promoted') => void;
+const sideChatDiscoveryInvalidationListeners = new Set<SideChatDiscoveryInvalidationListener>();
 const sessionRemovalListeners = new Set<(deviceId: string, sessionId: string) => void>();
 const deviceRemovalListeners = new Set<(deviceId: string) => void>();
 const sessionListRefreshArmed = new Set<string>();
@@ -5493,8 +5495,13 @@ export const remoteSessionStore = {
   },
 
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void {
-    if (patch.status === 'deleted' || patch.status === 'archived') {
-      bumpDeviceSessionListMutationEpoch(deviceId);
+    const removed = patch.status === 'deleted' || patch.status === 'archived';
+    if (removed) bumpDeviceSessionListMutationEpoch(deviceId);
+    const invalidateDiscovery = removed || patch.sideChatPromoted === true;
+    if (invalidateDiscovery) {
+      for (const listener of sideChatDiscoveryInvalidationListeners) {
+        listener(deviceId, sessionId, removed ? 'removed' : 'promoted');
+      }
     }
     if (sessionPatchAffectsListMembership(patch as Record<string, unknown>)) {
       bumpDeviceSessionListMembershipEpoch(deviceId);
@@ -5502,7 +5509,7 @@ export const remoteSessionStore = {
     const shard = shards.get(deviceId);
     const idx = shard?.sessions.findIndex((s) => s.id === sessionId) ?? -1;
     if (!shard || idx === -1) {
-      if (patch.status === 'deleted' || patch.status === 'archived') {
+      if (removed) {
         if (!sessionDeviceIndex.has(sessionId)) {
           const canonicalDeviceId = this.resolveCanonicalDeviceId(deviceId);
           const matchesDeviceSource = (source: string | undefined): boolean =>
@@ -5521,8 +5528,7 @@ export const remoteSessionStore = {
         }
         sessionRemovalListeners.forEach(listener => listener(deviceId, sessionId));
       }
-      if (patch.status === 'active' || patch.status === 'deleted' || patch.status === 'archived'
-        || patch.sideChatPromoted === true) {
+      if (patch.status === 'active' || invalidateDiscovery) {
         reseedHandlers.get(deviceId)?.forEach((handler) => handler());
       }
       return;
@@ -5542,7 +5548,7 @@ export const remoteSessionStore = {
         patch.lastTurnEndedAt as number,
       );
     }
-    if (patch.status === 'deleted' || patch.status === 'archived') {
+    if (removed) {
       shard.sessions = shard.sessions.filter((s) => s.id !== sessionId);
       if (patch.status === 'deleted' && previousSideChatParent) shouldReseedAfterPatch = true;
       cleanupRemovedSession(deviceId, sessionId);
@@ -5617,10 +5623,10 @@ export const remoteSessionStore = {
       shouldReseedAfterPatch = (wasPinned && unpinned) || sideChatMembershipChanged;
     }
     recomputeSessions();
-    if (patch.status === 'deleted' || patch.status === 'archived') {
+    if (removed) {
       sessionRemovalListeners.forEach(listener => listener(deviceId, sessionId));
     }
-    if (turnEnded && patch.status !== 'deleted' && patch.status !== 'archived') {
+    if (turnEnded && !removed) {
       for (const listener of sessionListRefreshListeners) listener(deviceId, sessionId);
     }
     if (shouldReseedAfterPatch) this.requestReseed(deviceId);
@@ -7869,6 +7875,11 @@ export const remoteSessionStore = {
   onSessionHistoryPrefetchRequested(listener: (deviceId: string, sessionId?: string) => void): () => void {
     sessionListRefreshListeners.add(listener);
     return () => { sessionListRefreshListeners.delete(listener); };
+  },
+
+  onSideChatDiscoveryInvalidated(listener: SideChatDiscoveryInvalidationListener): () => void {
+    sideChatDiscoveryInvalidationListeners.add(listener);
+    return () => { sideChatDiscoveryInvalidationListeners.delete(listener); };
   },
 
   onSessionRemoved(listener: (deviceId: string, sessionId: string) => void): () => void {
