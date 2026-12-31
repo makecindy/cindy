@@ -38,8 +38,12 @@ import {
   createAuthRefreshAbortControl,
   MAC_SIGTERM_REFRESH_GRACE_MS,
   settleAuthRefreshFlightForBoundary,
+  SIGN_IN_WAIT_REQUEST_GRACE_HEADROOM_MS,
+  shutdownRequestGraceMsForStop,
   WINDOWS_SHUTDOWN_REFRESH_GRACE_MS,
 } from '../auth/refresh-shutdown.js';
+import { WINDOWS_SHUTDOWN_REQUEST_GRACE_MS } from '../assembly/windows-shutdown.js';
+import { createHostServer } from '../server.mjs';
 import { resolveAccountUser } from '../auth/resolve-account-user.js';
 import { finishHostShutdown } from '../finish-host-shutdown.js';
 import { settleHostStop } from './hostStopCore.js';
@@ -1104,4 +1108,117 @@ test('usagePricing drain does not wait on a never-resolving model sync and skips
     'owner-after-drain',
   );
   assert.equal(fs.existsSync(path.join(profile, 'cache', 'model-pricing.json')), false);
+});
+
+test('manual stop while a window request waits on sign-in extends request grace to 14s and records clean_exit, while OS shutdown budgets stay unchanged', async t => {
+  assert.equal(
+    shutdownRequestGraceMsForStop(
+      { source: 'control' },
+      { waitingForSignIn: true, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'darwin' },
+    ),
+    CONTROL_STOP_REFRESH_GRACE_MS + SIGN_IN_WAIT_REQUEST_GRACE_HEADROOM_MS,
+  );
+  assert.equal(
+    shutdownRequestGraceMsForStop(
+      { source: 'control' },
+      { waitingForSignIn: false, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'darwin' },
+    ),
+    undefined,
+  );
+  assert.equal(
+    shutdownRequestGraceMsForStop(
+      { source: 'sigterm' },
+      { waitingForSignIn: true, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'darwin' },
+    ),
+    undefined,
+  );
+  assert.equal(
+    shutdownRequestGraceMsForStop(
+      { source: 'windows-shutdown' },
+      { waitingForSignIn: true, windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS, platform: 'win32' },
+    ),
+    WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
+  );
+
+  let authClosed = false;
+  const authRefreshControl = createAuthRefreshAbortControl({ isClosed: () => authClosed });
+  t.after(() => authRefreshControl.dispose());
+
+  let signInStarted!: () => void;
+  const signInEntered = new Promise<void>(resolve => { signInStarted = resolve; });
+  const authRefreshFlight = authRefreshControl.track(({ inFlightSignal }) => new Promise<void>((_resolve, reject) => {
+    signInStarted();
+    inFlightSignal.addEventListener('abort', () => {
+      reject(Object.assign(new Error('sign-in aborted on stop'), { name: 'AbortError' }));
+    }, { once: true });
+  }));
+  authRefreshFlight.catch(() => undefined);
+  await signInEntered;
+
+  let windowWaiting!: () => void;
+  const windowEntered = new Promise<void>(resolve => { windowWaiting = resolve; });
+  const server = createHostServer({
+    token: 'tok-sign-in-wait',
+    instanceId: 'inst-sign-in-wait',
+    probe: async () => {
+      windowWaiting();
+      await authRefreshFlight.catch(() => undefined);
+      return { pid: process.pid, runtime: { state: 'error' } };
+    },
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+
+  const windowResponsePromise = fetch(`http://127.0.0.1:${address.port}/control/attachment`, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer tok-sign-in-wait',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ capabilities: [] }),
+  });
+  await windowEntered;
+
+  const owner = { source: 'control' as const, intent: 'user' as const, handoff: false };
+  authClosed = true;
+  const waitingForSignIn = Boolean(authRefreshFlight || authRefreshControl.hasActive());
+  assert.equal(waitingForSignIn, true);
+  const requestGraceMs = shutdownRequestGraceMsForStop(owner, {
+    waitingForSignIn,
+    windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
+  });
+  assert.equal(requestGraceMs, 14_000);
+  authRefreshControl.abort(authRefreshGraceMsForStop(owner));
+
+  const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {} });
+  let cleanExitWritten = false;
+  const startedAt = Date.now();
+  const outcome = await settleHostStop(owner, {
+    shutdown: () => finishHostShutdown(ownerBoundary, server, {
+      requestGraceMs,
+      handoff: async () => {},
+      prepare: async errors => {
+        const settled = await Promise.allSettled([
+          settleAuthRefreshFlightForBoundary(authRefreshFlight),
+        ]);
+        errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
+      },
+      dispose: async () => {},
+      stopProxy: async () => {},
+      closeResources: () => { authRefreshControl.dispose(); },
+      releaseService: () => {},
+    }),
+    finishClean: async () => { cleanExitWritten = true; },
+    closeAfter: async () => {},
+    ownershipLost: () => false,
+  });
+  const elapsedMs = Date.now() - startedAt;
+  const windowResponse = await windowResponsePromise;
+
+  assert.equal(windowResponse.status, 200);
+  assert.equal(outcome.status, 'completed');
+  assert.equal(cleanExitWritten, true);
+  assert.ok(elapsedMs >= 7_500 && elapsedMs < 14_500, `expected manual stop to finish right after 8s auth grace (< 15s), got ${elapsedMs}ms`);
 });

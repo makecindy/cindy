@@ -5,6 +5,7 @@ export const MAC_SIGTERM_REFRESH_GRACE_MS = 800;
 export const WINDOWS_SHUTDOWN_REFRESH_GRACE_MS = 1_000;
 export const CONTROL_STOP_REFRESH_GRACE_MS = 8_000;
 export const ACCOUNT_BOUNDARY_REFRESH_GRACE_MS = 10_000;
+export const SIGN_IN_WAIT_REQUEST_GRACE_HEADROOM_MS = 6_000;
 
 export function isBoundarySafeAuthRefreshError(error: unknown): boolean {
   if (error instanceof HostRefreshCommitError) return false;
@@ -41,6 +42,21 @@ export function authRefreshGraceMsForStop(
   if (owner.source === 'sigterm' && platform === 'darwin') return MAC_SIGTERM_REFRESH_GRACE_MS;
   if (owner.source === 'windows-shutdown') return WINDOWS_SHUTDOWN_REFRESH_GRACE_MS;
   return CONTROL_STOP_REFRESH_GRACE_MS;
+}
+
+export function shutdownRequestGraceMsForStop(
+  owner: Pick<HostStopOwner, 'source'>,
+  options: {
+    readonly waitingForSignIn: boolean;
+    readonly windowsShutdownGraceMs: number;
+    readonly platform?: NodeJS.Platform;
+  },
+): number | undefined {
+  const platform = options.platform ?? process.platform;
+  if (owner.source === 'windows-shutdown') return options.windowsShutdownGraceMs;
+  if (owner.source === 'sigterm' && platform === 'darwin') return undefined;
+  if (!options.waitingForSignIn) return undefined;
+  return authRefreshGraceMsForStop(owner, platform) + SIGN_IN_WAIT_REQUEST_GRACE_HEADROOM_MS;
 }
 
 export interface AuthRefreshAbortSignals {

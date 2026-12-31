@@ -78,6 +78,7 @@ import {
   authRefreshGraceMsForStop,
   createAuthRefreshAbortControl,
   settleAuthRefreshFlightForBoundary,
+  shutdownRequestGraceMsForStop,
 } from './auth/refresh-shutdown.js';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostEdgeRetirement } from './agent/remote-daemon-revocation.js';
@@ -7880,13 +7881,17 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
   authClosed = true;
   loginFlow.dispose();
   hostAssemblyContext.accountRestoredNotice.dispose();
+  const waitingForSignIn = Boolean(authRefreshFlight || authRefreshControl.hasActive());
   const pendingAuthRefresh = authRefreshFlight;
   pendingAuthRefresh?.catch(() => undefined);
   endAuthRefreshes(authRefreshGraceMsForStop(owner));
   ownerBackgroundDrain.beginDrain();
   let releaseOwnerBoundary = () => {};
   const shutdownAfterUsage = () => finishHostShutdown(ownerBoundary, server, {
-    requestGraceMs: owner.source === 'windows-shutdown' ? WINDOWS_SHUTDOWN_REQUEST_GRACE_MS : undefined,
+    requestGraceMs: shutdownRequestGraceMsForStop(owner, {
+      waitingForSignIn,
+      windowsShutdownGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
+    }),
     cutRequestsAfterMs: owner.source === 'sigterm' && process.platform === 'darwin' ? MAC_SHUTDOWN_CUT_REQUESTS_MS : undefined,
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
