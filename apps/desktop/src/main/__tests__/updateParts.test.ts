@@ -4,12 +4,32 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildSync } from 'esbuild';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { runTool, verifyHostRelease } = vi.hoisted(() => ({
+const { runTool, threads } = vi.hoisted(() => ({
   runTool: vi.fn<(command: string, args: string[]) => string | void>(),
-  verifyHostRelease: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  threads: {
+    directory: '',
+    started: [] as { task: string; stopped: boolean }[],
+    onStart: undefined as ((task: string, stop: () => void) => void) | undefined,
+  },
 }));
+vi.mock('node:worker_threads', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:worker_threads')>();
+  return {
+    ...original,
+    Worker: class extends original.Worker {
+      constructor(file: string, options: { workerData: { task: { kind: string } } }) {
+        super(path.join(threads.directory, path.basename(file)), options);
+        const thread = { task: options.workerData.task.kind, stopped: false };
+        threads.started.push(thread);
+        this.once('exit', () => { thread.stopped = true; });
+        threads.onStart?.(thread.task, () => void this.terminate());
+      }
+    },
+  };
+});
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   execFile: Object.assign(vi.fn(), {
@@ -18,15 +38,23 @@ vi.mock('node:child_process', async (importOriginal) => ({
     },
   }),
 }));
-vi.mock('../releaseHandoverCore.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../releaseHandoverCore.js')>(), verifyHostRelease,
-}));
 vi.mock('../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
 import { DownloadError, type DownloadErrorCode } from '../downloader/index';
 import * as service from '../updateParts';
 import { parseUpdatePartsIndex, type UpdatePart } from '../updatePartsCore';
+import { composeUpdateInThread } from '../updatePartsThread';
+
+beforeAll(() => {
+  threads.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-update-worker-'));
+  buildSync({
+    entryPoints: ['updatePartsWorker.ts', 'releaseVerifyWorker.ts'].map((name) => path.resolve(import.meta.dirname, '..', name)),
+    outdir: threads.directory,
+    bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent',
+  });
+});
+afterAll(() => fs.rmSync(threads.directory, { recursive: true, force: true }));
 
 const VERSION = '1.2.4';
 const MAIN = 'Contents/MacOS/Cindy';
@@ -106,9 +134,26 @@ function afterUnpacking(change: (directory: string) => void) {
   });
 }
 const HOST = 'Cindy.app/Contents/Resources/cindy-host';
-const hostRelease = { commit: 'a'.repeat(40), modules: '127', region: 'elsewhere' };
-function addHost() {
-  index = buildIndex({ [`${HOST}/release.json`]: JSON.stringify(hostRelease), [`${HOST}/SHA256SUMS.json`]: '{}' });
+const OBSERVER = 'resources/native/cindy-tree-observer';
+const observer = Buffer.alloc(128);
+observer.writeUInt32LE(0xfeedfacf, 0);
+observer.writeUInt32LE(process.arch === 'arm64' ? 0x0100000c : 0x01000007, 4);
+observer.writeUInt32LE(2, 12);
+
+function addHost(release: Record<string, unknown> = {}) {
+  const files: Record<string, string> = {
+    'bin/node': 'node', 'bin/host.mjs': 'host', 'release.json': JSON.stringify({
+      version: VERSION, platform: 'darwin', arch: process.arch, region: CURRENT_CINDY_REGION, commit: 'a'.repeat(40), modules: '127', runId: '1', ...release,
+    }),
+  };
+  const sums = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, sha256(content)]));
+  files['SHA256SUMS.json'] = JSON.stringify({ ...sums, [OBSERVER]: sha256(observer) });
+  index = buildIndex(Object.fromEntries(Object.entries(files).map(([name, content]) => [`${HOST}/${name}`, content])));
+  afterUnpacking((directory) => {
+    fs.mkdirSync(path.dirname(path.join(directory, HOST, OBSERVER)), { recursive: true });
+    fs.writeFileSync(path.join(directory, HOST, OBSERVER), observer, { mode: 0o755 });
+    fs.chmodSync(path.join(directory, HOST, 'bin/node'), 0o755);
+  });
 }
 
 const onTotal = vi.fn();
@@ -136,6 +181,8 @@ const read = (relative: string) => fs.readFileSync(prepared(`Cindy.app/${relativ
 beforeEach(() => {
   base = `cindy-1.2.4-test${++testCount}-parts`;
   vi.clearAllMocks();
+  threads.started = [];
+  threads.onStart = undefined;
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-update-parts-')));
   installedApp = path.join(root, 'Installed/Cindy.app');
   served = new Map();
@@ -150,11 +197,54 @@ beforeEach(() => {
     else fs.writeFileSync(targetPath, served.get(part.file)!);
   });
   failTool('nothing', new Error());
-  verifyHostRelease.mockReset().mockResolvedValue(undefined);
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('stageUpdateParts', () => {
+  it('compares and composes away from the main thread', async () => {
+    const reads = vi.spyOn(fs, 'createReadStream');
+    const writes = vi.spyOn(fs, 'createWriteStream');
+    await expect(stage()).resolves.toBeDefined();
+    expect(threads.started).toEqual([{ task: 'compare', stopped: true }, { task: 'compose', stopped: true }]);
+    expect([reads.mock.calls, writes.mock.calls]).toEqual([[], []]);
+  });
+
+  it.each(['compare', 'compose', 'verify-host'])('gives up on the small update when the %s thread stops early', async (task) => {
+    addHost();
+    threads.onStart = (started, stop) => { if (started === task) stop(); };
+    await expect(stage()).resolves.toBeUndefined();
+    expect(threads.started.at(-1)).toEqual({ task, stopped: true });
+    expect(fs.existsSync(prepared())).toBe(false);
+  });
+
+  it('keeps the error code of the thread, which tells a full disk from an unusable update', async () => {
+    const edgesFile = path.join(root, 'missing');
+    await expect(composeUpdateInThread({ app: root, installedApp, files: [], changed: [], edgesFile, downloads: root }, vi.fn()))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reports a result only after the thread has stopped, so nothing is written while the folder is cleared', async () => {
+    const edgesFile = path.join(root, 'edges');
+    const compose = () => composeUpdateInThread({ app: root, installedApp, files: [], changed: [], edgesFile, downloads: root }, vi.fn());
+    await compose().catch(() => expect(threads.started.at(-1)).toEqual({ task: 'compose', stopped: true }));
+    fs.writeFileSync(edgesFile, '');
+    await compose().then(() => expect(threads.started.at(-1)).toEqual({ task: 'compose', stopped: true }));
+    expect(threads.started).toHaveLength(2);
+  });
+
+  it('stops composing before it clears up when a missing part cannot be downloaded', async () => {
+    const serveFile = download.getMockImplementation()!;
+    download.mockImplementation(async (part: UpdatePart, targetPath: string) => {
+      if (part.file === partOf(MAIN)) throw new DownloadError('NETWORK', 'offline');
+      await serveFile(part, targetPath);
+      if (part.file === partOf(ASAR)) write(MAIN, 'HEAD-1changed after the comparison', 0o755);
+    });
+    await expect(stage()).rejects.toMatchObject({ code: 'NETWORK' });
+    expect(threads.started.at(-1)).toEqual({ task: 'compose', stopped: true });
+    expect(fs.existsSync(prepared('composing'))).toBe(false);
+    expect(fs.existsSync(prepared(`downloads/${partOf(ASAR)}`))).toBe(true);
+  });
+
   it('reuses installed code, downloads only what changed and never touches the installed app', async () => {
     const installed = () => [MAIN, ASAR, 'Contents/Info.plist'].map((relative) => {
       const { ino, mode, mtimeNs, ctimeNs } = fs.statSync(path.join(installedApp, relative), { bigint: true });
@@ -176,21 +266,30 @@ describe('stageUpdateParts', () => {
       ['/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R',
         '=anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"', prepared('composing/Cindy.app')]],
     ]);
-    expect(verifyHostRelease).not.toHaveBeenCalled();
+    expect(threads.started.map(({ task }) => task)).toEqual(['compare', 'compose']);
     expect(fs.readdirSync(prepared())).toEqual(['Cindy.app']);
     expect(service.updatePackageExists(packageFile())).toBe(true);
     expect(installed()).toEqual(before);
   });
 
-  it('checks the Host files of the finished app before it can be installed', async () => {
+  it.runIf(process.platform !== 'win32')('checks the Host files of the finished app before it can be installed', async () => {
     addHost();
     await expect(stage()).resolves.toBeDefined();
-    const { commit, modules } = hostRelease;
-    expect(verifyHostRelease.mock.lastCall!.slice(1, 4)).toEqual([
-      prepared('composing/Cindy.app/Contents/Resources/cindy-host'),
-      { platform: 'darwin', arch: process.arch, version: VERSION, region: CURRENT_CINDY_REGION, embedded: true },
-      { sha256: sha256('{}'), commit, modules },
-    ]);
+    expect(threads.started.at(-1)).toEqual({ task: 'verify-host', stopped: true });
+    expect(fs.existsSync(prepared('Cindy.app/Contents/Resources/cindy-host/bin/node'))).toBe(true);
+  });
+
+  it.runIf(process.platform !== 'win32').each([
+    ['was changed', () => { addHost(); afterUnpacking((directory) => fs.writeFileSync(path.join(directory, HOST, 'bin/node'), 'other')); }],
+    ['is missing', () => { addHost(); afterUnpacking((directory) => fs.rmSync(path.join(directory, HOST, 'bin/host.mjs'))); }],
+    ['was added', () => { addHost(); afterUnpacking((directory) => fs.writeFileSync(path.join(directory, HOST, 'bin/extra'), '')); }],
+    ['is for another region', () => addHost({ region: 'elsewhere' })],
+    ['is for another version', () => addHost({ version: '1.2.5' })],
+  ])('gives up on the small update when a Host file %s', async (_name, breakIt) => {
+    breakIt();
+    await expect(stage()).resolves.toBeUndefined();
+    expect(threads.started.at(-1)).toEqual({ task: 'verify-host', stopped: true });
+    expect(fs.existsSync(prepared())).toBe(false);
   });
 
   it('downloads the part when the installed file does not match', async () => {
@@ -216,7 +315,6 @@ describe('stageUpdateParts', () => {
     ['a downloaded part does not match', () => { served.set(partOf(ASAR), gzipSync('bad application code')); }],
     ['a downloaded part is too long', () => { served.set(partOf(ASAR), gzipSync('new application code and more')); }],
     ['the finished app fails its signature check', () => failTool('--verify', new Error('rejected'))],
-    ['the finished app fails its Host check', () => { addHost(); verifyHostRelease.mockRejectedValue(new Error('rejected')); }],
     ['a part is gone from the server', () => { download.mockRejectedValue(new DownloadError('HTTP_4XX', 'not found')); }],
     ['the index is for another version', () => { index.version = '1.2.5'; }],
     ['the index is for another chip', () => { index.arch = 'other'; }],

@@ -46,9 +46,15 @@ vi.mock('../downloader/http', () => ({ requestResponse }));
 vi.mock('../betaReleaseMetadata', () => ({ readBetaReleaseSchema }));
 const packageHasManagedHost = vi.fn(async (..._args: unknown[]) => true);
 vi.mock('../updateHostPackage', () => ({ packageHasManagedHost }));
-vi.mock('../releaseHandoverCore.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../releaseHandoverCore.js')>(), verifyHostRelease: vi.fn(async () => undefined),
-}));
+vi.mock('../updatePartsThread', async () => {
+  const { composeUpdate, findChangedFiles } = await import('../updatePartsCore');
+  type Thread = typeof import('../updatePartsThread');
+  return {
+    findChangedFilesInThread: (installedApp, files) => findChangedFiles(fs, installedApp, files),
+    composeUpdateInThread: (input, fetchParts) => composeUpdate({ ...input, io: fs, fetchParts }),
+    verifyHostReleaseInThread: async () => undefined,
+  } satisfies Thread;
+});
 const runMacTool = vi.fn<(command: string, args: string[]) => string | void>();
 const hotUpdateAgentBinary = vi.fn(async () => ({ ready: true, applied: true, changed: true }));
 vi.mock('../agent-binaries/index.js', () => ({

@@ -131,7 +131,7 @@ function placeFiles(io: Files, app: string, installedApp: string, files: UpdateP
   return placed;
 }
 
-export async function readUpdateEdges(io: Files, file: string, files: UpdatePartFile[]): Promise<Buffer> {
+async function readUpdateEdges(io: Files, file: string, files: UpdatePartFile[]): Promise<Buffer> {
   const info = io.lstatSync(file);
   requireParts(info.isFile() && info.size === edgeBytes(files));
   return io.promises.readFile(file);
@@ -194,17 +194,20 @@ async function writeDownloadedFile(io: Files, { entry, head, tail, target }: Pla
   await io.promises.chmod(target, entry.mode);
 }
 
-export async function composeUpdate({ io, app, installedApp, files, changed, edges, fetchParts, archiveOf }: {
-  io: Files;
+export interface ComposeUpdateInput {
   app: string;
   installedApp: string;
   files: UpdatePartFile[];
   changed: UpdatePartFile[];
-  edges: Buffer;
-  fetchParts: (parts: UpdatePart[]) => Promise<unknown>;
-  archiveOf: (part: UpdatePart) => string;
+  edgesFile: string;
+  downloads: string;
+}
+
+export async function composeUpdate({ io, app, installedApp, files, changed, edgesFile, downloads, fetchParts }: ComposeUpdateInput & {
+  io: Files;
+  fetchParts: (parts: UpdatePart[]) => Promise<void>;
 }): Promise<void> {
-  const placed = placeFiles(io, app, installedApp, files, edges);
+  const placed = placeFiles(io, app, installedApp, files, await readUpdateEdges(io, edgesFile, files));
   const mismatched = await filterConcurrently(
     placed.filter(({ entry }) => !changed.includes(entry)),
     async (file) => !await reuseInstalledFile(io, file),
@@ -212,7 +215,7 @@ export async function composeUpdate({ io, app, installedApp, files, changed, edg
   const missing = [...placed.filter(({ entry }) => changed.includes(entry)), ...mismatched];
   if (mismatched.length) await fetchParts(mismatched.map(({ entry }) => entry.part));
   await filterConcurrently(missing, async (file) => {
-    await writeDownloadedFile(io, file, archiveOf(file.entry.part));
+    await writeDownloadedFile(io, file, path.join(downloads, file.entry.part.file));
     return true;
   });
   await rejectLinksOutside(io, app);

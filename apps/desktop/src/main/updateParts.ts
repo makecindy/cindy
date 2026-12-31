@@ -9,11 +9,9 @@ import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
 import { DownloadError } from './downloader/index';
 import { createLogger } from './logger';
 import type { PlatformAsset } from './manifestService';
-import { checksumPin, loadRealFs, readReleaseFile, verifyHostRelease } from './releaseHandoverCore.js';
-import { defaultVerifyThreads } from './releaseVerifyPool.js';
-import {
-  composeUpdate, findChangedFiles, isUpdatePart, parseUpdatePartsIndex, readUpdateEdges, totalBytes, type UpdatePart,
-} from './updatePartsCore';
+import { checksumPin, loadRealFs, readReleaseFile } from './releaseHandoverCore.js';
+import { isUpdatePart, parseUpdatePartsIndex, totalBytes, type UpdatePart } from './updatePartsCore';
+import { composeUpdateInThread, findChangedFilesInThread, verifyHostReleaseInThread } from './updatePartsThread';
 
 const log = createLogger('updateParts');
 const run = promisify(execFile);
@@ -76,10 +74,9 @@ async function verifyManagedHost(app: string, version: string): Promise<void> {
   const root = hostDirectory(app);
   if (!io.existsSync(root)) return;
   const release = readHostRelease(app);
-  await verifyHostRelease(io, root, {
+  await verifyHostReleaseInThread(root, {
     platform: 'darwin', arch: process.arch, version, region: CURRENT_CINDY_REGION, embedded: true,
-  }, { sha256: checksumPin(io, root), commit: release.commit, modules: release.modules }, undefined, undefined,
-  defaultVerifyThreads('darwin', path.join(__dirname, 'releaseVerifyWorker.js')));
+  }, { sha256: checksumPin(io, root), commit: release.commit, modules: release.modules });
 }
 
 export function resolveUpdateParts(asset: PlatformAsset): UpdateParts | undefined {
@@ -183,7 +180,7 @@ async function stage(options: StageUpdateOptions, packageFile: string): Promise<
     version, arch: process.arch, app: APP_NAME,
   });
   if (index.package.file !== parts.packageName) throw new Error('invalid_update_parts');
-  const changed = await findChangedFiles(io, installedApp, index.files);
+  const changed = await findChangedFilesInThread(installedApp, index.files);
 
   const archiveOf = (part: UpdatePart) => (part === index.package ? packageFile : path.join(downloads, part.file));
   const needed: UpdatePart[] = [parts];
@@ -202,8 +199,9 @@ async function stage(options: StageUpdateOptions, packageFile: string): Promise<
     await checkArchiveSize(packageFile);
     await run('/usr/bin/ditto', ['-x', '-k', packageFile, composing], TOOL_LIMITS);
     const app = path.join(composing, APP_NAME);
-    const edges = await readUpdateEdges(io, path.join(composing, EDGES_FILE), index.files);
-    await composeUpdate({ io, app, installedApp, files: index.files, changed, edges, fetchParts, archiveOf });
+    await composeUpdateInThread({
+      app, installedApp, files: index.files, changed, edgesFile: path.join(composing, EDGES_FILE), downloads,
+    }, fetchParts);
     onVerifying();
     await verifySignature(app, installedApp);
     await verifyPreparedApp(app, { installedApp, version, needsManagedHost });
