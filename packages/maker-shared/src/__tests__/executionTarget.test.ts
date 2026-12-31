@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest';
-import { executionCapabilities, switchesSessionHost } from '../executionTarget.js';
+import { executionCapabilities } from '../executionTarget.js';
 
-it('keeps workspace access separate from session ownership and negotiated engine support', () => {
-  expect(switchesSessionHost({ kind: 'host', deviceId: 'd' })).toBe(true);
-  expect(switchesSessionHost({ kind: 'device-share', shareId: 's', hostDeviceId: 'd' })).toBe(false);
+it('accepts only supported flags explicitly advertised by the shared device', () => {
   expect(executionCapabilities(undefined)).toEqual({});
-  expect(executionCapabilities({ shellTimeout: true, projectContext: true, hostToolsOnly: 1, other: true }))
-    .toEqual({ shellTimeout: true, projectContext: true });
+  expect(executionCapabilities(Object.create({ projectContext: true }))).toEqual({});
+  expect(executionCapabilities({ projectContext: 'true', shellTimeout: 1 })).toEqual({});
+  expect(executionCapabilities({ shellTimeout: true, projectContext: true, hostToolsOnly: true, backgroundJobs: true }))
+    .toEqual({ projectContext: true });
 });

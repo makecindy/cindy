@@ -400,7 +400,9 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
-  it.each(['pi', 'claude-code'] as const)('routes same-account %s model calls from its shadow to the shared workspace', async kind => {
+  it.each([
+    ['pi', true], ['claude-code', true], ['pi', false], ['claude-code', false],
+  ] as const)('routes same-account %s model calls with shared workspace support %s', async (kind, supported) => {
     const host = createHost();
     const invoke = vi.fn(async () => ({ text: 'shared-only' }));
     const controller = new AbortController();
@@ -412,25 +414,40 @@ describe('remote agent round trip', () => {
     let handle: AgentSessionHandle | undefined;
     try {
       const deps = makeDeps(host);
+      const invokeHost = deps.invoke;
+      const sent: unknown[] = [];
+      deps.invoke = async args => {
+        const request = args[0] as { op: string; payload?: { json?: { workspace?: unknown } } };
+        if (request.op === 'open') sent.push(request.payload?.json?.workspace);
+        const reply = await invokeHost(args);
+        if (request.op === 'caps' && !supported) delete (reply as { deviceShareWorkspace?: true }).deviceShareWorkspace;
+        return reply;
+      };
       const prepareMcp = vi.fn(deps.prepareMcp);
       handle = await startRemoteAgentSession(kind, {
         sessionId: 'device-share', workingDir: project, deviceHosted: shared.deviceHosted, model: 'm',
       }, { ...deps, runtimeSelectionDeviceId: 'mine', prepareMcp });
       expect(prepareMcp).not.toHaveBeenCalled();
       const { tunnel, shadowDir, workspace } = hostInputs[0];
-      expect(workspace.piReadRanges).toBe(kind === 'pi' ? true : undefined);
+      expect(sent).toStrictEqual([{
+        workingDir: '/shared/repo', extraDirs: [], writableDirs: [], platform: 'linux', shell: '/bin/sh', isGitRepo: false,
+        ...(supported ? { projectContext: '{"documents":[]}' } : {}),
+        ...(supported && kind === 'pi' ? { piReadRanges: true } : {}),
+      }]);
+      expect(workspace.piReadRanges).toBe(supported && kind === 'pi' ? true : undefined);
       expect(shared.deviceHosted.tunnelUrl).toBe('');
-      expect(workspace.projectContext).toBe('{"documents":[]}');
+      expect(workspace.projectContext).toBe(supported ? '{"documents":[]}' : undefined);
+      const range = workspace.piReadRanges ? { offset: 2, limit: 3 } : {};
       const file = path.join(shadowDir, 'hello.txt');
       const response = await fetch(tunnel.url + (kind === 'pi' ? '/exec/fs.read' : '/mcp/cindy_exec'), {
         method: 'POST', headers: { authorization: 'Bearer ' + tunnel.token, 'content-type': 'application/json' },
-        body: JSON.stringify(kind === 'pi' ? { path: file, offset: 2, limit: 3 } : {
+        body: JSON.stringify(kind === 'pi' ? { path: file, ...range } : {
           jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'Read', arguments: { file_path: file } },
         }),
       });
       expect(response.status).toBe(200);
       expect(await response.text()).toContain(kind === 'pi' ? Buffer.from('shared-only').toString('base64') : 'shared-only');
-      expect(invoke).toHaveBeenCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/repo/hello.txt', ...(kind === 'pi' ? { offset: 2, limit: 3 } : {}) } }));
+      expect(invoke).toHaveBeenCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/repo/hello.txt', ...range } }));
     } finally {
       shared.close();
       await handle?.close({ reason: 'navigation' });
@@ -3397,6 +3414,7 @@ describe('a plugin engine of another computer', () => {
       if (guest) {
         expect(caps).toMatchObject({ pluginEngines: true });
         expect(caps).not.toHaveProperty('pluginEngineGroupAssigned');
+        expect(caps).not.toHaveProperty('deviceShareWorkspace');
       }
       await expect(host.handle(controller, {
         op: 'open', runId: randomUUID(), agentKind: 'acp',

@@ -1621,8 +1621,11 @@ async function prepareAndStartRemoteAgentSession(
       options: encodeStartOptions(startOptions, kind),
       workspace: shared ? {
         workingDir: shared.workingDir, extraDirs: [], writableDirs: [], platform: shared.platform,
-        shell: shared.shell, isGitRepo: shared.isGitRepo, projectContext: shared.projectContext,
-        ...(kind === 'pi' && shared.piReadRanges ? { piReadRanges: true as const } : {}),
+        shell: shared.shell, isGitRepo: shared.isGitRepo,
+        ...(caps.deviceShareWorkspace === true ? {
+          ...(shared.projectContext ? { projectContext: shared.projectContext } : {}),
+          ...(kind === 'pi' && shared.piReadRanges ? { piReadRanges: true as const } : {}),
+        } : {}),
       } : {
         workingDir: opts.workingDir,
         ...openedDirs,
