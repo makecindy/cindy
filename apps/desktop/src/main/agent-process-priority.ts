@@ -9,7 +9,6 @@ import {
   resolveAgentProcessRegistration,
   type AgentProcessRegistration,
   type RegisteredLocalAgentProcess,
-  type RegisteredProcessIdentity,
 } from './process-monitor/codex-process-registry.js';
 import {
   matchesWindowsLocalExecutableWithIdentity,
@@ -179,22 +178,9 @@ export const WINDOWS_AGENT_PROCESS_NAMES = ['claude.exe', 'codex.exe', 'pi.exe']
 
 function normalizeRegisteredLocalProcesses(
   entries: readonly RegisteredLocalAgentProcess[] | undefined,
-): Array<{
-  pid: number;
-  kind: 'claude' | 'codex';
-  executablePath: string;
-  osIdentity?: RegisteredProcessIdentity | null;
-}> {
+): Array<{ pid: number; kind: 'claude' | 'codex'; executablePath: string }> {
   if (!entries || entries.length === 0) return [];
-  const out = new Map<
-    number,
-    {
-      pid: number;
-      kind: 'claude' | 'codex';
-      executablePath: string;
-      osIdentity?: RegisteredProcessIdentity | null;
-    }
-  >();
+  const out = new Map<number, { pid: number; kind: 'claude' | 'codex'; executablePath: string }>();
   for (const entry of entries) {
     if (
       typeof entry.pid === 'number' &&
@@ -205,12 +191,7 @@ function normalizeRegisteredLocalProcesses(
       entry.executablePath.trim().length > 0 &&
       !out.has(entry.pid)
     ) {
-      out.set(entry.pid, {
-        pid: entry.pid,
-        kind: entry.kind,
-        executablePath: entry.executablePath,
-        ...(entry.osIdentity !== undefined ? { osIdentity: entry.osIdentity } : {}),
-      });
+      out.set(entry.pid, { pid: entry.pid, kind: entry.kind, executablePath: entry.executablePath });
     }
   }
   return [...out.values()];
@@ -302,20 +283,15 @@ export function parseWindowsAgentProcesses(
       }
       const entry = localByPid.get(pid);
       if (!entry) continue;
-      const registration = entry.osIdentity === undefined ? resolveRegistration(pid) : null;
-      const identity =
-        entry.osIdentity !== undefined
-          ? entry.osIdentity
-          : registration?.kind === entry.kind
-            ? registration.osIdentity
-            : null;
+      const registration = resolveRegistration(pid);
+      const matchingRegistration = registration?.kind === entry.kind ? registration : null;
       if (
         !matchesWindowsLocalExecutableWithIdentity(
           pid,
           entry.executablePath,
           parts[3] ?? '',
           parts.slice(4).join('|'),
-          identity,
+          matchingRegistration,
           options?.readNativeIdentity,
         )
       ) {

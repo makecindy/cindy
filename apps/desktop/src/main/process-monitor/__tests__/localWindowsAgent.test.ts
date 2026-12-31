@@ -119,12 +119,9 @@ function runPriorityParse(
   entries: readonly RegisteredLocalAgentProcess[],
   registrationByPid: (pid: number) => AgentProcessRegistration | null,
 ) {
-  return parseWindowsAgentProcesses(stdout, SELF_PID, [], entries.map((entry) => {
-    const reg = registrationByPid(entry.pid);
-    return reg?.osIdentity && entry.osIdentity === undefined
-      ? { ...entry, osIdentity: reg.osIdentity }
-      : entry;
-  }));
+  return parseWindowsAgentProcesses(stdout, SELF_PID, [], entries, {
+    resolveRegistration: registrationByPid,
+  });
 }
 
 function removeDirectoryJunction(junctionPath: string): void {

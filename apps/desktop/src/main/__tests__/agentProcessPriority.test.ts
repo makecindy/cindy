@@ -70,6 +70,7 @@ import {
   type ApplyPriorityResult,
 } from '../agent-process-priority';
 import type { AgentProcessPriority } from '../maker-host/agent-resource-settings-store';
+import type { AgentProcessRegistration } from '../process-monitor/codex-process-registry';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 
 const fakeLog = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
@@ -473,18 +474,18 @@ describe('agent process discovery', () => {
     expect(script).not.toContain(claudeExe);
   });
 
-  it('matches junction-launched Windows local CLI processes via native PID identity while rejecting reused PIDs and missing osIdentity', () => {
+  it('matches junction-launched Windows local CLI processes via resolveRegistration identity while rejecting reused PIDs, mismatched start/path, missing identity, and query failures', () => {
     const selfPid = 4242;
     const juncExe = 'C:\\Users\\dev\\scoop\\apps\\codex\\current\\codex.exe';
     const v1Exe = 'C:\\Users\\dev\\scoop\\apps\\codex\\1.0.0\\codex.exe';
     const v2Exe = 'C:\\Users\\dev\\scoop\\apps\\codex\\2.0.0\\codex.exe';
-    const stdout = [
-      `LOCAL|7001|${selfPid}|${juncExe}|"${juncExe}" app-server`,
-      `LOCAL|7002|${selfPid}|${juncExe}|"${juncExe}" app-server`,
-      `LOCAL|7003|${selfPid}|${juncExe}|"${juncExe}" app-server`,
-      `LOCAL|7004|${selfPid}|${juncExe}|"${juncExe}" app-server`,
-      `LOCAL|7005|${selfPid}|${v1Exe}|"${v1Exe}" app-server`,
-    ].join('\r\n');
+    const pids = [7001, 7002, 7003, 7004, 7005, 7006, 7007, 7008];
+    const stdout = pids
+      .map((pid) => {
+        const exe = pid === 7005 ? v1Exe : juncExe;
+        return `LOCAL|${pid}|${selfPid}|${exe}|"${exe}" app-server`;
+      })
+      .join('\r\n');
 
     const readNativeIdentity = vi.fn((pid: number) => {
       if (pid === 7001) {
@@ -496,53 +497,50 @@ describe('agent process discovery', () => {
       if (pid === 7003) {
         return { status: 'ok' as const, creationTimeTicks: '100', executablePath: v2Exe, commandLine: juncExe };
       }
+      if (pid === 7006) return { status: 'missing' as const };
+      if (pid === 7007) return { status: 'fallback' as const };
       return { status: 'missing' as const };
     });
+
+    const registration = (pid: number): AgentProcessRegistration => ({
+      kind: 'codex',
+      role: 'task-host',
+      sessionId: `sess-${pid}`,
+      instanceId: `inst-${pid}`,
+      osIdentity: { start: '100', executable: v1Exe.toLowerCase(), commandHash: `h${pid}` },
+    });
+    const registrations = new Map<number, AgentProcessRegistration | null>([
+      [7001, registration(7001)],
+      [7002, registration(7002)],
+      [7003, registration(7003)],
+      [7004, null],
+      [7005, registration(7005)],
+      [7006, registration(7006)],
+      [7007, registration(7007)],
+      [7008, { ...registration(7008), osIdentity: null }],
+    ]);
 
     const rows = __testing.parseWindowsAgentProcesses(
       stdout,
       selfPid,
       [],
-      [
-        {
-          pid: 7001,
-          kind: 'codex',
-          executablePath: v1Exe.toLowerCase(),
-          osIdentity: { start: '100', executable: v1Exe.toLowerCase(), commandHash: 'h1' },
-        },
-        {
-          pid: 7002,
-          kind: 'codex',
-          executablePath: v1Exe.toLowerCase(),
-          osIdentity: { start: '100', executable: v1Exe.toLowerCase(), commandHash: 'h2' },
-        },
-        {
-          pid: 7003,
-          kind: 'codex',
-          executablePath: v1Exe.toLowerCase(),
-          osIdentity: { start: '100', executable: v1Exe.toLowerCase(), commandHash: 'h3' },
-        },
-        {
-          pid: 7004,
-          kind: 'codex',
-          executablePath: v1Exe.toLowerCase(),
-        },
-        {
-          pid: 7005,
-          kind: 'codex',
-          executablePath: v1Exe.toLowerCase(),
-          osIdentity: { start: '100', executable: v1Exe.toLowerCase(), commandHash: 'h5' },
-        },
-      ],
-      { resolveRegistration: () => null, readNativeIdentity },
+      pids.map((pid) => ({ pid, kind: 'codex' as const, executablePath: v1Exe.toLowerCase() })),
+      {
+        resolveRegistration: (pid) => registrations.get(pid) ?? null,
+        readNativeIdentity,
+      },
     );
 
     expect(rows).toEqual([
       { pid: 7001, kind: 'codex' },
       { pid: 7005, kind: 'codex' },
     ]);
-    expect(readNativeIdentity).toHaveBeenCalledTimes(3);
-    expect(readNativeIdentity).not.toHaveBeenCalledWith(7004);
-    expect(readNativeIdentity).not.toHaveBeenCalledWith(7005);
+    expect(readNativeIdentity).toHaveBeenCalledTimes(5);
+    for (const pid of [7001, 7002, 7003, 7006, 7007]) {
+      expect(readNativeIdentity).toHaveBeenCalledWith(pid);
+    }
+    for (const pid of [7004, 7005, 7008]) {
+      expect(readNativeIdentity).not.toHaveBeenCalledWith(pid);
+    }
   });
 });

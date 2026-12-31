@@ -7,7 +7,6 @@ import type { OsProcessRow } from './agent-scan.js';
 import type {
   AgentProcessRegistration,
   RegisteredLocalAgentProcess,
-  RegisteredProcessIdentity,
 } from './codex-process-registry.js';
 
 export type ListLocalAgentProcesses = () => readonly RegisteredLocalAgentProcess[];
@@ -29,13 +28,14 @@ export function matchesWindowsLocalExecutableWithIdentity(
   expectedExecutablePath: string,
   scannedExecutablePath: string,
   scannedCommandLine: string,
-  identity: RegisteredProcessIdentity | null | undefined,
+  registration: AgentProcessRegistration | null,
   readNativeIdentity: ReadWin32NativeIdentity = readWin32ProcessIdentityNative,
 ): boolean {
   if (!expectedExecutablePath) return false;
   if (matchesWindowsLocalExecutable(expectedExecutablePath, scannedExecutablePath, scannedCommandLine)) {
     return true;
   }
+  const identity = registration?.osIdentity;
   if (!identity) return false;
   if (!matchesWindowsLocalExecutable(expectedExecutablePath, identity.executable, '')) return false;
   const native = readNativeIdentitySafe(pid, readNativeIdentity);
@@ -70,7 +70,7 @@ export function localWindowsAgentKind(
       entry.executablePath,
       row.executablePath ?? '',
       row.cmdLineLower,
-      identity,
+      registration,
       readNativeIdentity,
     )
   ) {

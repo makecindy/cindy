@@ -256,7 +256,6 @@ export interface RegisteredLocalAgentProcess {
   pid: number;
   kind: 'claude' | 'codex';
   executablePath?: string;
-  osIdentity?: RegisteredProcessIdentity | null;
 }
 
 export function listRegisteredLocalAgentProcesses(): RegisteredLocalAgentProcess[] {
