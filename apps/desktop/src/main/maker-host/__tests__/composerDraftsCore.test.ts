@@ -1909,7 +1909,7 @@ describe('composerDraftsCore', () => {
     },
   );
 
-  it('orders queued text after an erase by the same client across Host restart', async () => {
+  it.each(['', 'delayed text'])('orders queued text after a delayed write by the same client across Host restart: %s', async previous => {
     const sessionKey = 'delayed-erase';
     const client = { caller: 'remote', sourceDeviceId: 'peer-a' } as const;
     const store = makeStore();
@@ -1918,9 +1918,10 @@ describe('composerDraftsCore', () => {
     clock = 4000;
     const write = (text: string, updatedAt: number) =>
       ({ op: 'setText', sessionKey, text, updatedAt, baseRevision: created.revision } as const);
-    expect((await store.mutate(write('', 2000), client)).applied).toBe(true);
+    expect((await store.mutate(write(previous, 2000), client)).applied).toBe(true);
     const restarted = makeStore();
-    expect((await restarted.mutate(write('equal', 2000), client)).applied).toBe(false);
+    expect((await restarted.mutate(write('older', 1500), client)).applied).toBe(false);
+    if (!previous) expect((await restarted.mutate(write('equal', 2000), client)).applied).toBe(false);
     expect((await restarted.mutate(write('peer', 3000), { ...client, sourceDeviceId: 'peer-b' })).applied).toBe(false);
     expect((await restarted.mutate(write('next', 3000), client)).draft?.text).toBe('next');
   });

@@ -1365,7 +1365,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         delete state.clearedTextCursor[sessionKey];
         delete state.clearedRevision[sessionKey];
         delete state.localClearRequestedAt[sessionKey];
-        const writtenText = recordWriteCursor(
+        nextRecord.textCursor = recordWriteCursor(
           lastTextWriteByScopeSession,
           scopeSessionKey,
           revision,
@@ -1373,7 +1373,6 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           sourceKey,
           parsed.updatedAt,
         );
-        if (trimmedEmpty) nextRecord.textCursor = writtenText;
         recordWriteCursor(
           lastAnyWriteByScopeSession,
           scopeSessionKey,

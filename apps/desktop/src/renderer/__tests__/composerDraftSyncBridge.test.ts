@@ -8628,6 +8628,8 @@ describe('composerDraftSyncBridge', () => {
     'push-after-timeout',
     'missing-result',
     'manual-already-empty',
+    'manual-lost-both',
+    'manual-lost-both-newer-edit',
     'manual-peer',
     'sent-peer',
     'manual-missed-peer',
@@ -8647,6 +8649,7 @@ describe('composerDraftSyncBridge', () => {
       const clearedAt = Date.now() + 1000;
       const reason = mode.startsWith('manual') ? 'manual' : 'sent';
       const missedPeer = mode === 'manual-missed-peer' || mode === 'sent-missed-peer';
+      const lostBoth = mode === 'manual-lost-both' || mode === 'manual-lost-both-newer-edit';
       const missedPeerOlderEdit = mode === 'manual-missed-peer-older-edit';
       const missedPeerDraft = mode === 'manual-missed-peer-draft';
       const getResponse = missedPeerDraft
@@ -8667,7 +8670,11 @@ describe('composerDraftSyncBridge', () => {
       remoteInvoke
         .mockReturnValueOnce(first.promise)
         .mockReturnValueOnce(clear.promise)
-        .mockResolvedValueOnce(getResponse);
+        .mockImplementationOnce(async (_, channel) =>
+          channel === COMPOSER_DRAFT_GET_CHANNEL
+            ? getResponse
+            : { applied: false, draft: null, revision: 3, clearedAt: clearedAt + 1 },
+        );
       const writing = bridge.pushText(sessionKey, plainTextToComposerDocument('sent'));
       const clearing = bridge.pushClear(sessionKey, reason);
       const next = plainTextToComposerDocument('next draft');
@@ -8675,13 +8682,15 @@ describe('composerDraftSyncBridge', () => {
       await bridge.pushText(
         sessionKey,
         next,
-        missedPeerOlderEdit ? { gestureAt: clearedAt + 500, minUpdatedAt: clearedAt + 500 } : undefined,
+        missedPeerOlderEdit || mode === 'manual-lost-both-newer-edit'
+          ? { gestureAt: clearedAt + 500, minUpdatedAt: clearedAt + 500 }
+          : undefined,
       );
       const push = () => remotePushCb?.({
         deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
         payload: { sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: clearedAt, clearedAt },
       });
-      if (mode !== 'push-after-timeout') push();
+      if (!lostBoth && mode !== 'push-after-timeout') push();
       if (mode === 'peer-clear-while-in-flight') {
         remotePushCb?.({
           deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
@@ -8717,6 +8726,21 @@ describe('composerDraftSyncBridge', () => {
       });
       first.resolve({ applied: true, revision: 1, draft: null });
       await writing;
+      if (mode === 'manual-lost-both') {
+        await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(3));
+        expect(remoteInvoke.mock.calls[2]).toEqual(['mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]]);
+        expect(activeText.get(sessionKey)).toEqual(next);
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot).toMatchObject({
+          pendingClear: { reason }, dirtyText: true, text: next,
+        });
+        remoteInvoke.mockResolvedValueOnce(getResponse);
+        push();
+        await bridge.syncRemoteDraft('mac-mini', sessionKey);
+        expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+          expect.objectContaining({ op: 'setText', text: 'next draft', baseRevision: 2 }),
+        ]);
+        return;
+      }
       if (missedPeer) {
         await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(3));
         expect(remoteInvoke.mock.calls[2]).toEqual(['mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]]);

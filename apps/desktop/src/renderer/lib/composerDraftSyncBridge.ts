@@ -162,6 +162,7 @@ interface PendingRemoteClearEntry {
   clearedAt: number;
   gestureAt?: number;
   hadSyncedDraft?: boolean;
+  overlappedTextWrite?: boolean;
   attempted?: boolean;
   latestRecord?: ComposerDraftRecord;
   pushedClearRevision?: number;
@@ -2986,10 +2987,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const pushedAtStart = pending.pushedClearRevision;
     const pushedClearedAtAtStart = pending.pushedClearedAt;
     const attemptedAtStart = Boolean(pending.attempted);
-    const baseRevision = pending.baseRevision ?? (pushedAtStart !== undefined ? 0 : undefined);
+    const verifyClear = pushedAtStart !== undefined || (
+      attemptedAtStart && pending.reason === 'manual' && pending.overlappedTextWrite &&
+      dirtyRemoteTextByKey.get(key)?.deviceId === pending.deviceId
+    );
+    const baseRevision = pending.baseRevision ?? (verifyClear ? 0 : undefined);
     let inFlight = false;
     try {
-      if (pushedAtStart !== undefined) {
+      if (verifyClear) {
         const got = await invokeRemoteGet(pending.deviceId, pending.sessionKey);
         if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
         if (pendingRemoteClearsByKey.get(key) !== pending) return true;
@@ -3003,29 +3008,28 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           return false;
         }
-        if (got.revision >= pushedAtStart) {
-          if (got.draft) {
+        if (got.sessionKey !== pending.sessionKey || !isDraftSnapshotCurrent(revKey, got.revision)) return false;
+        if (pushedAtStart !== undefined && got.revision < pushedAtStart) return false;
+        if (got.draft) {
+          if (pushedAtStart !== undefined) {
             lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, got.revision));
             settleRemoteClear(key, pending, got.revision, got.draft);
             return true;
           }
-          if (got.clearedAt !== undefined) {
-            const dirty = dirtyRemoteTextByKey.get(key);
-            const sameClear =
-              pushedClearedAtAtStart !== undefined && got.clearedAt === pushedClearedAtAtStart;
-            const dirtyNewer = Boolean(
-              dirty?.deviceId === pending.deviceId && effectiveDraftTime(dirty) > got.clearedAt,
-            );
-            if (sameClear || dirtyNewer) {
-              confirmPendingRemoteClear(key, pending, got.revision);
-              return true;
-            }
-            applyClearEvent(pending.sessionKey, got.revision, pending.deviceId, undefined, got.clearedAt);
-            if (pendingRemoteClearsByKey.get(key) === pending) {
-              clearPendingRemoteDraft(key, pending, got.revision, got.clearedAt);
-            }
+        } else if (got.clearedAt !== undefined) {
+          const dirty = dirtyRemoteTextByKey.get(key);
+          const sameClear = pushedClearedAtAtStart !== undefined && got.clearedAt === pushedClearedAtAtStart;
+          const dirtyNewer = dirty?.deviceId === pending.deviceId && effectiveDraftTime(dirty) > got.clearedAt;
+          if (sameClear || dirtyNewer) {
+            confirmPendingRemoteClear(key, pending, got.revision);
             return true;
           }
+          if (pushedAtStart === undefined) return false;
+          applyClearEvent(pending.sessionKey, got.revision, pending.deviceId, undefined, got.clearedAt);
+          if (pendingRemoteClearsByKey.get(key) === pending) {
+            clearPendingRemoteDraft(key, pending, got.revision, got.clearedAt);
+          }
+          return true;
         }
       }
       pending.attempted = true;
@@ -3088,6 +3092,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         res.clearedAt !== undefined &&
         matchingDirty
       ) {
+        if (verifyClear && pushedAtStart === undefined) return false;
         clearPendingRemoteDraft(key, pending, res.revision, res.clearedAt);
       } else {
         settleRemoteClear(key, pending, res.revision, res.draft);
@@ -7164,6 +7169,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         reason,
         ...(clearBaseRevision !== undefined ? { baseRevision: clearBaseRevision } : {}),
         ...(hadSyncedRemoteDraft ? { hadSyncedDraft: true } : {}),
+        ...(inFlightText ? { overlappedTextWrite: true } : {}),
         clearedAt,
       });
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, null, clearedAt);
