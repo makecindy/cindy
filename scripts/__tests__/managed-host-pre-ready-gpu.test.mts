@@ -691,11 +691,11 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     }
   });
 
-  test('Windows real Electron probe: profile-singleton preserves DPAPI os_crypt.encrypted_key and checks parked userData feasibility',
-    { skip: process.platform !== 'win32' && 'Windows DPAPI Local State probe runs on win32 only' }, async (t) => {
+  await t.test('Windows real Electron probe: profile-singleton preserves DPAPI os_crypt.encrypted_key and checks parked userData feasibility',
+    { skip: process.platform !== 'win32' && 'Windows DPAPI Local State probe runs on win32 only' }, async (sub) => {
       assert.ok(electronBinary, 'Real Electron binary must be installed for Windows Local State probe');
       const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'win-local-state-probe-')));
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      sub.after(() => fs.rmSync(root, { recursive: true, force: true }));
       const scriptsDir = path.join(root, 'scripts');
       fs.mkdirSync(scriptsDir, { recursive: true });
       const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
@@ -812,7 +812,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       const fullAfterKey = (JSON.parse(fullAfterRaw) as { os_crypt?: { encrypted_key?: string } }).os_crypt?.encrypted_key;
       assert.equal(fullAfterKey, originalEncryptedKey, 'full Local State encrypted_key must stay identical');
       assert.equal(runCodec(profileFull, 'decrypt', cipher), secret);
-      t.diagnostic(JSON.stringify({
+      sub.diagnostic(JSON.stringify({
         probe: 'current-full-local-state',
         sameIno: fullBeforeStat.ino === fullAfterStat.ino,
         sameSize: fullBeforeStat.size === fullAfterStat.size,
@@ -833,7 +833,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       const minimalAfterKey = (JSON.parse(minimalAfterRaw) as { os_crypt?: { encrypted_key?: string } }).os_crypt?.encrypted_key;
       assert.equal(minimalAfterKey, originalEncryptedKey, 'minimal real Local State encrypted_key must stay identical');
       assert.equal(runCodec(profileMinimal, 'decrypt', cipher), secret);
-      t.diagnostic(JSON.stringify({
+      sub.diagnostic(JSON.stringify({
         probe: 'current-minimal-local-state',
         sameIno: minimalBeforeStat.ino === minimalAfterStat.ino,
         sameSize: minimalBeforeStat.size === minimalAfterStat.size,
@@ -862,7 +862,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
         const second = await runSingleton(profileFreshPark, '');
         secondAcquiredFresh = second.msg.acquired;
       });
-      t.diagnostic(JSON.stringify({
+      sub.diagnostic(JSON.stringify({
         probe: 'parked-fresh',
         localStateCreated: fs.existsSync(path.join(profileFreshPark, 'Local State')),
         lockExistsWhileHeld,
@@ -882,7 +882,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       await runSingleton(profileMinimalPark, parkDir2);
       const minParkAfter = fs.lstatSync(minParkPath, { bigint: true });
       const minParkAfterRaw = fs.readFileSync(minParkPath, 'utf8');
-      t.diagnostic(JSON.stringify({
+      sub.diagnostic(JSON.stringify({
         probe: 'parked-minimal',
         sameIno: minParkBefore.ino === minParkAfter.ino,
         sameSize: minParkBefore.size === minParkAfter.size,
