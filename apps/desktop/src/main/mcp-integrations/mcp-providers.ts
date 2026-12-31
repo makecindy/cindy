@@ -163,6 +163,7 @@ import { createTelegramBotMcpServer } from './telegramBotMcpServer.js';
 import { renderHtmlToPdf } from '../doc-tools/htmlPdfRenderer.js';
 import { renderHtmlScreenshot } from '../doc-tools/htmlScreenshotRenderer.js';
 import { writeDocsOutput } from '../doc-tools/docsOutputWriter.js';
+import { readXlsxSheet } from '../doc-tools/readSheetProcess.js';
 import { inspectPdf } from '../doc-tools/pdfInspector.js';
 import { getAndroidMcpDeps } from './android.js';
 import { getBrowserMcpDeps } from './browser.desktop.js';
@@ -1264,6 +1265,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       writeDocsOutput: writeHostOutput,
       renderHtmlToPdf,
       inspectPdf,
+      readXlsxSheet,
     },
     xdtHelper: {
       sessionToolCatalog: { call: (context, request) => withAccountDataAccess(context.sessionId, assertCurrent =>
