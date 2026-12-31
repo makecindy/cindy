@@ -666,7 +666,8 @@ async function cleanupBackup(
       const liveOldDirectoryIdentity = await directoryIdentity(oldDirectory).catch(() => null);
       const backupMatchesIdentity =
         !!liveOldDirectoryIdentity &&
-        await matchesLocation(backup, receipt.previousTarget, receipt.sourceIdentity);
+        samePersistedWorkspaceIdentity(liveOldDirectoryIdentity, receipt.sourceIdentity) &&
+        (!receipt.previousTarget || await linkedTo(backup, receipt.previousTarget));
       const digestsMatch =
         backupMatchesIdentity &&
         ((!receipt.previousTarget && verifiedInCurrentRun) ||
@@ -679,8 +680,8 @@ async function cleanupBackup(
         return;
       }
       if (
-        !(await matchesLocation(backup, receipt.previousTarget, receipt.sourceIdentity)) ||
-        !(await sameLiveDirectory(oldDirectory, liveOldDirectoryIdentity))
+        !(await sameLiveDirectory(oldDirectory, liveOldDirectoryIdentity)) ||
+        (receipt.previousTarget && !(await linkedTo(backup, receipt.previousTarget)))
       )
         throw new Error('SOURCE_PATH_CHANGED');
       await fs.rm(oldDirectory, { recursive: true });
@@ -725,9 +726,13 @@ async function execute(
       throw new Error('CUTOVER_INTERRUPTED_OR_TARGET_UNAVAILABLE');
     }
     progressJob?.update({ phase: 'preparing', progress: 5, copiedBytes: 0, totalBytes: 0 });
-    if (!(await matchesLocation(source, receipt.previousTarget, receipt.sourceIdentity)))
+    const liveSourceIdentity = await directoryIdentity(physicalSource).catch(() => null);
+    if (
+      !liveSourceIdentity ||
+      !samePersistedWorkspaceIdentity(liveSourceIdentity, receipt.sourceIdentity) ||
+      (receipt.previousTarget && !(await linkedTo(source, receipt.previousTarget)))
+    )
       throw new Error('SOURCE_PATH_CHANGED');
-    const liveSourceIdentity = await directoryIdentity(physicalSource);
     const liveParentIdentity = await directoryIdentity(path.dirname(receipt.target));
     if (
       (await validateTarget(ownerRoot, source, receipt.target, receipt.previousTarget)) !==
@@ -736,19 +741,23 @@ async function execute(
     )
       throw new Error('TARGET_PARENT_CHANGED');
     const targetExists = !!(await entry(staging));
-    if (
-      targetExists &&
-      (!['copying', 'prepared'].includes(receipt.phase) ||
-        !(await sameDirectory(staging, receipt.targetIdentity)))
-    )
-      throw new Error('TARGET_EXISTS');
+    let liveStagingIdentity: string | undefined;
+    if (targetExists) {
+      liveStagingIdentity = await directoryIdentity(staging).catch(() => undefined);
+      if (
+        !['copying', 'prepared'].includes(receipt.phase) ||
+        !liveStagingIdentity ||
+        !samePersistedWorkspaceIdentity(liveStagingIdentity, receipt.targetIdentity)
+      )
+        throw new Error('TARGET_EXISTS');
+    }
     if (await entry(backup)) throw new Error('BACKUP_EXISTS');
     if (!targetExists) {
       await fs.mkdir(staging, { mode: 0o700 });
       await syncDirectory(path.dirname(staging));
-      receipt.targetIdentity = await directoryIdentity(staging);
+      liveStagingIdentity = await directoryIdentity(staging);
+      receipt.targetIdentity = liveStagingIdentity;
     }
-    const liveStagingIdentity = await directoryIdentity(staging);
     await persist('copying');
     const before = await inspectTree(physicalSource, source);
     const totalBytes = Number(before.bytes);
@@ -1197,7 +1206,7 @@ export async function provisionDecoupledWorkspace(
       return logicalSource;
     } catch (error) {
       await (async () => {
-        if ((await read(ownerRoot, botId))?.id === id || !(await sameDirectory(physicalTarget, targetIdentity))) return;
+        if ((await read(ownerRoot, botId))?.id === id || !(await sameLiveDirectory(physicalTarget, targetIdentity))) return;
         await fs.rmdir(physicalTarget);
       })().catch(() => undefined);
       throw error;
