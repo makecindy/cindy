@@ -2392,6 +2392,116 @@ describe('readDocxPreview', () => {
     }
   });
 
+  it('falls back to the numbered default paragraph style when an explicit style is unresolved', async () => {
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': `<w:document><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Missing"/></w:pPr><w:r><w:t>First clause</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second clause</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'First clause', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Second clause', marker: '2.' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('limits unresolved style fallback to paragraph defaults while preserving explicit styles and direct overrides', async () => {
+    const paragraph = (text: string, styleId?: string, extra = '') =>
+      `<w:p>${styleId || extra ? `<w:pPr>${styleId ? `<w:pStyle w:val="${styleId}"/>` : ''}${extra}</w:pPr>` : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const numberingXml = `<w:numbering xmlns:w="${wordNamespace}">
+      <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="5"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1)"/></w:lvl></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Explicit"><w:pPr><w:numPr><w:numId w:val="2"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Plain"><w:name w:val="Plain"/></w:style>
+        <w:style w:type="character" w:styleId="CharacterOnly"><w:pPr><w:numPr><w:numId w:val="2"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': numberingXml,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Missing', 'Missing')}
+        ${paragraph('Explicit', 'Explicit')}
+        ${paragraph('Plain', 'Plain')}
+        ${paragraph('Character only', 'CharacterOnly')}
+        ${paragraph('Cancelled', 'Missing', '<w:numPr><w:numId w:val="0"/></w:numPr>')}
+        ${paragraph('Omitted')}
+        ${paragraph('Direct override', 'Missing', '<w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr>')}
+        ${paragraph('Missing heading', 'Heading2')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'Missing', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Explicit', marker: '5)' },
+      { kind: 'paragraph', text: 'Plain' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Character only', marker: '2.' },
+      { kind: 'paragraph', text: 'Cancelled' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Omitted', marker: '3.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Direct override', marker: '4.' },
+      { kind: 'heading', level: 2, text: '5. Missing heading' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+
+    const documentDefaultBuffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:docDefaults><w:pPrDefault><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:pPrDefault></w:docDefaults>
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal"/>
+      </w:styles>`,
+      'word/numbering.xml': numberingXml,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Document default', 'Missing')}
+        ${paragraph('Direct default override', 'Missing', '<w:numPr><w:numId w:val="1"/></w:numPr>')}
+        ${paragraph('Cancelled default', 'Missing', '<w:numPr><w:numId w:val="0"/></w:numPr>')}
+      </w:body></w:document>`,
+    });
+    expect((await parseDocxBuffer(documentDefaultBuffer)).blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'Document default', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Direct default override', marker: '2.' },
+      { kind: 'paragraph', text: 'Cancelled default' },
+    ]);
+
+    const withoutDefaultBuffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="Other"><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': numberingXml,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Unresolved plain', 'Missing')}
+        ${paragraph('Direct missing', 'Missing', '<w:numPr><w:numId w:val="1"/></w:numPr>')}
+        ${paragraph('Named heading', 'Heading2')}
+      </w:body></w:document>`,
+    });
+    expect((await parseDocxBuffer(withoutDefaultBuffer)).blocks).toEqual([
+      { kind: 'paragraph', text: 'Unresolved plain' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Direct missing', marker: '1.' },
+      { kind: 'heading', level: 2, text: 'Named heading' },
+    ]);
+
+    const withoutStylesBuffer = await buildZip({
+      'word/numbering.xml': numberingXml,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('No styles plain', 'Missing')}
+        ${paragraph('No styles direct', 'Missing', '<w:numPr><w:numId w:val="1"/></w:numPr>')}
+      </w:body></w:document>`,
+    });
+    expect((await parseDocxBuffer(withoutStylesBuffer)).blocks).toEqual([
+      { kind: 'paragraph', text: 'No styles plain' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'No styles direct', marker: '1.' },
+    ]);
+  });
+
   it('resolves numeric heading styles and style-only numbering without guessing from IDs', async () => {
     const paragraph = (id: string, text: string, extra = '') =>
       `<w:p><w:pPr><w:pStyle w:val="${id}"/>${extra}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;

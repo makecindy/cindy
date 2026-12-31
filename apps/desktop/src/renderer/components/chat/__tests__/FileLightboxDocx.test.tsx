@@ -114,6 +114,13 @@ function refreshBadge() {
 }
 
 type RemoteDownload = ChatFileFetchOutcome;
+type ChatFetchParams = Parameters<typeof window.electronAPI.fileBrowser.chatFetch>[0];
+type ReadFileParams = Parameters<typeof window.electronAPI.fileBrowser.readFile>[0];
+type ReadFileResult = Awaited<ReturnType<typeof window.electronAPI.fileBrowser.readFile>>;
+type StatParams = Parameters<typeof window.electronAPI.fileBrowser.stat>[0];
+type StatResult = Awaited<ReturnType<typeof window.electronAPI.fileBrowser.stat>>;
+type ReadDocxParams = Parameters<typeof window.electronAPI.readDocxPreview>[0];
+type DocxParseResult = Awaited<ReturnType<typeof window.electronAPI.readDocxPreview>>;
 
 const REMOTE_WORKDIR = '/remote/work';
 const REMOTE_FILE = '/remote/work/docs/brief.docx';
@@ -245,6 +252,28 @@ function cacheBase(cachePath: string) {
 
 function cacheMeta(cachePath: string, size: number, mtimeMs: number) {
   return { relPath: cacheBase(cachePath), type: 'file' as const, size, mtimeMs };
+}
+
+function mockBinaryReadFile() {
+  readFile.mockImplementation(async (_params: ReadFileParams): Promise<ReadFileResult> => ({
+    ok: false,
+    code: 'BINARY_FILE',
+  }));
+}
+
+function mockStatMeta(size = 1234, mtimeMs = 1000) {
+  stat.mockImplementation(async (params: StatParams): Promise<StatResult> => ({
+    relPath: params.relPath,
+    type: 'file',
+    size,
+    mtimeMs,
+  }));
+}
+
+async function flushActMicrotasks() {
+  await act(async () => {
+    for (let index = 0; index < 24; index += 1) await Promise.resolve();
+  });
 }
 
 async function resolveStage<T>(stage: ReturnType<typeof deferred<T>>, value: NoInfer<T>) {
@@ -1581,4 +1610,381 @@ it('does not refetch a pending remote DOCX request on a same-version rerender wi
     workdir: REMOTE_WORKDIR,
     absPath: REMOTE_FILE,
   });
+});
+
+it('recovers a modal local DOCX parse failure on same-version refresh with one extra parse', async () => {
+  mockBinaryReadFile();
+  mockStatMeta(1234, 1000);
+  const recoveryParse = deferred<DocxParseResult>();
+  readDocxPreview
+    .mockReset()
+    .mockImplementationOnce(async (_params: ReadDocxParams): Promise<DocxParseResult> => {
+      throw new Error('[INTERNAL] document preview process exited unexpectedly');
+    })
+    .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => recoveryParse.promise);
+
+  renderLocalDocx();
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+  expect(
+    await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported')),
+  ).toBeTruthy();
+  expect(screen.queryByRole('heading')).toBeNull();
+
+  const refreshRead = deferred<ReadFileResult>();
+  const refreshStat = deferred<StatResult>();
+  readFile.mockImplementationOnce((_params: ReadFileParams): Promise<ReadFileResult> => refreshRead.promise);
+  stat.mockImplementationOnce((_params: StatParams): Promise<StatResult> => refreshStat.promise);
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  await resolveStage(refreshRead, { ok: false, code: 'BINARY_FILE' });
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+  await resolveStage(refreshStat, {
+    relPath: 'brief.docx',
+    type: 'file',
+    size: 1234,
+    mtimeMs: 1000,
+  });
+  await flushActMicrotasks();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: '/work/docs/brief.docx' });
+
+  await resolveStage(recoveryParse, headingData('本地恢复标题', '本地恢复正文'));
+  expect(await screen.findByRole('heading', { name: '本地恢复标题' })).toBeTruthy();
+  expect(
+    screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported')),
+  ).toBeNull();
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+
+  readFile.mockImplementationOnce(async (_params: ReadFileParams): Promise<ReadFileResult> => ({
+    ok: false,
+    code: 'BINARY_FILE',
+  }));
+  stat.mockImplementationOnce(async (_params: StatParams): Promise<StatResult> => ({
+    relPath: 'brief.docx',
+    type: 'file',
+    size: 1234,
+    mtimeMs: 1000,
+  }));
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(3));
+  await flushActMicrotasks();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('heading', { name: '本地恢复标题' })).toBeTruthy();
+});
+
+it('recovers a modal remote DOCX parse failure on same-version refresh with one extra parse', async () => {
+  const cachePath = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  mockBinaryReadFile();
+  mockStatMeta(1234, 1000);
+  const recoveryParse = deferred<DocxParseResult>();
+  chatFetch.mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+    ok: true,
+    cachePath,
+    stale: false,
+    size: 1234,
+  }));
+  readDocxPreview
+    .mockReset()
+    .mockImplementationOnce(async (_params: ReadDocxParams): Promise<DocxParseResult> => {
+      throw new Error('[INTERNAL] document preview process exited unexpectedly');
+    })
+    .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => recoveryParse.promise);
+
+  renderRemoteDocx();
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+  expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: cachePath });
+  expect(
+    await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported')),
+  ).toBeTruthy();
+  expect(screen.queryByRole('heading')).toBeNull();
+
+  chatFetch.mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+    ok: true,
+    cachePath,
+    stale: false,
+    size: 1234,
+  }));
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+  await flushActMicrotasks();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: cachePath });
+
+  await resolveStage(recoveryParse, headingData('远程恢复标题', '远程恢复正文'));
+  expect(await screen.findByRole('heading', { name: '远程恢复标题' })).toBeTruthy();
+  expect(
+    screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported')),
+  ).toBeNull();
+  expect(chatFetch).toHaveBeenCalledTimes(2);
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+
+  chatFetch.mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+    ok: true,
+    cachePath,
+    stale: false,
+    size: 1234,
+  }));
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(3));
+  await flushActMicrotasks();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('heading', { name: '远程恢复标题' })).toBeTruthy();
+});
+
+it('keeps a modal local DOCX parse in flight without duplicate parses on same-version refresh', async () => {
+  mockBinaryReadFile();
+  mockStatMeta(1234, 1000);
+  const parse = deferred<DocxParseResult>();
+  readDocxPreview
+    .mockReset()
+    .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => parse.promise);
+
+  renderLocalDocx();
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+  await flushActMicrotasks();
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+  await resolveStage(parse, headingData('在途恢复标题', '在途恢复正文'));
+  expect(await screen.findByRole('heading', { name: '在途恢复标题' })).toBeTruthy();
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a modal remote DOCX parse in flight without duplicate parses on same-version refresh', async () => {
+  const cachePath = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  mockBinaryReadFile();
+  mockStatMeta(1234, 1000);
+  const parse = deferred<DocxParseResult>();
+  chatFetch
+    .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+      ok: true,
+      cachePath,
+      stale: false,
+      size: 1234,
+    }))
+    .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+      ok: true,
+      cachePath,
+      stale: false,
+      size: 1234,
+    }));
+  readDocxPreview
+    .mockReset()
+    .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => parse.promise);
+
+  renderRemoteDocx();
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+  await flushActMicrotasks();
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+  await resolveStage(parse, headingData('远程在途标题', '远程在途正文'));
+  expect(await screen.findByRole('heading', { name: '远程在途标题' })).toBeTruthy();
+  expect(chatFetch).toHaveBeenCalledTimes(2);
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+});
+
+it('does not stack a modal DOCX same-version refresh with a pending queue retry', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    mockBinaryReadFile();
+    mockStatMeta(1234, 1000);
+    const queuedParse = deferred<DocxParseResult>();
+    readDocxPreview
+      .mockReset()
+      .mockImplementationOnce(async (_params: ReadDocxParams): Promise<DocxParseResult> => {
+        throw new Error('[PRECONDITION_FAILED] too many concurrent document previews');
+      })
+      .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => queuedParse.promise);
+
+    renderLocalDocx();
+    await flushActMicrotasks();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(refreshBadge());
+    await flushActMicrotasks();
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      queuedParse.resolve(headingData('队列恢复标题', '队列恢复正文'));
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '队列恢复标题' })).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('clears modal local DOCX failure state across path switches', async () => {
+  mockBinaryReadFile();
+  mockStatMeta(1234, 1000);
+  readDocxPreview
+    .mockReset()
+    .mockImplementationOnce(async (_params: ReadDocxParams): Promise<DocxParseResult> => {
+      throw new Error('[INTERNAL] old path failure');
+    })
+    .mockImplementationOnce(async (params: ReadDocxParams): Promise<DocxParseResult> => {
+      expect(params).toEqual({ filePath: '/work/docs/other.docx' });
+      return headingData('切换后标题', '切换后正文');
+    });
+
+  const view = renderLocalDocx();
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+  expect(
+    await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported')),
+  ).toBeTruthy();
+
+  view.rerender(localDocxTree('/work/docs/other.docx'));
+  expect(await screen.findByRole('heading', { name: '切换后标题' })).toBeTruthy();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'))).toBeNull();
+
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(3));
+  await flushActMicrotasks();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('heading', { name: '切换后标题' })).toBeTruthy();
+});
+
+it('clears modal remote DOCX failure state across source switches', async () => {
+  const cachePath = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  mockBinaryReadFile();
+  mockStatMeta(1234, 1000);
+  chatFetch.mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+    ok: true,
+    cachePath,
+    stale: false,
+    size: 1234,
+  }));
+  readDocxPreview
+    .mockReset()
+    .mockImplementationOnce(async (_params: ReadDocxParams): Promise<DocxParseResult> => {
+      throw new Error('[INTERNAL] source a failure');
+    })
+    .mockImplementationOnce(async (_params: ReadDocxParams): Promise<DocxParseResult> =>
+      headingData('新来源标题', '新来源正文'),
+    );
+
+  const view = renderRemoteDocx();
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+  expect(
+    await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported')),
+  ).toBeTruthy();
+
+  const nextDownload = deferred<RemoteDownload>();
+  chatFetch.mockImplementationOnce((params: ChatFetchParams): Promise<RemoteDownload> => {
+    expect(params).toMatchObject({
+      origin: { kind: 'device', deviceId: 'device-b' },
+      workdir: REMOTE_WORKDIR,
+      absPath: REMOTE_FILE,
+    });
+    return nextDownload.promise;
+  });
+  view.rerender(remoteDocxTree({
+    origin: { kind: 'device', deviceId: 'device-b' } as SessionFileOrigin,
+  }));
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  await flushActMicrotasks();
+  await resolveStage(nextDownload, { ok: true, cachePath, stale: false, size: 1234 });
+  expect(await screen.findByRole('heading', { name: '新来源标题' })).toBeTruthy();
+  expect(
+    screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported')),
+  ).toBeNull();
+  expect(chatFetch).toHaveBeenCalledTimes(2);
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+});
+
+it('does not re-show a failed modal remote DOCX after a forbidden refresh and recovers on retry', async () => {
+  const cachePath = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  mockBinaryReadFile();
+  mockStatMeta(1234, 1000);
+  const recoveryParse = deferred<DocxParseResult>();
+  chatFetch
+    .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+      ok: true,
+      cachePath,
+      stale: false,
+      size: 1234,
+    }))
+    .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+      ok: false,
+      code: 'FORBIDDEN',
+      message: 'synthetic denial',
+    }))
+    .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+      ok: true,
+      cachePath,
+      stale: false,
+      size: 1234,
+    }));
+  readDocxPreview
+    .mockReset()
+    .mockImplementationOnce(async (_params: ReadDocxParams): Promise<DocxParseResult> => {
+      throw new Error('[INTERNAL] transient parse failure');
+    })
+    .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => recoveryParse.promise);
+
+  renderRemoteDocx();
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+  expect(
+    await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported')),
+  ).toBeTruthy();
+
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText(i18n.t('logic.errors.openFileFailed'))).toBeTruthy();
+  expect(
+    screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported')),
+  ).toBeNull();
+  expect(screen.queryByText(i18n.t('chat.remoteFile.staleBadge'))).toBeNull();
+  expect(screen.getByRole('button', { name: i18n.t('attachmentPreview.retry') })).toBeTruthy();
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('attachmentPreview.retry') }));
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+  await flushActMicrotasks();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+
+  await resolveStage(recoveryParse, headingData('授权后恢复标题', '授权后恢复正文'));
+  expect(await screen.findByRole('heading', { name: '授权后恢复标题' })).toBeTruthy();
+  expect(screen.queryByText(i18n.t('logic.errors.openFileFailed'))).toBeNull();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
 });

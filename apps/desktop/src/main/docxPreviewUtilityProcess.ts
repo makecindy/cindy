@@ -1555,11 +1555,16 @@ function parseParagraphBlock(
 ): Exclude<DocxPreviewBlock, { kind: 'table' }> | null {
   const properties = currentParagraphProperties(paragraphXml);
   const explicitStyleId = readParagraphStyleId(properties);
-  const id = explicitStyleId || ctx.defaultStyleId;
-  const style = id ? ctx.styles.get(id) : undefined;
+  const requestedStyleId = explicitStyleId || ctx.defaultStyleId;
+  const requestedStyle = requestedStyleId ? ctx.styles.get(requestedStyleId) : undefined;
+  const fallbackStyleId =
+    !requestedStyle && explicitStyleId && ctx.defaultStyleId ? ctx.defaultStyleId : '';
+  const id = fallbackStyleId || requestedStyleId;
+  const style = fallbackStyleId ? ctx.styles.get(fallbackStyleId) : requestedStyle;
   const direct = paragraphProperties(properties);
   const effectiveStyle = mergeParagraphStyle(style ?? {}, ctx.docDefaults);
-  const headingLevel = direct.headingLevel ?? style?.headingLevel ?? namedHeadingLevel(id) ?? 0;
+  const headingLevel =
+    direct.headingLevel ?? style?.headingLevel ?? namedHeadingLevel(explicitStyleId || id) ?? 0;
   const text = extractParagraphText(paragraphXml, ctx);
   const num = isRemovedParagraphMark(properties)
     ? null

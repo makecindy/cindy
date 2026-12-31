@@ -86,6 +86,7 @@ export interface UseFileContentReturn {
     resolvedPath?: string;
   }) => void;
   setPreviewFailed: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
+  isPreviewFailed: (content: FileContent, targetRelPath: string) => boolean;
 }
 
 export interface FileContentState {
@@ -193,6 +194,8 @@ export function useFileContent(
   visibleRef.current = visible;
   const sourceKeyRef = useRef(sourceKey);
   sourceKeyRef.current = sourceKey;
+  const relPathRef = useRef(relPath);
+  relPathRef.current = relPath;
   const lastReadScope = useRef<string | null>(null);
   const silentRead = useRef<(() => void) | null>(null);
   const readQueue = useRef<FileReadQueue | null>(null);
@@ -222,6 +225,7 @@ export function useFileContent(
   );
   const setPreviewFailed = useCallback(
     (failed: boolean, target: { relPath: string; cachePath?: string }) => {
+      if (sourceKeyRef.current !== sourceKey || relPathRef.current !== target.relPath) return;
       if (failed) {
         failedPreviewRef.current = {
           scope: sourceKey,
@@ -763,5 +767,6 @@ export function useFileContent(
     refresh,
     setLocal,
     setPreviewFailed,
+    isPreviewFailed: isFailedPreview,
   };
 }

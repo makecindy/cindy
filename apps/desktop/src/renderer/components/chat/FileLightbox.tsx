@@ -74,10 +74,19 @@ import {
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 
+type PendingDocxRetry = {
+  workdir: string;
+  relPath: string;
+  size: number;
+  mtimeMs: number;
+};
+
 type PendingRefresh = {
   content: FileContent;
   requestId: number;
   report: (fresh: boolean) => void;
+  retainDocx?: boolean;
+  docxRetry?: PendingDocxRetry;
 };
 
 export function FileLightbox({
@@ -141,6 +150,7 @@ export function FileLightbox({
   const [failed, setFailed] = useState(false);
   const [copyStale, setCopyStale] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [docxRetryKey, setDocxRetryKey] = useState(0);
   const [progress, setProgress] = useState(initialDownloadProgress);
   const [unplayable, setUnplayable] = useState<string | null>(null);
   const overlay = useRef<HTMLDivElement>(null);
@@ -182,6 +192,9 @@ export function FileLightbox({
     workdir: string;
     relPath: string;
   } | null>(null);
+  const isPreviewFailedRef = useRef<
+    ((content: FileContent, targetRelPath: string) => boolean) | null
+  >(null);
   useLayoutEffect(
     () => () => {
       requestGeneration.current += 1;
@@ -255,15 +268,39 @@ export function FileLightbox({
           const previousDocx = previous?.kind === 'loading'
             ? displayedDocxRef.current?.content
             : previous;
-          const previousIsDocx = previousDocx?.kind === 'binary'
-            && isDocxPath(previousDocx.stat.relPath);
-          const pendingContent = previousIsDocx ? previousDocx : previous;
+          const previousDocxTarget = previousDocx?.kind === 'binary'
+            && isDocxPath(previousDocx.stat.relPath)
+            ? previousDocx
+            : null;
+          const pendingContent = previousDocxTarget ?? previous;
+          const failedDocx = previousDocxTarget
+            ? Boolean(
+                isPreviewFailedRef.current?.(
+                  previousDocxTarget,
+                  previousDocxTarget.stat.relPath,
+                ),
+              )
+            : false;
+          const previousDocxLocation = previousDocxTarget
+            && displayedDocxRef.current?.content === previousDocxTarget
+            ? displayedDocxRef.current
+            : null;
+          const docxRetry = failedDocx && previousDocxLocation && previousDocxTarget
+            ? {
+                workdir: previousDocxLocation.workdir,
+                relPath: previousDocxLocation.relPath,
+                size: previousDocxTarget.stat.size,
+                mtimeMs: previousDocxTarget.stat.mtimeMs,
+              }
+            : undefined;
           pendingRefresh.current = pendingContent ? {
             content: pendingContent,
             requestId,
             report: reportRequestRefresh,
+            ...(previousDocxTarget ? { retainDocx: !failedDocx } : {}),
+            ...(docxRetry ? { docxRetry } : {}),
           } : null;
-          if (previousIsDocx) {
+          if (previousDocxTarget) {
             rereadLocal.current?.({ preserveEditor: true });
           } else {
             rereadLocal.current?.();
@@ -310,7 +347,11 @@ export function FileLightbox({
   }, [close, kind, local, playUrl]);
   const fileLocation =
     local && !['image', 'video', 'audio', 'model'].includes(kind) ? splitLocalPath(local) : null;
-  const { content, refresh } = useFileContent(fileLocation?.workdir ?? '', fileLocation?.relPath ?? '');
+  const { content, refresh, setPreviewFailed, isPreviewFailed } = useFileContent(
+    fileLocation?.workdir ?? '',
+    fileLocation?.relPath ?? '',
+  );
+  isPreviewFailedRef.current = isPreviewFailed;
   contentRef.current = content;
   const displayedDocxLocation =
     remote && content.kind === 'binary' && isDocxPath(content.stat.relPath) ? fileLocation : null;
@@ -325,6 +366,7 @@ export function FileLightbox({
   const retainedRemoteDocx =
     remote &&
     content.kind === 'loading' &&
+    pendingRefresh.current?.retainDocx !== false &&
     pendingRefreshContent?.kind === 'binary' &&
     isDocxPath(pendingRefreshContent.stat.relPath) &&
     displayedDocxRef.current?.content === pendingRefreshContent
@@ -334,6 +376,9 @@ export function FileLightbox({
   const bodyLocation = retainedRemoteDocx
     ? { workdir: retainedRemoteDocx.workdir, relPath: retainedRemoteDocx.relPath }
     : fileLocation;
+  if (pendingRefresh.current?.docxRetry && bodyContent.kind === 'loading') {
+    pendingRefresh.current.docxRetry = undefined;
+  }
   useEffect(() => {
     rereadLocal.current = refresh;
   }, [refresh]);
@@ -342,28 +387,54 @@ export function FileLightbox({
     const requestId = ++requestGeneration.current;
     const notifyRefresh = onRefreshedRef.current;
     const pendingContent = contentRef.current ?? { kind: 'empty' as const };
+    const location = local ? splitLocalPath(local) : null;
+    const failedDocx = pendingContent.kind === 'binary'
+      && isDocxPath(pendingContent.stat.relPath)
+      && Boolean(isPreviewFailedRef.current?.(pendingContent, pendingContent.stat.relPath));
+    const docxRetry = failedDocx && location && pendingContent.kind === 'binary'
+      ? {
+          workdir: location.workdir,
+          relPath: location.relPath,
+          size: pendingContent.stat.size,
+          mtimeMs: pendingContent.stat.mtimeMs,
+        }
+      : undefined;
     pendingRefresh.current = {
       content: pendingContent,
       requestId,
       report: (fresh: boolean) => {
         if (refreshToken > 0) notifyRefresh?.(fresh);
       },
+      ...(docxRetry ? { docxRetry } : {}),
     };
     if (pendingContent.kind === 'binary' && isDocxPath(pendingContent.stat.relPath)) {
       refresh({ preserveEditor: true });
     } else {
       refresh();
     }
-  }, [refreshToken, refresh, remote]);
+  }, [refreshToken, refresh, remote, local]);
   useEffect(() => {
     const before = pendingRefresh.current;
     if (!before || content === before.content) return;
     if (content.kind === 'loading') return;
     pendingRefresh.current = null;
+    const retry = before.docxRetry;
+    if (
+      retry &&
+      content.kind === 'binary' &&
+      isDocxPath(content.stat.relPath) &&
+      content.stat.relPath === retry.relPath &&
+      content.stat.size === retry.size &&
+      content.stat.mtimeMs === retry.mtimeMs &&
+      bodyLocation?.workdir === retry.workdir &&
+      bodyLocation.relPath === retry.relPath
+    ) {
+      setDocxRetryKey((value) => value + 1);
+    }
     if (before.requestId === requestGeneration.current) {
       before.report(content.kind !== 'error' && !copyStale);
     }
-  }, [content, copyStale]);
+  }, [content, copyStale, bodyLocation?.workdir, bodyLocation?.relPath]);
   const unrenderable =
     content.kind === 'binary' &&
     !isImagePath(content.stat.relPath) &&
@@ -474,12 +545,14 @@ export function FileLightbox({
           ) : bodyLocation ? (
             <DisableAutoSidebarPreviewProvider>
               <FileBodyView
+                key={docxRetryKey}
                 workdir={bodyLocation.workdir}
                 relPath={bodyLocation.relPath}
                 content={bodyContent}
                 sessionId={ctx.sessionId}
                 allowEdit={false}
                 remoteCopyIdentity={remoteCopyIdentity}
+                onPdfRenderStateChange={setPreviewFailed}
               />
             </DisableAutoSidebarPreviewProvider>
           ) : failed ? (
