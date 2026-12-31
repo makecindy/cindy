@@ -64,6 +64,10 @@ describe('stripGoalVerdictBlock', () => {
 
 describe('stripStrictGoalVerdictBlock', () => {
   const invalidPayloads: Array<[string, string]> = [
+    ['a valid goal_status with a business field', '{"goal_status":"complete","count":2}'],
+    ['goal_setup true with a business field', '{"goal_setup":true,"enabled":false}'],
+    ['a braced reason with a business field', '{"goal_status":"complete","reason":"{name}","count":2}'],
+    ['a braced setup note with a business field', '{"goal_setup":true,"note":"}","enabled":false}'],
     ['a non-verdict draft status', '{"goal_status":"draft","count":2}'],
     ['a numeric status', '{"goal_status":1}'],
     ['a wrong-case status', '{"goal_status":"Complete"}'],
@@ -101,7 +105,9 @@ describe('stripStrictGoalVerdictBlock', () => {
     ['continue', '{"goal_status":"continue","reason":"wip"}'],
     ['blocked', '{"goal_status":"blocked","reason":"stuck"}'],
     ['waiting', '{"goal_status":"waiting","reason":"wait"}'],
+    ['a refined objective', '{"goal_status":"continue","reason":"ok","refined_objective":"x"}'],
     ['goal_setup true', '{"goal_setup":true,"ready":false,"objective":"x"}'],
+    ['a full goal setup', '{"goal_setup":true,"ready":true,"objective":"x","maxTurns":20,"budgetTokens":null,"noProgressLimit":3,"note":"ok"}'],
   ])('strips a valid %s verdict with preceding prose', (_name, payload) => {
     expect(stripStrictGoalVerdictBlock(`Visible answer.\n${payload}`)).toBe('Visible answer.');
     expect(stripStrictGoalVerdictBlock(`Visible answer.\n\n\`\`\`json\n${payload}\n\`\`\``)).toBe('Visible answer.');

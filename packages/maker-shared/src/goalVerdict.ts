@@ -1,5 +1,7 @@
 const FENCE_OPEN_SUFFIX = /```(?:json|jsonc)?$/i;
 const STRICT_GOAL_VERDICT_KEY = /(?:^|[^\\])(?:"goal_status"\s*:\s*"(?:complete|continue|blocked|waiting)"|"goal_setup"\s*:\s*true\b)/;
+const GOAL_STATUS_FIELDS = new Set(['goal_status', 'reason', 'refined_objective', 'note']);
+const GOAL_SETUP_FIELDS = new Set(['goal_setup', 'ready', 'objective', 'maxTurns', 'budgetTokens', 'noProgressLimit', 'note']);
 
 function hasGoalVerdictKey(inner: string): boolean {
   const lower = inner.toLowerCase();
@@ -26,16 +28,22 @@ function findVerdictStart(text: string, mode: 'strict' | 'loose'): number {
   const lastOpen = text.lastIndexOf('{');
   if (lastOpen < 0) return -1;
   const simpleStart = text.indexOf('}', lastOpen + 1) === text.length - 1 ? lastOpen : -1;
-  if (mode === 'loose') return simpleStart;
-
-  const start = findFlatObjectStart(text);
-  if (start < 0 || start === simpleStart) return simpleStart;
-  try {
-    JSON.parse(text.slice(start));
-    return start;
-  } catch {
-    return simpleStart;
+  if (mode === 'loose') {
+    return simpleStart >= 0 && hasGoalVerdictKey(text.slice(simpleStart + 1, -1)) ? simpleStart : -1;
   }
+
+  const flatStart = findFlatObjectStart(text);
+  const start = flatStart < 0 ? simpleStart : flatStart;
+  const hasStrictKey = (index: number) => index >= 0 && STRICT_GOAL_VERDICT_KEY.test(text.slice(index + 1, -1));
+  if (!hasStrictKey(start)) return -1;
+  let fields: Record<string, unknown>;
+  try {
+    fields = JSON.parse(text.slice(start));
+  } catch {
+    return hasStrictKey(simpleStart) ? simpleStart : -1;
+  }
+  const allowedFields = fields.goal_setup === true ? GOAL_SETUP_FIELDS : GOAL_STATUS_FIELDS;
+  return Object.keys(fields).every((field) => allowedFields.has(field)) ? start : -1;
 }
 
 function stripGoalVerdictBlockWith(content: string, mode: 'strict' | 'loose'): string {
@@ -52,9 +60,6 @@ function stripGoalVerdictBlockWith(content: string, mode: 'strict' | 'loose'): s
   if (!text.endsWith('}')) return content;
   const openBrace = findVerdictStart(text, mode);
   if (openBrace < 0) return content;
-  const inner = text.slice(openBrace + 1, -1);
-  const hasVerdict = mode === 'strict' ? STRICT_GOAL_VERDICT_KEY.test(inner) : hasGoalVerdictKey(inner);
-  if (!hasVerdict) return content;
   const beforeBrace = text.slice(0, openBrace).trimEnd();
   if (!fenced) return beforeBrace;
   const fenceOpen = FENCE_OPEN_SUFFIX.exec(beforeBrace);
