@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { prepareAttachedClientDataDir } from '../../apps/desktop/src/main/attachedClientDataCore.js';
 import { GPU_RENDERING_POLICY_FILE } from '../../apps/desktop/src/main/gpuRenderingPolicy.js';
 import { windowsProfileWindow } from '../../apps/desktop/src/main/utils/pinnedDirectory.js';
+import { sharedProfileFingerprint } from '../../apps/host/src/agent/retirement-coordinator.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const localRequire = createRequire(import.meta.url);
@@ -691,15 +692,30 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     }
   });
 
-  await t.test('Windows real Electron probe: profile-singleton preserves DPAPI os_crypt.encrypted_key and checks parked userData feasibility',
-    { skip: process.platform !== 'win32' && 'Windows DPAPI Local State probe runs on win32 only' }, async (sub) => {
-      assert.ok(electronBinary, 'Real Electron binary must be installed for Windows Local State probe');
-      const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'win-local-state-probe-')));
+  await t.test('Windows real Electron: profile-singleton preserves DPAPI Local State untouched and keeps cutover fingerprint stable',
+    { skip: process.platform !== 'win32' && 'Windows DPAPI Local State verification runs on win32 only' }, async (sub) => {
+      assert.ok(electronBinary, 'Real Electron binary must be installed for Windows Local State verification');
+      const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'win-local-state-verify-')));
       sub.after(() => fs.rmSync(root, { recursive: true, force: true }));
       const scriptsDir = path.join(root, 'scripts');
       fs.mkdirSync(scriptsDir, { recursive: true });
       const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-        !['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH'].includes(name)));
+        !['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH', 'CINDY_SINGLETON_USER_DATA_PARK'].includes(name)));
+
+      const esbuild = localRequire('esbuild') as {
+        build: (options: Record<string, unknown>) => Promise<void>;
+      };
+      const singletonBundle = path.join(scriptsDir, 'profile-singleton.cjs');
+      await esbuild.build({
+        absWorkingDir: repoRoot,
+        entryPoints: ['apps/host/scripts/profile-singleton.cts'],
+        outfile: singletonBundle,
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        target: 'node22',
+        external: ['electron'],
+      });
 
       const codecScript = path.join(scriptsDir, 'codec.cjs');
       fs.writeFileSync(codecScript, [
@@ -713,28 +729,41 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
         '    ? safeStorage.encryptString(payload).toString("base64")',
         '    : safeStorage.decryptString(Buffer.from(payload, "base64"));',
         '  fs.writeFileSync(outFile, JSON.stringify({ value }));',
-        '  setTimeout(() => app.exit(0), 1500).unref();',
         '  app.quit();',
         '}).catch((err) => { console.error(err); app.exit(1); });',
       ].join('\n'));
 
-      const singletonScript = path.join(scriptsDir, 'singleton.cjs');
-      fs.writeFileSync(singletonScript, [
-        "const { app } = require('electron');",
-        'const [profile, parkDir] = process.argv.slice(2);',
-        'app.setPath("userData", profile);',
-        'app.commandLine.appendSwitch("disable-background-networking");',
-        'process.once("disconnect", () => app.exit(0));',
-        'const acquired = app.requestSingleInstanceLock();',
-        'if (acquired && parkDir && parkDir !== "NONE") app.setPath("userData", parkDir);',
-        'if (!acquired) {',
-        '  process.send({ acquired: false }, () => app.exit(0));',
-        '} else {',
-        '  app.whenReady().then(() => {',
-        '    setTimeout(() => process.send({ acquired: true, ready: true, userData: app.getPath("userData") }), 300);',
-        '  }).catch((err) => { console.error(err); app.exit(1); });',
-        '}',
-      ].join('\n'));
+      const waitForFile = async (filePath: string, timeoutMs = 15_000) => {
+        if (fs.existsSync(filePath)) return;
+        const dir = path.dirname(filePath);
+        const target = path.basename(filePath);
+        await new Promise<void>((resolve, reject) => {
+          const watcher = fs.watch(dir, (_event, name) => {
+            if (name === null || name === target || fs.existsSync(filePath)) {
+              if (fs.existsSync(filePath)) {
+                clearTimeout(timer);
+                watcher.close();
+                resolve();
+              }
+            }
+          });
+          const timer = setTimeout(() => {
+            watcher.close();
+            if (fs.existsSync(filePath)) resolve();
+            else reject(new Error(`Timed out waiting for ${filePath}`));
+          }, timeoutMs);
+          watcher.on('error', (err) => {
+            clearTimeout(timer);
+            watcher.close();
+            reject(err);
+          });
+          if (fs.existsSync(filePath)) {
+            clearTimeout(timer);
+            watcher.close();
+            resolve();
+          }
+        });
+      };
 
       const runCodec = (profile: string, mode: 'encrypt' | 'decrypt', payload: string) => {
         const outFile = path.join(root, `codec-${randomUUID()}.json`);
@@ -745,9 +774,16 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
         return (JSON.parse(fs.readFileSync(outFile, 'utf8')) as { value: string }).value;
       };
 
-      const runSingleton = async (profile: string, parkDir: string, whileHeld?: (pid: number) => Promise<void>) => {
-        const child = spawn(electronBinary, [singletonScript, profile, parkDir || 'NONE'], {
-          stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true, env: cleanEnv,
+      const runRealSingleton = async (
+        profile: string,
+        parkDir?: string,
+        whileHeld?: (pid: number) => Promise<void>,
+        ipcTimeoutMs = 25_000,
+        exitTimeoutMs = 5000,
+      ) => {
+        const env = parkDir ? { ...cleanEnv, CINDY_SINGLETON_USER_DATA_PARK: parkDir } : cleanEnv;
+        const child = spawn(electronBinary, [singletonBundle, profile], {
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true, env,
         });
         let stdout = '';
         let stderr = '';
@@ -759,13 +795,13 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
           child.once('exit', (code, signal) => resolve([code, signal]));
         });
         try {
-          const msg = await new Promise<{ acquired: boolean; ready?: boolean; userData?: string }>((resolve, reject) => {
+          const msg = await new Promise<string>((resolve, reject) => {
             const timer = setTimeout(() => {
-              reject(new Error(`singleton timed out waiting for IPC message (profile=${profile}, parkDir=${parkDir || 'NONE'})\nstdout=${stdout}\nstderr=${stderr}`));
-            }, 25_000);
+              reject(new Error(`profile-singleton timed out waiting for IPC\nstdout=${stdout}\nstderr=${stderr}`));
+            }, ipcTimeoutMs);
             child.once('message', (payload) => {
               clearTimeout(timer);
-              resolve(payload as { acquired: boolean; ready?: boolean; userData?: string });
+              resolve(String(payload));
             });
             child.once('error', (err) => {
               clearTimeout(timer);
@@ -773,81 +809,77 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
             });
             child.once('exit', (code, signal) => {
               clearTimeout(timer);
-              reject(new Error(`singleton exited before IPC message (code=${code}, signal=${signal})\nstdout=${stdout}\nstderr=${stderr}`));
+              reject(new Error(`profile-singleton exited before IPC (code=${code}, signal=${signal})\nstdout=${stdout}\nstderr=${stderr}`));
             });
           });
-          if (msg.acquired && whileHeld && child.pid) {
-            await whileHeld(child.pid);
+          if (msg === 'acquired' && child.pid) {
+            if (parkDir) await waitForFile(path.join(parkDir, 'Local State'));
+            if (whileHeld) await whileHeld(child.pid);
           }
           return { msg, stderr };
         } finally {
           if (child.connected) child.disconnect();
-          const exitResult = await Promise.race([
-            exited.then(() => 'exited' as const),
-            new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 5000)),
-          ]);
-          if (exitResult === 'timeout') {
+          const killTimer = setTimeout(() => {
             try { child.kill('SIGKILL'); } catch {}
+          }, exitTimeoutMs);
+          try {
             await exited;
+          } finally {
+            clearTimeout(killTimer);
           }
         }
       };
 
-      const tryDecrypt = (profile: string) => {
-        try {
-          return { ok: runCodec(profile, 'decrypt', cipher) === secret, error: null };
-        } catch (err) {
-          return { ok: false, error: err instanceof Error ? err.message : String(err) };
-        }
-      };
-
-      const describeLocalState = (raw: string) => {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const osCrypt = parsed.os_crypt && typeof parsed.os_crypt === 'object'
-          ? parsed.os_crypt as Record<string, unknown>
-          : {};
-        return {
-          topKeys: Object.keys(parsed).sort(),
-          osCryptKeys: Object.keys(osCrypt).sort(),
-          auditEnabled: osCrypt.audit_enabled ?? null,
-          encryptedKey: typeof osCrypt.encrypted_key === 'string' ? osCrypt.encrypted_key : null,
-        };
-      };
+      const profileFresh = path.join(root, 'profile-fresh');
+      const parkFresh = path.join(root, 'park-fresh');
+      fs.mkdirSync(profileFresh);
+      fs.mkdirSync(parkFresh);
+      await runRealSingleton(profileFresh, parkFresh, async (pid) => {
+        const lockFile = path.join(profileFresh, 'lockfile');
+        assert.equal(fs.existsSync(lockFile), true, 'lockfile must exist while singleton is held');
+        assert.equal(fs.lstatSync(lockFile, { bigint: true }).size, 0n, 'lockfile must be 0 bytes');
+        const hwnd = windowsProfileWindow(profileFresh, pid);
+        assert.equal(typeof hwnd, 'bigint');
+        assert.ok(hwnd > 0n, 'windowsProfileWindow must still locate the singleton HWND');
+        const second = await runRealSingleton(profileFresh);
+        assert.equal(second.msg, 'in-use', 'second singleton launch must see in-use');
+      });
+      assert.deepEqual(fs.readdirSync(profileFresh), [], 'fresh profile must stay completely clean after singleton exits');
 
       const secret = 'cindy-real-login-secret-v1';
       const profileFull = path.join(root, 'profile-full');
       fs.mkdirSync(profileFull);
       const cipher = runCodec(profileFull, 'encrypt', secret);
-      const localStatePath = path.join(profileFull, 'Local State');
-      assert.equal(fs.existsSync(localStatePath), true);
-      const fullBeforeRaw = fs.readFileSync(localStatePath, 'utf8');
-      const fullBeforeStat = fs.lstatSync(localStatePath, { bigint: true });
-      const fullBeforeInfo = describeLocalState(fullBeforeRaw);
-      const originalEncryptedKey = fullBeforeInfo.encryptedKey;
+      const fullLocalStatePath = path.join(profileFull, 'Local State');
+      const fullBeforeRaw = fs.readFileSync(fullLocalStatePath, 'utf8');
+      const fullBeforeStat = fs.lstatSync(fullLocalStatePath, { bigint: true });
+      const originalEncryptedKey = (JSON.parse(fullBeforeRaw) as { os_crypt?: { encrypted_key?: string } }).os_crypt?.encrypted_key;
       assert.equal(typeof originalEncryptedKey, 'string');
       assert.ok(originalEncryptedKey!.length > 64);
 
-      await runSingleton(profileFull, '');
-      const fullAfterRaw = fs.readFileSync(localStatePath, 'utf8');
-      const fullAfterStat = fs.lstatSync(localStatePath, { bigint: true });
-      const fullAfterInfo = describeLocalState(fullAfterRaw);
-      const fullDecrypt = tryDecrypt(profileFull);
-      sub.diagnostic(JSON.stringify({
-        probe: 'current-full-local-state',
-        sameIno: fullBeforeStat.ino === fullAfterStat.ino,
-        sameSize: fullBeforeStat.size === fullAfterStat.size,
-        sameBytes: fullBeforeRaw === fullAfterRaw,
-        sameEncryptedKey: fullAfterInfo.encryptedKey === originalEncryptedKey,
-        decryptOk: fullDecrypt.ok,
-        beforeSize: Number(fullBeforeStat.size),
-        afterSize: Number(fullAfterStat.size),
-        beforeTopKeys: fullBeforeInfo.topKeys,
-        beforeOsCryptKeys: fullBeforeInfo.osCryptKeys,
-        beforeAuditEnabled: fullBeforeInfo.auditEnabled,
-        afterTopKeys: fullAfterInfo.topKeys,
-        afterOsCryptKeys: fullAfterInfo.osCryptKeys,
-        afterAuditEnabled: fullAfterInfo.auditEnabled,
-      }));
+      const baselineFullFp = await sharedProfileFingerprint(profileFull, undefined, 'win32');
+      for (let round = 0; round < 3; round++) {
+        const parkRound = path.join(root, `park-full-${round}`);
+        fs.mkdirSync(parkRound);
+        await runRealSingleton(profileFull, parkRound, async () => {
+          assert.equal(
+            await sharedProfileFingerprint(profileFull, undefined, 'win32'),
+            baselineFullFp,
+            `held fingerprint round ${round} must match baseline`,
+          );
+        });
+        assert.equal(
+          await sharedProfileFingerprint(profileFull, undefined, 'win32'),
+          baselineFullFp,
+          `post-exit fingerprint round ${round} must match baseline`,
+        );
+      }
+      const fullAfterRaw = fs.readFileSync(fullLocalStatePath, 'utf8');
+      const fullAfterStat = fs.lstatSync(fullLocalStatePath, { bigint: true });
+      assert.equal(fullAfterStat.ino, fullBeforeStat.ino);
+      assert.equal(fullAfterStat.size, fullBeforeStat.size);
+      assert.equal(fullAfterRaw, fullBeforeRaw);
+      assert.equal(runCodec(profileFull, 'decrypt', cipher), secret);
 
       const profileMinimal = path.join(root, 'profile-minimal');
       fs.mkdirSync(profileMinimal);
@@ -855,104 +887,24 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       const minimalBeforeRaw = JSON.stringify({ os_crypt: { encrypted_key: originalEncryptedKey } });
       fs.writeFileSync(minimalPath, minimalBeforeRaw, 'utf8');
       const minimalBeforeStat = fs.lstatSync(minimalPath, { bigint: true });
-      await runSingleton(profileMinimal, '');
+      const baselineMinimalFp = await sharedProfileFingerprint(profileMinimal, undefined, 'win32');
+      await runRealSingleton(profileMinimal, undefined, async () => {
+        const second = await runRealSingleton(profileMinimal);
+        assert.equal(second.msg, 'in-use');
+      });
       const minimalAfterRaw = fs.readFileSync(minimalPath, 'utf8');
       const minimalAfterStat = fs.lstatSync(minimalPath, { bigint: true });
-      const minimalAfterInfo = describeLocalState(minimalAfterRaw);
-      const minimalDecrypt = tryDecrypt(profileMinimal);
-      sub.diagnostic(JSON.stringify({
-        probe: 'current-minimal-local-state',
-        sameIno: minimalBeforeStat.ino === minimalAfterStat.ino,
-        sameSize: minimalBeforeStat.size === minimalAfterStat.size,
-        sameBytes: minimalBeforeRaw === minimalAfterRaw,
-        sameEncryptedKey: minimalAfterInfo.encryptedKey === originalEncryptedKey,
-        decryptOk: minimalDecrypt.ok,
-        decryptError: minimalDecrypt.error,
-        beforeSize: Number(minimalBeforeStat.size),
-        afterSize: Number(minimalAfterStat.size),
-        afterTopKeys: minimalAfterInfo.topKeys,
-        afterOsCryptKeys: minimalAfterInfo.osCryptKeys,
-        afterAuditEnabled: minimalAfterInfo.auditEnabled,
-      }));
+      assert.equal(minimalAfterStat.ino, minimalBeforeStat.ino, 'minimal Local State inode must stay unchanged');
+      assert.equal(minimalAfterStat.size, minimalBeforeStat.size, 'minimal Local State size must stay unchanged');
+      assert.equal(minimalAfterRaw, minimalBeforeRaw, 'minimal Local State bytes must stay unchanged');
+      assert.equal(await sharedProfileFingerprint(profileMinimal, undefined, 'win32'), baselineMinimalFp);
+      assert.equal(runCodec(profileMinimal, 'decrypt', cipher), secret);
 
-      const profileAudit = path.join(root, 'profile-audit');
-      fs.mkdirSync(profileAudit);
-      const auditPath = path.join(profileAudit, 'Local State');
-      const auditBeforeRaw = JSON.stringify({ os_crypt: { encrypted_key: originalEncryptedKey, audit_enabled: true } });
-      fs.writeFileSync(auditPath, auditBeforeRaw, 'utf8');
-      const auditBeforeStat = fs.lstatSync(auditPath, { bigint: true });
-      await runSingleton(profileAudit, '');
-      const auditAfterRaw = fs.readFileSync(auditPath, 'utf8');
-      const auditAfterStat = fs.lstatSync(auditPath, { bigint: true });
-      const auditAfterInfo = describeLocalState(auditAfterRaw);
-      const auditDecrypt = tryDecrypt(profileAudit);
-      sub.diagnostic(JSON.stringify({
-        probe: 'current-audit-local-state',
-        sameIno: auditBeforeStat.ino === auditAfterStat.ino,
-        sameSize: auditBeforeStat.size === auditAfterStat.size,
-        sameBytes: auditBeforeRaw === auditAfterRaw,
-        sameEncryptedKey: auditAfterInfo.encryptedKey === originalEncryptedKey,
-        decryptOk: auditDecrypt.ok,
-        beforeSize: Number(auditBeforeStat.size),
-        afterSize: Number(auditAfterStat.size),
-        afterTopKeys: auditAfterInfo.topKeys,
-      }));
-
-      const profileFreshPark = path.join(root, 'profile-fresh-park');
-      const parkDir1 = path.join(root, 'park-1');
-      fs.mkdirSync(profileFreshPark);
-      fs.mkdirSync(parkDir1);
-      let secondAcquiredFresh: boolean | null = null;
-      let lockExistsWhileHeld = false;
-      let lockSizeWhileHeld = -1;
-      let hwndResult = 'untested';
-      await runSingleton(profileFreshPark, parkDir1, async (pid) => {
-        const lockFile = path.join(profileFreshPark, 'lockfile');
-        lockExistsWhileHeld = fs.existsSync(lockFile);
-        if (lockExistsWhileHeld) lockSizeWhileHeld = Number(fs.lstatSync(lockFile, { bigint: true }).size);
-        try {
-          hwndResult = `hwnd:${String(windowsProfileWindow(profileFreshPark, pid))}`;
-        } catch (err) {
-          hwndResult = `err:${err instanceof Error ? err.message : String(err)}`;
-        }
-        const second = await runSingleton(profileFreshPark, '');
-        secondAcquiredFresh = second.msg.acquired;
-      });
-      sub.diagnostic(JSON.stringify({
-        probe: 'parked-fresh',
-        localStateCreated: fs.existsSync(path.join(profileFreshPark, 'Local State')),
-        profileFilesAfterExit: fs.readdirSync(profileFreshPark).sort(),
-        lockExistsWhileHeld,
-        lockSizeWhileHeld,
-        lockRemovedAfterExit: !fs.existsSync(path.join(profileFreshPark, 'lockfile')),
-        secondAcquiredFresh,
-        hwndResult,
-      }));
-
-      const profileMinimalPark = path.join(root, 'profile-minimal-park');
-      const parkDir2 = path.join(root, 'park-2');
-      fs.mkdirSync(profileMinimalPark);
-      fs.mkdirSync(parkDir2);
-      const minParkPath = path.join(profileMinimalPark, 'Local State');
-      fs.writeFileSync(minParkPath, minimalBeforeRaw, 'utf8');
-      const minParkBefore = fs.lstatSync(minParkPath, { bigint: true });
-      await runSingleton(profileMinimalPark, parkDir2);
-      const minParkAfter = fs.lstatSync(minParkPath, { bigint: true });
-      const minParkAfterRaw = fs.readFileSync(minParkPath, 'utf8');
-      const minParkAfterInfo = describeLocalState(minParkAfterRaw);
-      const minParkDecrypt = tryDecrypt(profileMinimalPark);
-      sub.diagnostic(JSON.stringify({
-        probe: 'parked-minimal',
-        sameIno: minParkBefore.ino === minParkAfter.ino,
-        sameSize: minParkBefore.size === minParkAfter.size,
-        sameBytes: minimalBeforeRaw === minParkAfterRaw,
-        sameEncryptedKey: minParkAfterInfo.encryptedKey === originalEncryptedKey,
-        decryptOk: minParkDecrypt.ok,
-      }));
-
-      assert.equal(fullDecrypt.ok, true, 'full Local State must stay decryptable');
-      assert.equal(minimalDecrypt.ok, true, 'minimal Local State must stay decryptable');
-      assert.equal(auditDecrypt.ok, true, 'audit Local State must stay decryptable');
-      assert.equal(minParkDecrypt.ok, true, 'parked minimal Local State must stay decryptable');
+      fs.writeFileSync(minimalPath, `${minimalBeforeRaw}\n`, 'utf8');
+      assert.notEqual(
+        await sharedProfileFingerprint(profileMinimal, undefined, 'win32'),
+        baselineMinimalFp,
+        'legacy Desktop mutation to Local State must still invalidate the cutover fingerprint',
+      );
     });
 });
