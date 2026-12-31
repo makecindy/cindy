@@ -18,6 +18,7 @@ import { recoverSkillInstalls } from '../../../desktop/src/main/skillhub/install
 import type { LearnProvenance } from '../../../desktop/src/shared/learnTypes.js';
 import { captureHostLearnStorage } from '../agent/learn-storage.js';
 import { holdError } from '../agent/profile-hold.js';
+import { installDevRenumbering } from '../test-support/renumber-dev.js';
 import { createHostLearnApply } from './learn-apply.js';
 
 const OWNER = 'learn-owner';
@@ -326,4 +327,65 @@ test('an upgraded Learn review rejects an execution-bit change before applying',
   await assert.rejects(f.controller.apply(RUN), { code: 'LEARN_INVALID_STATE' });
   assert.equal(f.scope.store.get(RUN)?.status, 'awaiting-review');
   assert.equal(fs.existsSync(f.installed[0]), false);
+});
+
+test('Learn recovers committed legacy directories and Claude projection after reboot st_dev drift while rejecting mid-recovery drift', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const f = await fixture(t);
+  const dev = await installDevRenumbering(t, f.home);
+  const [target, claude, codex] = f.installed;
+  fs.rmSync(target, { recursive: true });
+  const originalLink = path.relative(path.dirname(target), claude);
+  fs.symlinkSync(originalLink, target, 'dir');
+
+  const journals = path.join(f.profile, 'skillhub', 'install-switches');
+  const origRename = fs.renameSync;
+  let heldAfterCommit = false;
+  const hook = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    origRename(from, to);
+    const toStr = String(to);
+    if (!heldAfterCommit && path.dirname(toStr) === journals) {
+      const receipt = JSON.parse(fs.readFileSync(toStr, 'utf8')) as { entry?: unknown };
+      if (receipt.entry) {
+        heldAfterCommit = true;
+        f.hold();
+      }
+    }
+  });
+  await assert.rejects(f.install(), { code: 'PRECONDITION_FAILED' });
+  hook.mock.restore();
+  assert.equal(heldAfterCommit, true);
+  assert.equal(fs.readdirSync(journals).length, 1);
+
+  f.release();
+  dev.bump([path.dirname(target), target, path.dirname(claude), path.dirname(codex)]);
+
+  let bumpedMidRecovery = false;
+  const midErrors: unknown[] = [];
+  await recoverSkillInstalls(OWNER, () => {
+    if (!bumpedMidRecovery && fs.existsSync(path.join(f.profile, 'skillhub', 'manifests'))) {
+      bumpedMidRecovery = true;
+      dev.bump([path.dirname(target)]);
+    }
+  }, error => midErrors.push(error));
+  if (bumpedMidRecovery) {
+    assert.ok(midErrors.length > 0);
+  }
+
+  const errors: unknown[] = [];
+  const recovered: string[] = [];
+  await recoverSkillInstalls(OWNER, () => {}, error => errors.push(error), installed => recovered.push(installed));
+  assert.deepEqual(errors, []);
+  assert.deepEqual(recovered, [target]);
+  assert.equal(skillContents(target), MATERIAL);
+  assert.equal(fs.realpathSync.native(claude), target);
+  assert.equal(fs.realpathSync.native(codex), target);
+  const backups = ownerScopedPath(f.profile, OWNER, 'learn', 'backups');
+  const archived = fs.readdirSync(backups).map(file => skillContents(path.join(backups, file))).sort();
+  assert.deepEqual(archived, ['Original 1', 'Original 2']);
+  assert.deepEqual(fs.readdirSync(journals), []);
+  const lease = await acquireSharedSkillMutationLease([SKILL]);
+  assert.ok(lease);
+  await lease();
 });

@@ -12,7 +12,7 @@ import { shouldProjectToClaudeSkills } from '../maker-host/shared-global-skills.
 import { createLogger } from '../logger.js';
 import os from 'node:os';
 import { isValidImportSkillName } from './importLocalSkill.pure.js';
-import { installIdentity, missing } from './installStage.js';
+import { installIdentity, missing, samePersistedInstallIdentity } from './installStage.js';
 import { isStandaloneSkillPath } from './localSkillTarget.js';
 import { registryService, type StoredInstall } from './registry/index.js';
 import { acquireSharedSkillMutationLease, isSkillMutationToken, type SkillMutationRelease } from './sharedMutationLease.js';
@@ -130,8 +130,8 @@ function readReceipt(token: string): InstallReceipt | null {
   return null;
 }
 
-function requireParent(receipt: InstallReceipt) {
-  if (installIdentity(path.dirname(receipt.target), true) !== receipt.parent) {
+function requireParent(receipt: InstallReceipt, expectedParent = receipt.parent) {
+  if (installIdentity(path.dirname(receipt.target), true) !== expectedParent) {
     throwIpcError('PRECONDITION_FAILED', 'Skill installation root changed');
   }
 }
@@ -166,7 +166,15 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
   if (receipt.done) { complete(receipt, lease, check); return undefined; }
   const { target, original, staged, entry, name, token } = receipt;
   const { stage, backup } = receiptPaths(receipt);
-  const verify = () => { check(); requireParent(receipt); };
+  const matches = (live: string | null, expected: string | null) =>
+    expected !== null && (recovering ? samePersistedInstallIdentity(live, expected) : live === expected);
+  check();
+  const liveParent = installIdentity(path.dirname(receipt.target), true);
+  if (!matches(liveParent, receipt.parent)) {
+    throwIpcError('PRECONDITION_FAILED', 'Skill installation root changed');
+  }
+  const pinnedParent = liveParent!;
+  const verify = () => { check(); requireParent(receipt, pinnedParent); };
   verify();
   const identity = (file: string) => receipt.legacyLearn?.projection
     ? learnProjectionIdentity(file, target, name)
@@ -174,22 +182,28 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
   const atTarget = identity(target);
   const atStage = installIdentity(stage, true);
   const atBackup = identity(backup);
-  if ((atTarget && atTarget !== original && atTarget !== staged) || (atStage && atStage !== staged)
-    || (atBackup && atBackup !== original)) throw new Error('Skill install objects changed during recovery');
+  const targetIsOriginal = Boolean(atTarget && matches(atTarget, original));
+  const targetIsStaged = Boolean(atTarget && matches(atTarget, staged));
+  const stageIsStaged = Boolean(atStage && matches(atStage, staged));
+  const backupIsOriginal = Boolean(atBackup && matches(atBackup, original));
+  if ((atTarget && !targetIsOriginal && !targetIsStaged) || (atStage && !stageIsStaged)
+    || (atBackup && !backupIsOriginal)) throw new Error('Skill install objects changed during recovery');
+  const liveStaged = targetIsStaged ? atTarget! : (stageIsStaged ? atStage! : staged);
+  const liveOriginal = backupIsOriginal ? atBackup! : (targetIsOriginal ? atTarget! : original);
 
   let backupPath: string | undefined;
   if (entry) {
-    if (!staged || atTarget !== staged || atStage) throw new Error('Committed Skill is missing');
+    if (!staged || !targetIsStaged || atStage) throw new Error('Committed Skill is missing');
     if (!publishedCheck) await registryService.commitGuardedInstall(name, receipt.registryPath ?? target, () => {
       verify();
-      if (installIdentity(target, true) !== staged) throw new Error('Committed Skill identity changed');
+      if (installIdentity(target, true) !== liveStaged) throw new Error('Committed Skill identity changed');
       if (receipt.registryPath && fs.realpathSync.native(receipt.registryPath) !== target) {
         throw new Error('Committed Skill registry path changed');
       }
     }, () => entry);
     const checkTarget = () => {
       verify();
-      if (installIdentity(target, true) !== staged) throw new Error('Committed Skill identity changed');
+      if (installIdentity(target, true) !== liveStaged) throw new Error('Committed Skill identity changed');
     };
     try {
       checkTarget();
@@ -210,7 +224,7 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
     }
     checkTarget();
     if (receipt.legacyLearn) {
-      backupPath = settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, true, checkTarget);
+      backupPath = settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, true, checkTarget, recovering);
     }
     if (atBackup && identity(backup) !== atBackup) throw new Error('Previous Skill changed');
     if (atBackup && receipt.legacyLearn?.projection) fs.unlinkSync(backup);
@@ -225,7 +239,7 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
         }
         verify();
         fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-        if (installIdentity(dest, true) || installIdentity(backup, true) !== original) throw new Error('Backup path changed');
+        if (installIdentity(dest, true) || installIdentity(backup, true) !== liveOriginal) throw new Error('Backup path changed');
         verify();
         renameSyncWithRetry(backup, dest, true);
         backupPath = previousBackup ?? dest;
@@ -234,27 +248,27 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
       }
     }
   } else {
-    if (receipt.legacyLearn) settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, false, verify);
-    if (original && !atBackup && atTarget !== original) throw new Error('Previous Skill is missing');
-    const preserveReplacement = (from: string) => {
+    if (receipt.legacyLearn) settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, false, verify, recovering);
+    if (original && !atBackup && !targetIsOriginal) throw new Error('Previous Skill is missing');
+    const preserveReplacement = (from: string, expected: string | null) => {
       const conflict = path.join(path.dirname(target), '.xdt-install-conflict-' + token);
       verify();
-      if (installIdentity(from, true) !== staged || installIdentity(conflict, true)) {
+      if (installIdentity(from, true) !== expected || installIdentity(conflict, true)) {
         throw new Error('Skill rollback preservation path changed');
       }
       renameSyncWithRetry(from, conflict, true);
       log.warn('Skill rollback preserved the replacement beside the installation');
     };
-    if (staged && atTarget === staged) preserveReplacement(target);
+    if (staged && targetIsStaged) preserveReplacement(target, atTarget);
     if (atBackup) {
       verify();
-      if (identity(target) || identity(backup) !== original) throw new Error('Skill rollback target changed');
+      if (identity(target) || identity(backup) !== atBackup) throw new Error('Skill rollback target changed');
       renameSyncWithRetry(backup, target, true);
     }
     if (atStage) {
       verify();
-      if (installIdentity(stage, true) !== staged) throw new Error('Skill staging directory changed');
-      if (recovering) preserveReplacement(stage);
+      if (installIdentity(stage, true) !== atStage) throw new Error('Skill staging directory changed');
+      if (recovering) preserveReplacement(stage, atStage);
       else fs.rmSync(stage, { recursive: true });
     }
   }

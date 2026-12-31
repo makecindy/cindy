@@ -5,7 +5,7 @@ import { ownerScopedPath } from '../dataOwnerPath.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { installIdentity } from './installStage.js';
+import { installIdentity, samePersistedInstallIdentity } from './installStage.js';
 
 const LEGACY_SKILL_ROOTS = ['.claude', '.codex'] as const;
 type LegacyRoot = typeof LEGACY_SKILL_ROOTS[number];
@@ -105,9 +105,11 @@ export function stageLearnLegacyInstall(
 
 export function settleLearnLegacyInstall(
   legacy: LearnLegacyInstall, target: string, name: string, token: string, owner: string,
-  committed: boolean, check: () => void,
+  committed: boolean, check: () => void, recovering = false,
 ): string | undefined {
   const home = baseOf(target, name);
+  const matches = (live: string | null, expected: string) =>
+    recovering ? samePersistedInstallIdentity(live, expected) : live === expected;
   let firstBackup: string | undefined;
   for (const root of LEGACY_SKILL_ROOTS) {
     const identity = legacy[root];
@@ -116,13 +118,16 @@ export function settleLearnLegacyInstall(
     const entry = fs.lstatSync(directory, { bigint: true, throwIfNoEntry: false });
     const adjacentId = installIdentity(adjacent, true);
     const archiveId = installIdentity(archive, true);
-    if ((adjacentId && adjacentId !== identity) || (archiveId && archiveId !== identity) || (adjacentId && archiveId)) {
+    if ((adjacentId && !matches(adjacentId, identity)) || (archiveId && !matches(archiveId, identity)) || (adjacentId && archiveId)) {
       throw new Error('Legacy Learn backup changed during settlement');
     }
     if (!committed) {
-      if (!adjacentId && entry && !entry.isSymbolicLink() && installIdentity(directory, true) === identity) continue;
+      if (!adjacentId && entry && !entry.isSymbolicLink() && matches(installIdentity(directory, true), identity)) continue;
       if (!adjacentId || entry) throw new Error('Legacy Learn rollback could not verify its original directory');
       check();
+      if (installIdentity(adjacent, true) !== adjacentId) {
+        throw new Error('Legacy Learn backup changed during settlement');
+      }
       renameSyncWithRetry(adjacent, directory, true);
       continue;
     }
@@ -146,6 +151,9 @@ export function settleLearnLegacyInstall(
         check();
         fs.mkdirSync(path.dirname(archive), { recursive: true, mode: 0o700 });
         check();
+        if (installIdentity(adjacent, true) !== adjacentId || installIdentity(archive, true)) {
+          throw new Error('Legacy Learn backup changed during settlement');
+        }
         renameSyncWithRetry(adjacent, archive, true);
         backup = archive;
       } catch (error) {
