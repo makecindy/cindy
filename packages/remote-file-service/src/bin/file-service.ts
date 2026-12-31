@@ -23,17 +23,12 @@ if (process.argv.includes('--version')) {
 process.stderr.on('error', () => {});
 
 const shutdownController = new AbortController();
-let signaled = false;
-const onSignal = (sig: NodeJS.Signals): void => {
-  if (signaled) {
-    process.exit(sig === 'SIGINT' ? 130 : sig === 'SIGHUP' ? 129 : 143);
-  }
-  signaled = true;
+const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+const onSignal = (): void => {
+  for (const sig of signals) process.removeListener(sig, onSignal);
   shutdownController.abort();
 };
-for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
-  process.once(sig, () => onSignal(sig));
-}
+for (const sig of signals) process.on(sig, onSignal);
 
 void runFileService(process.stdin, process.stdout, {
   rgPath: argValue('--rg'),

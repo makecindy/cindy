@@ -11,7 +11,7 @@ import * as esbuild from 'esbuild';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { encodeNdjsonFrame, NdjsonLineDecoder } from '../codec.js';
-import { FILE_SERVICE_BUNDLE_VERSION, isFsRpcResponse, type FsRpcFrame } from '../protocol.js';
+import { isFsRpcResponse, type FsRpcFrame } from '../protocol.js';
 import { runFileService } from '../server.js';
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -164,10 +164,6 @@ describe('remote-file-service disconnect shutdown', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await rm(tmpDir, { recursive: true, force: true });
-  });
-
-  it('bumps FILE_SERVICE_BUNDLE_VERSION beyond 0.2.21', () => {
-    expect(FILE_SERVICE_BUNDLE_VERSION).toBe('0.2.23');
   });
 
   // symlink-platform-skip: Windows cannot spawn a .cmd shim directly without a shell.
@@ -443,6 +439,84 @@ describe('remote-file-service disconnect shutdown', () => {
         expect(await readFile(targetFile, 'utf8')).toBe('new-content-after-sync');
         const tmpLeftovers = (await readdir(tmpDir)).filter((name) => name.includes('.xdt-tmp'));
         expect(tmpLeftovers).toEqual([]);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+          await waitForExit(child);
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32').each([
+    ['SIGTERM', 'SIGTERM'],
+    ['SIGINT', 'SIGINT'],
+    ['SIGTERM', 'SIGINT'],
+    ['SIGINT', 'SIGTERM'],
+  ] as const)(
+    '%s then %s ends the process by the second signal while a write is stuck (POSIX signals only)',
+    async (first, second) => {
+      const targetFile = path.join(tmpDir, 'doc.txt');
+      await writeFile(targetFile, 'old-content', 'utf8');
+      const gateDir = path.join(tmpDir, 'signal-gate');
+      await mkdir(gateDir, { recursive: true });
+      const preloadPath = path.join(tmpDir, 'slow-sync-signal-preload.mjs');
+      await writeFile(
+        preloadPath,
+        [
+          `import fs, { watch, writeFileSync } from 'node:fs';`,
+          `import path from 'node:path';`,
+          `const gateDir = ${JSON.stringify(gateDir)};`,
+          `const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];`,
+          `const mark = (name) => {`,
+          `  for (const s of signals) process.removeListener(s, mark);`,
+          `  process.nextTick(() => writeFileSync(path.join(gateDir, 'signal-' + name), '1', 'utf8'));`,
+          `};`,
+          `for (const s of signals) process.on(s, mark);`,
+          `const origOpen = fs.promises.open.bind(fs.promises);`,
+          `fs.promises.open = async function patchedOpen(target, ...rest) {`,
+          `  const handle = await origOpen(target, ...rest);`,
+          `  if (String(target).endsWith('.xdt-tmp')) {`,
+          `    const origSync = handle.sync.bind(handle);`,
+          `    handle.sync = async () => {`,
+          `      writeFileSync(path.join(gateDir, 'sync-entered'), '1', 'utf8');`,
+          `      await new Promise((resolve) => {`,
+          `        if (fs.existsSync(path.join(gateDir, 'release-sync'))) { resolve(); return; }`,
+          `        const w = watch(gateDir, () => {`,
+          `          if (fs.existsSync(path.join(gateDir, 'release-sync'))) { w.close(); resolve(); }`,
+          `        });`,
+          `        w.on('error', () => { w.close(); resolve(); });`,
+          `        if (fs.existsSync(path.join(gateDir, 'release-sync'))) { w.close(); resolve(); }`,
+          `      });`,
+          `      return origSync();`,
+          `    };`,
+          `  }`,
+          `  return handle;`,
+          `};`,
+        ].join('\n'),
+        'utf8',
+      );
+
+      const child = spawn(process.execPath, ['--import', pathToFileURL(preloadPath).href, bundlePath], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      try {
+        child.stdin.write(
+          encodeNdjsonFrame({
+            id: 1,
+            method: 'writeFile',
+            params: { workdir: tmpDir, relPath: 'doc.txt', content: 'new-content-after-sync' },
+          }),
+        );
+        await waitForFilePrefix(gateDir, 'sync-entered');
+        child.kill(first);
+        await waitForFilePrefix(gateDir, `signal-${first}`);
+        const startedAt = Date.now();
+        child.kill(second);
+        const exit = await waitForExit(child);
+        expect(exit).toEqual({ code: null, signal: second });
+        expect(Date.now() - startedAt).toBeLessThan(3000);
+        expect(await readFile(targetFile, 'utf8')).toBe('old-content');
       } finally {
         if (child.exitCode === null && child.signalCode === null) {
           child.kill('SIGKILL');
