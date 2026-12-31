@@ -409,7 +409,7 @@ describe('remote agent round trip', () => {
     const shared = await createDeviceShareTunnel({
       agentKind: kind, signal: controller.signal, modelDeviceId: 'mine', invoke, authorize: async () => false,
       binding: { workspaceId: 'w', shareId: 's', permissionMode: 'plan', localDir: project,
-        platform: 'linux', workingDir: '/shared/repo', projectContext: '{"documents":[]}' },
+        platform: 'linux', projectRoot: '/shared', workingDir: '/shared/repo', projectContext: '{"documents":[]}' },
     });
     let handle: AgentSessionHandle | undefined;
     try {
@@ -438,16 +438,22 @@ describe('remote agent round trip', () => {
       expect(shared.deviceHosted.tunnelUrl).toBe('');
       expect(workspace.projectContext).toBe(supported ? '{"documents":[]}' : undefined);
       const range = workspace.piReadRanges ? { offset: 2, limit: 3 } : {};
-      const file = path.join(shadowDir, 'hello.txt');
-      const response = await fetch(tunnel.url + (kind === 'pi' ? '/exec/fs.read' : '/mcp/cindy_exec'), {
+      const read = (file: string) => fetch(tunnel.url + (kind === 'pi' ? '/exec/fs.read' : '/mcp/cindy_exec'), {
         method: 'POST', headers: { authorization: 'Bearer ' + tunnel.token, 'content-type': 'application/json' },
         body: JSON.stringify(kind === 'pi' ? { path: file, ...range } : {
           jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'Read', arguments: { file_path: file } },
         }),
       });
+      const response = await read(path.join(shadowDir, 'hello.txt'));
       expect(response.status).toBe(200);
       expect(await response.text()).toContain(kind === 'pi' ? Buffer.from('shared-only').toString('base64') : 'shared-only');
       expect(invoke).toHaveBeenCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/repo/hello.txt', ...range } }));
+      const parent = await read(path.resolve(shadowDir, '../package.json'));
+      expect(await parent.text()).toContain(kind === 'pi' ? Buffer.from('shared-only').toString('base64') : 'shared-only');
+      expect(invoke).toHaveBeenLastCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/package.json', ...range } }));
+      const outside = await read(path.resolve(shadowDir, '../../secret'));
+      await outside.text();
+      expect(invoke).toHaveBeenCalledTimes(2);
     } finally {
       shared.close();
       await handle?.close({ reason: 'navigation' });

@@ -75,6 +75,68 @@ describe('shared workspace native tool tunnel', () => {
     expect(invoke).toHaveBeenCalledTimes(5);
   });
 
+  it.each(['pi', 'claude-code'])('projects %s writes and edits before approval using the active workspace', async agentKind => {
+    const { signal } = new AbortController();
+    const invoke = vi.fn(async () => ({ text: 'ok' }));
+    const authorize = vi.fn(async () => true);
+    const tunnel = await createDeviceShareTunnel({
+      binding: { workspaceId: 'work', shareId: 'team', projectRoot: '/repo', workingDir: '/repo/sub', platform: 'linux',
+        localDir: '/shadow', permissionMode: 'ask' },
+      signal, agentKind, modelDeviceId: 'mine', invoke, authorize,
+    });
+    cleanup.push(tunnel.close);
+    const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
+    setShadow('/model/old/task');
+    setShadow('C:\\model\\one\\task', 'C:\\model\\two\\task', 'C:\\model');
+    const send = (path: string, body: unknown) => route({ method: 'POST', path, headers: [],
+      body: Buffer.from(JSON.stringify(body)) }, signal);
+    const file = 'C:\\model\\one\\task\\config.json';
+    const data = JSON.stringify({ directory: 'C:\\model\\two\\task\\src', note: '/model/old/task' });
+    const check = (action: unknown) => {
+      expect(authorize).toHaveBeenLastCalledWith(action);
+      expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({ action, approved: true }));
+    };
+    const call = (name: string, args: unknown) => send('/mcp/cindy_exec', {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+    });
+    if (agentKind === 'pi') await send('/exec/fs.write', { path: file, data: Buffer.from(data).toString('base64') });
+    else await call('Write', { file_path: file, content: data });
+    check({ kind: 'write', path: '/repo/sub/config.json', content: JSON.stringify({ directory: '/repo/sub/src', note: '/model/old/task' }) });
+    if (agentKind === 'pi') {
+      const binary = 'C:/model/one/task/file\0';
+      await send('/exec/fs.write', { path: file, data: Buffer.from(binary).toString('base64') });
+      check({ kind: 'write', path: '/repo/sub/config.json', content: binary });
+    } else {
+      await call('Edit', { file_path: file, old_string: 'C:/model/one/task/src', new_string: 'C:/model/two/lib' });
+      check({ kind: 'edit', path: '/repo/sub/config.json', oldText: '/repo/sub/src', newText: '/repo/lib', replaceAll: false });
+    }
+  });
+
+  it.each([['linux', '/'], ['win32', 'D:\\']] as const)('preserves the %s filesystem root in projected content and commands', async (platform, root) => {
+    const { signal } = new AbortController();
+    const invoke = vi.fn(async () => ({ text: 'ok' }));
+    const tunnel = await createDeviceShareTunnel({
+      binding: { workspaceId: 'work', shareId: 'team', projectRoot: root, workingDir: root + 'sub', platform,
+        localDir: '/shadow', permissionMode: 'ask' },
+      signal, agentKind: 'pi', modelDeviceId: 'mine', invoke, authorize: async () => true,
+    });
+    cleanup.push(tunnel.close);
+    const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
+    setShadow('/model/root/task', null, '/model');
+    const send = (op: string, body: unknown) => route({ method: 'POST', path: '/exec/' + op, headers: [],
+      body: Buffer.from(JSON.stringify(body)) }, signal);
+    const data = JSON.stringify({ root: '/model/root', file: '/model/root/file' });
+    await send('fs.write', { path: '/model/root/config', data: Buffer.from(data).toString('base64') });
+    expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({
+      action: { kind: 'write', path: root + 'config', content: JSON.stringify({ root, file: root + 'file' }) },
+    }));
+    await send('exec.run', { cwd: '/model/root/task', command: 'echo "/model/root" "/model/root/file"' });
+    const shellRoot = root.replace('\\', '/');
+    expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({
+      action: { kind: 'shell', command: 'echo "' + shellRoot + '" "' + shellRoot + 'file"' },
+    }));
+  });
+
   it('binds Codex only to the isolated tool catalog and refuses a competing execution route', async () => {
     const { tunnel, call, invoke } = await setup('codex');
     const options = { workingDir: '/shadow' } as StartSessionOptions;

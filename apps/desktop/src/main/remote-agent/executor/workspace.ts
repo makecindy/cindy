@@ -660,8 +660,13 @@ const PATH_SUFFIX = /[/\\][^\s\x60'";:|&)<>}\]*?$%]*/y;
 
 export type SeparatorStyle = 'target' | 'source';
 
+function mappedBase(to: string, hasSuffix: boolean): string {
+  if (!hasSuffix && /^(?:[A-Za-z]:)?[\\/]$/.test(to)) return to;
+  return to.replace(/[\\/]+$/, '');
+}
+
 function joinMapped(to: string, matched: string, suffix: string, style: SeparatorStyle, escapedSeparators = false): string {
-  const base = to.replace(/[\\/]+$/, '');
+  const base = mappedBase(to, suffix.length > 0);
   const escaped = escapedSeparators && separatorToken(matched.replace(/^[\\/]{2}(?=[^\\/])/, '')) === '\\\\';
   const suffixSeparators = escaped ? /\\\\|[\\/]/g : /[\\/]/g;
   if (style === 'source' && WINDOWS_PATH.test(base)) {
@@ -1888,7 +1893,8 @@ export class ExecutorWorkspace {
         }
       }
       const suffixSeparators = windowsPath && dialect === 'bash' ? /\\\\|[\\/]/g : /[\\/]/g;
-      result += command.slice(end, start) + quote(alias.to.replace(/[\\/]+$/, ''), context)
+      const base = mappedBase(alias.to, /[\\/]/.test(command[suffixStart] ?? ''));
+      result += command.slice(end, start) + quote(base, context)
         + command.slice(suffixStart, suffixEnd).replace(suffixSeparators, separator);
       end = suffixEnd;
     }

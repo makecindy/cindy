@@ -3,11 +3,11 @@ import path from 'node:path';
 import { LOCAL_AGENT_CLIENT, type DeviceHostedSession, type StartSessionOptions } from '@cindy/maker-core';
 import { z } from 'zod';
 import { DEVICE_SHARE_SHELL_MAX_SECONDS } from '../../../shared/deviceShare.js';
-import { ExecutorWorkspace, type ExecutorPathAlias } from '../executor/workspace.js';
+import { ExecutorWorkspace, projectPathText, type ExecutorPathAlias } from '../executor/workspace.js';
 import { handleExecMcpRequest } from '../executor/ccMcp.js';
 import { createRunTunnel, type TunnelHandlers, type TunnelHttpResponse } from './tunnel.js';
 
-const sharedRouters = new WeakMap<DeviceHostedSession, { device: string; route: TunnelHandlers['http']; setShadow(dir: string, twin?: string | null): void }>();
+const sharedRouters = new WeakMap<DeviceHostedSession, { device: string; route: TunnelHandlers['http']; setShadow(dir: string, twin?: string | null, container?: string): void }>();
 export function sharedModelRouter(hosted: DeviceHostedSession, device?: string) {
   const allowed = sharedRouters.get(hosted);
   if (!allowed || !device || device !== allowed.device) throw Error('DEVICE_SHARE_CONFLICTING_EXECUTOR');
@@ -93,18 +93,20 @@ export async function createDeviceShareTunnel(options: DeviceShareTunnelOptions)
     || !shareId || !workspaceId) throw new Error('DEVICE_SHARE_INVALID_WORKSPACE');
   const lifetime = new AbortController();
   let mappings: ExecutorPathAlias[] = [];
-  const inside = (native: typeof path, base: string, value: string) => {
+  const modelPaths = (dir: string) => /^[a-z]:|^\\\\/i.test(dir) ? path.win32 : path.posix;
+  const inside = (native: typeof path, base: string, value: string, strict = false) => {
     const relative = native.relative(base, value);
+    if (!relative) return !strict;
     return !native.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + native.sep);
   };
   const location = (raw: string) => {
     const value = filename.parse(raw);
     if (/^[a-z]:(?![/\\])/i.test(value)) throw new Error('DEVICE_SHARE_INVALID_PATH');
-    for (const { from } of mappings) {
-      const native = /^[a-z]:|^\\\\/i.test(from) ? path.win32 : path.posix;
+    for (const { from, to } of mappings) {
+      const native = modelPaths(from);
       if (!native.isAbsolute(value) || !inside(native, from, value)) continue;
-      const mapped = paths.resolve(workingDir, ...native.relative(from, value).split(native.sep));
-      if (!inside(paths, workingDir, mapped)) throw Error('DEVICE_SHARE_INVALID_PATH');
+      const mapped = paths.resolve(to, ...native.relative(from, value).split(native.sep));
+      if (!inside(paths, to, mapped)) throw Error('DEVICE_SHARE_INVALID_PATH');
       return mapped;
     }
     if (options.modelDeviceId) {
@@ -120,6 +122,9 @@ export async function createDeviceShareTunnel(options: DeviceShareTunnelOptions)
     return paths.resolve(workingDir, value);
   };
 
+  const projectContent = (text: string) => content.parse(projectPathText(text, mappings, 'text', undefined, {
+    escapedSeparators: true,
+  }));
   let shellTimeout: boolean | undefined;
   async function run(action: DeviceShareToolAction, requestSignal?: AbortSignal) {
     const active = requestSignal ? AbortSignal.any([lifetime.signal, requestSignal]) : lifetime.signal;
@@ -127,6 +132,12 @@ export async function createDeviceShareTunnel(options: DeviceShareTunnelOptions)
     if (action.kind === 'shell' && mappings.length) {
       if (platform === 'win32' && /['$"\x60\r\n]/.test(workingDir)) throw Error('DEVICE_SHARE_INVALID_PATH');
       action = { ...action, command: command.parse(ExecutorWorkspace.projectCommand(action.command, mappings, 'bash', platform)) };
+    }
+    if (mappings.length && action.kind === 'write' && (agentKind !== 'pi' || !action.content.includes('\0'))) {
+      action = { ...action, content: projectContent(action.content) };
+    }
+    if (mappings.length && action.kind === 'edit') {
+      action = { ...action, oldText: projectContent(action.oldText), newText: projectContent(action.newText) };
     }
     const mutation = action.kind !== 'read' && action.kind !== 'stat' && action.kind !== 'list';
     const liveMode = () => options.currentMode ? options.currentMode() : permissionMode;
@@ -273,8 +284,20 @@ export async function createDeviceShareTunnel(options: DeviceShareTunnelOptions)
   };
   if (options.modelDeviceId) sharedRouters.set(deviceHosted, {
     device: options.modelDeviceId, route: handlers.http,
-    setShadow(dir, twin) {
-      mappings = [dir, ...(twin ? [twin] : [])].map(from => ({ from, to: workingDir }));
+    setShadow(dir, twin, container) {
+      const root = binding.projectRoot ?? workingDir;
+      mappings = [dir, ...(twin ? [twin] : [])].flatMap(from => {
+        const native = modelPaths(from);
+        const aliases = [{ from, to: workingDir }];
+        let to = workingDir;
+        while (container && inside(paths, root, to, true)) {
+          from = native.dirname(from);
+          if (!inside(native, container, from, true)) break;
+          to = paths.dirname(to);
+          aliases.push({ from, to });
+        }
+        return aliases;
+      }).sort((a, b) => b.from.length - a.from.length);
     },
   });
   return { close, agentKind, localDir: binding.localDir, deviceHosted };

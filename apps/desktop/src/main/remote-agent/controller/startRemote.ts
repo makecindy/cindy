@@ -1114,7 +1114,7 @@ async function prepareAndStartRemoteAgentSession(
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
       const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
-      forward?.setShadow(projection.shadowDir, twin);
+      forward?.setShadow(projection.shadowDir, twin, virtualRoot ? virtualRoot + '/workspace' : projection.mirrorRoot);
       const managed = new Set([projection.shadowDir, ...(twin ? [twin] : [])]
         .flatMap((workspace) => [...managedAliasSources(workspace, personalRoots)]));
       if (reconnect) {
