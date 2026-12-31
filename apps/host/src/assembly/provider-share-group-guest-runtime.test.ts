@@ -398,7 +398,9 @@ async function createJointFixture(t: TestContext, options: {
     claude: {
       refreshClaudeCliLoginStatus: async () => ({ loggedIn: false }),
       readClaudeCliPlanUsage: async () => null,
+      runClaudeCliLogin: async () => assert.fail('no Claude sign-in'),
     },
+    republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null, profileDir: profile,
     codexHome: () => path.join(profile, 'codex-home'),
     legacyCodexProvider: () => ({ authenticated: true }),
     held: () => held,

@@ -34,7 +34,7 @@ import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.
 import { createHostMixedAccountAllocator, createHostSubscriptionCoolingStore } from './mixed-account-allocator.ts';
 import { createHostProviderGroupAccountPorts, type HostProviderGroupAccountPortsDeps } from './provider-group-account-ports.ts';
 import { createHostProviderGroupStore, hostProviderGroupOwnerAccountSources, hostProviderGroupOwnerExecution, hostProviderGroupOwnerPool } from './provider-group-owner.ts';
-import { createHostSubscriptionAccounts } from './subscription-accounts.js';
+import { createHostSubscriptionAccounts, type HostSubscriptionAccountsDeps } from './subscription-accounts.js';
 import type { HostSubscriptionAccountFactsDeps } from './subscription-account-facts.js';
 
 const CLAUDE_MODEL = 'claude-fable-5-2';
@@ -44,6 +44,7 @@ const MINUTE = 60_000;
 const BELOW_RESERVE = /MODEL_SELECTION_UNAVAILABLE.*belowReserve/;
 const ok = () => {};
 type ClaudeStatus = Awaited<ReturnType<HostSubscriptionAccountFactsDeps['claude']['refreshClaudeCliLoginStatus']>>;
+type ClaudeSignIn = Awaited<ReturnType<HostSubscriptionAccountsDeps['claude']['runClaudeCliLogin']>>;
 type ClaudeUsage = Awaited<ReturnType<HostSubscriptionAccountFactsDeps['claude']['readClaudeCliPlanUsage']>>;
 
 const KINDS: readonly [string, SubscriptionProvider, string][] = [
@@ -121,11 +122,13 @@ async function sharedFixture(
     statusCalls: 0,
     usageCalls: 0,
     upstreamListeners: 0,
+    claudeSignIn: async (): Promise<ClaudeSignIn> => assert.fail('no Claude sign-in'),
   };
 
   const accounts = createHostSubscriptionAccounts({
     remoteInvocationAllowed: () => false,
     claude: {
+      runClaudeCliLogin: () => state.claudeSignIn(),
       refreshClaudeCliLoginStatus: async () => {
         state.statusCalls++;
         return { loggedIn: true, email: state.email } as ClaudeStatus;
@@ -149,6 +152,7 @@ async function sharedFixture(
     changed() {},
     assertWritable() {},
     outboundFetch: async () => { throw new Error('this fixture sends no request'); },
+    republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null, profileDir: profile,
   });
   cleanup.after(() => accounts.close());
   accounts.attachCodex({
@@ -166,7 +170,7 @@ async function sharedFixture(
         },
       };
     },
-  } as never);
+  } as never, { getState: async () => assert.fail('no main sign-in'), triggerLogin: async () => assert.fail('no main sign-in') });
 
   const realFacts = accounts.facts;
   const retireSpy = setActiveHostSubscriptionAccounts({
@@ -417,6 +421,34 @@ test('profile hold and group restart unsubscribe from shared facts without closi
   assert.equal(restarted.pool.accountFacts.known('anthropic', f.accountId)?.identity, 'after-hold@example.invalid');
 });
 
+test('groups see an account being signed in from the account settings, then read the new login once, with one notice for it', async t => {
+  const f = await sharedFixture(t, 'anthropic', CLAUDE_MODEL, { pooled: true });
+  const composed = hostProviderGroupOwnerAccountSources({ pool: f.ports.pool, accountFacts: f.ports.accountFacts, accounts: f.ports.accounts });
+  const pool = hostProviderGroupOwnerPool({ pool: composed.pool, accountFacts: composed.accountFacts, isProfileHeld: () => false },
+    { profileHoldGeneration: () => 0 }) ?? assert.fail('the owner built no pool');
+  t.after(() => pool.close());
+  const changes: SubscriptionAccountChange['reason'][] = [];
+  pool.accountFacts.onAccountChange(change => changes.push(change.reason));
+  assert.equal(await f.groupBelow(pool), false);
+  const reads = f.state.statusCalls;
+  const page = Promise.withResolvers<ClaudeSignIn>();
+  const opened = Promise.withResolvers<void>();
+  f.state.claudeSignIn = () => { opened.resolve(); return page.promise; };
+  const login = f.accounts.change({ action: 'login', providerId: 'anthropic', accountId: f.accountId, loginKey: 'one' });
+  await opened.promise;
+  assert.equal((await pool.accountFacts.facts('anthropic', f.accountId, ok))?.signingIn, true);
+  assert.equal(pool.accountFacts.known('anthropic', f.accountId)?.signingIn, true);
+  assert.deepEqual(changes, []);
+
+  f.signIn(f.state.email, { main: 90 });
+  page.resolve({ ok: true, status: { loggedIn: true, email: f.state.email } });
+  await login;
+  assert.deepEqual(changes, ['quota-reset', 'login']);
+  assert.equal((await pool.accountFacts.facts('anthropic', f.accountId, ok))?.signingIn, undefined);
+  assert.equal(await f.groupBelow(pool), true, 'groups judge by the quota of the new login');
+  assert.equal(f.state.statusCalls, reads + 1, 'groups and the account settings share one read of it');
+});
+
 test('ports fail closed when activeHostSubscriptionAccounts is absent without creating a second source', async t => {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-no-shared-')));
@@ -472,6 +504,7 @@ test('the production ports read a legacy Codex account through the shared subscr
     claude: {
       refreshClaudeCliLoginStatus: async () => assert.fail('no Claude read'),
       readClaudeCliPlanUsage: async () => assert.fail('no Claude read'),
+      runClaudeCliLogin: async () => assert.fail('no Claude sign-in'),
     },
     codexHome: () => codexHome,
     legacyCodexProvider: providerId => {
@@ -483,6 +516,7 @@ test('the production ports read a legacy Codex account through the shared subscr
     changed() {},
     assertWritable() {},
     outboundFetch: async () => { throw new Error('this fixture sends no request'); },
+    republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null, profileDir: profile,
   });
   cleanup.after(() => accounts.close());
 
@@ -577,6 +611,7 @@ async function twoAccountRejectionFixture(t: TestContext, kind: SubscriptionProv
   const accounts = createHostSubscriptionAccounts({
     remoteInvocationAllowed: () => false,
     claude: {
+      runClaudeCliLogin: async () => assert.fail('no Claude sign-in'),
       refreshClaudeCliLoginStatus: async options => {
         const dir = options?.configDir ?? '';
         const email = dir.includes(s1) ? 'alice@example.invalid' : dir.includes(s2) ? 'bob@example.invalid' : '';
@@ -593,6 +628,7 @@ async function twoAccountRejectionFixture(t: TestContext, kind: SubscriptionProv
     changed() {},
     assertWritable() {},
     outboundFetch: async () => { throw new Error('this fixture sends no request'); },
+    republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null, profileDir: profile,
   });
   cleanup.after(() => accounts.close());
   accounts.attachCodex({
@@ -600,7 +636,7 @@ async function twoAccountRejectionFixture(t: TestContext, kind: SubscriptionProv
       const main = { limitId: 'codex', planType: 'plus', ...codexWindow(10) };
       return { rateLimits: main, rateLimitsByLimitId: { codex: main } };
     },
-  } as never);
+  } as never, { getState: async () => assert.fail('no main sign-in'), triggerLogin: async () => assert.fail('no main sign-in') });
 
   const profileHolds = createProfileHoldNotifier();
   const profileWritableListeners = new Set<() => void>();
