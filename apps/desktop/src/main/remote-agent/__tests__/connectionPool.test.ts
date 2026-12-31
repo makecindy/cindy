@@ -2485,7 +2485,6 @@ describe('remote connection pool with a real host', () => {
           isIdleForRouteApply: () => !!session && !session.isTurnRunning()
             && session.listBackgroundTasks().length === 0 && !pendingInteraction(),
           pendingNativeWakes: () => session?.countPendingWakeContinuations() ?? 0,
-          hasUnfinishedTurn: () => session?.hasUnfinishedHandleTurn() ?? false,
         }),
         send: async (input) => {
           input.assertDispatchCurrent?.();
@@ -2548,73 +2547,6 @@ describe('remote connection pool with a real host', () => {
     // real-wait: prove no second wake follows from the real host
     await sleep(300);
     expect(woken).toHaveLength(1);
-  }, 15_000);
-
-  it('delivers a held wake when the remote run that owned the background task is lost', async () => {
-    let loseRun = false;
-    const lost = new Set<string>();
-    intercept = (request) => request.op !== 'poll'
-      ? undefined
-      : host.handle(CONTROLLER, request).then((result) => {
-        const polled = request.runs as Array<{ runId: string; cursor: number }>;
-        if (loseRun && lost.size === 0) for (const run of polled) lost.add(run.runId);
-        return polled.some((run) => lost.has(run.runId))
-          ? { runs: polled.map((run) => ({ ...run, missing: true })) }
-          : result;
-      });
-    try {
-      const { session, woken, finishCommandWhileBusy } = await startWithWakes();
-      scenario.backgroundTasks = [agentTask];
-      await finishCommandWhileBusy();
-      const startedRuns = scenario.started.length;
-      scenario.backgroundTasks = [];
-      loseRun = true;
-      await host.abortAll();
-      await vi.waitFor(() => expect(woken).toHaveLength(1), { timeout: 5_000 });
-      await vi.waitFor(() => expect(scenario.calls.filter((call) => call.method === 'send')
-        .map((call) => (call.args[0] as { content: string }).content)).toEqual(['bg', woken[0]]), { timeout: 5_000 });
-      expect(scenario.started).toHaveLength(startedRuns + 1);
-      expect(session.listBackgroundTasks()).toEqual([]);
-    } finally {
-      intercept = null;
-    }
-  }, 15_000);
-
-  it('delivers a held wake once when the run is lost before the turn it was running could end', async () => {
-    let loseRun = false;
-    const lost = new Set<string>();
-    intercept = (request) => request.op !== 'poll'
-      ? undefined
-      : host.handle(CONTROLLER, request).then((result) => {
-        const polled = request.runs as Array<{ runId: string; cursor: number }>;
-        if (loseRun && lost.size === 0) for (const run of polled) lost.add(run.runId);
-        return polled.some((run) => lost.has(run.runId))
-          ? { runs: polled.map((run) => ({ ...run, missing: true })) }
-          : result;
-      });
-    try {
-      const { session, woken, finishCommandWhileBusy } = await startWithWakes();
-      scenario.pendingWake = 1;
-      await finishCommandWhileBusy();
-      const interrupted = session.send({ type: 'user', content: 'hold' }).catch(() => undefined);
-      await vi.waitFor(() => {
-        expect(scenario.calls.filter((call) => call.method === 'send')).toHaveLength(2);
-        expect(session.isTurnRunning()).toBe(true);
-        expect(session.hasUnfinishedHandleTurn()).toBe(true);
-      }, { timeout: 5_000 });
-      scenario.pendingWake = 0;
-      await vi.waitFor(() => expect(session.countPendingWakeContinuations()).toBe(0), { timeout: 5_000 });
-      expect(woken).toEqual([]);
-      loseRun = true;
-      await host.abortAll();
-      await interrupted;
-      await vi.waitFor(() => expect(woken).toHaveLength(1), { timeout: 5_000 });
-      await vi.waitFor(() => expect(scenario.calls.filter((call) => call.method === 'send')
-        .map((call) => (call.args[0] as { content: string }).content)).toEqual(['bg', 'hold', woken[0]]), { timeout: 5_000 });
-      expect(session.hasUnfinishedHandleTurn()).toBe(false);
-    } finally {
-      intercept = null;
-    }
   }, 15_000);
 
   it.each(['stopped', 'closed', 'waiting for an answer'] as const)('does not wake a task that is %s when the other computer turns idle', async (state) => {

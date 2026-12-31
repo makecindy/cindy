@@ -28,7 +28,7 @@ export interface RemoteExecBackgroundContinuation {
   dispatch(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }>;
   cancelQueued?(sessionId: string, clientId: string): boolean;
   isDelivering?(sessionId: string, clientId: string): boolean;
-  onSessionMaybeIdle?(sessionId: string): void;
+  onSessionMaybeIdle?(sessionId: string, stillIdle: () => boolean): void;
 }
 
 export interface RemoteExecBackgroundNotifierOptions {
@@ -270,14 +270,12 @@ export interface BackgroundWakeGates {
   canDispatchImmediately(sessionId: string): boolean;
   isIdleForRouteApply(sessionId: string): boolean;
   pendingNativeWakes(sessionId: string): number;
-  hasUnfinishedTurn(sessionId: string): boolean;
 }
 
 export function canStartBackgroundWake(sessionId: string, gates: BackgroundWakeGates): boolean {
   return gates.canDispatchImmediately(sessionId)
     && gates.isIdleForRouteApply(sessionId)
-    && gates.pendingNativeWakes(sessionId) === 0
-    && !gates.hasUnfinishedTurn(sessionId);
+    && gates.pendingNativeWakes(sessionId) === 0;
 }
 
 export interface CommandsHoldingWake {
@@ -286,11 +284,11 @@ export interface CommandsHoldingWake {
 }
 
 export function countCommandsHoldingWake(
-  session: Pick<Session, 'agentKind' | 'isTurnRunning' | 'listBackgroundTasks' | 'countPendingWakeContinuations' | 'hasUnfinishedHandleTurn'>,
+  session: Pick<Session, 'agentKind' | 'isTurnRunning' | 'listBackgroundTasks' | 'countPendingWakeContinuations'>,
   gates: { canDispatchImmediately: boolean; hasPendingInteraction: boolean },
 ): CommandsHoldingWake | null {
   if (!gates.canDispatchImmediately || gates.hasPendingInteraction || session.isTurnRunning()
-    || session.countPendingWakeContinuations() > 0 || session.hasUnfinishedHandleTurn()) return null;
+    || session.countPendingWakeContinuations() > 0) return null;
   const tasks = session.listBackgroundTasks();
   return tasks.length > 0 && tasks.every((task) => typeof task.taskId === 'string' && task.taskId.startsWith('bash_') && task.backgroundCommandKind !== undefined)
     ? { engine: session.agentKind, running: tasks.length }
@@ -366,10 +364,12 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
     return this.delivering.get(sessionId) === clientId;
   }
 
-  onSessionMaybeIdle(sessionId: string): void {
-    if (!this.held.has(sessionId) || this.timers.has(sessionId)) return;
+  onSessionMaybeIdle(sessionId: string, stillIdle?: () => boolean): void {
+    const timerKey = stillIdle ? `extra:${sessionId}` : sessionId;
+    if (!this.held.has(sessionId) || this.timers.has(timerKey)) return;
     const timer = setTimeout(() => {
-      this.timers.delete(sessionId);
+      this.timers.delete(timerKey);
+      if (stillIdle?.() === false) return;
       void this.flush(sessionId).catch((error) => {
         this.opts.log?.warn('remote-exec background wake flush failed', {
           sessionId,
@@ -378,7 +378,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
       });
     }, this.settleMs);
     timer.unref?.();
-    this.timers.set(sessionId, timer);
+    this.timers.set(timerKey, timer);
   }
 
   private async prepare(sessionId: string): Promise<void> {
@@ -407,9 +407,10 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
 
   private forgetSession(sessionId: string): void {
     this.held.delete(sessionId);
-    const timer = this.timers.get(sessionId);
-    if (timer) clearTimeout(timer);
-    this.timers.delete(sessionId);
+    for (const timerKey of [sessionId, `extra:${sessionId}`]) {
+      clearTimeout(this.timers.get(timerKey));
+      this.timers.delete(timerKey);
+    }
   }
 
   private async flush(sessionId: string): Promise<void> {
@@ -529,7 +530,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
       return result;
     } catch (error) {
       const held = notReady && this.hold(wake);
-      if (held && this.opts.port.canStartNow(sessionId)) this.onSessionMaybeIdle(sessionId);
+      if (held && this.opts.port.canStartNow(sessionId)) this.onSessionMaybeIdle(sessionId, () => true);
       if (held) return held;
       if (superseded) throw error;
       this.opts.log?.debug?.('remote-exec background wake delivery failed', {

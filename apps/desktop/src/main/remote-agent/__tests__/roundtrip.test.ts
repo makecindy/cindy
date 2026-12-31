@@ -7426,46 +7426,21 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  it('tells the waiting background wakes when the other computer turns idle through state alone', async () => {
+  it('tells the waiting background wakes when the other computer clears its last work through state alone', async () => {
     const f = fixture(); f.state.ready = true;
     const handle = await f.open('historical');
     const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
       handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
-    session.onEvent(() => undefined);
     try {
+      await session.send('first');
       const run = [...f.runs.values()].at(-1)!;
-      f.emit(run, { t: 'state', state: { turnRunning: true } });
+      f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+      f.emit(run, { t: 'state', state: { turnRunning: false, pendingWake: 1 } });
       await flush();
       expect(f.maybeIdle).not.toHaveBeenCalled();
-      f.emit(run, { t: 'state', state: { turnRunning: false } });
+      f.emit(run, { t: 'state', state: { pendingWake: 0 } });
       await flush();
-      expect(f.maybeIdle).toHaveBeenCalledExactlyOnceWith('historical');
-    } finally { await session.close(); }
-  });
-
-  it.each([
-    { name: 'pending wake', busy: { pendingWake: 1 }, turn: false },
-    { name: 'background task', busy: { backgroundTasks: [{ taskId: 'agent-task' }] }, turn: false },
-    { name: 'background task with an undrained turn', busy: { backgroundTasks: [{ taskId: 'agent-task' }] }, turn: true },
-  ])('forgets the last reported $name when the other computer reclaims the idle run', async ({ busy, turn }) => {
-    const f = fixture(); f.state.ready = true;
-    const handle = await f.open('historical');
-    const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
-      handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
-    session.onEvent(() => undefined);
-    try {
-      if (turn) await session.send('first');
-      const run = [...f.runs.values()].at(-1)!;
-      f.emit(run, { t: 'state', state: { turnRunning: turn, ...busy } });
-      run.onData(Buffer.from([
-        ...(turn ? [JSON.stringify({ t: 'event', event: { type: 'done', source: 'codex', data: {} } })] : []),
-        JSON.stringify({ t: 'closed', reason: 'closed', idleReclaimed: true }), '',
-      ].join('\n')), false);
-      await flush();
-      expect(f.maybeIdle).toHaveBeenCalledExactlyOnceWith('historical');
-      expect(session.listBackgroundTasks()).toEqual([]);
-      expect(session.countPendingWakeContinuations()).toBe(0);
-      expect(f.disposed).toEqual([]);
+      expect(f.maybeIdle).toHaveBeenCalledExactlyOnceWith('historical', expect.any(Function));
     } finally { await session.close(); }
   });
 

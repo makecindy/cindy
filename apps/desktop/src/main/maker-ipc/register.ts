@@ -18000,7 +18000,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         canDispatchImmediately: (id) => inputCoordinator.canDispatchImmediately(id),
         isIdleForRouteApply: (id) => isSessionIdleForRouteApply(id),
         pendingNativeWakes: (id) => (maker.getSession(id) as WiredSession | undefined)?.countPendingWakeContinuations() ?? 0,
-        hasUnfinishedTurn: (id) => (maker.getSession(id) as WiredSession | undefined)?.hasUnfinishedHandleTurn() ?? false,
       }),
       commandsHoldingWake: (sessionId) => {
         const live = maker.getSession(sessionId) as WiredSession | undefined;

@@ -292,7 +292,7 @@ export interface RemoteHandleDeps {
   dispose(): Promise<void>;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
   takeGroupNewRound?(): boolean;
-  onAgentSettled?(): void;
+  onAgentIdle?(stillIdle: () => boolean): void;
   listLocalBackgroundTasks?(): BackgroundTaskSnapshot[];
   stopLocalBackgroundTask?(taskId: string): boolean;
   findLocalBackgroundTaskOutputFile?(taskId: string): string | undefined;
@@ -322,8 +322,6 @@ export interface RemoteAgentHandleController {
   onReconnected(started: RemoteStartedInfo, runId?: string): void;
   notifyResumeLost(): void;
 }
-
-export const idleAgentActivity = () => ({ turnRunning: false, preparing: false, backgroundTasks: [], pendingWake: 0 });
 
 function normalizeRunScope(value?: string): string | undefined {
   const trimmed = value?.trim();
@@ -434,43 +432,32 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let liveQuotaProgress: { callId: string; observed: boolean; cancelled?: true; deferredAccountError?: AgentEvent } | undefined;
   let abortRequested = false;
   let activeTurn = state.turnRunning === true;
-  let turn: { sent?: boolean; output?: boolean; running?: boolean } = { running: activeTurn };
-  let settledCheck: object | undefined;
+  let startedSinceTerminal = false;
   let interruption = 0;
   let lastCloseDiagnostic: { reason: string; runId?: string; recoveryReason?: string } | null = null;
 
   const hasActiveProductTurn = () => !abortRequested
     && (readSessionSendTerminalStatus(sendOwnerOptions) === 'unsettled' || activeTurn);
 
-  const reportsAgentActivity = () => state.turnRunning === true
-    || state.preparing === true
-    || (Array.isArray(state.backgroundTasks) && state.backgroundTasks.length > 0)
-    || (typeof state.pendingWake === 'number' && state.pendingWake > 0);
-  const hasOpenTurn = () => !abortRequested && Boolean(turn.sent || (turn.output && turn.running));
-  let busy = reportsAgentActivity();
+  const reportsIdle = () => state.turnRunning !== true
+    && state.preparing !== true
+    && !(Array.isArray(state.backgroundTasks) && state.backgroundTasks.length > 0)
+    && !(typeof state.pendingWake === 'number' && state.pendingWake > 0);
 
-  const checkSettled = () => {
-    const wasBusy = busy;
-    busy = hasOpenTurn() || reportsAgentActivity();
-    if (busy || !wasBusy) return;
-    const check = settledCheck = {};
+  const canReportIdle = () => !disposed && terminalEventDelivered && !startedSinceTerminal
+    && !hasActiveProductTurn() && reportsIdle();
+
+  const notifyWhenIdle = (wasIdle: boolean, wasRunning: boolean) => {
+    if (state.preparing === true || (state.turnRunning === true && !wasRunning)) startedSinceTerminal = true;
+    if (wasIdle || !reportsIdle()) return;
     queue.push(() => {
-      if (settledCheck !== check) return [];
-      settledCheck = undefined;
       try {
-        if (!busy && !disposed) deps.onAgentSettled?.();
+        if (canReportIdle()) deps.onAgentIdle?.(canReportIdle);
       } catch {
-        deps.log?.warn('remote agent: settled observer failed');
+        deps.log?.warn('remote agent: idle observer failed');
       }
       return [];
     });
-  };
-
-  const followTurnState = (wasRunning: boolean) => {
-    if (state.turnRunning === true) {
-      if (!wasRunning) turn.running = true;
-      if (!terminalEventDelivered && !abortRequested) activeTurn = true;
-    } else if (!turn.sent && !turn.output) activeTurn = false;
   };
 
   const claude = started.agentKind === 'claude-code';
@@ -498,7 +485,6 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     const currentTerminal = terminalOwnership.observe(typed);
     const productProgress = startsRemoteProductTurn(typed);
     if (productProgress && liveQuotaProgress) liveQuotaProgress.observed = true;
-    if (productProgress && !typed.standaloneText) turn.output = true;
     if (terminalEventDelivered && productProgress) {
       abortRequested = false;
       terminalEventDelivered = false;
@@ -509,11 +495,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       && (typed.data as { kind?: unknown } | null)?.kind === 'generation') {
       typed = { ...typed, data: { ...(typed.data as object), pathOrigin: 'remote-agent' } };
     }
-    if (currentTerminal) activeTurn = false;
-    if (currentTerminal) turn = {};
+    if (currentTerminal) activeTurn = startedSinceTerminal = false;
     if (currentTerminal && typed.type === 'done') rewindPending = false;
     for (const projected of projection.project(deps.mapEvent ? deps.mapEvent(typed) : typed)) queue.push(projected);
-    checkSettled();
   };
 
   const dispose = (finalEvent?: () => AgentEvent | undefined): Promise<void> => {
@@ -677,7 +661,6 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     if (encoded.wire.cindy?.autoReviewSourceContent) projectMessage(encoded.wire.cindy.autoReviewSourceContent);
     const beforeInterruption = interruption;
     const previousOwnerOptions = sendOwnerOptions;
-    const previousSent = turn.sent;
     if (method === 'send') {
       const previousActive = hasActiveProductTurn();
       terminalOwnership.beginSend(previousActive || abortRequested, callId, previousActive, abortRequested);
@@ -685,8 +668,6 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       abortRequested = false;
       terminalEventDelivered = false;
       activeTurn = true;
-      turn.sent = true;
-      checkSettled();
     }
     let handedToTransport = false;
     try {
@@ -735,9 +716,6 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             activeTurn = !abortRequested && previous?.active === true;
             terminalEventDelivered = previous?.terminal === true;
             sendOwnerOptions = previousOwnerOptions;
-            turn = activeTurn ? { ...turn, sent: previousSent } : {};
-            if (state.turnRunning !== true) followTurnState(false);
-            checkSettled();
           }
           if (rejected) {
             rememberRemoteSendRejection(deps.sendDiagnosticHop, 'peer-rejected', error);
@@ -1022,11 +1000,6 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       resolver = next;
     },
     isTurnRunning: () => state.turnRunning === true,
-    hasUnfinishedTurn: () => settledCheck !== undefined || hasOpenTurn(),
-    dismissUnfinishedTurn: () => {
-      turn = { output: true };
-      checkSettled();
-    },
     isPreparingUserTurn: () => state.preparing === true,
     getCurrentTurnId: () => (typeof state.currentTurnId === 'string' ? state.currentTurnId : null),
     getPlanMode: () => (typeof state.planMode === 'boolean' ? state.planMode : null),
@@ -1182,22 +1155,23 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     onState(next) {
       if (disposed) return;
-      const previousCapabilities = state.negotiatedCapabilities;
+      const wasIdle = reportsIdle();
       const wasRunning = state.turnRunning === true;
+      const previousCapabilities = state.negotiatedCapabilities;
       state = { ...state, ...next };
-      followTurnState(wasRunning);
+      if (next.turnRunning === true && !terminalEventDelivered && !abortRequested) activeTurn = true;
       if (carriedUsage !== undefined) {
         if (state.turnRunning === true || !isEmptyUsage(state.usage)) carriedUsage = undefined;
         else state = { ...state, usage: carriedUsage };
       }
       notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities);
-      checkSettled();
+      notifyWhenIdle(wasIdle, wasRunning);
     },
     readState: () => state,
-    isQuiet: () => !hasActiveProductTurn() && !rewindPending
-      && !reportsAgentActivity(),
+    isQuiet: () => !hasActiveProductTurn() && !rewindPending && reportsIdle(),
     onReconnected(next, runId) {
+      const wasIdle = reportsIdle();
       runEpoch += 1;
       activeRunScope = normalizeRunScope(runId) ?? `epoch-${runEpoch}`;
       terminalOwnership = new RemoteTurnTerminalOwnership();
@@ -1206,20 +1180,18 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const methodsChanged = syncOptionalMethods(next.methods);
       const previousUsage = state.usage;
       const previousCapabilities = state.negotiatedCapabilities;
-      const nextState: Record<string, unknown> = { ...state, ...idleAgentActivity(), ...next.state };
+      const nextState: Record<string, unknown> = { ...state, ...next.state };
       if (!('requiresRuntimeRecycleForExtraDirs' in next.state)) {
         delete nextState.requiresRuntimeRecycleForExtraDirs;
       }
       state = nextState;
-      turn = {};
-      followTurnState(false);
       if (!isEmptyUsage(previousUsage) && isEmptyUsage(state.usage) && state.turnRunning !== true) {
         carriedUsage = previousUsage;
         state = { ...state, usage: previousUsage };
       }
       notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities, methodsChanged);
-      checkSettled();
+      notifyWhenIdle(wasIdle, false);
     },
     notifyResumeLost() {
       if (disposed) return;
@@ -1309,9 +1281,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const wasAborted = abortRequested;
       const running = hasActiveProductTurn();
       activeTurn = false;
-      turn = {};
-      state = { ...state, ...idleAgentActivity() };
-      if (!running) return checkSettled();
+      state = { ...state, turnRunning: false, preparing: false };
+      if (!running) return;
       const interruptionReason = endedRun === 'native' ? REMOTE_RUN_ENDED_REASON
         : endedRun === 'manual' ? REMOTE_RUN_MANUAL_RECOVERY_REASON : 'remote_agent_restarted';
       if (endedRun) lastCloseDiagnostic = { reason, runId, recoveryReason: interruptionReason };
@@ -1333,7 +1304,6 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           sdkError: `Remote agent stream closed (${reason}); runId: ${runId}`,
         } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
       });
-      checkSettled();
     },
     onClosed(reason, message, runId = deps.client?.runId, errorCode) {
       if (disposed) return;
