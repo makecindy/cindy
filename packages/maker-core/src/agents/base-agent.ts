@@ -1298,6 +1298,7 @@ export interface DeviceHostedSession {
   mcpServers: string[];
   mirrorRoot?: string;
   personalInstructions?: string;
+  projectContext?: string;
   guest?: boolean;
   guestHome?: string;
   guestProvider?: DeviceHostedGuestProvider;
@@ -1335,7 +1336,7 @@ export interface LocalAgentClient {
   url: string;
   token: string;
   hostToolsOnly: boolean;
-  sharedWorkspace?: Pick<DeviceHostedSession, 'workingDir' | 'platform' | 'shell'>;
+  sharedWorkspace?: Pick<DeviceHostedSession, 'workingDir' | 'platform' | 'shell' | 'projectContext'> & { isGitRepo?: boolean };
   mcpName?: string;
   storageDirectory?: string;
 }

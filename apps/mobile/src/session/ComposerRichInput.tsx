@@ -53,7 +53,8 @@ export interface ComposerRichInputHandle {
   applyDocumentAndFocusSelection(document: ComposerDocument, offset: number, options?: { showKeyboardIf: () => boolean; voiceKeyboardRound?: string }): void;
   applyDocumentAndSetSelection(document: ComposerDocument, offset: number, options?: { continuingVoiceEdit: true }): void;
   blur(): void;
-  focus(): void;
+  dismissKeyboard?(): void;
+  focus(options?: { showKeyboard: boolean }): void;
   insertNode(node: ComposerNode): void;
 }
 
@@ -133,6 +134,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     } | null>(null);
     const pendingFocusRef = useRef(false);
     const pendingKeyboardRef = useRef<(() => boolean) | undefined>(undefined);
+    const askingKeyboardRef = useRef<(() => boolean) | undefined>(undefined);
     const pendingNodeInsertionsRef = useRef<ComposerNode[]>([]);
     const pendingImagePastesRef = useRef(new Map<string, PendingImagePaste>());
     const pendingImagePasteOrderRef = useRef<string[]>([]);
@@ -191,6 +193,24 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     const inject = useCallback((script: string) => {
       webViewRef.current?.injectJavaScript(`try { ${script} } catch (_) {} true;`);
     }, []);
+    const forgetFocus = useCallback(() => {
+      pendingFocusRef.current = false;
+      pendingKeyboardRef.current = undefined;
+      askingKeyboardRef.current = undefined;
+      if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
+    }, []);
+    const blurEditor = useCallback(() => {
+      forgetFocus();
+      if (readyRef.current) inject('window.cindyComposer.blur();');
+    }, [forgetFocus, inject]);
+    const dismissKeyboard = useCallback(() => {
+      if (Platform.OS !== 'android') return;
+      forgetFocus();
+      if (readyRef.current) inject('window.cindyComposer.hideKeyboard();');
+    }, [forgetFocus, inject]);
+    const cancelKeyboardRequest = useCallback(() => {
+      if (pendingKeyboardRef.current || askingKeyboardRef.current) blurEditor();
+    }, [blurEditor]);
     const recovery = useComposerWebViewRecovery(inject, () => {
       readyRef.current = false;
       const timedOutDetach = timedOutDetachRef.current;
@@ -198,9 +218,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       if (timedOutDetach) queueMicrotask(() => timedOutDetach.resolve('webview-rebuilt'));
       rejectSnapshot(pendingSnapshotRef.current?.intent === 'detach'
         ? new Error('COMPOSER_WEBVIEW_REBUILT') : undefined);
-      pendingFocusRef.current = false;
-      pendingKeyboardRef.current = undefined;
-      if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
+      blurEditor();
       const failedPastes = [...pendingImagePastesRef.current.values()];
       pendingImagePastesRef.current.clear();
       pendingImagePasteOrderRef.current = [];
@@ -220,12 +238,14 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         platform: Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'default',
       }),
     }), [generation]);
-    const focusEditor = useCallback(() => {
-      if (!readyRef.current) {
+    const focusEditor = useCallback((options?: { showKeyboard: boolean }) => {
+      const ready = readyRef.current;
+      if (!ready) {
         recovery.onInteraction();
         pendingFocusRef.current = true;
-        return;
       }
+      if (options?.showKeyboard && Platform.OS === 'android') pendingKeyboardRef.current = () => true;
+      if (!ready) return;
       inject('window.cindyComposer.focus();');
       if (Platform.OS === 'android') webViewRef.current?.requestFocus();
     }, [inject, recovery.onInteraction]);
@@ -261,8 +281,14 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       applyDocument(document);
     }, [applyDocument, document]);
     useEffect(() => {
-      if (!editable || hidden) pendingKeyboardRef.current = undefined;
-    }, [editable, hidden]);
+      if (!editable || hidden) cancelKeyboardRequest();
+    }, [cancelKeyboardRequest, editable, hidden]);
+    useEffect(() => {
+      const subscription = AppState.addEventListener('change', (state) => {
+        if (state !== 'active') cancelKeyboardRequest();
+      });
+      return () => { subscription.remove(); cancelKeyboardRequest(); };
+    }, [cancelKeyboardRequest]);
     useEffect(() => {
       inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
     }, [inject, runtimeConfig]);
@@ -372,17 +398,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           const pending = options?.continuingVoiceEdit ? pendingKeyboardRef.current : undefined;
           applyDocument(value, pending?.() === true, composerCaretPosition(value, offset), pending);
         },
-        blur: () => {
-          pendingFocusRef.current = false;
-          pendingKeyboardRef.current = undefined;
-          if (pendingDocumentRef.current?.focusAfter) {
-            pendingDocumentRef.current = {
-              ...pendingDocumentRef.current,
-              focusAfter: false,
-            };
-          }
-          if (readyRef.current) inject('window.cindyComposer.blur();');
-        },
+        blur: blurEditor,
+        dismissKeyboard,
         focus: focusEditor,
         insertNode: (node) => {
           if (!readyRef.current) {
@@ -398,7 +415,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         if (typeof forwardedRef === 'function') forwardedRef(null);
         else forwardedRef.current = null;
       };
-    }, [applyDocument, currentGeneration, focusEditor, forwardedRef, inject, rejectSnapshot]);
+    }, [applyDocument, blurEditor, currentGeneration, dismissKeyboard, focusEditor, forwardedRef, inject, rejectSnapshot]);
 
     const persistPastedImage = useCallback(async (
       message: Extract<ComposerWebMessage, { type: 'paste-image' }>,
@@ -527,6 +544,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         readyRef.current = true;
         inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
         const pending = pendingDocumentRef.current;
+        const pendingKeyboard = pendingKeyboardRef.current;
         pendingDocumentRef.current = null;
         if (pending) applyDocument(pending.document, pending.focusAfter, pending.caret, pendingKeyboardRef.current);
         else applyDocument(webDocumentRef.current.document);
@@ -537,6 +555,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         }
         if (pendingFocusRef.current) {
           pendingFocusRef.current = false;
+          pendingKeyboardRef.current = pendingKeyboard;
           focusEditor();
         }
         return;
@@ -632,7 +651,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           selectionRef.current = { draft: current.draft, start, end,
             atomRange: { start: message.before.atomCount, end: message.through.atomCount } };
           if (showKeyboardIf && runtimeConfig.editable && AppState.currentState === 'active' && showKeyboardIf()) {
-            requestAndroidComposerKeyboard(event);
+            askingKeyboardRef.current = showKeyboardIf;
+            const isCurrent = () => askingKeyboardRef.current === showKeyboardIf;
+            void requestAndroidComposerKeyboard(event, () => isCurrent() && showKeyboardIf()).catch(() => undefined)
+              .finally(() => { if (isCurrent()) askingKeyboardRef.current = undefined; });
           }
         }
         return;
@@ -647,6 +669,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       if (message.type === 'focus') return onFocus?.();
       if (message.type === 'blur') {
         pendingKeyboardRef.current = undefined;
+        askingKeyboardRef.current = undefined;
         return onBlur?.();
       }
       if (message.type === 'hardware-submit') {
@@ -725,10 +748,16 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
   },
 );
 
-function requestAndroidComposerKeyboard({ nativeEvent }: WebViewMessageEvent) {
+const INPUT_CONNECTION_FRAMES = 30;
+
+async function requestAndroidComposerKeyboard({ nativeEvent }: WebViewMessageEvent, stillWanted: () => boolean) {
   if (!('target' in nativeEvent) || typeof nativeEvent.target !== 'number' || nativeEvent.target <= 0) return;
   const composer = requireOptionalNativeModule<{ showKeyboard?(tag: number): Promise<boolean> }>('CindyComposer');
-  void composer?.showKeyboard?.(nativeEvent.target).catch(() => undefined);
+  for (let frame = 0; frame <= INPUT_CONNECTION_FRAMES; frame += 1) {
+    if (await composer?.showKeyboard?.(nativeEvent.target) !== false) return;
+    await new Promise(requestAnimationFrame);
+    if (!stillWanted()) return;
+  }
 }
 
 function extensionForMime(mimeType: string): string {

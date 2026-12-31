@@ -9,7 +9,7 @@ import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import {
-  CodexAccountReadDeferred, codexAccountReadRetryAttempt, codexAccountReadRetryIdentities,
+  CodexAccountReadDeferred, currentCodexAccountReadRetryIdentity, codexAccountReadRetryIdentities,
   codexAccountReadRetryIdentityChanged,
 } from '../subscription-accounts/accountServiceError.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
@@ -1877,7 +1877,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
-      const identity = codexAccountReadRetryAttempt.getStore()?.identity;
+      const identity = currentCodexAccountReadRetryIdentity();
       let assertCodexReadRetryDispatchable: (() => void) | undefined;
       if (identity) {
         const current = sess;

@@ -6928,6 +6928,54 @@
             "notReady": "Cindy aún no estaba lista. Inténtalo de nuevo en un momento.",
             "noModel": "No había ningún modelo disponible. Revisa los ajustes de modelos e inténtalo de nuevo.",
             "failed": "La limpieza no se completó. Inténtalo más tarde."
+          },
+          "viewChanges": "Ver cambios ({{count}})",
+          "undo": "Deshacer",
+          "undoing": "Deshaciendo…",
+          "undoneBadge": "Deshecho",
+          "loadingChanges": "Cargando registro de cambios…",
+          "changesUnavailable": "No hay registro de cambios disponible",
+          "concurrentActivityReason": "Este amigo estuvo activo durante la limpieza; no se pueden separar los cambios ni deshacerlos",
+          "incompleteRecordReason": "Algunos cambios no se registraron por completo, por lo que no se puede deshacer este Amigo",
+          "fileTooLarge": "Archivo demasiado grande para registrarse; no se puede deshacer",
+          "fileUnrecorded": "No se registró el contenido (archivo binario, no UTF-8, archivo oculto o enlace simbólico); no se puede deshacer",
+          "fileStatus": {
+            "added": "Añadido",
+            "modified": "Modificado",
+            "deleted": "Eliminado"
+          },
+          "undoConfirm": {
+            "title": "¿Deshacer esta limpieza?",
+            "description": "Los archivos de memoria y skills de cada Amigo se restauran en conjunto solo si ninguno cambió después; de lo contrario, se omite ese Amigo para no perder contenido movido.",
+            "confirm": "Deshacer limpieza",
+            "cancel": "Cancelar"
+          },
+          "undoResult": {
+            "allRestored": "Se restauraron {{restored}} archivo(s)",
+            "partial": "Se restauraron {{restored}} archivo(s) y se omitieron {{skipped}}",
+            "noneRestored": "No se restauró ningún archivo; se omitieron {{skipped}}",
+            "alreadyUndone": "Esta ejecución ya se deshizo",
+            "botMissing": "El amigo fue eliminado; se detuvo la restauración",
+            "workspaceMissing": "Falta o se movió la carpeta del amigo; se detuvo la restauración",
+            "tidyRunning": "Hay una limpieza en curso; espera a que termine antes de deshacer",
+            "undoRunning": "Ya hay otra restauración en curso",
+            "notUndoable": "Los cambios de esta ejecución no se pueden deshacer",
+            "notFound": "No se encontró el registro de cambios de esta ejecución",
+            "failed": "No se pudo deshacer la limpieza"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Editado después de la limpieza",
+            "missingAfterTidy": "Eliminado después de la limpieza",
+            "existsAfterDelete": "Vuelto a crear tras eliminarse",
+            "symlink": "Enlace simbólico omitido",
+            "invalidPath": "Ruta fuera de las carpetas permitidas",
+            "tooLarge": "Demasiado grande para registrarse",
+            "unrecorded": "No se registró el contenido original",
+            "concurrentActivity": "Amigo activo durante la limpieza",
+            "botMissing": "Amigo eliminado",
+            "workspaceMissing": "Carpeta del proyecto ausente o movida",
+            "writeFailed": "Error al restaurar el archivo",
+            "rollbackPreserved": "Se conservó el archivo restaurado tras fallar la reversión"
           }
         }
       }
@@ -7052,7 +7100,7 @@
         "quota": "Consulta el saldo y la cuota con el proveedor."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },

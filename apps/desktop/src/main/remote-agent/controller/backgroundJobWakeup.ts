@@ -1,6 +1,7 @@
 import type { TaskEvent, TaskEventReceipt, TaskEventWithdrawal } from '../../maker-ipc/task-event-inbox.js';
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
+import type { Session } from '@cindy/maker-core';
 
 export interface BackgroundJobExitEvent {
   id: string;
@@ -9,8 +10,16 @@ export interface BackgroundJobExitEvent {
   timedOut?: boolean;
 }
 
+export interface BackgroundCommandWait {
+  since?: number;
+  engine?: string;
+  queuedLogged?: boolean;
+}
+
 export interface RemoteExecBackgroundDispatchInput extends TaskEvent {
   message: string;
+  finishedCommands?: number;
+  commandWait?: BackgroundCommandWait;
 }
 
 export interface RemoteExecBackgroundContinuation {
@@ -25,6 +34,7 @@ export interface RemoteExecBackgroundNotifierOptions {
   coalesceMs?: number;
   log?: {
     debug?(message: string, meta?: Record<string, unknown>): void;
+    info?(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
   };
 }
@@ -44,6 +54,7 @@ interface TrackedBatch {
   jobs: Map<string, BackgroundJobExitEvent>;
   cancelled: boolean;
   enqueued: boolean;
+  commandWait: BackgroundCommandWait;
 }
 
 function formatExitStatus(job: BackgroundJobExitEvent): string {
@@ -172,6 +183,7 @@ export class RemoteExecBackgroundNotifier {
     const generation = this.abortGeneration;
 
     const mergedJobs = new Map<string, BackgroundJobExitEvent>();
+    let commandWait: BackgroundCommandWait = {};
     if (this.opts.continuation.withdrawQueued) {
       for (const [key, existing] of [...this.trackedBatches.entries()]) {
         if (!existing.enqueued || existing.cancelled || existing.generation !== generation) continue;
@@ -180,6 +192,9 @@ export class RemoteExecBackgroundNotifier {
         this.trackedBatches.delete(key);
         if (withdrawal === 'withdrawn') {
           existing.cancelled = true;
+          if ((existing.commandWait.since ?? Infinity) < (commandWait.since ?? Infinity)) {
+            commandWait = existing.commandWait;
+          }
           for (const [id, event] of existing.jobs) {
             mergedJobs.set(id, event);
           }
@@ -197,6 +212,7 @@ export class RemoteExecBackgroundNotifier {
       jobs: mergedJobs,
       cancelled: false,
       enqueued: false,
+      commandWait,
     };
     this.trackedBatches.set(clientId, batch);
 
@@ -207,6 +223,10 @@ export class RemoteExecBackgroundNotifier {
         get message() {
           return formatBackgroundJobContinuationMessage([...batch.jobs.values()]);
         },
+        get finishedCommands() {
+          return batch.jobs.size;
+        },
+        commandWait,
         isCurrent: () => !this.isBatchSuperseded(batch),
         assertDispatchCurrent: () => {
           if (this.isBatchSuperseded(batch)) {
@@ -259,3 +279,71 @@ export function canStartBackgroundWake(sessionId: string, gates: BackgroundWakeG
 
 export const DEFAULT_BACKGROUND_WAKE_SETTLE_MS = 150;
 export const MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS = 3;
+
+export interface CommandsHoldingWake {
+  engine: string;
+  running: number;
+}
+
+export interface BackgroundWakeCommandGates {
+  canDispatchImmediately: boolean;
+  hasPendingInteraction: boolean;
+}
+
+export function countCommandsHoldingWake(
+  session: Pick<Session, 'agentKind' | 'isTurnRunning' | 'listBackgroundTasks' | 'countPendingWakeContinuations'>,
+  gates: BackgroundWakeCommandGates,
+): CommandsHoldingWake | null {
+  if (!gates.canDispatchImmediately || gates.hasPendingInteraction || session.isTurnRunning()
+    || session.countPendingWakeContinuations() > 0) {
+    return null;
+  }
+  const tasks = session.listBackgroundTasks();
+  if (tasks.length === 0) return null;
+  const allLocalCommands = tasks.every((task) => typeof task.taskId === 'string'
+    && task.taskId.startsWith('bash_')
+    && task.backgroundCommandKind !== undefined);
+  if (!allLocalCommands) return null;
+  return { engine: session.agentKind, running: tasks.length };
+}
+
+export function noteBackgroundWakeWaiting(
+  input: RemoteExecBackgroundDispatchInput,
+  commandsHoldingWake: () => CommandsHoldingWake | null | undefined,
+  log?: { info?(message: string, meta?: Record<string, unknown>): void },
+): void {
+  try {
+    const wait = input.commandWait;
+    if (!wait || wait.since !== undefined) return;
+    const holding = commandsHoldingWake();
+    if (!holding) return;
+    wait.since = Date.now();
+    wait.engine = holding.engine;
+    log?.info?.('remote-exec background wake waits for other commands', {
+      engine: holding.engine,
+      finishedCommands: input.finishedCommands,
+      runningCommands: holding.running,
+    });
+  } catch {
+    return;
+  }
+}
+
+export function noteBackgroundWakeQueued(
+  input: RemoteExecBackgroundDispatchInput,
+  log?: { info?(message: string, meta?: Record<string, unknown>): void },
+): void {
+  try {
+    const wait = input.commandWait;
+    if (wait?.since === undefined || wait.queuedLogged) return;
+    const waitedMs = Date.now() - wait.since;
+    wait.queuedLogged = true;
+    log?.info?.('remote-exec background wake queued after waiting for other commands', {
+      engine: wait.engine,
+      finishedCommands: input.finishedCommands,
+      waitedMs,
+    });
+  } catch {
+    return;
+  }
+}

@@ -86,6 +86,8 @@ vi.doMock('@larksuiteoapi/node-sdk', () => ({
 vi.doMock('../outbound.js', () => ({
   bindClient: mocks.bindClient,
   unbindClient: mocks.unbindClient,
+  retireOtherAccountCards: vi.fn(),
+  isRetiredCardLane: vi.fn(() => false),
   getBoundClient: mocks.getBoundClient,
   getAccountEpoch: () => 1,
   sendText: mocks.sendText,

@@ -20,6 +20,8 @@ export interface TaskEventPolicy<T extends TaskEvent> {
   eligible(sessionId: string): boolean;
   deliver(event: T): Promise<TaskEventReceipt>;
   removeDelivered?(sessionId: string, clientId: string): boolean;
+  onWaiting?(event: T): void;
+  onDelivered?(event: T): void;
 }
 
 interface PendingEvent<T> {
@@ -184,7 +186,10 @@ export class TaskEventInbox<T extends TaskEvent> {
       session.wakeRequested = true;
       return this.retained(event);
     }
-    if (!this.opts.policy.eligible(event.sessionId)) return this.retained(event);
+    if (!this.opts.policy.eligible(event.sessionId)) {
+      this.opts.policy.onWaiting?.(event);
+      return this.retained(event);
+    }
     if (this.next(session) !== entry) {
       session.wakeRequested = true;
       this.notifyAvailability(event.sessionId);
@@ -317,6 +322,7 @@ export class TaskEventInbox<T extends TaskEvent> {
     const entry = this.next(session);
     if (!entry) return;
     if (!entry.inSourceContext(() => this.opts.policy.eligible(sessionId))) {
+      this.opts.policy.onWaiting?.(entry.event);
       const poll = this.opts.pollWhileBlocked;
       if (typeof poll === 'function' ? poll(sessionId) : poll) this.schedule(sessionId, true);
       return;
@@ -351,6 +357,7 @@ export class TaskEventInbox<T extends TaskEvent> {
             }
             if (!entry.inSourceContext(() => this.opts.policy.eligible(sessionId))) {
               delivery.outcome = 'blocked';
+              this.opts.policy.onWaiting?.(event);
               throw new Error('Task is not eligible for event admission');
             }
           },
@@ -359,7 +366,10 @@ export class TaskEventInbox<T extends TaskEvent> {
           if (key !== 'assertDispatchCurrent' && descriptor.get) Object.defineProperty(deliveryEvent, key, descriptor);
         }
         const result = await entry.inSourceContext(() => this.opts.policy.deliver(deliveryEvent));
-        if (result.ok) return result;
+        if (result.ok) {
+          this.opts.policy.onDelivered?.(event);
+          return result;
+        }
       } catch (error) {
         if (delivery.outcome === 'stale') throw error;
         this.opts.log?.debug?.('Task inbox delivery deferred', { sessionId, clientId, error: String(error) });
@@ -374,6 +384,7 @@ export class TaskEventInbox<T extends TaskEvent> {
       if (entry.attempts >= this.opts.maxAttempts) {
         this.opts.log?.warn('Task inbox delivery exhausted', { sessionId, clientId, attempts: entry.attempts });
       }
+      this.opts.policy.onWaiting?.(event);
       return this.retained(event);
     } finally {
       session.active = undefined;

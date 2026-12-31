@@ -5970,7 +5970,7 @@ describe('utility one-shot candidates', () => {
       });
     });
 
-    const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
+    const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy4-flash', 'qwen/qwen3.8-flash'];
     function predictionCore(source: string) {
       predictionRow = {
         source, agentKind: 'codex', status: 'active', workingDir: source === 'bot' ? null : 'C:\\work',
@@ -7076,6 +7076,185 @@ describe('utility one-shot candidates', () => {
           route: expect.objectContaining({ providerId: 'custom-chat', model: 'metered-model', source: 'decisions' }),
         },
       ]);
+    });
+  });
+
+  describe('SSE keepalive comment streams', () => {
+    const sseResponse = (raw: string) =>
+      new Response(raw, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+
+    const setupWireProvider = (
+      agentKind: 'codex' | 'claude-code',
+      wireProtocol: 'openai-chat' | 'openai-responses' | 'anthropic-messages',
+    ) => {
+      const provider = buildUserProvider({
+        id: `sse-${wireProtocol}`,
+        name: `SSE ${wireProtocol}`,
+        runtimes: {
+          [agentKind]: {
+            baseUrl: 'https://openrouter.example/v1',
+            wireProtocol,
+            models: [{ id: 'stream-model', name: 'Stream Model', contextWindow: 100_000, reasoning: false }],
+          },
+        },
+      });
+      activeCatalog.mockReturnValue({ providers: [provider] } as never);
+      readCustomKey.mockReturnValue('test-provider-key');
+      return provider.id;
+    };
+
+    it.each([
+      {
+        label: 'chat-completions',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-chat' as const,
+        raw: [
+          ': OPENROUTER PROCESSING',
+          '',
+          'data: {"choices":[{"delta":{"content":"Hello"}}]}',
+          '',
+          'data: {"choices":[{"delta":{"content":" world"}}]}',
+          '',
+          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+          '',
+          'data: [DONE]',
+          '',
+          '',
+        ].join('\n'),
+      },
+      {
+        label: 'responses',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-responses' as const,
+        raw: [
+          ': OPENROUTER PROCESSING',
+          '',
+          'data: {"type":"response.output_text.delta","delta":"Hello"}',
+          '',
+          'data: {"type":"response.output_text.delta","delta":" world"}',
+          '',
+          'data: {"type":"response.completed","response":{"id":"resp-1"}}',
+          '',
+          '',
+        ].join('\n'),
+      },
+      {
+        label: 'anthropic-messages',
+        agentKind: 'claude-code' as const,
+        wireProtocol: 'anthropic-messages' as const,
+        raw: [
+          ': OPENROUTER PROCESSING',
+          '',
+          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}',
+          '',
+          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":" world"}}',
+          '',
+          'data: {"type":"message_stop"}',
+          '',
+          '',
+        ].join('\n'),
+      },
+    ])('parses $label SSE streams that begin with a keepalive comment line', async ({
+      agentKind,
+      wireProtocol,
+      raw,
+    }) => {
+      const providerId = setupWireProvider(agentKind, wireProtocol);
+      fetchMock.mockResolvedValueOnce(sseResponse(raw) as never);
+      const onText = vi.fn();
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        providerId,
+        agentKind,
+        model: 'stream-model',
+        onText,
+      });
+
+      expect(result).toMatchObject({ ok: true, text: 'Hello world' });
+      expect(onText).toHaveBeenLastCalledWith('Hello world');
+    });
+
+    it('continues to parse data-prefixed SSE streams, event-prefixed SSE streams, and non-streaming JSON responses', async () => {
+      const chatProviderId = setupWireProvider('codex', 'openai-chat');
+      const onChatText = vi.fn();
+      fetchMock.mockResolvedValueOnce(sseResponse(
+        'data: {"choices":[{"delta":{"content":"Streamed"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      ) as never);
+
+      const streamed = await requestUtilityText(makerMock(false), 'hello', {
+        providerId: chatProviderId,
+        agentKind: 'codex',
+        model: 'stream-model',
+        onText: onChatText,
+      });
+      expect(streamed).toMatchObject({ ok: true, text: 'Streamed' });
+      expect(onChatText).toHaveBeenLastCalledWith('Streamed');
+
+      fetchMock.mockResolvedValueOnce(new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Plain JSON' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ) as never);
+
+      const plain = await requestUtilityText(makerMock(false), 'hello', {
+        providerId: chatProviderId,
+        agentKind: 'codex',
+        model: 'stream-model',
+      });
+      expect(plain).toMatchObject({ ok: true, text: 'Plain JSON' });
+
+      const anthropicProviderId = setupWireProvider('claude-code', 'anthropic-messages');
+      const onAnthropicText = vi.fn();
+      fetchMock.mockResolvedValueOnce(sseResponse(
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Event stream"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ) as never);
+
+      const eventStreamed = await requestUtilityText(makerMock(false), 'hello', {
+        providerId: anthropicProviderId,
+        agentKind: 'claude-code',
+        model: 'stream-model',
+        onText: onAnthropicText,
+      });
+      expect(eventStreamed).toMatchObject({ ok: true, text: 'Event stream' });
+      expect(onAnthropicText).toHaveBeenLastCalledWith('Event stream');
+    });
+
+    it.each([
+      {
+        label: 'chat-completions',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-chat' as const,
+      },
+      {
+        label: 'responses',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-responses' as const,
+      },
+      {
+        label: 'anthropic-messages',
+        agentKind: 'claude-code' as const,
+        wireProtocol: 'anthropic-messages' as const,
+      },
+    ])('still returns empty_response for comment-only $label streams with no text', async ({
+      agentKind,
+      wireProtocol,
+    }) => {
+      const providerId = setupWireProvider(agentKind, wireProtocol);
+      fetchMock.mockResolvedValueOnce(sseResponse(': OPENROUTER PROCESSING\n\n') as never);
+      const onText = vi.fn();
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        providerId,
+        agentKind,
+        model: 'stream-model',
+        onText,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'empty_response',
+        attempts: [expect.objectContaining({ status: 'failed', reason: 'empty_response' })],
+      });
+      expect(onText).not.toHaveBeenCalled();
     });
   });
 });
