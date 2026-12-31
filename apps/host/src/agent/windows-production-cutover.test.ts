@@ -88,7 +88,7 @@ function fixture(t: TestContext, journal: 'delete' | 'wal' = 'delete') {
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
     state.sample.started = Date.now() - 1000;
   }
-  return { state, profile, account, original, file, ledger, marker, manifest, capture, launch, unchanged, prepare };
+  return { state, ports, profile, account, original, file, ledger, marker, manifest, capture, launch, unchanged, prepare };
 }
 
 test('Windows path spelling must be the physical long name on a local drive', () => {
@@ -344,10 +344,8 @@ test('Windows cutover produces identical reboot fingerprints across repeated loc
   { skip: process.platform !== 'win32' && 'Windows singleton lockfile skip applies on win32 only' }, async t => {
     const f = fixture(t);
     const lockPath = join(f.profile, 'lockfile');
-    const snapshot = await f.capture();
-    assert.ok(snapshot && 'windows' in snapshot);
-    const baseAcquire = snapshot.windows.ports.acquire;
-    snapshot.windows.ports.acquire = async (dir) => {
+    const baseAcquire = f.ports.acquire;
+    f.ports.acquire = async (dir) => {
       const barrier = await baseAcquire(dir);
       if (existsSync(lockPath)) unlinkSync(lockPath);
       writeFileSync(lockPath, '');
@@ -369,7 +367,7 @@ test('Windows cutover produces identical reboot fingerprints across repeated loc
 
     const fingerprints: unknown[] = [];
     for (let i = 0; i < 3; i++) {
-      await assert.rejects(f.launch(Promise.resolve(snapshot)), reboot);
+      await assert.rejects(f.launch(), reboot);
       assert.equal(existsSync(lockPath), false);
       fingerprints.push(readRebootFingerprint());
     }
@@ -380,7 +378,7 @@ test('Windows cutover produces identical reboot fingerprints across repeated loc
     f.state.boot = bootId();
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
     f.state.sample.started = Date.now() - 1000;
-    const host = await f.launch(Promise.resolve(snapshot));
+    const host = await f.launch();
     try {
       host.admission!.assertCurrent();
       await host.finishCleanShutdown();
