@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/04e1c41e79433371d48419e7b24ba1dcbc6c08faab81dee8e983e5fefcaac28b",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/31347a3369c0859b4dc90d91a86b170b506d207510b2940b3e041035bdf74f3d",
   "creationInfo": {
-    "created": "2026-12-30T23:46:17Z",
+    "created": "2026-12-31T02:15:34Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -7719,23 +7719,6 @@
     },
     {
       "name": "minimatch",
-      "SPDXID": "SPDXRef-Package-2a529497ae758abf",
-      "versionInfo": "11.0.13",
-      "downloadLocation": "https://github.com/isaacs/minimatch",
-      "filesAnalyzed": false,
-      "licenseConcluded": "BlueOak-1.0.0",
-      "licenseDeclared": "BlueOak-1.0.0",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/minimatch@11.0.13"
-        }
-      ]
-    },
-    {
-      "name": "minimatch",
       "SPDXID": "SPDXRef-Package-06d0723cf662026b",
       "versionInfo": "11.0.31",
       "downloadLocation": "https://github.com/isaacs/minimatch",
@@ -12910,11 +12893,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-0e8f21ff694443b9"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-2a529497ae758abf"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
