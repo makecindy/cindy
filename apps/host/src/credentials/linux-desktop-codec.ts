@@ -1,4 +1,3 @@
-import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -40,8 +39,22 @@ export function usesKWallet(env: NodeJS.ProcessEnv): boolean {
   return linuxDesktopIdentity(env).split(':').some(name => name.trim().toUpperCase() === 'KDE');
 }
 
-export interface LinuxDesktopCodecOptions {
+export interface LinuxDesktopRequest {
+  readonly args: string[];
+  readonly env: NodeJS.ProcessEnv;
+  readonly input: string;
+  readonly limitMs: number;
+  readonly maxAnswer: number;
+}
+
+export interface LinuxDesktop {
   readonly binary: string;
+  ask(request: LinuxDesktopRequest): Promise<string>;
+  askNow(request: LinuxDesktopRequest): string;
+}
+
+export interface LinuxDesktopCodecOptions {
+  readonly desktop: LinuxDesktop;
   readonly env?: NodeJS.ProcessEnv;
   readonly limitMs?: number;
   readonly maxAnswer?: number;
@@ -55,16 +68,14 @@ export async function openLinuxDesktopCodec(options: LinuxDesktopCodecOptions) {
   const locked = usesKWallet(env) ? 'kwallet' : 'keyring';
   if (!hasLinuxDesktopSession(env)) throw new LinuxCredentialError('no-session');
 
-  function inOwnDirectory<T>(use: (args: string[]) => T): { result: T; clean: () => void } {
+  function inOwnDirectory(input: LinuxCredentialRequest) {
     const directory = mkdtempSync(path.join(tmpdir(), LINUX_CREDENTIAL_HELPER_DIRECTORY));
-    const clean = () => { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); };
-    try {
-      return { clean, result: use([LINUX_CREDENTIAL_HELPER_ARGUMENT, '--ozone-platform=headless', '--user-data-dir=' + directory,
-        ...linuxPasswordStoreRelaunchArgs(env[LINUX_PASSWORD_STORE_ENV] ?? '')]) };
-    } catch (error) {
-      clean();
-      throw error;
-    }
+    const request: LinuxDesktopRequest = {
+      args: [LINUX_CREDENTIAL_HELPER_ARGUMENT, '--ozone-platform=headless', '--user-data-dir=' + directory,
+        ...linuxPasswordStoreRelaunchArgs(env[LINUX_PASSWORD_STORE_ENV] ?? '')],
+      env: helperEnv, input: JSON.stringify(input), limitMs, maxAnswer,
+    };
+    return { request, clean: () => { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } };
   }
 
   function parse(text: string, wallet?: LinuxCredentialWallet) {
@@ -79,40 +90,26 @@ export async function openLinuxDesktopCodec(options: LinuxDesktopCodecOptions) {
     return answer;
   }
 
-  async function ask(request: LinuxCredentialRequest, wallet?: LinuxCredentialWallet) {
-    const { result: child, clean } = inOwnDirectory(args =>
-      spawn(options.binary, args, { env: helperEnv, stdio: ['pipe', 'pipe', 'ignore'] }));
-    const limit = setTimeout(() => { child.kill('SIGKILL'); }, limitMs);
+  async function ask(input: LinuxCredentialRequest, wallet?: LinuxCredentialWallet) {
+    const { request, clean } = inOwnDirectory(input);
     try {
-      const output = await new Promise<string>((resolve, reject) => {
-        let text = '';
-        child.once('error', reject);
-        child.stdin.on('error', () => {});
-        child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-          if (child.killed) return;
-          text += chunk;
-          if (text.length <= maxAnswer) return;
-          text = '';
-          child.kill('SIGKILL');
-        });
-        child.once('close', () => { resolve(text); });
-        child.stdin.end(JSON.stringify(request));
-      }).catch(() => { throw new LinuxCredentialError(locked); });
-      return parse(output, wallet);
+      return parse(await options.desktop.ask(request).catch(() => { throw new LinuxCredentialError(locked); }), wallet);
     } finally {
-      clearTimeout(limit);
       clean();
     }
   }
 
-  function askNow(request: LinuxCredentialRequest, wallet: LinuxCredentialWallet) {
-    const { result, clean } = inOwnDirectory(args => spawnSync(options.binary, args, {
-      input: JSON.stringify(request), encoding: 'utf8', env: helperEnv, stdio: ['pipe', 'pipe', 'ignore'],
-      timeout: limitMs, killSignal: 'SIGKILL', maxBuffer: maxAnswer,
-    }));
-    clean();
-    if (result.error) throw new LinuxCredentialError(locked);
-    return parse(result.stdout, wallet);
+  function askNow(input: LinuxCredentialRequest, wallet: LinuxCredentialWallet) {
+    const { request, clean } = inOwnDirectory(input);
+    let output: string;
+    try {
+      output = options.desktop.askNow(request);
+    } catch {
+      throw new LinuxCredentialError(locked);
+    } finally {
+      clean();
+    }
+    return parse(output, wallet);
   }
 
   const value = (answer: { readonly value?: string }) => {

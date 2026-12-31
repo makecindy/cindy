@@ -483,6 +483,7 @@ import { applySidebarSettingsChange } from './sidebar-settings-change.js';
 import { createHostByokCodexRefresher, createHostByokRuntime, type HostByokRuntime } from './agent/byok-runtime.js';
 import { isExternalOrganizationByokUser } from '../../desktop/src/main/model-access/organizationManaged.js';
 import { createCredentialStore, SafeStorageUnavailableError } from './credentials/store.mjs';
+import { configureLinuxDesktop } from './credentials/linux-codec.js';
 import { adoptDesktopCredentialKey } from './credentials/desktop-key.js';
 import { createHostServer } from './server.mjs';
 import { createHostSshRuntime } from './ssh/runtime.js';
@@ -612,6 +613,7 @@ import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/
 
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
 configureGhostSnapshotProcess(createSnapshotProcess);
+if (process.platform === 'linux') configureLinuxDesktop((await import('./credentials/linux-desktop-process.js')).bundledLinuxDesktopProcess());
 const VALID_EFFORTS: Record<string, true> = {
   minimal: true, low: true, medium: true, high: true, xhigh: true, max: true, ultra: true, persistent: true,
 };

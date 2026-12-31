@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { serializeAuthSessionRecord } from '@cindy/auth-client';
 import { createFakeLinuxDesktop } from '../test-support/linux-desktop-fixture.js';
 import { AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
 import { prepareExplicitLoginRecovery } from '../auth/unreadable-login-recovery.js';
 import { LINUX_CREDENTIAL_MESSAGES } from './linux-desktop-codec.js';
+import { linuxDesktopProcess } from './linux-desktop-process.js';
 import { readLinuxKeyringSecret } from './linux-keyring.mjs';
 import { deriveLinuxOsCryptKey, encryptOsCryptPayload } from './oscrypt.mjs';
 import { createPreparedLinuxCredentialStore } from './store.mjs';
@@ -50,7 +54,7 @@ test('a record kept from an earlier key change does not vouch for the sign-in ne
   const kept = sealed('test-only-channel');
   const place = profile(t, { 'a-channel': kept });
   fs.writeFileSync(path.join(place.dir, 'a-channel.enc.unreadable-20261201-fixture.bak'), kept);
-  const open = () => createPreparedLinuxCredentialStore({ ...place, env: KDE, desktopBinary: desktop.binary });
+  const open = () => createPreparedLinuxCredentialStore({ ...place, env: KDE, desktop: linuxDesktopProcess(desktop.binary) });
   (await open()).write('b-new', 'x');
   fs.unlinkSync(path.join(place.dir, 'b-new.enc'));
   fs.writeFileSync(path.join(place.dir, AUTH_SESSION_KEY + '.enc'), sealed(SAVED));
@@ -68,7 +72,7 @@ test('KDE sign-ins open through the desktop app, and what the Host saves opens i
   const place = profile(t, { session: sealed(SAVED) });
   const before = new Set(fs.readdirSync(os.tmpdir()).filter(name => name.startsWith('cindy-credential-')));
   const store = await createPreparedLinuxCredentialStore({ ...place, env: { ...KDE, NODE_OPTIONS: '--no-warnings', CINDY_HOST_API: 'x' },
-    desktopBinary: desktop.binary, readKey: () => assert.fail('KDE must not use secret-tool') });
+    desktop: linuxDesktopProcess(desktop.binary), readKey: () => assert.fail('KDE must not use secret-tool') });
   assert.equal(store.read('session'), SAVED);
   assert.equal(await store.readSnapshot('session'), SAVED);
   store.write('session', 'test-only-renewed');
@@ -96,7 +100,7 @@ test('a locked, missing, silent or hanging KDE wallet is reported and leaves sav
     [{ state: 'hang' }, 'kwallet', 1000],
   ] as const) {
     const desktop = createFakeLinuxDesktop(t, wallet);
-    await assert.rejects(createPreparedLinuxCredentialStore({ ...place, env: KDE, desktopBinary: desktop.binary, helperLimitMs, helperMaxAnswer }),
+    await assert.rejects(createPreparedLinuxCredentialStore({ ...place, env: KDE, desktop: linuxDesktopProcess(desktop.binary), helperLimitMs, helperMaxAnswer }),
       unavailable(reason));
     for (const launch of desktop.launches()) {
       assert.throws(() => process.kill(launch.pid, 0), { code: 'ESRCH' });
@@ -104,7 +108,7 @@ test('a locked, missing, silent or hanging KDE wallet is reported and leaves sav
     }
   }
   const desktop = createFakeLinuxDesktop(t);
-  const store = await createPreparedLinuxCredentialStore({ ...place, env: KDE, desktopBinary: desktop.binary, helperLimitMs: 3000 });
+  const store = await createPreparedLinuxCredentialStore({ ...place, env: KDE, desktop: linuxDesktopProcess(desktop.binary), helperLimitMs: 3000 });
   desktop.change({ state: 'hang' });
   const asked = performance.now();
   assert.equal(store.readDetailed('session').status, 'io-error');
@@ -117,7 +121,7 @@ test('a KDE wallet that locks or changes later never costs a saved sign-in', pos
   const desktop = createFakeLinuxDesktop(t);
   const place = profile(t, { session: sealed(SAVED) });
   const before = place.files();
-  const store = await createPreparedLinuxCredentialStore({ ...place, env: KDE, desktopBinary: desktop.binary });
+  const store = await createPreparedLinuxCredentialStore({ ...place, env: KDE, desktop: linuxDesktopProcess(desktop.binary) });
   for (const change of [{ state: 'locked' }, { state: 'open', backend: 'gnome_libsecret' }, { backend: 'basic_text' }] as const) {
     desktop.change(change);
     assert.equal(store.readDetailed('session').status, 'io-error');
@@ -135,7 +139,7 @@ test('a wallet with a different key replaces nothing until the user signs in aga
   const desktop = createFakeLinuxDesktop(t, { secret: 'test-only-new-wallet' });
   const place = profile(t, { [AUTH_SESSION_KEY]: sealed(SAVED), [AUTH_ACCOUNT_VAULT_KEY]: sealed('test-only-vault'), channel: sealed('test-only-channel') });
   const before = place.files();
-  const store = await createPreparedLinuxCredentialStore({ ...place, env: KDE, desktopBinary: desktop.binary });
+  const store = await createPreparedLinuxCredentialStore({ ...place, env: KDE, desktop: linuxDesktopProcess(desktop.binary) });
   assert.equal(store.readDetailed(AUTH_SESSION_KEY).status, 'decrypt-failed');
   for (const attempt of [() => store.write(AUTH_SESSION_KEY, 'x'), () => store.write('absent', 'x'), () => store.encrypt('x')]) {
     assert.throws(attempt, { code: 'CREDENTIAL_STORE_UNDECRYPTABLE' });
@@ -161,7 +165,7 @@ test('a wallet with a different key replaces nothing until the user signs in aga
 test('GNOME keeps using secret-tool and only turns to the desktop app when it is not installed', posix, async t => {
   const desktop = createFakeLinuxDesktop(t, { backend: 'gnome_libsecret', secret: 'test-only-desktop-only' });
   const place = profile(t, { session: sealed(SAVED) });
-  const options = { ...place, env: GNOME, desktopBinary: desktop.binary, readKey: readLinuxKeyringSecret };
+  const options = { ...place, env: GNOME, desktop: linuxDesktopProcess(desktop.binary), readKey: readLinuxKeyringSecret };
   toolPath(t, `echo ${SECRET}`);
   assert.equal((await createPreparedLinuxCredentialStore(options)).read('session'), SAVED);
   toolPath(t, 'exit 1');
@@ -177,7 +181,7 @@ test('GNOME keeps using secret-tool and only turns to the desktop app when it is
   await assert.rejects(createPreparedLinuxCredentialStore({ ...options, keyringApplication: 'Another' }), unavailable('needs-secret-tool'));
   assert.equal(desktop.launches().length, named);
   const locked = createFakeLinuxDesktop(t, { backend: 'gnome_libsecret', state: 'locked' });
-  await assert.rejects(createPreparedLinuxCredentialStore({ ...options, desktopBinary: locked.binary }), unavailable('keyring'));
+  await assert.rejects(createPreparedLinuxCredentialStore({ ...options, desktop: linuxDesktopProcess(locked.binary) }), unavailable('keyring'));
 });
 
 test('the Host uses the keyring the desktop was started with', posix, async t => {
@@ -185,7 +189,7 @@ test('the Host uses the keyring the desktop was started with', posix, async t =>
   const place = profile(t, { session: sealed(SAVED) });
   const desktop = createFakeLinuxDesktop(t);
   const open = (env: NodeJS.ProcessEnv) =>
-    createPreparedLinuxCredentialStore({ ...place, env, desktopBinary: desktop.binary, readKey: readLinuxKeyringSecret });
+    createPreparedLinuxCredentialStore({ ...place, env, desktop: linuxDesktopProcess(desktop.binary), readKey: readLinuxKeyringSecret });
   assert.equal((await open({ ...KDE, CINDY_HOST_PASSWORD_STORE: 'gnome-libsecret' })).read('session'), SAVED);
   assert.equal(desktop.launches().length, 0);
   assert.equal((await open({ ...GNOME, CINDY_HOST_PASSWORD_STORE: 'kwallet6' })).read('session'), SAVED);
@@ -198,7 +202,8 @@ test('a Host that cannot reach the wallet says what is missing', posix, async t 
   const before = place.files();
   const desktop = createFakeLinuxDesktop(t);
   const open = (env: NodeJS.ProcessEnv, desktopBinary: string | null) =>
-    createPreparedLinuxCredentialStore({ ...place, env, desktopBinary, readKey: readLinuxKeyringSecret });
+    createPreparedLinuxCredentialStore({ ...place, env, readKey: readLinuxKeyringSecret,
+      desktop: desktopBinary === null ? null : linuxDesktopProcess(desktopBinary) });
   toolPath(t, 'exit 1');
   await assert.rejects(open(KDE, null), unavailable('needs-desktop'));
   await assert.rejects(open({}, null), unavailable('no-session'));
@@ -209,5 +214,28 @@ test('a Host that cannot reach the wallet says what is missing', posix, async t 
   await assert.rejects(open({}, null), unavailable('no-session'));
   await assert.rejects(open({}, desktop.binary), unavailable('no-session'));
   assert.equal(desktop.launches().length, 0);
+  assert.deepEqual(place.files(), before);
+});
+
+test('the Host command reads a KDE sign-in through the desktop app it came with', posix, t => {
+  const desktop = createFakeLinuxDesktop(t);
+  const place = profile(t, { [AUTH_SESSION_KEY]: sealed(serializeAuthSessionRecord('global', 'test-only-refresh')) });
+  const before = place.files();
+  const asInstalledOnLinux = `import { registerHooks } from 'node:module';
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    registerHooks({ resolve(specifier, context, next) {
+      return context.parentURL?.endsWith('/linux-desktop-process.ts') && specifier === '../runtime-layout.mjs'
+        ? { url: 'data:text/javascript,' + encodeURIComponent('export const bundledLinuxDesktop = () => process.env.CINDY_TEST_BUNDLED_DESKTOP'), shortCircuit: true }
+        : next(specifier, context);
+    } });`;
+  const status = JSON.parse(execFileSync(process.execPath, ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs',
+    '--import', 'data:text/javascript,' + encodeURIComponent(asInstalledOnLinux), 'src/main.ts', 'status', '--json'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)), encoding: 'utf8', timeout: 120_000,
+    env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: place.userDataDir, ...KDE, CINDY_HOST_REGION: 'global',
+      CINDY_HOST_DATA_DIR: place.userDataDir, CINDY_HOST_APP_DATA_DIR: place.userDataDir, CINDY_TEST_BUNDLED_DESKTOP: desktop.binary },
+  }));
+  assert.equal(status.authenticated, true);
+  assert.equal(status.realm, 'global');
+  assert.ok(desktop.launches().length > 0);
   assert.deepEqual(place.files(), before);
 });

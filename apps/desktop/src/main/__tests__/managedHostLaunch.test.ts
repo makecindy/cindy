@@ -159,7 +159,10 @@ Object.defineProperty(process, 'platform', { value: 'linux' });` },
     stdin: { resolveDir: import.meta.dirname, loader: 'ts', contents: `
 import { readFileSync } from 'node:fs';
 import { enterManagedDesktop, managedServe } from '../profileHandoverLauncher.ts';
+import { configureLinuxDesktop } from '../../../../host/src/credentials/linux-codec.ts';
+import { bundledLinuxDesktopProcess } from '../../../../host/src/credentials/linux-desktop-process.ts';
 import { createCredentialStore } from '../../../../host/src/credentials/store.mjs';
+configureLinuxDesktop(bundledLinuxDesktopProcess());
 const unused = async () => { throw new Error('unused'); };
 if (process.argv[2] === 'serve') {
   const target = process.env.CINDY_HOST_DATA_DIR;
