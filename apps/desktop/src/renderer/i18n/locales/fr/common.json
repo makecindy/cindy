@@ -82,6 +82,7 @@
     "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
     "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous.",
     "SWITCH_POSTPONED": "Le passage au service en arrière-plan n’a pas abouti cette fois-ci. Vous pouvez continuer à utiliser Cindy normalement. Une nouvelle tentative aura lieu à la prochaine ouverture.",
+    "SWITCH_POSTPONED_BUSY": "Des tâches sont en cours, le passage au service en arrière-plan n’a donc pas eu lieu cette fois-ci. Rouvrez Cindy une fois qu’elles sont terminées pour réessayer.",
     "ENTRY_REFUSED": "Cindy ne reconnaît pas ce fichier dans son dossier de données. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
     "ENTRY_REFUSED_HELP": "Quittez les programmes susceptibles de l’utiliser, déplacez le fichier ailleurs sans le supprimer, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
     "ENTRY_LINKED": "Ce fichier du dossier de données de Cindy est lié à un fichier situé ailleurs. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",

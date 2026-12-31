@@ -57,6 +57,8 @@ export async function buddiesWithUnconvertedRoutines<T extends { id: string }>(o
   return buddies.filter((_, index) => !converted[index]);
 }
 
+export type RoutineHandoverPostponeReason = 'check' | 'busy';
+
 export function createRoutineHandoverGate(ports: {
   handingOver(): boolean;
   working(): Promise<readonly string[]>;
@@ -64,8 +66,8 @@ export function createRoutineHandoverGate(ports: {
   waiting(): Promise<Array<{ name: string }>>;
   check(): Promise<ProfileCheck | undefined>;
   retire(): void;
-  postpone(): void;
-  hint(): boolean;
+  postpone(reason: RoutineHandoverPostponeReason): void;
+  hint(reason: RoutineHandoverPostponeReason): boolean;
   show(names: string[]): boolean;
   notify(names: string[]): boolean;
   onShowable(watcher: () => void): () => void;
@@ -80,12 +82,12 @@ export function createRoutineHandoverGate(ports: {
     const stop = ports.onShowable(() => { if (ports.ownerRoot() !== root || ports.show(names)) stop(); });
   };
   let postponed = false;
-  const postpone = () => {
+  const postpone = (reason: RoutineHandoverPostponeReason) => {
     if (postponed) return;
     postponed = true;
-    ports.postpone();
-    if (ports.hint()) return;
-    const stop = ports.onShowable(() => { if (ports.hint()) stop(); });
+    ports.postpone(reason);
+    if (ports.hint(reason)) return;
+    const stop = ports.onShowable(() => { if (ports.hint(reason)) stop(); });
   };
   const handOver = async (root: string) => {
     if (postponed) return;
@@ -95,12 +97,12 @@ export function createRoutineHandoverGate(ports: {
     if (postponed) return;
     if (result?.ok === false) {
       log.warn(`handover postponed to the next start: the profile check did not pass ${describeProfileCheck(result)}`);
-      postpone();
+      postpone('check');
     } else if (ports.ownerRoot() === root && (!result || ports.handingOver())) {
       if (!working.length) ports.retire();
       else {
         log.info('handover postponed to the next start: work was in progress', { reasons: [...new Set(working)] });
-        postpone();
+        postpone('busy');
       }
     }
   };
@@ -113,11 +115,16 @@ export function createRoutineHandoverGate(ports: {
       if (!ports.handingOver()) return;
       const root = ports.ownerRoot();
       const left = await waiting();
-      if (ports.ownerRoot() !== root) return;
+      if (ports.ownerRoot() !== root || !ports.handingOver()) return;
       if (left?.length === 0) {
         const reasons = await ports.working();
-        if (reasons.length) log.info('handover postponed to the next start: work is in progress', { reasons });
-        else await handOver(root);
+        if (ports.ownerRoot() !== root || !ports.handingOver()) return;
+        if (reasons.length) {
+          log.info('handover postponed to the next start: work is in progress', { reasons });
+          postpone('busy');
+        } else {
+          await handOver(root);
+        }
       } else {
         log.warn('handover postponed: buddy routines not converted', { count: left?.length ?? null });
         tell(left?.map(({ name }) => name) ?? []);

@@ -686,11 +686,14 @@ let retirement: {
   input: Installation; resources: string; scope: string; owner?: Owner; check: () => void;
   credential?: DesktopCredentialKey; key?: Buffer; keyRefused?: boolean; checking?: Promise<ProfileCheck>;
 } | undefined;
-let postponed = false;
+let postponed: 'check' | 'busy' | false = false;
 export function hasManagedRetirement() { return !!retirement; }
-export function managedSwitchPostponed() { return postponed; }
-export function postponeManagedSwitch() {
-  postponed = true;
+export function managedSwitchPostponed() { return postponed !== false; }
+export function managedSwitchPostponedReason(): 'check' | 'busy' | undefined {
+  return postponed === false ? undefined : postponed;
+}
+export function postponeManagedSwitch(reason: 'check' | 'busy' = 'check') {
+  postponed = reason;
   retirement = undefined;
 }
 export async function checkManagedRetirement(limitMs = SWITCH_CHECK_LIMIT_MS): Promise<ProfileCheck | undefined> {

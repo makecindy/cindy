@@ -82,6 +82,7 @@
     "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell.",
     "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support.",
     "SWITCH_POSTPONED": "Der Wechsel zum Hintergrunddienst hat diesmal nicht geklappt. Du kannst Cindy wie gewohnt verwenden. Beim nächsten Öffnen wird es erneut versucht.",
+    "SWITCH_POSTPONED_BUSY": "Derzeit werden Aufgaben ausgeführt, daher wurde diesmal nicht zum Hintergrunddienst gewechselt. Öffne Cindy erneut, sobald sie abgeschlossen sind, um es noch einmal zu versuchen.",
     "ENTRY_REFUSED": "Cindy kennt diese Datei im Datenordner nicht. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
     "ENTRY_REFUSED_HELP": "Beende Programme, die die Datei verwenden könnten, verschiebe sie an einen anderen Ort, ohne sie zu löschen, und öffne Cindy erneut. Wenn sich Cindy immer noch nicht öffnet, starte den Computer neu und versuche es noch einmal.",
     "ENTRY_LINKED": "Diese Datei im Datenordner ist mit einer Datei an einem anderen Ort verknüpft. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",

@@ -60,8 +60,9 @@ it.each([[false, 1], [true, 0]] as const)('a check that did not pass is told onl
     return { ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind: 'unknown' };
   });
   await createDesktopRoutineHandover(() => null, () => idle).signedIn();
-  expect(mocks.postpone).toHaveBeenCalledOnce();
+  expect(mocks.postpone).toHaveBeenCalledExactlyOnceWith('check');
   expect(mocks.notice).toHaveBeenCalledTimes(notices);
+  if (notices) expect(mocks.notice).toHaveBeenCalledWith(null, 'profileHandover.SWITCH_POSTPONED');
   expect(mocks.retire).not.toHaveBeenCalled();
 });
 
@@ -76,8 +77,16 @@ it.each<[string, Partial<RelaunchBusyActivitySources>]>([
 ])('stays open for the rest of this run while %s is running', async (_, activity) => {
   await createDesktopRoutineHandover(() => null, () => ({ ...idle, ...activity })).signedIn();
   expect(mocks.check).toHaveBeenCalledOnce();
-  expect(mocks.postpone).toHaveBeenCalledOnce();
-  expect(mocks.notice).toHaveBeenCalledOnce();
+  expect(mocks.postpone).toHaveBeenCalledExactlyOnceWith('busy');
+  expect(mocks.notice).toHaveBeenCalledExactlyOnceWith(null, 'profileHandover.SWITCH_POSTPONED_BUSY');
+  expect(mocks.retire).not.toHaveBeenCalled();
+  expect(mocks.app.quit).not.toHaveBeenCalled();
+});
+
+it('postpones with the busy hint when a task is already running after upgrade', async () => {
+  await createDesktopRoutineHandover(() => null, () => ({ ...idle, anySessionInTurn: () => true })).upgraded();
+  expect(mocks.postpone).toHaveBeenCalledExactlyOnceWith('busy');
+  expect(mocks.notice).toHaveBeenCalledExactlyOnceWith(null, 'profileHandover.SWITCH_POSTPONED_BUSY');
   expect(mocks.retire).not.toHaveBeenCalled();
   expect(mocks.app.quit).not.toHaveBeenCalled();
 });
