@@ -36,7 +36,10 @@ function permits(policy: DeviceSharePolicy, input: z.infer<typeof deviceSharePre
       (process.platform !== 'linux' && input.permissionMode !== 'plan') || policy.directories.includes(input.workingDir));
 }
 
-const allocation = z.object({ input: deviceSharePrepareSchema, cwd: filename, terminationUnconfirmed: z.literal(true).optional() });
+const allocation = z.object({
+  input: deviceSharePrepareSchema, cwd: filename, worktreeProjectRoot: filename.optional(),
+  retainWorktree: z.literal(true).optional(), terminationUnconfirmed: z.literal(true).optional(),
+});
 export interface DeviceShareGuest {
   shareId: string;
   memberId: string;
@@ -45,8 +48,9 @@ export interface DeviceShareGuest {
   isCurrent(): boolean;
 }
 export interface DeviceShareWorkspace {
+  readonly isolatesShellDescendants?: boolean;
   release?(root: string, workspaceId: string, signal: AbortSignal): Promise<void>;
-  open(directory: string, worktreeId: string | null, policy: DeviceSharePolicy, signal: AbortSignal, projectRoot?: string): Promise<string>;
+  open(directory: string, worktreeId: string | null, policy: DeviceSharePolicy, signal: AbortSignal, projectRoot?: string): Promise<{ cwd: string; worktreeProjectRoot?: string }>;
   run(cwd: string, action: DeviceShareAction, root: string, signal: AbortSignal, restrictReads?: boolean): Promise<{ text: string; exitCode?: number; timedOut?: true }>;
 }
 export function deviceShareOwnerKey(realm: string, owner: string, device: string, network: string, root: string) {
@@ -120,16 +124,17 @@ export class DeviceShareHost {
         const abort = new AbortController();
         const timer = setInterval(() => { if (!revoked()) abort.abort(); }, 250);
         try {
-          await this.release(target, record.input, abort.signal);
+          await this.release(target, record, abort.signal);
         } catch { continue; }
         finally { clearInterval(timer); }
       }
     }
   }
 
-  private async release(target: string, input: z.infer<typeof deviceSharePrepareSchema>, signal: AbortSignal) {
+  private async release(target: string, record: z.infer<typeof allocation>, signal: AbortSignal) {
+    const { input } = record;
     if (input.useWorktree) {
-      if (!input.projectRoot || !this.workspace.release) return denied();
+      if (record.retainWorktree || !input.projectRoot || !this.workspace.release) return denied();
       await this.workspace.release(input.projectRoot, path.basename(target, '.json'), signal);
     }
     signal.throwIfAborted();
@@ -168,8 +173,10 @@ export class DeviceShareHost {
     const input = request.op === 'prepare' ? request : existing?.input;
     if (!input || input.shareId !== shareId || !permits(policy, input)) return denied();
     const projectRoot = input.projectRoot && (input.useWorktree
-      ? path.join(input.projectRoot, MANAGED_WORKTREE_DIR_NAME, workspaceId) : input.projectRoot);
-    const prepared = (cwd: string) => ({ workspaceId, workingDir: cwd, platform: process.platform, ...(projectRoot ? { projectRoot } : {}) });
+      ? existing?.worktreeProjectRoot ?? path.join(input.projectRoot, MANAGED_WORKTREE_DIR_NAME, workspaceId) : input.projectRoot);
+    const prepared = (cwd: string, root = projectRoot) => ({
+      workspaceId, workingDir: cwd, platform: process.platform, ...(root ? { projectRoot: root } : {}),
+    });
     if (request.op === 'prepare' && existing) {
       if (JSON.stringify(existing.input) !== JSON.stringify(input)) return denied();
       return prepared(existing.cwd);
@@ -181,15 +188,15 @@ export class DeviceShareHost {
     const guard = setInterval(() => { if (!valid()) abort.abort(); }, 500);
     try {
       if (request.op === 'prepare') {
-        const cwd = await this.workspace.open(input.workingDir, input.useWorktree ? workspaceId : null, policy, abort.signal, input.projectRoot);
+        const opened = await this.workspace.open(input.workingDir, input.useWorktree ? workspaceId : null, policy, abort.signal, input.projectRoot);
         assert();
         abort.signal.throwIfAborted();
-        atomicWriteFileSync(target, JSON.stringify({ input, cwd }), { durable: true });
-        return prepared(cwd);
+        atomicWriteFileSync(target, JSON.stringify({ input, ...opened }), { durable: true });
+        return prepared(opened.cwd, input.projectRoot && opened.worktreeProjectRoot);
       }
       if (!existing) return denied();
       if (request.op === 'release') {
-        await this.release(target, input, abort.signal);
+        await this.release(target, existing, abort.signal);
         assert();
         return { released: true };
       }
@@ -215,6 +222,10 @@ export class DeviceShareHost {
       }
       if (this.completed.has(key) || this.completed.size >= 8192) return denied();
       this.completed.set(key, now + 600000);
+      if (request.action.kind === 'shell' && input.useWorktree && !existing.retainWorktree && !this.workspace.isolatesShellDescendants) {
+        existing.retainWorktree = true;
+        atomicWriteFileSync(target, JSON.stringify(existing), { durable: true });
+      }
       const output = await this.workspace.run(existing.cwd, request.action, input.projectRoot ?? input.workingDir, abort.signal, verdict === 'deny');
       assert();
       abort.signal.throwIfAborted();

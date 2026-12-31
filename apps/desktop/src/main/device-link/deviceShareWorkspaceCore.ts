@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DEVICE_SHARE_SHELL_MAX_SECONDS, type DeviceSharePolicy } from '../../shared/deviceShare.js';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
 import { resolveInstalledPowerShell } from '../remote-agent/windowsPowerShell.js';
+import { gitPathOutput } from '../worktree/gitPathOutput.js';
 import { ensureManagedWorktreeExcluded } from '../worktree/managedWorktreeExclude.js';
 import type { DeviceShareAction, DeviceShareWorkspace } from './deviceShareCore.js';
 
@@ -319,6 +320,7 @@ async function nativeFile(cwd: string, action: Exclude<DeviceShareAction, { kind
 }
 
 export const deviceShareWorkspace: DeviceShareWorkspace = {
+  isolatesShellDescendants: process.platform === 'linux',
   async release(root, workspaceId, signal) {
     if (!/^[a-f0-9]{64}$/.test(workspaceId) || await directory(root) !== root) unavailable();
     const target = path.join(root, MANAGED_WORKTREE_DIR_NAME, workspaceId);
@@ -338,26 +340,33 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     const task = projectRoot ? await directory(value) : cwd;
     if (projectRoot && (cwd !== projectRoot || !inside(cwd, task) || !policy.directories.includes(cwd))) unavailable();
     if (!projectRoot && process.platform === 'linux' && (cwd !== value || !policy.directories.includes(value))) unavailable();
-    if (!worktreeId) return task;
+    if (!worktreeId) return { cwd: task };
     if (!/^[a-f0-9]{64}$/.test(worktreeId)) unavailable();
-    const relative = path.relative(cwd, task).split(path.sep).join('/');
-    if (relative) {
-      const probe = await execute(cwd, cwd, 'git', ['-c', 'core.hooksPath=', 'cat-file', '-t', 'HEAD:' + relative], signal);
+    const prefixResult = await execute(cwd, cwd, 'git', ['rev-parse', '--show-prefix'], signal);
+    const prefix = gitPathOutput(prefixResult.output);
+    if (prefixResult.code !== 0 || /[\r\n]/.test(prefix) || prefix && (!prefix.endsWith('/') || path.isAbsolute(prefix))) unavailable();
+    const relative = path.relative(cwd, task);
+    const treePath = prefix + relative.split(path.sep).join('/');
+    if (treePath) {
+      const probe = await execute(cwd, cwd, 'git', ['-c', 'core.hooksPath=', 'cat-file', '-t', 'HEAD:' + treePath], signal);
       if (probe.code !== 0 || probe.output.trim() !== 'tree') unavailable();
     }
     const target = path.join(cwd, MANAGED_WORKTREE_DIR_NAME, worktreeId);
+    const worktreeProjectRoot = path.resolve(target, prefix);
+    if (!inside(target, worktreeProjectRoot)) unavailable();
     if (process.platform === 'linux') {
       const exclude = await execute(cwd, cwd, '/usr/bin/python3', ['-I', '-S', '-c', linuxExcludeProgram, MANAGED_WORKTREE_DIR_NAME], signal);
       if (exclude.code !== 0) unavailable();
     } else {
-      await ensureManagedWorktreeExcluded(cwd, target, () => signal.throwIfAborted());
+      await ensureManagedWorktreeExcluded(cwd, target, () => signal.throwIfAborted(), prefix);
     }
     const result = await execute(cwd, cwd, 'git', ['-c', 'core.hooksPath=', 'worktree', 'add', '-b',
       'cindy/shared-' + worktreeId, '--', target, 'HEAD'], signal);
     if (result.code !== 0) unavailable();
-    const nested = await directory(path.join(target, path.relative(cwd, task)));
-    if (await directory(target) !== target || !inside(target, nested)) unavailable();
-    return nested;
+    const nested = await directory(path.join(worktreeProjectRoot, relative));
+    if (await directory(target) !== target || await directory(worktreeProjectRoot) !== worktreeProjectRoot
+      || !inside(worktreeProjectRoot, nested)) unavailable();
+    return { cwd: nested, worktreeProjectRoot };
   },
   async run(value, action, root, signal, restrictReads = false) {
     const cwd = await directory(value);

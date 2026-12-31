@@ -24,7 +24,7 @@ const mutations: DeviceShareAction[] = [
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'device-share-'));
   roots.push(root);
-  const workspace: DeviceShareWorkspace = { open: vi.fn(async value => value), run: vi.fn(async () => ({ text: 'output' })) };
+  const workspace: DeviceShareWorkspace = { open: vi.fn(async (cwd: string) => ({ cwd })), run: vi.fn(async () => ({ text: 'output' })) };
   const host = new DeviceShareHost(root, workspace, () => true);
   host.update('share', policy);
   const call = (raw: unknown) => host.handle(guest, raw);
@@ -209,7 +209,7 @@ describe('device sharing host', () => {
     const child = '/project/nested';
     const cwd = useWorktree ? child + '/.worktrees/task' : child;
     host.update('share', { ...policy, directories: [parent, child] });
-    workspace.open = async () => cwd;
+    workspace.open = async () => ({ cwd });
     const workspaceId = await allocate({ workingDir: child, useWorktree });
     const shell = { kind: 'shell', cwd: cwd + '/sub', command: 'pwd', timeout: 0.5 } as const;
     await call({ ...execute(workspaceId, shell), approved: true });
@@ -256,6 +256,84 @@ describe('device sharing host', () => {
     await expect(run({ kind: 'read', path: 'inside' })).rejects.toThrow();
   });
 
+  it.each([false, true])('keeps the selected Git prefix across prepare and restart with a colliding sibling=%s', async sibling => {
+    const base = realpathSync(setup().root);
+    const repo = mkdtempSync(join(base, 'repo-'));
+    const projectRoot = join(repo, 'selected [1]');
+    const workingDir = join(projectRoot, 'task');
+    mkdirSync(workingDir, { recursive: true });
+    writeFileSync(join(repo, 'AGENTS.md'), 'outside');
+    writeFileSync(join(projectRoot, 'AGENTS.md'), 'selected');
+    writeFileSync(join(workingDir, 'file'), 'right');
+    if (sibling) {
+      mkdirSync(join(repo, 'task'));
+      writeFileSync(join(repo, 'task', 'file'), 'wrong');
+    }
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+    git('init', '--quiet', '--initial-branch=main');
+    git('add', '.');
+    git('-c', 'user.name=Cindy', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'fixture');
+    const create = () => new DeviceShareHost(join(base, 'state'), deviceShareWorkspace, () => true);
+    const host = create();
+    host.update('share', { ...policy, directories: [projectRoot] });
+    const input = { ...prepare, workingDir, projectRoot, useWorktree: true };
+    if (process.platform === 'linux') {
+      await expect(host.handle(guest, input)).rejects.toThrow();
+      expect(git('worktree', 'list', '--porcelain')).not.toContain('cindy/shared-');
+      return;
+    }
+    const row = await host.handle(guest, input);
+    if (!('workingDir' in row) || !row.projectRoot) throw Error('missing project');
+    expect(readFileSync(join(row.workingDir, 'file'), 'utf8')).toBe('right');
+    expect(row.workingDir).toBe(join(row.projectRoot, 'task'));
+    expect(row.projectRoot.endsWith(join(row.workspaceId, 'selected [1]'))).toBe(true);
+    expect(git('status', '--porcelain')).toBe('');
+    const restored = create();
+    await expect(restored.handle(guest, input)).resolves.toEqual(row);
+    await expect(restored.handle(guest, { op: 'context', workspaceId: row.workspaceId })).resolves.toMatchObject({
+      documents: [{ source: 'AGENTS.md', text: 'selected' }],
+    });
+    await expect(restored.handle(guest, { op: 'release', workspaceId: row.workspaceId })).resolves.toEqual({ released: true });
+    expect(git('worktree', 'list', '--porcelain')).not.toContain(row.workspaceId);
+  });
+
+  it.each([0, 1])('protects a worktree after native shell exit %i without blocking normal reads', async exitCode => {
+    const { host, call, allocate, workspace, root } = setup();
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    workspace.release = vi.fn(async () => undefined);
+    const release = { op: 'release', workspaceId };
+    vi.mocked(workspace.run).mockImplementationOnce(async () => {
+      await expect(new DeviceShareHost(root, workspace, () => true).handle(guest, release)).rejects.toThrow();
+      return { text: 'done', exitCode };
+    });
+    await expect(call({ ...execute(workspaceId, { kind: 'shell', command: 'run' }), approved: true }))
+      .resolves.toEqual({ text: 'done', exitCode });
+    await expect(call(execute(workspaceId))).resolves.toEqual({ text: 'output' });
+    await expect(call(release)).rejects.toThrow();
+    host.update('share', null);
+    await host.cleanupRevoked('share');
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    restored.update('share', policy);
+    await expect(restored.handle(guest, release)).rejects.toThrow();
+    expect(workspace.release).not.toHaveBeenCalled();
+  });
+
+  it.each(['denied', 'isolated'])('allows cleanup when shell descendants cannot survive (%s)', async mode => {
+    const { call, allocate, workspace } = setup();
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    workspace.release = vi.fn(async () => undefined);
+    const request = execute(workspaceId, { kind: 'shell', command: 'run' });
+    if (mode === 'isolated') {
+      Object.assign(workspace, { isolatesShellDescendants: true });
+      await expect(call({ ...request, approved: true })).resolves.toEqual({ text: 'output' });
+    } else {
+      await expect(call(request)).rejects.toThrow();
+      expect(workspace.run).not.toHaveBeenCalled();
+    }
+    await expect(call({ op: 'release', workspaceId })).resolves.toEqual({ released: true });
+    expect(workspace.release).toHaveBeenCalledOnce();
+  });
+
   it('opens an independent branch from the actual Git worktree without changing the original checkout', async () => {
     const root = mkdtempSync(join(setup().root, 'repo-'));
     const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
@@ -267,7 +345,7 @@ describe('device sharing host', () => {
     mkdirSync(untracked);
     await expect(deviceShareWorkspace.open(untracked, id, { ...policy, directories: [root] },
       new AbortController().signal, root)).rejects.toThrow();
-    const cwd = await deviceShareWorkspace.open(root, id, { ...policy, directories: [root] }, new AbortController().signal);
+    const { cwd } = await deviceShareWorkspace.open(root, id, { ...policy, directories: [root] }, new AbortController().signal);
     expect(git(cwd, 'branch', '--show-current')).toBe('cindy/shared-' + id);
     expect(git(root, 'branch', '--show-current')).toBe('main');
     expect(git(root, 'status', '--porcelain')).toBe('');
@@ -331,7 +409,7 @@ describe('device sharing host', () => {
     const { root } = setup();
     const p = { ...policy, directories: [root] };
     const signal = new AbortController().signal;
-    const cwd = await deviceShareWorkspace.open(root, null, p, signal);
+    const { cwd } = await deviceShareWorkspace.open(root, null, p, signal);
     const run = (action: DeviceShareAction) => deviceShareWorkspace.run(cwd, action, root, signal);
     await run({ kind: 'mkdir', path: 'folder' });
     writeFileSync(join(cwd, 'large.txt'), 'first\n' + 'x'.repeat(600000) + '\nlast\n');

@@ -19,7 +19,7 @@ async function fixture() {
   const input = { op: 'prepare', shareId: 's', clientId: id, workingDir: '/project', useWorktree: false, permissionMode: 'ask' } as const;
   const guest = { shareId: 's', memberId: 'm', memberVersion: 1, guestSubject: 'guest', isCurrent: () => true };
   const run = vi.fn(async () => ({ text: 'remote result', exitCode: 0 }));
-  const host = new DeviceShareHost(path.join(profile, 'remote'), { open: async dir => dir, run }, () => true);
+  const host = new DeviceShareHost(path.join(profile, 'remote'), { open: async cwd => ({ cwd }), run }, () => true);
   host.update('s', { directories: ['/project'], worktree: 'optional', maxPermissionMode: 'ask' });
   const remote = await host.handle(guest, input);
   const binding = prepareDeviceShareBinding(profile, input, remote);
