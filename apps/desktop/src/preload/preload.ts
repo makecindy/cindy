@@ -4224,6 +4224,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       path: string | null;
       kind: 'file' | 'directory' | null;
     }> => ipcRenderer.invoke('dialog:show-open-resource', params ?? {}),
+    saveMarkdownFile: (params: {
+      sessionId: string;
+      defaultFileName?: string;
+      content: string;
+    }): Promise<{
+      status: 'ok' | 'canceled' | 'aborted';
+    }> => ipcRenderer.invoke('dialog:save-markdown-file', params),
   },
 
   openExternal: (url: string): Promise<{ success: boolean }> =>
@@ -4336,6 +4343,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | 'close-tab'
         | 'right-tab-prev'
         | 'right-tab-next'
+        | 'reopen-closed-tab'
         | 'app-shortcut';
       shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
@@ -4349,7 +4357,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         command === 'reload' ||
         command === 'close-tab' ||
         command === 'right-tab-prev' ||
-        command === 'right-tab-next'
+        command === 'right-tab-next' ||
+        command === 'reopen-closed-tab'
       ) {
         callback({ command });
       } else if (command === 'app-shortcut' && typeof record?.shortcutId === 'string') {
