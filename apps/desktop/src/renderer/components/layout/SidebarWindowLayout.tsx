@@ -8,6 +8,7 @@ import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
+import { settleSidebarCommand } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
 import {
   closeDisplayedSidebarTab,
@@ -25,6 +26,10 @@ import { useCloseShortcutShellOwner } from '@/hooks/useCloseWindowShortcut';
 import { useLocale } from '@/hooks/useLocale';
 import { createLogger } from '@/lib/logger';
 import { makerChatStore } from '@/lib/makerChatStore';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { GhostMediaLightboxHost } from '@/cindy-brain/GhostMediaLightboxHost';
 import {
   ensureGhostPanelsRegistered,
@@ -50,8 +55,24 @@ export function SidebarWindowLayout() {
   const { setDisplayLocale } = useLocale();
   ensureGhostPanelsRegistered();
   useGhostPanelsSync();
+  const needsActiveTurnSyncOnShowRef = useRef(false);
+  const lastActiveTurnSyncOwnerRef = useRef(getDataOwnerGeneration());
   useEffect(() => {
     makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false, ownsRemoteListCache: false });
+    lastActiveTurnSyncOwnerRef.current = getDataOwnerGeneration();
+    makerChatStore.syncActiveTurnsFromMain();
+    return subscribeDataOwnerGeneration(() => {
+      if (needsActiveTurnSyncOnShowRef.current) return;
+      const nextOwner = getDataOwnerGeneration();
+      if (
+        nextOwner.dataOwnerId !== null &&
+        (nextOwner.dataOwnerId !== lastActiveTurnSyncOwnerRef.current.dataOwnerId ||
+          nextOwner.generation !== lastActiveTurnSyncOwnerRef.current.generation)
+      ) {
+        lastActiveTurnSyncOwnerRef.current = nextOwner;
+        makerChatStore.syncActiveTurnsFromMain();
+      }
+    });
   }, []);
   const isMac = window.electronAPI?.platform === 'darwin';
   const [ctx, setContextState] = useState<SidebarWindowContext | null>(null);
@@ -169,11 +190,17 @@ export function SidebarWindowLayout() {
     const offVisibility = window.electronAPI.rightSidebarWindow.onVisibilityChanged((payload) => {
       const revision = ++visibilityRevisionRef.current;
       if (!payload.visible) {
+        needsActiveTurnSyncOnShowRef.current = true;
         clearRetryTimer();
         setWindowVisible(false);
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         setWindowChromeRevision((revision) => revision + 1);
       } else {
+        if (needsActiveTurnSyncOnShowRef.current) {
+          needsActiveTurnSyncOnShowRef.current = false;
+          lastActiveTurnSyncOwnerRef.current = getDataOwnerGeneration();
+          makerChatStore.syncActiveTurnsFromMain();
+        }
         clearRetryTimer();
         setWindowVisible(false);
         const contextRevision = contextRevisionRef.current;
@@ -213,9 +240,9 @@ export function SidebarWindowLayout() {
     let mounted = true;
     const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
       const visibilityRevision = visibilityRevisionRef.current;
-      void executeSidebarCommand(cmd, undefined, (targetSessionId) =>
+      void settleSidebarCommand(cmd, executeSidebarCommand(cmd, undefined, (targetSessionId) =>
         mounted && visibilityRevisionRef.current === visibilityRevision &&
-        contextRef.current?.available === true && contextRef.current.sessionId === targetSessionId)
+        contextRef.current?.available === true && contextRef.current.sessionId === targetSessionId))
         .catch((err) => log.warn('sidebar command failed', err));
     });
     return () => {

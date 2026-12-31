@@ -515,8 +515,9 @@ async function resolveWorktreeSource(baseRepo: string, sourceBranch: string, sig
 
 interface WorktreeNameReadSources {
   exec: typeof gitExec;
-  entries: readonly WorktreeMeta[];
-  recycleRecords: typeof listRecycleRecords;
+  entries?: readonly WorktreeMeta[];
+  recycleRecords?: typeof listRecycleRecords;
+  ignoreGitErrors?: boolean;
 }
 
 async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources): Promise<string[]> {
@@ -544,7 +545,7 @@ async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources
       baseRepo,
     ));
   } catch (error) {
-    if (sources) throw error;
+    if (sources && !sources.ignoreGitErrors) throw error;
     return [...taken];
   }
   const localRefPrefix = 'refs/heads/';
@@ -1793,7 +1794,10 @@ async function createWorktreeInner(
       };
     }
     if (!cwdInfo.isGitRepo) {
-      return { ok: false, error: classifyError({ stderr: 'not a git repository' }) };
+      return {
+        ok: false,
+        error: classifyError({ stderr: cwdInfo.dubiousOwnership ? 'dubious ownership' : 'not a git repository' }),
+      };
     }
     if (cwdInfo.isInsideWorktree) {
       return {

@@ -487,7 +487,7 @@ test('local dual-process closed loop enforces single profile writer and reconcil
     tempDir: peerTempB1, backendOrigin: f.backend.origin, ownerId: f.ownerId, instanceId: f.instanceId,
   });
   assert.equal(rejectedPeer.admitted, true);
-  assert.equal(rejectedPeer.errorCode, 'INTERNAL');
+  assert.equal(rejectedPeer.errorCode, 'CONTRIBUTION_PENDING_OTHER_PACKAGE');
   assert.equal(rejectedPeer.operationStatus, null);
   assert.equal(rejectedPeer.tempCountAfterRetire, 0);
   assert.equal(fs.readFileSync(pendingPath, 'utf8'), JSON.stringify(tampered));

@@ -12,6 +12,8 @@ export {
   palettes,
   radius,
   spacing,
+  teammateAvatarBadgeOverflowText,
+  teammateAvatarBadgePlusText,
   teammateAvatarBadgeText,
   textStyles,
   typeScale,

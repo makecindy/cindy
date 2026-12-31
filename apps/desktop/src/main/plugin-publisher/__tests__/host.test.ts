@@ -118,6 +118,42 @@ it('asks for confirmation when visibility is unavailable, new or explicitly requ
   expect(request).toHaveBeenCalledTimes(5);
 });
 
+it('sends an audience-only dialog to the desktop and dismisses it when the request ends', async () => {
+  const publisher = await host();
+  mocks.broadcast.mockReturnValueOnce(1);
+  const signal = new AbortController();
+  const audience = { kind: 'editable' as const, isNew: false, current: { type: 'all' as const },
+    initial: { type: 'matchAny' as const, emails: ['one@example.test'] }, members: [], unresolved: [] };
+  const pending = publisher.confirmVisibilityChange('demo', audience, signal.signal);
+  const channel = publisher.PLUGIN_PUBLISHER_CONFIRM_CHANNEL;
+  expect(mocks.broadcast).toHaveBeenCalledWith(channel, expect.objectContaining({
+    audience, facts: expect.objectContaining({ kind: 'visibility', ghostId: 'demo', orgName: 'Acme' }),
+  }));
+  signal.abort();
+  await expect(pending).resolves.toMatchObject({ confirmed: false });
+  expect(mocks.broadcast).toHaveBeenLastCalledWith(channel, { dismissed: expect.any(String) });
+  expect(mocks.start).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('delivers a prepared publication to the task desktop (new=%s)', async isNew => {
+  const publisher = await host();
+  const context = { kind: 'editable' as const, isNew, current: { type: 'all' as const },
+    initial: { type: 'matchAny' as const, emails: ['one@example.test'] }, members: [], unresolved: [] };
+  publisher.startPluginPublish('/tmp/helper.cindy', null, {
+    assertCurrent: vi.fn(), manifestId: 'demo', packageSha256: 'a'.repeat(64),
+    preparedAudience: { context, expectedVisibilityRevision: isNew ? 'new' : 'a'.repeat(64), explicit: true },
+  }, undefined, { sessionId: 'task', isCurrent: () => true });
+  const confirm = mocks.start.mock.calls[0][1]?.confirm;
+  assert(confirm);
+  const controller = new AbortController();
+  mocks.broadcast.mockReturnValueOnce(1);
+  const response = confirm({ orgSlug: 'acme', orgName: 'Acme', ghostId: 'demo', name: 'Demo', version: '1', sizeBytes: 1 },
+    controller.signal, context);
+  expect(mocks.broadcast).toHaveBeenCalledWith(publisher.PLUGIN_PUBLISHER_CONFIRM_CHANNEL, expect.objectContaining({ audience: context }));
+  controller.abort();
+  await expect(response).resolves.toMatchObject({ confirmed: false });
+});
+
 it('settles a phone-only publish through the bridge owned by the publisher runtime', async () => {
   const publisher = await host();
   const tap = await import('../../device-link/broadcast-tap.js');

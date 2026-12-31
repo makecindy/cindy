@@ -33,7 +33,7 @@ function fixture(agentKind: IdleReleaseAgentKind = 'claude-code') {
     readMinutes: vi.fn(() => 30), isOrdinaryTask: vi.fn(async (_id: string, _nativeId: string) => true),
     isBotBound: vi.fn(async (_id: string, _nativeId: string) => false),
     hasPendingInput: vi.fn(async () => false), hasInFlightBotInput: vi.fn(() => false),
-    isHostBusy: vi.fn(() => false),
+    isHostBusy: vi.fn(() => false), hasPendingInteraction: vi.fn<(id: string) => boolean>(() => false),
     withLock: async <T>(_id: string, fn: () => Promise<T>) => fn(),
     close: vi.fn(async (s: IdleClaudeSession) => {
       const closed = await s.closeIfIdle();
@@ -47,10 +47,125 @@ function fixture(agentKind: IdleReleaseAgentKind = 'claude-code') {
     advance: (minutes: number) => { now += minutes * 60_000; },
     nextTurn: () => { generation++; }, replace: (s: IdleClaudeSession) => { live = [s]; } };
 }
+const scanSettled = () => new Promise<void>(resolve => { setImmediate(resolve); });
 async function aged(f: ReturnType<typeof fixture>) {
   await f.watcher.scanNow(); f.advance(30);
 }
 afterEach(() => vi.useRealTimers());
+
+describe('plugin engine runtime refresh requests', () => {
+  function requesting() {
+    const f = fixture('acp');
+    let requested = false;
+    let notify = () => {};
+    const stopListening = vi.fn();
+    f.session.isRuntimeRefreshRequested = () => requested;
+    f.session.onRuntimeRefreshRequest = vi.fn((listener) => { notify = listener; return stopListening; });
+    return { ...f, stopListening, request: () => { requested = true; notify(); } };
+  }
+
+  it('releases an idle runtime as soon as its engine asks', async () => {
+    const f = requesting();
+    await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.request();
+    await vi.waitFor(() => expect(f.deps.released).toHaveBeenCalledExactlyOnceWith('task', 0, { trigger: 'engine-request' }));
+    expect(f.deps.close).toHaveBeenCalledExactlyOnceWith(f.session, false);
+    expect(f.stopListening).toHaveBeenCalledOnce();
+    f.watcher.stop();
+  });
+
+  it.each(['turn', 'background', 'live-background', 'wake', 'host', 'bot-input', 'queue', 'goal-or-orca', 'question', 'answer-in-flight', 'interaction-card', 'not-resumable'] as const)(
+    'waits while blocked by %s and releases at a later idle scan', async (kind) => {
+      const f = requesting();
+      const questions = (status: 'pending' | 'answer_in_flight') => ({ questions: [{ request_id: 'q', question: 'Continue?', status }] });
+      const block = (on: boolean) => {
+        if (kind === 'turn') vi.mocked(f.session.isTurnRunning).mockReturnValue(on);
+        if (kind === 'background') vi.mocked(f.session.listBackgroundTasks).mockReturnValue(on ? [{ taskId: 'still-working' }] : []);
+        if (kind === 'live-background') vi.mocked(f.session.hasLiveBackgroundWork!).mockResolvedValue(on);
+        if (kind === 'wake') vi.mocked(f.session.countPendingWakeContinuations).mockReturnValue(on ? 1 : 0);
+        if (kind === 'host') f.deps.isHostBusy.mockReturnValue(on);
+        if (kind === 'bot-input') f.deps.hasInFlightBotInput.mockReturnValue(on);
+        if (kind === 'queue') f.deps.hasPendingInput.mockResolvedValue(on);
+        if (kind === 'goal-or-orca') f.deps.isOrdinaryTask.mockResolvedValue(!on);
+        if (kind === 'question') vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue(on ? questions('pending') : { questions: [] });
+        if (kind === 'answer-in-flight') vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue(on ? questions('answer_in_flight') : { questions: [] });
+        if (kind === 'interaction-card') f.deps.hasPendingInteraction.mockReturnValue(on);
+        if (kind === 'not-resumable') f.session.canResumeAfterClose = () => !on;
+      };
+      block(true);
+      await f.watcher.scanNow();
+      f.request();
+      await scanSettled();
+      for (let i = 0; i < 3; i++) { f.advance(1); await f.watcher.scanNow(); }
+      expect(f.deps.close).not.toHaveBeenCalled();
+      expect(f.deps.warn).not.toHaveBeenCalled();
+
+      block(false);
+      f.advance(1);
+      await f.watcher.scanNow();
+      expect(f.deps.close).toHaveBeenCalledOnce();
+      f.watcher.stop();
+    });
+
+  it('keeps the runtime when a turn starts while the task state is being read', async () => {
+    const f = requesting();
+    await f.watcher.scanNow();
+    f.deps.isOrdinaryTask.mockImplementation(async () => { f.nextTurn(); return true; });
+    f.request();
+    await scanSettled();
+    expect(f.deps.isOrdinaryTask).toHaveBeenCalledTimes(2);
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.watcher.stop();
+  });
+
+  it('keeps the runtime when a card appears while the task state is being read', async () => {
+    const f = requesting();
+    await f.watcher.scanNow();
+    f.deps.isOrdinaryTask.mockImplementation(async () => { f.deps.hasPendingInteraction.mockReturnValue(true); return true; });
+    f.request();
+    await scanSettled();
+    expect(f.deps.isOrdinaryTask).toHaveBeenCalledTimes(2);
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.watcher.stop();
+  });
+
+  it('ignores the request when the host cannot tell whether a card is waiting', async () => {
+    const f = requesting();
+    Reflect.deleteProperty(f.deps, 'hasPendingInteraction');
+    await f.watcher.scanNow();
+    f.request();
+    await scanSettled();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.watcher.stop();
+  });
+
+  it('falls back to the normal idle limit after a failed close', async () => {
+    const f = requesting();
+    await f.watcher.scanNow();
+    f.deps.close.mockRejectedValueOnce(new Error('close failed'));
+    f.request();
+    await vi.waitFor(() => expect(f.deps.warn).toHaveBeenCalledOnce());
+    f.advance(29);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+    f.advance(1);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledTimes(2);
+    f.watcher.stop();
+  });
+
+  it('leaves a neighbouring session that did not ask running', async () => {
+    const f = requesting();
+    const other = { ...f.session, id: 'other', isRuntimeRefreshRequested: () => false, onRuntimeRefreshRequest: () => () => {} };
+    f.deps.listSessions().push(other);
+    await f.watcher.scanNow();
+    f.request();
+    await vi.waitFor(() => expect(f.deps.released).toHaveBeenCalledOnce());
+    expect(f.deps.listSessions()).toEqual([other]);
+    f.watcher.stop();
+  });
+});
 
 describe('ordinary Claude idle runtime release', () => {
   it.each([
@@ -905,6 +1020,85 @@ it.each([
   } finally {
     watcher.stop();
     await maker.shutdown();
+  }
+});
+
+it('keeps an engine that asked for a refresh through an active goal, then closes it as a resumable runtime refresh', async () => {
+  const db = new Database(':memory:');
+  db.exec(`
+    CREATE TABLE sessions (id TEXT, status TEXT, source TEXT, hidden_at INTEGER, agent_device_id TEXT,
+      sdk_session_id TEXT, agent_kind TEXT, remote_host_id TEXT, orca_role TEXT);
+    CREATE TABLE orca_workers (session_id TEXT);
+    CREATE TABLE orca_teams (lead_session_id TEXT, status TEXT);
+    CREATE TABLE session_goals (session_id TEXT, status TEXT);
+    CREATE TABLE bot_session_links (session_id TEXT);
+    INSERT INTO sessions VALUES ('task', 'active', 'desktop', NULL, NULL, 'acp-session', 'acp', NULL, NULL);
+    INSERT INTO session_goals VALUES ('task', 'active');
+  `);
+  const rows = new Map<string, SessionMeta>();
+  const storage: SessionStorage = {
+    create: async meta => { const row = { ...meta, createdAt: 1, updatedAt: 1 }; rows.set(meta.id, row); return row; },
+    get: async id => rows.get(id) ?? null,
+    list: async () => [...rows.values()],
+    update: async (id, patch) => { const row = { ...rows.get(id)!, ...patch }; rows.set(id, row); return row; },
+    delete: vi.fn(async () => {}),
+    compareAndClearSdkSessionId: async () => false,
+  };
+  const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+  let requested = false;
+  let notify = () => {};
+  const startSession = vi.fn(async () => {
+    let finish!: () => void;
+    const ended = new Promise<void>(resolve => { finish = resolve; });
+    return {
+      id: 'acp-session', agentKind: 'acp', model: 'model',
+      send: async () => {}, steer: async () => {}, abort: async () => {},
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+      close: async () => { finish(); },
+      async *events() { await ended; },
+      isTurnRunning: () => false, setInteractionResolver() {},
+      hasLiveBackgroundWork: async () => false, canResumeAfterClose: () => true,
+      isRuntimeRefreshRequested: () => requested,
+      onRuntimeRefreshRequest: (listener: () => void) => { notify = listener; return () => {}; },
+    } as unknown as AgentSessionHandle;
+  });
+  const agent = { kind: 'acp', capabilities: { sameTurnSteer: { supported: false } }, startSession,
+    filterActiveSkillCommands: (result: unknown) => result, dispose: async () => {} } as unknown as BaseAgent;
+  const maker = new Maker({ agents: { acp: agent }, storage, logger: log });
+  const session = await maker.createSession({ id: 'task', agentKind: 'acp', providerId: 'acp-plugin:engine:agent',
+    workingDir: path.join(os.tmpdir(), 'acp-refresh-fixture'), model: 'model' });
+  const suppression = createRehydrateCloseSuppression(log);
+  const released = vi.fn();
+  const eligible = db.prepare(ORDINARY_PLUGIN_ENGINE_TASK_SQL);
+  const watcher = createClaudeIdleReleaseWatcher({
+    agentKind: 'acp', memoryPressure: () => false,
+    listSessions: () => maker.listActiveSessions(), getSession: id => maker.getSession(id),
+    readMinutes: () => 30,
+    isOrdinaryTask: async (id, nativeId) => Boolean(eligible.get(id, nativeId)),
+    hasPendingInput: async () => false, isHostBusy: () => false, hasPendingInteraction: () => false,
+    withLock: async (_id, fn) => fn(),
+    close: createIdleReleaseRuntimeClose(maker, suppression.withSuppressed),
+    now: () => 0, released, warn: log.warn,
+  });
+  try {
+    await watcher.scanNow();
+    requested = true;
+    notify();
+    await scanSettled();
+    await watcher.scanNow();
+    expect(maker.getSession('task')).toBe(session);
+
+    db.exec("UPDATE session_goals SET status = 'complete'");
+    await watcher.scanNow();
+    expect(released).toHaveBeenCalledExactlyOnceWith('task', 0, { trigger: 'engine-request' });
+    expect(maker.getSession('task')).toBeUndefined();
+    expect(maker.getSessionCloseReason(session)).toBe('runtime-refresh');
+    expect(storage.delete).not.toHaveBeenCalled();
+    expect(rows.get('task')?.sdkSessionId).toBe('acp-session');
+  } finally {
+    watcher.stop();
+    await maker.shutdown();
+    db.close();
   }
 });
 
