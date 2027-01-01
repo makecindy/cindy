@@ -291,4 +291,75 @@ describe('worktreeStore', () => {
     }
     expect(store.get(previous.sessionId)).toEqual(change === 'unchanged' ? null : current);
   });
+
+  it('relocates current-owner worktree paths while preserving foreign-owner entries and rejecting foreign-owner destination collisions', async () => {
+    const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    const oldBase = path.join(profile, 'owners', 'owner-a', 'bots', 'bot-1', 'workspace');
+    const nextBase = path.join(profile, 'Projects', 'Aria');
+
+    commitVolatileAppSession('cloud', 'owner-b', true);
+    const foreign: WorktreeMeta = {
+      sessionId: 'foreign-session',
+      name: 'wt-1',
+      path: path.join(nextBase, '.cindy-worktrees', 'wt-collide'),
+      baseRepo: nextBase,
+      branch: 'cindy/foreign',
+      sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+    };
+    const foreignUnderOld: WorktreeMeta = {
+      sessionId: 'foreign-under-old',
+      name: 'wt-foreign',
+      path: path.join(oldBase, '.cindy-worktrees', 'wt-foreign'),
+      baseRepo: oldBase,
+      branch: 'cindy/foreign-old',
+      sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+    };
+    await store.set(foreign.sessionId, foreign, undefined, { syncDb: false });
+    await store.set(foreignUnderOld.sessionId, foreignUnderOld, undefined, { syncDb: false });
+
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    const mine: WorktreeMeta = {
+      sessionId: 'own-session',
+      name: 'wt-own',
+      path: path.join(oldBase, '.cindy-worktrees', 'wt-own'),
+      baseRepo: oldBase,
+      quarantinePath: path.join(oldBase, '.cindy-worktrees', '.quarantine-own'),
+      branch: 'cindy/own',
+      sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+    };
+    await store.set(mine.sessionId, mine, undefined, { syncDb: false });
+
+    const moved = await store.relocatePaths([oldBase], nextBase);
+    expect(moved.updatedCount).toBe(1);
+    expect(store.get('own-session')?.baseRepo).toBe(nextBase);
+    expect(store.get('own-session')?.path).toBe(path.join(nextBase, '.cindy-worktrees', 'wt-own'));
+    expect(store.get('own-session')?.quarantinePath).toBe(
+      path.join(nextBase, '.cindy-worktrees', '.quarantine-own'),
+    );
+    expect(store.get('foreign-under-old')?.path).toBe(foreignUnderOld.path);
+
+    const colliding: WorktreeMeta = {
+      sessionId: 'own-colliding',
+      name: 'wt-collide',
+      path: path.join(oldBase, '.cindy-worktrees', 'wt-collide'),
+      baseRepo: oldBase,
+      branch: 'cindy/collide',
+      sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+    };
+    await store.set(colliding.sessionId, colliding, undefined, { syncDb: false });
+
+    expect(() => store.assertNoRelocationConflicts([oldBase], nextBase)).toThrow(
+      'RETAINED_WORKTREE_REGISTRY_CONFLICT',
+    );
+    await expect(store.relocatePaths([oldBase], nextBase)).rejects.toThrow(
+      'RETAINED_WORKTREE_REGISTRY_CONFLICT',
+    );
+    expect(store.get('own-colliding')?.path).toBe(colliding.path);
+    expect(store.get('foreign-session')?.path).toBe(foreign.path);
+  });
 });
