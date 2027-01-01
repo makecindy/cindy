@@ -6,6 +6,7 @@ vi.mock('@/lib/userPromptStore', () => ({
   getUserPromptSnapshot: () => ({ status: 'ready', value: fixture.value, revision: 'r1', acceptsLegacy: fixture.acceptsLegacy }),
   ensureUserPromptReady: fixture.ready,
   importPortableUserPrompt: fixture.importPrompt,
+  getUserPromptRevision: () => undefined,
 }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner-a', generation: 1 }), isDataOwnerGenerationCurrent: () => true }));
 import { applyPortableRendererPrefs, diffPortableRendererPrefs, readPortableRendererPrefs } from '../rendererPrefs';

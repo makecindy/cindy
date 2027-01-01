@@ -19,7 +19,7 @@ vi.mock('@/lib/sessionService', () => ({
   touchUserSend: vi.fn(async () => ({})),
 }));
 vi.mock('@/lib/sessionsBus', () => ({ emitPatch: vi.fn() }));
-vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '' }));
+vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '', getUserPromptRevision: () => undefined }));
 vi.mock('@/lib/imageRef', () => ({
   parseUserContent: vi.fn((text: string) => ({ text, images: [], files: [] })),
   stringifyUserContent: vi.fn((text: string) => text),

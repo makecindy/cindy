@@ -26,7 +26,7 @@ vi.mock('@/features/device-link/mirrorCacheClient', async (importOriginal) => ({
   readCachedMessages: vi.fn(async () => []),
   clearCachedMessages: vi.fn(),
 }));
-vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '' }));
+vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '', getUserPromptRevision: () => undefined }));
 vi.mock('@/lib/imageRef', () => ({
   parseUserContent: vi.fn((content: string) => ({ text: content, images: [], files: [] })),
   stringifyUserContent: vi.fn((text: string) => text),

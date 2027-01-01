@@ -29,6 +29,7 @@ vi.mock('@/lib/sessionsBus', () => ({
 
 vi.mock('@/lib/userPromptStore', () => ({
   getUserPrompt: () => '',
+  getUserPromptRevision: () => undefined,
 }));
 
 vi.mock('@/lib/memorySettingsStore', () => ({

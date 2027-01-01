@@ -49,6 +49,7 @@ vi.mock('@/lib/sessionsBus', () => ({
 
 vi.mock('@/lib/userPromptStore', () => ({
   getUserPrompt: () => 'test user prompt',
+  getUserPromptRevision: () => undefined,
 }));
 
 vi.mock('@/lib/memorySettingsStore', () => ({

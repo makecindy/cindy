@@ -21,6 +21,7 @@ vi.mock('@/lib/makerTransport', () => ({
 
 vi.mock('@/lib/userPromptStore', () => ({
   getUserPrompt: () => '',
+  getUserPromptRevision: () => undefined,
 }));
 
 vi.mock('@/lib/imageRef', () => ({
