@@ -1378,7 +1378,7 @@ describe('production session recovery callbacks', () => {
       maker: { input: { resume: refuse, steer: refuse, clearError: refuse, retryLastError: refuse } }, messages: [], moveQueuedInput: refuse,
       outboxConnectionDispatchBlocked: false, prepareMobileQueuedSessionReferencesForSteer: async (item: unknown) => item,
       queueAvailabilityReason: null, queueBusy: false, remoteSessionStore, sessionId: 's-queue',
-      sessionStopRequests: { cancel: vi.fn(), track: (_target: unknown, run: () => unknown) => run() }, setError, setQueueBusy: vi.fn(), setQueueSelectedClientId: vi.fn(),
+      sessionStopRequests: { cancel: vi.fn(), arriving: () => [], begin: vi.fn(), track: async (_target: unknown, run: () => unknown) => run() }, setError, setQueueBusy: vi.fn(), setQueueSelectedClientId: vi.fn(),
       setRetryHiddenTailClientId: vi.fn(), showTransientNotice: vi.fn(), t: (key: string) => key,
       trackSessionStart: (_id: string, _clientId: string, run: () => unknown) => run(),
     };

@@ -997,6 +997,8 @@ interface LocalEnqueue {
 
 const localEnqueuesInFlight = new Map<string, Set<LocalEnqueue>>();
 
+const queueResumeCounts = new Map<string, number>();
+
 interface RemoteOptimisticSendRecord {
   queued: QueuedMessage;
   recoverySequence: number;
@@ -2089,8 +2091,14 @@ function markRemoteOptimisticSendAccepted(
   onAccepted?.();
   const stopOpts = record.stopOnArrival;
   record.stopOnArrival = undefined;
+  const resumesAtAcceptance = queueResumeCounts.get(sessionId) ?? 0;
   if (stopOpts) queueMicrotask(() => {
-    if (isDataOwnerGenerationCurrent(record.dataOwner)) stopArrivedSend(sessionId, clientId, stopOpts);
+    if (
+      isDataOwnerGenerationCurrent(record.dataOwner) &&
+      (queueResumeCounts.get(sessionId) ?? 0) === resumesAtAcceptance
+    ) {
+      stopArrivedSend(sessionId, clientId, stopOpts);
+    }
   });
 }
 
@@ -17220,6 +17228,9 @@ function resumeQueue(sessionId: string): void {
   resumed
     .finally(() => settleLocalEnqueue(sessionId, pendingResume))
     .then(({ projection }) => {
+      if (!isQueueEffectivelyPaused(projection)) {
+        queueResumeCounts.set(sessionId, (queueResumeCounts.get(sessionId) ?? 0) + 1);
+      }
       if (
         pendingResume.stopOnArrival && !isQueueEffectivelyPaused(projection) &&
         isDataOwnerGenerationCurrent(resumeDataOwner)

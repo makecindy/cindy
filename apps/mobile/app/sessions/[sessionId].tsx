@@ -10122,14 +10122,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const dismissTransientNotice = useCallback(() => setTransientNotice(null), []);
 
   const resumeQueue = () => {
-    sessionStopRequests.cancel({ deviceId, sessionId });
+    const stopTarget = { deviceId, sessionId };
+    const stoppedArrivals = sessionStopRequests.arriving()
+      .find(({ target }) => target.deviceId === deviceId && target.sessionId === sessionId)?.clientIds ?? [];
+    sessionStopRequests.cancel(stopTarget);
     const before = remoteSessionStore.getInputProjection(sessionId);
     const next = before.queueHoldPerMessage
       ? before.pendingQueue.find((item) => item.held !== true) : before.pendingQueue[0];
     const resume = () => maker.input.resume(sessionId, { resumeExecution: true });
     void runOptimisticQueueAction({
       ...resumedQueue(before),
-      action: () => sessionStopRequests.track({ deviceId, sessionId }, () => next ? trackSessionStart(sessionId, next.clientId, resume, isInputHeldByHost) : resume()),
+      action: () => sessionStopRequests.track(stopTarget, () => next ? trackSessionStart(sessionId, next.clientId, resume, isInputHeldByHost) : resume()).catch((error) => {
+        if (stoppedArrivals.length > 0) sessionStopRequests.begin(stopTarget, stoppedArrivals);
+        throw error;
+      }),
     });
   };
 
@@ -10837,7 +10843,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     invalidateHistoryRecoveryNavigation();
     const queued = buildQueuedTextMessage(currentSession, CONTINUE_AFTER_ERROR_PROMPT);
     queued.createOpts = { ...queued.createOpts, planMode: false };
-    void clearFailureWhile(() => maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() }));
+    void clearFailureWhile(() => sessionStopRequests.track({ deviceId, sessionId }, () => trackSessionStart(
+      sessionId,
+      queued.clientId,
+      () => maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() }),
+      isInputHeldByHost,
+    )));
   };
 
   const clearQueueError = () => {
