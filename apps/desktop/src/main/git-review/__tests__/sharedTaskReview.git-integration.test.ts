@@ -101,6 +101,28 @@ it('leaves kept places out of the review a guest sees and keeps the owner view c
   expect(JSON.stringify(seen)).not.toContain('synthetic-');
 });
 
+it('refuses a guest who picks another repository of the folder, with the same general message', async () => {
+  const beta = path.join(home, 'work', 'beta');
+  for (const name of ['alpha', 'beta']) {
+    await put(`work/${name}/readme.md`, 'one\n');
+    await runGit(['init', '-q'], { cwd: path.join(home, 'work', name) });
+  }
+  await fs.rename(path.join(home, '.ssh'), path.join(beta, 'keys'));
+  await fs.symlink(path.join(beta, 'keys'), path.join(home, '.ssh'), 'junction');
+  const reads = [['get', {}], ['file-diff', { source: 'unstaged', path: 'keys/config' }], ['file-diff', { source: 'unstaged', path: 'readme.md' }]] as const;
+
+  session.workingDir = beta;
+  expect((await review<ReviewData>('get', {})).status!.files.map(file => file.path).sort()).toEqual(['keys/config', 'readme.md']);
+  expect((await review<ReviewData>('get', {}, guest)).status!.files.map(file => file.path)).toEqual(['readme.md']);
+  expect((await review<ReviewFileDiffData>(...reads[1], guest)).diff).toBeNull();
+
+  session.workingDir = path.join(home, 'work');
+  for (const [op, more] of reads) {
+    await expect(reviewReply(op, { ...more, repoPath: 'beta' }, guest)).rejects.toThrow(/^\[PRECONDITION_FAILED\] Git review could not be read$/);
+    await expect(reviewReply(op, { ...more, repoPath: 'beta' })).rejects.toThrow('Repository selection is unavailable for remote or shared task review');
+  }
+});
+
 it('keeps every change of a managed workspace visible wherever the last edit was', async () => {
   const workspace = path.join(appData, 'CindyGlobal', 'dialogues', '2026-12-27', 'task');
   const inside = (name: string) => path.relative(home, path.join(workspace, name));

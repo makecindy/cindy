@@ -221,6 +221,7 @@ function setupHarness(
 
   return { caseDir, home: suiteHome, appData, profileDir, ownerOrigin, guestOrigin, invoke, reply,
     failWorktreeLookup: (message: string) => { worktreeFailure = message; },
+    setWorkingDir: (dir: string) => { sql.prepare('UPDATE sessions SET working_dir = ?, project_dir = ? WHERE id = ?').run(dir, dir, 'task'); },
     setWorktreePath: (dir: string) => { sql.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(dir, 'task'); } };
 }
 
@@ -1337,6 +1338,34 @@ function fieldsContaining(value: unknown, needle: string, at = ''): string[] {
 }
 
 const LOCAL_SCOPE_FIELDS = ['workdir', 'worktreePath', 'workingDir', 'repoRoot', 'resolutionChain[].path'];
+
+test('a guest who picks another repository of the folder is refused with the same general message', async (t) => {
+  let beta = '';
+  const f = setupHarness(t, ({ caseDir, home }) => {
+    const folder = path.join(caseDir, 'two-repositories');
+    beta = path.join(folder, 'beta');
+    for (const repo of [path.join(folder, 'alpha'), beta]) {
+      initRepo(repo);
+      writeFile(path.join(repo, 'readme.md'), 'one\n');
+    }
+    writeFile(path.join(beta, 'keys', 'config'), 'Host synthetic\n');
+    fs.symlinkSync(path.join(beta, 'keys'), path.join(home, '.ssh'), 'junction');
+    return { workingDir: folder, projectDir: folder };
+  });
+  const reads = [['get', {}], ['file-diff', { source: 'unstaged', path: 'keys/config' }], ['file-diff', { source: 'unstaged', path: 'readme.md' }]] as const;
+  for (const [op, more] of reads) {
+    const payload = { sessionId: 'task', ...more, repoPath: 'beta' };
+    await assert.rejects(f.reply(op, payload, f.guestOrigin), { message: '[PRECONDITION_FAILED] Git review could not be read' });
+    await assert.rejects(f.reply(op, payload, f.ownerOrigin),
+      { message: '[PRECONDITION_FAILED] Repository selection is unavailable for remote or shared task review' });
+  }
+
+  f.setWorkingDir(beta);
+  const listed = async (origin: DeviceLinkInvokeContext) =>
+    (await f.invoke<ReviewData>('get', { sessionId: 'task' }, origin)).status?.files.map(file => file.path).sort();
+  assert.deepEqual(await listed(f.ownerOrigin), ['keys/config', 'readme.md']);
+  assert.deepEqual(await listed(f.guestOrigin), ['readme.md']);
+});
 
 test('guest review results keep only the scope fields the guest page needs while owner results are unchanged', async (t) => {
   const f = setupHarness(t, ({ caseDir }) => {
