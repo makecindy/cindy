@@ -8657,7 +8657,8 @@ describe('on-demand official project runner', () => {
     });
     try {
       querySession(true);
-      await persistedQuery();
+      const row = await persistedQuery();
+      vi.mocked(getSessionRowSnapshotStrict).mockResolvedValue(row);
       fakeMaker.createSession.mockImplementationOnce(async () => ({
         ...makeFakeSession('sess-new'),
         workDir: 'D:/repo/.cindy-worktrees/feature',
@@ -8738,7 +8739,7 @@ describe('on-demand official project runner', () => {
       projectAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup });
       h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
         fakeMaker.getSession.mockReturnValue(switchedLive);
-        vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValueOnce({
+        vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValue({
           status: 'active',
           workingDir: 'D:/dialogue/2026-01-01/sess-new',
           workspaceKind: 'project',
@@ -8806,6 +8807,53 @@ describe('on-demand official project runner', () => {
       expect(closeSessionIfCurrent).not.toHaveBeenCalled();
       expect(conflictCleanup).toHaveBeenCalledTimes(1);
       expect(set).not.toHaveBeenCalled();
+
+      fakeMaker.getSession.mockReturnValue(undefined);
+      closeSessionIfCurrent.mockClear();
+      set.mockClear();
+      const postCloseAccess = access();
+      const postCloseCleanup = vi.fn(async () => {});
+      const postCloseLive = {
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/dialogue/2026-01-01/sess-new',
+        imProjectQuery: undefined,
+      };
+      postCloseAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup: postCloseCleanup });
+      h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+        fakeMaker.getSession.mockReturnValue(postCloseLive);
+        vi.mocked(getSessionRowSnapshotStrict)
+          .mockReset()
+          .mockResolvedValueOnce({
+            status: 'active',
+            workingDir: 'D:/dialogue/2026-01-01/sess-new',
+            workspaceKind: 'project',
+            projectDir: 'D:/repo',
+            title: null,
+            userSendAt: null,
+            permissionMode: 'bypassPermissions',
+            providerId: null,
+          })
+          .mockResolvedValueOnce({
+            status: 'active',
+            workingDir: null,
+            workspaceKind: 'project',
+            projectDir: 'D:/repo',
+            title: null,
+            userSendAt: null,
+            permissionMode: 'bypassPermissions',
+            providerId: null,
+          });
+        return () => {};
+      });
+      closeSessionIfCurrent.mockResolvedValueOnce('closed');
+      querySession(true);
+      await persistedQuery('bypassPermissions');
+      await expect(createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: postCloseAccess.root, projectAccess: postCloseAccess })))
+        .rejects.toThrow();
+      expect(closeSessionIfCurrent).toHaveBeenCalledTimes(1);
+      expect(postCloseCleanup).toHaveBeenCalledTimes(1);
+      expect(set).not.toHaveBeenCalled();
+      expect(postCloseAccess.activated).not.toHaveBeenCalled();
     } finally {
       delete (fakeMaker as unknown as { closeSessionIfCurrent?: unknown }).closeSessionIfCurrent;
       fakeMaker.getSession.mockReturnValue(undefined);

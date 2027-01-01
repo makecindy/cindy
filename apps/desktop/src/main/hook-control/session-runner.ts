@@ -1385,34 +1385,40 @@ export function createMakerHookSessionRunner(
               await prepared.cleanup().catch(() => undefined);
               return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
             }
-            let refreshedRow: Awaited<ReturnType<typeof getSessionRowSnapshotStrict>> = null;
-            if (!req.isNew) {
+            const readAndValidatePreparedRow = async (stage: string) => {
+              let row: Awaited<ReturnType<typeof getSessionRowSnapshotStrict>> = null;
               try {
-                refreshedRow = await getSessionRowSnapshotStrict(req.sessionId);
+                row = await getSessionRowSnapshotStrict(req.sessionId);
               } catch (readError) {
                 log.warn(
-                  `Failed to re-read session row after worktree preparation (sessionId=${req.sessionId}): ${describeErrorChain(readError)}`,
+                  `Failed to re-read session row after ${stage} (sessionId=${req.sessionId}): ${describeErrorChain(readError)}`,
                 );
                 throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'), { cause: readError });
               }
+              check();
+              if (
+                !row ||
+                row.status !== 'active' ||
+                row.worktreePath ||
+                row.remoteHostId ||
+                !row.workingDir ||
+                !workingDirEquals(row.workingDir, workingDir) ||
+                !workingDirEquals(queryRoot(req.sessionId, row) ?? row.workingDir, access.root)
+              ) {
+                throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
+              }
+              return row;
+            };
+            let refreshedRow: Awaited<ReturnType<typeof getSessionRowSnapshotStrict>> = null;
+            if (!req.isNew) {
+              refreshedRow = await readAndValidatePreparedRow('worktree preparation');
+            } else {
+              check();
             }
-            check();
-            if (
-              !req.isNew &&
-              (!refreshedRow ||
-                refreshedRow.status !== 'active' ||
-                refreshedRow.worktreePath ||
-                refreshedRow.remoteHostId ||
-                !refreshedRow.workingDir ||
-                !workingDirEquals(refreshedRow.workingDir, workingDir) ||
-                !workingDirEquals(queryRoot(req.sessionId, refreshedRow) ?? refreshedRow.workingDir, access.root))
-            ) {
-              throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
-            }
-            const nextAgentKind = refreshedRow?.agentKind
+            let nextAgentKind = refreshedRow?.agentKind
               ? dbToMakerEngineKind(refreshedRow.agentKind)
               : effectiveAgentKind;
-            const nextAgentDeviceId = refreshedRow?.agentDeviceId !== undefined
+            let nextAgentDeviceId = refreshedRow?.agentDeviceId !== undefined
               ? (refreshedRow.agentDeviceId ?? null)
               : agentDeviceId;
             const liveAfterPrepare = maker.getSession(req.sessionId);
@@ -1432,18 +1438,16 @@ export function createMakerHookSessionRunner(
               closedLiveAfterPrepare = true;
               check();
             }
+            if (closedLiveAfterPrepare && !req.isNew) {
+              refreshedRow = await readAndValidatePreparedRow('closing live session');
+              nextAgentKind = refreshedRow.agentKind
+                ? dbToMakerEngineKind(refreshedRow.agentKind)
+                : effectiveAgentKind;
+              nextAgentDeviceId = refreshedRow.agentDeviceId !== undefined
+                ? (refreshedRow.agentDeviceId ?? null)
+                : agentDeviceId;
+            }
             if (checkoutForGroup) {
-              if (closedLiveAfterPrepare && !req.isNew) {
-                try {
-                  refreshedRow = await getSessionRowSnapshotStrict(req.sessionId);
-                } catch (readError) {
-                  log.warn(
-                    `Failed to re-read session row after closing live session (sessionId=${req.sessionId}): ${describeErrorChain(readError)}`,
-                  );
-                  throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'), { cause: readError });
-                }
-                check();
-              }
               if (!hasGroupProjectAccess() || (!req.isNew && (refreshedRow?.permissionMode !== 'bypassPermissions' || refreshedRow.planModeEnabled))) {
                 throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
               }
