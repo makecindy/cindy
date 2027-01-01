@@ -295,4 +295,69 @@ describe('promoteBotWorkspaceToProject git worktree repair', () => {
     const relocated = await readRecycleRecordById(newId);
     expect(relocated?.directoryIdentity).toBe(copiedIdentity);
   });
+
+  it('preserves snapshot.ref for paused snapshotted records with losslessVerify.lfsTree so LFS recovery objects remain reachable', async () => {
+    const prevUserData = getUserDataDir();
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-lfs-git-'));
+    const profileDir = path.join(root, 'profile');
+    const ownerRoot = path.join(profileDir, 'owners', 'owner-1');
+    const projectsRoot = path.join(root, 'Projects');
+    await fs.mkdir(profileDir, { recursive: true });
+    configureUserDataDir(profileDir);
+    commitVolatileAppSession('cloud', 'owner-1', true);
+    worktreeStore._setStoreForTests(null);
+    onTestFinished(async () => {
+      worktreeStore._setStoreForTests(null);
+      configureUserDataDir(prevUserData);
+      await fs.rm(root, { recursive: true, force: true });
+    });
+
+    const workspace = teammateWorkspaceDir(ownerRoot, 'bot-lfs');
+    const wtDir = await initRepoWithWorktree(workspace, 'wt-lfs', 'cindy/lfs');
+    const headCommit = await runGit(workspace, ['rev-parse', 'HEAD']);
+    const headTree = await runGit(workspace, ['rev-parse', 'HEAD^{tree}']);
+    const baseRecord = await newRecycleRecord({
+      sessionId: 'sess-lfs',
+      name: 'wt-lfs',
+      path: wtDir,
+      baseRepo: workspace,
+      branch: 'cindy/lfs',
+      sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+      ownerStamp: { dataOwnerId: 'owner-1' },
+    });
+    const oldRef = `refs/cindy/worktree-recovery/${baseRecord.id}/22222222-2222-4222-8222-222222222222`;
+    await runGit(workspace, ['update-ref', oldRef, headCommit]);
+    await writeRecycleRecord({
+      ...baseRecord,
+      phase: 'snapshotted',
+      retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+      losslessVerify: { preserveBranch: true, lfsTree: headTree },
+      snapshot: {
+        head: headCommit,
+        headRef: 'refs/heads/cindy/lfs',
+        tree: headTree,
+        indexTree: headTree,
+        commit: headCommit,
+        ref: oldRef,
+        indexHash: '0'.repeat(40),
+      },
+    });
+
+    const promoted = await promoteBotWorkspaceToProject({
+      ownerRoot,
+      botId: 'bot-lfs',
+      displayName: 'LFS Companion',
+      assertCurrent: () => {},
+      projectCreationRoot: async () => projectsRoot,
+    });
+    expect(promoted.retainedProjectDir).toBeTruthy();
+    const targetDir = promoted.retainedProjectDir!;
+    const nextWt = path.join(targetDir, '.cindy-worktrees', 'wt-lfs');
+    const newId = worktreeResourceId(await physicalWorktreeKey(nextWt));
+    const relocated = await readRecycleRecordById(newId);
+    expect(relocated?.snapshot?.ref).toBe(oldRef);
+    expect(relocated?.losslessVerify?.lfsTree).toBe(headTree);
+    expect(await runGit(targetDir, ['rev-parse', '--verify', oldRef])).toBe(headCommit);
+  });
 });

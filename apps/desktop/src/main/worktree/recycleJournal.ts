@@ -774,7 +774,11 @@ export async function assertRecycleRecordsRelocatable(
                 latest.discardedSnapshot.commit,
               );
             }
-          } else if (latest.phase === 'snapshotted' && latest.snapshot.ref.startsWith(oldPinPrefix)) {
+          } else if (
+            latest.phase === 'snapshotted' &&
+            !latest.losslessVerify?.lfsTree &&
+            latest.snapshot.ref.startsWith(oldPinPrefix)
+          ) {
             await gitRefExistsAtCommit(latest.meta.baseRepo, latest.snapshot.ref, latest.snapshot.commit);
           }
         }
@@ -919,6 +923,7 @@ export async function relocateRecycleRecords(
           newId !== oldId &&
           !hadRestoredHeadPin &&
           latest.phase === 'snapshotted' &&
+          !latest.losslessVerify?.lfsTree &&
           Boolean(latest.snapshot?.ref.startsWith(oldPinPrefix));
         let nextSnapshot = latest.snapshot;
         let nextDiscardedSnapshot = latest.discardedSnapshot;
