@@ -1,5 +1,5 @@
 import { openControllerLink } from './controllerLink';
-import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJIS, parseHostProjectAliasesSnapshot,
+import { HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED, resolveProjectNotificationsMuted, PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJIS, parseHostProjectAliasesSnapshot,
   taskTagNameKey, zhTagNames, enTagNames, readOrcaCollabPolicy, isTeammateProjectPath, projectAliasComparisonKey, resolveProjectIcon, resolveProjectDirectories, parseProjectDirectories, validProjectIcon,
   buildTaskDeepLink, SHARED_TASK_HOST_CHANNEL, patchSessionWithDeleteTarget, buildSharedTaskInvitationLink, deviceLinkApiBaseUrl, isSharedTaskPeer,
   parseOrcaWorkerRoles, sessionPrUrl, parseSessionPrUrl, prNumberLabel, groupUsageCostRows, normalizeUsageCostRows, createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH,
@@ -338,18 +338,22 @@ export class TaskActions extends TaskInputActions {
   async project() {
     const path = this.row.workspaceKind === 'dialogue' ? '' : homeTask(this.row).project;
     this.projectEditor = new ProjectSettings(path, this.row.remoteHostId, this.ws.session?.id,
-      (ch, args) => this.call(ch, args), async key => {
+      (ch, args) => this.call(ch, args), async (key, snapshot, changedMark) => {
+        this.guard();
+        const home = this.ws.home;
+        const peer = home?.peers?.get(this.host);
+        if (peer) await home.applyProjectSnapshot(peer, snapshot);
+        if (!changedMark) return;
         const mark = await projectMark((ch,args) => this.call(ch,args),key,this.ws.session.id,projectDirectoryName(path));
         this.guard();
         this.ws.show({ taskMark:mark });
-        this.ws.home?.peers?.get(this.host)?.refreshProjects?.();
       });
     return this.projectEditor.project();
   }
-  async saveProject(name, icon, directories) {
+  async saveProject(name, icon, directories, notificationsMuted) {
     this.guard();
     if (!this.projectEditor) throw unavailable();
-    return this.projectEditor.saveProject(name, icon, directories);
+    return this.projectEditor.saveProject(name, icon, directories, notificationsMuted);
   }
   async modes() {
     const caps = await this.capabilities();
@@ -659,6 +663,10 @@ export class TaskActions extends TaskInputActions {
   }
 }
 
+export function supportsProjectMute(snap) {
+  return snap?.settingsSupported === true && snap.settingsVersion >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
+}
+
 export class ProjectSettings {
   constructor(path, remote, owner, call, changed) {
     this.path = path;
@@ -676,23 +684,39 @@ export class ProjectSettings {
     const name = snap.aliases.find(row => projectAliasComparisonKey(row.projectKey, snap.platform) === comparison)?.alias || '';
     const icon = resolveProjectIcon(snap,key) || '';
     const directories = resolveProjectDirectories(snap,key) || [];
-    this.projectInfo = { key, snap, name, icon, directories };
-    return { name, icon, defaultName:project.split(/[\\/]/).filter(Boolean).pop() || project, directories,
+    const notificationsMuted = resolveProjectNotificationsMuted(snap, key);
+    this.projectInfo = { key, snap, name, icon, directories, notificationsMuted };
+    return { name, icon, notificationsMuted, allowMute: supportsProjectMute(snap), defaultName:project.split(/[\\/]/).filter(Boolean).pop() || project, directories,
       icons:PROJECT_EMOJIS, allowDirectories:(snap.settingsVersion || 0) >= 2, allowAddDirectory:(snap.settingsVersion || 0) >= 6 };
   }
-  async saveProject(name, icon, directories) {
+  async setNotificationsMuted(muted) {
+    const profile = await this.project();
+    if (!profile.allowMute) throw unavailable();
+    if (profile.notificationsMuted === muted) return this.changed(this.key, this.projectInfo.snap, false);
+    await this.saveProject(profile.name, profile.icon, profile.directories, muted);
+  }
+  async saveProject(name, icon, directories, notificationsMuted) {
     const info = this.projectInfo;
     if (!info || (icon && icon !== info.icon && !validProjectIcon(icon))) throw unavailable();
     const value = {};
     if (name.trim() !== info.name) value.name = name.trim();
     if (icon !== info.icon) value.icon = icon || null;
+    if (notificationsMuted !== undefined && notificationsMuted !== info.notificationsMuted) {
+      if (typeof notificationsMuted !== 'boolean' || !supportsProjectMute(info.snap)) throw unavailable();
+      value.notificationsMuted = notificationsMuted;
+    }
     if (JSON.stringify(info.directories) !== JSON.stringify(directories)) {
       if ((info.snap.settingsVersion || 0) < 6 && directories.some(d => !info.directories.some(old => old.path === d.path))) throw unavailable();
       value.directories = parseProjectDirectories(directories);
       if (!value.directories) throw unavailable();
     }
     if (!Object.keys(value).length) return;
-    await this.call(PROJECT_SETTINGS_SET_CHANNEL, [{ projectKey:info.key, field:'profile', value, ...info.snap.ownerStamp }]);
-    await this.changed(info.key);
+    const saved = await this.call(PROJECT_SETTINGS_SET_CHANNEL, [{ projectKey:info.key, field:'profile', value, ...info.snap.ownerStamp }]);
+    const snapshot = parseHostProjectAliasesSnapshot(saved) ||
+      parseHostProjectAliasesSnapshot(await this.call(PROJECT_ALIASES_GET_CHANNEL, []));
+    if (snapshot?.ownerStamp?.dataOwnerId !== this.owner || snapshot.ownerStamp.ownerGeneration !== info.snap.ownerStamp.ownerGeneration ||
+        (value.notificationsMuted !== undefined && (!supportsProjectMute(snapshot) ||
+          resolveProjectNotificationsMuted(snapshot, info.key) !== value.notificationsMuted))) throw unavailable();
+    await this.changed(info.key, snapshot, 'icon' in value || 'name' in value);
   }
 }

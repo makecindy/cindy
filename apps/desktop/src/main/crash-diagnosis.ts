@@ -10,6 +10,8 @@ import { isFatalCrashReason } from './log-upload/crashTriggers';
 import { consumeLatchedStartupInterruptedResumeMarkerForRenderer } from './maker-host/startupInterruptedResume.js';
 
 const WINDOW_PROCESS_KILLED_SHUTDOWN_REASON = 'render-process-gone:killed';
+const RENDERER_CRASHED_SHUTDOWN_REASON = 'render-process-gone:crashed';
+const RENDERER_OOM_SHUTDOWN_REASON = 'render-process-gone:oom';
 
 function latestReport(rows: readonly PreviousRunReport[]): PreviousRunReport | undefined {
   let latest: PreviousRunReport | undefined;
@@ -26,9 +28,11 @@ function latestReport(rows: readonly PreviousRunReport[]): PreviousRunReport | u
 }
 
 function classifyCause(rows: readonly PreviousRunReport[]): CrashDiagnosisCause | undefined {
-  return latestReport(rows)?.marker?.shutdownReason === WINDOW_PROCESS_KILLED_SHUTDOWN_REASON
-    ? 'window-process-killed'
-    : undefined;
+  const reason = latestReport(rows)?.marker?.shutdownReason;
+  if (reason === WINDOW_PROCESS_KILLED_SHUTDOWN_REASON) return 'window-process-killed';
+  if (reason === RENDERER_CRASHED_SHUTDOWN_REASON) return 'renderer-crashed';
+  if (reason === RENDERER_OOM_SHUTDOWN_REASON) return 'renderer-oom';
+  return undefined;
 }
 
 export function createCrashDiagnosisService(deps: {
@@ -79,15 +83,15 @@ export function createCrashDiagnosisService(deps: {
           const nearby = result.records.filter((r) =>
             Date.parse(r.ts) < deps.currentRunStartedAt && distance(r.ts) <= 5 * 60_000,
           ).sort((a, b) => distance(a.ts) - distance(b.ts));
-          const lines: string[] = [];
+          const selected: { time: number; line: string }[] = [];
           let size = 0;
           for (const record of nearby.slice(0, 100)) {
             const line = JSON.stringify(record);
             if (size + line.length + 1 > 16_000) break;
-            lines.push(line);
+            selected.push({ time: Date.parse(record.ts), line });
             size += line.length + 1;
           }
-          const logs = lines.join('\n');
+          const logs = selected.sort((a, b) => a.time - b.time).map(({ line }) => line).join('\n');
           return { ...info, logs, logsUnavailable: !logs };
         } catch {
           return { ...info, logs: '', logsUnavailable: true };
@@ -98,7 +102,7 @@ export function createCrashDiagnosisService(deps: {
   };
 }
 
-export function initCrashDiagnosisService(): void {
+export function initCrashDiagnosisService(hostClientMode = false): void {
   const service = createCrashDiagnosisService({
     reports: getPreviousRunReports,
     collect: collectLogsFromDisk,
@@ -118,6 +122,6 @@ export function initCrashDiagnosisService(): void {
   });
   ipcMain.handle('startup:consume-resume-interrupted-tasks', (event) => {
     assertTrustedAppRendererEvent(event);
-    return consumeLatchedStartupInterruptedResumeMarkerForRenderer(app.getPath('userData'));
+    return !hostClientMode && consumeLatchedStartupInterruptedResumeMarkerForRenderer(app.getPath('userData'));
   });
 }

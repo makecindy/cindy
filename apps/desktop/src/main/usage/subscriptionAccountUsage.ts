@@ -2,10 +2,10 @@ import { captureScheduledBillingRecovery } from '../scheduler-host/billingHolds.
 import { addProviderSecretsClearedListener } from '../secrets/providerSecretStore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { subscriptionAccountKind } from '../maker-host/subscription-account-auth.js';
-import { getGrokAccessToken, grokAccountIdentity, hasGrokOAuthLogin } from '../maker-host/grok-oauth-login.desktop.js';
+import { getGrokAccessToken, getGrokOAuthCredentialGeneration, grokAccountIdentity, hasGrokOAuthLogin, isGrokRenewalPending } from '../maker-host/grok-oauth-login.desktop.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
-import { createXaiSubscriptionUsageReader } from './xaiSubscriptionUsageRefresh.js';
+import { createXaiSubscriptionUsageReader, readXaiUsageCredentials } from './xaiSubscriptionUsageRefresh.js';
 import {
   fetchXaiSubscriptionUsageSnapshot,
   XaiSubscriptionUsageRateLimitedError,
@@ -56,12 +56,14 @@ function createReader(providerId: string) {
   const persistKey = () => usagePersistenceKey('xai-account', [providerId, grokAccountIdentity(providerId) ?? null]);
   let snapshot: Snapshot | null = null;
   let hydrated = false;
+  let cachedIdentity: string | undefined;
   let recordSeq = 0;
   const record = async (value: Snapshot | null) => {
     if (!current()) return;
     recordSeq += 1;
     snapshot = value;
     hydrated = true;
+    cachedIdentity = value === null ? undefined : grokAccountIdentity(providerId);
     if (value && 'creditUsagePercent' in value) {
       observeXaiCapacityQuota(providerId, value, value.updatedAt ?? Date.now());
     } else if (value === null) {
@@ -79,10 +81,14 @@ function createReader(providerId: string) {
   return createXaiSubscriptionUsageReader({
     captureBillingRecovery: () => captureScheduledBillingRecovery(providerId),
     ...common,
-    readCredentials: async () => {
+    hasCredentials: () => current() && hasGrokOAuthLogin(providerId),
+    loginGeneration: () => current() ? getGrokOAuthCredentialGeneration(providerId) : null,
+    readCredentials: async (options) => {
       if (!current() || !hasGrokOAuthLogin(providerId)) return null;
-      const accessToken = await getGrokAccessToken(providerId);
-      return current() ? { accessToken } : null;
+      const credentials = await readXaiUsageCredentials(
+        { getGrokAccessToken, getGrokOAuthCredentialGeneration, isGrokRenewalPending }, providerId, options,
+      );
+      return current() ? credentials : null;
     },
     fetchSnapshot: (credentials) =>
       isProviderRouteMutationInProgress(providerId)
@@ -93,16 +99,23 @@ function createReader(providerId: string) {
           }),
     readCachedSnapshot: async () => {
       if (!current()) return null;
+      const identity = grokAccountIdentity(providerId);
+      if (cachedIdentity !== undefined && identity !== cachedIdentity) {
+        snapshot = null;
+        hydrated = false;
+        cachedIdentity = undefined;
+      }
       if (snapshot !== null || hydrated) return snapshot as XaiSubscriptionUsageSnapshot | null;
       hydrated = true;
-      if (!hasGrokOAuthLogin(providerId) || !grokAccountIdentity(providerId)) return null;
+      if (!hasGrokOAuthLogin(providerId) || !identity) return null;
       const hydrateSeq = recordSeq;
       const persisted = await readPersistedUsageSnapshot<XaiSubscriptionUsageSnapshot>(persistKey(), {
         validate: (value) => (isPersistedXaiSnapshot(value) ? value : null),
       });
-      if (!current()) return null;
+      if (!current() || grokAccountIdentity(providerId) !== identity) return null;
       if (snapshot === null && recordSeq === hydrateSeq && persisted) {
         snapshot = persisted.data;
+        cachedIdentity = identity;
         if ('creditUsagePercent' in persisted.data) {
           observeXaiCapacityQuota(providerId, persisted.data, persisted.data.updatedAt ?? persisted.savedAt);
         }
@@ -123,10 +136,13 @@ function reader(providerId: string) {
   }
   return value;
 }
-export function readSubscriptionAccountUsage(providerId: string) {
+export function readSubscriptionAccountUsage(
+  providerId: string,
+  options?: { cacheOnly?: boolean },
+) {
   if (isProviderRouteMutationInProgress(providerId))
     throw new Error('Provider credentials are being updated');
-  return reader(providerId)?.read() ?? Promise.resolve(null);
+  return reader(providerId)?.read(options) ?? Promise.resolve(null);
 }
 export function triggerSubscriptionAccountUsage(
   providerId: string,

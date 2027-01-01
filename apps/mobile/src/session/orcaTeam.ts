@@ -30,7 +30,7 @@ import type {
   MobileOrcaEnableOptions,
 } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
-import { isInFlightDeviceLinkError, type OrcaExecutionDeviceView } from '@cindy/device-link';
+import { DeviceLinkError, isInFlightDeviceLinkError, type OrcaExecutionDeviceView } from '@cindy/device-link';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import type { OrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
 
@@ -175,7 +175,7 @@ function formWireFields(form: OrcaWorkerFormValue) {
     ...(model ? { model: model.id } : {}),
     ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
     ...(form.modelGroup?.effort ? { effort: form.modelGroup.effort } : model?.effort ? { effort: model.effort } : {}),
-    ...(model ? { fast: model.fast } : {}),
+    ...(model ? form.agent === 'acp' && model.fast ? { carriedFast: model.fast } : { fast: model.fast } : {}),
     ...(model?.providerId ? { providerId: model.providerId } : {}),
     ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
     ...(form.followPermissionDefault ? { followsWorkerPermissionDefault: true as const } : {}),
@@ -257,6 +257,11 @@ const UNCONFIRMED_DISPATCH_ERROR_MARKERS = [
   'NETWORK_UNAVAILABLE',
   'Network request failed',
 ] as const;
+
+function isDefinitelyUnsentDeviceLinkError(error: unknown): boolean {
+  return error instanceof DeviceLinkError
+    && (error.inFlight === false || error.expiredBeforeDelivery === true);
+}
 
 export function isOrcaDispatchOutcomeUnconfirmed(error: unknown): boolean {
   if (isInFlightDeviceLinkError(error) || isAmbiguousTimeout(error)) return true;
@@ -400,10 +405,11 @@ export async function enableOrcaTeam(
     return { workerSessionId: typeof result?.workerSessionId === 'string' ? result.workerSessionId : null };
   } catch (error) {
     const alreadyExists = formatRemoteError(error).includes('ALREADY_EXISTS');
-    if (!alreadyExists && !isAmbiguousTimeout(error)) throw error;
+    if (!alreadyExists && (isDefinitelyUnsentDeviceLinkError(error) || !isOrcaDispatchOutcomeUnconfirmed(error))) throw error;
     const committed = await probeCommittedWorker(maker, leadSessionId, () => true);
     if (committed) return { workerSessionId: committed.sessionId };
-    throw error;
+    if (alreadyExists || isAmbiguousTimeout(error)) throw error;
+    throw new Error('[ORCA_ACTION_UNCONFIRMED] team start could not be confirmed', { cause: error });
   }
 }
 
@@ -427,14 +433,14 @@ export async function createOrcaWorker(
       });
       return typeof result?.workerSessionId === 'string' ? result.workerSessionId : null;
     } catch (error) {
-      if (!isAmbiguousTimeout(error)) throw error;
+      if (isDefinitelyUnsentDeviceLinkError(error) || !isOrcaDispatchOutcomeUnconfirmed(error)) throw error;
       const committed = await probeCommittedWorker(
         maker,
         leadSessionId,
         (worker) => worker.label?.toLowerCase() === label,
       );
       if (committed) return committed.sessionId;
-      throw new Error('[ORCA_CREATE_UNCONFIRMED] worker creation timed out and could not be confirmed');
+      throw new Error('[ORCA_CREATE_UNCONFIRMED] worker creation could not be confirmed', { cause: error });
     }
   };
   const allocated = existingWorkers

@@ -484,7 +484,7 @@ describe('image frame continuity', () => {
       }
       visit(file);
       if (properties.length !== selected.length) throw new Error('Missing production row geometry');
-      return new Function('spacing', 'MOBILE_MESSAGE_LIST_BOTTOM_PADDING', `return ({${properties.join(',')}});`)(spacing, 0);
+      return new Function('spacing', 'MOBILE_MESSAGE_LIST_BOTTOM_PADDING', 'Platform', `return ({${properties.join(',')}});`)(spacing, 0, { OS: 'ios' });
     }
     const pending = styles(pendingSource, ['rowWrap', 'bubbleRow', 'content', 'attachmentStrip']);
     const formal = styles(source, ['messages', 'messageItem', 'userMessageItem', 'attachmentStrip']);

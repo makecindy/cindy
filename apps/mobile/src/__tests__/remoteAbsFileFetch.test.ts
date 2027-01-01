@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { endRemoteAccess } from '@cindy/maker-shared/remote-access-scope';
 import { i18n } from '@/i18n';
 import { localTextPages } from '@/session/textPreviewPages';
 import {
@@ -122,6 +123,30 @@ function makeDeps(overrides: Partial<{
   };
   return { deps, fetchRemoteMedia, presignGet, openLink };
 }
+
+describe.each([
+  ['a streamed preview', (deps: RemoteAbsFileFetchDeps, path: string) => fetchRemoteAbsFileToMedia(deps, path)],
+  ['a downloaded preview', (deps: RemoteAbsFileFetchDeps, path: string) => fetchRemoteAbsFileOnce(deps, path)],
+] as const)('retrying the download address of %s', (_name, fetch) => {
+  it.each([
+    ['another computer is closed', 'another-computer', 2],
+    ['this computer is closed', 'this-computer', 1],
+  ] as const)('decides by the computer that owns the file when %s', async (_case, closed, attempts) => {
+    vi.useFakeTimers();
+    try {
+      const { deps, presignGet } = makeDeps();
+      presignGet.mockImplementationOnce(async () => {
+        setTimeout(() => endRemoteAccess(closed), 100);
+        throw new Error('NETWORK_UNAVAILABLE');
+      });
+      const result = fetch({ ...deps, deviceId: 'this-computer' }, `/tmp/${closed}.png`).then(() => 'ready', (error: Error) => error.message);
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await result).toBe(attempts === 2 ? 'ready' : 'NETWORK_UNAVAILABLE');
+      expect(presignGet).toHaveBeenCalledTimes(attempts);
+    } finally { vi.useRealTimers(); }
+  });
+});
 
 describe('fetchRemoteAbsFileToUrl', () => {
   it.each([true, false])('reclaims the cloud object only after a local copy is available: %s', async (downloaded) => {
@@ -465,5 +490,87 @@ describe('fetchRemoteAbsFileToMedia expired URL refresh vs skipCache', () => {
     expect(forced.url).toBe('https://cdn.example/abs-v3.mp4');
     expect(fetchRemoteMedia).toHaveBeenCalledTimes(3);
     expect(fetchRemoteMedia.mock.calls[2]?.[1]).toMatchObject({ skipCache: true });
+  });
+
+  it('streams pending-upload local Agent-Net audio over loopback HTTP and closes cleanly when cancelled', async () => {
+    const { localAgentNetMediaReceipt } = await import('@/device-link/agentNetLocalMediaReceipt');
+    const fetchRemoteMedia = vi.fn(async () => ({
+      ossKey: 'agent-net/pending-audio',
+      mimeType: 'application/octet-stream',
+      size: 16_384,
+    }));
+    const releaseCache = vi.fn();
+    const presignGet = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('temporary presign timeout'))
+      .mockResolvedValueOnce(localAgentNetMediaReceipt({
+        getUrl: 'file:///cache/agent-net/pending.flac',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        protectLocalFile: () => releaseCache,
+      }));
+    const loopbackUrl = `http://127.0.0.1:41240/${'g'.repeat(43)}`;
+    let open = true;
+    let releaseProtected: (() => void) | null | undefined;
+    const close = vi.fn(async () => {
+      open = false;
+      releaseProtected?.();
+    });
+    const openLocalAudioStream = vi.fn(async (options) => {
+      releaseProtected = options.protectLocalFile?.();
+      return { url: loopbackUrl, size: 16_384, isOpen: () => open, close };
+    });
+    const deps = {
+      maker: { fetchRemoteMedia },
+      deviceId: 'abs-pending-audio',
+      mediaKind: 'audio' as const,
+      openLink: vi.fn().mockResolvedValue(undefined),
+      presignGet,
+      openLocalAudioStream,
+    };
+    const path = '/tmp/pending-audio-retry.flac';
+    await expect(fetchRemoteAbsFileToMedia(deps, path)).rejects.toThrow('temporary presign timeout');
+    const recovered = await fetchRemoteAbsFileToMedia(deps, path);
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(1);
+    expect(recovered.url).toBe(loopbackUrl);
+    expect(recovered.mimeType).toBe('audio/flac');
+    const release = recovered.protectLocalFile!();
+    release();
+    expect(close).toHaveBeenCalledOnce();
+    expect(releaseCache).toHaveBeenCalledOnce();
+
+    let cancelled = false;
+    const closeAborted = vi.fn(async () => undefined);
+    const retainAborted = vi.fn(() => { throw new Error('MEDIA_CLOSED'); });
+    const abortedDeps = {
+      maker: {
+        fetchRemoteMedia: vi.fn(async () => ({
+          ossKey: 'agent-net/aborted-audio',
+          mimeType: 'audio/mpeg',
+          size: 4096,
+        })),
+      },
+      deviceId: 'abs-aborted-audio',
+      mediaKind: 'audio' as const,
+      openLink: vi.fn().mockResolvedValue(undefined),
+      isCancelled: () => cancelled,
+      presignGet: vi.fn(async () => localAgentNetMediaReceipt({
+        getUrl: 'file:///cache/agent-net/aborted.mp3',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        protectLocalFile: () => () => undefined,
+      })),
+      openLocalAudioStream: vi.fn(async () => {
+        cancelled = true;
+        return {
+          url: `http://127.0.0.1:41241/${'h'.repeat(43)}`,
+          size: 4096,
+          isOpen: () => false,
+          retain: retainAborted,
+          close: closeAborted,
+        };
+      }),
+    };
+    await expect(fetchRemoteAbsFileToMedia(abortedDeps, '/tmp/aborted-audio.mp3')).rejects.toThrow('已离开页面，导出中止');
+    expect(retainAborted).not.toHaveBeenCalled();
+    expect(closeAborted).toHaveBeenCalledOnce();
   });
 });

@@ -21,8 +21,10 @@ interface PendingRequest {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const STDOUT_END_EXIT_GRACE_MS = 20;
 const DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_HEADER_BYTES = 16 * 1024;
+const STDERR_TAIL_CHARS = 2_000;
 const HEADER_SEPARATOR = Buffer.from('\r\n\r\n', 'ascii');
 const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
 
@@ -65,6 +67,10 @@ export class LspJsonRpcClient {
   private readonly requestHandlers = new Map<string, JsonRpcRequestHandler>();
   private readonly notificationHandlers = new Map<string, JsonRpcNotificationHandler>();
   private closed = false;
+  private stdoutEnded = false;
+  private stdoutEndTimer: NodeJS.Timeout | null = null;
+  private failure: string | null = null;
+  private stderrTail = '';
 
   constructor(
     private readonly opts: {
@@ -100,18 +106,54 @@ export class LspJsonRpcClient {
       this.failTransport(err);
     });
     child.on('exit', (code, signal) => {
+      this.clearStdoutEndTimer();
       this.opts.logger.info('lsp child exited', { code, signal, closed: this.closed });
       if (!this.closed) {
         this.failTransport(new Error(`language server exited unexpectedly (${signal ?? code ?? 'unknown'})`));
       }
     });
 
+    child.stdin.on('error', (err) => {
+      if (this.closed) {
+        this.opts.logger.debug('lsp stdin error', { message: err.message });
+        return;
+      }
+      this.opts.logger.warn('lsp stdin error', { message: err.message });
+      this.failTransport(err);
+    });
     child.stdout.on('data', (chunk: Buffer) => this.handleStdout(chunk));
+    child.stdout.on('error', (err) => {
+      this.opts.logger.error('lsp stdout error', { message: err.message });
+      if (!this.closed) {
+        this.failTransport(err);
+      }
+    });
+    child.stdout.on('end', () => {
+      this.stdoutEnded = true;
+      if (this.closed) return;
+      if (child.exitCode !== null || child.signalCode !== null) {
+        this.failTransport(
+          new Error(`language server exited unexpectedly (${child.signalCode ?? child.exitCode})`),
+        );
+        return;
+      }
+      if (this.stdoutEndTimer) return;
+      this.stdoutEndTimer = setTimeout(() => {
+        this.stdoutEndTimer = null;
+        if (this.closed) return;
+        const message = child.exitCode !== null || child.signalCode !== null
+          ? `language server exited unexpectedly (${child.signalCode ?? child.exitCode})`
+          : 'language server stdout closed unexpectedly';
+        this.failTransport(new Error(message));
+      }, STDOUT_END_EXIT_GRACE_MS);
+      this.stdoutEndTimer.unref?.();
+    });
 
     child.stderr.setEncoding('utf8');
     let stderrBuffer = '';
     child.stderr.on('data', (chunk: string) => {
       stderrBuffer += chunk;
+      this.stderrTail = (this.stderrTail + chunk).slice(-STDERR_TAIL_CHARS);
       const idx = stderrBuffer.lastIndexOf('\n');
       if (idx === -1) return;
       const lines = stderrBuffer.slice(0, idx).split('\n');
@@ -124,16 +166,30 @@ export class LspJsonRpcClient {
     });
   }
 
-  request<R = unknown>(method: string, params?: unknown): Promise<R> {
+  isUsable(): boolean {
+    return !this.closed && !this.stdoutEnded && Boolean(this.child?.stdin.writable);
+  }
+
+  describeFailure(fallback: string): string {
+    const stderr = this.stderrTail.replace(ANSI_ESCAPE_RE, '').trim();
+    return [this.failure ?? fallback, stderr && `stderr:\n${stderr}`]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  request<R = unknown>(method: string, params?: unknown, timeoutMsOverride?: number): Promise<R> {
     if (this.closed) {
       return Promise.reject(new Error(`LSP request ${method} after close`));
+    }
+    if (this.stdoutEnded) {
+      return Promise.reject(new Error(`LSP request ${method}: language server stdout closed unexpectedly`));
     }
     if (!this.child?.stdin.writable) {
       return Promise.reject(new Error(`LSP request ${method}: stdin unavailable`));
     }
 
     const id = this.nextId++;
-    const timeoutMs = this.opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const timeoutMs = timeoutMsOverride ?? this.opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     const payload = encodeMessage({ jsonrpc: '2.0', id, method, params });
 
     return new Promise<R>((resolve, reject) => {
@@ -155,14 +211,21 @@ export class LspJsonRpcClient {
         clearTimeout(timer);
         this.pending.delete(id);
         reject(err);
+        if (!this.closed) {
+          this.failTransport(err);
+        }
       });
     });
   }
 
   notify(method: string, params?: unknown): void {
-    if (this.closed || !this.child?.stdin.writable) return;
+    if (this.closed || this.stdoutEnded || !this.child?.stdin.writable) return;
     this.child.stdin.write(encodeMessage({ jsonrpc: '2.0', method, params }), (err) => {
-      if (err) this.opts.logger.warn('LSP notification write failed', { method, message: err.message });
+      if (!err) return;
+      this.opts.logger.warn('LSP notification write failed', { method, message: err.message });
+      if (!this.closed) {
+        this.failTransport(err);
+      }
     });
   }
 
@@ -177,6 +240,7 @@ export class LspJsonRpcClient {
   async close(reason = 'LspJsonRpcClient.close()'): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.clearStdoutEndTimer();
     this.partialHeader = null;
     this.partialBody = null;
 
@@ -381,13 +445,26 @@ export class LspJsonRpcClient {
   }
 
   private writeRaw(payload: unknown): void {
-    if (this.closed || !this.child?.stdin.writable) return;
+    if (this.closed || this.stdoutEnded || !this.child?.stdin.writable) return;
     this.child.stdin.write(encodeMessage(payload), (err) => {
-      if (err) this.opts.logger.warn('LSP response write failed', { message: err.message });
+      if (!err) return;
+      this.opts.logger.warn('LSP response write failed', { message: err.message });
+      if (!this.closed) {
+        this.failTransport(err);
+      }
     });
   }
 
+  private clearStdoutEndTimer(): void {
+    if (!this.stdoutEndTimer) return;
+    clearTimeout(this.stdoutEndTimer);
+    this.stdoutEndTimer = null;
+  }
+
   private failTransport(err: Error): void {
+    this.clearStdoutEndTimer();
+    if (this.closed) return;
+    this.failure ??= err.message;
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(err);

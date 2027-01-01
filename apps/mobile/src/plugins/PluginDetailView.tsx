@@ -1,3 +1,4 @@
+import { pluginAccountReconnectNotice } from "./pluginAccountReconnectNotice";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Image,
@@ -134,6 +135,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
     </Pressable>
   );
   const notices = pluginDetailNotices(model);
+  const accountNotice = pluginAccountReconnectNotice(model, p.row.host.deviceName, t);
   return (
     <View style={styles.root}>
       <ScrollView
@@ -167,6 +169,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
             }
           />
         ) : null}
+        {accountNotice ? <PluginNotice {...accountNotice} /> : null}
         {p.uiApprovalNotice ? <PluginNotice {...p.uiApprovalNotice} /> : null}
         {p.managementNotice ? <PluginNotice {...p.managementNotice} /> : null}
         {notices.loading ? (

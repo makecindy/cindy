@@ -3,7 +3,7 @@ import type { ModelRegistry } from './modelAccessBean.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, providerInterfaceDefaultRoute, providerWireProtocolForApi } from './providerInterfaceRoutes.js';
 import { compatibilityProtocol, selectCompatibilityRoute } from '@cindy/model-compat/protocol';
 import { PI_PROVIDER_PRESET_IDS as existingConnections, sourceProviderForPreset } from './providerPresetIdentity.js';
-import { isRetiredPresetCandidate, PROVIDER_MODEL_CATALOG } from './providerModelCatalog.js';
+import { isExcludedPresetCandidate, PROVIDER_MODEL_CATALOG } from './providerModelCatalog.js';
 import { PI_MODEL_APIS } from './types.js';
 import type { ProviderPreset, ProviderRuntimeModelConfig, PiModelApi } from './types.js';
 
@@ -50,7 +50,7 @@ export function appendPiProviderPresets(presets: readonly ProviderPreset[]): Pro
   const portablePresets = presets.map(withClaudeProviderRuntime);
   const out = portablePresets.map(preset => {
     const sourceId = sourceProviderForPreset(preset.id);
-    const rows = PROVIDER_MODEL_CATALOG.providers[sourceId]?.filter(row => !isRetiredPresetCandidate(row));
+    const rows = PROVIDER_MODEL_CATALOG.providers[sourceId]?.filter(row => !isExcludedPresetCandidate(row));
     if (!rows) return preset;
     const updateRoutes = sourceId === 'opencode' || sourceId === 'opencode-go' || sourceId === 'google';
     const rowsById = new Map<string, typeof rows>();
@@ -88,7 +88,7 @@ export function appendPiProviderPresets(presets: readonly ProviderPreset[]): Pro
   for (const [sourceId, sourceRows] of entries) {
     if (sourceId === 'openai-codex') continue;
     const id = existingConnections[sourceId] ?? sourceId;
-    const rows = sourceRows.filter(row => !isRetiredPresetCandidate(row))
+    const rows = sourceRows.filter(row => !isExcludedPresetCandidate(row))
       .map(row => ({ ...row, upstream: row.upstream || 'https://{resource}.openai.azure.com/openai/v1' }));
     if (!rows.length || ids.has(id)) continue;
     if (!rows.every(r => /^https:\/\//.test(r.upstream) && PI_MODEL_APIS.some(api => api === r.execution.pi.api))) continue;

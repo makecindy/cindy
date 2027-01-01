@@ -82,12 +82,12 @@ function fixture(t: TestContext) {
       };
     },
   };
-  const inbound = createProviderGroupInbound({
+  const inbound = createProviderGroupInbound({ readLocalReservePercent: () => 0, 
     lifetime: lifetime.signal, localDeviceId: () => state.local, sameAccount: () => true, captureController: () => () => true,
     readOwner: getActiveDataOwnerPushStamp, ownerKey: () => user, isBoundaryPending: () => state.boundary,
     isProfileHeld: () => state.held, holdGeneration: () => state.hold, assertWritable: () => authority.assertCurrent(),
     isRemoteAllowed: () => true, readGroup: () => null, scope: () => null, now: () => 17,
-    replaceReportedUsage() {}, async sessionGroup() { throw new Error('unexpected'); },
+    acceptReportedUsage: async () => true, async sessionGroup() { throw new Error('unexpected'); },
     management: { async read() { return ['candidate']; }, async write() { throw new Error('unexpected write'); } },
     continuity: { async handle(id, raw) { return { id, raw }; } },
   });

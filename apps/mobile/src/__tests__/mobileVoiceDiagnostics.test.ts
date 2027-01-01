@@ -15,6 +15,7 @@ import { createMobileVoiceControllerSession } from '@/session/mobileVoiceControl
 import { ApiError } from '@/api/client';
 import {
   classifyMobileVoiceFailure,
+  classifyVoiceCallAudioFailure,
   createMobileVoiceTimelineRecorder,
 } from '@/session/mobileVoiceDiagnostics';
 
@@ -396,6 +397,20 @@ describe('mobile voice diagnostics', () => {
     expect(classifyMobileVoiceFailure('Realtime microphone delivery fell behind.')).toBe('capture_overflow');
     expect(classifyMobileVoiceFailure('Realtime voice input was interrupted by the system.')).toBe('system_interruption');
     expect(classifyMobileVoiceFailure(new Error(SPOKEN))).toBe('other');
+  });
+
+  it.each([
+    ['Realtime audio playback failed.', 'playback_failed'],
+    ['Realtime microphone capture was interrupted.', 'capture_interrupted'],
+    ['Realtime voice input microphone route became unavailable.', 'input_route_lost'],
+    ["Calling the 'start' function has failed\n→ Caused by: Failed to configure audio session: request timed out", 'audio_session_failed'],
+    ["Calling the 'start' function has failed\n→ Caused by: Failed to start realtime audio engine: access denied", 'audio_engine_failed'],
+    ['Microphone permission is required for realtime voice input.', 'permission'],
+    ['watch_unreachable', 'watch_unavailable'],
+    ['request failed with status 503', 'other'],
+    [SPOKEN, 'other'],
+  ])('reduces the call audio failure %j to %s', (message, reason) => {
+    expect(classifyVoiceCallAudioFailure(new Error(message))).toBe(reason);
   });
 
   it('logs a speculative refinement held back for the final text', () => {

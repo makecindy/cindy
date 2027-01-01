@@ -41,7 +41,10 @@ export type HistoryWorkLine =
     };
 
 function cut(text: string, limit: number): string {
-  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+  if (text.length <= limit) return text;
+  const cutoff = limit - 1;
+  const splitsSurrogatePair = (text.codePointAt(cutoff - 1) ?? 0) > 0xffff;
+  return `${text.slice(0, splitsSurrogatePair ? cutoff - 1 : cutoff)}…`;
 }
 
 const DESCRIPTOR_LIST_ENTRIES = 20;

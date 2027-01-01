@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import type { IMStatus } from '@cindy/im';
+import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ENTRIES, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import {
@@ -119,6 +120,7 @@ async function createHandoffFixture(
     held: false,
     generation: 0,
     current: true,
+    lostAuthorityError: undefined as Error | undefined,
     personalLive: 0,
     localDomesticLive: 0,
     regionalControllerLive: 0,
@@ -141,7 +143,10 @@ async function createHandoffFixture(
   const occupancy = await admitHostProfile(profile, root, {
     target: profile,
     importSource,
-    assertCurrent: () => assert.ok(state.current),
+    assertCurrent: () => {
+      if (!state.current && state.lostAuthorityError) throw state.lostAuthorityError;
+      assert.ok(state.current);
+    },
     async verifyRetirement(p) {
       return { profile: p, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' };
     },
@@ -593,7 +598,8 @@ async function createHandoffFixture(
       serialize: fn => fn(),
     });
     t.after(async () => {
-      if (gate.phase() === 'local') await gate.handover('cleanup', 99).catch(() => {});
+      if (gate.phase() === 'local') await gate.retireLocal();
+      assert.equal(gate.currentEpoch(), null);
     });
     return gate;
   }
@@ -1098,4 +1104,106 @@ test('a drain that finishes while the regional claim is being granted still rele
   }]);
   assert.ok(added.connection.id);
   assert.equal(f.state.personalLive, 1);
+});
+
+test('a hold during the regional claim grant writes abort so Desktop reclaims after the hold is released', async t => {
+  let grant: (() => Promise<void>) | undefined;
+  const f = await createHandoffFixture(t, {}, {
+    async acquireHandoff(input) {
+      const claim = await acquireRegionalImHandoff(input);
+      await grant?.();
+      return claim;
+    },
+  });
+  await f.winPersonal.retire();
+  let paused: Promise<void> | undefined;
+  grant = async () => {
+    grant = undefined;
+    f.state.held = true;
+    f.state.generation++;
+    paused = f.center.pause();
+    await Promise.race([paused, setImmediate()]);
+  };
+
+  await assert.rejects(f.winControl.handover('take', 'move', 2));
+  assert.ok(paused, 'the hold landed during the claim grant');
+  await paused;
+  f.state.held = false;
+  f.center.resume();
+
+  const reclaimed = await f.gate.reclaim('after-hold', 2);
+  assert.equal(reclaimed.phase, 'active');
+  assert.equal(reclaimed.epoch, 3);
+  assert.equal(reclaimed.holder, 'desktop');
+  assert.equal(f.gate.phase(), 'local');
+});
+
+test('closing the Host while an active regional session is held writes abort so Desktop reclaims', async t => {
+  const f = await createHandoffFixture(t, {});
+  await f.winControl.handover('take', 'move', 2);
+  await f.winControl.handover('active', 'move', 2);
+  await f.center.whenTeammatesReady();
+
+  f.state.held = true;
+  f.state.generation++;
+  await f.center.pause();
+  await f.center.close();
+  f.state.held = false;
+
+  const reclaimed = await f.gate.reclaim('after-host-close', 2);
+  assert.equal(reclaimed.phase, 'active');
+  assert.equal(reclaimed.epoch, 3);
+  assert.equal(reclaimed.holder, 'desktop');
+  assert.equal(f.gate.phase(), 'local');
+});
+
+test('closing the Host while held after losing authority with WRITER_STILL_RUNNING does not write abort', async t => {
+  const f = await createHandoffFixture(t, {});
+  await f.winControl.handover('take', 'move', 2);
+  await f.winControl.handover('active', 'move', 2);
+  await f.center.whenTeammatesReady();
+
+  f.state.held = true;
+  f.state.generation++;
+  await f.center.pause();
+  f.state.lostAuthorityError = new AdmissionError('WRITER_STILL_RUNNING');
+  f.state.current = false;
+  await f.center.close();
+  f.state.current = true;
+  f.state.lostAuthorityError = undefined;
+  f.state.held = false;
+
+  await assert.rejects(() => f.gate.reclaim('after-lost-authority-close', 2), /REGIONAL_IM_NOT_HELD/);
+});
+
+test('pausing a take handover after losing authority with WRITER_STILL_RUNNING does not write abort', async t => {
+  let grant: (() => Promise<void>) | undefined;
+  const f = await createHandoffFixture(t, {}, {
+    async acquireHandoff(input) {
+      const claim = await acquireRegionalImHandoff(input);
+      await grant?.();
+      return claim;
+    },
+  });
+  await f.winPersonal.retire();
+  let paused: Promise<void> | undefined;
+  grant = async () => {
+    grant = undefined;
+    f.state.held = true;
+    f.state.generation++;
+    f.state.lostAuthorityError = new AdmissionError('WRITER_STILL_RUNNING');
+    f.state.current = false;
+    paused = f.center.pause();
+    await Promise.race([paused, setImmediate()]);
+  };
+
+  await assert.rejects(f.winControl.handover('take', 'move', 2));
+  assert.ok(paused, 'the hold landed during the claim grant');
+  await paused;
+  f.state.current = true;
+  f.state.lostAuthorityError = undefined;
+  f.state.held = false;
+  f.center.resume();
+
+  await assert.rejects(() => f.gate.reclaim('after-lost-authority-take-pause', 2), /REGIONAL_IM_NOT_HELD/);
 });

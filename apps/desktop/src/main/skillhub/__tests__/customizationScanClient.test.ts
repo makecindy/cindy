@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CustomizationScanClient, type CustomizationScanChild } from '../customizationScanClient';
 import type { CustomizationScanRequest } from '../customizationScanProtocol';
@@ -29,7 +29,7 @@ describe('bounded customization discovery', () => {
       const packet = structuredClone(request);
       queueMicrotask(() => child.emit('message', { kind: 'result', id: packet.id, result: expected }));
     });
-    const frontmatter = matter('---\na: &a { b: *a }\n---\nskill').data;
+    const frontmatter = parseFrontmatterDocument('---\na: &a { b: *a }\n---\nskill').data;
     const input = { projects: [], listed: { items: [{ engine: 'pi' as const, kind: 'skill', scope: 'user',
       name: 'cyclic', absolutePath: '/tmp/.agents/skills/cyclic', frontmatter }], errors: [] },
       registryEntries: [], managedSkillRoots: [], builtInSkills: [], disabledPaths: [],

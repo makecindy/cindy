@@ -7,9 +7,30 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { PROVIDER_GROUP_REMOTE_CHANNEL, providerShareGuestPeer, type RemoteAgentFastPolicy } from '@cindy/device-link';
+import { createGroupFastPolicyStore, groupFastPolicyStore } from '../../../desktop/src/main/provider-group/fastPolicyStore.js';
+import { __testing as fileLocks } from '../../../desktop/src/main/device-link/crossProcessLock.js';
+import { createGroupFastPolicySync } from '../../../desktop/src/main/provider-group/fastPolicySyncCore.js';
+import { createRemoteAgentHost } from '../../../desktop/src/main/remote-agent/host/runHost.js';
+import { relayKeyFor, relaySessionIdFor } from '../../../desktop/src/main/remote-agent/host/groupRelay.js';
+import { RemoteAgentPoller } from '../../../desktop/src/main/remote-agent/controller/poller.js';
+import { RemoteAgentRunClient } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
+import { createProviderGroupExternalLoad } from '../../../desktop/src/main/provider-group/externalLoad.js';
+import { createProviderGroupGuestRelay } from '../../../desktop/src/main/provider-group/guestRelay.js';
+import type { ProviderGroupPickInput } from '../../../desktop/src/main/provider-group/router.js';
+import { hostSessionIdFor } from '../../../desktop/src/main/remote-agent/host/sessionIdentity.js';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { manualTimers } from '../test-support/providerGroupManualTimers.ts';
+import { slowFsScaledTimeout } from '../test-support/slow-fs-timeout.ts';
+import { hostedAgent } from '../test-support/stand-in-computer.ts';
+import { createHostSubscriptionFastPolicies } from '../agent/codex-runtime.js';
+import { createHostBuiltinRemoteHosting } from '../agent/remote-agent-builtin-hosting.js';
+import { createHostScheduleAgentStarter } from '../agent/scheduler-agent-starter.js';
+import type { ProviderGroupBoundTimers } from '../agent/wave4/providerGroup/boundedSourceCore.js';
 import { HOST_IPC_ENTRIES, hostIpcFingerprint, type HostIpcEntry, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { ProviderView } from '@cindy/model-providers';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -18,10 +39,11 @@ import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/account
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { accountOwnerPrefix, defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
-import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureAppDataDir, userDataPath } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { PROVIDER_GROUP_IPC, type ProviderGroupConfig, type ProviderGroupView } from '../../../desktop/src/shared/providerGroup.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
@@ -55,12 +77,18 @@ const subView = (id: string): ProviderView => ({
 const claude = (): ProviderView => ({ id: 'anthropic', name: 'Claude', source: 'builtin', auth: { method: 'oauth', native: 'claude' }, agents: ['claude-code'], connected: true, remoteInvocationEnabled: true, models: { 'claude-code': [{ id: 'claude-fable-5-2', name: 'Fable', contextWindow: 200_000, efforts: [], defaultEffort: null }] }, routing: { 'claude-code': {} } }) as unknown as ProviderView;
 const LOCAL_MEMBER = { key: 'local', kind: 'local' as const, agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false };
 const save = { action: 'save', providerId: 'anthropic', config: { strategy: 'expiring', autoSwitch: true, members: [LOCAL_MEMBER] } };
+const LOGIN = { email: 'owner@example.com', accountId: 'acct-1234567890' };
+function signInCodex() {
+  const home = userDataPath('codex-home');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ account: { email: LOGIN.email }, tokens: { access_token: 'synthetic', account_id: LOGIN.accountId } }));
+}
 const refused = (op: string): never => throwIpcError('UNSUPPORTED_CAPABILITY', op + ' belongs to the cutover package');
 const refreshQuota = { action: 'account-quota', providerId: 'openai', accountId: 'openai' };
 type QuotaRow = { id: string; identity?: string; usage?: { codex?: { buckets: Record<string, { primary: { usedPercent: number } | null }> } } };
 const quotaOf = (rows: unknown) => Object.fromEntries((rows as QuotaRow[]).map(row => [row.id, row.usage?.codex?.buckets.codex?.primary?.usedPercent ?? null]));
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { boundTimers?: ProviderGroupBoundTimers } = {}) {
   const cleanup = lifoCleanup(t), tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-assembly-')));
   cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion()), importSource = path.join(tmp, 'empty');
@@ -97,7 +125,7 @@ async function fixture(t: TestContext) {
   } } }));
 
   const state = {
-    writable: true, beforeMutation: () => {}, onSelf: () => {}, locks: [] as boolean[], effects: [] as string[], remote: [] as string[],
+    writable: true, beforeMutation: () => {}, onSelf: () => {}, onInvoke: async (_device: string, _request: Record<string, unknown>): Promise<unknown> => undefined, capsCache: false, locks: [] as boolean[], effects: [] as string[], remote: [] as string[],
     policy: null as HostGroupWriterPolicy | null,
     rows: new Map<string, ProviderGroupSessionRow>(), patches: [] as string[], moves: true, live: true,
     codexReads: [] as string[], codexLocks: [] as boolean[], onCodexRead: (_providerId?: string) => {},
@@ -154,7 +182,7 @@ async function fixture(t: TestContext) {
       },
       consumeResetCredit: async () => refused('reset'),
       readAccountIdentity: async providerId => providerId?.startsWith('openai-account:')
-        ? state.pooledLogin : { email: 'owner@example.com', accountId: 'acct-1234567890' },
+        ? state.pooledLogin : LOGIN,
     } },
   });
   const ownerHold = holdGen;
@@ -174,7 +202,10 @@ async function fixture(t: TestContext) {
     publish: channel => state.effects.push(channel), tapBroadcast: channel => state.effects.push('tap ' + channel),
     invokeRemoteAgent: async (device, request) => {
       state.remote.push(device + ' ' + String(request.op));
-      return request.op === 'caps' ? { ok: true, result: { subscriptionFastPolicy: true } }
+      const answer = await state.onInvoke(device, request);
+      if (answer) return answer as never;
+      return request.op === 'caps' ? { ok: true, result: { version: 1, maxRuns: 1, uploadChunkBytes: 1024, maxPayloadBytes: 8192, subscriptionFastPolicy: true,
+        ...(state.capsCache ? { subscriptionFastPolicyCache: true } : {}) } }
         : { ok: true, result: { revision: request.revision, allowFast: request.allowFast } };
     },
     selfDeviceId: () => { state.onSelf(); return 'here'; },
@@ -189,7 +220,7 @@ async function fixture(t: TestContext) {
       } as unknown as HostProviderGroupCommandSources['cutover']['remote'],
     },
   };
-  const command = createHostProviderGroupCommand(sources);
+  const command = createHostProviderGroupCommand({ ...sources, ...(options.boundTimers ? { boundTimers: options.boundTimers } : {}) });
   cleanup.after(() => command.close());
   const route = createHostIpcRoute({
     instanceId: 'host', entries: [entry], readOwnerStamp: owner,
@@ -239,7 +270,7 @@ async function fixture(t: TestContext) {
   const snapshot = () => Object.fromEntries(Object.entries(files).map(([key, file]) => [key, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null]));
   const usageRows = () => (handle.prepare('SELECT agent_kind FROM account_usage_snapshots ORDER BY agent_kind').all() as { agent_kind: string }[]).map(row => row.agent_kind);
   return {
-    open, state, storage, sources, rebalance, profile, ownerId, files, snapshot, groupsFile, usageRows,
+    open, command, state, storage, sources, rebalance, profile, ownerId, files, snapshot, groupsFile, usageRows, after: cleanup.after,
     hold: () => { held = true; holdGen++; }, unhold: () => { held = false; holdGen++; },
     switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'owner-b', mode: 'cloud' }),
   };
@@ -311,7 +342,8 @@ test('a quota refresh reads each signed-in account of the subscription provider 
     ...pool, legacyCodexAccounts: { 'codex-imported': imported },
     accounts: [...pool.accounts, ...[work, imported].map(id => ({ id, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'pooled@example.com' }))],
   }));
-  const savedByDesktop = { appServerBuckets: { codex: { limitId: 'codex', limitName: 'Codex', updatedAt: 1_700_000_000_000, primary: { usedPercent: 10, windowMinutes: 300, resetsAt: 1_900_000_000 }, secondary: null } }, accountFingerprint: 'desktop-saved', updatedAt: 1_700_000_000_000 };
+  const savedByDesktop = { appServerBuckets: { codex: { limitId: 'codex', limitName: 'Codex', updatedAt: 1_700_000_000_000, primary: { usedPercent: 10, windowMinutes: 300, resetsAt: 1_900_000_000 }, secondary: null } }, accountFingerprint: codexAccountDisplayKey(LOGIN.email, LOGIN.accountId), updatedAt: 1_700_000_000_000 };
+  signInCodex();
   await writeStoredAccountUsage('openai', 'default', savedByDesktop);
   await writeStoredAccountUsage('openai', imported, savedByDesktop);
   assert.deepEqual(quotaOf(await w.invoke(refreshQuota)), { default: 10, [work]: 42, [imported]: 42 });
@@ -490,10 +522,476 @@ test('a Desktop process holding the subscription writer keeps fast policy writes
   assert.deepEqual(Object.keys(fast.sources), [JSON.stringify(['here', 'anthropic'])]);
 });
 
-test('the provider group command assembly stays dormant until the cutover package', () => {
-  assert.equal(HOST_IPC_ENTRIES.some(item => item.channel === PROVIDER_GROUP_COMMAND_CHANNEL), false);
+type Fast = { sources?: Record<string, unknown>; outgoing?: Record<string, { targets: Record<string, number>; revision: number; allowFast?: boolean }> };
+const readFast = (f: Awaited<ReturnType<typeof fixture>>) => JSON.parse(f.snapshot().fastPolicy ?? '{}') as Fast;
+const fromPeer = <T>(run: () => Promise<T>) => runDeviceLinkInvokeContext({ channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: 'desk' }, run);
+function withAnthropicGroup(f: Awaited<ReturnType<typeof fixture>>) {
+  const prefs = JSON.parse(fs.readFileSync(f.groupsFile, 'utf8')) as { groups: Record<string, unknown> };
+  prefs.groups.anthropic = save.config;
+  fs.writeFileSync(f.groupsFile, JSON.stringify(prefs));
+}
+function peerLink(assertCurrent = () => {}) {
+  const stamp = getActiveDataOwnerPushStamp();
+  return { controller: 'desk', owner: { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration },
+    signal: new AbortController().signal, assertCurrent, assertBeforeCommit: assertCurrent };
+}
+
+test('a linked pick binds the fast policy: a local member lands in the local store, another computer is sent the policy and confirmed', async t => {
+  const f = await fixture(t);
+  withAnthropicGroup(f);
+  await fromPeer(() => f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', sessionId: 's1', controllerDeviceId: 'desk' }));
+  assert.deepEqual(Object.keys(readFast(f).sources ?? {}), [JSON.stringify(['here', 'anthropic'])]);
+  assert.ok(f.state.effects.includes('fast policy'));
+  await fromPeer(() => f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', deviceId: 'lab', sessionId: 's2', controllerDeviceId: 'desk' }));
+  const outgoing = readFast(f).outgoing?.anthropic;
+  assert.equal(outgoing?.targets.lab, outgoing?.revision);
+  assert.deepEqual(f.state.remote.filter(call => call.startsWith('lab ')), ['lab caps', 'lab fast-policy']);
+  await assert.rejects(f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', sessionId: 's3' }), /PERMISSION_DENIED/);
+});
+
+for (const [name, raise] of [
+  ['the requesting computer disconnects', (_f: Awaited<ReturnType<typeof fixture>>, link: { gone: boolean }) => { link.gone = true; }],
+  ['the Host writer is replaced', (f: Awaited<ReturnType<typeof fixture>>) => { f.state.writable = false; }],
+  ['a profile hold starts', (f: Awaited<ReturnType<typeof fixture>>) => f.hold()],
+] as const) {
+  test(`${name} while the policy is sent to another computer: it is not confirmed and the pick does not succeed`, async t => {
+    const f = await fixture(t);
+    withAnthropicGroup(f);
+    const link = { gone: false };
+    f.state.onInvoke = async (_device, request) => { if (request.op === 'fast-policy') raise(f, link); };
+    await assert.rejects(fromPeer(() => f.command.inbound!.bindFastPolicy(
+      peerLink(() => { if (link.gone) throwIpcError('PRECONDITION_FAILED', 'The requesting computer disconnected'); }),
+      { group: 'anthropic', deviceId: 'lab', sessionId: 's1' })));
+    const outgoing = readFast(f).outgoing?.anthropic;
+    assert.notEqual(outgoing?.targets.lab ?? -1, outgoing?.revision ?? -2);
+  });
+}
+
+test('sending the policy to another computer holds no writer lock: a computer picking back meanwhile still binds', async t => {
+  const f = await fixture(t);
+  withAnthropicGroup(f);
+  const sending = Promise.withResolvers<void>(), reply = Promise.withResolvers<void>();
+  f.state.onInvoke = async (device, request) => {
+    if (device === 'lab' && request.op === 'fast-policy') { sending.resolve(); await reply.promise; }
+  };
+  try {
+    const outward = fromPeer(() => f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', deviceId: 'lab', sessionId: 's1' }));
+    await sending.promise;
+    const pickBack = fromPeer(() => f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', sessionId: 's2', controllerDeviceId: 'desk' }))
+      .then(() => 'bound' as const);
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<'still waiting'>(resolve => {
+      timer = setTimeout(resolve, slowFsScaledTimeout(10_000, 'a pick back binding while the outgoing send waits for its reply'), 'still waiting');
+    });
+    const first = await Promise.race([pickBack, limit]).finally(() => clearTimeout(timer));
+    assert.equal(first, 'bound', 'the pick back waited for the outgoing send');
+    assert.deepEqual(Object.keys(readFast(f).sources ?? {}), [JSON.stringify(['here', 'anthropic'])]);
+    reply.resolve();
+    await outward;
+    const outgoing = readFast(f).outgoing?.anthropic;
+    assert.equal(outgoing?.targets.lab, outgoing?.revision);
+  } finally {
+    reply.resolve();
+  }
+});
+
+test('a task dispatched to another computer binds the fast policy through the same writer and is refused after a hold', async t => {
+  const f = await fixture(t);
+  withAnthropicGroup(f);
+  const source = { signal: new AbortController().signal, assertCurrent() {} };
+  await f.command.dispatchFastPolicy!({ group: 'anthropic', deviceId: 'lab', sessionId: 's1' }, source);
+  const outgoing = readFast(f).outgoing?.anthropic;
+  assert.equal(outgoing?.targets.lab, outgoing?.revision);
+  f.hold();
+  await assert.rejects(f.command.dispatchFastPolicy!({ group: 'anthropic', deviceId: 'lab', sessionId: 's2' }, source));
+});
+
+test('a fast policy bind stuck on the other computer gives up at the next recheck after a hold, so the owner bundle still closes', async t => {
+  const clock = manualTimers();
+  const f = await fixture(t, { boundTimers: clock.timers });
+  withAnthropicGroup(f);
+  const reached = Promise.withResolvers<void>(), never = Promise.withResolvers<void>();
+  f.state.onInvoke = async (_device, request) => {
+    if (request.op === 'fast-policy') { reached.resolve(); await never.promise; }
+    return undefined;
+  };
+  const binding = f.command.dispatchFastPolicy!({ group: 'anthropic', deviceId: 'lab', sessionId: 's1' },
+    { signal: new AbortController().signal, assertCurrent() {} });
+  await reached.promise;
+  f.hold();
+  clock.fire(1_000);
+  await assert.rejects(binding);
+  await f.command.close();
+  const outgoing = readFast(f).outgoing?.anthropic;
+  assert.notEqual(outgoing?.targets.lab ?? -1, outgoing?.revision ?? -2);
+  never.resolve();
+});
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+type StartedTask = { sessionId: string; fastModePolicy: { isAllowed(): boolean; subscribe(listener: () => Promise<void>): () => void } };
+
+function switchedComputer(f: Fixture, notified = async () => {}) {
+  const { policies, requestPolicy } = createHostSubscriptionFastPolicies(f.storage);
+  const fast = createHostGroupFastPolicy({ ...f.sources, selfDeviceId: () => 'mini',
+    notifyFastPolicyChanged: async () => { await policies.notifySubscriptionFastPolicyChanged(); await notified(); } });
+  const starts: StartedTask[] = [];
+  const host = createRemoteAgentHost({
+    ...createHostBuiltinRemoteHosting({
+      getMaker: () => ({
+        listAvailableAgents: () => ['claude-code'],
+        startHostedAgentSession: async (kind: 'claude-code', options: StartedTask & { model: string }) => {
+          starts.push(options);
+          return hostedAgent({ kind, hostSessionId: options.sessionId, options: { model: options.model } }, () => {});
+        },
+      }) as never,
+      readProviders: async () => [claude()], isRemoteProviderInvocationAllowed: () => true,
+      modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null }) }),
+      readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: async () => undefined, readBoundPluginEngineBelowReserve: async () => undefined,
+      piAgentHome: () => path.join(f.profile, 'pi-agent-home'),
+      createFastModePolicy: policies.createSubscriptionFastPolicy,
+      receiveGroupFastPolicy: fast.receive, forgetGroupFastPolicy: fast.forget,
+    }),
+    isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: path.join(f.profile, 'remote-agent'),
+  });
+  f.after(() => host.dispose());
+  async function invoke(from: string, request: Record<string, unknown>) {
+    try {
+      const result = await host.handle(from, JSON.parse(JSON.stringify(request)));
+      return { ok: true as const, result: JSON.parse(JSON.stringify(result ?? null)) as unknown };
+    } catch (error) {
+      return { ok: false as const, error: { code: 'INTERNAL', message: (error as Error).message } };
+    }
+  }
+  const workingDir = path.join(f.profile, 'work');
+  fs.mkdirSync(workingDir, { recursive: true });
+  async function run(from: string, sessionId: string) {
+    const link = {
+      captureRemoteAgentAccess: () => Object.assign(() => {}, { assertDeliveryCurrent: () => {} }),
+      invokeRemoteAgent: async (_peer: string, _channel: string, [request]: unknown[]) => invoke(from, request as Record<string, unknown>),
+    };
+    const start = createHostScheduleAgentStarter({ link: () => link as never, readProviderGroupBinding: () => null, isGroupAssigned: () => true,
+      rgPath: () => path.join(f.profile, 'rg'), mcpProviders: [], prepareMcpBridge: async () => null, disabledSkillPaths: () => [] });
+    const session = await start({ deviceId: 'mini', agentKind: 'claude-code',
+      options: { sessionId, workingDir, model: 'claude-fable-5-2', providerId: 'anthropic' } });
+    f.after(() => session.close({ reason: 'navigation' }));
+    const task = starts.at(-1)!;
+    return { ...task, requestAllowed: () => requestPolicy.subscriptionRequestAllowsFast(task.sessionId, 'anthropic') };
+  }
+  return { fast, invoke, run, allows: (task: string) => policies.createSubscriptionFastPolicy(task, () => 'anthropic', true).isAllowed() };
+}
+
+function desktopComputer(f: Fixture, invoke: ReturnType<typeof switchedComputer>['invoke']) {
+  const store = createGroupFastPolicyStore({ filePath: () => path.join(f.profile, 'desk-fast-policy.json'), scopeKey: () => 'desk' });
+  const sync = createGroupFastPolicySync({
+    store, readGroup: () => null, listGroups: () => ({}), eligible: () => true, ownerKey: () => 'desk', captureScope: () => () => {},
+    invoke: (_device, request) => invoke('desk', request) as never, receiveLocal: async () => undefined, notify: async () => undefined,
+  });
+  return async (allowFast: boolean, binding: NonNullable<RemoteAgentFastPolicy['binding']>) => {
+    const { revision } = await store.prepare('anthropic', allowFast, ['mini'], () => {});
+    return sync.send('mini', { group: 'anthropic', revision, allowFast, binding }, () => {}, true);
+  };
+}
+
+function assignFrom(f: Fixture, from: 'desktop' | 'Host', mini: ReturnType<typeof switchedComputer>) {
+  if (from === 'desktop') {
+    const send = desktopComputer(f, mini.invoke);
+    return { device: 'desk', assign: (allowFast: boolean, sessionId: string) => send(allowFast, { sessionId }) };
+  }
+  f.state.onInvoke = async (_device, request) => mini.invoke('here', request);
+  return { device: 'here', assign: async (allowFast: boolean, sessionId: string) => {
+    const prefs = JSON.parse(fs.readFileSync(f.groupsFile, 'utf8')) as { groups: Record<string, unknown> };
+    prefs.groups.anthropic = { ...save.config, allowFast };
+    fs.writeFileSync(f.groupsFile, JSON.stringify(prefs));
+    return f.command.dispatchFastPolicy!({ group: 'anthropic', deviceId: 'mini', sessionId }, { signal: new AbortController().signal, assertCurrent() {} });
+  } };
+}
+
+for (const from of ['desktop', 'Host'] as const) {
+  test(`a group task a ${from} computer assigns here follows that group's Fast switch, on and off, and turning it off reaches the running task`, async t => {
+    const f = await fixture(t);
+    const mini = switchedComputer(f);
+    const { device, assign } = assignFrom(f, from, mini);
+    assert.equal(await assign(false, 'slow'), true);
+    const slow = await mini.run(device, 'slow');
+    assert.deepEqual([slow.fastModePolicy.isAllowed(), slow.requestAllowed()], [false, false]);
+
+    assert.equal(await assign(true, 'fast'), true);
+    const fast = await mini.run(device, 'fast');
+    assert.equal(fast.sessionId, hostSessionIdFor(device, 'fast'));
+    assert.deepEqual([fast.fastModePolicy.isAllowed(), fast.requestAllowed()], [true, true]);
+
+    const unsent = await mini.run(device, 'unsent');
+    assert.equal(unsent.fastModePolicy.isAllowed(), false);
+
+    let told = 0;
+    t.after(fast.fastModePolicy.subscribe(async () => { told++; }));
+    assert.equal(await assign(false, 'fast'), true);
+    assert.deepEqual([fast.fastModePolicy.isAllowed(), fast.requestAllowed(), told], [false, false, 1]);
+  });
+}
+
+test('a policy sent for a task an invited person runs through the desktop computer binds that task only, and a direct shared task is refused', async t => {
+  const f = await fixture(t);
+  const mini = switchedComputer(f);
+  const send = desktopComputer(f, mini.invoke);
+  const guest = providerShareGuestPeer('share-1', 'member-1', 'guest-device');
+  const sessionId = relaySessionIdFor(guest, 's1'), relay = relayKeyFor(guest);
+  const task = hostSessionIdFor(`desk\0relay:${relay}`, sessionId);
+  assert.equal(await send(true, { sessionId, relay }), true);
+  assert.deepEqual([mini.allows(task), mini.allows(hostSessionIdFor('desk', sessionId))], [true, false]);
+  assert.equal(await send(false, { sessionId, relay }), true);
+  assert.equal(mini.allows(task), false);
+
+  const before = f.snapshot();
+  const direct = await mini.invoke('desk', { op: 'fast-policy', group: 'anthropic', revision: 9, allowFast: true,
+    binding: { sessionId: 's1', providerShareGuest: { shareId: 'share-1', memberId: 'member-1', guestDeviceId: 'guest-device' } } });
+  assert.match(direct.error?.message ?? '', /REMOTE_AGENT_UNSUPPORTED/);
+  assert.deepEqual(f.snapshot(), before);
+});
+
+const INVITED = 'share-guest-1';
+type Hosting = ReturnType<typeof createRemoteAgentHost>;
+
+function sharingDesktop(f: Fixture, autoSwitch: boolean) {
+  const starts: Record<string, string[]> = { studio: [], olderMini: [] };
+  const desktop = (name: string, extra: Partial<Parameters<typeof createRemoteAgentHost>[0]>): Hosting => {
+    const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const, isAgentAvailable: () => true,
+      startHosted: async input => {
+        starts[name]?.push(input.hostSessionId);
+        return hostedAgent(input, () => {});
+      },
+      providerAccess: { resolve: async (_kind, _model, id) => id ?? 'anthropic', isAllowed: () => true },
+      bindGuestProviderRoute: async () => ({ routeToken: 'route', modelIds: ['claude-fable-5-2'], release: () => {} }),
+      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: path.join(f.profile, name), ...extra,
+    });
+    f.after(() => host.dispose());
+    return host;
+  };
+  const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;
+  const switched = switchedComputer(f);
+  const olderMini = desktop('olderMini', {}), studio = desktop('studio', {});
+  const state = { miniSwitched: true, asked: [] as string[] };
+  const members = ['mini', 'studio'].map(device => ({ ...LOCAL_MEMBER, key: `device:${device}:anthropic`, kind: 'device' as const, agentDeviceId: device }));
+  const connect = (device: string) => {
+    const invoke = async ([request]: unknown[]) => {
+      const { op } = request as { op: string };
+      if (op === 'open') state.asked.push(device);
+      if (device === 'studio') return plain(await studio.handle('desk', plain(request)));
+      if (!state.miniSwitched) return plain(await olderMini.handle('desk', plain(request)));
+      const answer = await switched.invoke('desk', request as Record<string, unknown>);
+      if (!answer.ok) throw new Error(answer.error.message);
+      return answer.result;
+    };
+    return { invoke, poller: new RemoteAgentPoller(invoke) };
+  };
+  const links = new Map(members.map(({ agentDeviceId }) => [agentDeviceId, connect(agentDeviceId)]));
+  const picked: string[] = [];
+  const router = {
+    pick: async ({ exclude, onPicked }: ProviderGroupPickInput) => {
+      const member = members.find(item => !exclude?.has(item.key));
+      if (!member) return { kind: 'unavailable', resolved: [] };
+      picked.push(member.agentDeviceId);
+      onPicked?.(member.key);
+      return { kind: 'member', member, label: member.agentDeviceId, resolved: [] };
+    },
+    markCooling: () => {},
+  };
+  const owner = desktop('sharing', {
+    controllerTrust: controller => controller === INVITED ? 'guest' : 'owner',
+    groupRelay: createProviderGroupGuestRelay({
+      scope: () => ({ router, externalLoad: createProviderGroupExternalLoad({ now: Date.now }), isCurrent: () => true }) as never,
+      readGroup: () => ({ strategy: 'order', autoSwitch, members }), readLocalReservePercent: () => 0,
+      connect: device => links.get(device)!, now: Date.now, log: { warn: () => {} },
+    }),
+  });
+  async function open(sessionId: string, extra: { resumeSessionId?: string; groupSwitchToken?: string } = {}) {
+    const poller = new RemoteAgentPoller(async ([request]) => plain(await owner.handle(INVITED, plain(request))));
+    let token: string | undefined;
+    const client = new RemoteAgentRunClient(randomUUID(), poller, {
+      onEvent: () => {}, onRequest: async () => ({ type: 'callback', value: undefined }), onWs: () => {}, onClosed: () => {},
+      onState: value => { if (typeof value.providerGroupSwitch === 'string') token = value.providerGroupSwitch; },
+    }, randomUUID);
+    const { resumeSessionId, groupSwitchToken } = extra;
+    try {
+      const started = await client.open('claude-code', {
+        sessionId, virtualWorkspace: true, acceptsGroupSwitch: true, ...(groupSwitchToken ? { groupSwitchToken } : {}),
+        options: { model: 'claude-fable-5-2', providerId: 'anthropic', ...(resumeSessionId ? { resumeSessionId } : {}) },
+        workspace: { workingDir: '/Users/guest/project', platform: 'darwin', shell: 'zsh' },
+        projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [],
+      });
+      await client.close('close', 'navigation');
+      return { nativeId: String(started.id), token, error: null };
+    } catch (error) {
+      return { nativeId: null, token, error: error as Error };
+    }
+  }
+  return { open, starts, picked, state };
+}
+
+test("an invited person's new task given to a computer that already switched moves on to another computer in the group", async t => {
+  const f = await fixture(t);
+  const desk = sharingDesktop(f, true);
+  assert.equal((await desk.open('new-task')).error, null);
+  assert.deepEqual([desk.picked, desk.state.asked, desk.starts.studio!.length], [['mini', 'studio'], ['studio'], 1]);
+
+  assert.equal((await desk.open('next-task')).error, null);
+  assert.deepEqual(desk.picked, ['mini', 'studio', 'studio']);
+});
+
+test("an invited person's earlier task on a computer that has since switched is offered another computer and continues there", async t => {
+  const f = await fixture(t);
+  const desk = sharingDesktop(f, true);
+  desk.state.miniSwitched = false;
+  const before = await desk.open('kept-task');
+  assert.deepEqual([before.error, desk.starts.olderMini!.length], [null, 1]);
+
+  desk.state.miniSwitched = true;
+  const stopped = await desk.open('kept-task', { resumeSessionId: before.nativeId! });
+  assert.match(stopped.error?.message ?? '', /REMOTE_AGENT_UNAVAILABLE/);
+  assert.ok(stopped.token);
+  assert.equal(desk.starts.studio!.length, 0);
+
+  assert.equal((await desk.open('kept-task', { groupSwitchToken: stopped.token })).error, null);
+  assert.equal(desk.starts.studio!.length, 1);
+});
+
+test('with automatic computer switching off, the first invited task given to a switched computer fails and the next one goes elsewhere', async t => {
+  const f = await fixture(t);
+  const desk = sharingDesktop(f, false);
+  const first = await desk.open('first-task');
+  assert.match(first.error?.message ?? '', /REMOTE_AGENT_UNAVAILABLE/);
+  assert.deepEqual([desk.picked, first.token], [['mini'], undefined]);
+  assert.equal((await desk.open('second-task')).error, null);
+  assert.deepEqual([desk.picked, desk.starts.studio!.length], [['mini', 'studio'], 1]);
+});
+
+test('while the profile is held a policy from another computer is refused and nothing changes on disk', async t => {
+  const f = await fixture(t);
+  const mini = switchedComputer(f);
+  const send = desktopComputer(f, mini.invoke);
+  assert.equal(await send(false, { sessionId: 's1' }), true);
+  const before = f.snapshot();
+  f.hold();
+  assert.equal(await send(true, { sessionId: 's1' }), false);
+  assert.deepEqual(f.snapshot(), before);
+  assert.equal(mini.allows(hostSessionIdFor('desk', 's1')), false);
+  await assert.rejects(mini.fast.forget([hostSessionIdFor('desk', 's1')]), /WRITER_STILL_RUNNING/);
+  assert.deepEqual(f.snapshot(), before);
+  f.unhold();
+  assert.equal(await send(true, { sessionId: 's1' }), true);
+  assert.equal(mini.allows(hostSessionIdFor('desk', 's1')), true);
+});
+
+test('the next account sees none of the policies saved for the previous one, and a policy caught by the switch is not confirmed', async t => {
+  const f = await fixture(t);
+  const task = hostSessionIdFor('desk', 's1');
+  let changed = async () => {};
+  const mini = switchedComputer(f, () => changed());
+  const send = desktopComputer(f, mini.invoke);
+  assert.equal(await send(true, { sessionId: 's1' }), true);
+  assert.equal(mini.allows(task), true);
+  changed = async () => { f.switchOwner(); };
+  const caught = await mini.invoke('desk', { op: 'fast-policy', group: 'anthropic', revision: 1, allowFast: true, binding: { sessionId: 's1' } });
+  assert.match(caught.error?.message ?? '', /account changed/);
+  assert.equal(mini.allows(task), false);
+  assert.equal(groupFastPolicyStore.received('desk', 'anthropic'), null);
+  assert.equal(fs.existsSync(ownerScopedUserDataPath('provider-group-fast-policy.json')), false);
+});
+
+test('clearing a finished task forgets its policy binding and leaves the others', async t => {
+  const f = await fixture(t);
+  const mini = switchedComputer(f);
+  const send = desktopComputer(f, mini.invoke);
+  await send(true, { sessionId: 'done' });
+  await send(true, { sessionId: 'kept' });
+  await mini.fast.forget([hostSessionIdFor('desk', 'done')]);
+  assert.deepEqual(['done', 'kept'].map(id => mini.allows(hostSessionIdFor('desk', id))), [false, true]);
+});
+
+test('the policy is sent again on its own while the group owner is open, and closing it ends that and waits for a write in progress', async t => {
+  const f = await fixture(t);
+  const prefs = JSON.parse(fs.readFileSync(f.groupsFile, 'utf8')) as { groups: Record<string, unknown> };
+  prefs.groups.anthropic = { ...save.config, allowFast: false,
+    members: [LOCAL_MEMBER, { ...LOCAL_MEMBER, key: 'device:lab:anthropic', kind: 'device', agentDeviceId: 'lab' }] };
+  fs.writeFileSync(f.groupsFile, JSON.stringify(prefs));
+  const checks = t.mock.method(f.storage.groups, 'listProviderGroups');
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const sent = Promise.withResolvers<Record<string, unknown>>();
+  f.state.onInvoke = async (device, request) => { if (device === 'lab' && request.op === 'fast-policy') sent.resolve(request); return undefined; };
+  f.command.startFastPolicyRefresh();
+  t.mock.timers.tick(5_000);
+  const { revision, allowFast } = await sent.promise;
+  assert.deepEqual([revision, allowFast], [1, false]);
+
+  const saving = f.command.receiveFastPolicy('desk', { group: 'anthropic', revision: 1, allowFast: true });
+  await f.command.close();
+  const closed = f.snapshot();
+  await saving;
+  assert.deepEqual(f.snapshot(), closed);
+  assert.ok(readFast(f).sources?.[JSON.stringify(['desk', 'anthropic'])]);
+  assert.ok(checks.mock.callCount() > 0);
+  checks.mock.resetCalls();
+  t.mock.timers.tick(60_000);
+  assert.equal(checks.mock.callCount(), 0);
+});
+
+test("a running task's Fast setting still holds after half an hour because the open group owner keeps confirming it, and lapses once the owner closes", async t => {
+  const f = await fixture(t);
+  const mini = switchedComputer(f);
+  const prefs = JSON.parse(fs.readFileSync(f.groupsFile, 'utf8')) as { groups: Record<string, unknown> };
+  prefs.groups.anthropic = { ...save.config, allowFast: true,
+    members: [LOCAL_MEMBER, { ...LOCAL_MEMBER, key: 'device:mini:anthropic', kind: 'device', agentDeviceId: 'mini' }] };
+  fs.writeFileSync(f.groupsFile, JSON.stringify(prefs));
+  let sent = 0;
+  f.state.onInvoke = async (_device, request) => {
+    const answer = await mini.invoke('sender', request);
+    if (request.op === 'fast-policy') sent++;
+    return answer;
+  };
+  await f.command.dispatchFastPolicy!({ group: 'anthropic', deviceId: 'mini', sessionId: 's1' }, { signal: new AbortController().signal, assertCurrent() {} });
+  const task = await mini.run('sender', 's1');
+  assert.equal(task.fastModePolicy.isAllowed(), true);
+
+  fileLocks.setProcessIdentityProbeOverride(async () => ({ status: 'unavailable' }));
+  f.after(() => fileLocks.setProcessIdentityProbeOverride(null));
+  let later = 0;
+  const wall = Date.now.bind(Date), mono = performance.now.bind(performance);
+  t.mock.method(Date, 'now', () => wall() + later);
+  t.mock.method(performance, 'now', () => mono() + later);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  f.command.startFastPolicyRefresh();
+  let writing = 0;
+  const { withWriter } = f.storage;
+  t.mock.method(f.storage, 'withWriter', async (task: () => Promise<unknown>) => {
+    writing++;
+    try { return await withWriter(task); } finally { writing--; }
+  });
+  const notices = () => f.state.effects.filter(effect => effect === 'fast policy').length;
+  for (const minutes of [0, 16, 32, 48]) {
+    const before = sent, syncEnded = notices() + 2;
+    const giveUp = mono() + slowFsScaledTimeout(10_000, 'the policy going out again and that sync ending');
+    later = minutes * 60_000;
+    while (sent === before || writing || notices() < syncEnded) {
+      assert.ok(mono() < giveUp, `no confirmation after ${minutes} minutes`);
+      if (sent === before) t.mock.timers.tick(5_000);
+      // real-wait: 等真实文件写入和锁释放，之后才能把时钟往后拨。
+      await delay(5);
+    }
+    assert.deepEqual([minutes, task.fastModePolicy.isAllowed(), task.requestAllowed()], [minutes, true, true]);
+  }
+
+  await f.command.close();
+  const checks = t.mock.method(f.storage.groups, 'listProviderGroups');
+  later += 31 * 60_000;
+  t.mock.timers.tick(60_000);
+  assert.deepEqual([checks.mock.callCount(), task.fastModePolicy.isAllowed(), task.requestAllowed()], [0, false, false]);
+});
+
+test('the production Host answers the provider group command only through its named assembly', () => {
+  assert.equal(HOST_IPC_ENTRIES.filter(item => item.channel === PROVIDER_GROUP_COMMAND_CHANNEL).length, 1);
   const hostSrc = path.join(import.meta.dirname, '..');
-  const dormant = [
+  const inside = [
     path.join('assembly', 'provider-group-command.ts'),
     path.join('assembly', 'provider-group-wiring.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts'),
@@ -509,13 +1007,14 @@ test('the provider group command assembly stays dormant until the cutover packag
     path.join('agent', 'wave4', 'providerGroup', 'rebalanceMoveCore.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'deviceDispatchCore.ts'),
     path.join('assembly', 'provider-group-device-dispatch.ts'),
+    path.join('assembly', 'provider-group-owner.ts'),
   ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
-    .filter(file => !dormant.includes(file))
+    .filter(file => !inside.includes(file))
     .filter(file => {
-      const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
-      return /(provider-group-command|provider-group-wiring|provider-group-inputs|provider-group-scheduling|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore|hostInputsCore|ownerLoadCore|schedulingCore|executionCore|rebalanceMoveCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|createProviderGroupHostInputs|hostProviderGroupInputs\b|hostProviderGroupScheduling\b|createProviderGroupScheduling\b|createProviderGroupLocalLoad\b|createProviderGroupRebalanceEligibility\b|createProviderExecutionCore\b|moveForRebalance\b/.test(text);
+      const text = fs.readFileSync(path.join(hostSrc, file), 'utf8').replace(/^import type [^;]+;$/gm, '');
+      return /(provider-group-command|provider-group-wiring|provider-group-inputs|provider-group-scheduling|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore|hostInputsCore|ownerLoadCore|schedulingCore|executionCore|rebalanceMoveCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|wireProviderGroupServices\b|createProviderGroupHostInputs|hostProviderGroupInputs\b|hostProviderGroupScheduling\b|createProviderGroupScheduling\b|createProviderGroupLocalLoad\b|createProviderGroupRebalanceEligibility\b|createProviderExecutionCore\b|moveForRebalance\b/.test(text);
     });
-  assert.deepEqual(users, []);
+  assert.deepEqual(users, [path.join('assembly', 'provider-group', 'provider-group-recovery.ts'), path.join('assembly', 'wiring', 'index.ts'), path.join('assembly', 'wiring', 'provider-group.ts')]);
 });

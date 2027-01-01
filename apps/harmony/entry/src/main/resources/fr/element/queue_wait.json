@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "quota_wait_until",
+      "value": "Reprise automatique · %1$s"
+    },
+    {
+      "name": "quota_cancel_wait",
+      "value": "Annuler la reprise"
+    }
+  ]
+}

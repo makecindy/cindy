@@ -17,6 +17,8 @@ export default {
     'plugin-engine-capacity-narrow': { about: 'Weekly estimates at 320-pixel content width', viewport: { width: 320, height: 350 } },
     'plugin-engine-quota-timeout': { about: 'Cached quota, an inline timeout and a pending retry on the affected account' },
     'plugin-engine-mismatch': { about: 'Review both Google accounts and the effect on linked tasks before switching', viewport: { width: 640, height: 400 } },
+    'plugin-engine-shared-quota': { about: 'Two Antigravity connections verified as the same login clarify they share one quota window while keeping independent controls', viewport: { width: 680, height: 620 } },
+    'plugin-engine-shared-quota-narrow': { about: 'Duplicate Antigravity login shared-quota notice at 320-pixel content width', viewport: { width: 320, height: 760 } },
     'plugin-engine-retry': { about: 'An identity-only plugin remains unavailable on the first retry and recovers on the second' },
     'plugin-engine-read-only': { about: 'A cached plugin account with unconfirmed status and no active retry' },
     'existing-login': { about: 'Add-account split action and a verified login on the executing computer' },
@@ -78,6 +80,20 @@ export default {
       await row.getByRole('button', { name: await ui.t('subscriptionAccounts.switchAccount'), exact: true }).click();
       await page.getByRole('button', { name: await ui.t('subscriptionAccounts.useSignedIn'), exact: true }).waitFor();
       await ui.capture('confirm-switch');
+      return;
+    }
+    if (ui.case.startsWith('plugin-engine-shared-quota')) {
+      const rows = page.getByTestId('subscription-account');
+      await rows.nth(1).getByText('studio@example.test', { exact: true }).waitFor();
+      assert.equal(await rows.count(), 2);
+      assert.equal(await page.getByRole('switch').count(), 2);
+      assert.equal(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth), true);
+      if (ui.role !== 'before') {
+        const notice = await ui.t('chat.errorExplain.usageLimit.cause2');
+        await rows.nth(0).getByTestId('subscription-account-shared-quota').getByText(notice, { exact: true }).waitFor();
+        await rows.nth(1).getByTestId('subscription-account-shared-quota').getByText(notice, { exact: true }).waitFor();
+      }
+      await ui.capture('shared-quota');
       return;
     }
     if (ui.case === 'plugin-engine-quota-timeout') {

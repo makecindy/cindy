@@ -14,7 +14,7 @@ import { usePrActions, usePrRefsForSessions } from '@/contexts/PrRefsContext';
 import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
-import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
+import { sessionInboxActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   useRemoteProjectSessions,
@@ -57,6 +57,7 @@ import { useBotDelegationRecords } from './botDelegationHistory';
 import { useBotGroupList } from './botGroupStore';
 import { useRemoteGroupAssistantSessionKeys } from './remoteGroupAssistantSessions';
 import {
+  isPartnerTaskSession,
   isSessionOwnedByExplicitPartner,
   matchesTaskCreators,
   parseQualifiedSessionRef,
@@ -108,6 +109,7 @@ export interface BotWorkspaceTasksSummary {
   working: BotWorkspaceTaskItem[];
   snoozed: BotWorkspaceTaskItem[];
   archived: BotWorkspaceTaskItem[];
+  channelTasks: BotWorkspaceTaskItem[];
   inboxCount: number;
   workingCount: number;
   snoozedCount: number;
@@ -216,7 +218,7 @@ function buildTaskInput(
     rawAttention === 'done' ||
     (remoteActivity?.phase === 'completed' && remoteActivity.attention === true);
 
-  const activityAt = sessionActivityMs(session);
+  const activityAt = sessionInboxActivityMs(session);
   const workingPhase = isRemote
     ? (remoteActivity?.workingPhase ?? null)
     : (localActivity?.workingPhase ?? null);
@@ -320,6 +322,9 @@ export function classifyBotWorkspaceTasks(
   const sidebarTasks = shared.sidebarTasks
     .map((item) => desktopItemBySession.get(item.session))
     .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
+  const channelTasks = shared.channelTasks
+    .map((item) => desktopItemBySession.get(item.session))
+    .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
 
   return {
     allTasks,
@@ -328,6 +333,7 @@ export function classifyBotWorkspaceTasks(
     working,
     snoozed,
     archived,
+    channelTasks,
     inboxCount: shared.inboxCount,
     workingCount: shared.workingCount,
     snoozedCount: shared.snoozedCount,
@@ -493,7 +499,7 @@ export function useBotWorkspaceData(
         .filter(
           (task) =>
             task.id !== bot.sessionId &&
-            isTaskListSession(task) &&
+            isPartnerTaskSession(task) &&
             (task.status === 'active' || task.status === 'archived') &&
             !groupOwnedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`) &&
             matchesTaskCreators(task, [creatorKey], creators),
@@ -626,7 +632,7 @@ export function useBotNestedTasksMap(
     () =>
       [...local, ...remote].filter(
         (task) =>
-          isTaskListSession(task) &&
+          isPartnerTaskSession(task) &&
           task.status === 'active' &&
           !excludedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`),
       ),

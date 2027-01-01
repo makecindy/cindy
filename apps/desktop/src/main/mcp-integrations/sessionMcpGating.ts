@@ -4,9 +4,7 @@ export const ORCA_WORKER_BRIDGE_MCP_SERVER_NAME = 'orca_worker_bridge';
 export const SLACK_MCP_SERVER_NAME = 'cindy_slack';
 
 
-export function isOrcaWorkerVendorOptions(vendorOptions?: Record<string, unknown>): boolean {
-  return vendorOptions?.orcaRole === 'worker' || vendorOptions?.orcaRemoteWorker === true;
-}
+export { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
 
 export function isSlackSessionEnabled(
   providers: readonly McpProvider[],

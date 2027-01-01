@@ -154,7 +154,9 @@ export function createMobileVoiceControllerSession(
 ): MobileVoiceControllerSession {
   const enableStartCue = options.credential.settings?.playInteractionSound === true;
   const startAudio = options.startAudio ?? (async (input) => {
+    if (input.signal?.aborted) return async () => undefined;
     const allowScreenSleep = keepScreenAwake('voice-input');
+    input.signal?.addEventListener('abort', allowScreenSleep, { once: true });
     try {
       const stopCapture = await startMobileRealtimeAudio({
         ...input,
@@ -164,6 +166,8 @@ export function createMobileVoiceControllerSession(
     } catch (error) {
       allowScreenSleep();
       throw error;
+    } finally {
+      input.signal?.removeEventListener('abort', allowScreenSleep);
     }
   });
   const recognitionHints = buildMobileAsrRecognitionHints(

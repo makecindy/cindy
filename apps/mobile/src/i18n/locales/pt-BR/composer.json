@@ -16,6 +16,9 @@
     "cancelUpload": "Cancelar envio de {{name}}",
     "uploadFailed": "{{name}} · Falha no envio",
     "preparing": "Preparando…",
+    "verifyingPercent": "Preparando · {{percent}}% verificado",
+    "stalled": "Sem progresso visível. Aguarde.",
+    "stalledCancelable": "Sem progresso visível. Aguarde ou toque em × para cancelar.",
     "uploadingPercent": "Enviando {{percent}}%",
     "uploadPercent": "{{percent}}%",
     "processing": "Processando…",
@@ -133,7 +136,9 @@
     "retry": "Não foi possível carregar tudo. Toque para tentar novamente.",
     "noMatches": "Nenhum destino correspondente",
     "clearSearch": "Limpar pesquisa",
-    "loadingDevices": "Carregando computadores…"
+    "loadingDevices": "Carregando computadores…",
+    "openFailedTitle": "Não foi possível receber o compartilhamento",
+    "openFailedMessage": "Tente compartilhar novamente a partir do aplicativo de origem."
   },
   "holdToTalk": {
     "releaseToSend": "Solte para enviar",

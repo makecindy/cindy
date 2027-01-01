@@ -47,6 +47,7 @@ type InvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: 
 
 export interface RemoteSubscriptionDeps {
   nowMs: number;
+  forceRefresh?: boolean;
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
   invoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResult>;
   onError?(scope: string, error: unknown): void;
@@ -107,7 +108,11 @@ async function readAccount(
   failed: string[],
 ): Promise<MenubarSubscriptionInput[] | null> {
   if (isSubscriptionProvider(provider.id) || provider.subscriptionPool || provider.subscriptionAccountPool) {
-    const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: provider.id }]);
+    const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
+      action: 'read',
+      providerId: provider.id,
+      ...(deps.forceRefresh ? { forceRefresh: true } : {}),
+    }]);
     if (response.ok) {
       const pool = parseRemoteSubscriptionPool(response.result, provider.id, deps.nowMs);
       if (pool.configured) {
@@ -143,7 +148,15 @@ async function readAccount(
           throw new Error(response.error.message);
         }
         const result = plan === 'kimi' ? parseKimiAccountUsageResult(response.result) : parseOpenCodeGoAccountUsageResult(response.result);
-        if (result.status !== 'ready' || result.stale) return null;
+        if (result.status === 'ready' && result.stale) {
+          failed.push(key);
+          return null;
+        }
+        if (result.status === 'unavailable') {
+          if (result.error !== 'auth' && result.error !== 'no-credentials') failed.push(key);
+          return null;
+        }
+        if (result.status !== 'ready') return null;
         const source = plan === 'kimi' ? kimiSource(provider, result, deps.nowMs) : opencodeGoSource(provider, result, deps.nowMs);
         return { ...source, device, id: key, ...(agent ? { routingAgent: agent } : {}) };
       } catch (error) {
@@ -265,7 +278,11 @@ async function readDevice(
         const key = `remote:${device.id}:${engine.providerId}`;
         try {
           if (engine.accounts?.methods.length) {
-            const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: engine.providerId }]);
+            const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
+              action: 'read',
+              providerId: engine.providerId,
+              ...(deps.forceRefresh ? { forceRefresh: true } : {}),
+            }]);
             if (!response.ok) {
               if (response.error.code === 'CHANNEL_NOT_ALLOWED' || response.error.code === 'PERMISSION_DENIED') return [];
               throw new Error(response.error.message);
@@ -280,7 +297,11 @@ async function readDevice(
             return pluginEnginePoolSources(named, pool, deps.nowMs, device.id, undefined, baseBrand)
               .map(source => ({ ...source, id: `remote:${device.id}:${source.id}`, device, consuming: false }));
           }
-          const response = await deps.invoke(device.id, PLUGIN_ENGINES_INVOKE.USAGE, [engine.key]);
+          const response = await deps.invoke(
+            device.id,
+            PLUGIN_ENGINES_INVOKE.USAGE,
+            deps.forceRefresh ? [engine.key, { forceRefresh: true }] : [engine.key],
+          );
           if (!response.ok) {
             if (response.error.code === 'CHANNEL_NOT_ALLOWED') return [];
             throw Object.assign(new Error(response.error.message), { code: response.error.code });

@@ -33,8 +33,8 @@ export function createOwnedProxy(ports: {
     void done.then(() => { if (queued.get(id) === done) queued.delete(id); });
     return next;
   }
-  async function clearForward(id: string) {
-    resumable.delete(id);
+  async function clearForward(id: string, preserveResume = false) {
+    if (!preserveResume) resumable.delete(id);
     const tunnel = tunnels.get(id);
     tunnels.delete(id);
     states.delete(id);
@@ -45,7 +45,7 @@ export function createOwnedProxy(ports: {
   }
   async function suspend(id: string) {
     const tunnel = tunnels.get(id);
-    await clearForward(id);
+    await clearForward(id, true);
     if (tunnel) resumable.set(id, { host: tunnel.host, key: tunnel.key });
   }
   function pendingFor(host: RemoteHost) {
@@ -192,9 +192,9 @@ export function createOwnedProxy(ports: {
   return {
     state: (id: string) => states.get(id) ?? null,
     restartCodex,
-    invalidate: (id: string) => serialize(id, async () => {
+    invalidate: (id: string, reason?: 'failed' | 'disconnected') => serialize(id, async () => {
       pending.delete(id);
-      await clearForward(id);
+      await clearForward(id, reason === 'failed');
     }),
     suspend: (id: string) => serialize(id, () => suspend(id)),
     async retryDeferred(): Promise<void> {
@@ -207,7 +207,7 @@ export function createOwnedProxy(ports: {
     async close() {
       restarts.clear();
       await Promise.allSettled([...queued.values()]);
-      await Promise.allSettled([...tunnels.keys()].map(clearForward));
+      await Promise.allSettled([...tunnels.keys()].map(id => clearForward(id)));
       states.clear();
       resumable.clear();
       pending.clear();

@@ -965,11 +965,15 @@ describe('message viewport content virtualization', () => {
         }}</MessageViewport></div>;
     }
 
+    const logToMain = vi.fn();
+    vi.stubGlobal('electronAPI', { logToMain });
     await act(async () => root.render(<LargeShiftFixture />));
     await flushFrames();
     expect(viewportRenders).toBeLessThanOrEqual(12);
     expect(frames.size).toBe(0);
     expect(row(46).querySelector('button')).not.toBeNull();
+    expect(logToMain).toHaveBeenCalledWith('warn', 'MessageViewport',
+      'viewport reconcile bounded {"stage":"viewport-reconcile","code":"BOUNDARY_OSCILLATION_PINNED"}');
 
     await act(async () => {
       scroller().scrollTop = 0;
@@ -1069,6 +1073,8 @@ describe('message viewport content virtualization', () => {
         }}</MessageViewport></div>;
     }
 
+    const logToMain = vi.fn();
+    vi.stubGlobal('electronAPI', { logToMain });
     await act(async () => root.render(<ShortRowsFixture />));
     expect(viewportRenders).toBeLessThanOrEqual(12);
     expect(scroller().scrollTop + viewportHeight).toBe(scroller().scrollHeight);
@@ -1077,6 +1083,8 @@ describe('message viewport content virtualization', () => {
     expect(scroller().scrollTop + viewportHeight).toBe(scroller().scrollHeight);
     expect(row(159).querySelector('button')).not.toBeNull();
     expect(row(48).querySelector('button')).not.toBeNull();
+    expect(logToMain).toHaveBeenCalledWith('warn', 'MessageViewport',
+      'viewport reconcile bounded {"stage":"viewport-reconcile","code":"SYNC_RECONCILE_LIMIT"}');
   });
 
   it('keeps boundary rows mounted without teardown across Windows-scale sub-pixel height jitter', async () => {

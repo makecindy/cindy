@@ -47,6 +47,18 @@ describe("native crash diagnostics parsing and storage", () => {
     setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
   });
 
+  it("keeps every caller frame of a nested update loop across a relaunch", async () => {
+    const launchStorage = memoryLaunchStorage();
+    setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage });
+    persistLaunchWindowJsCrash("render", {
+      name: "Error", component: "group-reading", reason: "react_error_185",
+      line1: 13494, column1: 97, line16: 978500, column16: 19, line17: 1, column17: 1,
+    }, 1_750_000_000_000);
+    const [record] = (await readStoredCrashDiagnostics(1_750_000_001_000)).launchJsCrashes;
+    expect(record).toMatchObject({ component: "group-reading", line1: 13494, line16: 978500, column16: 19 });
+    expect(record).not.toHaveProperty("line17");
+  });
+
   it("parses valid native crash records, drops invalid or expired ones, and redacts trace secrets", () => {
     const now = 1_750_000_000_000;
     const raw = JSON.stringify([
@@ -127,6 +139,38 @@ describe("native crash diagnostics parsing and storage", () => {
     expect(parsed[0]!.detailTrace).not.toContain("private.example/chat");
     expect(parsed[1]!.id).toBe("java:bad-class:3");
     expect(parsed[1]!.exceptionClass).toBeUndefined();
+
+    const extended = parseNativeCrashRecords(
+      JSON.stringify([
+        {
+          id: "exit:2:4202",
+          source: "exit_info",
+          timestampMs: now - 2_000,
+          pid: 4202,
+          reason: "low_memory",
+          status: 9,
+          foreground: false,
+          processClass: "webview",
+          autoReported: true,
+          tracePendingReport: true,
+        },
+        {
+          id: "exit:3:4203",
+          source: "exit_info",
+          timestampMs: now - 1_000,
+          pid: 4203,
+          reason: "anr",
+          status: 0,
+          foreground: true,
+          processClass: "main",
+          autoReported: false,
+        },
+      ]),
+      now,
+    );
+    expect(extended[0]).toMatchObject({ processClass: "webview", tracePendingReport: true });
+    expect(extended[1]?.processClass).toBeUndefined();
+    expect(extended[1]?.tracePendingReport).toBeUndefined();
   });
 
   it("persists, deduplicates, acknowledges, and clears launch-window JS crashes and native crashes", async () => {
@@ -255,6 +299,13 @@ describe("native crash diagnostics parsing and storage", () => {
     expect(parse({ work: work.replace("thr=net", "thr=private") }).work).toBeUndefined();
     expect(parse({ work: work.replace("|by=native", "") }).work).toBeUndefined();
     expect(parse({ work: work.slice(0, work.indexOf("|thr=")) }).work).toBe(work.slice(0, work.indexOf("|thr=")));
+    for (const kind of ["inherit", "tap", "pool", "kotlin", "expo", "image", "art", "cindy"]) {
+      const detailed = `${work.replace("thr=net", `thr=${kind}`)}|top=75/25`;
+      expect(parse({ work: detailed }).work).toBe(detailed);
+    }
+    expect(parse({ work: `${work}|top=u/u` }).work).toBe(`${work}|top=u/u`);
+    expect(parse({ work: `${work}|top=99/25` }).work).toBeUndefined();
+    expect(parse({ work: `${work}|top=u/25` }).work).toBeUndefined();
   });
 
   it("probes the bridge and tolerates old or failing native builds", () => {
@@ -435,10 +486,10 @@ describe("native crash diagnostics parsing and storage", () => {
     ]);
   });
 
-  it("degrades smoothly when the native crash module is unavailable or fails", async () => {
+  it("distinguishes an empty native history from a failed read without losing JS crashes", async () => {
     const launchStorage = memoryLaunchStorage();
     setCrashDiagnosticsTestOverrides({
-      nativeModule: () => null,
+      nativeModule: () => ({ readCrashRecords: async () => "[]" }),
       launchStorage,
     });
     expect(await readStoredCrashDiagnostics()).toEqual({
@@ -446,17 +497,19 @@ describe("native crash diagnostics parsing and storage", () => {
       launchJsCrashes: [],
     });
 
-    setCrashDiagnosticsTestOverrides({
-      nativeModule: () => ({
-        readCrashRecords: async () => {
-          throw new Error("native failure");
-        },
-      }),
-      launchStorage,
-    });
-    expect(await readStoredCrashDiagnostics()).toEqual({
-      nativeCrashes: [],
-      launchJsCrashes: [],
-    });
+    persistLaunchWindowJsCrash("uncaught", { name: "TypeError" });
+    for (const nativeModule of [
+      null,
+      { readCrashRecords: async () => { throw new Error("native failure"); } },
+      { readCrashRecords: async () => "[" },
+      { readCrashRecords: async () => "{}" },
+    ]) {
+      setCrashDiagnosticsTestOverrides({ nativeModule: () => nativeModule, launchStorage });
+      expect(await readStoredCrashDiagnostics()).toEqual({
+        nativeCrashes: [],
+        nativeReadFailed: true,
+        launchJsCrashes: [expect.objectContaining({ name: "TypeError" })],
+      });
+    }
   });
 });

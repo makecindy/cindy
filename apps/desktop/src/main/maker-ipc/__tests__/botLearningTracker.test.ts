@@ -230,6 +230,25 @@ describe('teammate learning receipt ownership', () => {
     expect(rows[0].title).toBe('先讲结论 · 简短说明');
   });
 
+  it('derives project memory receipt titles from headings outside code fences', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'native-fenced-heading-'));
+    try {
+      const dir = path.join(root, '.cindy', 'memory');
+      await mkdir(dir, { recursive: true });
+      const file = path.join(dir, 'release-notes.md');
+      await writeFile(file, 'Draft');
+      const read = await createProjectMemoryReceipts(root);
+      await writeFile(file, ['```markdown', '# Example heading', '```', '', 'Notes'].join('\n'));
+      expect(await read([file])).toEqual([
+        { kind: 'memory', key: 'release-notes.md', title: 'release notes', action: 'updated' },
+      ]);
+      await writeFile(file, ['```markdown', '# Example heading', '```', '', '# Release rules', '', 'Notes'].join('\n'));
+      expect(await read([file])).toEqual([
+        { kind: 'memory', key: 'release-notes.md', title: 'Release rules', action: 'updated' },
+      ]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('attributes confirmed ACP native edits, streaming input patches, and move destinations for V2 teammates', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'native-acp-'));
     try {

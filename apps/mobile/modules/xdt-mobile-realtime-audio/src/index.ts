@@ -5,6 +5,7 @@ import {
 
 export type XdtMobileAudioChunkEvent = {
   captureId?: string;
+  captureRound?: number;
   base64Pcm16: string;
   capturedAt: number;
   chunkIndex: number;
@@ -35,6 +36,8 @@ export type XdtMobileRealtimeAudioStartOptions = {
   voiceProcessing?: boolean;
   allowBackground?: boolean;
   playbackSampleRate?: number;
+  captureMuted?: boolean;
+  captureRound?: number;
 };
 
 export type XdtMobileRealtimeAudioModule = {
@@ -47,6 +50,7 @@ export type XdtMobileRealtimeAudioModule = {
     sessionActivatedAt?: number;
     engineStartedAt?: number;
     voiceProcessingActive?: boolean;
+    captureRound?: number;
   } | void>;
   stop(): Promise<void>;
   stopAndDrain?(afterIndex: number, stoppedAt: number): Promise<XdtMobileAudioChunkEvent[]>;
@@ -58,7 +62,7 @@ export type XdtMobileRealtimeAudioModule = {
     done: boolean,
   ): Promise<boolean>;
   stopPlayback?(): Promise<{ itemId?: string | null; playedMs: number }>;
-  setCaptureMuted?(muted: boolean): Promise<void>;
+  setCaptureMuted?(muted: boolean, round?: number): Promise<void>;
   playCue?(kind: 'connected' | 'disconnect' | 'reconnected'): Promise<void>;
 };
 

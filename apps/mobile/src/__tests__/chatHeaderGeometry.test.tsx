@@ -22,6 +22,7 @@ vi.mock('expo-router', () => ({ Stack: { Screen: () => { h.commits++; return nul
 vi.mock('@/platform/chrome/SystemNavigationBack', () => ({ useSystemNavigationBack: () => false }));
 vi.mock('@/platform/chrome/NativeChromeBackButton', () => ({ NativeChromeBackButton: () => null }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => <span>{children}</span> }));
+vi.mock('@/session/SessionSidebarToggle', () => ({ SessionSidebarToggle: () => null }));
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: () => null }));
 vi.mock('lucide-react-native', () => ({ Settings2: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }) }));

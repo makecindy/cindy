@@ -14,6 +14,8 @@ import {
   type OrcaLifecycleDeps,
 } from '../orcaLifecycleService';
 import { createOrcaMemberCommands } from '../orcaMemberCommandsCore';
+import { throwOrcaServiceFailure } from '../orcaServiceFailure';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import type { DispatchWorkerTaskResult } from '../orcaTeamService';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff } from '../orcaSessionStartOptions';
 import type {
@@ -50,6 +52,7 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
   const calls: string[] = [];
   const deps: OrcaLifecycleDeps = {
     getActiveTeamByLead: vi.fn(async () => null),
+    getTeamByLeadSession: vi.fn(async leadSessionId => ({ id: 'team-1', leadSessionId, status: 'failed' })),
     createActiveTeam: vi.fn(async (leadSessionId) => {
       calls.push(`createActiveTeam:${leadSessionId}`);
       return { id: 'team-1', leadSessionId };
@@ -111,6 +114,7 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
     }),
     rollbackCreatedWorker: vi.fn(async ({ workerId, workerSessionId }) => {
       calls.push(`rollbackCreatedWorker:${workerId}:${workerSessionId}`);
+      return true;
     }),
     broadcastSessionCreated: vi.fn((sessionId) => {
       calls.push(`broadcastSessionCreated:${sessionId}`);
@@ -201,7 +205,7 @@ describe('OrcaLifecycleService', () => {
   it('stops team compensation as soon as the lease is lost during the Worker rollback', async () => {
     const { lease, error, check, releaseCreatedSession, service, deps } = leaseScenario();
     vi.mocked(deps.sendWorkerReadyPlaceholder).mockRejectedValueOnce(new Error('ready turn rejected'));
-    vi.mocked(deps.rollbackCreatedWorker).mockImplementationOnce(async () => { lease.revoked = true; });
+    vi.mocked(deps.rollbackCreatedWorker).mockImplementationOnce(async () => { lease.revoked = true; return true; });
     await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check)).rejects.toBe(error);
     expect(deps.rollbackCreatedWorker).toHaveBeenCalledWith(
       { workerId: 'worker-1', workerSessionId: 'worker-session-1', releaseCreatedSession }, check);
@@ -363,7 +367,7 @@ describe('OrcaLifecycleService', () => {
       } }) }, ORCA_WORKER_READY_MESSAGE, AcceptedCallbackDispatchCancelled, assertDesktopSendDispatched: vi.fn(), log: { info: vi.fn() }, orcaRemoteWorkers: { runtime: { isRemote: () => false } } };
       const js = ts.transpileModule(`return ({${callback}}).sendWorkerReadyPlaceholder;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
       deps.sendWorkerReadyPlaceholder = new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-      deps.rollbackCreatedWorker = vi.fn(async () => { expect(insideSend).toBe(false); });
+      deps.rollbackCreatedWorker = vi.fn(async () => { expect(insideSend).toBe(false); return true; });
       const result = action.startsWith('create')
         ? await service.createWorker({ leadSessionId: 'lead-1', agent: 'codex', role: 'reviewer', label: 'reviewer', ...(action.endsWith('task') ? { initialTask: 'Evaluate' } : {}) })
         : await service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex', ...(action === 'enable-task' || action === 'enable-deferred' ? { delegateTask: 'Evaluate' } : {}), deferDelegateTask: action === 'enable-deferred' });
@@ -1217,6 +1221,37 @@ describe('OrcaLifecycleService', () => {
     ]);
   });
 
+  it.each(['confirmed', 'worker', 'release', 'team', 'role', 'options', 'replacement', 'active', 'other lead', 'missing', 'lookup', 'authority'] as const)(
+    'only reports a confirmed first Worker rollback to the local enable caller (%s)', async stage => {
+      const error = new Error('ready failed');
+      const { service, deps } = createDeps();
+      vi.mocked(deps.sendWorkerReadyPlaceholder).mockRejectedValueOnce(error);
+      if (stage === 'worker') vi.mocked(deps.rollbackCreatedWorker).mockRejectedValueOnce(error);
+      if (stage === 'release') vi.mocked(deps.rollbackCreatedWorker).mockResolvedValueOnce(false);
+      if (stage === 'team') vi.mocked(deps.markTeamEnded).mockRejectedValueOnce(error);
+      if (stage === 'role') vi.mocked(deps.setSessionOrcaRole).mockResolvedValueOnce().mockRejectedValueOnce(error);
+      if (stage === 'options') vi.mocked(deps.clearLeadVendorOptions).mockRejectedValueOnce(error);
+      const latest = vi.mocked(deps.getTeamByLeadSession);
+      if (stage === 'replacement') latest.mockResolvedValue({ ...activeTeam(), status: 'failed' });
+      if (stage === 'active') latest.mockResolvedValue({ id: 'team-1', leadSessionId: 'lead-1', status: 'active' });
+      if (stage === 'other lead') latest.mockResolvedValue({ id: 'team-1', leadSessionId: 'lead-2', status: 'failed' });
+      if (stage === 'missing') latest.mockResolvedValue(null);
+      if (stage === 'lookup') latest.mockRejectedValue(error);
+      if (stage === 'authority') deps.getWorkerPermissionModeOverride = async () => ({
+        assertCurrent: async () => { if (vi.mocked(deps.clearLeadVendorOptions).mock.calls.length) throw error; },
+      });
+      const result = await service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' });
+      if (result.ok) throw new Error('Expected enable failure');
+      expect(deps.clearLeadVendorOptions).toHaveBeenCalledWith('lead-1');
+      expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+      expect(() => throwOrcaServiceFailure(result)).toThrow(expect.objectContaining({
+        code: stage === 'confirmed' ? 'ORCA_ENABLE_ROLLED_BACK' : 'INTERNAL',
+      }));
+      expect(() => runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'maker:session:enable-orca' },
+        () => throwOrcaServiceFailure(result))).toThrow(expect.objectContaining({ code: 'INTERNAL' }));
+    },
+  );
+
   it('rolls back a newly enabled team and clears lead options when the ready placeholder is not accepted', async () => {
     const { calls, service } = createDeps({
       sendWorkerReadyPlaceholder: vi.fn(async (params) => {
@@ -1236,6 +1271,7 @@ describe('OrcaLifecycleService', () => {
       ok: false,
       errorCode: 'INTERNAL',
       message: 'ready placeholder cancelled',
+      teamEnableRolledBack: true,
     });
 
     expect(calls).toEqual([

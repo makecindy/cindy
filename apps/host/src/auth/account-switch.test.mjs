@@ -28,9 +28,11 @@ import { writeResourceSessionToVault } from '../../../desktop/src/main/authRefre
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { OwnerDatabaseError } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from '../agent/owner-boundary.ts';
+import { markProfileHold, runHostRequest } from '../agent/profile-hold.ts';
 import { reconcileHostSkillProjectionOwner, withHostOwnerCommit } from '../agent/skill-projection-owner.ts';
 import { serializeHostSession } from './device-identity.mjs';
 import { createHostAccountSwitcher, RUNNING_TURNS_CONFIRMATION_REQUIRED } from './account-switch.ts';
+import { HostRefreshDeferredError } from './refresh.mjs';
 import { logoutHostSession } from './logout.mjs';
 import { resolveHostStartupOwner } from './startup-owner.ts';
 
@@ -117,6 +119,7 @@ async function createSwitchHarness(t, opts = {}) {
   let hasRunningTurns = opts.hasRunningTurns ?? false;
   let currentAccount = initialOwner ? { ownerId: initialOwner, realm: 'global' } : null;
   let errorState = null;
+  let errorRetryAt;
   const authChangedEvents = [];
   const authCalls = [];
   const ownerBoundary = createOwnerBoundaryStop({
@@ -249,9 +252,10 @@ async function createSwitchHarness(t, opts = {}) {
     commitVolatileCloud: (ownerId) => {
       trace.push(`hook:commitVolatileCloud:${ownerId}`);
     },
-    enterErrorState: (reason) => {
+    enterErrorState: (reason, retryAt) => {
       trace.push(`hook:enterErrorState:${reason}`);
       errorState = reason;
+      errorRetryAt = retryAt;
       currentAccount = null;
       hasActiveRuntime = false;
     },
@@ -287,6 +291,7 @@ async function createSwitchHarness(t, opts = {}) {
     setLoginCommitSealed: (v) => { loginCommitSealed = v; },
     getCurrentAccount: () => currentAccount,
     getErrorState: () => errorState,
+    getErrorRetryAt: () => errorRetryAt,
     hasActiveRuntime: () => hasActiveRuntime,
   };
 }
@@ -442,6 +447,16 @@ test('Tier 3: B fails and reopening A also fails -> session stays A, runtime ent
   assert.deepEqual(h.authChangedEvents.at(-1), { owner: null, errorState: 'HOST_DATABASE_LOCKED' });
 });
 
+for (const withRuntime of [true, false]) {
+  test(`a switch that ends without an account keeps the wait the sign-in service asked for (${withRuntime ? 'an account was open' : 'none was open'})`, async (t) => {
+    const busy = () => { throw new HostRefreshDeferredError('the renewal failed for now', { status: 503, retryAt: 1_800_000_000_000 }); };
+    const h = await createSwitchHarness(t, { onActivateRuntime: busy, onReopenPreviousRuntime: busy, ...(withRuntime ? {} : { initialOwner: null }) });
+    await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB }));
+    assert.equal(h.getErrorState(), 'HOST_SIGN_IN_SERVICE_UNREACHABLE');
+    assert.equal(h.getErrorRetryAt(), 1_800_000_000_000);
+  });
+}
+
 test('desktop-held gate (⑥): refuses switch and sync with 0 auth calls & 0 writes; list reports mutationAllowed=false', async (t) => {
   const h = await createSwitchHarness(t, { held: true });
   const beforeRecords = new Map(h.records);
@@ -461,6 +476,30 @@ test('desktop-held gate (⑥): refuses switch and sync with 0 auth calls & 0 wri
 
   assert.deepEqual(h.authCalls, [], 'no auth-server call may leave while profile is held');
   assert.deepEqual([...h.records.entries()], [...beforeRecords.entries()], 'no store write while held');
+});
+
+test('a switch that waited for the account service across a hold leaves the active account alone, and a new one goes through', async (t) => {
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  let waits = true;
+  const h = await createSwitchHarness(t, { onRefresh: async (token) => {
+    if (waits) { entered.resolve(); await resume.promise; }
+    return { accessToken: 'acc-b', refreshToken: `${token}-next`, membership: makeMembership('owner-b') };
+  } });
+  const active = () => [h.getCurrentAccount().ownerId, h.store.read(AUTH_SESSION_KEY)];
+  const before = active();
+  const old = assert.rejects(runHostRequest(() => h.switcher.switchAccount({ accountKey: h.keyB })),
+    { code: 'PRECONDITION_FAILED', reason: 'HOST_REQUEST_INTERRUPTED' });
+  await entered.promise;
+  h.setHeld(true);
+  markProfileHold();
+  h.setHeld(false);
+  waits = false;
+  resume.resolve();
+  await old;
+  assert.deepEqual(active(), before);
+  assert.equal(readAuthAccountVaultFromStore(h.store).resources[h.keyB].refreshToken, 'ref-b-1-next', 'the rotated credential is kept');
+  assert.deepEqual(await runHostRequest(() => h.switcher.switchAccount({ accountKey: h.keyB })), { switched: true });
+  assert.equal(h.getCurrentAccount().ownerId, 'owner-b');
 });
 
 test('running turns without interruptConfirmed are refused with fixed code; with interruptConfirmed switch proceeds', async (t) => {

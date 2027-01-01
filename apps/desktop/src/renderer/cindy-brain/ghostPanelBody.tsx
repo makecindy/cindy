@@ -17,6 +17,7 @@ import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
 import { ghostInstallErrorKey } from './installErrorKey';
+import { trackIndependentPluginView } from './pluginViewUsage';
 
 import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
 import { pickGhostPanelMediaUri } from '../../shared/ghostPanelMedia';
@@ -307,10 +308,12 @@ export function GhostWebviewBody({
     const acquirePanelSlot = window.electronAPI?.ghosts?.acquirePanelSlot;
     const releasePanelSlot = window.electronAPI?.ghosts?.releasePanelSlot;
     if (allowMultiple || !acquirePanelSlot) {
+      const release = trackIndependentPluginView(instanceId);
       cleanupWebview = mountWebview();
       return () => {
         disposed = true;
         cleanupWebview?.();
+        release?.();
         cleanupWebview = null;
       };
     }
@@ -388,8 +391,10 @@ export function GhostWebviewBody({
 
 export function GhostChipPanelBody({
   ghost,
+  active = true,
 }: {
   ghost: Pick<InstalledGhost, 'manifest' | 'dir' | 'namespace'> & Partial<Pick<InstalledGhost, 'approval'>>;
+  active?: boolean;
 }): ReactNode {
   const { manifest } = ghost;
   const unreadId = installedGhostStoragePart(ghost);
@@ -403,6 +408,7 @@ export function GhostChipPanelBody({
 
   return (
     <GhostWebviewBody
+      active={active}
       ghost={ghost}
       html={manifest.panel?.html}
       onHostNode={observeHost}

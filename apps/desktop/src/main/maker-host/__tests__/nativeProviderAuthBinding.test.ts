@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory.js';
 
-const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-provider-auth-binding-'));
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-provider-auth-binding-test-'));
 const session = { dataOwnerId: 'owner-a' as string | null, boundaryPending: false };
 
 vi.mock('../../userDataPath.js', () => ({ userDataPath: (...parts: string[]) => path.join(userDataDir, ...parts) }));

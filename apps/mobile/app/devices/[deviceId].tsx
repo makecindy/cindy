@@ -899,7 +899,7 @@ function SessionListActionOverlays({
   handleSnoozeClosed(): void;
   actionSheetSession: RemoteSession | null;
   closeRenameSession(): void;
-  confirmRenameSession(): void;
+  confirmRenameSession(title?: string): void;
   handleSessionSheetAction(action: SessionSwipeAction): void;
   handleSessionSheetClosed(): void;
   renameSessionDraft: string;

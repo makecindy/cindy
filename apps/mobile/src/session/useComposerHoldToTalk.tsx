@@ -52,16 +52,22 @@ export interface OpenTapOverlayOptions {
   startsMinimized?: boolean;
 }
 
+export interface VoiceKeyboardTrace {
+  round: string;
+  mark(stage: 'edit' | 'refocusRequested' | 'refocusSkipped'): void;
+}
+
 export interface ComposerHoldToTalkOptions {
   enabled: boolean;
   tapEnabled?: boolean;
   inputFocused?: boolean;
-  onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>): void;
+  onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>, trace?: VoiceKeyboardTrace): void;
   onHoldStart?(input?: { tapMode: boolean }): void;
   onHoldActiveChange?(active: boolean): void;
   onShortPress?(): void;
   hybridDriver?: HoldToTalkHybridDriver | null;
   draftSnapshotRef?: RefObject<VoiceDraftSnapshot | null>;
+  accessibilityLabel?: string;
   testID?: string;
 }
 
@@ -101,6 +107,7 @@ export function useComposerHoldToTalk({
   onShortPress,
   hybridDriver,
   draftSnapshotRef,
+  accessibilityLabel,
   testID,
 }: ComposerHoldToTalkOptions): ComposerHoldToTalk {
   const { t, i18n } = useTranslation();
@@ -453,6 +460,13 @@ export function useComposerHoldToTalk({
     <View
       {...panResponder.panHandlers}
       collapsable={false}
+      {...(accessibilityLabel ? {
+        accessible: true,
+        accessibilityRole: 'button' as const,
+        accessibilityLabel,
+        accessibilityActions: [{ name: 'activate' }],
+        onAccessibilityAction: () => onShortPressRef.current?.(),
+      } : undefined)}
       style={StyleSheet.absoluteFill}
       testID={testID}
     />

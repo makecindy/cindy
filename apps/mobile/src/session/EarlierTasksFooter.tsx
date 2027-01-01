@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
-import { useTheme } from '@/theme';
+import type { ThemeColors } from '@/theme';
 import { lineHeight, spacing, typeScale } from '@/theme/tokens';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { remoteSessionStore, useDeviceTaskPages } from './remoteSessionStore';
 import { readEarlierTaskPages, type RemoteTaskPages } from './remoteTaskPages';
 
@@ -19,7 +20,7 @@ export function EarlierTasksFooter({ deviceId, label, filter, invoke, projectWor
   limit: number;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
+  const styles = useReadingThemedStyles(makeStyles);
   const pages = useDeviceTaskPages(deviceId);
   const request = useRef<symbol | null>(null);
   const [state, setState] = useState<'idle' | 'loading' | 'retry'>('idle');
@@ -54,8 +55,8 @@ export function EarlierTasksFooter({ deviceId, label, filter, invoke, projectWor
   const action = state === 'loading' ? t('devices.detail.earlierTasks.loading')
     : state === 'retry' ? t('devices.detail.earlierTasks.retry') : t('devices.detail.earlierTasks.load');
   return (
-    <View style={{ alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.xl, paddingVertical: spacing.lg }}>
-      <Text style={{ color: colors.textSecondary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, textAlign: 'center' }}>
+    <View style={styles.footer}>
+      <Text style={styles.hint}>
         {label ? label + ' · ' + hint : hint}
       </Text>
       {pages.cursors.length > 0 ? (
@@ -70,3 +71,8 @@ export function EarlierTasksFooter({ deviceId, label, filter, invoke, projectWor
     </View>
   );
 }
+
+const makeStyles = (colors: ThemeColors) => StyleSheet.create({
+  footer: { alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.xl, paddingVertical: spacing.lg },
+  hint: { color: colors.textSecondary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, textAlign: 'center' },
+});

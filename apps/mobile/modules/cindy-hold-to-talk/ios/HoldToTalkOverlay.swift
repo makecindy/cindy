@@ -41,8 +41,12 @@ final class HoldToTalkPresenter {
     window.isHidden = false
     UIView.animate(withDuration: 0.22) { window.alpha = 1 }
     self.window = window
-    if controller.tapMode { UIAccessibility.post(notification: .screenChanged, argument: host.view) }
+    if controller.tapMode { announceTapControls() }
     return true
+  }
+
+  func announceTapControls() {
+    UIAccessibility.post(notification: .screenChanged, argument: window?.rootViewController?.children.first?.view)
   }
 
   static func blurredBackdrop(of window: UIWindow) -> UIImage? {
@@ -57,18 +61,20 @@ final class HoldToTalkPresenter {
     return UIImage(cgImage: cgImage)
   }
 
-  func dismiss(animated: Bool = true) {
+  func dismiss(animated: Bool = true, completion: (() -> Void)? = nil) {
     guard let window else { return }
     self.window = nil
     window.isUserInteractionEnabled = false
     guard animated, !UIAccessibility.isReduceMotionEnabled else {
       window.isHidden = true
       window.rootViewController = nil
+      completion?()
       return
     }
     UIView.animate(withDuration: 0.18, animations: { window.alpha = 0 }, completion: { _ in
       window.isHidden = true
       window.rootViewController = nil
+      completion?()
     })
   }
 }
@@ -237,6 +243,7 @@ struct HoldToTalkOverlay: View {
     }
     .animation(.snappy(duration: 0.2), value: zone)
     .animation(.smooth(duration: 0.2), value: controller.closing)
+    .animation(.smooth(duration: 0.2), value: controller.tapMode)
     .animation(.smooth(duration: 0.18), value: empty)
     .sensoryFeedback(.selection, trigger: zone)
     .sensoryFeedback(.impact(flexibility: .soft), trigger: controller.closing)

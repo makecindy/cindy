@@ -94,7 +94,7 @@ function getController(): MobileStructuredDiagnostics {
       ...(deviceLinkStatus ? { status: deviceLinkStatus } : {}),
     }),
     startStallMonitor: report => startSevereJsStallMonitor(
-      stalledMs => report(stalledMs, readJsStallContext()),
+      (stalledMs, timing) => report(stalledMs, { ...readJsStallContext(), ...timing }),
       undefined,
       { reportHealth: signal => { recordMobileHealth({ ...signal, ...readJsStallContext() }); } },
     ),
@@ -125,6 +125,7 @@ function normalizeNetworkType(value: unknown): string {
 export function startMobileStructuredDiagnostics(): () => void {
   const diagnostics = getController();
   activeStarts += 1;
+  if (activeStarts === 1) diagnostics.handleAppStateChange(getEffectiveAppState());
   let stopped = false;
   setStructuredDiagnosticSink(input => diagnostics.record(input));
   void prepareChannel()
@@ -180,7 +181,7 @@ export function startMobileStructuredDiagnostics(): () => void {
           const work = sampleCrashWork(deviceLinkStatus);
           updateCrashScene(states, actions, origin, backgroundMs === undefined ? work : `${work}:${backgroundMs}`);
         });
-        observeCrashWork(sceneSampler.work);
+        observeCrashWork(() => sceneSampler?.work());
       }
       setCrashSceneReset(resetObservedScene);
       sceneSampler.observe(getEffectiveAppState(), currentRoute);
@@ -224,6 +225,7 @@ export function startMobileStructuredDiagnostics(): () => void {
     stopped = true;
     activeStarts -= 1;
     if (activeStarts === 0) {
+      diagnostics.handleAppStateChange('unknown');
       sceneSampler?.reset();
       setCrashSceneReset(undefined);
       sceneSampler = undefined;
@@ -241,7 +243,7 @@ export function startMobileStructuredDiagnostics(): () => void {
 function resetObservedScene() {
   if (!sceneSampler) return;
   sceneSampler.reset();
-  observeCrashWork(sceneSampler.work);
+  observeCrashWork(() => sceneSampler?.work());
   sceneSampler.observe(getEffectiveAppState(), null);
 }
 
@@ -255,7 +257,7 @@ export function setMobileDiagnosticsAuthScope(scope: AutoDiagnosticsAuthScope): 
 export function setMobileDiagnosticsDeviceLinkStatus(status: string | null): void {
   if (deviceLinkStatus === status) return;
   deviceLinkStatus = status;
-  sceneSampler?.work();
+  sceneSampler?.work(status === 'stopped');
 }
 
 export function markMobileStartupEndpointsResolved(): void {

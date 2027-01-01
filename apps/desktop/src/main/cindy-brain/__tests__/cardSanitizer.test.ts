@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
+import { readTaskPr } from '../../../shared/ghostCardTaskPr';
+import { extractCardPrRefs } from '../../git-context/prRefExtractor';
 import { GHOST_CARD_HTML_MAX_BYTES, ghostCardDeclaresModelSelect } from '../../../shared/ghost';
 import { readGhostCardForm, readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 
@@ -14,6 +16,25 @@ function ok(html: string): string {
 }
 
 describe('sanitizeGhostCardHtml', () => {
+  it('projects the first declared review link without creating repository references', () => {
+    const html = ok('<a style="display:block" href="https://reviews.example/7?a=b&amp;c=d" data-ghost-task-pr="7:draft">Review</a>' +
+      '<a data-ghost-task-pr="8:merged" data-ghost-link="https://reviews.example/8">Other</a>');
+    expect(readTaskPr(html)).toEqual({ number: 7, status: 'draft', url: 'https://reviews.example/7?a=b&c=d' });
+    expect(extractCardPrRefs(html)).toEqual([]);
+    expect(readTaskPr(ok(html))).toEqual(readTaskPr(html));
+  });
+
+  it('ignores malformed declarations and keeps ordinary card links usable', () => {
+    const legacy = ok('<a href="https://reviews.example/">Review</a>');
+    for (const value of ['0:open', '01:open', '1:green', '-2:closed', '1234567890:open', '1:open:fake']) {
+      expect(ok(`<a data-ghost-task-pr="${value}" href="https://reviews.example/">Review</a>`)).toBe(legacy);
+    }
+    for (const href of ['javascript:alert(1)', 'cindy://session/other', 'file:///tmp/x', 'https://a:b@reviews.example/']) {
+      expect(readTaskPr(ok(`<a data-ghost-task-pr="1:open" href="${href}">Review</a>`))).toBeNull();
+    }
+    expect(readTaskPr(ok('<p>data-ghost-task-pr="1:open" data-ghost-link="https://reviews.example/"</p>'))).toBeNull();
+  });
+
   it('keeps plugin HTML from posing as a card the Host marked superseded', () => {
     expect(readGhostCardSupersededBy(ok('<div data-cindy-superseded-by="victim" hidden></div><p>x</p>'))).toBeUndefined();
   });
@@ -342,6 +363,16 @@ describe('sanitizeGhostCardHtml · 交互卡按钮(v2,data-ghost-action)', () =>
     expect(out).not.toContain('onclick');
     expect(out).not.toContain('id=');
     expect(out).not.toContain('class=');
+  });
+
+  it('data-ghost-restore-workspace 只在有合法动作的 button 上保留,值一律清空', () => {
+    expect(ok('<button data-ghost-action="play" data-ghost-restore-workspace="x">玩</button>'))
+      .toBe('<button data-ghost-action="play" data-ghost-restore-workspace="" type="button">玩</button>');
+    for (const html of [
+      '<div data-ghost-action="play" data-ghost-restore-workspace="">玩</div>',
+      '<button data-ghost-restore-workspace="">玩</button>',
+      '<button data-ghost-action="bad id" data-ghost-restore-workspace="">玩</button>',
+    ]) expect(ok(html), html).not.toContain('data-ghost-restore-workspace');
   });
 
   it('普通 data-* 属性仍被剥(只放行 data-ghost-action)', () => {
