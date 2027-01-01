@@ -1658,6 +1658,7 @@ const usageRecording = createHostUsageRecording({
   pricing: usagePricing,
   isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
   readGatewayKey: () => currentGateway()?.credential ?? null,
+  loadDeviceProviders: async deviceId => readRemoteContextWindowCatalog(deviceId),
   codexProxyAuthInjection: () => codexRuntime?.proxy.getCodexProxyAuthInjection() ?? 'env-key',
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   recordPartyUsage: partyUsage.recordSession,
@@ -7593,6 +7594,7 @@ function startDeviceLink(): void {
     remotePluginCalls: () => pluginGateway,
     deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },
+    modelCatalog: sharedModelSource.modelCatalog,
     ...providerGroupCutover.linkPorts,
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>

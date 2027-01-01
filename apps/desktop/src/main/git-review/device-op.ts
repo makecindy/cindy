@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { handleGitReviewRemoteOp, GIT_REVIEW_MAX_JSON_BYTES, encodeResult, type GitReviewRemoteOpArgs } from './reviewWriteCommandsCore.js';
 export type { GitReviewRemoteOpArgs, GitReviewRemoteOpResult } from './reviewWriteCommandsCore.js';
 import { ipcMain } from 'electron';
@@ -31,14 +32,20 @@ import {
 } from '../turn-change-set/store.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
-import { matchInsidePaths, resolveRealTarget } from '../device-link/deviceProfileBoundary.js';
+import { isProfileWorkspaceDir, matchInsidePaths, resolveKnownProfileDirs, resolveRealTarget } from '../device-link/deviceProfileBoundary.js';
 import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
-import { createGuestReview } from './guestReviewCore.js';
+import { createGuestReview, resolveGuestReviewScopeDir } from './guestReviewCore.js';
 import { assertNoSelectedRepoPath } from './multiRepoPath.js';
 
 const guestReview = createGuestReview({
-  openPlaces: async ({ repoRoot, workingDir }) => {
-    const [{ hides }, root] = await Promise.all([openSharedTaskPathScope(workingDir ?? repoRoot), resolveRealTarget(repoRoot)]);
+  openPlaces: async (scope) => {
+    const root = await resolveRealTarget(scope.repoRoot);
+    const reviewDir = await resolveGuestReviewScopeDir(scope, root, {
+      resolveRealPath: dir => realpath(dir),
+      resolveProfileDirs: () => resolveKnownProfileDirs(),
+      isProfileWorkspaceDir: (profile, dir) => isProfileWorkspaceDir(profile, dir),
+    });
+    const { hides } = await openSharedTaskPathScope(reviewDir);
     return { repoRoot: root, hides };
   },
   resolveRealTarget, matchInsidePaths, showsGitOnlyChanges: true,

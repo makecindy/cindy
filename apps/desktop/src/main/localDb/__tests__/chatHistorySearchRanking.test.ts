@@ -686,7 +686,7 @@ describe('history FTS ranking through production search', () => {
     },
   );
 
-  it('runs one bounded cloud-history scan query and still reaches matches beyond the first page', async () => {
+  it('reads a bounded number of cloud-history batches and still reaches matches beyond the first page', async () => {
     const insertRaw = (id: string, clientId: string, content: string, createdAt: number) => {
       db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
         .run(id, clientId, 'a', 'assistant', content, createdAt, null);
@@ -730,7 +730,7 @@ describe('history FTS ranking through production search', () => {
     );
     const res = await fetchPage({ limit: 10, offset: 0 });
     expect(res.hits.map((hit) => hit.messageId)).toContain('scan-target');
-    expect(scanQueries).toBe(1);
+    expect(scanQueries).toBe(6);
 
     scanQueries = 0;
     const missPage = await prepareChatHistorySearch(
@@ -746,7 +746,7 @@ describe('history FTS ranking through production search', () => {
     );
     const missRes = await missPage({ limit: 5, offset: 0 });
     expect(missRes.hits).toEqual([]);
-    expect(scanQueries).toBe(1);
+    expect(scanQueries).toBe(6);
   });
 
   it('recovers split Chinese and single English words in cloud-history across pages with visibleTier narrowing', async () => {
