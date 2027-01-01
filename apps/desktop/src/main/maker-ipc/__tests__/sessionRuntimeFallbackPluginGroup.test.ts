@@ -145,6 +145,37 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     }));
   });
 
+  it('hands the first failure classification to the model group recovery', async () => {
+    const id = 'cooldown-trigger';
+    sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'desktop');
+    const current: FallbackRouteProfile = {
+      agentKind: 'codex', agentDeviceId: null, model: 'gpt-a', providerId: 'acct-a', effort: null, fastMode: false,
+    };
+    const readGroup = vi.fn(async () => ({ candidate: null }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: readGroup,
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn(),
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: vi.fn() as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    await fallback(id, 1, 1, true, () => true, { accountUnavailable: true, hasImages: false }, 'auth');
+    expect(readGroup).toHaveBeenCalledWith(id, current, expect.any(Array),
+      expect.objectContaining({ cooldownTrigger: 'auth' }), expect.any(Number));
+  });
+
   it.each([true, false])('reaches the third companion source after the second hits its limit (bound=%s)', async bound => {
     const id = `companion-quota-${bound}`;
     sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'bot');

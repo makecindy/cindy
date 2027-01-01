@@ -414,8 +414,15 @@ export function modelGroupFailureCooldown(
   return null;
 }
 
+export function modelGroupCooldownTrigger(raw: InterruptedTurnErrorSignals): string {
+  return isConnectionUnreachableError(withoutCoolingDetails(raw))
+    ? 'connection-unreachable'
+    : modelGroupSwitchCause(raw, modelGroupFailureScope(raw));
+}
+
 export interface ModelGroupRecovery {
   failureReason?: RecoveryCandidateReason;
+  cooldownTrigger?: string;
   retrySameSource?: boolean;
   accountUnavailable: boolean;
   connectionUnreachable?: true;

@@ -228,6 +228,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           recovery.manual ? [] : control.visitedRoutes,
           {
             ...recovery,
+            ...(fallbackReason && !recovery.manual ? { cooldownTrigger: fallbackReason } : {}),
             ...(recovery.failureReason && !recovery.manual ? {
               diagnostics: {
                 failureReason: recovery.failureReason,

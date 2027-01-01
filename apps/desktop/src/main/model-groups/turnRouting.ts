@@ -112,6 +112,7 @@ export interface ModelGroupTurnDecisionSwitch {
   usesCredits?: true;
   disabledModel?: true;
   cooldown?: ModelGroupTurnSwitchCooldown;
+  cooldownUntilMs?: number;
   decisionId?: string;
   target: {
     agentKind: ModelGroupAgentKind;
@@ -414,7 +415,9 @@ export async function evaluateModelGroupBeforeSend(
       toLabel: `${chosenTrace.modelName} · ${chosenTrace.sourceName}`,
       ...(extra.fromSource ? { fromSource: extra.fromSource } : {}),
       ...(extra.disabledModel ? { disabledModel: true } : {}),
-      ...(cause === 'preflight-unavailable' && skippedCooldown ? { cooldown: skippedCooldown } : {}),
+      ...(cause === 'preflight-unavailable' && skippedCooldown
+        ? { cooldown: skippedCooldown, cooldownUntilMs: currentTrace?.coolingUntilMs }
+        : {}),
       ...(chosenTrace.why === 'creditsFallback' ? { usesCredits: true } : {}),
       ...(extra.decisionId ? { decisionId: extra.decisionId } : {}),
       target: {

@@ -1,5 +1,8 @@
-import type { ModelGroupCandidate } from '../../shared/modelGroups.js';
+import type { ModelGroupCandidate, ModelGroupTraceEntry } from '../../shared/modelGroups.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../shared/pluginEngines.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('model-groups:cooldown');
 
 export type ModelGroupFailureCooldownKind = 'connection' | 'billing' | 'model' | 'device';
 
@@ -11,9 +14,73 @@ export interface ModelGroupFailureTarget {
   accountId?: string | null;
 }
 
+const COOLDOWN_ORIGINS = ['recovery', 'recovery-candidate', 'before-send-candidate', 'start-retry', 'unspecified'] as const;
+const COOLDOWN_TRIGGERS = [
+  'auth', 'usage-limit', 'source-unavailable', 'unavailable', 'overload', 'failed', 'provider_safety_refusal',
+  'connection-unreachable', 'device-unavailable', 'account-unavailable', 'unspecified',
+] as const;
+
+export interface ModelGroupCooldownDiagnostic {
+  origin: typeof COOLDOWN_ORIGINS[number];
+  trigger?: string;
+}
+
 export interface RecordRouteSourceFailureOptions {
   now?: number;
   providerWide?: boolean;
+  diagnostic?: ModelGroupCooldownDiagnostic;
+}
+
+export function modelGroupRecoveryCooldownDiagnostic(recovery: {
+  unavailableDeviceId?: string;
+  connectionUnreachable?: boolean;
+  cooldownTrigger?: string;
+}): ModelGroupCooldownDiagnostic {
+  return {
+    origin: 'recovery',
+    trigger: recovery.unavailableDeviceId ? 'device-unavailable'
+      : recovery.connectionUnreachable ? 'connection-unreachable' : recovery.cooldownTrigger,
+  };
+}
+
+function fixedValue<T extends string>(values: readonly T[], value: unknown): T | 'unspecified' {
+  return values.find(item => item === value) ?? 'unspecified';
+}
+
+type CooldownScope = 'device' | 'provider' | 'account' | 'model';
+
+interface CooldownHit {
+  kind?: ModelGroupFailureCooldownKind;
+  scope?: CooldownScope;
+  untilMs: number;
+  remainingSeconds?: number;
+}
+
+export function reportRouteCooldownSkip(stage: 'before-send' | 'task-start', hit: CooldownHit): void {
+  try {
+    log.info('model group cooldown skipped a candidate', {
+      stage, kind: hit.kind, scope: hit.scope, untilMs: hit.untilMs, remainingSeconds: hit.remainingSeconds,
+    });
+  } catch {
+  }
+}
+
+export function reportRouteStartCooldownSkips(trace: readonly ModelGroupTraceEntry[]): void {
+  try {
+    const picked = trace.findIndex(entry => entry.state === 'picked');
+    const reported = new Set<string>();
+    for (const entry of trace.slice(0, Math.max(picked, 0))) {
+      if (entry.why !== 'cooldown' || entry.coolingUntilMs === undefined) continue;
+      const key = `${entry.cooldownKind}:${entry.cooldownScope}:${entry.coolingUntilMs}`;
+      if (reported.has(key)) continue;
+      reported.add(key);
+      reportRouteCooldownSkip('task-start', {
+        kind: entry.cooldownKind, scope: entry.cooldownScope,
+        untilMs: entry.coolingUntilMs, remainingSeconds: entry.cooldownRemainingSeconds,
+      });
+    }
+  } catch {
+  }
 }
 
 interface CooldownEntry {
@@ -78,7 +145,13 @@ function pruneExpired(now: number): void {
   }
 }
 
-function writeCooldown(key: string, kind: ModelGroupFailureCooldownKind, now: number): number {
+function writeCooldown(
+  key: string,
+  scope: CooldownScope,
+  kind: ModelGroupFailureCooldownKind,
+  now: number,
+  diagnostic: ModelGroupCooldownDiagnostic | undefined,
+): number {
   const existing = entries.get(key);
   const strikes = existing && existing.untilMs > now ? existing.strikes + 1 : 1;
   const steps = COOLDOWN_STEPS_MS[kind];
@@ -87,6 +160,14 @@ function writeCooldown(key: string, kind: ModelGroupFailureCooldownKind, now: nu
   entries.delete(key);
   pruneExpired(now);
   entries.set(key, { untilMs, strikes, kind });
+  try {
+    log.info('model group cooldown written', {
+      origin: fixedValue(COOLDOWN_ORIGINS, diagnostic?.origin),
+      trigger: fixedValue(COOLDOWN_TRIGGERS, diagnostic?.trigger),
+      kind, scope, strikes, durationMs: untilMs - now, untilMs,
+    });
+  } catch {
+  }
   return untilMs;
 }
 
@@ -115,29 +196,35 @@ export function recordRouteSourceFailure(
 
   if (kind === 'device') {
     if (!deviceId) return 0;
-    return writeCooldown(deviceKey(scope, deviceId), 'device', now);
+    return writeCooldown(deviceKey(scope, deviceId), 'device', 'device', now, options.diagnostic);
   }
 
   if (!providerId) return 0;
 
   if (kind === 'model') {
     if (!agentKind || !model) return 0;
-    return writeCooldown(modelKey(scope, deviceId, providerId, agentKind, model, accountId), 'model', now);
+    return writeCooldown(
+      modelKey(scope, deviceId, providerId, agentKind, model, accountId), 'model', 'model', now, options.diagnostic,
+    );
   }
 
   if (kind === 'connection' && options.providerWide) {
-    const providerUntil = writeCooldown(providerKey(scope, deviceId, providerId), 'connection', now);
+    const providerUntil = writeCooldown(
+      providerKey(scope, deviceId, providerId), 'provider', 'connection', now, options.diagnostic,
+    );
     if (accountId) {
-      return Math.max(providerUntil, writeCooldown(accountKey(scope, deviceId, providerId, accountId), 'connection', now));
+      return Math.max(providerUntil, writeCooldown(
+        accountKey(scope, deviceId, providerId, accountId), 'account', 'connection', now, options.diagnostic,
+      ));
     }
     return providerUntil;
   }
 
   if (accountId) {
-    return writeCooldown(accountKey(scope, deviceId, providerId, accountId), kind, now);
+    return writeCooldown(accountKey(scope, deviceId, providerId, accountId), 'account', kind, now, options.diagnostic);
   }
 
-  return writeCooldown(providerKey(scope, deviceId, providerId), kind, now);
+  return writeCooldown(providerKey(scope, deviceId, providerId), 'provider', kind, now, options.diagnostic);
 }
 
 export function clearRouteSourceFailure(scope: string, target: ModelGroupFailureTarget): void {
