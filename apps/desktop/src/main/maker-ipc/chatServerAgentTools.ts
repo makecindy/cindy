@@ -390,15 +390,19 @@ type PartialAttachmentUpload = {
   pluginScope?: 'public' | 'organization';
 };
 
-function shouldDiscardIdempotentCache(error: unknown): boolean {
+function shouldDiscardSentMessageCache(error: unknown): boolean {
   if (error instanceof WriteGuardError || error instanceof AgentGroupToolError) return true;
   if (error instanceof Error && error.message === 'OWNER_CHANGED') return true;
-  if (error instanceof ChatResponseError) {
-    return error.status >= 400
-      && error.status < 500
-      && error.status !== 408
-      && error.status !== 429
-      && error.status !== 409;
+  return error instanceof ChatResponseError
+    && error.status >= 400
+    && error.status < 500
+    && error.status !== 429
+    && error.status !== 409;
+}
+
+function shouldDiscardPartialUploadCache(error: unknown): boolean {
+  if (shouldDiscardSentMessageCache(error)) {
+    return !(error instanceof ChatResponseError && error.status === 408);
   }
   return isPermanentAttachmentUploadError(error);
 }
@@ -517,20 +521,30 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
   async function resolvePluginCard(
     input: { pluginId?: string; pluginMarket?: GroupPluginMarket },
     guard: GroupMessageWriteGuard,
+    cacheKey?: string | null,
   ): Promise<{ scope: 'public' | 'organization'; card: BotGroupPluginCard }> {
     const { pluginId, pluginMarket } = input;
     if (!isValidPluginResourceId(pluginId) || !pluginMarket) {
       throw new AgentGroupToolError('INVALID_PARAMS', '请使用市场中可分享的插件编号。');
     }
-    await guard.prepare?.();
-    guard.check?.();
+    const checkPluginGuard = async () => {
+      try {
+        await guard.prepare?.();
+        guard.check?.();
+      } catch (error) {
+        if (cacheKey && shouldDiscardPartialUploadCache(error)) {
+          partialAttachmentUploads.delete(cacheKey);
+        }
+        throw error;
+      }
+    };
+    await checkPluginGuard();
     const plugin = await pluginMarket.lookup(pluginId).catch(() => null);
     const scope = plugin?.scope;
     if (!plugin || (scope !== 'public' && scope !== 'organization')) {
       throw new AgentGroupToolError('PLUGIN_UNAVAILABLE', '插件不可用或当前账号无权分享。');
     }
-    await guard.prepare?.();
-    guard.check?.();
+    await checkPluginGuard();
     return { scope, card: buildBotGroupPluginCard(pluginId, scope, plugin.name) };
   }
 
@@ -579,7 +593,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       }
       fingerprints = await fingerprintExplicitAttachments(prepared.attachments, assertCurrent);
     } catch (error) {
-      if (idempotency && shouldDiscardIdempotentCache(error)) {
+      if (idempotency && shouldDiscardPartialUploadCache(error)) {
         partialAttachmentUploads.delete(idempotency.cacheKey);
       }
       throw error;
@@ -618,7 +632,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       );
     } catch (error) {
       const allErrors = uploadErrors.length ? uploadErrors : [error];
-      if (allErrors.some(shouldDiscardIdempotentCache)) {
+      if (allErrors.some(shouldDiscardPartialUploadCache)) {
         partialAttachmentUploads.delete(idempotency.cacheKey);
       } else if (partialUploaded.size > 0) {
         savePartialAttachmentUpload(
@@ -1662,7 +1676,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         if (partial && partial.signature !== signature) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
-        const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard) : null;
+        const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard, cacheKey) : null;
         if (cached && resolvedPlugin && cached.pluginScope !== resolvedPlugin.scope) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
@@ -1736,7 +1750,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             },
           });
         } catch (error) {
-          if (cacheKey && shouldDiscardIdempotentCache(error)) {
+          if (cacheKey && shouldDiscardSentMessageCache(error)) {
             if (insertedCacheEntry) idempotentSendCache.delete(cacheKey);
             partialAttachmentUploads.delete(cacheKey);
           }
@@ -1824,7 +1838,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         if (partial && partial.signature !== signature) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
-        const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard) : null;
+        const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard, cacheKey) : null;
         if (cached && resolvedPlugin && cached.pluginScope !== resolvedPlugin.scope) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
@@ -1885,7 +1899,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             },
           });
         } catch (error) {
-          if (cacheKey && shouldDiscardIdempotentCache(error)) {
+          if (cacheKey && shouldDiscardSentMessageCache(error)) {
             if (insertedCacheEntry) idempotentSendCache.delete(cacheKey);
             partialAttachmentUploads.delete(cacheKey);
           }

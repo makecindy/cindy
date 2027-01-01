@@ -2770,6 +2770,106 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
           { media_id: 'timeout-c.pdf-3', name: 'c.pdf' },
         ],
       });
+
+      let failPost408 = true;
+      const post408Harness = createHarness({
+        uploadMedia: (...args) => timeoutMediaCore.upload(...args),
+        attachments: { blobStore, prepareReplyImages },
+        onPostMessage: () => {
+          if (failPost408) {
+            failPost408 = false;
+            throw new ChatResponseError('REQUEST_TIMEOUT', 408);
+          }
+        },
+      });
+
+      timeoutUploadedNames.length = 0;
+      const post408First = await post408Harness.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: 'POST 408 不保留旧发送缓存',
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asTeammate: true,
+        idempotencyKey: 'idem-post-408',
+      });
+      expect(post408First.ok).toBe(false);
+      expect(timeoutUploadedNames).toHaveLength(3);
+
+      await fs.writeFile(cPath, Buffer.from('%PDF-1.7\nc4'));
+      timeoutUploadedNames.length = 0;
+      const post408Retry = await post408Harness.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: 'POST 408 不保留旧发送缓存',
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asTeammate: true,
+        idempotencyKey: 'idem-post-408',
+      });
+      expect(timeoutUploadedNames).toHaveLength(3);
+      expect(post408Retry).toMatchObject({
+        ok: true,
+        attachments: [
+          { media_id: 'timeout-a.pdf-5', name: 'a.pdf' },
+          { media_id: 'timeout-b.pdf-6', name: 'b.pdf' },
+          { media_id: 'timeout-c.pdf-5', name: 'c.pdf' },
+        ],
+      });
+
+      const pluginId = 'c' + 'a'.repeat(24);
+      const pluginMarket: GroupPluginMarket = {
+        lookup: vi.fn().mockResolvedValue({ scope: 'public', name: 'GitHub' }),
+      };
+      failBTimeout = true;
+      timeoutUploadedNames.length = 0;
+      const pluginPartialFirst = await timeoutHarness.service.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '插件带附件前置撤权清理',
+        pluginId,
+        pluginMarket,
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asBotId: 'bot-nova',
+        idempotencyKey: 'idem-plugin-preupload-revoke',
+      });
+      expect(pluginPartialFirst.ok).toBe(false);
+
+      await expect(
+        timeoutHarness.service.sendMessage({
+          callerSessionId: 'bot-private',
+          groupId: ROOM_ALPHA,
+          text: '插件带附件前置撤权清理',
+          pluginId,
+          pluginMarket,
+          attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+          asBotId: 'bot-nova',
+          idempotencyKey: 'idem-plugin-preupload-revoke',
+          beforeWrite: () => {
+            throw new GroupToolDenial('AUTHORIZATION_REVOKED');
+          },
+        }),
+      ).rejects.toThrow(GroupToolDenial);
+
+      await fs.writeFile(cPath, Buffer.from('%PDF-1.7\nc5'));
+      timeoutUploadedNames.length = 0;
+      const afterPluginRevoke = await timeoutHarness.service.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '插件带附件前置撤权清理',
+        pluginId,
+        pluginMarket,
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asBotId: 'bot-nova',
+        idempotencyKey: 'idem-plugin-preupload-revoke',
+      });
+      expect(timeoutUploadedNames).toHaveLength(3);
+      expect(afterPluginRevoke).toMatchObject({
+        ok: true,
+        attachments: [
+          { media_id: 'timeout-a.pdf-7', name: 'a.pdf' },
+          { media_id: 'timeout-b.pdf-8', name: 'b.pdf' },
+          { media_id: 'timeout-c.pdf-7', name: 'c.pdf' },
+        ],
+      });
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
