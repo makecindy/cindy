@@ -6,7 +6,6 @@ export interface AppNotRunningDevices {
   clear(deviceId: string): void;
   clearAll(): void;
   clearUnconfirmed(): void;
-  isUnconfirmed(deviceId: string): boolean;
   getSnapshot(): ReadonlySet<string>;
   subscribe(listener: () => void): () => void;
 }
@@ -45,7 +44,6 @@ export function createAppNotRunningDevices(now: () => number = () => Date.now())
       if (confirmed.size > 0) publish(new Set());
     },
     clearUnconfirmed: () => failing.clear(),
-    isUnconfirmed: (deviceId) => failing.has(deviceId),
     getSnapshot: () => confirmed,
     subscribe(listener) {
       listeners.add(listener);

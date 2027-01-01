@@ -14,7 +14,6 @@ import {
   isTransientRemoteError,
 } from '@/features/device-link/refreshRemoteSessions';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import {
@@ -1775,34 +1774,26 @@ describe('steady peer upstream disconnect stops inner burst retries', () => {
     },
   );
 
-  it('marks the computer after its app stays closed for a few seconds and clears it with the next answer', async () => {
-    vi.useFakeTimers();
-    try {
-      const device = did();
-      const marked = () => appNotRunningDevicesStore.getSnapshot().has(device);
-      const read = async (marker?: string) => {
-        if (marker) invoke.mockRejectedValue(new Error(`Error invoking remote method 'device-link:invoke': Error: [IPC_ERROR] ${marker}`));
-        else invoke.mockResolvedValue([]);
-        await refreshRemoteDeviceSessions(device, 'Mac B', { maxAttempts: 1, sleep: noSleep });
-        return marked();
-      };
-      expect(await read('CINDY_UPSTREAM_DISCONNECTED')).toBe(false);
-      vi.advanceTimersByTime(APP_NOT_RUNNING_CONFIRM_MS);
-      expect(await read('CINDY_UPSTREAM_DISCONNECTED')).toBe(true);
-      expect(await read()).toBe(false);
-      for (const marker of ['CINDY_APP_UPGRADING', 'REMOTE_DAEMON_STOPPED']) {
-        await read(marker);
-        vi.advanceTimersByTime(APP_NOT_RUNNING_CONFIRM_MS);
-        expect(await read(marker)).toBe(false);
-      }
-      await read('CINDY_UPSTREAM_DISCONNECTED');
-      vi.advanceTimersByTime(APP_NOT_RUNNING_CONFIRM_MS);
-      expect(await read('CINDY_UPSTREAM_DISCONNECTED')).toBe(true);
-      expect(await read('CINDY_APP_UPGRADING')).toBe(false);
-    } finally {
-      vi.useRealTimers();
-      appNotRunningDevicesStore.clearAll();
-    }
+  it('marks the computer only while the session sync knows that its app is closed', async () => {
+    const device = did();
+    const readWith = async (message?: string) => {
+      if (message) invoke.mockRejectedValue(new Error(`Error invoking remote method 'device-link:invoke': Error: ${message}`));
+      else invoke.mockResolvedValue([]);
+      await refreshRemoteDeviceSessions(device, 'Mac B', { maxAttempts: 1, sleep: noSleep });
+      return appNotRunningDevicesStore.getSnapshot().has(device);
+    };
+    const closed = '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED';
+    for (const message of [
+      '[IPC_ERROR] CINDY_APP_UPGRADING',
+      '[IPC_ERROR] REMOTE_DAEMON_STOPPED',
+      '[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED',
+      '[DEVICE_LINK_DEVICE_OFFLINE] offline',
+      '[DEVICE_LINK_TIMEOUT] timed out',
+    ]) expect(await readWith(message), message).toBe(false);
+    expect(await readWith(closed)).toBe(true);
+    expect(await readWith()).toBe(false);
+    expect(await readWith(closed)).toBe(true);
+    expect(await readWith('[IPC_ERROR] CINDY_APP_UPGRADING')).toBe(false);
   });
 
   it('fails fast on CINDY_UPSTREAM_DISCONNECTED in readAndSyncRemoteScheduleIndex while keeping CINDY_APP_UPGRADING retry', async () => {

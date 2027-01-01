@@ -62,8 +62,9 @@ export function NowSection({ device }: { device: StatusDevice }) {
   const { t } = useTranslation();
   const { s, control, actions: go } = useStatus();
   if (!isWithinReach(device)) return null;
-  const { here, sessions, tasks } = device;
-  const busyOnly = tasks === 0 && device.busy && !here;
+  const { here, sessions, appNotRunning } = device;
+  const tasks = appNotRunning ? 0 : device.tasks;
+  const busyOnly = tasks === 0 && device.busy && !here && !appNotRunning;
   if (!here && sessions.length === 0 && tasks === 0 && !busyOnly) return null;
   const disconnect = t('settings.devices.control.disconnectOne');
   const activity = control.activityById[device.id];

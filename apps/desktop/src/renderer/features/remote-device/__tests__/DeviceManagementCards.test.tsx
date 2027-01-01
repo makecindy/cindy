@@ -18,7 +18,6 @@ import { CINDY_MARK_EARRING_COLOR } from '@cindy/model-providers/branding';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import type { MyDevicesCloudSlot } from '@/components/settings/MyDevicesPanel';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
-import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { toast } from '@/lib/toast';
@@ -169,25 +168,15 @@ describe('device cards in settings', () => {
   });
 
   it('says that an online computer is not running the app until it answers again', () => {
-    vi.useFakeTimers();
-    try {
-      const label = 'settings.devices.status.appNotRunning';
-      render(cards(makeSettings([makeDevice('studio', 'Studio'), makeDevice('away', 'Away', { online: false })])));
-      act(() => {
-        for (const id of ['studio', 'away']) {
-          appNotRunningDevicesStore.noteNotRunning(id);
-          vi.advanceTimersByTime(APP_NOT_RUNNING_CONFIRM_MS);
-          appNotRunningDevicesStore.noteNotRunning(id);
-        }
-      });
-      expect(within(cardOf('studio')).getByText(label)).toBeTruthy();
-      expect(screen.getAllByText(label)).toHaveLength(1);
-      act(() => appNotRunningDevicesStore.clear('studio'));
-      expect(screen.queryByText(label)).toBeNull();
-    } finally {
-      appNotRunningDevicesStore.clearAll();
-      vi.useRealTimers();
-    }
+    const label = 'settings.devices.status.appNotRunning';
+    render(cards(makeSettings([makeDevice('studio', 'Studio'), makeDevice('away', 'Away', { online: false })])));
+    act(() => {
+      for (const id of ['studio', 'away']) appNotRunningDevicesStore.apply(id, true);
+    });
+    expect(within(cardOf('studio')).getByText(label)).toBeTruthy();
+    expect(screen.getAllByText(label)).toHaveLength(1);
+    act(() => appNotRunningDevicesStore.clearAll());
+    expect(screen.queryByText(label)).toBeNull();
   });
 
   it('lists online and offline devices and changes access from the details', () => {
@@ -698,6 +687,10 @@ describe('device cards in settings', () => {
 
     expect(await screen.findByTestId('device-drawer-control-banner-mac-mini')).toBeTruthy();
     expect(await screen.findByTestId('device-drawer-running-tasks-mac-mini')).toBeTruthy();
+    act(() => appNotRunningDevicesStore.apply('mac-mini', true));
+    expect(screen.queryByTestId('device-drawer-running-tasks-mac-mini')).toBeNull();
+    act(() => appNotRunningDevicesStore.clearAll());
+    expect(screen.getByTestId('device-drawer-running-tasks-mac-mini')).toBeTruthy();
     expect(screen.getByTestId('device-drawer-show-remote-desktop-mac-mini')).toBeTruthy();
     expect(screen.queryByTestId('device-drawer-banner-show-window-mac-mini')).toBeNull();
     expect(screen.queryByTestId('device-drawer-force-disconnect-lock-mac-mini')).toBeNull();

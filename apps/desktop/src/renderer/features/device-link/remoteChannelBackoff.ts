@@ -41,7 +41,6 @@ export interface PeerUpstreamAttemptFence {
   owner: DataOwnerGeneration;
   lifecycleEpoch: number;
   generation: number;
-  sentOrder: number;
 }
 
 const unsupportedChannelsByDevice = new Map<string, { lifecycleEpoch: number; at: number }>();
@@ -53,9 +52,6 @@ const peerUpstreamDisconnectedByDevice = new Map<
 const peerUpstreamGenerations = new Map<string, number>();
 let peerUpstreamGenerationSeq = 0;
 let peerUpstreamFloor = 0;
-const latestAppReplySentOrders = new Map<string, number>();
-let appRequestSentSeq = 0;
-let appReplyFloor = 0;
 
 function errorCodeAndMessage(error: unknown): string {
   if (typeof error === 'string') return error;
@@ -100,63 +96,7 @@ export function capturePeerUpstreamAttempt(deviceId: string): PeerUpstreamAttemp
     owner: getDataOwnerGeneration(),
     lifecycleEpoch: remoteProjectsStore.getDeviceLifecycleEpoch(deviceId),
     generation: currentPeerUpstreamGeneration(deviceId),
-    sentOrder: ++appRequestSentSeq,
   };
-}
-
-function isPeerUpstreamAttemptCurrent(deviceId: string, fence: PeerUpstreamAttemptFence): boolean {
-  return isDataOwnerGenerationCurrent(fence.owner)
-    && remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) === fence.lifecycleEpoch
-    && currentPeerUpstreamGeneration(deviceId) === fence.generation;
-}
-
-export function latestAppReplySentOrder(deviceId: string): number {
-  return latestAppReplySentOrders.get(deviceId) ?? appReplyFloor;
-}
-
-function acceptAppReply(deviceId: string, attempt: PeerUpstreamAttemptFence): boolean {
-  if (!isDataOwnerGenerationCurrent(attempt.owner)) return false;
-  if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== attempt.lifecycleEpoch) return false;
-  if (attempt.sentOrder < latestAppReplySentOrder(deviceId)) return false;
-  latestAppReplySentOrders.set(deviceId, attempt.sentOrder);
-  return true;
-}
-
-const appAnsweredListeners = new Set<(deviceId: string) => void>();
-
-export function subscribeAppAnswered(listener: (deviceId: string) => void): () => void {
-  appAnsweredListeners.add(listener);
-  return () => { appAnsweredListeners.delete(listener); };
-}
-
-function notifyAppAnswered(deviceId: string): void {
-  for (const listener of appAnsweredListeners) listener(deviceId);
-}
-
-export function noteAppReplySuccess(deviceId: string, attempt: PeerUpstreamAttemptFence): void {
-  if (!acceptAppReply(deviceId, attempt)) return;
-  appNotRunningDevicesStore.clear(deviceId);
-  notifyAppAnswered(deviceId);
-}
-
-export function notePermanentRejection(deviceId: string, attempt: PeerUpstreamAttemptFence): void {
-  if (acceptAppReply(deviceId, attempt)) appNotRunningDevicesStore.clear(deviceId);
-  clearPeerUpstreamBackoff(deviceId);
-}
-
-export function noteAppPush(deviceId: string): void {
-  clearPeerUpstreamDisconnected(deviceId);
-  notifyAppAnswered(deviceId);
-}
-
-export function noteAppReplyFailure(deviceId: string, error: unknown, attempt: PeerUpstreamAttemptFence): boolean {
-  const target = appNotRunningTarget(error);
-  if (!target && !isPeerUpgradingError(error)) return false;
-  if (acceptAppReply(deviceId, attempt)) {
-    if (target === 'peer') appNotRunningDevicesStore.noteNotRunning(deviceId);
-    else appNotRunningDevicesStore.clear(deviceId);
-  }
-  return target === 'peer';
 }
 
 export function recordPeerUpstreamDisconnected(
@@ -169,16 +109,15 @@ export function recordPeerUpstreamDisconnected(
     isPeerSteadilyUnavailableError(deviceId, error)
     || (options?.includeUpgrading === true && isPeerUpgradingError(error));
   if (!matches) return false;
-  if (!isPeerUpstreamAttemptCurrent(deviceId, fence)) return false;
+  if (!isDataOwnerGenerationCurrent(fence.owner)) return false;
+  if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== fence.lifecycleEpoch) return false;
+  if (currentPeerUpstreamGeneration(deviceId) !== fence.generation) return false;
   peerUpstreamDisconnectedByDevice.set(deviceId, {
     owner: fence.owner,
     lifecycleEpoch: fence.lifecycleEpoch,
     generation: fence.generation,
   });
-  if (acceptAppReply(deviceId, fence)) {
-    if (appNotRunningTarget(error) === 'peer') appNotRunningDevicesStore.noteNotRunning(deviceId);
-    else appNotRunningDevicesStore.clear(deviceId);
-  }
+  appNotRunningDevicesStore.apply(deviceId, appNotRunningTarget(error) === 'peer');
   return true;
 }
 
@@ -191,6 +130,7 @@ export function isPeerUpstreamDisconnected(deviceId: string): boolean {
     currentPeerUpstreamGeneration(deviceId) !== entry.generation
   ) {
     peerUpstreamDisconnectedByDevice.delete(deviceId);
+    appNotRunningDevicesStore.apply(deviceId, false);
     return false;
   }
   return true;
@@ -203,17 +143,9 @@ export function subscribePeerUpstreamCleared(listener: (deviceId: string) => voi
   return () => { upstreamClearedListeners.delete(listener); };
 }
 
-export function clearPeerUpstreamDisconnected(deviceId: string, answered?: PeerUpstreamAttemptFence): void {
-  if (answered) noteAppReplySuccess(deviceId, answered);
-  else {
-    latestAppReplySentOrders.set(deviceId, ++appRequestSentSeq);
-    appNotRunningDevicesStore.clear(deviceId);
-  }
-  clearPeerUpstreamBackoff(deviceId);
-}
-
-export function clearPeerUpstreamBackoff(deviceId: string): void {
+export function clearPeerUpstreamDisconnected(deviceId: string): void {
   const wasDisconnected = peerUpstreamDisconnectedByDevice.delete(deviceId);
+  appNotRunningDevicesStore.apply(deviceId, false);
   peerUpstreamGenerations.set(deviceId, ++peerUpstreamGenerationSeq);
   if (wasDisconnected) {
     for (const listener of upstreamClearedListeners) listener(deviceId);
@@ -221,10 +153,8 @@ export function clearPeerUpstreamBackoff(deviceId: string): void {
 }
 
 export function clearAllPeerUpstreamDisconnected(): void {
-  latestAppReplySentOrders.clear();
-  appReplyFloor = ++appRequestSentSeq;
-  appNotRunningDevicesStore.clearAll();
   peerUpstreamDisconnectedByDevice.clear();
+  appNotRunningDevicesStore.clearAll();
   peerUpstreamGenerations.clear();
   peerUpstreamFloor = ++peerUpstreamGenerationSeq;
 }

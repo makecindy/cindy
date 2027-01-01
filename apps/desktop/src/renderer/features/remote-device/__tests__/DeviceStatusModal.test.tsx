@@ -62,6 +62,7 @@ vi.mock('@/components/sidebar/MobileDownloadDialog', () => ({
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { SELF_UPDATE_TARGET_ID, peerUpdateStore } from '@/features/remote-connection-v2/peerAppUpdate';
 import { failQueueItem, updateQueueTargetNow } from '@/features/remote-connection-v2/updateAll/updateQueueState';
@@ -204,6 +205,7 @@ describe('status and devices dialog', () => {
     changeUpdateQueue(() => null);
     peerUpdateStore.resetForTest();
     unresponsiveDevicesStore.clearAll();
+    appNotRunningDevicesStore.clearAll();
     setDataOwnerGeneration(null, (generation += 1));
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -262,6 +264,20 @@ describe('status and devices dialog', () => {
     await open(deviceLinkSettings([SELF, MINI, PC]));
     expect(page('this-device').getByRole('heading', { name: 'MacBook Air' })).toBeTruthy();
     expect(row('this-device').getAttribute('aria-current')).toBe('true');
+  });
+
+  it('hides running tasks while the app is not running there and brings them back without asking again', async () => {
+    runningTasks = 2;
+    await open(deviceLinkSettings([SELF, device('mini', 'Mac mini', { busy: true })]), { focusDeviceId: 'mini' });
+    const work = () => page('devices').queryAllByText(/statusDevices\.device\.tasksRunning|settings\.devices\.status\.busy/);
+    expect([groupOf('mini'), work().length]).toEqual(['active', 1]);
+    const requests = invoke.mock.calls.length;
+    act(() => appNotRunningDevicesStore.apply('mini', true));
+    expect([groupOf('mini'), work().length]).toEqual(['online', 0]);
+    expect(within(row('mini')).getByText('settings.devices.status.appNotRunning')).toBeTruthy();
+    act(() => appNotRunningDevicesStore.clearAll());
+    expect([groupOf('mini'), work().length]).toEqual(['active', 1]);
+    expect(invoke).toHaveBeenCalledTimes(requests);
   });
 
   it('opens the device it was asked for and leaves it when the device is gone', async () => {

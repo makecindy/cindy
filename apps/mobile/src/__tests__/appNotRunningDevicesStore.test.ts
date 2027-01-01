@@ -1,6 +1,6 @@
 import { DeviceLinkError, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
-import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { APP_NOT_RUNNING_CONFIRM_MS } from '../device-link/appNotRunningDevices';
 import { appNotRunningDevicesStore, unwrapAppReply } from '../device-link/appNotRunningDevicesStore';
 
 const CLOSED = 'CINDY_UPSTREAM_DISCONNECTED';

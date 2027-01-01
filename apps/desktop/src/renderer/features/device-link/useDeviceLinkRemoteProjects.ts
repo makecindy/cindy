@@ -55,10 +55,7 @@ import {
 import {
   capturePeerUpstreamAttempt,
   clearAllPeerUpstreamDisconnected,
-  clearPeerUpstreamBackoff,
   clearPeerUpstreamDisconnected,
-  noteAppPush,
-  notePermanentRejection,
   isPeerUpstreamDisconnected,
   isPeerSteadilyUnavailableError,
   isPeerUpgradingError,
@@ -764,7 +761,7 @@ export function useDeviceLinkRemoteProjects(
         try {
           await window.electronAPI.deviceLink.subscribe(deviceId, ['sessions']);
           if (canBootstrap(deviceId, lifecycleEpoch)) {
-            clearPeerUpstreamDisconnected(deviceId, upstreamFence);
+            clearPeerUpstreamDisconnected(deviceId);
           }
           if (sessionsSubscribeRetry.delete(deviceId) && mode === 'resubscribe') {
             log.debug(`subscribe(sessions) recovered for ${deviceId.slice(0, 8)}`);
@@ -805,7 +802,7 @@ export function useDeviceLinkRemoteProjects(
           }
           if (isPermanentRemoteRejection(err)) {
             sessionsSubscribeRetry.delete(deviceId);
-            notePermanentRejection(deviceId, upstreamFence);
+            clearPeerUpstreamDisconnected(deviceId);
           } else {
             sessionsSubscribeRetry.add(deviceId);
             if (isPeerUpstreamDisconnected(deviceId)) {
@@ -1558,16 +1555,14 @@ export function useDeviceLinkRemoteProjects(
         const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(push.deviceId);
         if (remoteProjectAliases.acceptChanged(push.deviceId, push.ownerStamp, localOwnerStamp,
           () => canBootstrap(push.deviceId, lifecycleEpoch))) {
-          noteAppPush(push.deviceId);
+          clearPeerUpstreamDisconnected(push.deviceId);
           wakeArchivedRetriesRef.current();
           void refreshAliases(push.deviceId, true);
         }
         return;
       }
       if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
-      const catalogExpired = readProviderMetadataContinuity(push.payload)?.remainingMs === 0;
-      if (catalogExpired) clearPeerUpstreamBackoff(push.deviceId);
-      else noteAppPush(push.deviceId);
+      clearPeerUpstreamDisconnected(push.deviceId);
       wakeArchivedRetriesRef.current();
       if (push.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) {
         if (push.ownerStamp) void refreshRecentWorkdirs(push.deviceId, true);
@@ -1673,7 +1668,7 @@ export function useDeviceLinkRemoteProjects(
         return;
       }
       if (!isModelCatalogSourceChange(push.channel) && push.channel !== PROVIDER_GROUP_IPC.CHANGED) return;
-      if (catalogExpired) {
+      if (readProviderMetadataContinuity(push.payload)?.remainingMs === 0) {
         void refreshRemoteCatalogSnapshot(push.deviceId, push.payload, { retireOnly: true });
         return;
       }

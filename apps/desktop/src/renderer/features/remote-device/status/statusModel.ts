@@ -195,6 +195,7 @@ export function activityFacts(device: StatusDevice, t: Translate): string[] {
         : t('statusDevices.device.session.several', { count: device.sessions.length }),
     );
   }
+  if (device.appNotRunning) return facts;
   if (device.tasks > 0) {
     facts.push(t(`statusDevices.device.${facts.length > 0 ? 'tasks' : 'tasksRunning'}`, { count: device.tasks }));
   } else if (device.busy && !device.here) {

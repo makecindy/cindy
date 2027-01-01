@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest';
 import { useRemoteSessionSync } from '../features/cc-agent/hooks/useRemoteSessionSync';
 import { RemoteSessionBanner } from '../features/cc-agent/RemoteSessionBanner';
+import { appNotRunningDevicesStore } from '../features/device-link/appNotRunningDevicesStore';
+import { refreshRemoteDeviceSessions } from '../features/device-link/refreshRemoteSessions';
 import { revokedDevicesStore } from '../features/device-link/revokedDevicesStore';
 import { getRemoteResourcePeerEpoch, invalidateRemoteResourcePeer } from '../features/device-link/remoteResourceCollectionCooldown';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -57,6 +59,7 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
 afterEach(() => {
   cleanup();
   revokedDevicesStore.clearAll();
+  appNotRunningDevicesStore.clearAll();
   mocks.deviceListeners.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -798,6 +801,26 @@ it('reports a computer whose app is not running and clears it once a read succee
   events.subscribe.mockResolvedValue(undefined);
   await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
   expect(view.result.current).toMatchObject({ appNotRunning: false, contentState: 'ready' });
+});
+
+it('takes the closed-app mark off the device list as soon as an opened task loads, without extra requests', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  const marked = () => [...appNotRunningDevicesStore.getSnapshot()];
+  mocks.reconcile.mockClear();
+  vi.mocked(refreshRemoteDeviceSessions).mockClear();
+  appNotRunningDevicesStore.apply('host', true);
+  appNotRunningDevicesStore.apply('neighbor', true);
+  events.subscribe.mockRejectedValueOnce(APP_NOT_RUNNING());
+  const view = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(marked()).toEqual(['host', 'neighbor']);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+  expect(view.result.current.contentState).toBe('ready');
+  expect(marked()).toEqual(['neighbor']);
+  expect(events.subscribe).toHaveBeenCalledTimes(2);
+  expect(mocks.reconcile).toHaveBeenCalledOnce();
+  expect(refreshRemoteDeviceSessions).not.toHaveBeenCalled();
 });
 
 it.each(['CINDY_APP_UPGRADING', '[DEVICE_LINK_DEVICE_OFFLINE] offline', '[DEVICE_LINK_TIMEOUT] timed out'])(

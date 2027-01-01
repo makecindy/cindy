@@ -61,6 +61,9 @@ describe('what the list says about a device', () => {
       group: 'online', hint: { text: 'settings.devices.status.appNotRunning' }, pip: 'ok',
       status: 'settings.devices.status.onlinestatusDevices.factSeparatorsettings.devices.status.appNotRunning',
     }],
+    ['its app is not running and its last known work is stale', { appNotRunning: true, tasks: 3, busy: true }, {
+      group: 'online', hint: { text: 'settings.devices.status.appNotRunning' },
+    }],
     ['its app is not running while its screen is in use', { appNotRunning: true, here: 'viewing' }, {
       group: 'active', line: 'statusDevices.device.here.viewing', hint: { text: 'settings.devices.status.appNotRunning' },
     }],

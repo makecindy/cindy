@@ -889,7 +889,8 @@ export function DeviceManagementCards({
     const activeSessions = remoteActivity?.sessions ?? [];
     const activeSessionCount =
       activeSessions.length > 0 ? activeSessions.length : isLocalViewerOpen ? 1 : 0;
-    const runningTasks = remoteActivity?.runningTasks ?? 0;
+    const isAppNotRunning = effectiveOnline && appNotRunning.has(d.deviceId);
+    const runningTasks = isAppNotRunning ? 0 : remoteActivity?.runningTasks ?? 0;
 
     const isEncrypted = node?.encrypted === true;
     const path = node?.path ?? null;
@@ -959,7 +960,7 @@ export function DeviceManagementCards({
       stateTextClass = 'text-[var(--text-tertiary)]';
       StateIcon = MonitorOff;
       stateLabel = t('remoteDevice.statusModal.card.remoteControlOff');
-    } else if (effectiveOnline && appNotRunning.has(d.deviceId) && !isLocalViewerOpen && activeSessionCount === 0) {
+    } else if (isAppNotRunning && !isLocalViewerOpen && activeSessionCount === 0) {
       stateTextClass = 'text-[var(--text-secondary)]';
       stateLabel = t('settings.devices.status.appNotRunning');
     } else if (d.busy) {
@@ -1443,7 +1444,7 @@ export function DeviceManagementCards({
     const isDrawerLocalViewerOpen = d.online && remoteControl.activeLocalViewerIds.has(d.deviceId);
     const drawerRemoteActivity = d.online ? remoteControl.activityById[d.deviceId] : undefined;
     const drawerActiveSessions = drawerRemoteActivity?.sessions ?? [];
-    const drawerRunningTasks = drawerRemoteActivity?.runningTasks ?? 0;
+    const drawerRunningTasks = appNotRunning.has(d.deviceId) ? 0 : drawerRemoteActivity?.runningTasks ?? 0;
     const controlBusy = remoteControl.actionBusyById[d.deviceId] === true;
     const isDrawerLockUnsupported = drawerRemoteActivity?.controlUnsupported === true;
     const canDrawerRemoteLock =

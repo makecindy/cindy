@@ -622,7 +622,7 @@ async function runRefreshRemoteDeviceSessions(
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
           return 'superseded';
         const ordinary = parseRemoteSessionList(value, status);
-        clearPeerUpstreamDisconnected(deviceId, upstreamFence);
+        clearPeerUpstreamDisconnected(deviceId);
         remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status);
         if (status === 'active') {
           for (const session of ordinary) reconcileRemoteLegacyErrorTurn(deviceId, session);
@@ -751,7 +751,7 @@ async function runRefreshRemoteDeviceSchedule(
           if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
             return { result: 'superseded' };
           if (!pendingIndex.commit(index, policies)) return { result: 'superseded' };
-          clearPeerUpstreamDisconnected(deviceId, indexUpstreamFence);
+          clearPeerUpstreamDisconnected(deviceId);
           committedIndex = index;
           if (indexRead.seq > (lastScheduleIndexRead.get(deviceId)?.seq ?? 0)) {
             lastScheduleIndexRead.set(deviceId, indexRead);
@@ -785,7 +785,7 @@ async function runRefreshRemoteDeviceSchedule(
           );
           if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
             return { result: 'superseded' };
-          clearPeerUpstreamDisconnected(deviceId, upstreamFence);
+          clearPeerUpstreamDisconnected(deviceId);
           remoteProjectsStore.setDeviceScheduleBindings(deviceId, parseScheduleBindings(raw));
         } catch (error) {
           if (scheduleDeviceFailure(deviceId, error, opts.background)) throw error;

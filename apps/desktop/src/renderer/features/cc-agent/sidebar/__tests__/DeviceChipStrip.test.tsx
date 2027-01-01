@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceChipStrip } from '../DeviceChipStrip';
@@ -63,19 +62,14 @@ afterEach(() => {
 });
 
 it('describes a computer whose app is not running and still lets the user pick it', () => {
-  vi.useFakeTimers();
   renderStrip(new Map());
   const chip = screen.getByRole('button', { name: 'a' });
   expect(chip.getAttribute('aria-description')).toBeNull();
-  act(() => {
-    appNotRunningDevicesStore.noteNotRunning('a');
-    vi.advanceTimersByTime(APP_NOT_RUNNING_CONFIRM_MS);
-    appNotRunningDevicesStore.noteNotRunning('a');
-  });
+  act(() => appNotRunningDevicesStore.apply('a', true));
   expect(chip.getAttribute('aria-description')).toBe('settings.devices.status.appNotRunning');
   fireEvent.click(chip);
   expect(mocks.select).toHaveBeenCalledWith(['a']);
-  act(() => appNotRunningDevicesStore.clear('a'));
+  act(() => appNotRunningDevicesStore.apply('a', false));
   expect(chip.getAttribute('aria-description')).toBeNull();
 });
 

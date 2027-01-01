@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { APP_NOT_RUNNING_CONFIRM_MS, APP_NOT_RUNNING_MAX_GAP_MS, createAppNotRunningDevices } from '../appNotRunningDevices';
+import { APP_NOT_RUNNING_CONFIRM_MS, APP_NOT_RUNNING_MAX_GAP_MS, createAppNotRunningDevices } from '../device-link/appNotRunningDevices';
 
 function harness() {
   let at = 1_000_000;
@@ -78,7 +78,6 @@ it('forgets a first failure on request without touching confirmed marks', () => 
   h.advance(APP_NOT_RUNNING_CONFIRM_MS);
   h.devices.noteNotRunning('mac');
   h.devices.noteNotRunning('mini');
-  expect(h.devices.isUnconfirmed('mini')).toBe(true);
   h.devices.clearUnconfirmed();
   h.advance(APP_NOT_RUNNING_CONFIRM_MS);
   h.devices.noteNotRunning('mini');

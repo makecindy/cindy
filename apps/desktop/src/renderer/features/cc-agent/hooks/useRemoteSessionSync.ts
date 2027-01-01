@@ -8,6 +8,7 @@ import { createLogger } from '@/lib/logger';
 import { createRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getSessionTurnActiveOn } from '@/lib/makerTransport';
+import { clearPeerUpstreamDisconnected } from '@/features/device-link/remoteChannelBackoff';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getRemoteResourcePeerEpoch } from '@/features/device-link/remoteResourceCollectionCooldown';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
@@ -365,6 +366,7 @@ export function useRemoteSessionSync(
       },
       completed: (elapsedMs) => {
         log.info('remote content recovered', { elapsedMs });
+        clearPeerUpstreamDisconnected(deviceId);
         engine.handleContentRecovered();
         makerChatStore.refreshRemoteQueue(sessionId, deviceId);
       },

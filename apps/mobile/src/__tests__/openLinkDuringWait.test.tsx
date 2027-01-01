@@ -1218,16 +1218,15 @@ describe('a sessions subscription on a computer whose Cindy is closed', () => {
     await subscribe('task', 'session:task');
     failure = 'CINDY_UPSTREAM_DISCONNECTED';
     await subscribe('home', 'sessions');
-    expect(appNotRunningDevicesStore.isUnconfirmed('host')).toBe(true);
     const before = unsubscribes();
     await act(async () => { background(); await vi.advanceTimersByTimeAsync(0); });
     await finishDial('relay');
     expect(unsubscribes()).toBeGreaterThan(before);
-    expect(appNotRunningDevicesStore.isUnconfirmed('host')).toBe(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect([...appNotRunningDevicesStore.getSnapshot()]).toEqual([]);
     await act(async () => { foreground(); });
-    expect(appNotRunningDevicesStore.isUnconfirmed('host')).toBe(false);
+    appNotRunningDevicesStore.noteNotRunning('host');
+    expect([...appNotRunningDevicesStore.getSnapshot()]).toEqual([]);
   });
 
   it('reports it as running again once the computer confirms, even if the task content then times out', async () => {

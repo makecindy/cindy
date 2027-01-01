@@ -40,7 +40,6 @@ vi.mock('@/lib/logger', () => ({
 
 import { readAndSyncRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
 import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
-import { capturePeerUpstreamAttempt, noteAppReplyFailure, subscribeAppAnswered } from '@/features/device-link/remoteChannelBackoff';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { remoteProjectsStore, requestRemoteReseed, requestRemoteSessionActivityReplay, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -1003,6 +1002,24 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(afterRecovery[SCHEDULE_INDEX]).toBeGreaterThan(afterDetect[SCHEDULE_INDEX]);
   });
 
+  it.each([
+    ['its app sends a push', () => listeners.onRemotePush({
+      deviceId: 'old', channel: 'local-db:sessions:patched', payload: { sessionId: 's1', patch: {} },
+    })],
+    ['it goes offline', () => listeners.onPresenceChanged({ ...peers[0], deviceName: 'old', online: false })],
+    ['this computer loses its network', () => listeners.onStatusChanged({ status: 'connecting', directDataDeviceIds: [] })],
+  ])('marks a computer whose app closed and takes the mark back once %s', async (_when, happen) => {
+    const marked = () => [...appNotRunningDevicesStore.getSnapshot()];
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(marked()).toEqual([]);
+    rejectAllUpstream('old', SUBSCRIBE_UPSTREAM_DISCONNECTED, UPSTREAM_DISCONNECTED);
+    await advance(70_000);
+    expect(marked()).toEqual(['old']);
+    act(happen);
+    expect(marked()).toEqual([]);
+  });
+
   it('ignores a late CINDY_UPSTREAM_DISCONNECTED rejection that arrives after a newer recovery succeeds', async () => {
     renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
     await settle();
@@ -1027,53 +1044,6 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(afterNextCycle[SUBSCRIBE]).toBe(afterLateReject[SUBSCRIBE]);
     expect(afterNextCycle[SESSIONS_LIST]).toBeGreaterThan(afterLateReject[SESSIONS_LIST]);
     expect(afterNextCycle[PROJECT_ALIASES]).toBeGreaterThan(afterLateReject[PROJECT_ALIASES]);
-  });
-
-  it.each([
-    ['keeps', 'before', true],
-    ['clears', 'after', false],
-  ])('%s a pending app failure when the rejected subscribe was sent %s it', async (_outcome, when, pending) => {
-    holdLists.add('healthy');
-    const closed = () => noteAppReplyFailure('healthy', new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'), capturePeerUpstreamAttempt('healthy'));
-    let reject: (error: Error) => void = () => {};
-    subscribe.mockImplementation((peer: string) => peer === 'healthy'
-      ? new Promise((_resolve, fail) => { reject = fail; })
-      : Promise.resolve({}));
-    if (when === 'after') closed();
-    renderHook(() => useDeviceLinkRemoteProjects());
-    await settle();
-    expect(subscribe.mock.calls.some(([peer]) => peer === 'healthy')).toBe(true);
-    if (when === 'before') closed();
-    expect(appNotRunningDevicesStore.isUnconfirmed('healthy')).toBe(true);
-    const answered = vi.fn();
-    const stopListening = subscribeAppAnswered(answered);
-    await act(async () => { reject(new Error(OLD_PEER)); });
-    stopListening();
-    const stillPending = appNotRunningDevicesStore.isUnconfirmed('healthy');
-    holdLists.clear();
-    rejectHeldLists('healthy', 'IPC_ERROR');
-    await advance(30_000);
-    appNotRunningDevicesStore.clearAll();
-    expect(stillPending).toBe(pending);
-    expect(answered).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['its app sends a catalog change', {}, false, 1],
-    ['this computer itself expires the catalog', { providerContinuity: { stale: true, remainingMs: 0 } }, true, 0],
-  ])('only a push from the app counts as an answer: %s', async (_name, payload, pending, answers) => {
-    renderHook(() => useDeviceLinkRemoteProjects());
-    await settle();
-    noteAppReplyFailure('healthy', new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'), capturePeerUpstreamAttempt('healthy'));
-    const answered = vi.fn();
-    const stopListening = subscribeAppAnswered(answered);
-    act(() => listeners.onRemotePush({ deviceId: 'healthy', channel: 'maker:provider:changed', payload }));
-    stopListening();
-    const stillPending = appNotRunningDevicesStore.isUnconfirmed('healthy');
-    await settle();
-    appNotRunningDevicesStore.clearAll();
-    expect(stillPending).toBe(pending);
-    expect(answered).toHaveBeenCalledTimes(answers);
   });
 
   it('ignores a late subscribe CINDY_UPSTREAM_DISCONNECTED rejection after reconnect recovery', async () => {
