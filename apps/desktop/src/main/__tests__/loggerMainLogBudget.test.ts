@@ -479,7 +479,7 @@ it('共享日志目录中的存活写入进程预留计入当日上限,已退出
     initLogger({ isDev: false, level: 'trace', logDir: dir });
     __testing.setMainLogDayByteLimit(4096);
     const logger = createLogger('peer');
-    const livePeer = path.join(dir, `.main-log-reserve-${process.ppid}-live`);
+    const livePeer = path.join(dir, `.main-log-reserve-${process.ppid}-${__testing.processStartIdentityKey(process.ppid)}-live`);
     fs.writeFileSync(livePeer, JSON.stringify({ '2026-12-30': 4000 }));
     logger.info(`blocked line ${'c'.repeat(300)}`);
     flushMainLogSync();
@@ -491,13 +491,37 @@ it('共享日志目录中的存活写入进程预留计入当日上限,已退出
     fs.unlinkSync(livePeer);
     const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
     const deadPid = Number(dead.stdout.toString());
-    const stalePeer = path.join(dir, `.main-log-reserve-${deadPid}-dead`);
+    const stalePeer = path.join(dir, `.main-log-reserve-${deadPid}-m1-dead`);
     fs.writeFileSync(stalePeer, JSON.stringify({ '2026-12-30': 4000 }));
     logger.info(`accepted line ${'d'.repeat(120)}`);
     flushMainLogSync();
     const afterStale = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
     expect(afterStale).toContain('accepted line');
     expect(fs.existsSync(stalePeer)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('预留文件的进程实例与同号存活进程不符时按已退出处理并清理', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 30, 12, 0, 0));
+    const { createLogger, initLogger, __testing, flushMainLogSync } = await import('../logger.js');
+    const dir = path.join(root, 'pid-reuse');
+    initLogger({ isDev: false, level: 'trace', logDir: dir });
+    __testing.setMainLogDayByteLimit(4096);
+    const logger = createLogger('reuse');
+    const reused = path.join(dir, `.main-log-reserve-${process.ppid}-m1-reused`);
+    fs.writeFileSync(reused, JSON.stringify({ '2026-12-30': 4000 }));
+    logger.info(`accepted after reuse ${'e'.repeat(120)}`);
+    flushMainLogSync();
+    const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+    const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+    expect(text).toContain('accepted after reuse');
+    expect(fs.existsSync(reused)).toBe(false);
   } finally {
     vi.useRealTimers();
   }

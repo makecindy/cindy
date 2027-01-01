@@ -1,7 +1,9 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import util from 'node:util';
+import { execFileSync } from 'node:child_process';
 import { BoundedLogWriter } from './bounded-log-writer.js';
+import { readWindowsDesktopProcessIdentityNative } from './desktopProcessIdentity.js';
 import { CcDebugRawTailer } from './cc-debug-raw-tailer.js';
 
 import { LOG_RETENTION_DAYS } from '../shared/logRetention';
@@ -43,6 +45,9 @@ const NODE_PROC_WARNING_KIND = /^\(node:\d+\)\s+(?:\[[^\]]+\]\s+)?([A-Za-z][\w]*
 const WARN_FOLD_WINDOW_MS = 60_000;
 const WARN_FOLD_MAX_KEYS = 64;
 const MAIN_LOG_RESERVE_PREFIX = '.main-log-reserve-';
+const MAIN_LOG_RESERVE_INSTANCE_UNKNOWN = '0';
+const PROCESS_START_IDENTITY_TOLERANCE_MS = 2_000;
+const DARWIN_START_IDENTITY_TTL_MS = 10_000;
 let mainLogDayByteLimit = MAX_MAIN_LOG_BYTES_PER_DAY;
 let mainLogBudgetDateKey = '';
 let mainLogBudgetBytes = 0;
@@ -51,12 +56,17 @@ let mainLogAdmitReserveBytes = 0;
 let mainForeignReserve: Record<string, number> = {};
 const mainLogBudgetNoticeDates = new Set<string>();
 let mainLogReserveFileName = '';
+let mainLogReserveInstance = '';
 let mainLogReservePublished = '';
 const warnFolds = new Map<string, { nextAt: number; suppressed: number }>();
 
 export const __testing = {
   setMainLogDayByteLimit(limit: number): void {
     mainLogDayByteLimit = limit;
+  },
+  processStartIdentityKey(pid: number): string {
+    const probe = probeProcessStartIdentity(pid);
+    return probe.status === 'found' ? probe.key : MAIN_LOG_RESERVE_INSTANCE_UNKNOWN;
   },
 };
 
@@ -391,7 +401,9 @@ export function initLogger(opts?: InitOptions): void {
       : '';
     mainSlot.dir = logDir;
     agentSlot.dir = logDir;
-    mainLogReserveFileName = `${MAIN_LOG_RESERVE_PREFIX}${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    const ownStart = probeProcessStartIdentity(process.pid);
+    mainLogReserveInstance = ownStart.status === 'found' ? ownStart.key : MAIN_LOG_RESERVE_INSTANCE_UNKNOWN;
+    mainLogReserveFileName = `${MAIN_LOG_RESERVE_PREFIX}${process.pid}-${mainLogReserveInstance}-${Math.random().toString(36).slice(2, 10)}`;
     mainLogReservePublished = '';
     mainForeignReserve = {};
     const bootNow = new Date();
@@ -541,8 +553,8 @@ async function cleanupOldDailyLogs(dir: string, prefix: string, ext: string): Pr
   for (const f of files) {
     if (f.startsWith(MAIN_LOG_RESERVE_PREFIX)) {
       if (!f.endsWith('.tmp')) {
-        const pid = mainLogReservePid(f);
-        if (pid > 0 && !processLooksAlive(pid)) {
+        const owner = parseMainLogReserveOwner(f);
+        if (!owner || !reservationOwnerAlive(owner.pid, owner.instance)) {
           try { await fs.promises.unlink(path.join(dir, f)); } catch { }
         }
       }
@@ -1240,13 +1252,15 @@ function publishActiveMainLogReservation(): boolean {
   return publishMainLogReservation(map);
 }
 
-function mainLogReservePid(name: string): number {
-  const rest = name.slice(MAIN_LOG_RESERVE_PREFIX.length);
-  const dash = rest.indexOf('-');
-  const digits = dash === -1 ? rest : rest.slice(0, dash);
-  if (!/^\d+$/.test(digits)) return -1;
-  const pid = Number(digits);
-  return Number.isSafeInteger(pid) && pid > 0 ? pid : -1;
+function parseMainLogReserveOwner(name: string): { pid: number; instance: string } | null {
+  if (!name.startsWith(MAIN_LOG_RESERVE_PREFIX) || name.endsWith('.tmp')) return null;
+  const parts = name.slice(MAIN_LOG_RESERVE_PREFIX.length).split('-');
+  if (parts.length !== 3 || !/^\d+$/.test(parts[0])) return null;
+  const pid = Number(parts[0]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const instance = parts[1];
+  if (instance !== MAIN_LOG_RESERVE_INSTANCE_UNKNOWN && !/^[lm]\d+$/.test(instance)) return null;
+  return { pid, instance };
 }
 
 function processLooksAlive(pid: number): boolean {
@@ -1256,6 +1270,95 @@ function processLooksAlive(pid: number): boolean {
   }
 }
 
+type ProcessStartIdentity =
+  | { status: 'found'; key: string }
+  | { status: 'missing' }
+  | { status: 'unavailable' };
+
+const darwinStartIdentityCache = new Map<number, { key: string; at: number }>();
+
+function parseLinuxStartTicks(raw: string): string | null {
+  const close = raw.lastIndexOf(')');
+  if (close < 0) return null;
+  const ticks = raw.slice(close + 2).trim().split(/\s+/)[19];
+  return ticks && /^\d+$/.test(ticks) ? `l${ticks}` : null;
+}
+
+function probeLinuxProcessStart(pid: number): ProcessStartIdentity {
+  try {
+    const key = parseLinuxStartTicks(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+    return key ? { status: 'found', key } : { status: 'unavailable' };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ESRCH' ? { status: 'missing' } : { status: 'unavailable' };
+  }
+}
+
+function probeWindowsProcessStart(pid: number): ProcessStartIdentity {
+  try {
+    const result = readWindowsDesktopProcessIdentityNative(pid);
+    if (result.status === 'missing') return { status: 'missing' };
+    if (result.status === 'ok') return { status: 'found', key: `m${Math.round(result.identity.startedAtMs)}` };
+    return { status: 'unavailable' };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+function probeDarwinProcessStart(pid: number): ProcessStartIdentity {
+  try {
+    const stdout = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+      encoding: 'utf8',
+      timeout: 2_000,
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' },
+    });
+    const value = stdout.trim().replace(/\s+/g, ' ');
+    const parsed = value ? Date.parse(`${value} UTC`) : NaN;
+    return Number.isFinite(parsed) ? { status: 'found', key: `m${Math.round(parsed)}` } : { status: 'unavailable' };
+  } catch (err) {
+    return (err as { status?: number }).status === 1 ? { status: 'missing' } : { status: 'unavailable' };
+  }
+}
+
+function probeProcessStartIdentity(pid: number): ProcessStartIdentity {
+  if (!processLooksAlive(pid)) return { status: 'missing' };
+  if (process.platform === 'linux') return probeLinuxProcessStart(pid);
+  if (process.platform === 'win32') return probeWindowsProcessStart(pid);
+  if (process.platform === 'darwin') {
+    const now = Date.now();
+    const cached = darwinStartIdentityCache.get(pid);
+    if (cached && now - cached.at >= 0 && now - cached.at < DARWIN_START_IDENTITY_TTL_MS) {
+      return { status: 'found', key: cached.key };
+    }
+    const probe = probeDarwinProcessStart(pid);
+    if (probe.status === 'found') darwinStartIdentityCache.set(pid, { key: probe.key, at: now });
+    else darwinStartIdentityCache.delete(pid);
+    return probe;
+  }
+  return { status: 'unavailable' };
+}
+
+function processStartIdentitiesMatch(recorded: string, current: string): boolean {
+  if (recorded === current) return true;
+  if (recorded[0] !== 'm' || current[0] !== 'm') return false;
+  const recordedMs = Number(recorded.slice(1));
+  const currentMs = Number(current.slice(1));
+  return Number.isFinite(recordedMs) && Number.isFinite(currentMs)
+    && Math.abs(recordedMs - currentMs) <= PROCESS_START_IDENTITY_TOLERANCE_MS;
+}
+
+function reservationOwnerAlive(pid: number, instance: string): boolean {
+  if (instance === MAIN_LOG_RESERVE_INSTANCE_UNKNOWN) return processLooksAlive(pid);
+  if (pid === process.pid) {
+    return mainLogReserveInstance === MAIN_LOG_RESERVE_INSTANCE_UNKNOWN
+      || processStartIdentitiesMatch(instance, mainLogReserveInstance);
+  }
+  const probe = probeProcessStartIdentity(pid);
+  if (probe.status === 'missing') return false;
+  if (probe.status === 'unavailable') return processLooksAlive(pid);
+  return processStartIdentitiesMatch(instance, probe.key);
+}
+
 function readPeerMainLogReservedBytes(dateKey: string): number | null {
   if (!mainSlot.dir) return 0;
   let names: string[];
@@ -1263,20 +1366,18 @@ function readPeerMainLogReservedBytes(dateKey: string): number | null {
   let total = 0;
   for (const name of names) {
     if (!name.startsWith(MAIN_LOG_RESERVE_PREFIX) || name === mainLogReserveFileName || name.endsWith('.tmp')) continue;
-    const pid = mainLogReservePid(name);
-    if (pid < 0) continue;
     const filePath = path.join(mainSlot.dir, name);
+    const owner = parseMainLogReserveOwner(name);
+    if (!owner || !reservationOwnerAlive(owner.pid, owner.instance)) {
+      try { fs.unlinkSync(filePath); } catch { }
+      continue;
+    }
     let raw: string;
     try {
       raw = fs.readFileSync(filePath, 'utf8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      if (processLooksAlive(pid)) total += mainLogDayByteLimit;
-      else { try { fs.unlinkSync(filePath); } catch { } }
-      continue;
-    }
-    if (!processLooksAlive(pid)) {
-      try { fs.unlinkSync(filePath); } catch { }
+      total += mainLogDayByteLimit;
       continue;
     }
     let parsed: unknown;
