@@ -9,6 +9,7 @@ import {
 } from '@cindy/maker-shared/official-community-group';
 
 import { cn } from '@/lib/utils';
+import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import {
   checkForUpdateWithToast,
@@ -71,6 +72,8 @@ import {
   SCHEDULED_RELAUNCH_WEEKDAY_ORDER,
   type ScheduledRelaunchSetting,
 } from '../../../shared/scheduledRelaunch';
+
+const log = createLogger('AboutSection');
 
 type ManagedCliKind = 'claude-code' | 'codex';
 type AgentKind = ManagedCliKind | 'pi';
@@ -554,24 +557,53 @@ function AgentVersionRow({
     await runManagedCliUninstall();
   };
 
-  const handleInstall = async () => {
-    if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
+  const followInstall = async (install: Promise<{ disabled: boolean }>) => {
+    if (kind === 'pi') return;
     setManagingAction('installing');
     onManagedCliAction?.(kind, true);
     try {
-      await managedCliApi(kind, 'install');
+      const { disabled } = await install;
       if (!active.current) return;
+      if (disabled) throw new Error('managed cli install did not complete');
       setLockedByEnv(false);
       setHasResidualFiles(false);
       onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, true);
       await onRefresh(true);
       if (active.current) toast.success(t('settings.about.harnessInstalledToast', { name }));
     } catch {
-      if (active.current) toast.error(t('settings.about.harnessInstallFailed', { name }));
+      if (!active.current) return;
+      toast.error(t('settings.about.harnessInstallFailed', { name }));
+      await onRefresh(false);
     } finally {
       onManagedCliAction?.(kind, false);
       if (active.current) setManagingAction(null);
     }
+  };
+  const followInstallRef = useRef(followInstall);
+  followInstallRef.current = followInstall;
+  const mayBeInstalling = !state.loading && !isDisabled && managingAction === null;
+  useEffect(() => {
+    if (!managedCliApi || kind === 'pi' || !mayBeInstalling) return;
+    let cancelled = false;
+    void (async () => {
+      const cli = await managedCliApi(kind, 'get');
+      if (cancelled) return;
+      if (cli.installing) {
+        void followInstallRef.current(managedCliApi(kind, 'wait-install'));
+        return;
+      }
+      if (stateRef.current.version && !cli.disabled) return;
+      const latest = await window.electronAPI.maker.agent.getBinaryVersion(kind);
+      if (!cancelled && latest.error !== stateRef.current.error) void onRefresh(true);
+    })().catch((error: unknown) => {
+      log.warn('managed cli install status read failed', { kind, code: extractIpcError(error)?.code ?? 'unknown' });
+    });
+    return () => { cancelled = true; };
+  }, [kind, managedCliApi, mayBeInstalling, onRefresh]);
+
+  const handleInstall = async () => {
+    if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
+    await followInstall(managedCliApi(kind, 'install'));
   };
 
   return (
