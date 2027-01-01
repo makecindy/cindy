@@ -136,6 +136,7 @@ interface ErrorBannerProps {
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
+  onResendAfterReroute?: () => void;
   error: string;
   failureId?: string;
   pendingModelSwitch?: PendingModelSwitch | null;
@@ -227,6 +228,7 @@ export function ErrorBanner({
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal = false,
   onChooseComputer,
+  onResendAfterReroute,
   error,
   failureId,
   pendingModelSwitch,
@@ -600,9 +602,10 @@ export function ErrorBanner({
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
   const blockMediaRetry = mediaLimit && (!agentKind || agentKind === 'acp') && !continueWithText;
   const hideRetryBase = blockMediaRetry || isAttachmentSourceUnavailable || modelChangeRequired || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
-    remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
+    (remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' && !(isRemoteResumeRejected && onResendAfterReroute)) ||
+    remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
     isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
-    isRemoteResumeRejected ||
+    (isRemoteResumeRejected && !onResendAfterReroute) ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
@@ -624,10 +627,11 @@ export function ErrorBanner({
     && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
   const continueFallbackAllowed =
     !isRecoverable && !isInputLimitGuidance(errorReasonI18nKey) && !requiresAgentErrorConfigurationChange(error);
-  const retryAction = safeRetryText
+  const resendAfterReroute = isRemoteResumeRejected && !hideRetry ? onResendAfterReroute : undefined;
+  const retryAction = resendAfterReroute ?? (safeRetryText
     ? () => onRetry(safeRetryText)
     : !hideRetry && continueFallbackAllowed
-      ? onContinueAfterError : undefined;
+      ? onContinueAfterError : undefined);
   const switchRetryAction = switchRetryText
     ? () => onRetry(switchRetryText)
     : !hideRetryBase && continueFallbackAllowed

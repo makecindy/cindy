@@ -2083,12 +2083,12 @@ describe('BotSidebarNestedTasks', () => {
 
       h.navigate.mockClear();
       fireEvent.click(screen.getByText('Focus in main view'), { metaKey: true });
-      await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/t-main-default', undefined, undefined));
+      await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('t-main-default', undefined, undefined));
       expect(h.navigate).not.toHaveBeenCalled();
 
       openSessionInNewWindow.mockClear();
       fireEvent(screen.getByText('Focus in main view'), new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
-      await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/t-main-default', undefined, undefined));
+      await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('t-main-default', undefined, undefined));
 
       fireEvent.click(within(row).getByRole('button', { name: 'bots.workspace.openInSplit' }));
       expect(h.openBotGlanceTab).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'root-s1', selectedTaskId: 't-main-default' }));
