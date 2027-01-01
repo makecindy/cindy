@@ -1,5 +1,5 @@
 import { ACP_ACTION_REQUIRED_REASON, isProviderSafetyRefusalError, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
-import type { AgentEvent } from '@cindy/maker-core';
+import { hasPiStructuredUsageResetAt, type AgentEvent } from '@cindy/maker-core';
 import { parseOutputLimitDetails } from '@cindy/maker-shared';
 import { parseAgentInputToolLoopDetails, type ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { ModelGroupRecoveryStop } from '../../shared/modelGroupRecoveryStop.js';
@@ -17,11 +17,16 @@ export function retainRecoveryStop(data: object, deferred: object): void {
   if (recovery) recoveryStops.set(deferred, recovery);
 }
 
-export function recordRecoveryStop(data: object, stop: ModelGroupRecoveryStop, terminal?: object): void {
+export function piRetryHintForFailure(data: object, sessionId: string): object | undefined {
+  const retry = recoveryStops.get(data)?.piRetry;
+  if (retry?.sessionId === sessionId && retry.at > Date.now()) return retry;
+}
+
+export function recordRecoveryStop(data: object, stop: ModelGroupRecoveryStop, retryHint?: object): void {
   const recovery = recoveryStops.get(data);
   if (recovery) {
     recovery.stop = stop;
-    recovery.retryAtMatched = terminal !== undefined && recoveryStops.get(terminal) === recovery;
+    recovery.retryAtMatched = retryHint !== undefined && retryHint === recovery.piRetry;
   } else {
     recoveryStops.set(data, { stop });
   }
@@ -49,9 +54,14 @@ function piCoolingDeadline(data: { message?: unknown; errorStatus?: unknown; usa
   try {
     const response = JSON.parse(body);
     const error = response.error ?? response;
-    if (error.type !== 'rate_limit_error' || classifyStreamedProviderError(error).code !== 'RATE_LIMITED') return;
-    if (data.usageResetAt !== undefined) return structured;
-    if (typeof error.message !== 'string') return;
+    if (classifyStreamedProviderError(error).code !== 'RATE_LIMITED') return;
+    const explicitStatus = [error.status, error.status_code, error.code].find(value => typeof value === 'number');
+    if (explicitStatus !== undefined && explicitStatus !== 429) return;
+    if (data.usageResetAt !== undefined) {
+      if (error.type === 'rate_limit_error' || hasPiStructuredUsageResetAt(response, Date.now())) return structured;
+      return;
+    }
+    if (error.type !== 'rate_limit_error' || typeof error.message !== 'string') return;
     const parts = error.message.split(/\bnot asked again before\b/i);
     if (parts.length !== 2) return;
     const date = /^[ \t]+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))(?=$|[\s),;.!])/.exec(parts[1])?.[1];

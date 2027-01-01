@@ -3,7 +3,7 @@ import {
   isOverloadErrorMessage,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
-import { recordRecoveryStop } from './terminalTurnErrorSignals.js';
+import { piRetryHintForFailure, recordRecoveryStop } from './terminalTurnErrorSignals.js';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
 import type { AgentInputQueuedMessage, ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
@@ -350,10 +350,12 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               if (!mayContinue()) return;
               if (!canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
                 interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
+                const groupFailureRetryHint = fallback.outcome === 'exhausted' && fallback.modelGroupRecoveryStop?.stop === 'candidates-exhausted'
+                  ? piRetryHintForFailure(rawSignals, sessionId) : undefined;
                 const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: true,
                   ...(fallback.modelGroupRecoveryStop ? { modelGroupRecoveryStop: fallback.modelGroupRecoveryStop } : {}),
-                  ...(fallback.outcome === 'exhausted' ? { groupFailureSignals: rawSignals } : {}),
+                  ...(groupFailureRetryHint ? { groupFailureRetryHint } : {}),
                 });
                 if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
                   resumeQuotaWait?.(sessionId, item, signals);

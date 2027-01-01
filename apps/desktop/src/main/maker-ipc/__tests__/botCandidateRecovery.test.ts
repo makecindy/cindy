@@ -29,7 +29,7 @@ import {
 } from '../interruptedTurnAutoResumeHooks';
 import { isLocalSleepExecution } from '../../sleepAware.js';
 import { noteAutoResumeProgress, settleAutoResumeAttemptOnTerminalError } from '../sessionEventAutoResumeSteps';
-import { readTerminalTurnErrorSignals, recoveryStopForError } from '../terminalTurnErrorSignals.js';
+import { modelGroupRetryAtForError, readTerminalTurnErrorSignals, recordRecoveryStop, recoveryStopForError } from '../terminalTurnErrorSignals.js';
 
 const malformedToolMarkup = {
   reason: 'malformed-tool-markup',
@@ -1076,6 +1076,46 @@ describe('model group failure handling', () => {
     expect(first?.recovery).toMatchObject({ failureReason: 'limited', accountUnavailable: false });
     expect(last?.recovery).toMatchObject({ failureReason: 'retryLimit', accountUnavailable: false });
     expect(h.resume).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([false, true])('passes only a current Pi retry hint on candidate exhaustion (expired: %s)', async expired => {
+    const h = groupHarness();
+    const now = Date.UTC(2030, 5, 1, 10);
+    const retryAt = now + 90_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const data = { message: 'Too Many Requests', errorStatus: 429, isTerminal: true, usageResetAt: retryAt };
+      await h.fail({ message: data.message, errorStatus: 429 });
+      await h.fail({ message: data.message, errorStatus: 429 }, true);
+      const event = { type: 'error', source: 'pi', data } as const;
+      const { signals } = readTerminalTurnErrorSignals(event, event, { sessionId: 's' });
+      const stop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Pi', reason: 'retryLimit' }] } as const;
+      h.fallback.mockImplementationOnce(async () => {
+        if (expired) clock.mockReturnValue(retryAt);
+        return { session: null, outcome: 'exhausted', modelGroupRecoveryStop: stop };
+      });
+      expect(await h.fail(Object.assign(signals, { message: data.message }), true)).toMatchObject({ requireRouteChange: true });
+      if (expired) {
+        expect(h.finalize).toHaveBeenCalledExactlyOnceWith('s', 3, { surfaceBanner: true, modelGroupRecoveryStop: stop });
+        return;
+      }
+      const options = h.finalize.mock.calls[0]?.[2];
+      const hint = options?.groupFailureRetryHint;
+      expect(hint).toEqual({ sessionId: 's', at: retryAt });
+      expect(h.finalize).toHaveBeenCalledExactlyOnceWith('s', 3, {
+        surfaceBanner: true, modelGroupRecoveryStop: stop, groupFailureRetryHint: hint,
+      });
+      const other = { ...event, data: { ...data } };
+      readTerminalTurnErrorSignals(other, other, { sessionId: 's' });
+      recordRecoveryStop(other.data, stop, hint);
+      expect(modelGroupRetryAtForError(other.data, 's')).toBeUndefined();
+      recordRecoveryStop(data, stop, hint);
+      expect(modelGroupRetryAtForError(data, 's')).toBe(retryAt);
+      clock.mockReturnValue(retryAt);
+      expect(modelGroupRetryAtForError(data, 's')).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('records budget exhaustion before trying another model-group candidate', async () => {

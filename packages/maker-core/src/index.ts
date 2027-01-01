@@ -28,6 +28,7 @@ export {
 } from './agents/claude-code/claude-projects-fs.js';
 export * from './agents/pi/managed-command.js';
 export { verifyPiResponsesCompletion } from './agents/pi/responses-completion.js';
+export { hasPiStructuredUsageResetAt } from './agents/pi/translator.js';
 export { evaluatePiProjectTrust, piProjectKey } from './agents/pi/project-trust.js';
 export {
   assertReviewMessageContentPaths,

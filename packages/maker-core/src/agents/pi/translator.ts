@@ -1014,6 +1014,10 @@ function readPiUsageResetAt(value: unknown, nowMs: number, depth = 0, seen = new
   return null;
 }
 
+export function hasPiStructuredUsageResetAt(payload: unknown, nowMs: number): boolean {
+  return readPiUsageResetAt(payload, nowMs) !== null;
+}
+
 function parsePiErrorJsonPayload(text: string, start: number, end: number): unknown {
   try {
     return JSON.parse(text.slice(start, end + 1)) as unknown;

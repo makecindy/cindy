@@ -27,7 +27,7 @@ import { beginScheduledGroupOutput, projectScheduledGroupOutput } from '../sched
 import type { AgentEvent } from '@cindy/maker-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
-import { readTerminalTurnErrorSignals, recordRecoveryStop } from '../maker-ipc/terminalTurnErrorSignals.js';
+import { piRetryHintForFailure, readTerminalTurnErrorSignals, recordRecoveryStop } from '../maker-ipc/terminalTurnErrorSignals.js';
 import { listSessionTasks } from '../../renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/plugins/background-tasks/unconfirmedCommands';
 import { EMPTY_SESSION_STATE, handleStreamEvent, mapServerMessages } from '../../renderer/lib/makerChatStore';
@@ -4766,6 +4766,12 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
   it.each([
     ['reported deadline', undefined, true],
     ['reported structured time', 90_000, true],
+    ['reported alternate rate-limit type', 90_000, true],
+    ['reported rate-limit code', 90_000, true],
+    ['reported alternate type without structured time', undefined, false],
+    ['reported alternate type with text-only reset', 180_000, false],
+    ['reported unrelated type', 90_000, false],
+    ['reported conflicting status', 90_000, false],
     ['unrelated ISO before deadline', undefined, true],
     ['unlabeled ISO', undefined, false],
     ['conflicting deadlines', undefined, false],
@@ -4788,21 +4794,26 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       const cooling = `all accounts are cooling down (rate limited: not asked again before ${deadline})`;
       const descriptions: Record<string, string> = {
         'reported deadline': cooling,
+        'reported alternate type without structured time': cooling,
+        'reported alternate type with text-only reset': 'UTC 10:03 后可重试。',
         'reported structured time': `all accounts are cooling down; not asked again before ${unrelated}`,
         'unrelated ISO before deadline': `Reference date ${unrelated}; ${cooling}`,
         'unlabeled ISO': `Too many requests, reference date ${unrelated}`,
         'conflicting deadlines': `${cooling}; not asked again before ${unrelated}`,
       };
       const message = '429: ' + JSON.stringify({ error: {
-        type: 'rate_limit_error',
+        type: scenario.startsWith('reported alternate') ? 'rate_limit_exceeded'
+          : scenario === 'reported unrelated type' || scenario === 'reported rate-limit code' ? 'api_error' : 'rate_limit_error',
+        ...(scenario === 'reported rate-limit code' ? { code: 'rate_limit_exceeded' } : {}),
+        ...(scenario === 'reported conflicting status' ? { status_code: 529 } : {}),
         ...(scenario === 'billing' ? { code: 'insufficient_balance_error' } : {}),
-        ...(scenario === 'reported structured time' ? { retryAfter: 90 } : {}),
+        ...(scenario.startsWith('reported ') && delay === 90_000 ? { retryAfter: 90 } : {}),
         message: descriptions[scenario] ?? 'Too many requests',
       } });
       let data: { message: string; errorStatus?: number; isTerminal: boolean; usageResetAt?: number } = {
         message, errorStatus: 429, isTerminal: true, ...(delay === undefined ? {} : { usageResetAt: retryAt }),
       };
-      const reported = scenario === 'reported deadline' || scenario === 'reported structured time';
+      const reported = scenario.startsWith('reported ');
       if (reported) {
         const terminal = vi.fn<(event: AgentEvent) => void>();
         const queue = { push: terminal } as unknown as Parameters<typeof translatePiEvent>[1];
@@ -4817,7 +4828,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
           translatePiEvent({ type: 'agent_settled' }, queue, context);
           data = terminal.mock.calls.find(([event]) => event.type === 'error')?.[0].data as typeof data;
           expect(data.isTerminal).toBe(true);
-          expect(data.errorStatus).toBeUndefined();
+          expect(data.errorStatus).toBe(scenario === 'reported conflicting status' ? 529 : undefined);
           expect(data.usageResetAt).toBe(delay === undefined ? undefined : retryAt);
           expect(context.pendingAssistantError).toBeNull();
         } finally {
@@ -4828,7 +4839,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       let { signals } = readTerminalTurnErrorSignals(event, event, {
         sessionId: scenario === 'other session' ? 'other' : SESSION,
       });
-      if (reported) expect(signals.errorStatus).toBeUndefined();
+      if (reported) expect(signals.errorStatus).toBe(scenario === 'reported conflicting status' ? 529 : undefined);
       const book = new AutoResumeBookkeeping({
         persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
         rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
@@ -4860,7 +4871,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       const stop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Pi', reason: 'limited' }] } as const;
       clock.mockReturnValue(now + 10_000);
       expect(book.finalizeSuppressedError(SESSION, 2, {
-        surfaceBanner: true, modelGroupRecoveryStop: stop, groupFailureSignals: signals,
+        surfaceBanner: true, modelGroupRecoveryStop: stop, groupFailureRetryHint: piRetryHintForFailure(signals, SESSION),
       })).toBe(true);
       await flushWrites();
       expect(createMessage).toHaveBeenCalledOnce();

@@ -443,7 +443,7 @@ export class AutoResumeBookkeeping {
       surfaceBanner: boolean;
       restoredRecovery?: boolean;
       modelGroupRecoveryStop?: ModelGroupRecoveryStop;
-      groupFailureSignals?: object;
+      groupFailureRetryHint?: object;
     },
   ): boolean {
     const token = typeof attemptOrOptions === 'number' ? attemptOrOptions : undefined;
@@ -471,7 +471,7 @@ export class AutoResumeBookkeeping {
       this.suppressedErrorClients.delete(sessionId);
       if (detail) {
         if (maybeOptions?.modelGroupRecoveryStop) {
-          recordRecoveryStop(detail, maybeOptions.modelGroupRecoveryStop, maybeOptions.groupFailureSignals);
+          recordRecoveryStop(detail, maybeOptions.modelGroupRecoveryStop, maybeOptions.groupFailureRetryHint);
         }
         const persisted = this.deps.persistSuppressedError(sessionId, detail);
         if (typeof persisted === 'string' && persisted) persistedErrorId = persisted;
