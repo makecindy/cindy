@@ -284,13 +284,13 @@ export function collectDescendantPids(
   return out;
 }
 
-async function scanPosix(): Promise<OsProcessSnapshot> {
+async function scanPosix(timeout = 5_000): Promise<OsProcessSnapshot> {
   const { stdout } = await execFileAsync(
     'ps',
     POSIX_PS_ARGS,
     {
       encoding: 'utf8',
-      timeout: 5_000,
+      timeout,
       maxBuffer: 8 * 1024 * 1024,
       env: buildPosixProcessScanEnv(process.env),
     },
@@ -330,8 +330,8 @@ export function createWindowsProcessScanner(
 
 const scanWindows = createWindowsProcessScanner({ runWorker: runWindowsProcessScanWorker });
 
-export function scanOsProcesses(): Promise<OsProcessSnapshot> {
-  return process.platform === 'win32' ? scanWindows() : scanPosix();
+export function scanOsProcesses(posixTimeoutMs?: number): Promise<OsProcessSnapshot> {
+  return process.platform === 'win32' ? scanWindows() : scanPosix(posixTimeoutMs);
 }
 
 export function win32NativeRowsToOsProcessRows(

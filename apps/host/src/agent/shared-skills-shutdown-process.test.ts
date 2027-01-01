@@ -361,6 +361,22 @@ test('with proxy auto-configuration on, the helper starts only after the takeove
   assertIsolated(env, pids);
 });
 
+test('a Host whose computer is too busy to list the running programs once still opens, and quitting then counts as a normal exit', darwinOnly, async context => {
+  const env = await createHostProfile(context, 'busy-listing', false);
+  const slow = path.join(env.root, 'slow-listing');
+  await writeFile(slow, '');
+  const host = await spawnHost(context, env, 'busy-listing', { CINDY_HOST_TEST_SLOW_LISTING: slow });
+  assert.equal(fs.existsSync(slow), false, 'the first listing while opening timed out');
+  await waitFor(context, host, env.profile, 'initial companion setup', () => companionSettled(env.profile));
+  await writeFile(slow, '');
+  await host.stopClean('busy-listing');
+  assert.equal(fs.existsSync(slow), false, 'the first listing while quitting timed out');
+  const store = new DatabaseSync(path.join(env.profile, 'handover-reboot.sqlite'), { readOnly: true });
+  try { assert.ok(store.prepare('SELECT revision FROM clean_exit WHERE id=1').get()?.revision); }
+  finally { store.close(); }
+  assertIsolated(env, [host.pid]);
+});
+
 test('a Host without a built-in Skill projection shuts down cleanly and its successor is admitted', darwinOnly, async context => {
   const env = await createHostProfile(context, 'none', false);
   const task = '00000000-0000-4000-8000-000000000001';

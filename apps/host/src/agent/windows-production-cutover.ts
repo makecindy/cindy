@@ -18,6 +18,7 @@ import {
 import { isHostLeaseDatabaseName } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
 import { createDesktopScanner } from './profile-coexistence.js';
+import { listProcesses } from './process-listing.js';
 import { localWriterBoot, prepareRetirementCutover, type RebootWitnessStore } from './retirement-coordinator.js';
 
 function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
@@ -38,7 +39,7 @@ interface Sample {
 export interface WindowsCutoverPorts {
   boot: typeof localWriterBoot;
   acquire(profile: string): Promise<StartupBarrier>;
-  inspect(profile: string, singleton: number, exclusive: boolean): Promise<Sample>;
+  inspect(profile: string, singleton: number, exclusive: boolean, timeout: number): Promise<Sample>;
 }
 
 export function verifyWindowsProfileName(profile: string, physical: string) {
@@ -89,10 +90,10 @@ try {
 
 const native: WindowsCutoverPorts = {
   boot: localWriterBoot, acquire: acquireDesktopStartupBarrier,
-  async inspect(profile, singleton, exclusive) {
+  async inspect(profile, singleton, exclusive, timeout) {
     const shell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     const { stdout } = await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', inspectWindows], {
-      windowsHide: true, timeout: 15_000, maxBuffer: 65536,
+      windowsHide: true, timeout, maxBuffer: 65536,
       env: { ...process.env, CINDY_CUTOVER_ROOT: profile, CINDY_CUTOVER_SINGLETON: String(singleton),
         CINDY_CUTOVER_HOST: String(process.pid), CINDY_CUTOVER_EXCLUSIVE: exclusive ? '1' : '0' },
     });
@@ -219,7 +220,8 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
     async function inspect(exclusive: boolean, quitBy = 0): Promise<Sample> {
       assertCurrent();
       if (!Number.isSafeInteger(lock.singletonPid) || !lock.singletonPid || lock.singletonPid < 1 || files(canonical) !== accounts) return refuse();
-      const sample = await ports.inspect(canonical, lock.singletonPid, exclusive);
+      const helper = lock.singletonPid;
+      const sample = await listProcesses(timeout => ports.inspect(canonical, helper, exclusive, timeout), 15_000, 15_000);
       assertCurrent();
       if (files(canonical) !== accounts || !Number.isSafeInteger(sample.started) ||
           sample.started <= 0 || sample.started > Date.now() ||

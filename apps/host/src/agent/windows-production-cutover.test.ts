@@ -14,6 +14,7 @@ import { readManagedReceipt } from '../../../desktop/src/main/profileHandoverLau
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { replacementStopPorts } from '../assembly/host-replacement-stop.js';
 import { captureCutoverStartup, startHostProfileCutover } from './production-cutover.js';
+import { limitStopListings } from './process-listing.js';
 import { verifyWindowsProfileName, type WindowsCutoverPorts } from './windows-production-cutover.js';
 
 const denied = { code: 'HANDOVER_UNVERIFIED' };
@@ -43,7 +44,7 @@ function fixture(t: TestContext, journal: 'delete' | 'wal' = 'delete') {
   const originalManifest = readFileSync(manifest);
   const state = {
     boot: bootId(), machine: '1'.repeat(64), lock: new AbortController(), releases: 0, services: 0,
-    acquired: true, held: true, probes: 0, during: (_round: number, _exclusive: boolean) => {},
+    acquired: true, held: true, probes: 0, slow: 0, limits: [] as number[], during: (_round: number, _exclusive: boolean) => {},
     sample: { started: Date.now() - 60000, bootType: 0, singleton: '123456', writers: [] as number[], onlyProxyHelper: false },
   };
   const db = new DatabaseSync(file);
@@ -65,9 +66,14 @@ function fixture(t: TestContext, journal: 'delete' | 'wal' = 'delete') {
         async release() { controller.abort(); state.releases++; },
       };
     },
-    async inspect(path, pid, exclusive) {
+    async inspect(path, pid, exclusive, timeout) {
       assert.equal(path, profile);
       assert.equal(pid, 77);
+      state.limits.push(timeout);
+      if (state.slow > 0) {
+        state.slow--;
+        throw Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' });
+      }
       state.during(++state.probes, exclusive);
       return { ...state.sample };
     },
@@ -282,6 +288,29 @@ test('the proxy helper of a Host that crashed may finish quitting, then the answ
   Object.assign(state.sample, { writers: [101], onlyProxyHelper: true });
   state.during = () => {};
   await assert.rejects(f.launch(), busy);
+});
+
+test('a listing of the running programs that times out is repeated once; a second timeout or a writer found then refuses the opening', inPlace, async t => {
+  limitStopListings(100_000);
+  const f = fixture(t);
+  await f.prepare();
+  const listed = async (slow: number, writers: number[]) => {
+    Object.assign(f.state, { slow, limits: [] });
+    f.state.sample.writers = writers;
+    return f.launch();
+  };
+  await assert.rejects(listed(2, []), denied);
+  assert.deepEqual(f.state.limits, [15_000, 30_000]);
+  f.unchanged();
+  await assert.rejects(listed(1, [91]), busy);
+  assert.deepEqual(f.state.limits, [15_000, 30_000]);
+  f.unchanged();
+  const host = await listed(1, []);
+  try {
+    host.admission!.assertCurrent();
+    assert.deepEqual(f.state.limits, [15_000, 30_000, 15_000, 15_000]);
+    await host.finishCleanShutdown();
+  } finally { await host.closeAfterShutdown(host.release); }
 });
 
 test('an interrupted second verification leaves pending, protects original bytes and prevents fallback', inPlace, async t => {

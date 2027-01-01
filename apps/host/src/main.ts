@@ -10,6 +10,7 @@ import { createHostOfficialModelPages } from './plugins/official-model-pages.js'
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown, MAC_SHUTDOWN_CUT_REQUESTS_MS } from './finish-host-shutdown.ts';
 import { trackAgentProcesses } from './agent/agent-process-shutdown.ts';
+import { limitStopListings } from './agent/process-listing.js';
 import {
   WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
   wireHostWindowsShutdown,
@@ -8021,6 +8022,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     identityReady: hostDeviceIdentity.isRemoteIdentityReady(), boundaryPending: isAppSessionBoundaryPending(),
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
+  limitStopListings(owner.intent === 'upgrade' ? 15_000 : 30_000);
   startupRetry.stop();
   const remoteDesktopClosed = hostRemoteDesktop?.close(remoteDesktopCloseLimitMsForStop(owner));
   remoteDesktopClosed?.catch(() => {});

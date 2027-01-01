@@ -1,3 +1,4 @@
+import { slowListings } from '../test-support/slow-process-listing.js';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -13,6 +14,7 @@ import { beginDesktopDevInstance } from '../../../desktop/src/main/devStartupSta
 import { admitHostProfile } from './handover-admission.js';
 import { acquireDesktopStartupBarrier } from './platform-startup-barrier.js';
 import { createDesktopScanner } from './profile-coexistence.js';
+import { limitStopListings } from './process-listing.js';
 import { captureCutoverStartup, openProductionCutover, userProcessTable } from './production-cutover.js';
 
 const RESTART = { code: 'WRITER_RESTART_REQUIRED' };
@@ -508,4 +510,78 @@ test('clean shutdown with a running remote service still records clean_exit when
     throw Object.assign(new Error('launchctl unavailable during shutdown'), { code: 113 });
   });
   assert.equal(unverified.get(started.pid)?.launched, false);
+});
+
+const TIMED_OUT = { killed: true, signal: 'SIGTERM' };
+
+function cleanExit(profile: string) {
+  const db = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
+  try { return db.prepare('SELECT revision FROM clean_exit WHERE id=1').get()?.revision ?? null; }
+  finally { db.close(); }
+}
+
+test('opening Cindy lists the running programs once more when the first listing times out', mac, async t => {
+  limitStopListings(100_000);
+  const mine = await computer(t);
+  await mine.finish(await mine.begin());
+  const once = slowListings(1);
+  const startup = await mine.begin();
+  assert.deepEqual(once, [4_000, 8_000]);
+
+  slowListings(1);
+  await mine.finish(startup);
+
+  const twice = slowListings(2);
+  await assert.rejects(mine.begin(), TIMED_OUT);
+  assert.deepEqual(twice, [4_000, 8_000], 'a second timeout is a failure, not an empty list');
+  slowListings(0);
+  await mine.finish(await mine.begin());
+});
+
+test('an old Cindy found only by the second listing still refuses the opening', mac, async t => {
+  limitStopListings(100_000);
+  const mine = await computer(t);
+  const startup = await mine.begin();
+  const old = await mine.run(program(temporary(t, 'cutover-old-'), 'Cindy.app/Contents/MacOS/Cindy'));
+  slowListings(1);
+  await assert.rejects(mine.finish(startup), RESTART);
+  old.stop();
+  await mine.finish(startup);
+});
+
+test('quitting Cindy lists the running programs once more when the first listing times out', mac, async t => {
+  const mine = await computer(t);
+  let limits: number[] = [];
+  await mine.finish(await mine.begin(), () => { limitStopListings(30_000); limits = slowListings(1); });
+  assert.deepEqual(limits, [4_000, 8_000, 4_000]);
+  assert.ok(cleanExit(mine.profile));
+
+  await assert.rejects(mine.finish(await mine.begin(), () => { limitStopListings(30_000); limits = slowListings(2); }), TIMED_OUT);
+  assert.deepEqual(limits, [4_000, 8_000]);
+  assert.equal(cleanExit(mine.profile), null, 'nothing is recorded as a normal exit');
+  await assert.rejects(mine.finish(await mine.begin()), RESTART);
+});
+
+test('the second listing while quitting ends before the time allowed for quitting', mac, async t => {
+  const mine = await computer(t);
+  let limits: number[] = [];
+  await mine.finish(await mine.begin(), () => { limitStopListings(12_000); limits = slowListings(1); });
+  const [first, second] = limits;
+  assert.equal(first, 4_000);
+  assert.ok(second > 4_000 && second < 7_000, String(second));
+
+  await assert.rejects(mine.finish(await mine.begin(), () => { limitStopListings(9_000); limits = slowListings(1); }), TIMED_OUT);
+  assert.deepEqual(limits, [4_000], 'no time is left for a longer second listing');
+  assert.equal(cleanExit(mine.profile), null);
+});
+
+test('a listing that fails for another reason is not repeated', mac, async t => {
+  limitStopListings(100_000);
+  const profile = temporary(t, 'cutover-ps-refused-');
+  let asked = 0;
+  await assert.rejects(userProcessTable(profile, undefined, { runPs: async () => {
+    asked++;
+    throw Object.assign(new Error('refused'), { code: 'EACCES', killed: false });
+  } }), { code: 'EACCES' });
+  assert.equal(asked, 1);
 });
