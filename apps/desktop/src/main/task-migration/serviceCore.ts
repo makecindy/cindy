@@ -682,7 +682,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         if (caps.anyModel !== true && members.some((member) => member.agentDeviceId))
           throw new Error('MIGRATION_UNSUPPORTED');
         const external = caps.externalTranscripts === true;
-        const partial = !!record.move && caps.anyModel === true;
+        const partial = !!record.move && caps.partialMove === true;
         await refuseUnreadableQueue(scope, members, partial);
         record.packed = partial ? { partial: true } : {};
         const packingLess = (step: string, error?: unknown) =>
@@ -2244,6 +2244,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         externalTranscripts: true,
         gitMove: true,
         anyModel: true,
+        partialMove: true,
         copyEstimate: true,
         ...(moveHost ? { taskMove: true as const } : {}),
         agents: [
@@ -2460,7 +2461,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                       ...(moveHost!.deviceName(request.targetDeviceId)
                         ? { targetDeviceName: moveHost!.deviceName(request.targetDeviceId) }
                         : {}),
-                      ...(await moveWait(scope, members, anyModel)),
+                      ...(await moveWait(scope, members, !!move && target.partialMove === true)),
                     }
                   : {}),
               };

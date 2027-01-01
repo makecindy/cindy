@@ -43,10 +43,10 @@ const device = (deviceId: string, name: string, extra: Record<string, unknown> =
 });
 
 const caps: Record<string, Record<string, unknown>> = {
-  laptop: { taskMove: true, teamMigration: true, anyModel: true, agents: ['cc'] },
-  studio: { taskMove: true, teamMigration: true, anyModel: true, agents: ['cc'], projects: ['~/Code/cindy'] },
+  laptop: { taskMove: true, teamMigration: true, anyModel: true, partialMove: true, agents: ['cc'] },
+  studio: { taskMove: true, teamMigration: true, anyModel: true, partialMove: true, agents: ['cc'], projects: ['~/Code/cindy'] },
   old: { agents: ['cc'] },
-  codex: { taskMove: true, anyModel: true, agents: ['codex'] },
+  codex: { taskMove: true, anyModel: true, partialMove: true, agents: ['codex'] },
 };
 
 const base = { supported: true, deviceId: 'laptop', moving: true, targetDeviceId: 'studio', targetSessionId: 'moved', targetDeviceName: 'Studio' };

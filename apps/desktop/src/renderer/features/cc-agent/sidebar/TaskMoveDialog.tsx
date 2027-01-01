@@ -86,9 +86,10 @@ interface Candidate {
   gitMove: boolean;
   hasEngine: boolean;
   anyModel: boolean;
+  partialMove: boolean;
 }
 
-const noCaps = { projects: [], gitMove: false, hasEngine: false, anyModel: false };
+const noCaps = { projects: [], gitMove: false, hasEngine: false, anyModel: false, partialMove: false };
 
 function offersEngine(session: Session, caps: TaskMigrationView): boolean {
   if (session.agentKind && !caps.agents?.includes(session.agentKind)) return false;
@@ -157,6 +158,7 @@ async function inspectCandidate(session: Session, device: DeviceLinkDeviceView):
       gitMove: caps.gitMove === true,
       hasEngine: offersEngine(session, caps),
       anyModel: caps.anyModel === true,
+      partialMove: caps.partialMove === true,
     };
   } catch (error) {
     return { ...listed, unavailable: unavailableReason(error) };
@@ -311,7 +313,7 @@ export function TaskMoveDialog({
     const sent = candidate.gitMove || !estimate?.changesOnly ? estimate : wholeEstimate;
     return (
       modelBlock(candidate, info, sourceIsHost, !!session.agentDeviceId) ??
-      (!candidate.anyModel && (queuedAlong || sent?.leaves) ? 'upgrade' : null)
+      (!candidate.partialMove && (queuedAlong || sent?.leaves) ? 'upgrade' : null)
     );
   };
   const candidates = useMemo(

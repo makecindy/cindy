@@ -128,6 +128,7 @@ export interface TaskMigrationView {
   externalTranscripts?: true;
   gitMove?: true;
   anyModel?: true;
+  partialMove?: true;
   errorSize?: { needed: number; limit: number };
   taskMove?: true;
   moving?: true;

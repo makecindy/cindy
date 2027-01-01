@@ -83,6 +83,7 @@ const state = vi.hoisted(() => ({
   copyOnlyTarget: false,
   oldTargetNoAcp: false,
   noAnyModelTarget: false,
+  noPartialMoveTarget: false,
   providers: new Map<string, ProviderView[]>(),
   deviceReads: [] as string[],
   unreadableDevice: '' as string,
@@ -223,7 +224,11 @@ vi.mock('../../device-link', () => ({
     if (state.oldTarget && args[0].action === 'caps') delete result.externalTranscripts;
     if (state.copyOnlyTarget && args[0].action === 'caps') delete result.taskMove;
     if (state.noGitMoveTarget && args[0].action === 'caps') delete result.gitMove;
-    if (state.noAnyModelTarget && args[0].action === 'caps') delete result.anyModel;
+    if (state.noAnyModelTarget && args[0].action === 'caps') {
+      delete result.anyModel;
+      delete result.partialMove;
+    }
+    if (state.noPartialMoveTarget && args[0].action === 'caps') delete result.partialMove;
     if (state.oldTargetNoAcp && args[0].action === 'caps' && Array.isArray(result.agents)) {
       result.agents = result.agents.filter((a) => a !== 'acp');
       delete result.acpProviders;
@@ -642,6 +647,7 @@ describe('resumable cross-computer copy', () => {
     state.estimateLimits = [];
     state.oldTargetNoAcp = false;
     state.noAnyModelTarget = false;
+    state.noPartialMoveTarget = false;
     state.providers.clear();
     state.deviceReads = [];
     state.unreadableDevice = '';
@@ -2865,6 +2871,15 @@ describe('resumable cross-computer copy', () => {
     it('leaves queued messages alone when the other computer could not pass them on', async () => {
       state.noAnyModelTarget = true;
       state.rows.get('A')!.get('fork')!.payload = queued;
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_QUEUED');
+      expect(readTaskMoveState('fork')).toBeNull();
+    });
+
+    it('keeps the old queue rules for a computer that takes any model but cannot pass queued messages on', async () => {
+      state.noPartialMoveTarget = true;
+      state.rows.get('A')!.get('fork')!.payload = queued;
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_QUEUED');
+      state.rows.get('A')!.get('fork')!.payload = '{not json';
       await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_QUEUED');
       expect(readTaskMoveState('fork')).toBeNull();
     });
