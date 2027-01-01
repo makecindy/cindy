@@ -1712,6 +1712,46 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(await runRestore(sessionId, worktreePath)).toBe(true);
     expect(git(worktreePath, 'diff', '--name-status', '--', deletedPath)).toBe('D\t' + deletedPath);
   }, 20_000);
+
+  it('restores a hibernated sparse worktree without inheriting primary config.worktree settings', async () => {
+    const fixture = await createWorktreeFixture('sparse-primary-worktree-config');
+    const { repoDir, worktreePath, sessionId } = fixture;
+    await fs.mkdir(path.join(repoDir, '.cindy'));
+    await fs.writeFile(path.join(repoDir, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+      schema_version: 1, profiles: { docs: { sparse_paths: ['docs'] } },
+    }));
+    await fs.mkdir(path.join(worktreePath, 'docs'), { recursive: true });
+    await fs.mkdir(path.join(worktreePath, 'assets'), { recursive: true });
+    await fs.writeFile(path.join(worktreePath, 'docs', 'guide.md'), 'guide\n');
+    await fs.writeFile(path.join(worktreePath, 'assets', 'heavy.bin'), 'heavy\n');
+    git(worktreePath, 'add', 'docs', 'assets');
+    git(worktreePath, 'commit', '-m', 'Add sparse primary config fixture');
+
+    const meta = { ...fixture.meta, sparseProfile: 'docs' };
+    const profile = await requireWorktreeSparseProfile(repoDir, 'docs');
+    await configureWorktreeSparseProfile(worktreePath, profile);
+    git(worktreePath, 'sparse-checkout', 'reapply', '--no-sparse-index');
+    await store.set(sessionId, meta, undefined, { syncDb: false });
+    await fs.writeFile(path.join(worktreePath, 'docs', 'guide.md'), 'guide\nlocal edit\n');
+
+    git(repoDir, 'config', '--worktree', 'user.name', 'PrimaryOnly');
+    git(repoDir, 'config', '--worktree', 'core.sparseCheckout', 'true');
+    git(repoDir, 'config', '--worktree', 'cindy.worktreeSparseProfile', 'docs');
+    await fs.mkdir(path.join(repoDir, '.git', 'info'), { recursive: true });
+    await fs.writeFile(path.join(repoDir, '.git', 'info', 'sparse-checkout'), '/*\n!/*/\n/assets/\n');
+
+    const hibernated = await runHibernate(meta);
+    expect(hibernated, JSON.stringify(hibernated)).toMatchObject({ ok: true });
+    expect(await fs.access(worktreePath).then(() => true, () => false)).toBe(false);
+
+    expect(await runRestore(sessionId, worktreePath)).toBe(true);
+    expect(await fs.readFile(path.join(worktreePath, 'docs', 'guide.md'), 'utf8')).toBe('guide\nlocal edit\n');
+    expect(await fs.access(path.join(worktreePath, 'assets', 'heavy.bin')).then(() => true, () => false)).toBe(false);
+    expect(() => git(worktreePath, 'config', '--worktree', '--get', 'user.name')).toThrow();
+    expect(git(repoDir, 'config', '--worktree', '--get', 'user.name')).toBe('PrimaryOnly');
+    expect(await fs.readFile(path.join(repoDir, '.git', 'info', 'sparse-checkout'), 'utf8')).toBe('/*\n!/*/\n/assets/\n');
+    expect(git(worktreePath, 'sparse-checkout', 'list')).toBe('docs');
+  }, 20_000);
 });
 
 it('counts physical blocks once, excludes shared hard links and subtracts unique raw LFS backup costs', () => {

@@ -89,6 +89,41 @@ function restoreGitConfig(record: RecycleRecord): string[] {
   return recordedHeadHistory(record) ? ['-c', 'core.logAllRefUpdates=false'] : [];
 }
 
+async function clearInheritedSparseMetadata(
+  checkoutPath: string,
+  baseRepo: string,
+  legacyGuardHeld: () => boolean,
+): Promise<boolean> {
+  if (!legacyGuardHeld()) return false;
+  const link = await fs.lstat(path.join(checkoutPath, '.git'));
+  if (!link.isFile() || link.isSymbolicLink()) return false;
+  const [{ stdout: checkoutGit }, { stdout: baseCommon }] = await Promise.all([
+    gitExec(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], checkoutPath),
+    gitExec(['rev-parse', '--path-format=absolute', '--git-common-dir'], baseRepo),
+  ]);
+  const [gitDir, commonDir] = checkoutGit.trim().split(/\r?\n/);
+  const baseCommonDir = baseCommon.trim();
+  if (!gitDir || !commonDir || !baseCommonDir) return false;
+  const resolvedBaseCommon = await physicalWorktreeKey(baseCommonDir);
+  if (await physicalWorktreeKey(commonDir) !== resolvedBaseCommon) return false;
+  const gitDirStat = await fs.lstat(gitDir);
+  if (!gitDirStat.isDirectory() || gitDirStat.isSymbolicLink()) return false;
+  if (path.dirname(await physicalWorktreeKey(gitDir)) !== path.join(resolvedBaseCommon, 'worktrees')) return false;
+  if (!legacyGuardHeld()) return false;
+  await fs.rm(path.join(gitDir, 'config.worktree'), { force: true });
+  const infoDir = path.join(gitDir, 'info');
+  const infoStat = await fs.lstat(infoDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (infoStat) {
+    if (!infoStat.isDirectory() || infoStat.isSymbolicLink()) return false;
+    if (!legacyGuardHeld()) return false;
+    await fs.rm(path.join(infoDir, 'sparse-checkout'), { force: true });
+  }
+  return true;
+}
+
 function restoreCheckoutUmask(record: RecycleRecord): number | undefined {
   return process.platform !== 'win32' && record.standardPosixCheckoutPermissions
     ? LOSSLESS_POSIX_CHECKOUT_UMASK
@@ -511,6 +546,7 @@ export async function restoreRecordedWorktreeWith(
         return false;
       }
       if (!(await gitMetadataUsable(worktreePath))) {
+        if (sparseProfile && !(await clearInheritedSparseMetadata(checkout, record.meta.baseRepo, legacyGuardHeld))) return false;
         if (!legacyGuardHeld()) return false;
         await fs.rm(gitLink, { force: true });
       }
