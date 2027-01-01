@@ -333,7 +333,7 @@ function isExplicitNodePath(operand: string): boolean {
 export function rebindPreRunHookScript(
   command: string,
   rebind: (scriptPath: string, canRewrite: boolean, requiresExecutable: boolean) => string,
-  allowDirectExecutable = false,
+  allowDirectExecutable: boolean | 'relative' = false,
 ): string {
   const managed = parseCindyNodeScriptPath(command);
   if (managed) {
@@ -375,7 +375,8 @@ export function rebindPreRunHookScript(
       }
       continue;
     }
-    const direct = allowDirectExecutable && index === 0 && !shape.prefix;
+    const direct = index === 0 && !shape.prefix && (allowDirectExecutable === true ||
+      (allowDirectExecutable === 'relative' && extension !== '' && !path.isAbsolute(scriptPath)));
     const posixDirect = direct && process.platform !== 'win32' && scriptPath.includes('/');
     const directExecutable = posixDirect || (direct && !extension && path.isAbsolute(scriptPath));
     if (!nodeOperand && !directExecutable &&
