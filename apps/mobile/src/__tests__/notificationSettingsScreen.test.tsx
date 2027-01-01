@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   appStateListeners: new Set<(state: string) => void>(),
+  getPermissions: vi.fn<() => Promise<{ status: string; granted?: boolean; canAskAgain?: boolean }>>(),
   readPushEnabled: vi.fn<() => Promise<boolean>>(),
   readPushPreviewEnabled: vi.fn<() => Promise<boolean>>(),
   writePushEnabled: vi.fn<(enabled: boolean) => Promise<void>>(),
@@ -15,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   writeChatBackgroundMode: vi.fn<(mode: 'auto' | 'on' | 'off') => Promise<void>>(),
   onSelectBackground: null as ((value: string) => void) | null,
 }));
+
+vi.mock('@/notifications/nativeNotifications', () => ({ default: { getPermissionsAsync: () => mocks.getPermissions() } }));
 
 vi.mock('react-native', () => ({
   AppState: {
@@ -110,7 +113,7 @@ vi.mock('@/session/MobileChoicePickerList', () => ({
 }));
 
 vi.mock('@/session/SettingsGroupRows', () => ({
-  SettingsGroup: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  SettingsGroup: ({ children, messages }: { children?: ReactNode; messages?: Array<{ text: string } | null> }) => <div>{children}{messages?.map((message, i) => message && <span key={i}>{message.text}</span>)}</div>,
   SettingsSwitchRow: ({
     accessibilityLabel,
     value,
@@ -171,6 +174,7 @@ describe('NotificationSettingsScreen stale-read protection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.appStateListeners.clear();
+    mocks.getPermissions.mockReset().mockResolvedValue({ status: 'granted' });
     mocks.onSelectBackground = null;
     mocks.readPushEnabled.mockResolvedValue(true);
     mocks.readPushPreviewEnabled.mockResolvedValue(true);
@@ -186,6 +190,70 @@ describe('NotificationSettingsScreen stale-read protection', () => {
     act(() => root.unmount());
   });
 
+  const permissionHint = () => container.textContent?.includes('settings.notifications.permissionDenied') ?? false;
+  const foreground = async () => act(async () => { for (const listener of mocks.appStateListeners) listener('active'); });
+  const pushButton = () => container.querySelector<HTMLButtonElement>('[data-testid="settings.notifications.taskDone"]')!;
+
+  it.each([
+    ['denied', true, true], ['denied', false, false], ['granted', true, false], ['undetermined', true, false],
+  ])('reflects %s permission with preference %s', async (status, enabled, expected) => {
+    mocks.readPushEnabled.mockResolvedValue(enabled);
+    mocks.getPermissions.mockResolvedValue({ status, granted: true, canAskAgain: true });
+    await act(async () => root.render(<NotificationSettingsScreen />));
+    expect(permissionHint()).toBe(expected);
+    expect(pushButton().dataset.value).toBe(String(enabled));
+  });
+
+  it('preserves the last permission result when refresh fails', async () => {
+    mocks.getPermissions.mockResolvedValueOnce({ status: 'denied' }).mockRejectedValueOnce(new Error('read failed'));
+    await act(async () => root.render(<NotificationSettingsScreen />));
+    expect(permissionHint()).toBe(true);
+    await foreground();
+    expect(permissionHint()).toBe(true);
+  });
+
+  it('keeps an enable rejection until a later granted result', async () => {
+    mocks.readPushEnabled.mockResolvedValue(false);
+    mocks.getPermissions.mockResolvedValue({ status: 'denied' });
+    mocks.enablePushNotifications.mockResolvedValueOnce('permission-denied');
+    await act(async () => root.render(<NotificationSettingsScreen />));
+    await act(async () => pushButton().click());
+    expect(permissionHint()).toBe(true);
+    mocks.getPermissions.mockResolvedValue({ status: 'undetermined' });
+    await foreground();
+    expect(permissionHint()).toBe(true);
+    mocks.getPermissions.mockResolvedValue({ status: 'granted' });
+    await foreground();
+    expect(permissionHint()).toBe(false);
+    expect(pushButton().dataset.value).toBe('false');
+  });
+
+  it('ignores a slower permission read after a newer foreground result', async () => {
+    const slow = deferred<{ status: string }>();
+    mocks.getPermissions.mockReturnValueOnce(slow.promise).mockResolvedValue({ status: 'denied' });
+    await act(async () => root.render(<NotificationSettingsScreen />));
+    await foreground();
+    expect(permissionHint()).toBe(true);
+    await act(async () => slow.resolve({ status: 'granted' }));
+    expect(permissionHint()).toBe(true);
+  });
+
+  it.each(['pending', 'already denied'])( 'invalidates the %s read as soon as enabling starts', async (initial) => {
+    const slow = deferred<{ status: string }>();
+    const registration = deferred<string>();
+    mocks.readPushEnabled.mockResolvedValue(false);
+    mocks.getPermissions.mockResolvedValue({ status: 'granted' });
+    if (initial === 'pending') mocks.getPermissions.mockReturnValueOnce(slow.promise);
+    else mocks.getPermissions.mockResolvedValueOnce({ status: 'denied' });
+    mocks.enablePushNotifications.mockImplementationOnce(({ onEnabled }: { onEnabled: () => void }) => { onEnabled(); return registration.promise; });
+    await act(async () => root.render(<NotificationSettingsScreen />));
+    await act(async () => pushButton().click());
+    if (initial === 'pending') await act(async () => slow.resolve({ status: 'denied' }));
+    expect(pushButton().dataset.value).toBe('true');
+    expect(permissionHint()).toBe(false);
+    await act(async () => registration.resolve('registered'));
+    expect(permissionHint()).toBe(false);
+  });
   it('keeps the selected chat background mode when an earlier mount read resolves late', async () => {
     const slowRead = deferred<'auto' | 'on' | 'off'>();
     mocks.readChatBackgroundMode.mockReturnValueOnce(slowRead.promise);

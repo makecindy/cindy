@@ -360,6 +360,7 @@ import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ip
 import { compactHostToolResults } from './agent/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
 import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.js';
+import { startHostProcessPriority } from './agent/process-priority.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, sealLogsForExit, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
@@ -1654,6 +1655,7 @@ const usageRecording = createHostUsageRecording({
   pricing: usagePricing,
   isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
   readGatewayKey: () => currentGateway()?.credential ?? null,
+  loadDeviceProviders: async deviceId => readRemoteContextWindowCatalog(deviceId),
   codexProxyAuthInjection: () => codexRuntime?.proxy.getCodexProxyAuthInjection() ?? 'env-key',
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   recordPartyUsage: partyUsage.recordSession,
@@ -7973,6 +7975,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   void startSavedAccount();
 });
 
+const processPriority = startHostProcessPriority();
 const stopMemoryLog = startMemoryLog({
   memoryUsage: () => process.memoryUsage(),
   log: createLogger('memory-usage'),
@@ -8005,6 +8008,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
   linuxInstallWatch?.dispose();
   maintenanceLifecycle.onBoundary();
   stopMemoryLog();
+  processPriority.stop();
   authClosed = true;
   loginFlow.dispose();
   hostAssemblyContext.accountRestoredNotice.dispose();
