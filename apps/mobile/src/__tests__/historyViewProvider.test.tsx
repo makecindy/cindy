@@ -299,6 +299,157 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); });
 
+async function attachHistorySession() {
+  agentNetPrimary.socket = {};
+  await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+  const client = transport.clients.at(-1)!;
+  const session = { closedReason: null, open: vi.fn(async () => accepted(supported)),
+    request: vi.fn(async () => ({ ok: true, result: { ok: true, result: 'from new session' } })) };
+  const ready = async () => { await act(async () => { peerSession.current = session; agentNetSessions.config!.handlers('host'); }); };
+  const release = focusRecoverySession('host', 'current');
+  const done = async () => {
+    release(); peerSession.current = null; agentNetPrimary.socket = null;
+    await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+  };
+  return { client, session, ready, done };
+}
+const settleHistory = async () => { for (let i = 0; i < 20; i++) await act(async () => { await Promise.resolve(); }); };
+const startHistoryRead = async (id = 'current') => {
+  const state: { value?: unknown } = {};
+  await act(async () => { void context.invoke('host', historyChannel, [id, { limit: 50 }]).then(v => { state.value = v; }, e => { state.value = e; }); });
+  await settleHistory();
+  return state;
+};
+const historyOn = (client: InstanceType<typeof transport.Client>) => client.invoke.mock.calls.filter(([, p]) => p.channel === historyChannel).length;
+
+describe('focused latest history during link recovery', () => {
+  it.each(['before', 'during', 'unknown', 'unfocused'] as const)('uses a ready session with a known history capability (%s)', async mode => {
+    const { client, session, ready, done } = await attachHistorySession();
+    const pending = deferredAccept();
+    let recovering = false;
+    try {
+      client.needsLinkRecovery = id => id === 'host' && recovering;
+      client.isLinkReady = id => id === 'host' && !recovering;
+      client.getReliableSendQueueDepth = (() => 17) as never;
+      client.hasPendingRequestsTo.mockImplementation(id => id === 'host');
+      if (mode !== 'unknown') {
+        client.openLink.mockResolvedValue(accepted(supported));
+        await act(async () => { await context.openLink('host'); });
+      }
+      recovering = true;
+      client.openLink.mockReturnValue(pending.promise);
+      if (mode === 'before') await ready();
+      const state = await startHistoryRead(mode === 'unfocused' ? 'other' : 'current');
+      if (mode !== 'before') await ready();
+      await settleHistory();
+      if (mode === 'unknown' || mode === 'unfocused') {
+        expect(session.request).not.toHaveBeenCalled();
+        expect(state.value).toBeUndefined();
+      } else {
+        expect(session.request).toHaveBeenCalledOnce();
+        expect(state.value).toBe('from new session');
+        expect(historyOn(client)).toBe(0);
+      }
+      recovering = false;
+      await act(async () => { pending.resolve(accepted(supported)); });
+      await settleHistory();
+      if (mode === 'before' || mode === 'during') expect(historyOn(client)).toBe(0);
+    } finally {
+      pending.resolve(accepted(supported));
+      await done();
+    }
+  });
+
+  it.each(['silent', 'retryable', 'revoked', 'restored'] as const)('rechecks access before a recovered read when the session is %s', async mode => {
+    const { client, session, ready, done } = await attachHistorySession();
+    const pending = deferredAccept();
+    vi.useFakeTimers();
+    try {
+      let recovering = false;
+      client.needsLinkRecovery = id => id === 'host' && recovering;
+      client.isLinkReady = id => id === 'host' && !recovering;
+      client.openLink.mockResolvedValue(accepted(supported));
+      await act(async () => { await context.openLink('host'); });
+      recovering = true;
+      client.getReliableSendQueueDepth = (() => 17) as never;
+      client.hasPendingRequestsTo.mockImplementation(id => id === 'host');
+      client.openLink.mockReturnValue(pending.promise);
+      let reply!: () => void;
+      session.request.mockImplementation(() => new Promise(resolve => {
+        reply = () => resolve({ ok: true, result: { ok: true, result: 'late' } });
+      }));
+      if (mode === 'retryable') session.request.mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'offline'));
+      await ready();
+      const state = await startHistoryRead();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(historyOn(client)).toBe(0);
+      if (mode === 'revoked' || mode === 'restored') {
+        await act(async () => {
+          revokedDevicesStore.markRevoked('host');
+          if (mode === 'restored') revokedDevicesStore.clearRevoked('host');
+          reply();
+        });
+        await settleHistory();
+        expect(state.value).toMatchObject({ code: 'ACCESS_REVOKED' });
+      }
+      recovering = false;
+      await act(async () => { pending.resolve(accepted(supported)); });
+      await settleHistory();
+      expect(session.request).toHaveBeenCalledOnce();
+      if (mode === 'silent' || mode === 'retryable') {
+        expect(state.value).toBe('history page');
+        expect(historyOn(client)).toBe(1);
+      } else expect(historyOn(client)).toBe(0);
+    } finally {
+      pending.resolve(accepted(supported));
+      vi.useRealTimers();
+      revokedDevicesStore.clearAll();
+      await done();
+    }
+  });
+
+  it.each(['healthy', 'reconnected'] as const)('checks the original connection when a session arrives late (%s)', async mode => {
+    const { client, session, ready, done } = await attachHistorySession();
+    let release!: () => void;
+    try {
+      client.isLinkReady = id => id === 'host';
+      client.openLink.mockResolvedValue(accepted(supported));
+      client.invoke.mockImplementation(async (_d, payload, _t, options) => {
+        if (payload.channel !== historyChannel) return { ok: true, result: null };
+        options?.preSend?.();
+        options?.onRequestWritten?.();
+        await new Promise<void>(resolve => { release = resolve; });
+        return { ok: true, result: 'late' };
+      });
+      const state = await startHistoryRead();
+      expect(historyOn(client)).toBe(1);
+      if (mode === 'reconnected') client.getConnectionEpoch = () => 2;
+      await ready();
+      await settleHistory();
+      expect(state.value).toBe(mode === 'healthy' ? undefined : 'from new session');
+      await act(async () => { release(); });
+      await settleHistory();
+      expect(state.value).toBe(mode === 'healthy' ? 'late' : 'from new session');
+      expect(session.request).toHaveBeenCalledTimes(mode === 'healthy' ? 0 : 1);
+    } finally { release?.(); await done(); }
+  });
+
+  it('does not move healthy reads to a silent session just because two calls are pending', async () => {
+    const { client, session, ready, done } = await attachHistorySession();
+    try {
+      client.isLinkReady = id => id === 'host';
+      client.getReliableSendQueueDepth = (() => 2) as never;
+      client.hasPendingRequestsTo.mockImplementation(id => id === 'host');
+      client.openLink.mockResolvedValue(accepted(supported));
+      session.request.mockImplementation(() => new Promise(() => {}));
+      await ready();
+      for (let i = 0; i < 2; i++) expect((await startHistoryRead()).value).toBe('history page');
+      expect(session.request).not.toHaveBeenCalled();
+      expect(historyOn(client)).toBe(2);
+    } finally { await done(); }
+  });
+});
+
 it('runs a caller preSend at entry and right before the first socket write, and keeps the in-flight mark', async () => {
   const client = transport.clients[0];
   const calls: string[] = [];
@@ -590,8 +741,9 @@ const wirePage = new Function(
 const wireLayout = new Function(
   'params', 'sessionId', 'remoteSessionStore', 'readRouteParam',
   'resolveSessionLinkDeviceId', 'useRemoteSessionLinkTarget', 'useRemoteSessionDetail',
+  'user = null', 'accountGeneration = 0', 'status = "online"', 'connectionEpoch = 1', 'getPresenceAvailability = () => true',
   productionBindings('src/session/SessionTaskLayout.tsx', 'SessionTaskLayout', [
-    'linkedDeviceId', 'listedSession', 'explicitlyLinked', 'pageLink', 'deviceId', 'session',
+    'currentBotId', 'linkedDeviceId', 'listedSession', 'explicitlyLinked', 'pageLink', 'cachedHome', 'deviceId', 'session',
   ]) + '\nreturn { deviceId, session };',
 );
 const subscribePage = new Function(
@@ -694,6 +846,7 @@ it.each([
     getSessionDeviceId: () => listed,
     resolveCanonicalDeviceId: (id: string) => id === linked ? alias : id,
     getCompanionHomeDeviceId: vi.fn(() => 'other'),
+    getCompanionHomeTarget: vi.fn(() => ({ deviceId: 'other', botId: 'bot-1' })),
   };
   const read = (value: string | undefined) => value ?? null;
   const layout = wireLayout(route, row.id, store, read, resolveSessionLinkDeviceId,
@@ -703,6 +856,7 @@ it.each([
   expect(layout).toEqual({ deviceId: expected, session: [expected, row.id] });
   expect(page.deviceId).toBe(expected);
   expect(store.getCompanionHomeDeviceId).not.toHaveBeenCalled();
+  expect(store.getCompanionHomeTarget).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -724,6 +878,7 @@ it.each([
     getSessions: () => [{ id: topicId, canonicalDeviceId: 'old-mac', deviceLinkDeviceId: 'old-mac', source: 'bot' }],
     getSessionDeviceId: () => 'old-mac',
     getCompanionHomeDeviceId,
+    getCompanionHomeTarget: vi.fn(() => ({ deviceId: 'new-mini', botId: 'bot-1' })),
   };
   const doSelect = (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke });
   const readRouteParam = (value: string | undefined) => value ?? null;
@@ -740,6 +895,7 @@ it.each([
   expect(layout).toEqual({ deviceId: 'old-mac', session: ['old-mac', topicId] });
   expect(routed.deviceId).toBe('old-mac');
   expect(getCompanionHomeDeviceId).not.toHaveBeenCalled();
+  expect(fixtureStore.getCompanionHomeTarget).not.toHaveBeenCalled();
 });
 
 it.each(['after the first selection', 'during a newer selection'])(

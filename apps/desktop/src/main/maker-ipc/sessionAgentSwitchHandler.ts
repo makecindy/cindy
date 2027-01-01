@@ -2488,6 +2488,7 @@ export function applyPendingAgentSwitchIfIdle(
     nextInputChars?: number;
     inputClientId?: string;
     scheduled?: boolean;
+    retryClientId?: string;
     accountReplay?: UserReplayTarget;
     cleanSafetyRebuild?: {
       retryClientId?: string;
@@ -2672,6 +2673,7 @@ export function applyPendingAgentSwitchIfIdle(
         nextInputChars: opts?.nextInputChars,
         skipBootstrap: opts?.bootstrapAfterSwitch !== true,
         accountReplay: opts?.accountReplay,
+        ...(opts?.retryClientId ? { retryClientId: opts.retryClientId } : {}),
         ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true, modelGroupPickedKey: intent.modelGroupPickedKey } : {}),
         ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
         ...(applyCleanSafetyRebuild ? {

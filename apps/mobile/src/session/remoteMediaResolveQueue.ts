@@ -1,3 +1,4 @@
+import { VideoPrefetchDeferred } from './videoPrefetch';
 import type { MessageImageOpen } from './messageImageOpen';
 import type { FilePeerVideoCompat } from '@cindy/device-link';
 import { i18n } from '@/i18n';
@@ -21,6 +22,7 @@ function requestKeyOf(media: RemoteMediaRequest, source: string): string {
 }
 
 export interface RemoteMediaResolveHooks {
+  videoUploadRequested?: () => boolean;
   imageOpen?: MessageImageOpen;
   diskChecked?: boolean;
   prefetch?: boolean;
@@ -79,6 +81,7 @@ interface QueueEntry {
     reject: (err: unknown) => void;
     signal?: AbortSignal;
     onAbort?: () => void;
+    prefetch?: boolean;
     cachedOnly?: boolean;
     imageOpen?: MessageImageOpen;
     onProgress?(loaded: number, total: number): void;
@@ -225,10 +228,13 @@ export function createRemoteMediaResolveQueue(
       inFlightCount += 1;
       const imageOpen = entry.waiters.find(waiter => waiter.imageOpen)?.imageOpen;
       imageOpen?.dequeued();
+      const videoUploadRequested = () => !released && keyOf(entry.media) === key
+        && entry.waiters.some(waiter => !waiter.prefetch && !waiter.signal?.aborted);
       void deps.resolve(
         entry.media,
         entry.skipCache ? { skipCache: true } : undefined,
         {
+          ...(entry.media.kind === 'video' ? { videoUploadRequested } : {}),
           prefetch: entry.prefetch, imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local),
           onProgress: (loaded, total) => {
             for (const waiter of entry.waiters) waiter.onProgress?.(loaded, total);
@@ -272,6 +278,15 @@ export function createRemoteMediaResolveQueue(
           if (entry.forcedFollowUp?.length) {
             entry.waiters.push(...entry.forcedFollowUp);
             entry.forcedFollowUp = undefined;
+            if (err instanceof VideoPrefetchDeferred) entry.skipCache = true;
+          }
+          if (err instanceof VideoPrefetchDeferred) {
+            if (entry.prefetch && videoUploadRequested()) {
+              entry.inFlight = false;
+              entry.prefetch = false;
+              pendingOrder.unshift(key);
+            } else settleEntry(key, entry, null, err);
+            return;
           }
           if (!released && keyOf(entry.media) === key) {
             errorCache.set(key, {
@@ -361,7 +376,10 @@ export function createRemoteMediaResolveQueue(
       if (preview || (opts.front && media.kind === 'image' && inFlightCount >= maxConcurrent)) probeDisk(key, entry);
 
       if (imageOpen && entry.inFlight) imageOpen.details.cache = 'shared';
-      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal, imageOpen, cachedOnly: opts.cachedOnly, onProgress: opts.onProgress };
+      const waiter: QueueEntry['waiters'][number] = {
+        resolve, reject, signal: opts.signal, imageOpen, cachedOnly: opts.cachedOnly,
+        prefetch: opts.prefetch && !opts.front, onProgress: opts.onProgress,
+      };
       if (opts.signal) {
         waiter.onAbort = () => {
           const current = entries.get(key);
@@ -391,8 +409,10 @@ export function createRemoteMediaResolveQueue(
       } else {
         entry.waiters.push(waiter);
       }
-      if (!entry.inFlight && opts.onQueued) opts.onQueued(() => {
-        if (opts.signal?.aborted || entries.get(key) !== entry || entry.inFlight) return;
+      if (opts.onQueued && (!entry.inFlight || media.kind === 'video')) opts.onQueued(() => {
+        if (opts.signal?.aborted || entries.get(key) !== entry) return;
+        waiter.prefetch = false;
+        if (entry.inFlight) return;
         promoteQueued(key);
         pump();
       });

@@ -27,6 +27,7 @@ export const HOOK_MESSAGE_TYPES = [
   'bind.revoke',
   'provider.bind.start',
   'provider.bind.cancel',
+  'provider.bind.confirm',
   'provider.bind.revoke',
   'provider.bind.select',
   'provider.bind.selection',
@@ -345,7 +346,7 @@ export interface BindStatePayload {
   communications?: (BindStateEntry & { enabled: boolean })[];
 }
 
-export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const;
+export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'] as const;
 export type HookProvider = (typeof HOOK_PROVIDERS)[number];
 
 export const PROVIDER_BIND_STATES = [
@@ -366,6 +367,7 @@ export const PROVIDER_BIND_ACTIONS = [
   'copy_connect_url',
   'copy_bind_code',
   'select_device',
+  'confirm',
   'cancel',
   'retry',
   'revoke',
@@ -385,6 +387,13 @@ export interface ProviderBindCancelPayload {
   requestId: string;
   provider: HookProvider;
   attemptId: string;
+}
+
+export interface ProviderBindConfirmPayload {
+  requestId: string;
+  provider: HookProvider;
+  attemptId: string;
+  principalId: string;
 }
 
 export interface ProviderBindRevokePayload {
@@ -690,6 +699,8 @@ export const HOOK_FEATURE_PROVIDER_WECOM = 'provider:wecom';
 
 export const HOOK_FEATURE_PROVIDER_DINGTALK = 'provider:dingtalk';
 
+export const HOOK_FEATURE_PROVIDER_TAPTAP = 'provider:taptap';
+
 export const HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT = 'lifecycle-announcement-v1';
 
 export interface LifecyclePreferencePayload {
@@ -924,6 +935,10 @@ export type HookProviderBindCancelMessage = HookEnvelope<
   'provider.bind.cancel',
   ProviderBindCancelPayload
 >;
+export type HookProviderBindConfirmMessage = HookEnvelope<
+  'provider.bind.confirm',
+  ProviderBindConfirmPayload
+>;
 export type HookProviderBindRevokeMessage = HookEnvelope<
   'provider.bind.revoke',
   ProviderBindRevokePayload
@@ -1010,6 +1025,7 @@ export type HookMessage =
   | HookBindStateMessage
   | HookProviderBindStartMessage
   | HookProviderBindCancelMessage
+  | HookProviderBindConfirmMessage
   | HookProviderBindRevokeMessage
   | HookProviderBindSelectMessage
   | HookProviderBindSelectionMessage

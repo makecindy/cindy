@@ -166,6 +166,28 @@ test('frozen task policy and an unavailable embedded backend cannot be bypassed'
 });
 
 
+test('delegated Computer Use only relies on an available secure focus check', async t => {
+  const calls = [];
+  const f = await fixture(t, 'user-browser', { call: async op => {
+    calls.push(op.method === 'computer.call' ? op.name : op.method);
+    if (op.method === 'computer.secureTarget') return true;
+    if (op.name === 'get_window_state') return { elements: [{ element_index: 1, role: 'Edit', is_password: true }] };
+    return { effect: 'confirmed' };
+  } });
+  const client = f.tools.providers.find(p => p.name === 'cindy_computer').toHostTools({ sessionId: 'guard', agentKind: 'codex' });
+  t.after(() => client.close());
+  const call = async (name, args) => JSON.parse((await client.call(name, { pid: 42, window_id: 7, ...args })).content[0].text);
+  assert.equal((await call('get_window_state', {})).ok, true);
+  const result = await call('hotkey', { keys: ['shift', '8'] });
+  if (process.platform === 'win32') {
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, ['get_window_state', 'hotkey']);
+  } else {
+    assert.equal(result.errorCode, 'SECURE_FIELD');
+    assert.deepEqual(calls, process.platform === 'darwin' ? ['get_window_state', 'computer.secureTarget'] : ['get_window_state']);
+  }
+});
+
 test('Host refuses foreground and background writes before opening a native driver session', async t => {
   const f = await fixture(t);
   for (const delivery_mode of ['foreground', 'background']) {

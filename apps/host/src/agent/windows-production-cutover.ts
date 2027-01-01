@@ -7,7 +7,7 @@ import { join, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, type AdmissionRestartReason } from '@cindy/maker-core/handover-gate';
 import { cutoverScope, recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import {
   isProvenDifferentBoot,
@@ -27,7 +27,7 @@ import { localWriterBoot, prepareRetirementCutover, type RebootWitnessStore } fr
 
 function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
 function busy(): never { throw new AdmissionError('WRITER_STILL_RUNNING'); }
-function reboot(): never { throw new AdmissionError('WRITER_RESTART_REQUIRED'); }
+function reboot(reason: AdmissionRestartReason): never { throw new AdmissionError('WRITER_RESTART_REQUIRED', reason); }
 
 const filename = 'handover-reboot.sqlite';
 
@@ -282,7 +282,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       },
     };
     const previous = read();
-    if (previous && isProvenDifferentBoot(previous.boot, boot.boot) && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot();
+    if (previous && isProvenDifferentBoot(previous.boot, boot.boot) && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot('windows-modified-since-boot');
     const scan = createDesktopScanner(canonical, undefined, undefined, { requireAdmissionClient: true, readOnly: true });
     let verifications = 0;
     const proof = await prepareRetirementCutover({
@@ -306,7 +306,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
             !isProvenDifferentBoot(previous.boot, boot.boot) ||
             (isWindowsBootIdentityV2(retired.boot) && !isProvenDifferentBoot(retired.boot, boot.boot)) ||
             initial.bootType !== 0
-          ) reboot();
+          ) reboot('windows-reboot-window');
         },
         async transports() {
           verify();

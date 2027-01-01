@@ -31,6 +31,7 @@ export interface CutoverEndpoint {
   version?: string;
   commit?: string;
   region?: string;
+  loginSession?: string;
 }
 
 export interface AuthenticatedHostAttachment {

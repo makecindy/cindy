@@ -46,6 +46,7 @@ export interface FeishuIMOptions {
   registerAsDefault?: boolean;
   directTopics?: () => boolean;
   guests?: boolean | ((chatId: string) => boolean);
+  prepareGuests?: () => Promise<void>;
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
   requestGuard?: FeishuRequestGuard;
@@ -87,6 +88,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       secretKeyPrefix: options.secretKeyPrefix ?? '',
       ipc: options.ipc !== false,
       ...(options.guests !== undefined ? { guests: options.guests } : {}),
+      prepareGuests: options.prepareGuests,
       directTopics: options.directTopics,
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
       redactRestErrors: options.redactRestErrors,
@@ -947,6 +949,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   getBotAppId(): string | null {
     return wsClient.getCurrentBotAppId();
+  }
+
+  getQuestionAccountKey(): string | undefined {
+    return outbound.getBoundQuestionAccountKey();
   }
 
   setLifecycleAnnouncement(enabled: boolean): boolean {
