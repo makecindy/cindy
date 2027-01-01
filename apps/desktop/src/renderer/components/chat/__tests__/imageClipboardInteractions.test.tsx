@@ -228,7 +228,7 @@ describe('shared production image interactions', () => {
     expect(Boolean(parseRemoteMediaPreview(remoteSrc))).toBe(origin.kind === 'device');
     await copyFromMenu(img);
     await waitFor(() => expect(nativeCopy).toHaveBeenCalledTimes(1));
-    expect(readBytes).toHaveBeenCalledWith({ url: canonicalSrc });
+    expect(readBytes).toHaveBeenCalledWith({ url: toRequestedRemoteMediaUrl(canonicalSrc) });
     await downloadFromMenu(img);
     expect(save).toHaveBeenCalledWith({ url: canonicalSrc });
     save.mockClear();
@@ -357,7 +357,7 @@ describe('shared production image interactions', () => {
     expect(img.style.display).toBe('');
     await copyFromMenu(img);
     await waitFor(() => expect(nativeCopy).toHaveBeenCalled());
-    expect(readBytes).toHaveBeenCalledWith({ url: canonicalSrc });
+    expect(readBytes).toHaveBeenCalledWith({ url: toRequestedRemoteMediaUrl(canonicalSrc) });
     expect(fileCopy).not.toHaveBeenCalled();
   });
 

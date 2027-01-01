@@ -42,7 +42,7 @@ export function remoteMediaTurn(
   const key = JSON.stringify([ownerScope, deviceId, kind]);
   const limit = LIMITS[kind];
   let purpose = initialPurpose;
-  let queued: { lane: Lane; turn: Turn } | undefined;
+  let queued: { lane: Lane; turn: Turn; withdraw(): void } | undefined;
   let held: { lane: Lane; purpose: RemoteMediaPurpose } | undefined;
 
   function takeNext(lane: Lane): Turn | undefined {
@@ -75,7 +75,7 @@ export function remoteMediaTurn(
   function enter(): Promise<void> {
     const lane = lanes.get(key) ?? { active: 0, activeUnrequested: 0, passedOver: 0, waiting: [] };
     lanes.set(key, lane);
-    return new Promise<void>((resolve) => {
+    return new Promise<void>((resolve, reject) => {
       const turn: Turn = {
         purpose,
         recency: ++recency,
@@ -85,13 +85,23 @@ export function remoteMediaTurn(
           resolve();
         },
       };
-      queued = { lane, turn };
+      queued = { lane, turn, withdraw: () => reject(new Error('FILE_PEER_CANCELLED')) };
       lane.waiting.push(turn);
       startWaiting(lane);
     });
   }
 
   function leave(): void {
+    if (queued) {
+      const { lane, turn, withdraw } = queued;
+      queued = undefined;
+      const position = lane.waiting.indexOf(turn);
+      lane.waiting.splice(position, 1);
+      if (position === 0) lane.passedOver = 0;
+      withdraw();
+      startWaiting(lane);
+      return;
+    }
     if (!held) return;
     const { lane, purpose: heldAs } = held;
     held = undefined;

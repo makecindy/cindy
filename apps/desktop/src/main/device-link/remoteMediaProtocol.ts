@@ -65,8 +65,8 @@ const MISSING_MEDIA_CACHE_MAX = 512;
 const MISSING_MEDIA_BYPASS_TOKENS_MAX = 16;
 const MEDIA_SOURCE_MISSING_RE =
   /^(?:media:fetch\s+)?(?:[A-Z0-9_]+:\s*)?(?:\[MEDIA_SOURCE_MISSING\]|MEDIA_SOURCE_MISSING(?::|\s|$))/;
-const NON_IMAGE_PERSISTENT_CACHE_RE =
-  /\.(?:mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac|aac|glb|gltf)(?:[?#]|$)/i;
+const AUDIO_VIDEO_RE = /\.(?:mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac|aac)(?:[?#]|$)/i;
+const MODEL_RE = /\.(?:glb|gltf)(?:[?#]|$)/i;
 
 interface MissingMediaEntry {
   expiresAt: number;
@@ -271,7 +271,7 @@ async function lookupPersistentPositiveEntry(
   assertCacheCurrent: () => void,
   guard?: () => void,
 ): Promise<{ hit: ResolvedRemoteMediaEntry | null; handles: PersistentHandles }> {
-  const skipDiskImageCache = isNonImagePersistentUrl(origUrl);
+  const skipDiskImageCache = isNonImageMedia(origUrl);
   let disk: ReturnType<typeof remoteMediaPersistentCache> = null;
   if (!skipDiskImageCache) {
     try { disk = remoteMediaPersistentCache(deviceId, origUrl, guard); } catch { }
@@ -318,12 +318,13 @@ function previewCacheUrl(origUrl: string, preview: RemoteMediaPreviewSpec): stri
   return `${origUrl}\0preview:${preview.format}:${preview.maxWidth}`;
 }
 
-function isNonImagePersistentUrl(url: string): boolean {
-  return (
-    url.startsWith('xdt-video://') ||
-    url.startsWith('xdt-audio://') ||
-    NON_IMAGE_PERSISTENT_CACHE_RE.test(url)
-  );
+function isAudioVideoUrl(origUrl: string): boolean {
+  return origUrl.startsWith('xdt-video://') || origUrl.startsWith('xdt-audio://')
+    || AUDIO_VIDEO_RE.test(extractMediaPathQuery(origUrl) ?? origUrl);
+}
+
+function isNonImageMedia(origUrl: string): boolean {
+  return isAudioVideoUrl(origUrl) || MODEL_RE.test(extractMediaPathQuery(origUrl) ?? origUrl);
 }
 
 interface PeerStreamFallbackInflightEntry {
@@ -422,20 +423,17 @@ interface InflightEntry {
 }
 
 const inflight = new Map<string, InflightEntry>();
-const revalidating = new Set<string>();
+const revalidating = new Map<string, () => boolean>();
 const RECHECK_REPORT_INTERVAL_MS = 60_000;
+const OUTDATED_READ_CODES = new Set(['FILE_PEER_CANCELLED', 'REMOTE_MEDIA_CACHE_CLEARED']);
 let recheckReportedAt = -Infinity;
 
 function reportRecheckFailure(error: unknown): void {
   const { code, message } = error instanceof Error ? error as NodeJS.ErrnoException : {};
   const reason = /^[A-Z][A-Z0-9_]{2,63}(?=:|$)/.exec(code ?? message ?? '')?.[0] ?? 'UNKNOWN';
-  if (reason === 'FILE_PEER_CANCELLED' || Date.now() - recheckReportedAt < RECHECK_REPORT_INTERVAL_MS) return;
+  if (OUTDATED_READ_CODES.has(reason) || Date.now() - recheckReportedAt < RECHECK_REPORT_INTERVAL_MS) return;
   recheckReportedAt = Date.now();
   log.warn(`remote media recheck failed: ${reason}`);
-}
-
-function isNonImageMedia(origUrl: string): boolean {
-  return isNonImagePersistentUrl(extractMediaPathQuery(origUrl) ?? origUrl);
 }
 
 interface RemoteMediaDemand {
@@ -516,23 +514,41 @@ async function ensureEntryWithOrigin(
   const assertCacheCurrent = () => { guard?.(); cacheValid(); };
   const assertReadCurrent = () => {
     assertCurrent();
-    if (isNonImageMedia(origUrl)) guard?.();
+    if (isAudioVideoUrl(origUrl)) guard?.();
     else assertCacheCurrent();
     if (!isPeerScopeCurrent()) throw new Error('FILE_PEER_CANCELLED');
   };
+  const isReadCurrent = () => {
+    try {
+      assertReadCurrent();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let recheckTurn: RemoteMediaTurn | undefined;
   const admission: FetchAdmission = {
     async beforeRequest() {
       admission.admitted ??= turn.enter().then(assertReadCurrent);
       await admission.admitted;
     },
+    beforeDownload: () => turn.leave(),
+    beforeRecheckDownload: () => recheckTurn?.leave(),
+    requestAgain: (request) => turn.run(async () => {
+      assertReadCurrent();
+      return request();
+    }),
     scheduleRevalidation(revalidate) {
-      if (revalidating.has(k)) return;
-      revalidating.add(k);
-      void takeTurn(deviceId, { purpose: 'revalidate' }).run(async () => {
+      if (revalidating.get(k)?.()) return;
+      revalidating.set(k, isReadCurrent);
+      recheckTurn = takeTurn(deviceId, { purpose: 'revalidate' });
+      void recheckTurn.run(async () => {
         assertReadCurrent();
         admission.admitted = Promise.resolve();
         await revalidate();
-      }).catch(reportRecheckFailure).finally(() => revalidating.delete(k));
+      }).catch(reportRecheckFailure).finally(() => {
+        if (revalidating.get(k) === isReadCurrent) revalidating.delete(k);
+      });
     },
   };
   let inflightEntry!: InflightEntry;
@@ -777,6 +793,9 @@ async function relayVideoVersion(device: string, url: string, uploaded: MediaFet
 interface FetchAdmission {
   admitted?: Promise<void>;
   beforeRequest(): Promise<void>;
+  beforeDownload(): void;
+  beforeRecheckDownload(): void;
+  requestAgain<T>(request: () => Promise<T>): Promise<T>;
   scheduleRevalidation(revalidate: () => Promise<void>): void;
 }
 
@@ -808,6 +827,7 @@ async function fetchAndCache(
     ...(preview ? { preview } : {}),
     assertCacheCurrent,
     scheduleRevalidation: admission.scheduleRevalidation,
+    beforeRetainDownload: admission.beforeRecheckDownload,
   });
   if ('kind' in fetched && fetched.kind === 'peer-stream') {
     return { entry: fetched, isPreview: false };
@@ -835,6 +855,7 @@ async function fetchAndCache(
     preview && fetched.inlineBase64 !== undefined && !validFileVersion(fetched.version),
   );
   const cacheUrl = isPreview && preview ? previewCacheUrl(origUrl, preview) : origUrl;
+  admission.beforeDownload();
   try {
     guard?.();
     return {
@@ -844,7 +865,7 @@ async function fetchAndCache(
   } catch (err) {
     assertCacheCurrent();
     log.warn(`remote media download failed, retrying with skipCache: ${String(err)}`);
-    const refetched = await invokeMediaFetch(deviceId, origUrl, true);
+    const refetched = await admission.requestAgain(() => invokeMediaFetch(deviceId, origUrl, true));
     assertCurrent();
     guard?.();
     return {
@@ -1143,18 +1164,18 @@ async function handleRemoteMedia(
       const p = (async (): Promise<ResolvedRemoteMediaEntry> => {
         const retryCacheValid = captureRemoteMediaCacheValidity();
         const assertRetryCacheCurrent = () => { guard?.(); retryCacheValid(); };
-        return retryTurn.run(async () => {
+        const refetched = await retryTurn.run(async () => {
           assertCurrent();
           assertRetryCacheCurrent();
           if (!retryPeerScope()) throw new Error('FILE_PEER_CANCELLED');
-          const refetched = await invokeMediaFetch(deviceId, parsed.origUrl, true);
-          assertCurrent();
-          guard?.();
-          return {
-            entry: await toEntry(deviceId, parsed.origUrl, refetched, assertRetryCacheCurrent),
-            isLocalPreview: false,
-          };
+          return invokeMediaFetch(deviceId, parsed.origUrl, true);
         });
+        assertCurrent();
+        guard?.();
+        return {
+          entry: await toEntry(deviceId, parsed.origUrl, refetched, assertRetryCacheCurrent),
+          isLocalPreview: false,
+        };
       })().finally(() => {
         if (inflight.get(k) === retryInflight) inflight.delete(k);
       });

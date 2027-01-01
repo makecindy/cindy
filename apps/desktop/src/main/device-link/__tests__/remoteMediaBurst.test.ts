@@ -44,8 +44,10 @@ vi.mock('../filePeer', () => ({ tryPeerFile: vi.fn(async () => null), tryPeerFil
 const remoteInvoke = vi.hoisted(() => vi.fn());
 vi.mock('../index', () => ({ remoteInvoke }));
 const openMediaStream = vi.hoisted(() => vi.fn());
+const downloadToBuffer = vi.hoisted(() => vi.fn());
+const downloadToFile = vi.hoisted(() => vi.fn());
 vi.mock('../mediaTransfer.desktop', () => ({
-  downloadToBuffer: vi.fn(), openMediaStream, removeRemote: vi.fn(async () => {}),
+  downloadToBuffer, downloadToFile, openMediaStream, removeRemote: vi.fn(async () => {}),
 }));
 vi.mock('../remoteMediaCacheStore', () => ({
   lookup: () => undefined,
@@ -107,9 +109,17 @@ function connect(roundTripMs: number) {
     waited: (channel: string) => calls.find((call) => call.channel === channel)?.waitedMs };
 }
 
+function uploadsInstead(link: ReturnType<typeof connect>, size = 3, mimeType = 'image/png') {
+  remoteInvoke.mockImplementation(async (device: string, channel: string, args: [Record<string, unknown>]) => {
+    await link.invoke(device, channel, args);
+    const { url, skipCache } = args[0];
+    return { ok: true, result: { ossKey: `${String(url)}${skipCache ? '#again' : ''}`, size, mimeType } };
+  });
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   owner.key = 'owner:1';
 });
 afterEach(() => {
@@ -247,6 +257,140 @@ describe('a burst of remote images', () => {
     expect((await Promise.all(reads)).every((response) => response.status === 200)).toBe(true);
     expect(link.calls.filter((call) => call.request.skipCache)).toHaveLength(30);
     expect(link.peakMedia()).toBe(3);
+  });
+
+  it('keeps reading while downloads from storage never finish', async () => {
+    const link = connect(1_000);
+    uploadsInstead(link);
+    downloadToBuffer.mockImplementation((key: string) =>
+      key.includes('stuck') ? new Promise(() => {}) : Promise.resolve({ bytes: Buffer.from('png') }));
+    for (let i = 0; i < 4; i++) void handleRemoteMedia(toRequestedRemoteMediaUrl(image('stuck', `stuck-${i}`)), null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(downloadToBuffer).toHaveBeenCalledTimes(4);
+    const later = [
+      handleRemoteMedia(image('stuck', 'thumbnail'), null),
+      handleRemoteMedia(toRequestedRemoteMediaUrl(image('stuck', 'opened')), null),
+    ];
+    await vi.runAllTimersAsync();
+    for (const response of await Promise.all(later)) expect(response.status).toBe(200);
+  });
+
+  it('waits for a place again before asking for another upload, and gives it back while that downloads', async () => {
+    const link = connect(1_000);
+    uploadsInstead(link);
+    downloadToBuffer.mockImplementation((key: string) =>
+      key.endsWith('#again') ? new Promise(() => {}) : Promise.reject(new Error('404')));
+    for (let i = 0; i < 30; i++) void handleRemoteMedia(image('again', `${i}`), null);
+    await vi.runAllTimersAsync();
+    expect(link.calls.filter((call) => call.request.skipCache)).toHaveLength(30);
+    expect(link.peakMedia()).toBe(3);
+  });
+
+  it('gives the place back while the replacement of an oversized picture downloads', async () => {
+    const link = connect(1_000);
+    remoteInvoke.mockImplementation(async (device: string, channel: string, args: [Record<string, unknown>]) => {
+      await link.invoke(device, channel, args);
+      return { ok: true, result: { ossKey: 'object', size: args[0].skipCache ? 3 : 65 * 1024 * 1024, mimeType: 'image/png' } };
+    });
+    openMediaStream.mockRejectedValue(new Error('404'));
+    downloadToBuffer.mockReturnValue(new Promise(() => {}));
+    for (let i = 0; i < 10; i++) void handleRemoteMedia(image('replaced', `${i}`), null);
+    await vi.runAllTimersAsync();
+    expect(downloadToBuffer).toHaveBeenCalledTimes(10);
+    expect(link.peakMedia()).toBe(3);
+  });
+
+  it.each([
+    ['xdt-file://open?path=%2Fmodel.glb', 'model/gltf-binary', 4],
+    ['xdt-audio://local/?path=%2Fvoice', 'audio/mpeg', 5],
+  ])('only asks for a queued file whose result can still be used after the image cache is cleared (%s)', async (url, mimeType, asked) => {
+    const link = connect(1_000);
+    uploadsInstead(link, 3, mimeType);
+    openMediaStream.mockImplementation(async () => new Response('bytes', { status: 200 }));
+    downloadToBuffer.mockResolvedValue({ bytes: Buffer.from('bytes') });
+    for (let i = 0; i < 4; i++) void handleRemoteMedia(toRequestedRemoteMediaUrl(image('kinds', `${i}`)), null);
+    await vi.advanceTimersByTimeAsync(50);
+    const queued = handleRemoteMedia(buildRemoteMediaUrl({ kind: 'device', deviceId: 'kinds' }, url), null);
+    await vi.advanceTimersByTimeAsync(0);
+    invalidateRemoteMediaPersistentWrites();
+    await vi.runAllTimersAsync();
+    expect(link.calls).toHaveLength(asked);
+    expect((await queued).status).toBe(asked === 5 ? 200 : 502);
+  });
+
+  it('starts an audio file addressed by path while thumbnails hold their places', async () => {
+    const link = connect(5_000);
+    const url = 'xdt-audio://local/?path=%2Fvoice';
+    const thumbnails = Array.from({ length: 10 }, (_, i) => handleRemoteMedia(thumbnail('audio', `${i}`), null));
+    await vi.advanceTimersByTimeAsync(50);
+    const played = handleRemoteMedia(buildRemoteMediaUrl({ kind: 'device', deviceId: 'audio' }, url), null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(link.calls.at(-1)?.request.url).toBe(url);
+    await vi.runAllTimersAsync();
+    await Promise.all([played, ...thumbnails]);
+  });
+
+  describe('with files already cached', () => {
+    const file = (device: string, i: number) =>
+      buildRemoteMediaUrl({ kind: 'device', deviceId: device }, `xdt-file://open?path=%2F${i}.txt`);
+    const answer = { ok: true, result: { ossKey: '', size: 3, mimeType: 'text/plain', version: VERSION, inlineBase64: 'AQID' } };
+    const reload = async (device: string, count: number) => {
+      const responses = await Promise.all(Array.from({ length: count }, (_, i) => handleRemoteMedia(file(device, i), null)));
+      for (const response of responses) expect(response.status).toBe(200);
+    };
+    const fill = async (device: string, count: number) => {
+      remoteInvoke.mockResolvedValue(answer);
+      for (let i = 0; i < count; i++) expect((await handleRemoteMedia(file(device, i), null)).status).toBe(200);
+      remoteInvoke.mockClear();
+    };
+    const hold = () => {
+      const held: Array<() => void> = [];
+      remoteInvoke.mockImplementation(() => new Promise((resolve) => held.push(() => resolve(answer))));
+      return held;
+    };
+    beforeEach(async () => {
+      vi.useRealTimers();
+      versions.root = await files.mkdtemp(path.join(os.tmpdir(), 'remote-media-burst-'));
+    });
+    afterEach(async () => {
+      await files.rm(versions.root, { recursive: true, force: true });
+      versions.root = '';
+    });
+
+    it('gives the place back while a changed file downloads in the background', async () => {
+      await fill('changed', 5);
+      remoteInvoke.mockResolvedValue({ ok: true, result: { ossKey: 'object', size: 4, mimeType: 'text/plain', version: '2'.repeat(64) } });
+      downloadToFile.mockReturnValue(new Promise(() => {}));
+      await reload('changed', 5);
+      await vi.waitFor(() => expect(downloadToFile).toHaveBeenCalledTimes(5));
+      expect(turns.laneCount()).toBe(0);
+    });
+
+    it('checks again after a reconnect although an outdated check is still queued', async () => {
+      await fill('reconnected', 4);
+      const held = hold();
+      await reload('reconnected', 4);
+      await vi.waitFor(() => expect(held).toHaveLength(3));
+      invalidateFilePeerScopes('reconnected');
+      await reload('reconnected', 4);
+      for (let released = 0; released < 7; released++) {
+        await vi.waitFor(() => expect(held.length).toBeGreaterThan(released));
+        held[released]!();
+      }
+      await vi.waitFor(() => expect(turns.laneCount()).toBe(0));
+      expect(remoteInvoke).toHaveBeenCalledTimes(7);
+    });
+
+    it('does not warn about checks dropped because the image cache was cleared', async () => {
+      await fill('emptied', 4);
+      const held = hold();
+      await reload('emptied', 4);
+      await vi.waitFor(() => expect(held).toHaveLength(3));
+      invalidateRemoteMediaPersistentWrites();
+      for (const release of held) release();
+      await vi.waitFor(() => expect(turns.laneCount()).toBe(0));
+      expect(warn).not.toHaveBeenCalled();
+    });
   });
 
   it('checks cached files for changes within the same places', async () => {

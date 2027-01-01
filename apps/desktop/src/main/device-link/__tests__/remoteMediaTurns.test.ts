@@ -71,3 +71,16 @@ it('frees the place of a failed read', async () => {
   for (const name of ['b', 'c', 'next']) await end(name);
   expect(__testing.laneCount()).toBe(0);
 });
+
+it('withdraws a read that stops waiting, so it never holds a place', async () => {
+  const { started, add, end } = board('withdrawn');
+  for (const name of ['a', 'b', 'c']) void add(name, 'display').done;
+  const waiting = add('gone', 'display');
+  void add('next', 'display').done;
+  waiting.turn.leave();
+  await expect(waiting.done).rejects.toThrow('FILE_PEER_CANCELLED');
+  await end('a');
+  expect(started).toEqual(['a', 'b', 'c', 'next']);
+  for (const name of ['b', 'c', 'next']) await end(name);
+  expect(__testing.laneCount()).toBe(0);
+});
