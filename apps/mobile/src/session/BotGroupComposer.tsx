@@ -602,8 +602,8 @@ export function BotGroupComposer({
     }
   }, [online, hidden, closePendingImagePreview]);
   const attachmentsEnabled = attachmentsSupported && online && !hidden;
-  const pasteAllowedRef = useRef(attachmentsEnabled);
-  pasteAllowedRef.current = attachmentsEnabled;
+  const pasteAllowedRef = useRef(attachmentsSupported);
+  pasteAllowedRef.current = attachmentsSupported;
   const mediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
   useRecentPhotosPrefetch();
 
@@ -1406,20 +1406,14 @@ export function BotGroupComposer({
         setFocused(false);
       }}
       onPasteImages={(uris) => {
-        if (!pasteAllowedRef.current) {
-          tray.dropPastedImages(uris);
-          tray.settlePastePlaceholders();
-          return;
-        }
+        if (!pasteAllowedRef.current) { tray.dropPastedImages(uris); return; }
         if (uris.length > 0) tray.addPastedImages(uris);
       }}
       onPasteImagesLoading={(count) => {
+        if (!pasteAllowedRef.current) return;
         if (count > 0) tray.beginPastePlaceholders(count);
       }}
-      onPasteImagesLoadFailed={() => {
-        if (pasteAllowedRef.current) tray.failPastePlaceholders();
-        else tray.settlePastePlaceholders();
-      }}
+      onPasteImagesLoadFailed={() => { if (pasteAllowedRef.current) tray.failPastePlaceholders(); }}
       cardActive={cardActive}
       accessoryAbove={plugin || hasAttachments || showTopicTitleControls ? <View style={styles.accessoryStack}>
         {showTopicTitleControls ? <View style={styles.titleRow} testID="botGroup.composer.titleRow">
