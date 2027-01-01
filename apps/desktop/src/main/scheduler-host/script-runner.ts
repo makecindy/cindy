@@ -349,10 +349,12 @@ export class ScriptScheduleRunner {
       const env = buildScriptEnv();
       if (process.platform === 'win32') {
         const shell = env.ComSpec || env.COMSPEC || path.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe');
-        const addon = this.deps.windowsProcessJobAddon;
-        const handle = addon
-          ? spawnWindowsJobProcess({ file: shell, shellCommand: config.command, cwd: schedule.workingDir, env, addon })
-          : spawn(config.command, { shell: true, cwd: schedule.workingDir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env, detached: false });
+        let handle: ReturnType<typeof spawnWindowsJobProcess> | ReturnType<typeof spawn>;
+        try {
+          handle = spawnWindowsJobProcess({ file: shell, shellCommand: config.command, cwd: schedule.workingDir, env, addon: this.deps.windowsProcessJobAddon });
+        } catch {
+          handle = spawn(config.command, { shell: true, cwd: schedule.workingDir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env, detached: false });
+        }
         child = 'child' in handle ? handle.child : handle;
         owner = ownProcess(handle);
       } else {
