@@ -56,7 +56,7 @@ describe('session Agent switch UI wiring', () => {
     const modelAccess = source.slice(modelAccessStart, modelAccessEnd);
     expect(modelAccess).toContain('canUseRemoteSessionControls');
     expect(modelAccess).toContain('!isSharedTaskPeer(deviceId)');
-    expect(source).toContain('disabled={controlBusy || !canConfigureSessionModel}');
+    expect(source).toContain('disabled={!canConfigureSessionModel}');
     expect(source).toContain('visible={modelSheetOpen && canConfigureSessionModel}');
     expect(source).toContain('if (!canConfigureSessionModel) setModelSheetOpen(false);');
     for (const [start, end] of [
@@ -73,7 +73,7 @@ describe('session Agent switch UI wiring', () => {
       expect(handler).toContain('if (!canConfigureSessionModel)');
     }
     const writer = source.slice(source.indexOf('const writeSessionAgentSwitchIntent'), source.indexOf('const setComposerModel'));
-    expect(writer).toContain('if (!deviceId || controlBusy || isSharedTaskPeer(deviceId)) return false;');
+    expect(writer).toContain('if (!deviceId || isSharedTaskPeer(deviceId)) return false;');
     const controls = source.slice(source.indexOf('const canUseComposer ='), source.indexOf('const canConfigureSessionModel'));
     expect(controls).not.toContain('isSharedTaskPeer');
   });

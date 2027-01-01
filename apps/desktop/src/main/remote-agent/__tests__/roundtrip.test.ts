@@ -49,7 +49,7 @@ import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_BASE_MS } from '@cindy
 import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LINK_OBSERVATION_CHANNEL } from '../../device-link/responsivenessTracker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RemoteConnectionPool } from '../controller/connectionPool';
+import { isRemoteCapacityRejection, RemoteConnectionPool } from '../controller/connectionPool';
 import * as registry from '../../process-monitor/codex-process-registry';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient, remoteAgentInvoker } from '../controller/runClient';
@@ -1835,6 +1835,38 @@ describe('remote agent round trip', () => {
       await session.close();
       host.dispose();
       forgetCredentialGrants(`cancel-${end}`);
+    }
+  });
+
+  it('preserves a confirmed Worker open rejection through the device starter before a second runtime starts', async () => {
+    const host = createHost(() => ({ perDevice: 1, total: 1, idleMinutes: 0 }));
+    const transport = makeDeps(host);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_, _channel, args) => {
+        try {
+          return { ok: true, result: await transport.invoke(args) };
+        } catch (error) {
+          if (!(error instanceof Error)) throw error;
+          return { ok: false, error: { code: 'IPC_ERROR', message: error.message } };
+        }
+      },
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    const first = await startRemoteAgentSession('claude-code', {
+      sessionId: randomUUID(), workingDir: project, model: 'm',
+    }, transport);
+    try {
+      const pending = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: randomUUID(), workingDir: project, model: 'm', vendorOptions: { orcaRole: 'worker' },
+      } });
+      await expect(pending).rejects.toMatchObject({ name: 'AgentStartupResourcesReleasedError' });
+      await expect(pending.catch((error: Error) => isRemoteCapacityRejection(error.cause))).resolves.toBe(true);
+      expect(hostInputs).toHaveLength(1);
+      expect(host.limitUsage().total).toBe(1);
+    } finally {
+      await first.close({ reason: 'navigation' });
+      await host.dispose();
     }
   });
 

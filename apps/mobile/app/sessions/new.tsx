@@ -293,6 +293,7 @@ import { textComposerDocument, composerDocumentProjectedText } from '@/session/c
 import { OrcaWorkerFormView } from '@/session/ContextSheetCollabView';
 import { OrcaWorkerDirectoryPicker } from '@/session/OrcaWorkerDirectoryPicker';
 import { useOrcaWorkerForm, type OrcaWorkerLeadModelDefault } from '@/session/useSessionOrcaCollab';
+import { tryBuildCreationOrcaEnable } from '@/session/orcaEnableOptions';
 import {
   buildOrcaEnableOptions,
   describeOrcaError,
@@ -5575,6 +5576,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         planModeCapability,
         planModeDraftOn,
         collabDraft,
+        orcaEnable: collabDraft
+          ? tryBuildCreationOrcaEnable(
+              narrowOrcaWorkerProvider(
+                collabDraft,
+                collabDraft.executionDeviceId
+                  ? collabDraft.executionDeviceId === collabWorkerDeviceId && collabDeviceProviders.ready
+                    ? collabDeviceProviders.providers
+                    : null
+                  : deviceProviders.ready
+                    ? deviceProviders.providers
+                    : null,
+              ),
+              effectiveDraft.firstMessage,
+            )
+          : undefined,
         sendAttachments,
         attachmentPreviews,
         getUploadedSource,
@@ -6009,7 +6025,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 current,
                 isUploadCurrent,
                 discard: (r, files) => discardOutboxUploads(r, authOwnerAtCreate, auth.getAccessToken, files),
-                upload: (r, source, isCurrent) => uploadRetainedAttachment(r, source, auth.getAccessToken, isCurrent, signal),
+                upload: (r, source, isCurrent, at) => uploadRetainedAttachment(r, source, auth.getAccessToken, isCurrent, signal, undefined, at),
                 update: async (r, patch) => {
                   const updated = await mobileDurableOutbox.update(r, patch);
                   outboxRecoveryRef.current = updated;

@@ -19,6 +19,7 @@ import { feedbackError } from './interfaceFeedback';
 import { questionFollowUpInput } from './taskQuestions';
 import { decisionFor, hasMessageContent, presentCards, taskPage } from './taskModel';
 import { messageMedia } from './media';
+import { StopRequest, outgoingMessage, stopFailure } from './taskStop';
 
 const unavailable = new Set([
   'FORBIDDEN',
@@ -155,6 +156,9 @@ export class GuestTasks {
     this.refreshTimer = undefined;
     if (!active) return;
     active.stopWatching?.();
+    const stopping = active.stopping?.visible;
+    active.stopping?.end();
+    if (stopping) this.app.show({ guestStopping: false });
     if (active.guest) {
       Promise.resolve(active.client.closeLink(active.peer, 'user')).catch(() => {});
     } else if (
@@ -203,6 +207,10 @@ export class GuestTasks {
       ].includes(channel)
     )
       return;
+    if (channel === 'maker:done' && active.stopping?.visible) {
+      active.stopping.settle();
+      this.showStopping(active);
+    }
     if (this.refreshTimer) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
@@ -385,7 +393,14 @@ export class GuestTasks {
   async stop() {
     const a = this.active;
     if (!a) throw feedbackError('guest_closed');
-    await this.invoke(a, 'maker:input:stop', [a.task, { keepQueue: true, pauseQueue: true }]);
+    a.stopping ??= new StopRequest(async () => {
+      try { await this.invoke(a, 'maker:input:stop', [a.task, { keepQueue: true, pauseQueue: true }]); }
+      catch (error) { throw stopFailure(error); }
+    }, () => this.showStopping(a));
+    await a.stopping.press(a.outgoing ? [a.outgoing] : [], true);
+  }
+  showStopping(active) {
+    if (this.active === active) this.app.show({ guestStopping: active.stopping.visible });
   }
   async pendingApprovals() {
     const a = this.active;
@@ -394,22 +409,28 @@ export class GuestTasks {
       const rows = await this.invoke(a, 'maker:get-pending-interactions', [a.task]);
       const entries = Array.isArray(rows) ? rows.filter((entry) => entry?.request?.requestId) : [];
       a.requests = entries;
-      return presentCards(entries, new Map(), new Map())
-        .filter((card) => card.kind === 'permission' || card.kind === 'plan_review')
-        .map((card) => ({
-          id: card.id,
-          title: card.title || 'Approval',
-          detail: [card.detail, card.code].filter(Boolean).join('\n'),
-          ...(card.risk ? { risk: card.risk } : {}),
-          ...(card.approvalKey ? { approvalKey: card.approvalKey } : {}),
-        }));
+      return this.approvals();
     } catch {
       return [];
     }
   }
+  approvals() {
+    const a = this.active;
+    return presentCards((a?.requests || []).filter((entry) => !a.deciding?.has(entry.request.requestId)), new Map(), new Map())
+      .filter((card) => card.kind === 'permission' || card.kind === 'plan_review')
+      .map((card) => ({
+        id: card.id,
+        title: card.title || 'Approval',
+        detail: [card.detail, card.code].filter(Boolean).join('\n'),
+        ...(card.risk ? { risk: card.risk } : {}),
+        ...(card.approvalKey ? { approvalKey: card.approvalKey } : {}),
+      }));
+  }
   async resolveApproval(requestId, approved, confirmedKey) {
     const a = this.active;
     if (!a || !requestId) throw feedbackError('guest_closed');
+    a.deciding ??= new Set();
+    if (a.deciding.has(requestId)) return;
     const entry = (a.requests || []).find((item) => item?.request?.requestId === requestId);
     const req = entry?.request;
     if (approved && entry) {
@@ -418,10 +439,12 @@ export class GuestTasks {
     }
     const choice = approved ? 'allow' : 'deny';
     const decision = req ? decisionFor(req, undefined, choice) : { kind: 'permission', behavior: choice };
-    await this.invoke(a, 'maker:resolve-interaction', [requestId, decision]);
-    if (Array.isArray(a.requests)) {
-      a.requests = a.requests.filter((item) => item?.request?.requestId !== requestId);
-    }
+    a.deciding.add(requestId);
+    try {
+      const receipt = await this.invoke(a, 'maker:resolve-interaction', [requestId, decision]);
+      a.requests = (a.requests || []).filter((item) => item?.request?.requestId !== requestId);
+      if (receipt?.accepted === false) throw feedbackError('request_closed');
+    } finally { a.deciding.delete(requestId); }
   }
   async pickAttachments(kind, existing = []) {
     const a = this.active;
@@ -490,6 +513,10 @@ export class GuestTasks {
       };
     }
     a.sending = true;
+    const message = outgoingMessage(a.pending.payload.clientId);
+    a.outgoing = message;
+    a.stopping?.hide();
+    if (a.stopping) this.showStopping(a);
     try {
       await this.invoke(a, 'maker:input:enqueue', [
         a.task,
@@ -499,6 +526,8 @@ export class GuestTasks {
       a.pending = undefined;
     } finally {
       a.sending = false;
+      a.outgoing = undefined;
+      message.settle(true);
     }
   }
 }

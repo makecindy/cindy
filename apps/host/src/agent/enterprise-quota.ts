@@ -25,6 +25,7 @@ export interface HostEnterpriseQuotaPorts {
 
 export interface HostEnterpriseQuotaReader {
   readSnapshot(): ClaudeAccountUsageSnapshot | null;
+  peekSnapshot(): ClaudeAccountUsageSnapshot | null;
   readQuotaClear(): ClaudeQuotaClear | null;
   triggerRefresh(force?: boolean): Promise<void>;
   invalidate(): void;
@@ -59,6 +60,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
 
   return {
     readSnapshot: () => reader.readSnapshot(),
+    peekSnapshot: () => reader.peekSnapshot(),
     readQuotaClear: () => reader.readQuotaClear(),
     triggerRefresh: (force) => reader.triggerRefresh(force),
     invalidate: () => reader.invalidate(),
