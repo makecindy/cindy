@@ -462,7 +462,7 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     });
 
     releaseOld?.();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await expect(oldRun).resolves.toMatchObject({ coldSweepFailed: true });
     expect(writeCodexMarker).not.toHaveBeenCalled();
 
     releaseNew?.();
