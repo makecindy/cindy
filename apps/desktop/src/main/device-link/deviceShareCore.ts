@@ -5,10 +5,12 @@ import { readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { adaptDeviceShareToExecutionSubject, evaluateCapabilityPolicy } from '@cindy/maker-shared/execution-policy';
 import { z } from 'zod';
+import { COMMAND_NOT_STARTED_MESSAGE, type CommandPermit } from '../maker-host/command-admission.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { deviceSharePolicySchema, deviceSharePrepareSchema, type DeviceSharePolicy } from '../../shared/deviceShare.js';
 
 const permission = { plan: 0, ask: 1, bypassPermissions: 2 };
+const COMMAND_NOT_STARTED_EXIT_CODE = 75;
 const filename = z.string().min(1).max(4096).refine(s => !s.includes('\0'));
 const content = z.string().max(524288);
 const actionSchema = z.union([
@@ -49,6 +51,7 @@ export interface DeviceShareGuest {
 }
 export interface DeviceShareWorkspace {
   readonly isolatesShellDescendants?: boolean;
+  admit?(scopeId: string, command: string, signal: AbortSignal): Promise<CommandPermit>;
   release?(root: string, workspaceId: string, signal: AbortSignal): Promise<void>;
   open(directory: string, worktreeId: string | null, policy: DeviceSharePolicy, signal: AbortSignal, projectRoot?: string): Promise<{ cwd: string; worktreeProjectRoot?: string }>;
   run(cwd: string, action: DeviceShareAction, root: string, signal: AbortSignal, restrictReads?: boolean): Promise<{ text: string; exitCode?: number; timedOut?: true }>;
@@ -185,6 +188,7 @@ export class DeviceShareHost {
     if (this.active.has(target) || this.active.has(key) || this.running(shareId) >= 8) return denied();
     const abort = new AbortController();
     this.active.set(key, { shareId, abort, input });
+    let permit: CommandPermit | undefined;
     const guard = setInterval(() => { if (!valid()) abort.abort(); }, 500);
     try {
       if (request.op === 'prepare') {
@@ -222,6 +226,12 @@ export class DeviceShareHost {
       }
       if (this.completed.has(key) || this.completed.size >= 8192) return denied();
       this.completed.set(key, now + 600000);
+      if (request.action.kind === 'shell') {
+        permit = await this.workspace.admit?.(`device-share-${workspaceId}`, request.action.command, abort.signal);
+        assert();
+        abort.signal.throwIfAborted();
+        if (permit?.status === 'refused') return { text: COMMAND_NOT_STARTED_MESSAGE, exitCode: COMMAND_NOT_STARTED_EXIT_CODE };
+      }
       if (request.action.kind === 'shell' && input.useWorktree && !existing.retainWorktree && !this.workspace.isolatesShellDescendants) {
         existing.retainWorktree = true;
         atomicWriteFileSync(target, JSON.stringify(existing), { durable: true });
@@ -237,6 +247,7 @@ export class DeviceShareHost {
       }
       throw error;
     } finally {
+      permit?.release();
       clearInterval(guard);
       this.active.delete(key);
       if (!this.running(shareId) && this.pendingCleanup.delete(shareId)) {

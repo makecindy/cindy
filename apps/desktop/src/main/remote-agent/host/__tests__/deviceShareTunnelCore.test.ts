@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL_AGENT_CLIENT, type StartSessionOptions } from '@cindy/maker-core';
+import { COMMAND_NOT_STARTED_MESSAGE } from '../../../maker-host/command-admission.js';
 import { attachDeviceShareTools, createDeviceShareTunnel, sharedModelRouter } from '../deviceShareTunnelCore.js';
 
 vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-client') }));
@@ -210,6 +211,19 @@ describe('shared workspace native tool tunnel', () => {
     expect(authorize).not.toHaveBeenCalled();
     expect((await post('/exec/exec.run', { command: 'echo', cwd: '/other' })).status).toBe(403);
   });
+  it.each(['codex', 'claude-code', 'pi'])('tells %s that a command held back by the resource limit was not started', async engine => {
+    const { invoke, call, post } = await setup(engine);
+    invoke.mockResolvedValue({ text: COMMAND_NOT_STARTED_MESSAGE, exitCode: 75 });
+    if (engine === 'pi') {
+      const response = await post('/exec/exec.run', { command: 'pnpm test', cwd: '/remote' });
+      expect(await response.json()).toEqual({ output: Buffer.from(COMMAND_NOT_STARTED_MESSAGE).toString('base64'), exitCode: 75 });
+    } else {
+      const { result } = await call('Bash', { command: 'pnpm test' });
+      expect(result.content[0].text).toBe(COMMAND_NOT_STARTED_MESSAGE + '\nExit code 75');
+    }
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+
   it('forwards Pi line ranges only for reads and leaves full reads intact', async () => {
     const { post, invoke, tunnel } = await setup('pi');
     expect(tunnel.deviceHosted.piReadRanges).toBe(true);
