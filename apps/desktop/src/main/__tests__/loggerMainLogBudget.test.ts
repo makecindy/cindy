@@ -844,3 +844,48 @@ it('跨日切换后旧日期在途写入完成时清掉已失效的跨进程预�
     vi.restoreAllMocks();
   }
 });
+
+it('时钟在两个超限日期之间来回切换时每个日期只写一次上限提示', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  const dir = path.join(root, 'notice-dates');
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+    const name = String(file);
+    const isMain = path.basename(name).startsWith('main-');
+    const stream = new Writable({
+      write(chunk, _encoding, done) {
+        if (isMain) { try { fs.appendFileSync(name, String(chunk)); } catch { } }
+        done();
+      },
+    });
+    process.nextTick(() => stream.emit('open'));
+    return stream as fs.WriteStream;
+  });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 59));
+    const { createLogger, initLogger, __testing, flushMainLogSync } = await import('../logger.js');
+    initLogger({ isDev: false, level: 'trace', logDir: dir });
+    __testing.setMainLogDayByteLimit(512);
+    const logger = createLogger('notice-dates');
+    for (let i = 0; i < 20; i += 1) {
+      vi.setSystemTime(i % 2 === 0 ? new Date(2026, 11, 30, 23, 59, 59) : new Date(2026, 11, 31, 0, 0, 1));
+      logger.info(`over cap ${i} ${'x'.repeat(500)}`);
+      await tick();
+    }
+    flushMainLogSync();
+    const texts = fs.readdirSync(dir)
+      .filter((name) => name.startsWith('main-') && name.endsWith('.log'))
+      .map((name) => fs.readFileSync(path.join(dir, name), 'utf8'));
+    expect(texts.length).toBe(2);
+    for (const text of texts) {
+      expect(text.split('main log day size limit (512 bytes) reached; dropping non-fatal records').length - 1).toBe(1);
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(512);
+    }
+  } finally {
+    vi.useRealTimers();
+    open.mockRestore();
+    vi.restoreAllMocks();
+  }
+});

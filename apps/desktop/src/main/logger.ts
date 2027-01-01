@@ -48,7 +48,7 @@ let mainLogBudgetDateKey = '';
 let mainLogBudgetBytes = 0;
 let mainLogBudgetDiskBytes = 0;
 let mainLogAdmitReserveBytes = 0;
-let mainLogBudgetNoticeDateKey = '';
+const mainLogBudgetNoticeDates = new Set<string>();
 let mainLogReserveFileName = '';
 let mainLogReservePublished = '';
 const warnFolds = new Map<string, { nextAt: number; suppressed: number }>();
@@ -1295,8 +1295,8 @@ function releaseMainLogBytes(dateKey: string, bytes: number): void {
 }
 
 function writeMainLogLimitNotice(now: Date, dateKey: string): void {
-  if (mainLogBudgetNoticeDateKey === dateKey) return;
-  mainLogBudgetNoticeDateKey = dateKey;
+  if (mainLogBudgetNoticeDates.has(dateKey)) return;
+  mainLogBudgetNoticeDates.add(dateKey);
   const notice = `[${localTimestamp(now)}] [${LEVEL_TAG.warn}] [logger] main log day size limit (${mainLogDayByteLimit} bytes) reached; dropping non-fatal records\n`;
   writeMainLine(notice, now, true);
 }
