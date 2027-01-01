@@ -851,26 +851,28 @@ function isExplicitCodexModelAccessDenied(error: CodexErrorInput | null | undefi
 }
 
 const GENERIC_BAD_REQUEST = /^(?:(?:unexpected status|HTTP)\s+)?400(?: Bad Request)?[.:]?$/i;
-const CONFLICTING_HTTP_STATUS = /(?:^|\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*)(?!400\b)[45]\d\d\b/i;
+const CONFLICTING_HTTP_STATUS = /\b(?:(?:HTTP(?:\/\d(?:\.\d)?)?(?:[-_ ]?status)?|status)(?:[-_ ]?code)?|code)["']?\s*[:=]?\s*["']?(?!400\b)[45]\d\d\b/i;
+const CONFLICTING_HTTP_ERROR = /\b(?:unauthorized|forbidden|payment required|not found|payload too large|bad gateway|service unavailable|gateway timeout|internal server error)\b/i;
 
 function hasContextOverflowDetails(message: string, details: string): boolean {
   if (!details || details.length > 8192 || !GENERIC_BAD_REQUEST.test(message.trim())) return false;
-  let body;
+  let body: { error?: Record<string, unknown> } | null;
   try {
     body = JSON.parse(details);
   } catch {
     return false;
   }
   const error = body?.error;
-  if (error?.code !== PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON || Object.keys(body).length !== 1) return false;
+  if (!body || error?.code !== PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON || Object.keys(body).length !== 1) return false;
   if (Object.keys(error).some(key => !['code', 'type', 'message', 'param'].includes(key))) return false;
   if (error.type != null && error.type !== 'invalid_request_error' && error.type !== PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON) return false;
   if (error.param != null && typeof error.param !== 'string') return false;
   const detail = error.message ?? '';
-  if (typeof detail !== 'string' || CONFLICTING_HTTP_STATUS.test(detail.trim())) return false;
+  if (typeof detail !== 'string' || CONFLICTING_HTTP_STATUS.test(detail) || CONFLICTING_HTTP_ERROR.test(detail)) return false;
   const signals = extractNonSecretErrorSignals(detail);
+  const textWithoutCounts = detail.replace(/\b\d+\b/g, '#');
   return !signals.usageLimit && (signals.errorStatus == null || signals.errorStatus === 400)
-    && !isAuthRelatedErrorMessage(detail) && !parseOverloadError(detail);
+    && !isAuthRelatedErrorMessage(textWithoutCounts) && !parseOverloadError(textWithoutCounts);
 }
 
 export function classifyCodexError(

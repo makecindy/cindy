@@ -1084,6 +1084,13 @@ describe('translateErrorNotification', () => {
     expect(JSON.stringify([events, warn.mock.calls])).not.toContain('PRIVATE_DETAIL');
   });
 
+  it.each(['Input exceeded the context window by 401 tokens', '529 tokens over the limit', '503 tokens too many'])(
+    'distinguishes token counts from HTTP status in overflow details (%s)', message => {
+      const additionalDetails = JSON.stringify({ error: { code: 'context_length_exceeded', message } });
+      expect(classifyCodexError({ ...badRequest, additionalDetails }, undefined, false, false, true).reason).toBe('context-overflow');
+    },
+  );
+
   it.each([
     null, 400, '', 'prompt is too long', 'context_length_exceeded',
     '{"error":{"code":"context_length_exceeded"}',
@@ -1093,6 +1100,10 @@ describe('translateErrorNotification', () => {
     '{"error":{"code":"context_length_exceeded","type":"authentication_error"}}',
     '{"error":{"code":"context_length_exceeded","message":"HTTP 503 Service Unavailable"}}',
     '{"error":{"code":"context_length_exceeded","message":"HTTP/1.1 502"}}',
+    '{"error":{"code":"context_length_exceeded","message":"status_code=503"}}',
+    '{"error":{"code":"context_length_exceeded","message":"http_status=502"}}',
+    '{"error":{"code":"context_length_exceeded","message":"502 Bad Gateway"}}',
+    '{"error":{"code":"context_length_exceeded","message":"401 Unauthorized"}}',
     '{"error":{"code":"context_length_exceeded","message":"rate limit exceeded"}}',
     '{"error":{"code":"context_length_exceeded","message":"invalid API key"}}',
     '{"error":{"code":"context_length_exceeded","message":{"status":403}}}',
