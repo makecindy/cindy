@@ -1,7 +1,6 @@
 import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
 
 import { app } from 'electron';
-import fs from 'node:fs';
 import path from 'node:path';
 import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
 
@@ -75,10 +74,8 @@ const store = createOverrideSettingsFile<LogUploadSettings>({
   label: 'log-upload',
 });
 
-type RecordProbe = 'none' | 'valid' | 'invalid' | 'unavailable';
-type ProbeResult = { probe: RecordProbe; enabled?: boolean };
+type RecordProbe = 'none' | 'valid' | 'invalid';
 let recordProbe: RecordProbe | null = null;
-store.onChanged(() => { recordProbe = null; });
 
 function classifyProbe(fileContent: string | null): RecordProbe {
   if (fileContent === null) return 'none';
@@ -97,50 +94,36 @@ function classifyProbe(fileContent: string | null): RecordProbe {
   return 'valid';
 }
 
-function probeSettingsFile(): ProbeResult {
-  const file = settingsFilePath();
-  let seen = recordProbe === 'valid';
+function probeSettingsFile(): RecordProbe {
   try {
-    if (!fs.lstatSync(file, { throwIfNoEntry: false })) return { probe: 'none' };
-    seen = true;
-    const bytes = readBoundedFileNoFollowSync(file, MAX_SETTINGS_BYTES);
-    if (bytes === null) return probeUnreadFile(file, seen);
-    const content = bytes.toString('utf8');
-    const probe = classifyProbe(content);
-    if (probe !== 'valid') return { probe };
-    return { probe, enabled: (JSON.parse(content) as Partial<LogUploadSettings>).crashAutoUploadEnabled };
-  } catch {
-    return probeUnreadFile(file, seen);
-  }
-}
-
-function probeUnreadFile(file: string, seen: boolean): ProbeResult {
-  try {
-    const entry = fs.lstatSync(file);
-    return { probe: entry.isFile() && entry.size <= MAX_SETTINGS_BYTES ? 'unavailable' : 'invalid' };
+    const bytes = readBoundedFileNoFollowSync(settingsFilePath(), MAX_SETTINGS_BYTES);
+    return bytes === null ? 'invalid' : classifyProbe(bytes.toString('utf8'));
   } catch (error) {
-    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
-    return { probe: missing && !seen ? 'none' : 'unavailable' };
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'invalid';
   }
 }
 
-function readRecord(): { enabled?: boolean } | null {
-  if (recordProbe === 'invalid') return null;
-  const { probe, enabled } = probeSettingsFile();
-  if (probe === 'none' && recordProbe === 'unavailable') return null;
-  const next = probe === 'invalid' && recordProbe !== null ? 'unavailable' : probe;
-  if (next !== recordProbe && next !== 'none') {
-    log.info('log-upload settings record probed', { probe: next });
+function probeRecordOnce(): RecordProbe {
+  if (recordProbe !== null) return recordProbe;
+  recordProbe = probeSettingsFile();
+  if (recordProbe !== 'none') {
+    log.info('log-upload settings record probed', { probe: recordProbe });
   }
-  recordProbe = next;
-  return probe === 'none' || probe === 'valid' ? { enabled } : null;
+  return recordProbe;
 }
 
 export function refreshLogUploadSettingsFromDisk(): void {
+  probeRecordOnce();
   store.invalidateIfChanged();
 }
 
+export function isLogUploadSettingsReadable(): boolean {
+  if (recordProbe === 'invalid') return false;
+  return probeSettingsFile() !== 'invalid';
+}
+
 export function readLogUploadSettings(): LogUploadSettings {
+  probeRecordOnce();
   store.invalidateIfChanged();
   return store.read();
 }
@@ -148,49 +131,34 @@ export function readLogUploadSettings(): LogUploadSettings {
 export function isCrashAutoUploadEnabled(
   channelDefault: AutoDiagnosticsDefault | (() => AutoDiagnosticsDefault) = readAutoDiagnosticsDefault,
 ): boolean {
-  const record = readRecord();
-  if (!record) throw new Error('log-upload settings record is present but unreadable');
-  return resolveRecordEnabled(record, channelDefault);
-}
-
-export function readCrashAutoUploadDisplayState(
-  channelDefault: AutoDiagnosticsDefault,
-): { enabled: boolean; customized: boolean } {
-  const record = readRecord();
-  if (!record) return { enabled: false, customized: false };
-  return { enabled: resolveRecordEnabled(record, channelDefault), customized: record.enabled !== undefined };
-}
-
-function resolveRecordEnabled(
-  record: { enabled?: boolean },
-  channelDefault: AutoDiagnosticsDefault | (() => AutoDiagnosticsDefault),
-): boolean {
-  if (record.enabled !== undefined) return record.enabled;
+  probeRecordOnce();
+  store.invalidateIfChanged();
+  const state = store.readState();
+  const customized = state.customizedKeys.includes('crashAutoUploadEnabled');
+  if (customized) return state.value.crashAutoUploadEnabled;
   return resolveEffectiveAutoDiagnostics({
-    customized: false,
-    storedEnabled: DEFAULTS.crashAutoUploadEnabled,
+    customized,
+    storedEnabled: state.value.crashAutoUploadEnabled,
     channelDefault: typeof channelDefault === 'function' ? channelDefault() : channelDefault,
   });
 }
 
-function writeProbed(write: () => void): void {
-  if (recordProbe === null) readRecord();
-  try {
-    write();
-  } catch (error) {
-    readRecord();
-    throw error;
-  }
+export function isCrashAutoUploadCustomized(): boolean {
+  probeRecordOnce();
+  store.invalidateIfChanged();
+  return store.readState().customizedKeys.includes('crashAutoUploadEnabled');
 }
 
 export function setCrashAutoUploadEnabled(enabled: boolean): LogUploadSettings {
-  writeProbed(() => store.writePatch({ crashAutoUploadEnabled: enabled }, { preserveDefaults: true }));
+  probeRecordOnce();
+  store.writePatch({ crashAutoUploadEnabled: enabled }, { preserveDefaults: true });
   recordProbe = store.readState().isCustomized ? 'valid' : 'none';
   return store.read();
 }
 
 export function clearCrashAutoUploadOverride(): LogUploadSettings {
-  writeProbed(() => store.writePatch({ crashAutoUploadEnabled: DEFAULTS.crashAutoUploadEnabled }));
+  probeRecordOnce();
+  store.writePatch({ crashAutoUploadEnabled: DEFAULTS.crashAutoUploadEnabled });
   recordProbe = store.readState().isCustomized ? 'valid' : 'none';
   return store.read();
 }

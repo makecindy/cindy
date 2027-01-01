@@ -296,7 +296,7 @@ describe('structured diagnostic events', () => {
       category: 'media-error',
       code: 'UPLOAD_TIMEOUT',
       message: 'media upload failed',
-      meta: { uploadKind: 'file', mediaType: 'video', sizeBucket: '>100MB', stage: 'outbox' },
+      meta: { uploadKind: 'file', mediaType: 'video', sizeBucket: '>100MB', stage: 'outbox', phase: 'unknown', reason: 'FILE_PEER_TIMEOUT' },
     });
     expect(buildMediaUploadFailureDiagnostic({ error: 'x', uploadKind: 'image', mimeType: 'weird/thing', stage: 'composer' }).meta)
       .toMatchObject({ mediaType: 'other' });
