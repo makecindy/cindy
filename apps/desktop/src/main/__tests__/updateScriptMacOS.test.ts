@@ -413,4 +413,150 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
       expect(fs.readdirSync(folder)).toEqual([path.basename(sb.appPath)]);
     });
   }, 60_000);
+
+  async function waitForFile(filePath: string, timeoutMs = 5_000): Promise<void> {
+    if (fs.existsSync(filePath)) return;
+    await new Promise<void>((resolve, reject) => {
+      const watcher = fs.watch(path.dirname(filePath), () => {
+        if (fs.existsSync(filePath)) {
+          clearTimeout(timer);
+          watcher.close();
+          resolve();
+        }
+      });
+      const timer = setTimeout(() => {
+        watcher.close();
+        reject(new Error(`Timed out waiting for fixture file: ${filePath}`));
+      }, timeoutMs);
+      watcher.once('error', (error) => {
+        clearTimeout(timer);
+        watcher.close();
+        reject(error);
+      });
+      if (fs.existsSync(filePath)) {
+        clearTimeout(timer);
+        watcher.close();
+        resolve();
+      }
+    });
+  }
+
+  async function runStrayExitScenario(mode: 'exit-at-8s' | 'never-exits' | 'exit-immediately') {
+    let result!: {
+      log: string;
+      straySleeps: number;
+      sawTerm: boolean;
+      helperExitCode: number | null;
+      helperSignal: NodeJS.Signals | null;
+      version: string;
+    };
+    await withSandbox('launch', async (sb) => {
+      const helperPath = path.join(
+        sb.appPath,
+        'Contents',
+        'Frameworks',
+        'fake Helper (Renderer).app',
+        'Contents',
+        'MacOS',
+        'fakehelper',
+      );
+      const sawTermFile = path.join(sb.binDir, 'saw-term');
+      const allowExitFile = path.join(sb.binDir, 'allow-exit');
+      const helperReadyFile = path.join(sb.binDir, 'helper-ready');
+      const straySleepsFile = path.join(sb.binDir, 'stray-sleeps');
+      fs.writeFileSync(straySleepsFile, '0');
+
+      const helperBody = mode === 'exit-immediately'
+        ? [
+          `trap 'touch "${sawTermFile}"; kill $CHILD 2>/dev/null; exit 0' TERM`,
+          '/bin/sleep 30 &',
+          'CHILD=$!',
+          `touch "${helperReadyFile}"`,
+          'wait $CHILD',
+        ].join('\n')
+        : [
+          `trap 'touch "${sawTermFile}"' TERM`,
+          `touch "${helperReadyFile}"`,
+          'while true; do',
+          `  if [ -f "${allowExitFile}" ]; then`,
+          '    exit 0',
+          '  fi',
+          '  /bin/sleep 0.02',
+          'done',
+        ].join('\n');
+      fs.writeFileSync(helperPath, shellScript(helperBody), { mode: 0o755 });
+
+      const helper = startFakeProcess(sb, helperPath);
+      const helperPid = requirePid(helper);
+      await waitForFile(helperReadyFile);
+
+      const sleepStub = [
+        `if [ -f "${sb.logPath}" ] && grep -q "terminating before swap" "${sb.logPath}" && ! grep -q "Setting old app aside" "${sb.logPath}"; then`,
+        `  COUNT=$(cat "${straySleepsFile}")`,
+        '  COUNT=$((COUNT + 1))',
+        `  echo "$COUNT" > "${straySleepsFile}"`,
+        `  if [ "${mode}" = "exit-at-8s" ] && [ "$COUNT" -eq 8 ]; then`,
+        `    touch "${allowExitFile}"`,
+        '    for _ in $(seq 1 200); do',
+        `      kill -0 ${helperPid} 2>/dev/null || break`,
+        '      /bin/sleep 0.01',
+        '    done',
+        '  else',
+        '    /bin/sleep 0.02',
+        '  fi',
+        '  exit 0',
+        'fi',
+        '/bin/sleep 0.02',
+      ].join('\n');
+      fs.writeFileSync(path.join(sb.binDir, 'sleep'), shellScript(sleepStub), { mode: 0o755 });
+
+      const exiting = startFakeProcess(sb, '/bin/sleep', ['0.05']);
+      sb.params.pid = requirePid(exiting);
+
+      await runScript(sb);
+      await Promise.all(sb.children.filter(({ child }) => child === helper).map(({ closed }) => closed));
+
+      result = {
+        log: fs.readFileSync(sb.logPath, 'utf8'),
+        straySleeps: Number(fs.readFileSync(straySleepsFile, 'utf8').trim()),
+        sawTerm: fs.existsSync(sawTermFile),
+        helperExitCode: helper.exitCode,
+        helperSignal: helper.signalCode,
+        version: fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8'),
+      };
+    });
+    return result;
+  }
+
+  it('waits for a stray process that exits at 8s without SIGKILL and swaps right after', async () => {
+    const res = await runStrayExitScenario('exit-at-8s');
+    expect(res.sawTerm).toBe(true);
+    expect(res.helperSignal).toBeNull();
+    expect(res.helperExitCode).toBe(0);
+    expect(res.straySleeps).toBe(8);
+    expect(res.log).not.toContain('SIGKILL stragglers just before swap');
+    expect(res.version).toBe('new');
+    expect(res.log).toContain('PROCESS VERIFIED');
+  }, 60_000);
+
+  it('SIGKILLs a stray process only after 20s and still completes the update', async () => {
+    const res = await runStrayExitScenario('never-exits');
+    expect(res.sawTerm).toBe(true);
+    expect(res.helperSignal).toBe('SIGKILL');
+    expect(res.straySleeps).toBe(20);
+    expect(res.log).toContain('SIGKILL stragglers just before swap');
+    expect(res.version).toBe('new');
+    expect(res.log).toContain('PROCESS VERIFIED');
+  }, 60_000);
+
+  it('continues immediately without extra waiting when a stray process exits quickly', async () => {
+    const res = await runStrayExitScenario('exit-immediately');
+    expect(res.sawTerm).toBe(true);
+    expect(res.helperSignal).toBeNull();
+    expect(res.helperExitCode).toBe(0);
+    expect(res.straySleeps).toBeLessThanOrEqual(1);
+    expect(res.log).not.toContain('SIGKILL stragglers just before swap');
+    expect(res.version).toBe('new');
+    expect(res.log).toContain('PROCESS VERIFIED');
+  }, 60_000);
 });

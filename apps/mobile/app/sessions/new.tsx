@@ -8175,12 +8175,11 @@ function NewSessionComposerPalette({
     }
     pendingGoalSkillRef.current = null;
     const isPluginSlash = activePluginEngine !== null;
-    const pluginSlashRemote = isPluginSlash && !!(activePluginEngine.engine as { deviceId?: string }).deviceId;
     const agentKind = isPluginSlash ? ('acp' as const) : draftAgentKind;
     const trimmedWorkingDir = workspaceKind === 'project' ? workingDir.trim() : '';
     const paletteCacheKey = buildComposerPaletteCacheKey(
       selectedDeviceId,
-      pluginSlashRemote ? 'acp:remote' : agentKind,
+      agentKind,
       trimmedWorkingDir,
     );
     return startSlashPaletteLoad({
@@ -8189,7 +8188,7 @@ function NewSessionComposerPalette({
       connect: () => openLink(selectedDeviceId),
       sources: {
         commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(agentKind),
-        skills: pluginSlashRemote ? undefined : () => maker.listAgentSkills(agentKind, {
+        skills: () => maker.listAgentSkills(agentKind, {
           ...(trimmedWorkingDir ? { workingDir: trimmedWorkingDir } : {}),
           forceReload: false,
         }),

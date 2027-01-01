@@ -610,7 +610,7 @@ import {
   type QuietTurnArchiveInput,
 } from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
-import { normalizeWorkingDirForProjectSettings } from '../../shared/workingDir.js';
+import { normalizeWorkingDirForProjectSettings, workingDirEquals } from '../../shared/workingDir.js';
 
 import { applyWithVerifiedModelWindow } from '../../shared/runtimeModelSwitchGate.js';
 import type { DesktopCommandContext } from '../commands/index.js';
@@ -11194,20 +11194,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.SCAN_AT_RESOURCES,
     (event, kind: unknown, params: unknown, source?: unknown) => {
       const remote = isDeviceLinkInvoke();
+      const remoteContext = remote ? getDeviceLinkInvokeContext() : null;
       if (!remote) assertTrustedAppRendererEvent(event);
       const owner = captureDataOwnerBroadcastScope();
       const check = () => {
         if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('OWNER_CHANGED', 'Account changed');
       };
       const ownerId = owner.ownerStamp?.dataOwnerId;
-      const database = remote ? null : getCurrentDbClientSnapshot();
+      const allowManagedWorktree = !remote || (
+        !!remoteContext && !remoteContext.sharedTask && !isScopedPeer(remoteContext.controllerDeviceId)
+      );
+      const database = allowManagedWorktree ? getCurrentDbClientSnapshot() : null;
       const registeredRoots = ownerId && database?.userId === ownerId
         ? withManagedWorktreeAtResourceRoots(listAtResourceProjectRoots, {
           profileDir: app.getPath('userData'),
           ownerId,
           check: () => {
             check();
-            assertTrustedAppRendererEvent(event);
+            if (!remote) assertTrustedAppRendererEvent(event);
             if (getCurrentDbClientSnapshot() !== database) throwIpcError('OWNER_CHANGED', 'Account database changed');
           },
           readSession: async (id) => {
@@ -12400,7 +12404,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     try {
       assertAccess?.();
       const wtMeta = worktreeStore.get(session.id);
-      if (wtMeta?.path) {
+      if (wtMeta?.path && workingDirEquals(wtMeta.path, session.workDir)) {
         const db = getDbClient().drizzle;
         await db
           .update(sessions)

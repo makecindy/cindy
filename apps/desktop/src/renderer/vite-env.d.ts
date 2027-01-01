@@ -8735,7 +8735,7 @@ interface ElectronAPI {
       onReferenceModelPricingChanged: (
         cb: (pricing: import('../shared/regionalMoney').ModelPricingCatalog) => void,
       ) => () => void;
-      /** 用量历史聚合 (首页仪表盘)。wire 形态与 main/usage/usageHistory.ts 的 UsageHistoryPayload 同形。 */
+      /** 用量历史聚合 (首页仪表盘)。wire 形态与 shared/usageHistory.ts 的 UsageHistoryPayload 同形。 */
       getHistory: (opts?: {
         currency?: 'USD' | 'CNY';
         days?: number | 'all';
@@ -8745,7 +8745,7 @@ interface ElectronAPI {
         /** 附带「最耗 token 的任务」数据;只有设置 → 用量历史需要。 */
         includeTasks?: boolean;
         forceRefresh?: boolean;
-      }) => Promise<import('../main/usage/usageHistory').UsageHistoryPayload>;
+      }) => Promise<import('../shared/usageHistory').UsageHistoryPayload>;
       /** 本机订阅套餐容量估算（只读、非敏感）。 */
       getSubscriptionCapacity?: (query: {
         providerId?: string | null;
