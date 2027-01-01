@@ -83,6 +83,8 @@
     "HANDOVER_PENDING": "프로필 인계가 완료되지 않았습니다. 같거나 더 최신 버전의 Cindy 백그라운드 서비스를 시작해 계속하세요. 이전 버전으로 돌아가거나 파일을 직접 삭제하지 마세요.",
     "ROUTINES_WAITING": "일부 동반자의 이전 루틴이 아직 자동화로 전환되지 않아 Cindy가 백그라운드 서비스로 전환하지 않았습니다. 루틴과 데이터는 그대로 남아 있습니다. Cindy를 다시 열어 한 번 더 시도하세요. 이 메시지가 다시 표시되면 아래 동반자 이름을 지원팀에 보내세요.",
     "SWITCH_POSTPONED": "이번에는 백그라운드 서비스로 전환하지 못했습니다. Cindy는 평소처럼 사용할 수 있습니다. 다음에 열 때 다시 시도합니다.",
+    "SWITCH_POSTPONED_UNSENT": "보내지 않은 내용이 있어 이번에는 백그라운드 서비스로 전환하지 않았습니다. 정리한 뒤 Cindy를 다시 열면 다시 시도합니다.",
+    "SWITCH_POSTPONED_BUSY": "진행 중인 작업이 있어 이번에는 백그라운드 서비스로 전환하지 않았습니다. 작업이 끝난 뒤 Cindy를 다시 열면 다시 시도합니다.",
     "ENTRY_REFUSED": "데이터 폴더에 Cindy가 알 수 없는 파일이 있습니다. 데이터를 보호하기 위해 이번에는 열지 않았습니다:",
     "ENTRY_REFUSED_HELP": "이 파일을 사용 중일 수 있는 프로그램을 종료하고, 삭제하지 말고 다른 위치로 옮긴 다음 Cindy를 다시 열어 주세요. 그래도 열리지 않으면 컴퓨터를 다시 시작한 후 시도해 주세요.",
     "ENTRY_LINKED": "데이터 폴더의 이 파일은 다른 위치의 파일과 연결되어 있습니다. 데이터를 보호하기 위해 이번에는 열지 않았습니다:",
@@ -90,7 +92,8 @@
     "WINDOW_DATA_COPY_FAILED": "이전 창 데이터(내장 브라우저 로그인, 화면 설정, 임시 저장, 창 위치 등)를 복사하지 못했습니다. 원래 폴더의 데이터는 그대로 남아 있습니다. 다시 시도하거나 복사하지 않고 Cindy를 열 수 있습니다.",
     "WINDOW_DATA_COPY_RETRY": "다시 시도",
     "WINDOW_DATA_COPY_SKIP": "복사하지 않고 계속",
-    "WINDOW_DATA_COPY_CANCEL": "종료"
+    "WINDOW_DATA_COPY_CANCEL": "종료",
+    "MAC_LOGIN_SESSION_BUSY": "macOS에서 로그아웃 후 다시 로그인했을 때 실행 중인 작업이 있어 이전 백그라운드 서비스를 유지했습니다. 작업 중에 링크, 파일 또는 시스템 창이 열리지 않을 수 있으며, 작업이 끝난 뒤 Cindy를 종료하고 다시 열면 복구됩니다."
   },
   "antigravityVerification": {
     "title": "Google 계정 확인",
@@ -699,6 +702,12 @@
       "progress": "최근 30일 {{used}} / {{limit}}(캐시 제외)",
       "progressUnavailable": "한도 {{limit}} · 사용량 데이터 없음",
       "paused": "이 공유 제공자는 공유자가 설정한 최근 30일 사용량 한도에 도달했습니다. 다른 제공자로 전환하거나 공유자에게 한도 조정을 요청하세요."
+    },
+    "accountPick": {
+      "title": "원격 및 공유에 쓸 계정",
+      "description": "공유나 다른 컴퓨터에서 온 새 작업은 이 방식으로 계정을 선택합니다. 제공자의 컴퓨터에서 스마트 라우팅을 쓰지 않는 작업도 마찬가지입니다.",
+      "saveFailed": "선택 방식을 저장하지 못했습니다. 다시 시도해 주세요.",
+      "unsupported": "제공자의 컴퓨터에서는 아직 여기서 변경하는 기능을 지원하지 않습니다."
     },
     "modelAccess": {
       "title": "원격 호출을 허용할 모델",
@@ -6787,6 +6796,54 @@
             "notReady": "Cindy가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요.",
             "noModel": "사용할 수 있는 모델이 없습니다. 모델 설정을 확인한 후 다시 시도하세요.",
             "failed": "정리를 완료하지 못했습니다. 나중에 다시 시도하세요."
+          },
+          "viewChanges": "변경 내용 보기({{count}}개)",
+          "undo": "되돌리기",
+          "undoing": "되돌리는 중…",
+          "undoneBadge": "되돌림",
+          "loadingChanges": "변경 기록 불러오는 중…",
+          "changesUnavailable": "볼 수 있는 변경 기록이 없습니다",
+          "concurrentActivityReason": "정리 중 이 동반자에 다른 활동이 있어 변경 출처를 구분할 수 없으므로 되돌릴 수 없습니다",
+          "incompleteRecordReason": "일부 변경 내용이 완전히 기록되지 않아 이 동반자의 변경은 실행 취소할 수 없습니다",
+          "fileTooLarge": "파일이 너무 커서 기록되지 않았으며 되돌릴 수 없습니다",
+          "fileUnrecorded": "내용이 기록되지 않아(바이너리, 비 UTF-8, 숨김 파일 또는 심볼릭 링크) 실행 취소할 수 없습니다",
+          "fileStatus": {
+            "added": "추가",
+            "modified": "수정",
+            "deleted": "삭제"
+          },
+          "undoConfirm": {
+            "title": "이 정리를 되돌릴까요?",
+            "description": "각 동반자의 기억과 스킬 파일은 정리 이후 변경된 파일이 없을 때만 함께 복원됩니다. 하나라도 변경된 동반자는 이동된 내용이 손실되지 않도록 전체를 건너뜁니다.",
+            "confirm": "정리 되돌리기",
+            "cancel": "취소"
+          },
+          "undoResult": {
+            "allRestored": "파일 {{restored}}개를 되돌렸습니다",
+            "partial": "파일 {{restored}}개를 되돌리고 {{skipped}}개를 건너뛰었습니다",
+            "noneRestored": "되돌린 파일이 없습니다({{skipped}}개 건너뜀)",
+            "alreadyUndone": "이미 되돌린 정리입니다",
+            "botMissing": "동반자가 삭제되어 되돌릴 수 없습니다",
+            "workspaceMissing": "동반자 프로젝트 폴더가 없거나 이동되어 되돌릴 수 없습니다",
+            "tidyRunning": "정리가 진행 중입니다. 끝난 뒤 다시 시도하세요",
+            "undoRunning": "다른 되돌리기가 진행 중입니다",
+            "notUndoable": "이 정리의 변경 내용은 되돌릴 수 없습니다",
+            "notFound": "이 실행의 변경 기록을 찾을 수 없습니다",
+            "failed": "정리 되돌리기에 실패했습니다"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "정리 이후 수정됨",
+            "missingAfterTidy": "정리 이후 삭제됨",
+            "existsAfterDelete": "삭제 후 다시 생성됨",
+            "symlink": "심볼릭 링크로 건너뜀",
+            "invalidPath": "허용된 폴더 밖의 경로",
+            "tooLarge": "파일이 너무 커서 기록되지 않음",
+            "unrecorded": "원본 내용이 기록되지 않음",
+            "concurrentActivity": "정리 중 동반자 활동이 있었음",
+            "botMissing": "동반자가 삭제됨",
+            "workspaceMissing": "프로젝트 폴더가 없거나 이동됨",
+            "writeFailed": "파일 복원 실패",
+            "rollbackPreserved": "롤백에 실패하여 복원된 파일을 유지했습니다"
           }
         }
       }
@@ -6911,7 +6968,7 @@
         "quota": "제공자에서 잔액과 남은 할당량을 확인하세요."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -7208,32 +7265,42 @@
     "agentResource": {
       "saveFailed": "저장하지 못했습니다. 다시 시도해 주세요.",
       "title": "Agent 리소스 사용량",
-      "description": "Agent의 명령줄 작업이 사용하는 시스템 자원을 제한하여 병렬 테스트나 빌드로 컴퓨터가 느려지는 것을 방지합니다. 기본값은 전속력이며, 로컬 Agent에만 적용되고 원격(SSH) 컴퓨터에는 영향을 주지 않습니다.",
+      "description": "Agent의 명령줄 작업이 사용하는 시스템 자원을 제한하여 병렬 테스트나 빌드로 컴퓨터가 느려지는 것을 방지합니다. 기본값은 자동이며, 로컬 Agent에만 적용되고 원격(SSH) 컴퓨터에는 영향을 주지 않습니다.",
       "preset": "프로필",
       "presets": {
         "full": "전속력",
-        "balanced": "균형",
-        "background": "백그라운드"
+        "balanced": "자동",
+        "background": "저부하"
       },
       "presetHints": {
-        "full": "제한 없음(기본값). Agent가 시스템 자원을 최대로 사용합니다. 다른 프로필에서 전환한 경우, 실행 중인 Agent는 재시작 후에야 완전히 전속력으로 돌아갑니다.",
-        "balanced": "명령 대기열 + 낮은 우선순위 + 툴체인 스레드 상한. Agent는 계속 작동하면서도 전면 앱이 항상 우선됩니다.",
+        "full": "제한 없음. Agent가 시스템 자원을 최대로 사용합니다. 다른 프로필에서 전환한 경우, 실행 중인 Agent는 재시작 후에야 완전히 전속력으로 돌아갑니다.",
+        "balanced": "기본값입니다. 컴퓨터가 여유로울 때는 그대로 실행하고, 느려지거나 메모리가 부족하면 무거운 명령을 새로 시작하는 수를 줄였다가 나아지면 단계적으로 되돌립니다.",
         "background": "최저 우선순위(macOS에서는 효율 코어) + 엄격한 동시 실행 제한. 조용하고 쾌적하지만 Agent는 눈에 띄게 느려집니다.",
         "custom": "사용자 지정 조합입니다. 아래 항목을 직접 조정할 수 있습니다."
       },
       "maxConcurrent": "동시 실행 명령 상한",
-      "maxConcurrentHint": "Claude Code 엔진이 동시에 실행할 수 있는 명령 수의 상한이며, 초과분은 대기열에서 기다립니다. 0은 무제한입니다. Codex 명령은 자체 샌드박스에서 실행되어 이 상한의 적용을 받지 않으며, 우선순위와 스레드 상한으로 보완됩니다.",
+      "maxConcurrentHint": "이 컴퓨터의 모든 작업이 함께 사용합니다. 테스트, 빌드 같은 무거운 명령은 백그라운드 명령을 포함해 상한에 도달하면 대기열에서 기다립니다. 0은 무제한입니다. Pi와 플러그인 엔진은 대기열을 거치지 않고 우선순위와 스레드 상한이 적용됩니다.",
       "priority": "프로세스 우선순위",
-      "priorityHint": "낮추면 Agent는 유휴 자원만 사용하고 전면 앱이 우선됩니다. 낮추기는 실행 중인 Agent에도 약 15초 이내에 적용되며, 보통으로 되돌리면 새로 시작된 Agent에만 적용됩니다.",
+      "priorityHint": "낮추면 Agent와 Agent가 시작한 명령이 자원을 양보해 전면 앱이 우선됩니다. 실행 중인 명령에도 약 15초 이내에 적용됩니다. Mac에서 ‘낮음’은 컴퓨터가 느려질 때만 작동하며 되돌리면 바로 회복됩니다. 다른 시스템에서는 일부 Agent가 다시 시작된 뒤 완전히 회복됩니다.",
       "priorityOptions": {
         "normal": "보통",
         "low": "낮음",
         "lowest": "최저"
       },
       "capThreads": "툴체인 병렬 처리 제한",
-      "capThreadsHint": "VITEST_MAX_FORKS, MAKEFLAGS 등의 환경 변수를 주입하여 단일 테스트나 빌드 명령이 모든 CPU 코어를 점유하지 않도록 합니다. 새로 시작된 Agent에만 적용되며, 직접 설정한 동일한 변수는 덮어쓰지 않습니다.",
+      "capThreadsHint": "CARGO_BUILD_JOBS, GOMAXPROCS 등의 환경 변수를 주입하여 단일 테스트나 빌드 명령이 모든 CPU 코어를 점유하지 않도록 합니다. 새로 시작된 Agent에만 적용되며, 직접 설정한 동일한 변수는 덮어쓰지 않습니다.",
       "delegationDepth": "위임 깊이 상한",
-      "delegationDepthHint": "소스 체인을 따라 중첩된 작업 위임의 최대 단계입니다. 기본값은 4이며, 0으로 설정하면 깊이 검사를 비활성화합니다(동시성 및 빈도 제한은 계속 적용됩니다). 변경 사항은 즉시 적용됩니다."
+      "delegationDepthHint": "소스 체인을 따라 중첩된 작업 위임의 최대 단계입니다. 기본값은 4이며, 0으로 설정하면 깊이 검사를 비활성화합니다(동시성 및 빈도 제한은 계속 적용됩니다). 변경 사항은 즉시 적용됩니다.",
+      "powerSaving": "전력이 부족하면 자동으로 절전",
+      "powerSavingHint": "Mac에서 배터리가 20%까지 떨어지거나, 전원을 연결해도 계속 줄거나, 저전력 모드가 켜져 있으면 무거운 명령을 최대 2개만 동시에 실행하고 Agent를 최저 우선순위로 낮춥니다. 설정은 바뀌지 않으며 전력이 회복되면 원래대로 돌아갑니다.",
+      "powerNotice": {
+        "lowBattery": "배터리가 부족해 Agent 속도를 늦췄습니다.",
+        "losingCharge": "충전이 소모를 따라가지 못해 Agent 속도를 늦췄습니다.",
+        "lowPowerMode": "저전력 모드가 켜져 있어 Agent 속도를 늦췄습니다.",
+        "resume": "원래 속도로 되돌리기",
+        "dismiss": "닫기",
+        "resumeFailed": "원래 속도로 되돌리지 못했습니다. 다시 시도하세요."
+      }
     },
     "piPackages": {
       "title": "Pi 확장",
@@ -9545,7 +9612,8 @@
           "hintProjectUnavailable": "프로젝트 및 모델에서 '{{project}}'에 설정한 모델을 지금 사용할 수 없습니다. 그곳에서 다시 고르거나 여기서 이 그룹에 쓸 모델을 고르세요.",
           "hintFixed": "이 그룹에 모델을 따로 설정했습니다. 모델을 따로 바꾸지 않은 작업은 다음 메시지부터 바뀌고, 새 작업은 이 모델을 사용합니다.",
           "followDefault": "「새 대화 설정」 따르기",
-          "followProject": "프로젝트 「{{project}}」 따르기"
+          "followProject": "프로젝트 「{{project}}」 따르기",
+          "followCompanion": "동반자 따르기"
         },
         "permission": {
           "label": "권한",
@@ -9605,14 +9673,44 @@
           "resume": "다시 시작",
           "chip": "멤버도 질문 가능",
           "pausedChip": "멤버 일시 중지",
-          "resumeFailed": "다시 시작하지 못했습니다. 나중에 다시 시도하세요."
+          "resumeFailed": "다시 시작하지 못했습니다. 나중에 다시 시도하세요.",
+          "enabledHint": "켜면 다른 그룹 멤버가 봇을 @멘션할 때도 이 그룹의 프로젝트와 모델로 답변합니다.",
+          "allChip": "멤버도 같은 권한",
+          "permission": {
+            "label": "멤버 권한",
+            "default": {
+              "title": "최대 자동 리뷰로 실행",
+              "hint": "멤버의 요청은 본인의 승인으로 간주되지 않으며, 외부 작업이나 민감한 변경은 먼저 확인을 요청합니다. 본인 질문은 이 그룹의 권한을 따릅니다."
+            },
+            "all": {
+              "title": "모든 멤버가 이 그룹의 권한으로 실행(나와 동일)",
+              "hint": "멤버의 요청을 이 그룹의 권한으로 직접 실행합니다. 개인 메모리 수정과 다른 작업 제어는 계속 보호됩니다."
+            },
+            "allConfirm": {
+              "title": "“{{name}}”의 모든 멤버에게 이 그룹의 권한을 허용할까요?",
+              "description": "자동 리뷰 제한이 해제되고 멤버 요청이 현재 그룹 권한({{mode}})으로 실행됩니다. 나중에 이 그룹을 “전체 접근”으로 바꾸면 멤버에게도 동일하게 적용됩니다. 개인 메모리 수정과 다른 작업 제어는 계속 보호됩니다.",
+              "bypassTitle": "“{{name}}”의 모든 멤버에게 전체 접근을 허용할까요?",
+              "bypassDescription": "이 그룹은 현재 “전체 접근” 상태입니다. 허용하면 그룹의 누구나 @멘션만으로 확인 없이 이 컴퓨터의 파일을 읽고 쓰거나 명령을 실행할 수 있으며, 그룹 대화 내용이 동작을 유도할 수 있습니다. 개인 메모리 수정과 다른 작업 제어는 계속 보호됩니다. 완전히 신뢰하는 그룹에서만 켜세요.",
+              "confirm": "허용",
+              "cancel": "취소"
+            },
+            "allBypassWarning": "현재 “전체 접근” 상태입니다. 그룹의 누구나 @멘션하면 확인 없이 파일을 읽고 쓰거나 명령을 실행할 수 있습니다."
+          }
         },
         "statusCustom": "개별 설정",
         "shownHint": "{{total}}개 중 {{shown}}개 표시. 이름을 입력해 거를 수 있습니다.",
-        "fieldsNote": "프로젝트, 모델, 권한 변경은 이 그룹에서 다음 새 작업을 시작할 때 적용되며 진행 중인 작업은 옮겨지지 않습니다.",
+        "fieldsNote": "모델과 권한 변경은 다음 메시지부터 적용됩니다. 프로젝트 변경은 다음 작업이 시작될 때 적용되며 진행 중인 작업은 이동하지 않습니다.",
         "dm": {
           "name": "DM",
           "kind": "모든 DM"
+        },
+        "dmNote": "모델과 권한 변경은 다음 메시지부터 적용됩니다.",
+        "groupActivation": {
+          "label": "응답 조건",
+          "hint": "“모든 메시지”는 그룹의 모든 메시지를 확인하므로 모델 호출이 늘어납니다.",
+          "mention": "@멘션 시에만",
+          "always": "모든 메시지",
+          "alwaysChip": "모든 메시지"
         }
       },
       "companionBots": {
@@ -9626,7 +9724,8 @@
         "chats": "그룹과 DM",
         "chatsHint": "행을 열면 그 채팅만의 프로젝트, 모델, 권한을 정할 수 있습니다. 정하지 않은 항목은 위의 기본값을 따릅니다.",
         "more": "추가 설정",
-        "connection": "연결"
+        "connection": "연결",
+        "chatsHintCompanion": "행을 열어 프로젝트, 모델, 권한을 개별 설정할 수 있습니다. 설정하지 않은 항목은 동반자 기본값을 따릅니다."
       },
       "bots": {
         "title": "봇",
@@ -10127,6 +10226,10 @@
         "right-tab-next": {
           "label": "다음 오른쪽 사이드바 탭",
           "description": "오른쪽 사이드바의 다음 탭으로 전환합니다"
+        },
+        "reopen-closed-tab": {
+          "label": "닫은 탭 다시 열기",
+          "description": "오른쪽 사이드바에서 마지막으로 닫은 탭을 다시 엽니다"
         },
         "find-in-page": {
           "label": "페이지 내 찾기",
@@ -13660,8 +13763,7 @@
           "action": "최근에 더 새로운 버전의 Cindy를 사용했다면 먼저 이 컴퓨터의 Cindy를 최신 버전으로 업데이트하고 Cindy 백그라운드 서비스를 다시 시작한 후 Cindy를 다시 여세요. 그렇지 않다면 cindy-host status를 실행해 원인을 확인하세요."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Cindy 백그라운드 서비스가 시작하는 동안 로그인 서비스에 연결하지 못했습니다.",
-          "action": "네트워크를 확인하고 Cindy 백그라운드 서비스를 다시 시작한 후 Cindy를 다시 여세요."
+          "body": "로그인 서비스에 연결할 수 없습니다. 네트워크를 확인하세요."
         },
         "HOST_START_FAILED": {
           "body": "Cindy 백그라운드 서비스를 시작하는 중에 오류가 발생했습니다.",
@@ -19688,6 +19790,10 @@
       "inputNotSupported": "이 컴퓨터는 이 작업에 이런 유형의 메시지를 보내는 기능을 지원하지 않습니다.",
       "taskClearedBeforeSend": "작업이 비워졌거나 비워지는 중입니다. 메시지는 이 기기에 저장되어 있습니다.",
       "pluginEngineLeadOnly": "상대 컴퓨터는 이 플러그인 엔진 작업의 메시지를 Lead의 컴퓨터에서만 받습니다.",
+      "attachmentMissingNamed": "첨부 파일 ‘{{name}}’을(를) 찾을 수 없습니다. 이동되었거나 삭제되었을 수 있습니다. 원래 위치에 되돌린 뒤 다시 시도하세요.",
+      "attachmentMissingList": "다음 첨부 파일을 찾을 수 없습니다: {{names}}. 이동되었거나 삭제되었을 수 있습니다. 원래 위치에 되돌린 뒤 다시 시도하세요.",
+      "attachmentMissingUnnamed": "첨부 파일을 찾을 수 없습니다. 이동되었거나 삭제되었을 수 있습니다. 원래 위치에 되돌린 뒤 다시 시도하세요.",
+      "attachmentMissingMayHaveArrived": "컴퓨터가 이미 이 메시지를 받았을 수 있습니다. 다시 시도하면 수신 여부부터 확인합니다.",
       "invalidInput": "내용이 올바르지 않아 컴퓨터에서 메시지를 거부했습니다.",
       "maintenanceRetry": "호스트가 유지보수를 준비하고 있습니다. 초안은 보관되었습니다. 잠시 후 다시 시도해 주세요.",
       "profileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
@@ -20007,7 +20113,17 @@
       "ruleSeparator": ", ",
       "submitting": "확인을 제출하는 중…",
       "submissionFailed": "확인 결과를 받지 못했습니다. 연결을 확인하고 확인 창이 남아 있으면 다시 클릭하세요.",
-      "requestEnded": "이 권한 요청은 종료되었거나 이미 처리되었습니다. 최신 상태를 확인하세요."
+      "requestEnded": "이 권한 요청은 종료되었거나 이미 처리되었습니다. 최신 상태를 확인하세요.",
+      "attachmentTargetLabel": "보낼 곳",
+      "attachmentExternalBadge": "외부 그룹",
+      "attachmentExternalHint": "외부 그룹 채팅입니다. 보낸 파일은 취소할 수 없으니 대상과 첨부 파일을 확인하세요.",
+      "attachmentTopicLabel": "스레드:",
+      "attachmentFilesHeaderOne": "첨부 파일 · 총 1개",
+      "attachmentFilesHeader": "첨부 파일 · 총 {{count}}개",
+      "attachmentTotalSize": "합계 {{size}}",
+      "attachmentMoreFilesOne": "1개 더 보기",
+      "attachmentMoreFiles": "{{count}}개 더 보기",
+      "attachmentMessageNote": "메시지: {{text}}"
     },
     "deviceSwitcher": {
       "label": "기기",
@@ -20999,8 +21115,8 @@
       "piContextWindowBudget": "도구 결과를 줄인 뒤 로컬에서 추정한 입력은 약 {{estimatedInput, number}}토큰입니다. 입력에는 최대 {{availableInput, number}}토큰을 사용할 수 있습니다(전체 {{contextWindow, number}}토큰 중 {{outputReserve, number}}토큰은 출력용). 이번 요청은 모델에 전송하지 않았습니다. 컨텍스트를 압축한 후 다시 시도하거나 입력을 줄여 새 작업을 시작하세요.",
       "piOllamaContextNearLimit": "컨텍스트가 한도에 가까워졌을 수 있어 로컬 모델이 템플릿 오류를 반환했습니다. 컨텍스트를 압축한 후 다시 시도하거나 한 번의 도구 출력을 줄이고, 필요하면 새 작업을 만들어 계속하는 데 필요한 정보를 입력하세요.",
       "attachmentAccessDeniedTitle": "Cindy가 원본 첨부 파일을 읽을 수 없어 메시지가 전송되지 않았습니다.",
-      "attachmentSourceUnavailableNamed": "첨부 파일 ‘{{name}}’을(를) 더 이상 사용할 수 없습니다",
-      "attachmentSourceUnavailable": "더 이상 사용할 수 없는 첨부 파일이 있습니다",
+      "attachmentSourceUnavailableNamed": "첨부 파일 ‘{{name}}’을(를) 찾을 수 없습니다",
+      "attachmentSourceUnavailable": "찾을 수 없는 첨부 파일이 있습니다",
       "attachmentSourceUnavailableRecovery": "첨부 파일을 제거하거나 다시 추가한 뒤 메시지를 보내세요.",
       "workdirMissing": "이 작업의 작업 디렉터리가 더 이상 존재하지 않아 메시지를 보내지 못했습니다.",
       "checkoutMissingObject": "Git에서 체크아웃에 필요한 객체를 읽을 수 없습니다. 누락된 객체를 로컬 저장소로 가져온 후 다시 시도하세요.",
@@ -23875,6 +23991,12 @@
           "truncatedNotice": "전체 {{totalRows}}행 {{totalCols}}열 중 처음 {{shownRows}}행 {{shownCols}}열만 표시합니다",
           "truncatedRowsNotice": "전체 {{totalRows}}행 중 처음 {{shownRows}}행만 표시합니다",
           "truncatedColsNotice": "전체 {{totalCols}}열 중 처음 {{shownCols}}열만 표시합니다"
+        },
+        "docx": {
+          "loading": "문서 미리보기를 불러오는 중…",
+          "empty": "이 문서는 비어 있습니다",
+          "truncatedNotice": "문서가 커서 미리보기가 일부만 표시됩니다. 전체 내용은 시스템 앱에서 열어 확인하세요",
+          "numberingIncompleteNotice": "일부 목록 번호를 정확히 복원하지 못해 자동으로 다시 번호를 매기지 않았습니다"
         },
         "outline": {
           "title": "개요",
@@ -27304,6 +27426,10 @@
     "export": {
       "title": "작업 내보내기",
       "sensitiveWarning": "전체 채팅 기록과 도구 출력이 포함되며 민감한 정보가 있을 수 있습니다. 신뢰하는 사람에게만 공유하세요.",
+      "formatLabel": "내보내기 형식",
+      "formatBundle": "작업 패키지",
+      "formatMarkdown": "Markdown 텍스트",
+      "markdownHint": "사용자와 AI의 텍스트만 포함하며 도구 기록, 추론 과정, 이미지 파일은 포함하지 않습니다.",
       "encryptLabel": "비밀번호로 내보내기 파일 암호화",
       "passwordPlaceholder": "비밀번호(4자 이상)",
       "passwordConfirmPlaceholder": "비밀번호 다시 입력",
@@ -27319,6 +27445,7 @@
       "doneFull": "내보냈습니다. 받는 사람이 대화를 그대로 이어갈 수 있습니다.",
       "donePartial": "내보냈습니다. 일부 기록 트랜스크립트가 누락되었습니다(이어가기는 가능합니다).",
       "doneDbOnly": "채팅 기록만 내보냈습니다(받는 사람이 원활하게 이어갈 수 없습니다).",
+      "doneMarkdown": "Markdown으로 내보냈습니다",
       "failed": "내보내기 실패"
     },
     "error": {
@@ -29126,6 +29253,9 @@
     "playVideo": "동영상 재생",
     "openVideoSource": "원본 동영상 열기",
     "calculationUnavailable": "이 값을 계산할 수 없습니다.",
+    "viewSource": "이 블록의 원문 보기",
+    "copySource": "원문 복사",
+    "copySourceFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요.",
     "incomplete": "일부 내용을 표시하지 못했습니다.",
     "run": "실행",
     "callDone": "제출됨",
@@ -30225,8 +30355,18 @@
       "refused": "모델이 요청을 거부했습니다",
       "location": "이 작업에서는 이 위치를 사용할 수 없습니다"
     },
-    "cooldownKind": {"connection": "연결 실패", "billing": "결제 실패", "model": "모델 실패", "device": "기기 실패"},
-    "cooldownScope": {"device": "기기 범위", "provider": "제공자 범위", "account": "계정 범위", "model": "모델 범위"},
+    "cooldownKind": {
+      "connection": "연결 실패",
+      "billing": "결제 실패",
+      "model": "모델 실패",
+      "device": "기기 실패"
+    },
+    "cooldownScope": {
+      "device": "기기 범위",
+      "provider": "제공자 범위",
+      "account": "계정 범위",
+      "model": "모델 범위"
+    },
     "why": {
       "cooldownUntil": "최근 실패로 일시적으로 건너뛰었습니다. 대기 시간은 작업 간 공유되며 선택 시 다시 시도까지 약 {{seconds}}초 남았습니다.",
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",

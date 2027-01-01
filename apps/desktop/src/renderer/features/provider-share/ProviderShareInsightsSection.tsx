@@ -13,6 +13,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
   ProviderShareInsights,
@@ -165,14 +166,14 @@ function InsightsView({
       if (document.visibilityState !== 'hidden') void load();
     };
     document.addEventListener('visibilitychange', visibility);
-    const timer = window.setInterval(() => {
+    const stopRefreshing = startUnlockedInterval(() => {
       void load();
     }, 15_000);
     return () => {
       alive = false;
       generation.current++;
       off();
-      window.clearInterval(timer);
+      stopRefreshing();
       document.removeEventListener('visibilitychange', visibility);
     };
   }, [available, expanded, identity, owner, share.shareId]);

@@ -23,6 +23,7 @@ export function openRebootWitness(target: string): RebootWitnessStore & { close(
     checkIdentity();
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL');
     db.exec('CREATE TABLE IF NOT EXISTS reboot(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, machine TEXT NOT NULL, boot TEXT NOT NULL, fingerprint TEXT NOT NULL)');
+    db.exec('CREATE TABLE IF NOT EXISTS opened(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT, machine TEXT, boot TEXT)');
     return {
       read() {
         checkIdentity();
@@ -38,9 +39,23 @@ export function openRebootWitness(target: string): RebootWitnessStore & { close(
         db.prepare('INSERT OR REPLACE INTO reboot(id,scope,machine,boot,fingerprint) VALUES(1,?,?,?,?)').run(record.scope, record.machine, record.boot, record.fingerprint);
         checkIdentity();
       },
-      consume() {
+      opened() {
         checkIdentity();
-        db.exec('DELETE FROM reboot WHERE id=1');
+        const row = db.prepare('SELECT scope,machine,boot FROM opened WHERE id=1').get();
+        return row && typeof row.scope === 'string' && typeof row.machine === 'string' && isBootIdentity(row.boot)
+          ? { scope: row.scope, machine: row.machine, boot: row.boot } : null;
+      },
+      consume(opened) {
+        checkIdentity();
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          db.exec('DELETE FROM reboot WHERE id=1');
+          db.prepare('INSERT OR REPLACE INTO opened VALUES(1,?,?,?)').run(opened.scope, opened.machine, opened.boot);
+          db.exec('COMMIT');
+        } catch (error) {
+          if (db.isTransaction) db.exec('ROLLBACK');
+          throw error;
+        }
         checkIdentity();
       },
       close() { db.close(); },

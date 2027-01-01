@@ -3612,6 +3612,7 @@ export class AcpSession {
     this.autoReviewActionContext.advance(
       typeof content !== 'string'
       && sameAutoReviewAuthority(this.currentAutoReviewAuthority, nextAuthority),
+      newUserInput,
     );
     if (newUserInput) this.autoReviewAgentText.beginUserInput();
     this.currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
@@ -3674,6 +3675,7 @@ export class AcpSession {
     opts?: {
       hostAutoApprove?: boolean;
       hostShortcutOnly?: boolean;
+      confirmEachCall?: boolean;
       toolDescription?: string;
     },
   ): Promise<AutoReviewDecision> {
@@ -3700,6 +3702,7 @@ export class AcpSession {
       userIntent: this.currentAutoReviewIntent,
       precedingBlockedActions: this.autoReviewActionContext.precedingBlockedActions,
       ...(agentContext ? { agentContext } : {}),
+      ...(opts?.confirmEachCall ? { confirmEachCall: true as const } : {}),
       ...(this.currentAutoReviewAuthority ? { authorizationContext: this.currentAutoReviewAuthority } : {}),
       action,
       workspaceRoots: this.autoReviewWorkspaceRoots(primaryRoot),
@@ -3983,6 +3986,13 @@ export class AcpSession {
       registerAcceptedToolCall();
       return selected(finalOption);
     };
+    const shellInput = toolCall.kind === 'execute' && !mcpTarget ? asRecord(toolCall.rawInput) : undefined;
+    if (shellInput && [shellInput.command, shellInput.CommandLine].some(
+      command => typeof command === 'string' && isShellDesktopInputCommand(command),
+    )) {
+      this.reportPermissionDenial({ source: 'system', cause: 'shell-desktop-input', logLevel: 'info' });
+      return rejectDecision(formatPermissionDenial('system', SHELL_DESKTOP_INPUT_DENIAL_REASON));
+    }
     if (this.reviewMode) {
       const allowed = await isAcpReviewToolCallAllowed(toolCall, this.cwd, this.reviewReadGrants);
       if (signal.aborted || this.closing || cancellationRequested(this.turn)) return { outcome: 'cancelled' };
@@ -3997,11 +4007,6 @@ export class AcpSession {
       if (!allowOnce) return rejectMissingAllowOption();
       registerAcceptedToolCall();
       return selected(allowOnce);
-    }
-    const shellCommand = toolCall.kind === 'execute' && !mcpTarget ? asRecord(toolCall.rawInput)?.command : undefined;
-    if (typeof shellCommand === 'string' && isShellDesktopInputCommand(shellCommand)) {
-      this.reportPermissionDenial({ source: 'system', cause: 'shell-desktop-input', logLevel: 'info' });
-      return rejectDecision(formatPermissionDenial('system', SHELL_DESKTOP_INPUT_DENIAL_REASON));
     }
     if (this.permissionMode === 'bypassPermissions') {
       return allowDecision();
@@ -4160,6 +4165,7 @@ export class AcpSession {
         return this.reviewAutoAction(actionToReview, {
           hostAutoApprove,
           hostShortcutOnly: !inAutoReview,
+          confirmEachCall: turnPolicyForcePrompt || nonOwnerImAction || mcpPolicy === 'prompt-each-time',
           toolDescription: toolCall.title,
         });
       };

@@ -81,6 +81,8 @@ class FakeWs implements WsLike {
   bufferedAmount = 0;
   closed: { code?: number; reason?: string } | null = null;
   terminated = false;
+  prepareRedial?: (deviceId: string) => (() => void) | undefined;
+  setControllerRedialHandler(prepare: (deviceId: string) => (() => void) | undefined): void { this.prepareRedial = prepare; }
   private handlers = new Map<string, Handler[]>();
 
   send(data: string): void {
@@ -3607,6 +3609,145 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
+  describe.each([false, true])('confirmed peer redial, restarted=%s', restarted => it.each([
+    'idle', 'page', 'list', 'writing', 'mixed', 'subscription', 'status', 'queued', 'custom',
+    'missing stream', 'result during recovery', 'ack during recovery',
+    'direct', 'newer link', 'closed', 'denied', 'stale', 'inbound', 'close after', 'deny after', 'write after',
+  ] as const)('isolates a confirmed peer redial from other links and pending writes (%s)', async mode => {
+    let permitted = true;
+    const h = makeHarness({ reliablePeerTransport: () => true, transportAllowed: () => permitted,
+      timing: { pingIntervalMs: 60_000, requestTimeoutMs: 60_000 } });
+    const reset = vi.fn();
+    h.client.onPeerTransportReset(reset);
+    h.client.start();
+    try {
+      await tick();
+      const socket = h.current();
+      socket.ack();
+      const openPeer = async (stream = 'remote-stream') => {
+        const opening = h.client.openLink('dev-b', { controllerName: 'Mobile', protocolVersion: 1, appVersion: '1' });
+        const frame = socket.sent.filter(env => env.kind === 'link-open').at(-1)!;
+        socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: frame.id, src: 'dev-b', payload: {
+          appVersion: 'desktop', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          transportStreamId: mode === 'missing stream' && (!restarted || stream === 'restarted-stream') ? undefined : stream,
+          transportBaseSeq: 1,
+        } });
+        await opening;
+      };
+      if (mode === 'inbound') await establishInboundReliableLink(h, 'remote-stream');
+      else await openPeer();
+      const read = mode === 'list' ? 'local-db:sessions:list' : mode === 'subscription' ? 'device-link:subscribe'
+        : mode === 'status' ? 'local-db:sessions:get' : mode === 'page' || mode === 'mixed' ? 'local-db:messages:view' : undefined;
+      if (read) {
+        void h.client.invoke('dev-b', { channel: read, args: ['current', { limit: 50 }] }).catch(() => {});
+        await tick();
+        expect(h.client.hasPendingRequestsTo('dev-b')).toBe(true);
+      }
+      const channel = mode === 'custom' ? 'custom:mutate' : 'maker:send-message';
+      let release: (() => void) | undefined;
+      const barrier = mode === 'queued' ? new Promise<void>(resolve => { release = resolve; }) : undefined;
+      const write = () => h.client.invoke('dev-b', { channel, args: ['current', 'hi'] }, undefined,
+        barrier ? { preSendAsync: () => barrier } : undefined).catch((err: unknown) => err);
+      let result: ReturnType<typeof write> | undefined;
+      if (mode === 'writing' || mode === 'mixed' || mode === 'custom' || mode === 'queued'
+        || mode === 'missing stream' || mode === 'result during recovery' || mode === 'ack during recovery') {
+        result = write();
+        await tick();
+        if (mode !== 'queued') expect(h.client.hasPendingRequestsTo('dev-b')).toBe(true);
+      }
+      if (mode === 'closed') h.client.closeLink('dev-b', 'user');
+      if (mode === 'denied') permitted = false;
+      if (mode === 'stale') h.client.stop();
+      expect(socket.prepareRedial?.('dev-other')).toBeUndefined();
+      const recover = socket.prepareRedial?.('dev-b');
+      if (mode.endsWith('after') || mode === 'direct' || mode === 'newer link') expect(recover).toBeTypeOf('function');
+      if (mode === 'close after') h.client.closeLink('dev-b', 'user');
+      if (mode === 'deny after') permitted = false;
+      if (mode === 'direct') {
+        h.client.attachDirectPath('dev-b', { send: () => {}, close: () => {} });
+        expect(h.client.getPeerPath('dev-b')).toBe('direct');
+      }
+      if (mode === 'newer link') await openPeer();
+      if (mode === 'write after') {
+        result = write();
+        await tick();
+      }
+      const sent = socket.sent.length;
+      const invokes = (from: number) => socket.sent.slice(from).filter(e => e.kind === 'invoke' && e.dst === 'dev-b')
+        .map(e => {
+          const p = parseTransportPayload(e.payload)!;
+          return { id: e.id, stream: p.meta.streamId, seq: p.meta.seq, body: JSON.parse(p.data) };
+        });
+      const written = invokes(0).find(e => e.body.channel === channel);
+      if (result) expect(!!written).toBe(mode !== 'queued');
+      recover?.();
+      const allowed = mode === 'idle' || !!read || !!result;
+      expect(reset).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      if (allowed) expect(reset).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'dev-b', reason: 'peer-redial' }));
+      expect(socket.sent.length).toBe(sent);
+      if (allowed) {
+        expect(h.client.needsLinkRecovery('dev-b')).toBe(true);
+        let settled = false;
+        void result?.then(() => { settled = true; });
+        (h.client as unknown as { retryPending(dst: string, opts: { ignoreInterval: boolean }): void })
+          .retryPending('dev-b', { ignoreInterval: true });
+        await tick();
+        if (written) expect(invokes(sent).some(e => e.seq === written.seq)).toBe(false);
+        expect(settled).toBe(false);
+        const answer = (stream: string) => encodeReliableFrames({
+          v: PROTOCOL_VERSION, kind: 'invoke-result', id: written!.id, src: 'dev-b', payload: { ok: true, result: 'accepted' },
+        }, stream, 1).forEach(frame => socket.push(frame));
+        if (mode === 'result during recovery') {
+          answer('remote-stream');
+          await expect(result).resolves.toMatchObject({ ok: true, result: 'accepted' });
+        }
+        if (mode === 'ack during recovery') {
+          socket.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
+            channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: written!.stream, ackSeq: written!.seq },
+          } });
+          expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(0);
+        }
+        const nextStream = restarted ? 'restarted-stream' : 'remote-stream';
+        await openPeer(nextStream);
+        const unknown = restarted || mode === 'missing stream';
+        if (written && unknown && mode !== 'result during recovery' && mode !== 'ack during recovery') {
+          expect(invokes(sent).some(e => e.body.channel === channel)).toBe(false);
+          await expect(result).resolves.toMatchObject({ code: 'DEVICE_OFFLINE', inFlight: true });
+        }
+        release?.();
+        await tick();
+        const resumed = invokes(sent);
+        if (mode === 'result during recovery' || mode === 'ack during recovery') {
+          expect(resumed.some(e => e.body.channel === channel)).toBe(false);
+          if (mode === 'ack during recovery') {
+            expect(settled).toBe(false);
+            answer(nextStream);
+          }
+          await expect(result).resolves.toMatchObject({ ok: true, result: 'accepted' });
+        } else if (written && !unknown) {
+          expect(settled).toBe(false);
+          expect(resumed.filter(e => e.seq === written.seq)).toEqual([written]);
+          answer(nextStream);
+          await expect(result).resolves.toMatchObject({ ok: true, result: 'accepted' });
+        } else if (written) {
+          const replacements = resumed.filter(e => e.seq === written.seq);
+          if (read) {
+            expect(replacements).toHaveLength(1);
+            expect(isTransportSkipPayload(replacements[0]!.body)).toBe(true);
+          } else {
+            expect(replacements).toHaveLength(0);
+            expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(0);
+          }
+          expect(invokes(0).filter(e => e.body.channel === channel)).toHaveLength(1);
+        }
+        if (read) expect(resumed.some(e => e.body.channel === read)).toBe(true);
+        if (mode === 'queued') expect(invokes(0).filter(e => e.body.channel === channel)).toHaveLength(1);
+        expect(h.client.needsLinkRecovery('dev-b')).toBe(false);
+      }
+      expect(h.sockets).toHaveLength(1);
+    } finally { h.client.stop(); }
+  }));
+
   it.each(['isolate-peer', 'isolate-outbound'] as const)('%s:出站 peer ACK 超时只复位该 peer,旧 Desktop 可用既有 link-open 恢复且邻居零感知', async (peerFailurePolicy) => {
     const h = makeHarness({
       peerFailurePolicy,
@@ -3619,7 +3760,7 @@ describe('DeviceLinkClient', () => {
     });
     const resets: Array<{
       deviceId: string;
-      reason: 'ack-timeout';
+      reason: 'ack-timeout' | 'peer-redial';
       connectionEpoch: number;
       linkGeneration: number;
       seq: number;
@@ -9469,6 +9610,167 @@ describe('DeviceLinkClient', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  describe('休眠期间的短暂唤醒', () => {
+    let clockOffset = 0;
+    const sleepFor = (ms: number) => { clockOffset += ms; };
+    const suspended = async (requiresSustainedWake?: () => Promise<boolean>) => {
+      vi.useFakeTimers();
+      clockOffset = 0;
+      const now = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => now() + clockOffset);
+      const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10, pingIntervalMs: 24 * 60 * 60_000 } });
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      h.client.suspendConnectionsForSystemSleep('system-suspend', undefined, requiresSustainedWake);
+      return { ...h, held: h.sockets.length };
+    };
+    const cleanup = (h: { client: DeviceLinkClient }) => {
+      h.client.stop();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    };
+
+    it.each([
+      ['没有提供判断', undefined],
+      ['网络唤醒开着', async () => false],
+      ['读取失败', async () => { throw new Error('unavailable'); }],
+      ['读取函数同步抛错', () => { throw new Error('unavailable'); }],
+    ])('%s时与固定等待的上线时间相同', async (_name, requiresSustainedWake) => {
+      const awake = await suspended(requiresSustainedWake);
+      try {
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+        expect(awake.sockets.length).toBe(awake.held);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(awake.sockets.length).toBe(awake.held + 1);
+      } finally { cleanup(awake); }
+      const slept = await suspended(requiresSustainedWake);
+      try {
+        await vi.advanceTimersByTimeAsync(55_000);
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(slept.sockets.length).toBe(slept.held + 1);
+      } finally { cleanup(slept); }
+    });
+
+    it('网络唤醒关着时短暂唤醒不上线，连续清醒满保持期才上线', async () => {
+      const read = vi.fn(async () => true);
+      const h = await suspended(read);
+      try {
+        await vi.advanceTimersByTimeAsync(30_000);
+        for (let i = 0; i < 6; i++) {
+          sleepFor(16 * 60_000);
+          await vi.advanceTimersByTimeAsync(45_000);
+          expect(read).toHaveBeenCalledTimes(i + 1);
+        }
+        expect(h.sockets.length).toBe(h.held);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 45_000 + 5_000);
+        expect(h.sockets.length).toBe(h.held + 1);
+        h.current().ack();
+        sleepFor(16 * 60_000);
+        vi.setSystemTime(Date.now() + 60 * 60_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
+        expect(h.client.getStatus()).toBe('online');
+        expect(h.sockets.length).toBe(h.held + 1);
+      } finally { cleanup(h); }
+    });
+
+    it('一直没有睡着时不受网络唤醒设置影响，修改系统时间不算睡过', async () => {
+      const read = vi.fn(async () => true);
+      const h = await suspended(read);
+      try {
+        await vi.advanceTimersByTimeAsync(30_000);
+        vi.setSystemTime(Date.now() + 60 * 60_000);
+        await vi.advanceTimersByTimeAsync(10_000);
+        vi.setSystemTime(Date.now() - 2 * 60 * 60_000);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(h.sockets.length).toBe(h.held + 1);
+        expect(read).not.toHaveBeenCalled();
+      } finally { cleanup(h); }
+    });
+
+    it('等待中接上电源后，下一次醒来重新读取并立即上线', async () => {
+      const read = vi.fn(async () => true);
+      const h = await suspended(read);
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(h.sockets.length).toBe(h.held);
+        read.mockResolvedValue(false);
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(h.sockets.length).toBe(h.held + 1);
+      } finally { cleanup(h); }
+    });
+
+    it.each([8_000, 16 * 60_000])('读取期间又睡着 %i 毫秒时丢弃旧结果并重新读取', async (sleptMs) => {
+      const answers: Array<(required: boolean) => void> = [];
+      const h = await suspended(() => new Promise<boolean>(resolve => { answers.push(resolve); }));
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(answers).toHaveLength(1);
+        sleepFor(sleptMs);
+        answers[0]!(false);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sockets.length).toBe(h.held);
+        expect(answers).toHaveLength(2);
+        answers[1]!(true);
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(h.sockets.length).toBe(h.held);
+      } finally { cleanup(h); }
+    });
+
+    it.each([1_000, 52_000, 58_000])('已连续清醒 %i 毫秒后再睡 8 秒会重新计时', async (awakeMs) => {
+      const h = await suspended(async () => true);
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000 + awakeMs);
+        sleepFor(8_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+        expect(h.sockets.length).toBe(h.held);
+        await vi.advanceTimersByTimeAsync(5_001);
+        expect(h.sockets.length).toBe(h.held + 1);
+      } finally { cleanup(h); }
+    });
+
+    it.each(['resume', 'stop', 'suspend'] as const)('读取期间收到 %s 时，晚到的结果不生效', async (event) => {
+      let answer: (required: boolean) => void = () => {};
+      const read = vi.fn(() => new Promise<boolean>(resolve => { answer = resolve; }));
+      const h = await suspended(read);
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(read).toHaveBeenCalledOnce();
+        if (event === 'resume') h.client.restartConnections('system-resume');
+        else if (event === 'stop') h.client.stop();
+        else h.client.suspendConnectionsForSystemSleep('system-suspend', undefined, read);
+        await vi.advanceTimersByTimeAsync(0);
+        const expected = h.held + (event === 'resume' ? 1 : 0);
+        expect(h.sockets.length).toBe(expected);
+        if (event === 'resume') h.current().ack();
+        answer(false);
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(h.sockets.length).toBe(expected);
+      } finally { cleanup(h); }
+    });
+
+    it('用户回到电脑前时，只有正在等待才立即重连', async () => {
+      const h = await suspended(async () => true);
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(h.sockets.length).toBe(h.held);
+        h.client.endSystemSleepHold();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sockets.length).toBe(h.held + 1);
+        h.client.endSystemSleepHold();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sockets.length).toBe(h.held + 1);
+      } finally { cleanup(h); }
+    });
+  });
+
   it('stop 后不再重连', async () => {
     const h = makeHarness();
     h.client.start();
@@ -13002,6 +13304,27 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       expect(h.client.isLinkReady('dev-healthy')).toBe(true);
       expect(ws.closed).toBeNull();
       expect(h.sockets).toHaveLength(1);
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
+
+  it('measures only the current uninterrupted wait for an acknowledgement', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(0);
+      for (const id of ['one', 'two']) h.client.sendInvokeResult('dev-b', id, { ok: true, result: id });
+      const meta = parseTransportPayload(ws.sent.find(env => env.kind === 'invoke-result')!.payload)!.meta;
+      const seqs = [...sendsBySeq(ws).keys()].sort((a, b) => a - b);
+      await advance(1100);
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(1100);
+      const ack = (ackSeq: number) => ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b',
+        payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: meta.streamId, ackSeq } } });
+      ack(seqs[0]!);
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(0);
+      await advance(150);
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(150);
+      ack(seqs[1]!);
+      await advance(2000);
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(0);
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
   });
 

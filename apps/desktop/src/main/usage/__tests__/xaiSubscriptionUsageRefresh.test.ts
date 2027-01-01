@@ -13,6 +13,8 @@ function makeSnapshot(updatedAt: number): XaiSubscriptionUsageSnapshot {
   return { planLabel: 'SuperGrok Heavy', creditUsagePercent: 2, source: 'cli-billing', updatedAt };
 }
 
+const signedIn = (accessToken: string): XaiSubscriptionCredentialInfo => ({ accessToken, loginGeneration: 1, renewalPending: false });
+
 function makeDeps(overrides: Partial<{
   credentials: XaiSubscriptionCredentialInfo | null;
   cached: XaiSubscriptionUsageSnapshot | null;
@@ -23,9 +25,10 @@ function makeDeps(overrides: Partial<{
   const fetchSnapshot = overrides.fetchSnapshot
     ?? vi.fn().mockResolvedValue(makeSnapshot(1));
   const deps = {
+    loginGeneration: () => 1,
     readCredentials: vi.fn(async () => (
       overrides.credentials === undefined
-        ? { accessToken: 'token-a' }
+        ? signedIn('token-a')
         : overrides.credentials
     )),
     fetchSnapshot,
@@ -100,11 +103,11 @@ describe('createXaiSubscriptionUsageReader', () => {
     expect(fetchSnapshot).not.toHaveBeenCalled();
 
     clearSnapshot.mockClear();
-    deps.readCredentials = vi.fn(async () => ({ accessToken: 'token-b' }));
+    deps.readCredentials = vi.fn(async () => signedIn('token-b'));
     await reader.syncForCredentialChange();
     expect(clearSnapshot).toHaveBeenCalledOnce();
     await settle();
-    expect(fetchSnapshot).toHaveBeenCalledWith({ accessToken: 'token-b' });
+    expect(fetchSnapshot).toHaveBeenCalledWith(signedIn('token-b'));
   });
 
   it('clears the snapshot on 401 and does not treat it as a login failure here', async () => {
@@ -116,6 +119,27 @@ describe('createXaiSubscriptionUsageReader', () => {
     await reader.read();
     await settle();
     expect(clearSnapshot).toHaveBeenCalled();
+  });
+
+  it('keeps a snapshot restored at startup while the login waits to be renewed, but not for another login', async () => {
+    const { deps, clearSnapshot, fetchSnapshot } = makeDeps({
+      cached: makeSnapshot(0),
+      fetchSnapshot: vi.fn().mockRejectedValue(new UnauthorizedError()),
+    });
+    let loginGeneration = 1;
+    deps.readCredentials = vi.fn(async () => ({ accessToken: 'expired', loginGeneration, renewalPending: true }));
+    let now = 1_000_000;
+    deps.now = () => now;
+    const reader = createXaiSubscriptionUsageReader(deps, { throttleMs: 1_000 });
+    await reader.read();
+    await settle();
+    expect(clearSnapshot).not.toHaveBeenCalled();
+    loginGeneration = 2;
+    now += 1_000;
+    await reader.read();
+    await settle();
+    expect(fetchSnapshot).toHaveBeenCalledTimes(2);
+    expect(clearSnapshot).toHaveBeenCalledOnce();
   });
 
   it('backs off on 429 and skips fetches until the window elapses', async () => {
@@ -168,13 +192,13 @@ describe('createXaiSubscriptionUsageReader', () => {
     const reader = createXaiSubscriptionUsageReader(deps, { throttleMs: 1 });
 
     await reader.read();
-    deps.readCredentials = vi.fn(async () => ({ accessToken: 'token-b' }));
+    deps.readCredentials = vi.fn(async () => signedIn('token-b'));
     await reader.syncForCredentialChange();
     release();
     await settle();
     await settle();
 
-    expect(fetchSnapshot).toHaveBeenCalledWith({ accessToken: 'token-b' });
+    expect(fetchSnapshot).toHaveBeenCalledWith(signedIn('token-b'));
     expect(recordSnapshot).toHaveBeenCalledWith(makeSnapshot(1));
   });
 
@@ -200,7 +224,7 @@ describe('createXaiSubscriptionUsageReader', () => {
       cached = null;
     });
     deps.readCachedSnapshot = vi.fn(async () => cached);
-    deps.readCredentials = vi.fn(async () => ({ accessToken: 'token-b' }));
+    deps.readCredentials = vi.fn(async () => signedIn('token-b'));
     const reader = createXaiSubscriptionUsageReader(deps, { throttleMs: 1 });
     const sync = reader.syncForCredentialChange();
     await settle();
@@ -259,7 +283,7 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     const lateRead = reader.read();
     await settle();
-    deps.readCredentials = vi.fn(async () => ({ accessToken: 'token-b' }));
+    deps.readCredentials = vi.fn(async () => signedIn('token-b'));
     await reader.syncForCredentialChange();
     releaseCache();
     await lateRead;
@@ -269,7 +293,7 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     await settle();
 
-    expect(fetchSnapshot).toHaveBeenCalledWith({ accessToken: 'token-b' });
+    expect(fetchSnapshot).toHaveBeenCalledWith(signedIn('token-b'));
     expect(recordSnapshot).toHaveBeenCalledWith(makeSnapshot(2));
   });
 
@@ -348,6 +372,21 @@ describe('createXaiSubscriptionUsageReader', () => {
     expect(fetchSnapshot).toHaveBeenCalledTimes(5);
   });
 
+  it('marks only a manual refresh as a user action when it reads credentials', async () => {
+    const { deps } = makeDeps();
+    const reader = createXaiSubscriptionUsageReader(deps);
+    await reader.read();
+    reader.triggerRefresh();
+    await settle();
+    expect(deps.readCredentials).toHaveBeenCalledWith({ trigger: 'background' });
+    expect(deps.readCredentials).not.toHaveBeenCalledWith({ trigger: 'user' });
+
+    const manual = makeDeps();
+    createXaiSubscriptionUsageReader(manual.deps).triggerRefresh({ manual: true });
+    await settle();
+    expect(manual.deps.readCredentials).toHaveBeenNthCalledWith(1, { trigger: 'user' });
+  });
+
   it('applies exponential failure backoff on transient null and generic errors instead of waiting 25m idle TTL', async () => {
     let now = 1_000_000;
     const fetchSnapshot = vi.fn()
@@ -392,6 +431,7 @@ describe('createXaiSubscriptionUsageReader', () => {
     const reader = createXaiSubscriptionUsageReader({
       ...deps,
       hasCredentials: () => loggedIn,
+      loginGeneration: () => 1,
     });
 
     await expect(reader.read({ cacheOnly: true })).resolves.toBe(cached);

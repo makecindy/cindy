@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
 import { FileBodyView, type FileBodyHandle } from '../FileBodyView';
 import { useFileContent } from '../hooks/useFileContent';
@@ -206,6 +207,24 @@ describe('FileBodyView external change guard for manual saves', () => {
     expect(disk.get(diskKey(WORKDIR, CODE_FILE))?.content).toBe('const v = 1;\nconst mine = true;\n');
     expect(bodyHandleRef?.isDirty()).toBe(false);
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('counts an edit until it is on disk', async () => {
+    const view = render(<FileEditorHarness relPath={CODE_FILE} />);
+    const editor = await getEditor();
+    await waitFor(() => expect(editor.state.doc.toString()).toBe('const v = 1;\n'));
+    expect(await collectUnsentWork()).toEqual([]);
+
+    await append(editor, 'const mine = 1;\n');
+    expect(await collectUnsentWork()).toEqual(['file-edit']);
+
+    await pressSave();
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    await waitFor(async () => expect(await collectUnsentWork()).toEqual([]));
+
+    await append(editor, 'const more = 1;\n');
+    view.unmount();
+    expect(await collectUnsentWork()).toEqual([]);
   });
 
   it('blocks the first context-menu Save click after external edit and writes on the second click', async () => {

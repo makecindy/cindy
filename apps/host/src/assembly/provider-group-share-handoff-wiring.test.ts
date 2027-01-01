@@ -40,6 +40,7 @@ import {
 } from './provider-group-owner.js';
 import { createHostProviderGroupShare, type HostProviderGroupShareDeps } from './provider-group-share-handoff.js';
 import { createHostShareExecutorOutbound } from './provider-share-executor-outbound.js';
+import { quietFastPolicies } from '../test-support/quiet-fast-policies.js';
 
 const MODEL = 'claude-opus';
 const SHARE_AGENT_DEVICE_ID = `share:${SHARE}`;
@@ -294,6 +295,7 @@ async function createJointFixture(t: TestContext, options: JointOptions) {
 
   const owner = wireHostProviderGroupOwner(services, store, {
     codexRuntime: () => null,
+    fastPolicies: () => quietFastPolicies,
     nativeHistoryLink: () => null,
     deviceLink: () => deviceLink as never,
     isProfileHeld: () => state.held,
@@ -1141,6 +1143,7 @@ function createLightweightHarness(t: TestContext, options: {
 
   const baseSources = (extra: Partial<HostProviderGroupOwnerSources> = {}): HostProviderGroupOwnerSources => ({
     codexRuntime: () => null,
+    fastPolicies: () => quietFastPolicies,
     nativeHistoryLink: () => null,
     deviceLink: () => null,
     isProfileHeld: () => false,
