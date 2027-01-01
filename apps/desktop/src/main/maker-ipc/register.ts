@@ -54,6 +54,7 @@ import {
   readBoundSubscriptionBelowReserve,
   refreshCodexSourceModels,
   refreshSubscriptionPoolCodexModels,
+  retryUnreachableSubscriptionAccounts,
 } from '../subscription-accounts/runtime.js';
 import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight.js';
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
@@ -1866,6 +1867,7 @@ import { isTextOnlyCodexRoute } from '../maker-host/sessionImageInputCore.js';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError.js';
 import { getActiveCatalog, getXdGatewayModelAccessSnapshot, isXdSilentSwitchPreviewSettled, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
 import { createSilentGatewaySwitchForSend } from './silentGatewaySwitch.js';
+import type { IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { createSubscriptionFastPolicy } from '../maker-host/subscription-fast-policy.js';
 import { DEFAULT_MODEL_COMPACTION_PCT, modelCompactionTarget } from '../../shared/modelContextLimit.js';
 import { resolveModelDefaultContextWindow } from '../maker-host/catalog-to-descriptors.js';
@@ -1980,7 +1982,7 @@ import { isModelGroupRecoverySource, recoveryContext } from '../model-groups/rec
 import { createRecoveryModelGroupBindingReader } from '../model-groups/recoveryBinding.js';
 import { resolveModelGroupWithRemoteRecheck } from '../model-groups/remoteRecheckCore.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
-import { recordRouteSourceFailure } from '../model-groups/sourceCooldown.js';
+import { modelGroupRecoveryCooldownDiagnostic, recordRouteSourceFailure } from '../model-groups/sourceCooldown.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
   bindModelGroupSession,
@@ -2257,7 +2259,9 @@ import {
 import {
   isConnectionUnreachableError,
   isRemoteLocationUnavailableError,
+  modelGroupCooldownTrigger,
   modelGroupFailureCooldown,
+  recordModelGroupCandidateFailure,
   modelGroupFailureScope,
   modelGroupSwitchCause,
 } from './botCandidateRecovery.js';
@@ -3365,6 +3369,7 @@ export function notifyNetworkRecoveryConnectivityChange(
   source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change',
 ): void {
   activeConnectivityProbeInvalidated = true;
+  retryUnreachableSubscriptionAccounts();
   networkRecoveryAutoResume.notifyNetworkChanged(source);
   activeStartupAutoResumeRunner?.notifyNetworkChanged();
 }
@@ -6795,6 +6800,8 @@ function queueLibraryReadonlyExtraDirSync(
 }
 
 let agentInputCoordinatorHolder: AgentInputCoordinator | null = null;
+const isAwaitingCodexAccount: IsAwaitingCodexAccount = (sessionId, source) =>
+  agentInputCoordinatorHolder?.isAwaitingCodexAccount(sessionId, source) ?? false;
 let handoffProvisioningHolder: HandoffProvisioningService | null = null;
 
 export function getHandoffProvisioningService(): HandoffProvisioningService | null {
@@ -14782,6 +14789,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readAutoRebalance: readProviderGroupAutoRebalance,
     writeAutoRebalance: (sessionId) => writeProviderGroupAutoRebalance(sessionId),
     readRebalanceDisabled: readProviderGroupRebalanceDisabled,
+    isAwaitingCodexAccount,
     writeRebalanceEnabled: async (sessionId, enabled) => {
       const ownerScope = captureDataOwnerBroadcastScope();
       await writeProviderGroupRebalanceEnabled(sessionId, enabled);
@@ -22814,6 +22822,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
     }),
     onSelectionAccepted: (sessionId, expectedBaseline) => updateScheduledPreference(sessionId, null, expectedBaseline),
+    isAwaitingCodexAccount,
     withSessionLock: withSendToSessionLock,
     pickModelGroup: async (groupId, _saved, { localOnly, ...options }) => {
       const pick = await pickModelGroupRoute(groupId, { ...options, ...(localOnly ? { readOnlyLocal: true } : {}) });
@@ -23354,6 +23363,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readDesktopModelGroupTaskAccount,
+        isAwaitingCodexAccount,
         applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
@@ -23404,6 +23414,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!cooldown) return;
           recordRouteSourceFailure(activeOwnerScopeKey(), target, cooldown.kind, {
             ...(cooldown.providerWide ? { providerWide: true } : {}),
+            diagnostic: {
+              origin: 'before-send-candidate',
+              trigger: modelGroupCooldownTrigger({ reason: 'LAZY_CREATE_FAILED', message }),
+            },
           });
         },
         commitRoutePick: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
@@ -23451,14 +23465,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
           if (recovery.manual || recovery.excludeCurrentModel) return;
           const scope = activeOwnerScopeKey();
+          const diagnostic = modelGroupRecoveryCooldownDiagnostic(recovery);
           if (recovery.unavailableDeviceId) {
-            recordRouteSourceFailure(scope, { agentDeviceId: recovery.unavailableDeviceId }, 'device');
+            recordRouteSourceFailure(scope, { agentDeviceId: recovery.unavailableDeviceId }, 'device', { diagnostic });
           } else if (recovery.connectionUnreachable) {
-            recordRouteSourceFailure(scope, candidate, 'connection', { providerWide: true });
+            recordRouteSourceFailure(scope, candidate, 'connection', { providerWide: true, diagnostic });
           } else if (recovery.accountUnavailable) {
-            recordRouteSourceFailure(scope, candidate, 'connection');
+            recordRouteSourceFailure(scope, candidate, 'connection', { diagnostic });
           } else {
-            recordRouteSourceFailure(scope, candidate, 'model');
+            recordRouteSourceFailure(scope, candidate, 'model', { diagnostic });
           }
         },
         current: {
@@ -23539,17 +23554,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     agentSwitchDeps,
     performSessionAgentSwitch,
     releaseProviderGroup: releaseForeignProviderGroup,
-    onCandidateFailed: (failed, error) => {
-      const cooldown = modelGroupFailureCooldown(error);
-      if (!cooldown) return;
-      recordRouteSourceFailure(activeOwnerScopeKey(), {
-        agentKind: makerToDbEngineKind(failed.agentKind),
-        providerId: failed.providerId,
-        model: failed.model,
-        agentDeviceId: failed.agentDeviceId,
-        accountId: failed.accountId,
-      }, cooldown.kind, { ...(cooldown.providerWide ? { providerWide: true } : {}) });
-    },
+    onCandidateFailed: (failed, error) => recordModelGroupCandidateFailure(activeOwnerScopeKey(), failed, error),
     runtimeSelectionRequiresModelWindowConfirmation: (result) => runtimeSelectionRequiresModelWindowConfirmation(result),
     log,
   });
@@ -25638,6 +25643,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         signal: options?.signal, expectedRevision: expectedSwitch, nextInputChars: options?.nextInputChars,
         inputClientId: options?.clientId, scheduled,
         accountReplay: agentInputCoordinatorHolder?.accountSelectionReplay(sessionId, options?.clientId),
+        ...(options?.retryClientId ? { retryClientId: options.retryClientId } : {}),
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
       const pending = scheduled ? readScheduledPendingSwitch(sessionId) : agentSwitchPending.get(sessionId);

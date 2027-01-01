@@ -1,9 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import type { BrowserWindowConstructorOptions, WebContents } from 'electron';
 
 const originalPlatform = process.platform;
 const VALID_PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgo=';
+
+const TEST_ROOT = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-computer-permission-guide-test-'));
+});
 
 const harness = vi.hoisted(() => {
   const windows: FakeWindow[] = [];
@@ -150,7 +156,7 @@ const harness = vi.hoisted(() => {
     setDeferWindowClosedEvents: (defer: boolean) => {
       deferWindowClosedEvents = defer;
     },
-    app: { getPath: () => '/tmp/cindy-computer-permission-guide-test' },
+    app: { getPath: () => TEST_ROOT },
     nativeImage: {
       createFromDataURL: vi.fn(() => ({ isEmpty: () => false })),
     },
@@ -234,11 +240,13 @@ function finishTestDrag(guide: typeof import('../window')): void {
   guide.finishComputerPermissionAppDrag(sender, true);
 }
 
+afterAll(() => fs.rmSync(TEST_ROOT, { recursive: true, force: true }));
+
 function writeDragState(state: {
   accessibility: boolean;
   screenRecording: boolean;
 }): void {
-  const directory = '/tmp/cindy-computer-permission-guide-test/computer-permission-guide';
+  const directory = `${TEST_ROOT}/computer-permission-guide`;
   fs.mkdirSync(directory, { recursive: true });
   fs.writeFileSync(
     `${directory}/cua-driver-drag-state-v2.json`,
@@ -336,7 +344,7 @@ describe('Electron Computer Use permission guide window', () => {
     harness.locateComputerUseSwitchTarget.mockClear();
     harness.isComputerDriverPermissionProbePaused.mockReturnValue(false);
     fs.rmSync(
-      '/tmp/cindy-computer-permission-guide-test/computer-permission-guide',
+      `${TEST_ROOT}/computer-permission-guide`,
       { recursive: true, force: true },
     );
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://127.0.0.1:5173');

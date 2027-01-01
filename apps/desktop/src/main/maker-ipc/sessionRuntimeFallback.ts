@@ -12,6 +12,7 @@ import {
   isConnectionUnreachableError,
   isRemoteLocationUnavailableError,
   modelGroupFailureScope,
+  modelGroupCooldownTrigger,
   modelGroupSwitchCause,
   recoveryCandidateFailure,
   type ModelGroupRecovery,
@@ -222,12 +223,14 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         control: { generation: number; visitedRoutes: readonly string[]; coolingRoutes?: readonly string[] },
         { locationUnavailable: _locationUnavailable, ...recovery }: ModelGroupRecovery,
       ) => {
+        const cooldownTrigger = recovery.cooldownTrigger ?? fallbackReason;
         return readModelGroupFallbackCandidate?.(
           sessionId,
           current,
           recovery.manual ? [] : control.visitedRoutes,
           {
             ...recovery,
+            ...(cooldownTrigger && !recovery.manual ? { cooldownTrigger } : {}),
             ...(recovery.failureReason && !recovery.manual ? {
               diagnostics: {
                 failureReason: recovery.failureReason,
@@ -550,6 +553,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 const bootstrapUnreachable = Boolean(bootstrapSignals && isConnectionUnreachableError(bootstrapSignals));
                 groupRecovery = {
                   ...groupRecovery,
+                  ...(bootstrapSignals ? { cooldownTrigger: modelGroupCooldownTrigger(bootstrapSignals) } : {}),
                   ...(groupRecovery.failureReason && bootstrapSignals ? {
                     failureReason: recoveryCandidateFailure(modelGroupSwitchCause(bootstrapSignals, bootstrapScope)),
                   } : {}),

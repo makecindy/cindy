@@ -140,6 +140,8 @@ export async function loadXaiModelsFromDiskCache(
   const token = deps.peekAccessToken();
   if (!token) return false;
   try {
+    await cacheMutationQueue;
+    if (!isCurrent(deps, scopeKey, token)) return false;
     const parsed = parseCachedXaiModels(JSON.parse(await fsp.readFile(deps.cacheFilePath(), 'utf-8')));
     if (parsed === null || !isCurrent(deps, scopeKey, token)) return false;
     deps.applySnapshot(parsed);

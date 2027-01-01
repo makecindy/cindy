@@ -269,14 +269,18 @@ import {
   flushDraft,
   getDraft as getComposerDraft,
   getDraftPresence as getComposerDraftPresence,
+  getComposerSuggestionPrefixLength,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
   saveDraft as saveComposerDraft,
+  setComposerSuggestionPrefix,
   setDraftPermissionOverride,
   subscribeDraftContent,
+  tiptapDocHasContent,
   watchRemoteComposerDraft,
   clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
+import { normalizeComposerDocumentJSON } from '@/lib/composerListDocument';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
 import {
   canOpenProvisionalDraftTask,
@@ -6350,7 +6354,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                 flushDraft(presetSessionId);
                 const followup = getComposerDraft(presetSessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
-                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                restoreRemoteOptimisticDraft(recoveredKey, {
+                  ...recoveryFragment(), suggestionRecovery: submission.suggestionRecovery,
+                });
                 if (!remoteDeviceId && shouldRememberPermission) {
                   setDraftPermissionOverride(recoveredKey, enginePermissionMode);
                 }
@@ -6757,7 +6763,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                 flushDraft(sessionId);
                 const followup = getComposerDraft(sessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
-                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                restoreRemoteOptimisticDraft(recoveredKey, {
+                  ...recoveryFragment(), suggestionRecovery: submission.suggestionRecovery,
+                });
                 if (shouldRememberPermission) setDraftPermissionOverride(recoveredKey, enginePermissionMode);
                 clearComposerDraftAndNotify(sessionId, { reason: 'sent' });
                 patchDraft({
@@ -7729,7 +7737,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                 flushDraft(presetSessionId);
                 const followup = getComposerDraft(presetSessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
-                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                restoreRemoteOptimisticDraft(recoveredKey, {
+                  ...recoveryFragment(), suggestionRecovery: submission.suggestionRecovery,
+                });
                 clearComposerDraftAndNotify(presetSessionId, { reason: 'sent' });
                 patchDraft({
                   workingDir: targetDraft.workingDir, explicitNoProject: targetDraft.explicitNoProject,
@@ -8576,7 +8586,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                 flushDraft(sessionId);
                 const followup = getComposerDraft(sessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
-                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                restoreRemoteOptimisticDraft(recoveredKey, {
+                  ...recoveryFragment(), suggestionRecovery: submission.suggestionRecovery,
+                });
                 if (shouldRememberPermission) setDraftPermissionOverride(recoveredKey, permissionMode);
                 clearComposerDraftAndNotify(sessionId, { reason: 'sent' });
                 patchDraft({
@@ -10176,15 +10188,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
   }, []);
   const fillComposerWithSuggestion = useCallback((prompt: string): boolean => {
     if (sendInFlightRef.current || composerMutationLockedRef.current) return false;
+    flushDraft(NEW_MAKER_DRAFT_KEY);
     const existing = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-    clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
-    saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-      ...existing,
-      text: plainTextToTiptapDoc(prompt),
-      attachments: existing?.attachments ?? [],
-    });
+    const nextDoc = normalizeComposerDocumentJSON(plainTextToTiptapDoc(prompt));
+    const existingBlocks = tiptapDocHasContent(existing?.text) ? normalizeComposerDocumentJSON(existing!.text!).content ?? [] : [];
+    const prevLen = getComposerSuggestionPrefixLength(NEW_MAKER_DRAFT_KEY);
+    const rest = existingBlocks.slice(prevLen);
+    const hasRest = rest.some(tiptapDocHasContent);
+    const text = hasRest ? { type: 'doc', content: [...(nextDoc.content ?? []), ...rest] } : nextDoc;
+    if (!hasRest) clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    saveComposerDraft(NEW_MAKER_DRAFT_KEY, { ...existing, text, attachments: existing?.attachments ?? [] });
+    setComposerSuggestionPrefix(NEW_MAKER_DRAFT_KEY, nextDoc.content ?? []);
     return true;
-  }, []);
+  }, [NEW_MAKER_DRAFT_KEY]);
   const handleResolveBranchConflict = useCallback(
     (info: DivergedBranchResolveInfo) => {
       const prompt = buildBranchConflictResolvePrompt(t, {

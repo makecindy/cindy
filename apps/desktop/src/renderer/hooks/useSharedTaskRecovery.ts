@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { sharedTaskRecoveryFor, sharedTaskRecoveryStage } from '../../shared/sharedTaskRecovery';
+import { remoteAppNotRunningI18nKey } from '../../shared/remoteAppNotRunning';
 import { extractUsageLimitRecoveryHint } from '../../shared/usageLimitRecovery';
 import { makerChatStore } from '@/lib/makerChatStore';
 
@@ -16,7 +17,8 @@ export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId
     && extractUsageLimitRecoveryHint({ message: input.error })?.isAccountUsageLimit;
   const reason = input.handledUsageLimit || accountLimit ? undefined : sharedTaskRecoveryFor(input.error, input.agentDeviceId);
   const remoteRunKey = remoteRunInterruptionKey(input.errorReason, input.error);
-  const reasonKey = remoteRunKey ? `chat.errorBanner.${remoteRunKey}` : `sharedTaskRecovery.reason.${reason}`;
+  const reasonKey = remoteRunKey ? `chat.errorBanner.${remoteRunKey}`
+    : remoteAppNotRunningI18nKey(input.error) ?? `sharedTaskRecovery.reason.${reason}`;
   const stage = sharedTaskRecoveryStage(input.error) ?? 'unknown';
   const episode = JSON.stringify([input.sessionId, input.agentDeviceId, input.error]);
   const request = manual.episode === episode ? manual.nonce : 0;

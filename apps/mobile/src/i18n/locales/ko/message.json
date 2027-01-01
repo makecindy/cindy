@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Cindy 메시지",
     "turnChanges": {
       "title": "파일 {{count}}개 변경",
+      "single": "{{name}} 변경",
       "partial": "정확히 캡처된 변경 사항만 표시됩니다"
     },
     "sourceLocalApp": "로컬 앱 “{{name}}”에서 전송",
@@ -198,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "복사 중",

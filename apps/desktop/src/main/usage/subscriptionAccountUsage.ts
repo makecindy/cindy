@@ -2,10 +2,10 @@ import { captureScheduledBillingRecovery } from '../scheduler-host/billingHolds.
 import { addProviderSecretsClearedListener } from '../secrets/providerSecretStore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { subscriptionAccountKind } from '../maker-host/subscription-account-auth.js';
-import { getGrokAccessToken, grokAccountIdentity, hasGrokOAuthLogin } from '../maker-host/grok-oauth-login.desktop.js';
+import { getGrokAccessToken, getGrokOAuthCredentialGeneration, grokAccountIdentity, hasGrokOAuthLogin, isGrokRenewalPending } from '../maker-host/grok-oauth-login.desktop.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
-import { createXaiSubscriptionUsageReader } from './xaiSubscriptionUsageRefresh.js';
+import { createXaiSubscriptionUsageReader, readXaiUsageCredentials } from './xaiSubscriptionUsageRefresh.js';
 import {
   fetchXaiSubscriptionUsageSnapshot,
   XaiSubscriptionUsageRateLimitedError,
@@ -82,10 +82,13 @@ function createReader(providerId: string) {
     captureBillingRecovery: () => captureScheduledBillingRecovery(providerId),
     ...common,
     hasCredentials: () => current() && hasGrokOAuthLogin(providerId),
+    loginGeneration: () => current() ? getGrokOAuthCredentialGeneration(providerId) : null,
     readCredentials: async (options) => {
       if (!current() || !hasGrokOAuthLogin(providerId)) return null;
-      const accessToken = await getGrokAccessToken(providerId, options);
-      return current() ? { accessToken } : null;
+      const credentials = await readXaiUsageCredentials(
+        { getGrokAccessToken, getGrokOAuthCredentialGeneration, isGrokRenewalPending }, providerId, options,
+      );
+      return current() ? credentials : null;
     },
     fetchSnapshot: (credentials) =>
       isProviderRouteMutationInProgress(providerId)
