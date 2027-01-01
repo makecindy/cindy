@@ -57,6 +57,7 @@ import { PluginProjectMenu } from './PluginScopePicker';
 import { toGhostPluginDetail, toGhostPluginListItem } from './lib/ghostPluginViewModel';
 import { remoteAccountReconnectText } from './lib/oauthReconnectSuggestion';
 import {
+  findInstalledGhostForMarketItem,
   marketItemMatchesInstalledGhost,
   publicPublisherFilter,
 } from './lib/pluginMarketPresentation';
@@ -610,7 +611,7 @@ export function RemotePluginCatalogSource({
         if (current()) setStatus('changed');
         return;
       }
-      const ghost = snapshot?.ghosts.find((g) => marketItemMatchesInstalledGhost(detail, g));
+      const ghost = findInstalledGhostForMarketItem(snapshot?.ghosts ?? [], detail);
       await begin('install', ghost, detail, undefined, installSource);
     } catch {
       if (current()) setStatus('readFailed');

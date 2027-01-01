@@ -189,6 +189,7 @@ import { relatedPluginCatalogCache, removeUnavailableRelatedPlugin, type PluginR
 import { PluginProjectMenu, usePluginRecentWorkdirs } from './PluginScopePicker';
 import {
   canOfferMarketInstall,
+  findInstalledGhostForMarketItem,
   ghostReapprovalRoute,
   marketItemForInstalledGhost,
   marketItemMatchesInstalledGhost,
@@ -198,6 +199,7 @@ import {
   isOrganizationAdoptedPlugin,
   pluginPresentationOrigin,
   pluginUpdateForInstalledVersion,
+  simulatorMigrationCounterpart,
   type PluginPresentationOrigin,
 } from './lib/pluginMarketPresentation';
 import { AddMarketplaceDialog } from './AddMarketplaceDialog';
@@ -879,13 +881,18 @@ function LocalPluginCatalogSource({
     const publishers = new Map<string, PluginMarketItem['publisherKind']>();
     const byPluginId = new Map<string, PluginMarketItem>();
     const installedByGhostId = new Map<string, PluginMarketItem[]>();
+    const indexInstalledItem = (ghostId: string, item: PluginMarketItem) => {
+      const bucket = installedByGhostId.get(ghostId);
+      if (bucket) bucket.push(item);
+      else installedByGhostId.set(ghostId, [item]);
+    };
     for (const item of marketItems) {
       byPluginId.set(item.pluginId, item);
       if (publicPublisherFilter(item)) publishers.set(item.pluginId, item.publisherKind);
       if (item.installState === 'installed' || item.installState === 'update-available') {
-        const bucket = installedByGhostId.get(item.ghostId);
-        if (bucket) bucket.push(item);
-        else installedByGhostId.set(item.ghostId, [item]);
+        indexInstalledItem(item.ghostId, item);
+        const counterpart = simulatorMigrationCounterpart(item);
+        if (counterpart) indexInstalledItem(counterpart, item);
       }
     }
     return {
@@ -1637,7 +1644,7 @@ function LocalPluginCatalogSource({
           'open', current, fields);
         if (current()) {
           const installed = preferInstalled && (detail.installState === 'installed' || detail.installState === 'update-available')
-            ? ghosts.find(ghost => marketItemMatchesInstalledGhost(detail, ghost)) : undefined;
+            ? findInstalledGhostForMarketItem(ghosts, detail) : undefined;
           if (installed) {
             setMarketDetail(null);
             setSelectedId(installedGhostStoragePart(installed));
@@ -1796,13 +1803,14 @@ function LocalPluginCatalogSource({
       beginPluginInstallProgress(marketDetail.pluginId, isUpdate ? 'update' : 'install');
       try {
         let installedGhost =
-          ghosts.find((ghost) => marketItemMatchesInstalledGhost(marketDetail, ghost)) ?? null;
+          findInstalledGhostForMarketItem(ghosts, marketDetail) ?? null;
         if (isUpdate && !installedGhost) {
           try {
             installedGhost =
-              window.electronAPI.ghosts
-                .listSync()
-                .ghosts.find((ghost) => marketItemMatchesInstalledGhost(marketDetail, ghost)) ?? null;
+              findInstalledGhostForMarketItem(
+                window.electronAPI.ghosts.listSync().ghosts,
+                marketDetail,
+              ) ?? null;
           } catch {
           }
         }
@@ -2330,7 +2338,7 @@ function LocalPluginCatalogSource({
   if (marketDetail) {
     const boundGhost = !marketDetailError && marketDetail.sourceType === 'server' && 'manifest' in marketDetail &&
       (marketDetail.installState === 'installed' || marketDetail.installState === 'update-available')
-      ? ghosts.find(ghost => marketItemMatchesInstalledGhost(marketDetail, ghost)) : undefined;
+      ? findInstalledGhostForMarketItem(ghosts, marketDetail) : undefined;
     const boundDetail = boundGhost && !boundGhost.retirement ? toGhostPluginDetail(boundGhost,
       marketPresentationForInstalledGhost(boundGhost, marketDetail)) : undefined;
     const approved = boundGhost && boundDetail?.approvalState === 'approved';
