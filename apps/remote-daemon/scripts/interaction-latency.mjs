@@ -55,11 +55,15 @@ export function interactionProbe(adapter) {
       return page.evaluate(async () => {
         const video = document.getElementById('video');
         const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-        const samples = { drag: [], scroll: [] };
+        const samples = { drag: [], scroll: [], batchedDrag: [], positionedScroll: [] };
         let sequence = 20;
         let bright = false;
-        for (let sample = 0; sample < 12; sample++) {
+        for (let sample = 0; sample < 16; sample++) {
           const drag = sample % 2 === 0;
+          const batched = sample >= 12;
+          const results = drag
+            ? (batched ? samples.batchedDrag : samples.drag)
+            : (batched ? samples.positionedScroll : samples.scroll);
           for (let i = 0; i < 32; i++) {
             if (i) await new Promise(resolve => setTimeout(resolve, 16));
             const event = drag
@@ -67,8 +71,12 @@ export function interactionProbe(adapter) {
                 ? { kind: 'button', down: i === 0, button: 0, x: i / 31, y: 0.5 }
                 : { kind: 'move', x: i / 31, y: 0.5 })
               : { kind: 'scroll', dx: 0, dy: i === 31 ? -6 : 12 };
+            const events = [event];
+            if (batched && (!drag || i === 31)) {
+              events.unshift({ kind: 'move', x: drag ? 0.99 : 0.5, y: 0.5 });
+            }
             const start = performance.now();
-            window.__cindyDc.send(JSON.stringify({ sequence: ++sequence, events: [event] }));
+            window.__cindyDc.send(JSON.stringify({ sequence: ++sequence, events }));
             if (i !== 31) continue;
             bright = !bright;
             await new Promise((resolve, reject) => {
@@ -80,7 +88,7 @@ export function interactionProbe(adapter) {
                   return;
                 }
                 clearTimeout(timeout);
-                samples[drag ? 'drag' : 'scroll'].push(Math.round(performance.now() - start));
+                results.push(Math.round(performance.now() - start));
                 resolve();
               }
               video.requestVideoFrameCallback(read);

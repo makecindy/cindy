@@ -25,8 +25,25 @@ interface PendingPointerWrite {
   done: Promise<boolean>;
 }
 
-function appendPointerInput(events: DesktopInput[], next: DesktopInput): boolean {
+function isPositionedScroll(events: DesktopInput[]): boolean {
+  return events.length === 2 && events[0].kind === 'move' && events[1].kind === 'scroll';
+}
+
+function appendPointerInput(events: DesktopInput[], incoming: DesktopInput[]): boolean {
   const last = events.at(-1);
+  let next = incoming[0];
+  if (incoming.length === 2 && next.kind === 'move') {
+    const action = incoming[1];
+    if (last?.kind === 'move' && action.kind === 'button' && !action.down) {
+      events[events.length - 1] = next;
+      events.push(action);
+      return true;
+    }
+    const target = events[0];
+    if (last?.kind !== 'scroll' || action.kind !== 'scroll' || target.kind !== 'move' ||
+        target.x !== next.x || target.y !== next.y) return false;
+    next = action;
+  } else if (incoming.length !== 1) return false;
   if (last?.kind === 'move') {
     if (next.kind === 'move') {
       events[events.length - 1] = next;
@@ -592,14 +609,14 @@ export class NativeInputBridge {
       return Promise.resolve(false);
     }
     const pending = this.pendingPointer;
-    if (pending?.display === display && mapped.length === 1 && appendPointerInput(pending.events, mapped[0])) {
+    if (pending?.display === display && appendPointerInput(pending.events, mapped)) {
       pending.bytes += bytes;
       pending.line = null;
       this.queuedBytes += bytes;
       return pending.done;
     }
-    const pointer = this.queuedBytes > 0 && mapped.length === 1 &&
-      (mapped[0].kind === 'move' || mapped[0].kind === 'scroll');
+    const pointer = this.queuedBytes > 0 && (isPositionedScroll(mapped) ||
+      (mapped.length === 1 && (mapped[0].kind === 'move' || mapped[0].kind === 'scroll')));
     this.queuedBytes += bytes;
     const generation = this.generation;
     const batch = { events: mapped, bytes, display, line };

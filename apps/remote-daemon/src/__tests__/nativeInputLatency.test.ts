@@ -4,10 +4,10 @@ import { NativeInputBridge } from '../platform/nativeInputBridge.js';
 
 afterEach(() => { vi.useRealTimers(); });
 
-function fixture(ackMs: number) {
+function fixture(ackMs: number, platform: NodeJS.Platform = 'darwin') {
   vi.useFakeTimers({ now: 0 });
   const screen = { id: 'a', name: 'First', x: 0, y: 0, width: 1001, height: 1001 };
-  const bridge = new NativeInputBridge({ platform: 'darwin', resolveDisplay: async () => screen });
+  const bridge = new NativeInputBridge({ platform, resolveDisplay: async () => screen });
   const writes: { at: number; events: DesktopInput[] }[] = [];
   const state = bridge as unknown as {
     activeDisplay: typeof screen;
@@ -68,6 +68,72 @@ it('preserves distance, axis and reversal order without queuing the reversal beh
   const events = writes.flatMap(write => write.events);
   expect(events.at(-1)).toEqual(scroll(-6));
   expect(events.slice(0, -1).reduce((sum, event) => sum + (event.kind === 'scroll' ? event.dy : 0), 0)).toBe(372);
+});
+
+it.each(['win32', 'darwin'] as const)('bounds positioned wheel lag on %s while preserving the target and reversal', async platform => {
+  const { bridge, writes, state } = fixture(20, platform);
+  const jobs = [bridge.inject([move(0.25), scroll(12)])];
+  for (let i = 1; i <= 31; i++) {
+    await vi.advanceTimersByTimeAsync(16);
+    jobs.push(bridge.inject([move(0.25), scroll(i < 31 ? 12 : -6)]));
+  }
+  const reversedAt = Date.now();
+  await vi.runAllTimersAsync();
+  expect((await Promise.all(jobs)).every(Boolean)).toBe(true);
+  expect(writes.at(-1)!.at - reversedAt).toBe(4);
+  for (const { events } of writes) {
+    expect(events[0]).toEqual({ kind: 'move', x: 250, y: 500 });
+    expect(events.slice(1).every(e => e.kind === 'scroll')).toBe(true);
+  }
+  const deltas = writes.flatMap(({ events }) => events.flatMap(e => e.kind === 'scroll' ? [e.dy] : []));
+  expect(deltas.pop()).toBe(-6);
+  expect(deltas.every(dy => dy > 0)).toBe(true);
+  expect(deltas.reduce((sum, dy) => sum + dy, 0)).toBe(372);
+  expect(state.queuedBytes).toBe(0);
+});
+
+it('keeps a final move and button up together without waiting for an obsolete drag position', async () => {
+  const { bridge, writes, state } = fixture(20);
+  const jobs = [bridge.inject([{ kind: 'button', button: 0, down: true, x: 0, y: 0.5 }])];
+  await vi.advanceTimersByTimeAsync(1);
+  jobs.push(bridge.inject([move(0.2)]));
+  const up: DesktopInput = { kind: 'button', button: 0, down: false, x: 1, y: 0.5 };
+  jobs.push(bridge.inject([move(0.9), up]), bridge.inject([move(0.4)]));
+  await vi.runAllTimersAsync();
+  expect((await Promise.all(jobs)).every(Boolean)).toBe(true);
+  expect(writes.slice(1)).toEqual([
+    { at: 20, events: [{ kind: 'move', x: 900, y: 500 }, { ...up, x: 1000, y: 500 }] },
+    { at: 40, events: [{ kind: 'move', x: 400, y: 500 }] },
+  ]);
+  expect(state.queuedBytes).toBe(0);
+});
+
+it('keeps positioned wheel changes on their original coordinates and side of a button press', async () => {
+  const { bridge, writes } = fixture(20);
+  const jobs = [bridge.inject([move(0)])];
+  await vi.advanceTimersByTimeAsync(1);
+  const down: DesktopInput = { kind: 'button', down: true, button: 0, x: 0.4, y: 0.5 };
+  const horizontal: DesktopInput = { kind: 'scroll', dx: -8, dy: 0 };
+  jobs.push(
+    bridge.inject([move(0.1), scroll(4)]),
+    bridge.inject([move(0.2), scroll(5)]),
+    bridge.inject([{ kind: 'move', x: 0.2, y: 0.9 }, scroll(6)]),
+    bridge.inject([move(0.4), down]),
+    bridge.inject([move(0.4), scroll(1500)]),
+    bridge.inject([move(0.4), scroll(800)]),
+    bridge.inject([move(0.4), horizontal]),
+    bridge.inject([move(0.4), scroll(-1)], 'b'),
+  );
+  await vi.runAllTimersAsync();
+  expect((await Promise.all(jobs)).every(Boolean)).toBe(true);
+  expect(writes.slice(1).map(write => write.events)).toEqual([
+    [{ kind: 'move', x: 100, y: 500 }, scroll(4)],
+    [{ kind: 'move', x: 200, y: 500 }, scroll(5)],
+    [{ kind: 'move', x: 200, y: 900 }, scroll(6)],
+    [{ kind: 'move', x: 400, y: 500 }, { ...down, x: 400, y: 500 }],
+    [{ kind: 'move', x: 400, y: 500 }, scroll(1500), scroll(800), horizontal],
+    [{ kind: 'move', x: 1401, y: 500 }, scroll(-1)],
+  ]);
 });
 
 it('respects display, button, key and release boundaries and never clips a combined scroll', async () => {
