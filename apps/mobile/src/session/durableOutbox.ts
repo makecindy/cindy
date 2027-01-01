@@ -306,6 +306,8 @@ export interface DurableOutboxRecord {
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
   requireCurrentCompanionHome?: true;
+  companionHomeRefusal?: 'unsent';
+  companionPlainText?: true;
   thread?: { rootSessionId: string; rootClientId: string };
   storageSessionId?: string;
   item: MobileOutboxItem;
@@ -440,8 +442,16 @@ export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
     && !record.prepared && record.sendAtMs === undefined);
 }
 
+export function isCompanionHomeRejectedInput(record: DurableOutboxRecord): boolean {
+  return record.companionHomeRefusal === 'unsent' && record.requireCurrentCompanionHome === true
+    && record.state === 'failed' && record.enqueueStarted === false && !record.creation
+    && !record.chat && !record.thread && !record.cancelRequested && !record.cleanupOutcome
+    && !record.historyConfirmation && !record.historyConfirmed && !record.retryAfterConfirmedMiss
+    && record.resourceRef?.collectionId === 'teammates' && record.resourceRef.kind === 'bot';
+}
+
 export function canRefineDurableOutboxText(record: DurableOutboxRecord): boolean {
-  return isDurableOutboxUnsent(record) && !record.creation?.atomicEnqueueStarted;
+  return !isCompanionHomeRejectedInput(record) && isDurableOutboxUnsent(record) && !record.creation?.atomicEnqueueStarted;
 }
 
 export function needsHostCreation(record: DurableOutboxRecord): boolean {
@@ -807,6 +817,10 @@ export function isLoadableOutboxRecord(
       && typeof row.resourceRef.id === 'string' && !!row.resourceRef.id))
     && (row.requireCurrentCompanionHome === undefined || (row.requireCurrentCompanionHome === true
       && row.resourceRef?.collectionId === 'teammates' && row.resourceRef.kind === 'bot' && !row.thread))
+    && (row.companionHomeRefusal === undefined || (row.companionHomeRefusal === 'unsent'
+      && isCompanionHomeRejectedInput(row)))
+    && (row.companionPlainText === undefined
+      || (row.companionPlainText === true && row.requireCurrentCompanionHome === true))
     && (row.thread === undefined || (row.thread !== null && row.resourceRef?.kind === 'bot'
       && typeof row.thread.rootSessionId === 'string' && !!row.thread.rootSessionId
       && typeof row.thread.rootClientId === 'string' && !!row.thread.rootClientId))

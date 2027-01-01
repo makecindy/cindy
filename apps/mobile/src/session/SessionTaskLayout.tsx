@@ -6,7 +6,7 @@ import type { Href } from 'expo-router';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { getConfirmedCloudCompanionActors, useConfirmedCloudCompanionActors } from '@/chat/useCloudCompanion';
 import { useStableReturningCallback } from '@/hooks/useStableCallback';
-import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
@@ -65,6 +65,7 @@ export interface SessionTaskChrome {
   companionSendNeedsConfirmation?: boolean;
   canSubmitCompanionDraft?: () => boolean;
   companionSendHomeBinding?: string;
+  companionRecovery?: { botId: string; confirmed: boolean; isCurrent(botId: string, deviceId: string, sessionId: string): boolean };
   confirmedCompanionDraftMove?: { deviceName: string; canContinue(): boolean; continue(): boolean };
   preserveLocalDraftOnRebind: boolean;
   resolvedSessionId?: string;
@@ -289,6 +290,11 @@ export function SessionTaskLayout({ children }: {
   const canSubmitCompanionDraft = useStableReturningCallback(() => !heldOffHome
     && (!companionSendHomeBinding || (entryDeviceId === activeDeviceId && matchesHome(getConfirmedCloudCompanionActors(connectionEpoch)))),
   () => false);
+  const recoveryBotId = canResolveHome && entrySessionId === activeSessionId && !heldTarget ? marker?.id : undefined;
+  const isCurrentRecoveryHome = useStableReturningCallback((botId: string, deviceId: string, sessionId: string) => Boolean(focused && recoveryBotId === botId
+    && activeDeviceId === deviceId && activeSessionId === sessionId
+    && isMobileAuthOwnerCurrent(authOwner) && entryDeviceId === activeDeviceId
+    && matchesHome(getConfirmedCloudCompanionActors(connectionEpoch))), () => false);
   const readyHome = !companionSendNeedsConfirmation && !heldTarget && focused && entrySessionId && activeDeviceId
     ? companionHomeTarget : null;
   const activeSessionDetail = useRemoteSessionDetail(activeDeviceId, activeSessionId);
@@ -624,6 +630,11 @@ export function SessionTaskLayout({ children }: {
               companionSendNeedsConfirmation,
               canSubmitCompanionDraft,
               companionSendHomeBinding,
+              ...(recoveryBotId ? { companionRecovery: {
+                botId: recoveryBotId,
+                confirmed: confirmedHome && focused && entryDeviceId === activeDeviceId,
+                isCurrent: isCurrentRecoveryHome,
+              } } : {}),
               ...(heldTarget && draftMoveKey ? { confirmedCompanionDraftMove: {
                 deviceName: companionTargetDeviceName || entryDeviceId,
                 canContinue: heldTarget.canMoveTextDraft,
