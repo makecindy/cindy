@@ -712,6 +712,8 @@ export const CODEX_MODEL_UNAVAILABLE_MESSAGE =
 export { CODEX_MODEL_ACCESS_DENIED_MESSAGE };
 
 export const CODEX_ACCOUNT_ACCESS_DENIED_REASON = 'account_access_denied';
+const NATIVE_PROVIDER_BAD_REQUEST =
+  /^\s*(?:stream disconnected before completion:\s*)?Native provider request failed\s+\[phase=(?:adapter-event|stream-read); HTTP 400; category=request_rejected(?:; reason=context_length_exceeded)?; request=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\]\s*$/;
 
 function accountAccessDenial(value: unknown, depth = 0): { message: string } | null {
   if (depth > 8) return null;
@@ -924,8 +926,10 @@ export function classifyCodexError(
   const message = upstreamStatus !== undefined && !new RegExp(`\\b${upstreamStatus}\\b`).test(safeMessage)
     ? `${safeMessage} (HTTP ${upstreamStatus})` : safeMessage;
   const signals = extractNonSecretErrorSignals(rawMessage);
+  const nativeProviderStatus = (gatewayStatus == null || gatewayStatus === 400)
+    && NATIVE_PROVIDER_BAD_REQUEST.test(rawMessage) ? 400 : undefined;
   const errorStatus =
-    signals.errorStatus ?? upstreamStatus ?? (hasMissingBearer || hasAuthErrorMarker ? 401 : undefined);
+    signals.errorStatus ?? upstreamStatus ?? (hasMissingBearer || hasAuthErrorMarker ? 401 : nativeProviderStatus);
   const additionalDetails =
     typeof error?.additionalDetails === 'string' ? error.additionalDetails : '';
   const compactClassifyText = additionalDetails ? `${message}\n${additionalDetails}` : message;
