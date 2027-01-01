@@ -11,7 +11,7 @@ export function collectTodaySpendPushes(after: (cleanup: () => void) => void, on
       getGatewayAccountCurrency: async () => 'CNY' as const,
     },
     isOpenAiSubscriptionProviderId: () => false,
-    readGatewayKey: () => null,
+    readGatewayKey: () => null, loadDeviceProviders: async () => undefined,
     codexProxyAuthInjection: () => 'env-key',
     isProfileHeld: () => false,
     onUsagePush: (channel, payload, ownerStamp) => {

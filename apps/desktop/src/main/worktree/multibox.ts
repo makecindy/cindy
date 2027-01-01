@@ -273,7 +273,7 @@ export function parseMultiboxVersionOutput(stdout: string): string | null {
 
 export async function probeMultiboxVersion(
   cwd?: string,
-  options?: { forceRefresh?: boolean },
+  options?: { forceRefresh?: boolean; signal?: AbortSignal },
 ): Promise<MultiboxProbeResult> {
   const useCache = isProbeCacheEnabled() && !options?.forceRefresh;
   if (useCache && probeCache) {
@@ -286,6 +286,7 @@ export async function probeMultiboxVersion(
   try {
     const { stdout } = await gitExec(['multibox', '--version'], cwd, {
       timeoutMs: MULTIBOX_PROBE_TIMEOUT_MS,
+      signal: options?.signal,
       repairSafeDirectory: false,
       spawnEnoentDiagnosticLevel: 'silent',
       avoidMacGitInstallPrompt: true,

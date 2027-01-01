@@ -86,7 +86,7 @@ import { createInProcessMaintenanceSupervisor } from '../test-support/in-process
 import { idleMaintenanceSources } from '../test-support/maintenance-activity.js';
 import { assembleHostMaintenanceDrain } from './maintenance-drain.js';
 import { createMigrationProgress } from './migration-progress.js';
-import { wireWorkspaceMaintenance } from './wiring/workspace-maintenance.js';
+import { canScheduleWorkspaceMaintenance, wireWorkspaceMaintenance } from './wiring/workspace-maintenance.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { esmImportSpecifier } from '../test-support/esm-import-specifier.js';
 import {
@@ -2172,5 +2172,37 @@ test('a teammate named like the reserved database id cannot schedule a workspace
       assert.deepEqual(h.supervisor!.commits, [receiptId]);
       assert.equal(h.stops, 1);
     });
+  }
+});
+
+test('canScheduleWorkspaceMaintenance requires a supervised writable Host without passive shared user data', () => {
+  let supervised = true;
+  let refusal: string | null = null;
+  let boundaryPending = false;
+  const previousPassive = process.env.XDT_PASSIVE_SHARED_USER_DATA;
+  delete process.env.XDT_PASSIVE_SHARED_USER_DATA;
+  const ports = {
+    maintenanceBridge: { isSupervised: () => supervised } as Parameters<typeof canScheduleWorkspaceMaintenance>[0]['maintenanceBridge'],
+    hostWriteRefusal: () => refusal,
+    taskWriteAdmission: { isOwnerBoundaryPending: () => boundaryPending } as Parameters<typeof canScheduleWorkspaceMaintenance>[0]['taskWriteAdmission'],
+  };
+  try {
+    assert.equal(canScheduleWorkspaceMaintenance(ports), true);
+    supervised = false;
+    assert.equal(canScheduleWorkspaceMaintenance(ports), false);
+    supervised = true;
+    refusal = 'profile held';
+    assert.equal(canScheduleWorkspaceMaintenance(ports), false);
+    refusal = null;
+    boundaryPending = true;
+    assert.equal(canScheduleWorkspaceMaintenance(ports), false);
+    boundaryPending = false;
+    process.env.XDT_PASSIVE_SHARED_USER_DATA = '1';
+    assert.equal(canScheduleWorkspaceMaintenance(ports), false);
+    delete process.env.XDT_PASSIVE_SHARED_USER_DATA;
+    assert.equal(canScheduleWorkspaceMaintenance({ ...ports, maintenanceBridge: undefined }), false);
+  } finally {
+    if (previousPassive === undefined) delete process.env.XDT_PASSIVE_SHARED_USER_DATA;
+    else process.env.XDT_PASSIVE_SHARED_USER_DATA = previousPassive;
   }
 });

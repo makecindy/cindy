@@ -435,7 +435,12 @@ export function createTurnRetryNotices(
       : null;
   }
 
-  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions, engine?: SignInEngine): string | null {
+  function terminalErrorNotice(
+    data: unknown,
+    options?: QuotaFailureNoticeOptions,
+    engine?: SignInEngine,
+    fromPersonalIm = false,
+  ): string | null {
     const actionRequired = actionRequiredNotice(data, engine);
     if (actionRequired !== null) return actionRequired;
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'output-limit') {
@@ -459,7 +464,11 @@ export function createTurnRetryNotices(
     const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
     if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
     if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return imText('chat.errorBanner.claudeSessionLoginMismatch');
-    if (shouldExplainUnreadableAcpMedia(message, reason)) return imText('chat.errorBanner.acpUnreadableMedia');
+    if (shouldExplainUnreadableAcpMedia(message, reason)) {
+      return imText(fromPersonalIm || options?.surface === 'personal'
+        ? 'chat.errorBanner.acpUnreadableMediaNewTask'
+        : 'chat.errorBanner.acpUnreadableMedia');
+    }
     if (isAcpTransientExecutorStepErrorMessage(message, reason)) {
       return imText('chat.errorBanner.acpExecutorStepInterrupted');
     }
@@ -492,6 +501,10 @@ export function createTurnRetryNotices(
     return terminalErrorNotice(data, options) ?? terminalErrorRecord(data).message;
   }
 
+  function personalImTerminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+    return terminalErrorNotice(data, options, undefined, true) ?? terminalErrorRecord(data).message;
+  }
+
   return {
     turnRetryNotice,
     overloadRetryNotice,
@@ -504,6 +517,7 @@ export function createTurnRetryNotices(
     remoteAgentFailureNotice,
     terminalErrorNotice,
     terminalErrorText,
+    personalImTerminalErrorText,
     actionRequiredNotice,
   };
 }
