@@ -17,6 +17,7 @@ import { rememberFailedToolModel } from '@/lib/toolFailureRecovery';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
+import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
@@ -470,7 +471,7 @@ export function ErrorBanner({
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(error) : null;
   const showSavedInterruptedReply = savedInterruptedReply && !isRecoverable && !isProviderSafetyRefusal;
   const continueSavedReply = showSavedInterruptedReply && retryAsContinuation;
-  const reasonKey = resolveErrorReasonI18nKey(errorReason, error);
+  const reasonKey = resolveErrorReasonI18nKey(errorReason, error, sessionSource);
   const toolModelChanged = useToolFailureModelChanged(
     reasonKey === 'chat.errorBanner.modelToolsUnsupported' ? failureId : undefined,
     modelId,
@@ -1046,7 +1047,7 @@ export function ErrorBanner({
     'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED',
   ].includes(remoteErrorCode ?? '');
   if (sharedRecoveryReason && !keepRemoteGuidance && !remoteRunKey) {
-    displayError = t(`sharedTaskRecovery.reason.${sharedRecoveryReason}`);
+    displayError = t(remoteAppNotRunningI18nKey(error) ?? `sharedTaskRecovery.reason.${sharedRecoveryReason}`);
     explain = undefined;
   }
   const canShowErrorDetails =

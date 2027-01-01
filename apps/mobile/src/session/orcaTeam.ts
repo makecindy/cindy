@@ -10,8 +10,8 @@ import {
 import {
   formatRemoteError,
   isDeviceUnresponsiveRemoteError,
+  isPeerAppNotRunningError,
   isTransientRemoteError,
-  withTransientRemoteRetry,
 } from '@cindy/maker-shared/device-link-contract';
 import { isSubscriptionDirectRoute } from '@cindy/model-providers/classification';
 import { isLocalOnlyProviderForAgent } from '@cindy/model-providers/provider-identity';
@@ -24,6 +24,7 @@ import {
 import type { AgentKind } from '@cindy/model-providers/types';
 import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
+import { APP_NOT_RUNNING_MAX_RETRIES, withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { i18n } from '@/i18n';
 import type {
   MobileMakerTransport,
@@ -381,6 +382,7 @@ async function probeCommittedWorker(
   predicate: (worker: OrcaTeamWorker) => boolean,
 ): Promise<OrcaTeamWorker | null> {
   const deadline = Date.now() + TIMEOUT_RECOVERY_DEADLINE_MS;
+  let appNotRunningFailures = 0;
   for (let attempt = 0; attempt < TIMEOUT_RECOVERY_ATTEMPTS; attempt += 1) {
     if (attempt > 0) await delay(TIMEOUT_RECOVERY_DELAY_MS);
     if (Date.now() >= deadline) return null;
@@ -389,6 +391,7 @@ async function probeCommittedWorker(
       if (match) return match;
     } catch (probeError) {
       if (!isTransientRemoteError(probeError)) return null;
+      if (isPeerAppNotRunningError(probeError) && ++appNotRunningFailures > APP_NOT_RUNNING_MAX_RETRIES) return null;
     }
   }
   return null;

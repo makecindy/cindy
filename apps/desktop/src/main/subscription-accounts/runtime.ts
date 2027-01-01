@@ -162,6 +162,7 @@ import {
   nextClaudeUsageBackoff,
 } from '../usage/claudeUsageRefreshPolicy.js';
 import { getSystemPresence } from '../sleepAware.js';
+import { subscriptionUsageAccountFilter } from './usageAccountFilter.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
 import { resetTaskSubscriptionBinding } from './taskAccount.js';
 import {
@@ -3215,16 +3216,17 @@ export async function readSubscriptionPoolUsage(
   const found = poolFor(providerId);
   if (!found) return undefined;
   if (found.off) return null;
-  const { kind: provider, pool, ref } = found;
+  const { kind: provider, ref } = found;
   const state = currentRuntime();
-  const members = poolDispatchOrder(ref.providerId, providerAccounts(provider, pool.accounts, ref.providerId))
+  const members = poolDispatchOrder(ref.providerId, servingAccounts(found))
     .filter(account => provider !== 'openai' || !account.paused);
   const fresh = options.fresh === true;
   const infos = await Promise.all(members.map((a) => snapshot(state, provider, a.id, fresh, fresh)));
   assertOwner(state);
-  const latest = readPool(provider);
-  if (!latest || (latest.disconnected && ref.providerId === provider)) return null;
-  const current = providerAccounts(provider, latest.accounts, ref.providerId);
+  const latestFound = poolFor(providerId);
+  if (!latestFound || latestFound.kind !== provider || latestFound.off) return null;
+  const latest = latestFound.pool;
+  const current = servingAccounts(latestFound);
   const accounts = members.map(a => current.find(entry => entry.id === a.id));
   const now = Date.now();
   const choose = (
@@ -3568,11 +3570,12 @@ function accountUsage(usage: Usage | undefined): { usage?: SubscriptionAccountUs
 export async function readSubscriptionUsage(providerId?: string) {
   const state = currentRuntime();
   assertOwner(state);
+  const admits = subscriptionUsageAccountFilter(providerId);
   const targets = (['anthropic', 'openai'] as const).flatMap(provider =>
     (readPool(provider) ?? defaultPool()).accounts
       .filter(account => accountStillPresent(state, provider, account.id)
         && (account.id !== 'default' || defaultAccountBound(provider))
-        && (!providerId || accountProviderId(provider, account.id) === providerId))
+        && admits(provider, account.id))
       .map(account => ({ provider, id: account.id, providerId: accountProviderId(provider, account.id) })));
   await Promise.all(targets.map(account => snapshot(state, account.provider, account.id)));
   assertOwner(state);

@@ -1,6 +1,6 @@
 import { sharedTurnReceipt } from '../remote-agent/sharedTurnValue.js';
 import { companyModelTokens, takeCompanyTurn, type CaptureCompanyUsage } from '../usage/companyTokenFacts.js';
-import { captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { captureSessionTurnUsageContext, captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
 
 import { aggregateTurnUsageDetails, buildTurnUsageDetails, type TurnUsageDetails } from '../../shared/turnUsageDetails.js';
@@ -304,8 +304,7 @@ export function recordSessionCodexTurnUsage(
     const recordedAt = Date.now();
     const execution = !isRemoteCodexSession ? usage.execution : undefined;
     const capturedContext =
-      deps.turnUsageContextBySession.get(session.id) ??
-      captureTurnUsageContext(session.id, undefined, 'codex');
+      deps.turnUsageContextBySession.get(session.id) ?? captureSessionTurnUsageContext(session, 'codex');
     const turnContext =
       execution &&
       (typeof execution.providerId === 'string' || execution.providerId === null) &&
@@ -575,7 +574,7 @@ export function recordSessionCodexTurnUsage(
     const rawTurnId = (event.data as { raw?: { id?: unknown } } | undefined)?.raw?.id;
     const rootTurnId = typeof rawTurnId === 'string' && rawTurnId.length <= 256 && rawTurnId.trim()
       ? rawTurnId : null;
-    const capturedContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'codex');
+    const capturedContext = deps.turnUsageContextBySession.get(session.id) ?? captureSessionTurnUsageContext(session, 'codex');
     deps.turnUsageContextBySession.delete(session.id);
     const isRemoteCodexSession = Boolean(session.remoteHostId || session.agentDeviceId);
     const usage = (event.data as { usage?: CodexUsagePayload } | undefined)?.usage;

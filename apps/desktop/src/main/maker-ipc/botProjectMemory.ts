@@ -5,11 +5,10 @@ import { CORE_MEMORY_INDEX_MAX_BYTES, MemoryError, readProjectCoreMemoryIndex, r
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import { botProfileDir, botProfileMemoryDir } from './botProfileFolder.js';
-import { TEAMMATE_PROJECT_MEMORY_SEGMENTS } from './botProjectGitignore.js';
+import { TEAMMATE_MEMORY_MOVE_RECEIPT_FILE, TEAMMATE_PROJECT_MEMORY_SEGMENTS } from './botProjectGitignore.js';
 
 export const TEAMMATE_V2_RECEIPT_FILE = 'v2-migration.json';
-export const TEAMMATE_MEMORY_MOVE_RECEIPT_FILE = 'project-memory-move.json';
-export { TEAMMATE_PROJECT_MEMORY_SEGMENTS };
+export { TEAMMATE_MEMORY_MOVE_RECEIPT_FILE, TEAMMATE_PROJECT_MEMORY_SEGMENTS };
 
 const DERIVED_MEMORY_FILES = new Set(['USER.md', 'README.md']);
 
