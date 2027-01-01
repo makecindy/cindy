@@ -9,7 +9,7 @@ import { withOpenedShareKey } from '@/lib/localPathResolver';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { imageThumbnailUrl, remoteVideoCoverUrl } from '@/lib/mediaThumbnail';
 import { freshMediaUrl } from '../../../../../shared/mediaReload';
-import { isRemoteMediaUrl } from '../../../../../shared/remoteMediaUrl';
+import { isRemoteMediaUrl, toRequestedRemoteMediaUrl } from '../../../../../shared/remoteMediaUrl';
 import type { SidebarMediaPreview } from '../../../../../shared/sidebarMediaPreview';
 import type { TabKindBodyProps } from '../../types';
 
@@ -160,7 +160,7 @@ export function MediaPreviewTabBody({
           >
             <img
               ref={imageRef}
-              src={src}
+              src={toRequestedRemoteMediaUrl(src)}
               alt={state.name}
               className={zoomed ? 'max-w-none' : 'h-full w-full object-contain'}
               style={{ visibility: thumbnail.size ? 'hidden' : undefined }}

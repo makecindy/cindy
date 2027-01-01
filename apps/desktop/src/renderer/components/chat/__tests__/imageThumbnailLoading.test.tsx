@@ -10,7 +10,7 @@ import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { MediaPreviewTabBody } from '@/features/right-sidebar/plugins/media-preview/MediaPreviewTabBody';
 import type { TabKindHostContext } from '@/features/right-sidebar/types';
 import { i18n } from '@/i18n';
-import { rewriteToRemoteMedia, toRemoteMediaPreviewUrl } from '../../../../shared/remoteMediaUrl';
+import { rewriteToRemoteMedia, toRemoteMediaPreviewUrl, toRequestedRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 
 const REMOTE = rewriteToRemoteMedia('xdt-file://local/?path=%2Fwork%2Fscene.png', 'studio');
 const NEXT = rewriteToRemoteMedia('xdt-file://local/?path=%2Fwork%2Fnext.png', 'studio');
@@ -45,7 +45,7 @@ afterEach(() => {
 describe('ImageLightbox while the full image loads', () => {
   it('shows the chat thumbnail at the final size until the full image is decoded', async () => {
     render(<ImageLightbox src={REMOTE} onClose={vi.fn()} />);
-    expect(fullImage().getAttribute('src')).toBe(REMOTE);
+    expect(fullImage().getAttribute('src')).toBe(toRequestedRemoteMediaUrl(REMOTE));
     expect(thumbnail()?.getAttribute('src')).toBe(toRemoteMediaPreviewUrl(REMOTE));
     expect(thumbnail()?.style.visibility).toBe('hidden');
 
@@ -99,7 +99,7 @@ describe('ImageLightbox while the full image loads', () => {
     expect(thumbnail()).toBeNull();
     setNatural(fullImage(), 0, 0);
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });
-    expect(fullImage().getAttribute('src')).toBe(NEXT);
+    expect(fullImage().getAttribute('src')).toBe(toRequestedRemoteMediaUrl(NEXT));
     expect(thumbnail()?.getAttribute('src')).toBe(toRemoteMediaPreviewUrl(NEXT));
   });
 
