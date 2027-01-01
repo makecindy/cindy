@@ -64,6 +64,7 @@ export interface SessionTaskChrome {
   resolvedDeviceId: string;
   companionSendNeedsConfirmation?: boolean;
   canSubmitCompanionDraft?: () => boolean;
+  companionSendHomeBinding?: string;
   confirmedCompanionDraftMove?: { deviceName: string; canContinue(): boolean; continue(): boolean };
   preserveLocalDraftOnRebind: boolean;
   resolvedSessionId?: string;
@@ -229,6 +230,7 @@ export function SessionTaskLayout({ children }: {
         companion && linkedDeviceId === previous.deviceId ? readRouteParam(params.deviceName) : undefined,
       ) || previous.deviceId
     : previous?.deviceId;
+  const sendHomeBinding = useRef<{ generation: number; sessionId: string; botId: string } | null>(null);
   const linkedPhysicalDevice = linkedDeviceId && (remoteSessionStore.resolveCanonicalDeviceId?.(linkedDeviceId) || linkedDeviceId);
   const marker = listedSession?.source === 'bot' && listedSession.companion?.role === 'canonical' ? listedSession.companion : null;
   const matchesHome = (actors: typeof confirmedActors) => Boolean(status === 'online' && canResolveHome && marker
@@ -271,10 +273,21 @@ export function SessionTaskLayout({ children }: {
   const conflictingLink = canResolveHome && marker && !routeResourceKind && linkedPhysicalDevice
     && activePhysicalDevice && linkedPhysicalDevice !== activePhysicalDevice;
   const heldOffHome = heldTarget && marker && entryDeviceId !== activeDeviceId;
+  const movedCompanionHome = sameOwner && marker && companionHomeTarget?.botId === marker.id
+    && previous.sessionId === activeSessionId && previousTransport !== activeDeviceId;
+  const previousBinding = sendHomeBinding.current;
+  const retainedBotId = previousBinding?.generation === authOwner.generation && previousBinding.sessionId === sessionId
+    ? previousBinding.botId : undefined;
+  const boundBotId = canResolveHome && (conflictingLink || heldOffHome || movedCompanionHome) ? marker?.id : retainedBotId;
+  const companionSendHomeBinding = canResolveHome ? boundBotId : undefined;
+  useLayoutEffect(() => {
+    sendHomeBinding.current = boundBotId
+      ? { generation: authOwner.generation, sessionId, botId: boundBotId } : null;
+  }, [authOwner.generation, sessionId, boundBotId]);
   const companionSendNeedsConfirmation = Boolean(heldOffHome
-    || (conflictingLink && (!confirmedHome || entryDeviceId !== activeDeviceId)));
+    || (companionSendHomeBinding && (!confirmedHome || entryDeviceId !== activeDeviceId)));
   const canSubmitCompanionDraft = useStableReturningCallback(() => !heldOffHome
-    && (!conflictingLink || (entryDeviceId === activeDeviceId && matchesHome(getConfirmedCloudCompanionActors(connectionEpoch)))),
+    && (!companionSendHomeBinding || (entryDeviceId === activeDeviceId && matchesHome(getConfirmedCloudCompanionActors(connectionEpoch)))),
   () => false);
   const readyHome = !companionSendNeedsConfirmation && !heldTarget && focused && entrySessionId && activeDeviceId
     ? companionHomeTarget : null;
@@ -610,6 +623,7 @@ export function SessionTaskLayout({ children }: {
               resolvedDeviceId: activeDeviceId,
               companionSendNeedsConfirmation,
               canSubmitCompanionDraft,
+              companionSendHomeBinding,
               ...(heldTarget && draftMoveKey ? { confirmedCompanionDraftMove: {
                 deviceName: companionTargetDeviceName || entryDeviceId,
                 canContinue: heldTarget.canMoveTextDraft,

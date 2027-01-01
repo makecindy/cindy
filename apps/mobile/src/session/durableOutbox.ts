@@ -305,6 +305,7 @@ export interface DurableOutboxRecord {
     slowmodeScope?: import('@cindy/maker-shared/botGroupChat').BotGroupSlowmodeScope;
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
+  requireCurrentCompanionHome?: true;
   thread?: { rootSessionId: string; rootClientId: string };
   storageSessionId?: string;
   item: MobileOutboxItem;
@@ -525,6 +526,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     adding = false,
     expectedRecords: readonly DurableOutboxRecord[] = [],
     beforePublish?: () => void,
+    beforeWrite?: () => void,
   ): Promise<DurableOutboxRecord | null> => {
     const epoch = generation;
     await store.ready();
@@ -546,6 +548,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         && (!record.creation?.cancelled || !next.creation || record.prepared)) {
         throw new Error('OUTBOX_CREATION_OWNERSHIP_UNRESOLVED');
       }
+      beforeWrite?.();
       if (next) await storage.setItem(keyFor(record), JSON.stringify(next));
       else await storage.removeItem(keyFor(record));
       if (record.accountId !== accountId || epoch !== generation) return next;
@@ -692,13 +695,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       });
       return ready;
     },
-    async add(record: DurableOutboxRecord, beforePublish?: () => void) {
+    async add(record: DurableOutboxRecord, beforePublish?: () => void, beforeWrite?: () => void) {
       if (!record.accountId || (!record.deviceId && !validChatDestination(record)))
         throw new Error("OUTBOX_OWNER_REQUIRED");
       await store.ready();
       if (records.some((r) => keyFor(r) === keyFor(record)))
         throw new Error("OUTBOX_DUPLICATE_ID");
-      await mutate(record, record, true, [], beforePublish);
+      await mutate(record, record, true, [], beforePublish, beforeWrite);
     },
     update: (
       record: DurableOutboxRecord,
@@ -802,6 +805,8 @@ export function isLoadableOutboxRecord(
       && typeof row.resourceRef.collectionId === 'string' && !!row.resourceRef.collectionId
       && typeof row.resourceRef.kind === 'string' && !!row.resourceRef.kind
       && typeof row.resourceRef.id === 'string' && !!row.resourceRef.id))
+    && (row.requireCurrentCompanionHome === undefined || (row.requireCurrentCompanionHome === true
+      && row.resourceRef?.collectionId === 'teammates' && row.resourceRef.kind === 'bot' && !row.thread))
     && (row.thread === undefined || (row.thread !== null && row.resourceRef?.kind === 'bot'
       && typeof row.thread.rootSessionId === 'string' && !!row.thread.rootSessionId
       && typeof row.thread.rootClientId === 'string' && !!row.thread.rootClientId))

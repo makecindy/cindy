@@ -222,8 +222,14 @@ describe('companion home move with the same main task on both computers', { time
       ...preview, source, companion: role ? { id: 'bot-1', role } : undefined,
     }]);
     h.route = { sessionId: SESSION, deviceId: PRO.deviceId, ...(anchored ? { focusClientId: 'message-1' } : {}) };
+    const { useCloudCompanionHome } = await import('@/chat/useCloudCompanion');
+    let refresh: (() => Promise<void>) | undefined;
+    function Probe() {
+      refresh = useCloudCompanionHome(true).refresh;
+      return null;
+    }
     let chrome: import('@/session/SessionTaskLayout').SessionTaskChrome | undefined;
-    await mount(<app.layout.SessionTaskLayout>{value => { chrome = value; return null; }}</app.layout.SessionTaskLayout>);
+    await mount(<app.layout.SessionTaskLayout>{value => { chrome = value; return <Probe />; }}</app.layout.SessionTaskLayout>);
     expect(chrome?.resolvedDeviceId).toBe(anchored ? PRO.deviceId : AIR.deviceId);
     expect(chrome?.companionSendNeedsConfirmation).toBe(blocked);
 
@@ -236,6 +242,9 @@ describe('companion home move with the same main task on both computers', { time
         });
       });
       expect(chrome?.resolvedDeviceId).toBe(PRO.deviceId);
+      expect(chrome?.companionSendNeedsConfirmation).toBe(true);
+      h.cloudActors.mockResolvedValue([{ id: 'actor-1', kind: 'bot', externalId: 'bot-1', name: 'Buddy', homeDeviceId: 'pro', avatar: null }]);
+      await act(async () => { await refresh!(); });
       expect(chrome?.companionSendNeedsConfirmation).toBe(false);
     }
   });
@@ -304,6 +313,37 @@ describe('companion home move with the same main task on both computers', { time
       expect(chrome?.resolvedDeviceId).toBe(AIR.deviceId);
       expect(draft).toBe(originalDraft);
     }
+  });
+
+  it('keeps the confirmation gate after normalizing a conflicting link', async () => {
+    const app = await coldStartApp();
+    const { useCloudCompanionHome } = await import('@/chat/useCloudCompanion');
+    const preview = app.sessions.teammateSessionPreview(row(AIR, 100), 'owner', 'en')!;
+    app.store.setDeviceSessions(AIR.deviceId, AIR.deviceName, [{ ...preview, companion: { id: 'bot-1', role: 'canonical' } }]);
+    await app.cache.cacheRemoteResourceItems('owner', 'teammates', [row(AIR, 100), row(PRO, 100)]);
+    h.route = { sessionId: SESSION, deviceId: AIR.deviceId };
+    h.router.setParams.mockImplementation(params => { Object.assign(h.route, params); });
+    h.cloudActors.mockResolvedValue([{ id: 'actor-1', kind: 'bot', externalId: 'bot-1', name: 'Buddy', homeDeviceId: 'pro', avatar: null }]);
+    let chrome: import('@/session/SessionTaskLayout').SessionTaskChrome | undefined;
+    let refresh: (() => Promise<void>) | undefined;
+    function Probe() {
+      refresh = useCloudCompanionHome(true).refresh;
+      return null;
+    }
+    function Page() {
+      return <app.layout.SessionTaskLayout>{value => { chrome = value; return <Probe />; }}</app.layout.SessionTaskLayout>;
+    }
+    await mount(<Page />);
+    await act(async () => { await refresh!(); root!.render(<Page />); });
+    expect(h.route).toMatchObject({ deviceId: PRO.deviceId, resourceKind: 'bot' });
+    expect(chrome?.companionSendHomeBinding).toBe('bot-1');
+    expect(chrome?.canSubmitCompanionDraft?.()).toBe(true);
+
+    h.cloudActors.mockRejectedValue(new Error('fixture reconnecting'));
+    await act(async () => { await refresh!(); });
+    expect(chrome?.companionSendHomeBinding).toBe('bot-1');
+    expect(chrome?.canSubmitCompanionDraft?.()).toBe(false);
+    h.router.setParams.mockReset();
   });
 
   it('does not reuse a different account or connection’s ownership reply', async () => {

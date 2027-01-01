@@ -105,6 +105,23 @@ function message(
   };
 }
 
+it('does not persist or publish a queued draft when its pre-write check refuses it', async () => {
+  const storage = disk();
+  const store = createDurableOutbox(storage);
+  await store.activate('alice');
+  const published = vi.fn();
+  const unsubscribe = store.subscribe(published);
+  try {
+    await expect(store.add(message(), undefined, () => { throw new Error('COMPANION_HOME_UNCONFIRMED'); }))
+      .rejects.toThrow('COMPANION_HOME_UNCONFIRMED');
+    expect(store.getSnapshot()).toEqual([]);
+    expect(storage.data.size).toBe(0);
+    expect(published).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+  }
+});
+
 it('keeps a local write failure out of dispatch and retries the original ID once', async () => {
   const storage = disk();
   const setItem = vi.fn(storage.setItem)

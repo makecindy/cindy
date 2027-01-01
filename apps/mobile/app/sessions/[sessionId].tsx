@@ -106,6 +106,7 @@ import { CompanionHeader } from '@/session/CompanionHeader';
 import { usePartnerConversationVisit } from '@/session/partnerConversationVisits';
 import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
 import { PendingCloudHomeNotice } from '@/session/PendingCloudHomeNotice';
+import { UnconfirmedCompanionHomeError } from '@/session/outboxResourceBinding';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from '@/session/ChatIdentityHeader';
 import { CompanionThreadPin } from '@/session/CompanionThreadPin';
@@ -1405,7 +1406,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind, companionSendNeedsConfirmation, canSubmitCompanionDraft, confirmedCompanionDraftMove }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind, companionSendNeedsConfirmation, canSubmitCompanionDraft, confirmedCompanionDraftMove, companionSendHomeBinding }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const { colors, mode } = useTheme();
@@ -8346,6 +8347,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   } = {}) {
     const clickedAt = Date.now();
     const editsExistingInput = Boolean(queueEditingRef.current || options.messageEditResend);
+    const requiresCurrentCompanionHome = !editsExistingInput && !!companionSendHomeBinding;
     const confirmNewInputTarget = (offerMove = false) => editsExistingInput || checkCompanionSendTarget(offerMove);
     const independent = options.independentText !== undefined;
     let messageAccepted = false;
@@ -8387,6 +8389,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const resourceId = readRouteParam(params.resourceId);
     const resourceRefAtSend = readRouteParam(params.resourceKind) === 'bot' && resourceCollectionId && resourceId
       ? { collectionId: resourceCollectionId, kind: 'bot', id: resourceId } : undefined;
+    if (requiresCurrentCompanionHome && (resourceRefAtSend?.id !== companionSendHomeBinding
+      || resourceRefAtSend?.collectionId !== 'teammates')) {
+      setError(t('session.screen.sessionNotSyncedRetry'));
+      return;
+    }
     if (resourceRefAtSend?.collectionId === 'teammates' && Platform.OS === 'ios'
       && mobileDurableOutbox.getLocalSaves().some(({ record }) => record.accountId === ownerAtSend.accountKey
         && record.deviceId === deviceId && record.item.sessionId === sessionId)) {
@@ -8619,7 +8626,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch;
-    const keepsTeammateComposerFocused = !independent && !options.messageEditResend
+    const keepsTeammateComposerFocused = !requiresCurrentCompanionHome && !independent && !options.messageEditResend
       && useDurableOutbox && resourceRefAtSend?.collectionId === 'teammates'
       && Platform.OS === 'ios' && !!text && !willHaveAttachments && !hasPastePlaceholders()
       && !voiceDictationAtSend && !replyQuoteAtSend
@@ -8857,6 +8864,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             createdAt: clickedAt,
             ...(timelineAnchor ? { timelineAnchor } : {}),
             ...(resourceRefAtSend ? { resourceRef: resourceRefAtSend } : {}),
+            ...(requiresCurrentCompanionHome ? { requireCurrentCompanionHome: true as const } : {}),
             ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId) && threadRootSessionId && threadRootClientId
               ? { thread: { rootSessionId: threadRootSessionId, rootClientId: threadRootClientId } }
               : {}),
@@ -8989,6 +8997,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ? activeEarlyBackgroundSend ?? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
+          const guardBeforeWrite = requiresCurrentCompanionHome ? () => {
+            if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) throw new UnconfirmedCompanionHomeError();
+          } : undefined;
           try {
             if (handoff && pendingSources.length > 0) {
               const saved = record;
@@ -9001,9 +9012,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     prefix: outboxUploadAdoptionPrefix(saved),
                   };
                 },
-              }));
+              }), guardBeforeWrite);
             } else {
-              await mobileDurableOutbox.add(record);
+              await mobileDurableOutbox.add(record, undefined, guardBeforeWrite);
             }
           } catch (error) {
             finishBackgroundSend?.();
@@ -9075,7 +9086,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
       } catch (err) {
         keepScreenForFeedback = true;
-        setError(formatRemoteError(err));
+        setError(err instanceof UnconfirmedCompanionHomeError ? t('session.screen.sessionNotSyncedRetry') : formatRemoteError(err));
       } finally {
         sendInFlightRef.current = false;
         setSending(false);

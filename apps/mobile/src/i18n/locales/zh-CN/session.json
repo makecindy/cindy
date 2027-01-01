@@ -890,6 +890,7 @@
     "authGateHint": "{{agent}} 在这台电脑上还没有已连接的模型供应商，发送会失败。请在电脑端 {{appName}} 的「设置 → 模型供应商」完成配置。"
   },
   "outbox": {
+    "companionHomeUnconfirmed": "消息未发送。请确认伙伴的主力电脑后再发送。",
     "deleteConfirmTitle": "删除这条消息？",
     "deleteConfirmBody": "这条消息没有发送成功，删除后无法恢复。",
     "deleteUnconfirmedBody": "电脑可能已经收到这条消息。删除只会移除本机的待发消息。如果电脑已收到，这条消息仍会出现在对话记录里。",

@@ -890,6 +890,7 @@
     "authGateHint": "{{agent}} has no connected model provider on this computer, so sending will fail. Set it up in {{appName}} on the computer under Settings → Model Providers."
   },
   "outbox": {
+    "companionHomeUnconfirmed": "Not sent. Confirm this buddy’s main computer before sending again.",
     "deleteConfirmTitle": "Delete this message?",
     "deleteConfirmBody": "This message wasn't sent. Deleting it can't be undone.",
     "deleteUnconfirmedBody": "The computer may have received this message. Deleting it only removes the pending message from this device. If the computer received it, it will still appear in the conversation history.",
