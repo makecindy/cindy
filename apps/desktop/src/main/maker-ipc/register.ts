@@ -29185,8 +29185,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           );
         }
         const runSteer = () => inputCoordinator.steer(sid, queued,
-          !steersStoredQueueRequest && isShadowedRemoteCopyRow(deviceLinkInvoke, inputSessionRow)
-            ? { ...steerOpts, fallbackToTurn: false }
+          !steersStoredQueueRequest && deviceLinkInvoke
+            ? { ...steerOpts, canStartFallbackTurn: () => !isShadowedRemoteCopyRow(deviceLinkInvoke, inputSessionRow) }
             : steerOpts);
         const accepted = await (deviceLinkInvoke
           ? runSteer()

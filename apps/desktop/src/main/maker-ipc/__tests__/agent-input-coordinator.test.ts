@@ -1947,6 +1947,39 @@ describe('INPUT_STEER from another computer for a buddy that moved to its main c
     });
   });
 
+  const moveWhileVendorDecides = (options: { local?: boolean } = {}) => {
+    let moved = false;
+    const { h, steer } = oldComputer({ isCompanionShadowed: () => moved, ...(options.local ? { remote: false } : {}) });
+    h.setRunning(true);
+    h.steerToAgent.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      moved = true;
+      h.setRunning(false);
+      throw new Error('[NO_ACTIVE_TURN] Session has no active turn');
+    });
+    return { h, steer };
+  };
+
+  it('does not queue a late answer when the buddy moves before the turn ends under it', async () => {
+    const { h, steer } = moveWhileVendorDecides();
+    await expect(steerOnce(h, steer)).resolves.toEqual({
+      steered: false, queued: [], userSendAtWrites: 0, dispatches: 0,
+    });
+  });
+
+  it('keeps the fallback for input typed on this computer while the buddy moves', async () => {
+    const { h, steer } = moveWhileVendorDecides({ local: true });
+    await expect(steerOnce(h, steer)).resolves.toMatchObject({ steered: true, userSendAtWrites: 1, dispatches: 1 });
+  });
+
+  it('reports an answer the running turn took as delivered even if the buddy moves meanwhile', async () => {
+    let moved = false;
+    const { h, steer } = oldComputer({ isCompanionShadowed: () => moved });
+    h.setRunning(true);
+    h.steerToAgent.mockImplementationOnce(async () => { moved = true; });
+    await expect(steer({}, sid, makeItem('live', 'More'), { touchUserSend: true })).resolves.toBe(true);
+  });
+
   it('still steers into a turn that is running on this computer', async () => {
     const { h, steer } = oldComputer();
     h.setRunning(true);
