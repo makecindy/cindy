@@ -715,33 +715,34 @@ static void portal_on_description(void *data, struct wl_output *proxy, const cha
 static const struct wl_output_listener portal_output_listener = {
     portal_on_geometry, portal_on_mode, portal_on_output_done,
     portal_on_scale,    portal_on_name, portal_on_description};
+static bool portal_enumerating;
 static void portal_global(void *data, struct wl_registry *registry, uint32_t name,
                           const char *interface, uint32_t version) {
-  bool monitors = *(bool *)data;
-  if (monitors && !strcmp(interface, "wl_output") && version >= 4 &&
+  (void)data;
+  if (portal_enumerating && !strcmp(interface, "wl_output") && version >= 4 &&
       portal_output_count < PORTAL_STREAMS) {
     struct portal_output *output = &portal_outputs[portal_output_count++];
     output->proxy = wl_registry_bind(registry, name, &wl_output_interface, 4);
     wl_output_add_listener(output->proxy, &portal_output_listener, output);
   }
-  if (!monitors && !seat && !strcmp(interface, "wl_seat"))
+  if (!portal_enumerating && !seat && !strcmp(interface, "wl_seat"))
     seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
-  if (!monitors && !strcmp(interface, "ext_data_control_manager_v1"))
+  if (!portal_enumerating && !strcmp(interface, "ext_data_control_manager_v1"))
     portal_data_manager =
         wl_registry_bind(registry, name, &ext_data_control_manager_v1_interface, 1);
 }
 static const struct wl_registry_listener portal_registry_listener = {portal_global, removed};
-static bool portal_connect(bool *monitors) {
+static bool portal_connect(void) {
   display = wl_display_connect(NULL);
   if (!display)
     return false;
   struct wl_registry *registry = wl_display_get_registry(display);
-  wl_registry_add_listener(registry, &portal_registry_listener, monitors);
+  wl_registry_add_listener(registry, &portal_registry_listener, NULL);
   return wl_display_roundtrip(display) >= 0;
 }
 static int portal_monitors(void) {
-  bool monitors = true;
-  if (!portal_connect(&monitors) || wl_display_roundtrip(display) < 0)
+  portal_enumerating = true;
+  if (!portal_connect() || wl_display_roundtrip(display) < 0)
     return 2;
   json_object *list = json_object_new_array();
   for (int i = 0; i < portal_output_count; i++) {
@@ -762,9 +763,8 @@ static int portal_monitors(void) {
   return 0;
 }
 static bool portal_open(const char *app) {
-  bool monitors = false;
   portal_bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-  if (!portal_bus || !portal_connect(&monitors) || !seat || !portal_data_manager)
+  if (!portal_bus || !portal_connect() || !seat || !portal_data_manager)
     return false;
   g_dbus_connection_set_exit_on_close(portal_bus, FALSE);
   GVariant *reply = portal_call(PORTAL_NAME, PORTAL_PATH,

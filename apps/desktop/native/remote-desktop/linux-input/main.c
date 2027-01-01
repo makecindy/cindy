@@ -594,6 +594,8 @@ int main(int argc, char **argv) {
         {validate || use_x11 || use_gnome ? -1 : wl_display_get_fd(display), POLLIN, 0}};
     // D-Bus sessions: a short tick services the session's Closed signal.
     int polled = poll(fds, 2, session ? 100 : 6000);
+    if (fds[1].revents && wl_display_dispatch(display) < 0)
+      break;
 #ifdef CINDY_GNOME
     if (use_gnome)
       while (g_main_context_iteration(NULL, FALSE))
@@ -605,8 +607,6 @@ int main(int argc, char **argv) {
       break;
     }
     if (polled < 0 || (polled == 0 && !session))
-      break;
-    if (fds[1].revents && wl_display_dispatch(display) < 0)
       break;
     if (!(fds[0].revents & (POLLIN | POLLHUP)))
       continue;

@@ -24,6 +24,15 @@ const POSITION_ROUNDING = 2;
 const EXIT_DENIED = 4;
 const EXIT_UNAUTHORIZED = 5;
 const EXIT_USER_STOPPED = 6;
+const EXPECTED_EXITS: unknown[] = [0, EXIT_DENIED, EXIT_UNAUTHORIZED, EXIT_USER_STOPPED];
+
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
+const lastFailure = new Map<string, unknown>();
+function reportHelperFailure(stage: 'probe' | 'build' | 'spawn' | 'exit', code: unknown): void {
+  if (lastFailure.get(stage) === code) return;
+  lastFailure.set(stage, code);
+  log.warn('KDE remote control helper failed', { stage, code });
+}
 
 export interface KdeMonitor {
   id: string;
@@ -60,8 +69,9 @@ export function readKdeDesktopSupport(): Promise<boolean> {
         resolveGnomeCaptureBinary().then((binary) => exec(binary, ['--check-portal'], options)),
       ]);
       ready = answers.every(({ stdout }) => stdout.trim() === 'ready');
-    } catch {
+    } catch (error) {
       ready = false;
+      reportHelperFailure('probe', errorCode(error));
     }
     return ready;
   })().finally(() => {
@@ -116,7 +126,6 @@ export async function kdeMonitor(displayId: string): Promise<KdeMonitor> {
 }
 
 const approvalFile = () => path.join(app.getPath('userData'), 'remote-desktop', 'kde-portal.json');
-const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
 let approval: string | null | undefined;
 function approvedToken(): string | null {
   if (approval !== undefined) return approval;
@@ -218,8 +227,15 @@ class PortalSession {
         this.users.clear();
         resolve();
       };
-      child.once('error', () => finish(null));
-      child.once('exit', finish);
+      child.once('error', (error) => {
+        reportHelperFailure('spawn', errorCode(error));
+        finish(null);
+      });
+      child.once('exit', (code, signal) => {
+        if (!this.closed && !EXPECTED_EXITS.includes(code))
+          reportHelperFailure('exit', code ?? signal);
+        finish(code);
+      });
     });
   }
 
@@ -236,6 +252,7 @@ class PortalSession {
 
   opened(streams: PortalStream[]): void {
     this.streams = streams;
+    lastFailure.clear();
     this.heartbeat = setInterval(() => void this.send('[]\n').catch(() => undefined), HEARTBEAT_MS);
     this.heartbeat.unref();
     this.scheduleIdleClose();
@@ -281,7 +298,10 @@ let layoutVersion = 0;
 
 async function launch(token: string | null, signal?: AbortSignal): Promise<PortalSession> {
   await closing;
-  const binary = await resolveLinuxInputBinary();
+  const binary = await resolveLinuxInputBinary().catch((error) => {
+    reportHelperFailure('build', errorCode(error));
+    throw error;
+  });
   if (signal?.aborted) throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
   const session = new PortalSession(
     spawn(binary, ['--portal', resolveLinuxPortalAppId()], { stdio: 'pipe' }),

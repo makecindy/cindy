@@ -5,6 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const posixModes = process.platform !== 'win32';
 const h = vi.hoisted(() => ({
   exec: vi.fn(),
   spawn: vi.fn(),
@@ -138,7 +139,7 @@ describe('KDE remote control approval', () => {
       stdio: 'pipe',
     });
     expect(JSON.parse(child.lines[0])).toEqual({ token: '', interactive: true });
-    expect(fs.statSync(approvalFile()).mode & 0o777).toBe(0o600);
+    if (posixModes) expect(fs.statSync(approvalFile()).mode & 0o777).toBe(0o600);
 
     kde = await startCindy();
     expect(kde.kdeDesktopAuthorized()).toBe(true);
@@ -239,6 +240,25 @@ describe('KDE portal session', () => {
     side.release();
     await vi.advanceTimersByTimeAsync(5000);
     expect(child.exitCode).toBe(0);
+  });
+
+  it('records why the helper failed once per cause, without the raw error', async () => {
+    const kde = await startCindy();
+    const broken = () => {
+      const child = helper(() => null);
+      setImmediate(() =>
+        child.emit('error', Object.assign(new Error('token-1 leaked'), { code: 'EACCES' })),
+      );
+      return child;
+    };
+    for (const child of [broken, broken, () => helper(() => 2), () => helper(() => 5)]) {
+      h.spawn.mockReturnValueOnce(child());
+      await expect(kde.openKdeStream('kde:DP-1')).rejects.toThrow(/^DESKTOP_/);
+    }
+    expect(h.warn.mock.calls).toEqual([
+      [expect.any(String), { stage: 'spawn', code: 'EACCES' }],
+      [expect.any(String), { stage: 'exit', code: 2 }],
+    ]);
   });
 
   it('waits for the old session before spending the approval again', async () => {
