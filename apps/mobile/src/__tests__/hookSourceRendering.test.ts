@@ -28,6 +28,7 @@ describe('IM source header text', () => {
       'Cindy · 来自 微信',
       'Cindy · 来自 企业微信',
       'Cindy · 来自 钉钉',
+      'Cindy · 来自 TapTap',
       'Cindy · 来自 iMessage',
     ]);
   });

@@ -28,6 +28,7 @@ import {
   HOOK_BIND_REASON_WECOM_BOT_NOT_CONFIGURED,
   HOOK_BIND_REASON_DINGTALK_BOT_NOT_CONFIGURED,
   HOOK_BIND_REASON_NOT_INSTALLED,
+  HOOK_BIND_REASON_TAPTAP_CODE_CONTESTED,
   HOOK_CHAT_WORKSPACE_ALIAS,
   slackHookInstallUrl,
   type HookTeamBindingView,
@@ -37,7 +38,7 @@ import {
   type SlackHookView,
 } from '../../../shared/hookControlIpc';
 
-type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
+type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap';
 import { useHookWorkspacePrefs, WorkspacePrefsEditor } from './HookWorkspacePrefsEditor';
 import { ImExistingTasksNote, useImExistingTasks } from './ImExistingTasksNote';
 import { HOOK_DEFAULT_PERMISSION_MODE } from './hookWorkspacePrefsLogic';
@@ -64,8 +65,9 @@ import {
 } from './TelegramBehaviorSettings';
 
 const REMOVE_PROJECT_PLACES_MAX = 3;
+const LINK_CONFIRM_WAIT_MS = 10_000;
 
-export type CindyImCard = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
+export type CindyImCard = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap';
 
 export type OfficialImSummary = Partial<Record<CindyImCard, {
   visible: boolean;
@@ -197,7 +199,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const { entry, activation } = useSettingsSearchNavigation();
   const personalAccount = useOptionalAuthUser()?.membershipKind === 'personal';
   const [hook, setHook] = useState<SlackHookView | null>(null);
-  const targetCard = (['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const).find(
+  const targetCard = (['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'] as const).find(
     (card) => entry?.targetId === 'cindy-im-' + card || entry?.fallbackTargetId === 'cindy-im-' + card,
   ) ?? null;
   const [expandedCard, setExpandedCard] = useState<CindyImCard | null>(companion ? 'x' : targetCard);
@@ -582,7 +584,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     }
   };
 
-  const handleCopyBindCode = async (provider: 'feishu' | 'discord' | 'wecom' | 'dingtalk') => {
+  const handleCopyBindCode = async (provider: 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap') => {
     const code = (hook?.[provider] as ProviderHookView | undefined)?.binding?.bindCode;
     if (!code) return;
     try {
@@ -591,6 +593,22 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     } catch {
       toast.error(t('settings.remoteControl.hook.toast.actionFailed'));
     }
+  };
+
+  const [confirmingAttempt, setConfirmingAttempt] = useState<string | null>(null);
+  useEffect(() => {
+    if (confirmingAttempt === null) return;
+    const timer = window.setTimeout(() => setConfirmingAttempt(null), LINK_CONFIRM_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [confirmingAttempt]);
+  const confirmTaptapLink = (attemptId: string, principalId: string) => {
+    const providerBindConfirm = hookControl.providerBindConfirm;
+    if (!providerBindConfirm) return;
+    setConfirmingAttempt(attemptId);
+    runHookAction(() => providerBindConfirm('taptap', attemptId, principalId).catch((err: unknown) => {
+      setConfirmingAttempt(null);
+      throw err;
+    }));
   };
 
   const [orgConnectProvider, setOrgConnectProvider] = useState<OrgImConnectProvider | null>(null);
@@ -876,7 +894,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
                 ? t(personalAccount
                   ? 'settings.remoteControl.hook.dingtalk.status.personalAccount'
                   : 'settings.remoteControl.hook.dingtalk.status.botNotConfigured')
-                : t(`settings.remoteControl.hook.${provider}.status.${state}`)
+                : provider === 'taptap' && state === 'failed' && binding?.reason === HOOK_BIND_REASON_TAPTAP_CODE_CONTESTED
+                  ? t('settings.remoteControl.hook.taptap.status.codeContested')
+                  : t(`settings.remoteControl.hook.${provider}.status.${state}`)
         : null;
     const errorText =
       view.lastError === 'not logged in'
@@ -904,15 +924,17 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const discordView = hook.discord as ProviderHookView | undefined;
   const wecomView = hook.wecom as ProviderHookView | undefined;
   const dingtalkView = hook.dingtalk as ProviderHookView | undefined;
+  const taptapView = hook.taptap as ProviderHookView | undefined;
   const projectsDefaultApplies =
     hook.telegram.enabled || hook.feishu.enabled || discordView?.enabled === true || wecomView?.enabled === true ||
-    dingtalkView?.enabled === true || (hook.x.enabled && !hook.x.companionBotId);
+    dingtalkView?.enabled === true || taptapView?.enabled === true || (hook.x.enabled && !hook.x.companionBotId);
   const pluginsShareProjects = !companion && imPlugins.length > 0;
   const projectsSectionVisible = !companion && (hook.enabled || projectsDefaultApplies || pluginsShareProjects);
   const tablePicksDefault = projectsDefaultApplies && show !== 'projects';
   const sharedDefaultWorkspace =
     hook.feishu.defaultWorkspace ?? hook.telegram.defaultWorkspace ?? hook.x.defaultWorkspace ??
-    discordView?.defaultWorkspace ?? wecomView?.defaultWorkspace ?? dingtalkView?.defaultWorkspace ?? null;
+    discordView?.defaultWorkspace ?? wecomView?.defaultWorkspace ?? dingtalkView?.defaultWorkspace ??
+    taptapView?.defaultWorkspace ?? null;
   const setSharedDefaultWorkspace = (alias: string | null) =>
     void setProviderDefaultWorkspace('feishu', alias);
 
@@ -1247,7 +1269,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   };
 
   const renderBindCode = (
-    provider: 'feishu' | 'discord' | 'wecom' | 'dingtalk', binding: ProviderBindingView, actions: string[],
+    provider: 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap', binding: ProviderBindingView, actions: string[],
   ) => (
     <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--border-default)] p-2.5">
       <span className="text-11 text-[var(--text-tertiary)]">
@@ -1272,6 +1294,28 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       </div>
       <span className="text-11 leading-relaxed text-[var(--text-tertiary)]">
         {t(`settings.remoteControl.hook.${provider}.bindCode.hint`)}
+      </span>
+    </div>
+  );
+
+  const renderTaptapAccount = (binding: ProviderBindingView) => (
+    <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--border-default)] p-2.5">
+      <span className="text-11 text-[var(--text-tertiary)]">
+        {t('settings.remoteControl.hook.taptap.account.label')}
+      </span>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        {binding.principalName ? (
+          <span className="min-w-0 select-text text-16 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
+            {binding.principalName}
+          </span>
+        ) : null}
+        <span className={cn(binding.principalName ? 'text-12 text-[var(--text-secondary)]' : 'text-16 font-medium text-[var(--text-primary)]')}>
+          {t('settings.remoteControl.hook.taptap.account.id')}{' '}
+          <span className="select-text font-mono">{binding.principalId}</span>
+        </span>
+      </div>
+      <span className="text-11 leading-relaxed text-[var(--text-tertiary)]">
+        {t('settings.remoteControl.hook.taptap.account.hint')}
       </span>
     </div>
   );
@@ -1703,7 +1747,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
           ? imBotSettings.cindyDiscord
           : provider === 'wecom'
             ? imBotSettings.cindyWecom
-            : provider === 'dingtalk' ? imBotSettings.cindyDingtalk : imBotSettings.cindyX;
+            : provider === 'dingtalk'
+              ? imBotSettings.cindyDingtalk
+              : provider === 'taptap' ? imBotSettings.cindyTaptap : imBotSettings.cindyX;
     const view = hook[provider] as ProviderHookView | undefined;
     if (view === undefined) return null;
     const cs = providerCardState(provider, view);
@@ -1723,7 +1769,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
                   ? 'settings.tina.prefs.providerWecom'
                   : provider === 'dingtalk'
                     ? 'settings.tina.prefs.providerDingtalk'
-                    : 'settings.tina.prefs.providerX',
+                    : provider === 'taptap'
+                      ? 'settings.tina.prefs.providerTaptap'
+                      : 'settings.tina.prefs.providerX',
         )}
         description={t(`settings.remoteControl.hook.${provider}.description`)}
         routeSummary={companion ? null : cs.bindingLine}
@@ -1787,10 +1835,20 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 
           {provider === 'feishu' && cs.confirmed && !storeAccounts && view.binding ? workingDeviceHint(view.binding) : null}
 
-          {(provider === 'discord' || provider === 'wecom' || provider === 'dingtalk') &&
+          {(provider === 'discord' || provider === 'wecom' || provider === 'dingtalk' || provider === 'taptap') &&
             view.enabled && view.available && cs.inProgress && cs.binding?.bindCode
             ? renderBindCode(provider, cs.binding, cs.actions)
             : null}
+
+          {provider === 'taptap' && view.available && cs.inProgress && cs.binding?.principalId
+            ? renderTaptapAccount(cs.binding)
+            : null}
+
+          {provider === 'taptap' && view.enabled && view.available && cs.confirmed ? (
+            <span className="text-11 leading-relaxed text-[var(--text-tertiary)]">
+              {t('settings.remoteControl.hook.taptap.linkedHint')}
+            </span>
+          ) : null}
 
           {view.enabled && view.available ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -1819,6 +1877,19 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
                     </Button>
                   ) : null}
                 </>
+              ) : null}
+              {provider === 'taptap' && cs.inProgress && cs.actions.includes('confirm') &&
+              cs.binding?.attemptId && cs.binding.principalId && hookControl.providerBindConfirm ? (
+                <Button data-settings-search-action="Confirm linking the shown TapTap account"
+                  variant="cta"
+                  size="xs"
+                  compact
+                  type="button"
+                  loading={confirmingAttempt === cs.binding.attemptId}
+                  onClick={() => confirmTaptapLink(cs.binding!.attemptId!, cs.binding!.principalId!)}
+                >
+                  {t('settings.remoteControl.hook.taptap.account.confirm')}
+                </Button>
               ) : null}
               {cs.inProgress && cs.actions.includes('cancel') ? (
                 <Button data-settings-search-action="Start or cancel linking this bot account"
@@ -1982,7 +2053,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     slack: { visible: true, enabled: hook.enabled, linked: toggleChecked, tone: slackBadge.tone, label: slackBadge.label,
       companionBotId: hook.companionBotId ?? null },
   };
-  for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const) {
+  for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap', 'x'] as const) {
     const view = hook[provider] as ProviderHookView | undefined;
     if (!view) continue;
     const cs = providerCardState(provider, view);
@@ -2000,7 +2071,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     const replyTarget = officialReplyTarget(show);
     const replySetting = {
       slack: 'cindySlack', telegram: 'cindyTelegram', feishu: 'cindyFeishu', discord: 'cindyDiscord', wecom: 'cindyWecom',
-      dingtalk: 'cindyDingtalk', x: 'cindyX',
+      dingtalk: 'cindyDingtalk', taptap: 'cindyTaptap', x: 'cindyX',
     } as const;
     const showReply = enabled && replyTarget.supported;
     const showProject = enabled && show !== 'slack' && !replyTarget.companionBotId;
@@ -2041,6 +2112,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       {!companion ? renderProviderCard('discord') : null}
       {!companion ? renderProviderCard('wecom') : null}
       {!companion ? renderProviderCard('dingtalk') : null}
+      {!companion ? renderProviderCard('taptap') : null}
       {renderProviderCard('x')}
 
       {projectsSectionVisible ? renderProjectsSection() : null}

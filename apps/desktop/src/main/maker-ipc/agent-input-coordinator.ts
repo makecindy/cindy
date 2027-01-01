@@ -165,7 +165,10 @@ import {
   isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
   isKeyedScriptDelivery,
+  QUEUED_EXECUTION_SOURCE,
+  type QueuedExecutionSource,
   queuedDeviceInputOrigin,
+  queuedExecutionSource,
   replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -445,6 +448,7 @@ export interface AgentInputSendOpts {
   voiceDictation?: true;
   onVoiceDictationNoteApplied?: () => void;
   sourceOrigin?: AgentInputQueuedMessage['origin'];
+  readonly [QUEUED_EXECUTION_SOURCE]?: QueuedExecutionSource;
   [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
   sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
@@ -4968,6 +4972,7 @@ export class AgentInputCoordinator {
           onVoiceDictationNoteApplied: () => { this.voiceDictationNoteAppliedItems.add(item); },
         } : {}),
         ...(item.sourceDevice ? { sourceDevice: item.sourceDevice } : {}),
+        [QUEUED_EXECUTION_SOURCE]: queuedExecutionSource(item),
         ...(!isHostGeneratedSteerItem(item) && item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
         ...(!isHostGeneratedSteerItem(item) && item.origin ? { sourceOrigin: item.origin } : {}),
       });

@@ -71,7 +71,7 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
 
 export function hostOfficialHookConnection(
   id: string, config: SlackHookConfigState,
-  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getSlackUrl' | 'getXUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl' | 'getDingtalkUrl'>,
+  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getSlackUrl' | 'getXUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl' | 'getDingtalkUrl' | 'getTaptapUrl'>,
 ): HookConnectionConfig | null {
   let channel: { name: string; url: string; enabled: boolean };
   if (id.endsWith(':discord')) {
@@ -80,6 +80,8 @@ export function hostOfficialHookConnection(
     channel = { name: 'WeCom', url: urls.getWecomUrl?.() ?? '', enabled: config.wecomEnabled };
   } else if (id.endsWith(':dingtalk')) {
     channel = { name: 'DingTalk', url: urls.getDingtalkUrl?.() ?? '', enabled: config.dingtalkEnabled };
+  } else if (id.endsWith(':taptap')) {
+    channel = { name: 'TapTap', url: urls.getTaptapUrl?.() ?? '', enabled: config.taptapEnabled };
   } else if (id.endsWith(':feishu')) {
     channel = { name: 'Feishu', url: urls.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
   } else if (id.endsWith(':telegram')) {
@@ -177,7 +179,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         if (!active) return null;
         const config = active.get();
         return config.enabled || config.xEnabled || config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
-          config.dingtalkEnabled ? active : null;
+          config.dingtalkEnabled || config.taptapEnabled ? active : null;
       };
       const workspaceSync = createProjectWorkspaceSync({
         getStore: activeStore,
