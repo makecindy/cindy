@@ -6,23 +6,23 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getCindyAiProviderName } from '../cindyAiProviderName.js';
 import { createLogger } from '../logger.js';
 import { isXdGatewayPaymentRequiredRoute } from '../maker-host/active-catalog.js';
-import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
+import { getDesktopAuxiliaryRoutingCatalog } from '../maker-host/createDesktopProviderService.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { readProviderOrder } from '../maker-host/provider-order-store.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setAuxiliaryChainOutcomeListener } from './auxiliaryChainOutcomeSink.js';
 import { createAuxiliaryModelHealthService } from './auxiliaryModelHealthServiceCore.js';
-import { hasOneshotProviderCredential } from './oneshotProviderUsability.js';
+import { hasAuxiliaryRoutingCredential } from './oneshotProviderUsability.js';
 import { remoteUtilityText } from './remoteUtilityText.js';
 import { getEffectiveAuxiliaryModelRefs } from './resolveAuxiliaryModelChain.js';
 
 const desktopService = createAuxiliaryModelHealthService({
   getEffectiveRefs: () => getEffectiveAuxiliaryModelRefs(),
-  getCatalog: () => getDesktopSelectableCatalog(),
+  getCatalog: () => getDesktopAuxiliaryRoutingCatalog(),
   readModelDisableOverrides: () => readModelDisableOverrides(),
   readProviderOrder: () => readProviderOrder(),
-  hasCredential: (...args) => hasOneshotProviderCredential(...args),
+  hasCredential: (...args) => hasAuxiliaryRoutingCredential(...args),
   isCindyAiPaymentRequired: (model, agentKind) => isXdGatewayPaymentRequiredRoute(model, agentKind),
   cindyAiProviderName: () => getCindyAiProviderName(),
   describeRemote: (route) => remoteUtilityText.describe(route),

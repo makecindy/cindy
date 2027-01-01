@@ -313,6 +313,14 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
               || handle?.isTurnRunning?.() === true
               || handle?.hasActiveBackgroundWork?.() === true,
           });
+          let tracking = true;
+          let closing = false;
+          const stopTracking = () => {
+            if (!tracking) return;
+            tracking = false;
+            untrack();
+            if (!closing) notifyPluginEngineTurnActivity(ref.ghostId);
+          };
           try {
             handle = await target.startSession(options);
           } catch (error) {
@@ -345,20 +353,27 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
               }
               if (sessionProperty === 'events') {
                 return async function* () {
-                  for await (const event of session.events()) {
-                    yield event;
-                    if (isTerminalTurnEvent(event)) {
-                      notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
+                  try {
+                    for await (const event of session.events()) {
+                      yield event;
+                      if (isTerminalTurnEvent(event)) {
+                        notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
+                      }
                     }
+                  } catch (error) {
+                    stopTracking();
+                    throw error;
                   }
+                  stopTracking();
                 };
               }
               if (sessionProperty === 'close') {
                 return async () => {
+                  closing = true;
                   try {
                     return await session.close();
                   } finally {
-                    untrack();
+                    stopTracking();
                   }
                 };
               }

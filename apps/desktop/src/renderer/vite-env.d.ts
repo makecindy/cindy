@@ -401,6 +401,7 @@ type AgentResourceSettingsWire = {
   processPriority: AgentResourceProcessPriority;
   capToolchainThreads: boolean;
   maxDelegationDepth: number;
+  saveWhenPowerIsShort?: boolean;
   isCustomized: boolean;
   customizedKeys: string[];
   defaults: {
@@ -408,6 +409,7 @@ type AgentResourceSettingsWire = {
     processPriority: AgentResourceProcessPriority;
     capToolchainThreads: boolean;
     maxDelegationDepth: number;
+    saveWhenPowerIsShort?: boolean;
   };
 };
 
@@ -927,6 +929,13 @@ interface CCAgentPermissionRequestPayload {
   description?: string;
   suggestions?: unknown[];
   sharedProviderTrust?: { ownerName: string; providerLabel?: string };
+  attachmentSummary?: {
+    groupName: string;
+    isExternal: boolean;
+    threadTitle?: string;
+    files: { name: string; size: number }[];
+    totalBytes: number;
+  };
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   /** Auto-review's reason for asking; shown as the card's "why". */
@@ -1365,6 +1374,11 @@ interface ElectronAPI {
     readonly active: boolean;
     openAssistant(): Promise<'opened' | 'unavailable'>;
   };
+  hostSwitch?: {
+    get(): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
+    set(enabled: boolean): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
+    relaunch(): Promise<boolean>;
+  };
   readonly mcpAppRetentionV2?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
@@ -1434,6 +1448,7 @@ interface ElectronAPI {
   pageZoomOut: () => Promise<{ ok: true; zoomFactor: number }>;
   pageZoomReset: () => Promise<{ ok: true; zoomFactor: number }>;
   accessibilitySupport: import('../shared/accessibilitySupport').AccessibilitySupportBridge;
+  unsentWork?: import('../shared/unsentWork').UnsentWorkApi;
   composerClipboard: import('../shared/composerClipboard').ComposerClipboardBridge;
   /** Device screens of another computer shown inside this window (sidebar tab). */
   liveScreenEmbed?: import('../shared/remoteDesktopViewer').LiveScreenEmbedBridge;
@@ -2720,7 +2735,7 @@ interface ElectronAPI {
     recoveringSession?: boolean;
     localSessionBlock?: 'other-instance' | 'unavailable';
     /** Client mode only: why the Host serving this window did not start (shared/hostStartFailure.ts). */
-    hostUnavailable?: { reason: string } | null;
+    hostUnavailable?: { reason: string; hasMultipleAccounts?: boolean } | null;
   }>;
   authGetLoginState: () => Promise<DesktopLoginActionResult>;
   authDispatchLoginAction: (action: DesktopLoginAction) => Promise<DesktopLoginActionResult>;
@@ -3717,6 +3732,7 @@ interface ElectronAPI {
     sessionId: string,
     intent?: 'explicit' | 'passive',
     expectedCompletionToken?: string,
+    options?: { dismissReadCompletions?: boolean },
   ) => Promise<void>;
   /**
    * main → renderer 的会话已读广播(payload:{ sessionId, intent })。清除来源可能是
@@ -3789,6 +3805,7 @@ interface ElectronAPI {
         | 'close-tab'
         | 'right-tab-prev'
         | 'right-tab-next'
+        | 'reopen-closed-tab'
         | 'app-shortcut';
       shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
@@ -4193,6 +4210,11 @@ interface ElectronAPI {
     truncatedRows: boolean;
     truncatedColumns: boolean;
   }>;
+
+  /** Read-only `.docx` document preview parsed in main with ZIP/size/text bounds. */
+  readDocxPreview: (params: {
+    filePath: string;
+  }) => Promise<import('../shared/docxPreview').DocxPreviewData>;
 
   // ── File header peek IPC (F-FI-8 fallback inference) ──
   /**
@@ -4962,6 +4984,7 @@ interface ElectronAPI {
   toggleFullscreen: () => Promise<boolean>;
 
   onWallpaperOcclusionChange?: (callback: (occluded: boolean) => void) => () => void;
+  onScreenLockedChange?: (callback: (locked: boolean) => void) => () => void;
 
   /** 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门用它兜底 ——
    *  backgroundThrottling 关闭时 document.visibilityState 会一直停在 visible。 */
@@ -5207,6 +5230,9 @@ interface ElectronAPI {
     /** Main 本地投影:单个 peer 的恢复作废旧内容就绪证据，不代表 relay 离线。 */
     onPeerLinkReopened?: (cb: (payload: { deviceId: string }) => void) => () => void;
     onPeerLinkReset?: (cb: (payload: { deviceId: string; offline?: boolean }) => void) => () => void;
+    onSharedTaskHostSession?: (
+      cb: (payload: import('../shared/deviceLinkIpc').SharedTaskHostSessionState) => void,
+    ) => () => void;
     /** 控制端:目标设备「无响应」熔断状态翻转(弱网 / 对端卡死;presence 可能仍在线) */
     onResponsivenessChanged: (
       cb: (payload: { deviceId: string; unresponsive: boolean; recovered?: boolean }) => void,
@@ -5554,7 +5580,7 @@ interface ElectronAPI {
       enabled: boolean,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     setProviderEnabled: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       enabled: boolean,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     /** 把一个本机目录加进项目列表(侧栏与 IM 机器人共用)。 */
@@ -5569,12 +5595,12 @@ interface ElectronAPI {
       Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     /** 官方渠道交给哪位伙伴(可选：旧 preload 没有), 与调用方上次看到的值比较后写入。 */
     setProviderCompanion?: (
-      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom' | 'dingtalk',
+      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom' | 'dingtalk' | 'taptap',
       botId: string | null,
       expectedBotId: string | null,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     setProviderDefaultWorkspace: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       alias: string | null,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     bindRevoke: () => Promise<{ ok: true }>;
@@ -5592,22 +5618,27 @@ interface ElectronAPI {
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     cancelPendingBind: () => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindStart: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       scopeId?: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindCancel: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
+    ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
+    providerBindConfirm?: (
+      provider: 'taptap',
+      attemptId: string,
+      principalId: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindSelect: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       bindingId?: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindRevoke: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       bindingId?: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     openProviderAction: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       action: import('../shared/hookControlIpc').ProviderOpenAction,
       scopeId?: string,
     ) => Promise<{ ok: true }>;
@@ -5823,6 +5854,7 @@ interface ElectronAPI {
   sshAccess: import('../shared/sshAccess').SshAccessApi;
   sshDeviceHosts: import('../shared/sshAccess').SshDeviceHostsApi;
   taskManagement: import('../shared/taskManagement').TaskManagementApi;
+  agentPowerNotice?: import('../shared/agentPowerNotice').AgentPowerNoticeApi;
   sidebarSettings: {
     claimLegacyRendererOwner: () => import('../shared/sidebarSettings').SidebarLegacyRendererOwnerClaim;
     loadSnapshot: () => import('../shared/sidebarSettings').SidebarSettingsSnapshot;
@@ -6764,6 +6796,13 @@ interface ElectronAPI {
       success: true;
       path: string | null;
       kind: 'file' | 'directory' | null;
+    }>;
+    saveMarkdownFile: (params: {
+      sessionId: string;
+      defaultFileName?: string;
+      content: string;
+    }) => Promise<{
+      status: 'ok' | 'canceled' | 'aborted';
     }>;
   };
 
@@ -8083,17 +8122,23 @@ interface ElectronAPI {
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;
       running: boolean;
+      undoing?: boolean;
       lastRunAt: number | null;
       lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
       recentRuns?: Array<{
+        id?: string;
         trigger: 'manual' | 'scheduled';
         startedAt: number;
         finishedAt: number;
         outcome: 'idle' | 'updated' | 'error';
         reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+        changeStatus?: 'recorded' | 'unavailable';
+        changedFileCount?: number;
+        undoableFileCount?: number;
+        undoneAt?: number;
       }>;
     }>;
     memoryTidySetCadence: (
@@ -8102,23 +8147,104 @@ interface ElectronAPI {
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;
       running: boolean;
+      undoing?: boolean;
       lastRunAt: number | null;
       lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
       recentRuns?: Array<{
+        id?: string;
         trigger: 'manual' | 'scheduled';
         startedAt: number;
         finishedAt: number;
         outcome: 'idle' | 'updated' | 'error';
         reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+        changeStatus?: 'recorded' | 'unavailable';
+        changedFileCount?: number;
+        undoableFileCount?: number;
+        undoneAt?: number;
       }>;
     }>;
     memoryTidyRun: () => Promise<{
       outcome: 'idle' | 'updated' | 'skipped' | 'error';
       summary: string;
       touchedBots: string[];
+    }>;
+    memoryTidyRunDetail?: (runId: string) => Promise<{
+      runId: string;
+      startedAt: number;
+      finishedAt: number;
+      bots: Array<{
+        botId: string;
+        displayName: string;
+        concurrentActivity: boolean;
+        files: Array<{
+          relativePath: string;
+          status: 'added' | 'modified' | 'deleted';
+          beforeContent?: string;
+          afterContent?: string;
+          tooLarge?: boolean;
+          unrecorded?: boolean;
+          undoable: boolean;
+        }>;
+      }>;
+      undo?: {
+        undoneAt: number;
+        restoredCount: number;
+        skippedCount: number;
+        skippedFiles: Array<{
+          botId: string;
+          displayName: string;
+          relativePath: string;
+          reason:
+            | 'modified-after-tidy'
+            | 'missing-after-tidy'
+            | 'exists-after-delete'
+            | 'symlink'
+            | 'invalid-path'
+            | 'too-large'
+            | 'unrecorded'
+            | 'concurrent-activity'
+            | 'bot-missing'
+            | 'workspace-missing'
+            | 'write-failed'
+            | 'rollback-preserved';
+        }>;
+      };
+    } | null>;
+    memoryTidyRunUndo?: (runId: string) => Promise<{
+      runId: string;
+      status: 'undone' | 'already-undone' | 'none-restored' | 'not-found' | 'not-undoable' | 'busy';
+      undoneAt: number | null;
+      restoredCount: number;
+      skippedCount: number;
+      skippedFiles: Array<{
+        botId: string;
+        displayName: string;
+        relativePath: string;
+        reason:
+          | 'modified-after-tidy'
+          | 'missing-after-tidy'
+          | 'exists-after-delete'
+          | 'symlink'
+          | 'invalid-path'
+          | 'too-large'
+          | 'unrecorded'
+          | 'concurrent-activity'
+          | 'bot-missing'
+          | 'workspace-missing'
+          | 'write-failed'
+          | 'rollback-preserved';
+      }>;
+      blockedReason?:
+        | 'bot-missing'
+        | 'workspace-missing'
+        | 'concurrent-activity'
+        | 'too-large'
+        | 'unrecorded'
+        | 'tidy-running'
+        | 'undo-running';
     }>;
 
     /** IM 新会话默认 agent/model/effort/provider。传 channel 时按渠道独立读写。 */
@@ -8132,10 +8258,9 @@ interface ElectronAPI {
     imChatSettingsList: (
       channel: import('../shared/imChatSettings').ImChatSettingsChannel,
       options?: {
-        /** 用户点了「刷新」：不复用 30 秒内的群名单。 */
         refresh?: boolean;
-        /** 只给收起时的群数与头像用：不解析项目模型（`project.config` 都是 null）。 */
         summary?: boolean;
+        connectionId?: string | null;
       },
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsList>;
     imChatSettingsSet: (
@@ -8143,11 +8268,13 @@ interface ElectronAPI {
       chatId: string,
       patch: import('../shared/imChatSettings').ImChatSettingsPatch,
       name: string | null,
+      connectionId?: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
     imChatSettingsResumeMembers: (
       channel: import('../shared/imChatSettings').ImChatSettingsChannel,
       chatId: string,
       name: string | null,
+      connectionId?: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
     imExistingTasksList: () => Promise<import('../shared/imExistingTasks').ImExistingTasksView>;
     imExistingTasksFollowDefault: (
@@ -8177,7 +8304,7 @@ interface ElectronAPI {
     /** Agent 资源占用治理(命令并发上限/进程优先级/工具链限核)。 */
     agentResourceSettingsGet: () => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsSet: (
-      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth',
+      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth' | 'saveWhenPowerIsShort',
       value: number | string | boolean,
     ) => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsReset: () => Promise<AgentResourceSettingsWire>;

@@ -61,12 +61,6 @@ vi.mock('@/lib/sessionBatchRead', () => ({
   })),
 }));
 
-vi.mock('../SplitPaneStatus', () => ({
-  SessionReminderFrame: () => null,
-  SingleSessionReminder: () => null,
-  SplitPaneStatusIndicator: () => null,
-}));
-
 vi.mock('../CCAgentSessionView', () => ({
   CCAgentSessionView: ({
     sessionIdProp,

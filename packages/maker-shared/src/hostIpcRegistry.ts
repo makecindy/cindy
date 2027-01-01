@@ -11,6 +11,8 @@ export { ORCA_PEER_BOARD_CHANGED } from './hostIpcEntries/orcaPeerCollab.js';
 export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
+export { PROVIDER_GROUP_HOST_COMMAND, PROVIDER_GROUP_HOST_READ_ACTIONS, PROVIDER_GROUP_IPC } from './hostIpcEntries/providerGroup.js';
+export { REMOTE_DESKTOP_SERVICE_CHANGED_CHANNEL, REMOTE_DESKTOP_SERVICE_IPC } from './hostIpcEntries/remoteDesktopService.js';
 export { SETUP_HOST_EXECUTION_CHANNEL, SETUP_HOST_EXECUTION_IPC } from './hostIpcEntries/setupHostExecution.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 export { CAPTURE_TRAFFIC_WINDOW_ROLES, captureTrafficOpenSigningMessage, captureTrafficRetireSigningMessage, isCaptureChannelAllowedForRole, isCaptureTrafficChannel, isCaptureTrafficWindowRole, validateCaptureTrafficStreams, type CaptureTrafficStreamSpec, type CaptureTrafficTransport, type CaptureTrafficWindowRole } from './hostIpcEntries/wave4DeviceTraffic.js';
@@ -97,6 +99,7 @@ export interface HostIpcEntry {
 export const HOST_IPC_PROTOCOL = 1;
 
 export const HOST_STARTUP_RESUME_CAPABILITY = 'startup-resume-v1';
+export const HOST_GUEST_ADOPTION_CAPABILITY = 'guest-adoption-v1';
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';

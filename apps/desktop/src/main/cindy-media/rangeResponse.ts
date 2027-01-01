@@ -63,14 +63,16 @@ export async function buildRangedFileResponse(params: {
   cacheControl: string;
   signal: AbortSignal;
   headOnly?: boolean;
+  etag?: string;
 }): Promise<Response> {
-  const { file, totalSize, mimeType, rangeHeader, cacheControl, signal, headOnly } = params;
+  const { file, totalSize, mimeType, rangeHeader, cacheControl, signal, headOnly, etag } = params;
   try {
     const range = headOnly ? null : parseRangeHeader(rangeHeader, totalSize);
     const headers: Record<string, string> = {
       'Content-Type': mimeType,
       'Accept-Ranges': 'bytes',
       'Cache-Control': cacheControl,
+      ...(etag ? { ETag: etag } : {}),
     };
     if (range?.kind === 'unsatisfiable') {
       await file.close();

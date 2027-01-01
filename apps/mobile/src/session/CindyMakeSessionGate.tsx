@@ -204,7 +204,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
         }
         else if (loadedScopeRef.current !== scope || cachedRef.current) {
           setBlockedScope(scope);
-          if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
+          if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id, deviceId);
           forgetHistory();
         }
         setLookup(session?.id === sessionId
@@ -216,7 +216,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
         const denied = isSessionDeniedError(error);
         if (denied) {
           setBlockedScope(scope);
-          if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
+          if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id, deviceId);
           forgetHistory();
         }
         setLookup({ key, status: denied ? 'missing' : 'failed' });

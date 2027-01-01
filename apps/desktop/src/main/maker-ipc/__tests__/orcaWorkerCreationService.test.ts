@@ -2635,6 +2635,28 @@ describe('OrcaWorkerCreationService', () => {
     }));
   });
 
+  it.each(['requested', 'remembered', 'inherited'] as const)(
+    'keeps %s Fast off while the Grok account has not reported it', async source => {
+      const { service, deps } = createDeps({
+        getAvailableModels: vi.fn(() => [{ id: 'xai/grok-4.7', efforts: ['high'], defaultEffort: 'high', supportsFastMode: undefined }]),
+        getWorkerDefaults: vi.fn(() => ({ model: 'xai/grok-4.7', providerId: 'grok-work',
+          ...(source === 'remembered' ? { fastMode: true } : {}) })),
+        getLeadSessionRow: vi.fn(async () => ({
+          id: 'lead-1', agentKind: 'codex' as const, workspaceKind: 'project' as const, workingDir: '/repo',
+          model: 'xai/grok-4.7', effort: 'high', permissionMode: 'default', fastMode: source === 'inherited',
+          providerId: 'grok-work', remoteHostId: null,
+        })),
+        getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
+          codex: [{ id: 'grok-work', name: 'Work', models: ['xai/grok-4.7'], fastModels: [] }],
+        })),
+      });
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1', role: 'reviewer', agent: 'codex', label: 'reviewer',
+        ...(source === 'requested' ? { fast: true } : {}),
+      })).resolves.toMatchObject({ ok: true, resolved: { model: 'xai/grok-4.7', fastMode: false } });
+      expect(deps.buildCreateOptsWithStderr).toHaveBeenCalledWith(expect.objectContaining({ fastMode: false }));
+    });
+
   it('honors an explicit fast request for a Pi worker on a fast-capable model', async () => {
     const { deps, service } = createDeps({
       getAvailableModels: vi.fn((agent: AgentKind) => (
@@ -4611,5 +4633,370 @@ describe('Worker hidden inheritance and workspace placement', () => {
       workingDir: '/repos/other',
     }));
     expect(vi.mocked(deps.bootstrapSession).mock.lastCall?.[0]).not.toHaveProperty('projectDir');
+  });
+
+  describe('ACP Lead automatic inheritance in create_worker / create_workers', () => {
+    const LOCAL_PROVIDER = 'acp-plugin:_ns__local__alpha:main';
+    const MARKET_PROVIDER = 'acp-plugin:_root__alpha:main';
+
+    const makeAlphaView = (overrides: Partial<PluginEngineView> = {}): PluginEngineView => ({
+      key: '_ns__local__alpha:main',
+      providerId: LOCAL_PROVIDER,
+      ghostId: '_ns__local__alpha',
+      harnessId: 'main',
+      name: 'Alpha',
+      availability: { state: 'available', version: '1.0.0' },
+      models: [
+        { id: 'alpha-pro', displayName: 'Alpha Pro', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+        { id: 'alpha-lite', displayName: 'Alpha Lite', efforts: ['low'] },
+      ],
+      permissionModes: [
+        { id: 'default', displayName: 'Default' },
+        { id: 'bypassPermissions', displayName: 'Allow all' },
+      ],
+      defaultPermissionMode: 'default',
+      ...overrides,
+    });
+
+    const acpLeadSnapshot = (overrides: Partial<Parameters<typeof buildOrcaLeadSessionSnapshot>[0]> = {}) =>
+      buildOrcaLeadSessionSnapshot({
+        id: 'lead-1',
+        agentKind: 'acp',
+        workspaceKind: 'project',
+        workingDir: '/repo',
+        model: 'alpha-pro',
+        effort: 'high',
+        permissionMode: 'default',
+        fastMode: false,
+        providerId: LOCAL_PROVIDER,
+        remoteHostId: null,
+        ...overrides,
+      });
+
+    it('inherits local Lead ACP engine, model, and compatible effort before remembered UI selection', async () => {
+      const view = makeAlphaView();
+      const { deps, service } = createDeps({
+        getCreationSelection: vi.fn(() => ({
+          agent: 'codex' as const,
+          model: 'gpt-5.4',
+          providerId: 'openai',
+          agentDeviceId: null,
+          effort: 'medium' as const,
+          fast: false,
+        })),
+        readLocalPluginEngines: vi.fn(async () => [view]),
+        admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [view]),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot()),
+      });
+
+      const omitted = await service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'local-acp-1',
+        useCreationPrefs: true,
+      });
+      expect(omitted).toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: LOCAL_PROVIDER, model: 'alpha-pro', effort: 'high' },
+      });
+
+      const localExplicit = await service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'local-acp-2',
+        agentDeviceId: null,
+        useCreationPrefs: true,
+      });
+      expect(localExplicit).toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: LOCAL_PROVIDER, model: 'alpha-pro', effort: 'high' },
+      });
+      expect(deps.getCreationSelection).not.toHaveBeenCalled();
+    });
+
+    it('falls back to default model on local ACP engine when lead model is absent, and falls back to remembered when default is disallowed or engine unavailable', async () => {
+      const viewWithDefault = makeAlphaView({
+        models: [{ id: 'alpha-lite', displayName: 'Alpha Lite', efforts: ['low'] }],
+      });
+      const { service: svcDefault } = createDeps({
+        readLocalPluginEngines: vi.fn(async () => [viewWithDefault]),
+        admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [viewWithDefault]),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot({ model: 'alpha-removed', effort: 'high' })),
+      });
+      await expect(svcDefault.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'acp-default-model',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: LOCAL_PROVIDER, model: 'default', effort: null },
+      });
+
+      const remembered = {
+        agent: 'codex' as const,
+        model: 'gpt-5.5',
+        providerId: 'xd',
+        agentDeviceId: null,
+        effort: 'medium' as const,
+        fast: false,
+      };
+      const unavailableView = makeAlphaView({ availability: { state: 'unavailable' } });
+      const { service: svcFallback } = createDeps({
+        getCreationSelection: vi.fn(() => remembered),
+        readLocalPluginEngines: vi.fn(async () => [unavailableView]),
+        admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [unavailableView]),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot()),
+      });
+      await expect(svcFallback.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'fallback-remembered',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        defaults: { source: 'memory' },
+        resolved: { agent: 'codex', model: 'gpt-5.5', providerId: 'xd' },
+      });
+    });
+
+    it('resolves model-only local request to ACP when offered by Lead engine and falls back to built-in inference otherwise', async () => {
+      const view = makeAlphaView();
+      const { service } = createDeps({
+        getCreationSelection: vi.fn(() => ({
+          agent: 'codex' as const,
+          model: 'gpt-5.4',
+          providerId: 'openai',
+          agentDeviceId: null,
+          effort: 'medium' as const,
+          fast: false,
+        })),
+        readLocalPluginEngines: vi.fn(async () => [view]),
+        admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [view]),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot()),
+      });
+
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'acp-by-model',
+        model: 'alpha-lite',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: LOCAL_PROVIDER, model: 'alpha-lite' },
+      });
+
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'builtin-by-model',
+        model: 'claude-sonnet-4-6',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6' },
+      });
+
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'acp-bad-effort',
+        model: 'alpha-lite',
+        effort: 'high',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
+
+      const hostRoutedProvider = 'acp-plugin:_ns__local__alpha:main@xai';
+      const hostRoutedView = makeAlphaView({
+        models: [],
+        hostModelRouting: { protocols: ['openai-responses'] },
+      });
+      const { service: hostRoutedService } = createDeps({
+        getCreationSelection: vi.fn(() => ({
+          agent: 'codex' as const,
+          model: 'gpt-5.5',
+          providerId: 'xd',
+          agentDeviceId: null,
+          effort: 'medium' as const,
+          fast: false,
+        })),
+        readLocalPluginEngines: vi.fn(async () => [hostRoutedView]),
+        readLocalPluginHostCatalog: vi.fn(async () => ({
+          providers: [{
+            id: 'xai',
+            name: 'xAI',
+            connected: true,
+            source: 'builtin' as const,
+            auth: { method: 'oauth' as const, native: 'xai' as const },
+            agents: ['codex' as const],
+            routing: {
+              codex: {
+                upstream: 'https://api.x.ai/v1',
+                wireProtocol: 'openai-responses' as const,
+                authStrategy: 'oauth-passthrough' as const,
+              },
+            },
+            models: {
+              codex: [
+                { id: 'grok-3', name: 'Grok 3', status: 'active' as const, mode: 'chat' as const, contextWindow: 128000, defaultEnabled: true, efforts: ['low' as const, 'high' as const], defaultEffort: 'high' as const },
+                { id: 'grok-4', name: 'Grok 4', status: 'active' as const, mode: 'chat' as const, contextWindow: 128000, defaultEnabled: true, efforts: ['low' as const, 'high' as const], defaultEffort: 'high' as const },
+              ],
+            },
+          }],
+        })),
+        admitPluginEngineWorker: vi.fn(async (target) => ({
+          model: target.model,
+          effort: typeof target.effort === 'string' ? target.effort : '',
+          fastMode: false,
+          permissionMode: 'default',
+        })),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot({ providerId: hostRoutedProvider, model: 'grok-3' })),
+      });
+      await expect(hostRoutedService.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'host-routed-alt-model',
+        model: 'grok-4',
+        effort: 'high',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: hostRoutedProvider, model: 'grok-4', effort: 'high' },
+      });
+      await expect(hostRoutedService.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'host-routed-bad-effort',
+        model: 'grok-4',
+        effort: 'max',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
+      await expect(hostRoutedService.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'host-routed-builtin-model',
+        model: 'claude-sonnet-4-6',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6' },
+      });
+    });
+
+    it('inherits same ACP engine on remote executionDeviceId before remoteWorkerModel and falls back cleanly otherwise', async () => {
+      const openRemoteWorker = vi.fn(async (input: Parameters<NonNullable<OrcaWorkerCreationDeps['openRemoteWorker']>>[0]) => ({
+        ok: true as const,
+        proxySessionId: `proxy-${input.label}`,
+        proxySession: {
+          title: input.title,
+          agentKind: (input.agent === 'claude-code' ? 'cc' : input.agent) as 'cc' | 'codex' | 'pi' | 'acp',
+          model: input.model ?? 'fallback',
+          effort: input.effort ?? null,
+          permissionMode: input.permissionMode,
+          fastMode: false,
+          providerId: input.providerId ?? null,
+        },
+        remoteSessionId: `remote-${input.label}`,
+        agent: input.agent,
+        model: input.model ?? 'fallback',
+        providerId: input.providerId ?? null,
+        workingDir: '/remote/repo',
+      }));
+      let remoteSupport: Awaited<ReturnType<NonNullable<OrcaWorkerCreationDeps['readRemotePluginEngineSupport']>>> = {
+        supportsPluginEngines: true,
+        pluginEngines: [{
+          providerId: MARKET_PROVIDER,
+          available: true,
+          models: [
+            { id: 'default' },
+            { id: 'alpha-pro', efforts: ['low', 'high'] },
+          ],
+        }],
+      };
+      const { service } = createDeps({
+        readCollaborationSettings: () => ({
+          workerSoftLimit: 3,
+          workerHardLimit: 5,
+          remoteWorkerModel: { agent: 'codex', model: 'gpt-5.4', effort: 'medium' },
+        }),
+        readRemotePluginEngineSupport: vi.fn(async () => remoteSupport),
+        openRemoteWorker,
+        recordRemoteWorker: vi.fn(async () => undefined),
+        discardRemoteWorker: vi.fn(async () => undefined),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot()),
+      });
+
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'remote-acp-exact',
+        executionDeviceId: 'studio',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        executionDeviceId: 'studio',
+        resolved: { agent: 'acp', providerId: MARKET_PROVIDER, model: 'alpha-pro', effort: 'high' },
+      });
+
+      remoteSupport = {
+        supportsPluginEngines: true,
+        pluginEngines: [{
+          providerId: MARKET_PROVIDER,
+          available: true,
+          models: [{ id: 'default' }, { id: 'alpha-other' }],
+        }],
+      };
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'remote-acp-default-model',
+        executionDeviceId: 'studio',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: MARKET_PROVIDER, model: 'default', effort: null },
+      });
+
+      remoteSupport = { supportsPluginEngines: false, pluginEngines: [] };
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'remote-fallback-default',
+        executionDeviceId: 'studio',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        defaults: { source: 'remote-default' },
+        resolved: { agent: 'codex', model: 'gpt-5.4', effort: 'medium' },
+      });
+
+      remoteSupport = {
+        supportsPluginEngines: true,
+        pluginEngines: [{
+          providerId: MARKET_PROVIDER,
+          available: true,
+          models: [{ id: 'default' }, { id: 'alpha-pro', efforts: ['high'] }],
+        }],
+      };
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'remote-explicit-override',
+        executionDeviceId: 'studio',
+        agent: 'codex',
+        model: 'gpt-5.4',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'codex', model: 'gpt-5.4' },
+      });
+    });
   });
 });
