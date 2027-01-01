@@ -6,8 +6,8 @@ export const EDIT_CLOSEST_MAX_CHARS = 1_500;
 
 const DIFF_CONTEXT_LINES = 2;
 const DIFF_MAX_EDITS = 256;
-const CLOSEST_MAX_FILE_LINES = 20_000;
-const CLOSEST_MAX_CONTENT_CHARS = 512 * 1024;
+const EDIT_FEEDBACK_MAX_FILE_LINES = 20_000;
+const EDIT_FEEDBACK_MAX_CONTENT_CHARS = 512 * 1024;
 const CLOSEST_MAX_NEEDLE_CHARS = 8 * 1024;
 const CLOSEST_MAX_LINE_CHARS = 4_000;
 const CLOSEST_MIN_SCORE = 0.4;
@@ -53,8 +53,17 @@ export function formatEditDiff(
   maxChars = EDIT_DIFF_MAX_CHARS,
 ): string {
   if (before === after) return '';
+  if (
+    before.length > EDIT_FEEDBACK_MAX_CONTENT_CHARS
+    || after.length > EDIT_FEEDBACK_MAX_CONTENT_CHARS
+  ) {
+    return '[Diff too large to display; read the file to inspect.]';
+  }
   const a = splitLines(before);
   const b = splitLines(after);
+  if (a.length > EDIT_FEEDBACK_MAX_FILE_LINES || b.length > EDIT_FEEDBACK_MAX_FILE_LINES) {
+    return '[Diff too large to display; read the file to inspect.]';
+  }
   const shortest = Math.min(a.length, b.length);
   let head = 0;
   while (head < shortest && a[head] === b[head]) head += 1;
@@ -171,14 +180,14 @@ export function findClosestEditMatch(
   if (
     !content
     || !needle
-    || content.length > CLOSEST_MAX_CONTENT_CHARS
+    || content.length > EDIT_FEEDBACK_MAX_CONTENT_CHARS
     || needle.length > CLOSEST_MAX_NEEDLE_CHARS
   ) {
     return null;
   }
   const fileLines = splitLines(content);
   const needleLines = splitLines(needle);
-  if (fileLines.length === 0 || needleLines.length === 0 || fileLines.length > CLOSEST_MAX_FILE_LINES) {
+  if (fileLines.length === 0 || needleLines.length === 0 || fileLines.length > EDIT_FEEDBACK_MAX_FILE_LINES) {
     return null;
   }
   const windowSize = Math.min(needleLines.length, maxLines, fileLines.length);

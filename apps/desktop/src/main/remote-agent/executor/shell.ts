@@ -490,11 +490,14 @@ export function truncateOutput(
   }
   const head = cleaned.slice(0, headEnd);
   const tail = cleaned.slice(tailStart);
-  const omitted = cleaned.slice(headEnd, tailStart);
-  const omittedLines = omitted.split('\n').length - 1;
+  let omittedLines = 0;
+  for (let pos = cleaned.indexOf('\n', headEnd); pos !== -1 && pos < tailStart; pos = cleaned.indexOf('\n', pos + 1)) {
+    omittedLines += 1;
+  }
+  const omittedChars = tailStart - headEnd;
   const countLabel = omittedLines > 0
     ? `${omittedLines} lines truncated`
-    : `${omitted.length} chars truncated`;
+    : `${omittedChars} chars truncated`;
   const savedNote = fullOutputPath
     ? outputDropped
       ? `; retained tail output saved to: ${fullOutputPath} (earlier output exceeded 8 MiB capture limit)`

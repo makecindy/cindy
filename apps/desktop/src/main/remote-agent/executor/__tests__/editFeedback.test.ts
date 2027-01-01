@@ -46,12 +46,24 @@ describe('editFeedback', () => {
     expect(EDIT_DIFF_MAX_CHARS).toBe(3_000);
   });
 
-  it('falls back to a changed line range summary when edits exceed Myers bound', () => {
+  it('falls back to a summary when edits exceed Myers bound or file size limits', () => {
     const before = Array.from({ length: 400 }, (_, i) => `before_${i}`).join('\n');
     const after = Array.from({ length: 400 }, (_, i) => `after_${i}`).join('\n');
     const diff = formatEditDiff(before, after);
     expect(diff).toContain('Diff too large to display');
     expect(diff).toContain('1-400');
+
+    const hugeCharsBefore = `start\n${`${'x'.repeat(600)}\n`.repeat(1_000)}end\n`;
+    const hugeCharsAfter = `START\n${`${'x'.repeat(600)}\n`.repeat(1_000)}END\n`;
+    expect(formatEditDiff(hugeCharsBefore, hugeCharsAfter)).toBe(
+      '[Diff too large to display; read the file to inspect.]',
+    );
+
+    const manyLinesBefore = `a\n${'x\n'.repeat(20_005)}b\n`;
+    const manyLinesAfter = `A\n${'x\n'.repeat(20_005)}B\n`;
+    expect(formatEditDiff(manyLinesBefore, manyLinesAfter)).toBe(
+      '[Diff too large to display; read the file to inspect.]',
+    );
   });
 
   it('quotes closest numbered lines for near-miss edits and omits noise for unrelated strings', () => {
