@@ -14,7 +14,7 @@ import type { Maker } from '@cindy/maker-core';
 
 import { SchedulerToolRegistry } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerToolRegistry';
 import { registerScheduleSetPreRunHookTool } from '../../../../../../packages/lizi-mcps/src/scheduler/setPreRunHook';
-import { isCwdIndependentPrGateCommand, shellQuotePath } from '../hookCommandCore';
+import { isCwdIndependentPrGateCommand, rebindPreRunHookScript, shellQuotePath } from '../hookCommandCore';
 import { pinHookDirectory } from '../hookScriptFiles';
 
 import {
@@ -39,6 +39,28 @@ const utilitySuccess = (text: string) => ({
   providerId: 'test-provider',
   model: 'test-model',
   transport: 'codex-responses' as const,
+});
+
+describe('schedule script binding', () => {
+  it.runIf(process.platform !== 'win32')('checks only the relative executable operand in script mode', () => {
+    const rebind = vi.fn((file: string) => file);
+    const bare = 'job "./arg"';
+    const direct = './job "original arg"';
+    const interpreter = 'bash ../check.sh "original arg"';
+    expect(rebindPreRunHookScript(bare, rebind, true)).toBe(bare);
+    expect(rebindPreRunHookScript(direct, rebind)).toBe(direct);
+    expect(rebind).not.toHaveBeenCalled();
+
+    expect(rebindPreRunHookScript(interpreter, rebind)).toBe(interpreter);
+    expect(rebind).toHaveBeenLastCalledWith('../check.sh', true);
+    expect(rebindPreRunHookScript(direct, rebind, true)).toBe(direct);
+    expect(rebind).toHaveBeenLastCalledWith('./job', true);
+
+    const compound = './job && ./check';
+    expect(rebindPreRunHookScript(compound, rebind, true)).toBe(compound);
+    expect(rebind).toHaveBeenLastCalledWith('./job', false);
+    expect(rebind).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('extractScriptFromResponse', () => {

@@ -320,6 +320,70 @@ describe('guest adoption snapshot', () => {
     }
   });
 
+  it.runIf(process.platform !== 'win32').each(['copied', 'nested', 'parent', 'external', 'collision', 'symlink'])(
+    'validates relative extensionless script bindings before publishing (%s)', async (scenario) => {
+      const userData = path.join(dir, 'relative-direct-' + scenario);
+      const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
+      const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
+      const external = path.join(userData, 'external', 'job');
+      const operand = scenario === 'nested' ? 'bin/job fixture' : scenario === 'parent' ? '../job' :
+        scenario === 'external' ? path.relative(guest, external) : './job';
+      const script = path.resolve(guest, operand);
+      const adoptedScript = path.resolve(owner, operand);
+      const fixture = (label: string) => `#!${process.execPath}\nconsole.log(JSON.stringify({protocol:'cindy-script/1',type:'complete',resultText:${JSON.stringify(label)}+':'+process.argv[2]}))\n`;
+      mkdirSync(guest, { recursive: true });
+      mkdirSync(path.dirname(script), { recursive: true });
+      if (scenario === 'symlink') {
+        mkdirSync(path.dirname(external), { recursive: true });
+        writeFileSync(external, fixture('external'), { mode: 0o700 });
+        symlinkSync(external, script);
+      } else {
+        writeFileSync(script, fixture('source'), { mode: 0o700 });
+      }
+      if (scenario === 'collision') {
+        mkdirSync(owner, { recursive: true });
+        writeFileSync(adoptedScript, fixture('collision'), { mode: 0o700 });
+      }
+      const command = shellQuotePath(operand) + ' "literal arg"';
+      const target = freshDb();
+      const db = createBetterSqliteDatabase(target);
+      try {
+        const storage = new DrizzleScheduleStorage(() => drizzle(db), vi.fn());
+        const scheduler = new Scheduler({ storage, runner: { fire: vi.fn() } });
+        const saved = await scheduler.create({
+          name: 'Fixture', prompt: '', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true,
+          agentKind: 'codex', workspaceKind: 'project', workingDir: guest, executionMode: 'script',
+          useWorktree: false, manual: true,
+          scriptConfig: { command, capabilities: [], timeoutMs: 3000 }, notify: { desktop: false, feishu: false },
+        });
+        expect(saved.scriptConfig?.command).toBe(command);
+        const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+          projects: false, memory: false, partners: true,
+        });
+        const prune = () => pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
+        if (scenario === 'collision' || scenario === 'symlink') {
+          await expect(prune()).rejects.toThrow(/cannot publish/i);
+          expect(drizzle(db).select().from(schedules).get()?.workingDir).toBe(guest);
+          if (scenario === 'collision') expect(readFileSync(adoptedScript, 'utf8')).toBe(fixture('collision'));
+          else expect(existsSync(adoptedScript)).toBe(false);
+          return;
+        }
+        await prune();
+        if (scenario !== 'external') writeFileSync(adoptedScript, fixture('adopted'));
+        const schedule = scheduleToCamel(drizzle(db).select().from(schedules).get()!);
+        expect(schedule.workingDir).toBe(owner);
+        expect(schedule.scriptConfig?.command).toBe(command);
+        const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+        expect(await runner.fire(schedule, {
+          runId: 'fixture-relative', firedAt: 1, signal: new AbortController().signal,
+        })).toMatchObject({ resultText: `${scenario === 'external' ? 'source' : 'adopted'}:literal arg` });
+        expect(readFileSync(script, 'utf8')).toBe(fixture('source'));
+      } finally {
+        db.close();
+      }
+    },
+  );
+
   it('checks mixed-case project configs only when the actual loader reaches them', async () => {
     const userData = path.join(dir, 'case-spelled-project');
     const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');

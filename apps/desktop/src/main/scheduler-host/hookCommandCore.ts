@@ -330,7 +330,8 @@ export function rebindPreRunHookScript(
     if (!shape || (index && !/\s$/.test(prefix))) continue;
     const scriptPath = shellTokenPath(token[1], token[2], token[3]);
     const extension = path.extname(scriptPath).toLowerCase();
-    const directExecutable = allowDirectExecutable && index === 0 && !extension && !shape.prefix && path.isAbsolute(scriptPath);
+    const directExecutable = allowDirectExecutable && index === 0 && !extension && !shape.prefix &&
+      (path.isAbsolute(scriptPath) || (process.platform !== 'win32' && scriptPath.includes('/')));
     if (!directExecutable && (!extension || (!shape.prefix && !scriptPath.includes('/') && !scriptPath.includes('\\')))) continue;
     const supported = directExecutable || shape.extensions.has(extension) ||
       (process.platform !== 'win32' && !shape.prefix && extension === '.mjs');

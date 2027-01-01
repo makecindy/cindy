@@ -213,7 +213,7 @@ async function copyExclusively(
 
 async function copyFileIfAbsent(
   source: string, target: string, journal: CopyJournal, transform?: (raw: string) => string,
-  onCopy?: (identity: string) => void,
+  onCopy?: (identity: string) => void, ensureParent?: () => Promise<boolean>,
 ): Promise<string | null> {
   journal.checkWritable();
   if (!(await pathExists(source)) || (await pathExists(target))) return null;
@@ -227,7 +227,11 @@ async function copyFileIfAbsent(
   }
   await flushFile(stage, journal, transform);
   journal.checkWritable();
-  await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  if (ensureParent) {
+    if (!(await ensureParent())) return null;
+  } else {
+    await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  }
   await journal.record({ copy: target, stage });
   journal.checkWritable();
   try {
@@ -262,6 +266,11 @@ async function ensureCopyDirectory(target: string, journal: CopyJournal, reuseEx
     throw error;
   }
   return true;
+}
+
+async function ensureCopyDirectoryUnder(root: string, target: string, journal: CopyJournal): Promise<boolean> {
+  if (target === root) return true;
+  return await ensureCopyDirectoryUnder(root, path.dirname(target), journal) && ensureCopyDirectory(target, journal);
 }
 
 async function removeCopiedDirectory(target: string, identity: string, assertWritable?: () => void): Promise<void> {
@@ -429,6 +438,7 @@ async function copyDirectoryIfPresent(
   metadata?: { name: string; rewrite: MetadataRewrite },
   deferWorkbench = true,
   inGitMetadata = false,
+  journalDirectoryRoot?: string,
 ): Promise<void> {
   let pointer: string | undefined;
   const entries = inGitMetadata ? directoryEntries(source) : undefined;
@@ -475,7 +485,7 @@ async function copyDirectoryIfPresent(
     const to = path.join(target, entry.name);
     if (entry.isDirectory()) {
       await copyDirectoryIfPresent(from, to, journal, workspace, undefined, false,
-        inGitMetadata || (workspace !== undefined && entry.name === '.git'));
+        inGitMetadata || (workspace !== undefined && entry.name === '.git'), journalDirectoryRoot);
     } else if (entry.isFile()) {
       if (workspace && deferWorkbench && entry.name === 'workbench.json') {
         workspace.deferredMetadata.push({ source: from, target: to });
@@ -504,7 +514,8 @@ async function copyDirectoryIfPresent(
         let identity: string | undefined;
         const staged = await copyFileIfAbsent(from, to, journal,
           entry.name === metadata?.name ? metadata.rewrite : undefined,
-          configCandidate ? (value) => { identity = value; } : undefined);
+          configCandidate ? (value) => { identity = value; } : undefined,
+          journalDirectoryRoot ? () => ensureCopyDirectoryUnder(journalDirectoryRoot, target, journal) : undefined);
         if (!staged) workspace?.uncopiedFiles.push(from);
         else if (workspace && identity !== undefined) {
           workspace.projectAutomationFiles.push({ source: from, target: to, staged, identity });
@@ -597,7 +608,7 @@ async function copyMakerMemory(
           }
           return JSON.stringify({ ...meta, absPath: updated });
         },
-      });
+      }, false, false, destination);
     } else if (entry.isFile()) {
       await copyFileIfAbsent(from, path.join(target, entry.name), journal);
     }

@@ -323,6 +323,67 @@ describe('guest adoption files', () => {
     expect(fs.readFileSync(path.join(guestMemory, mismatched, 'notes.md'), 'utf8')).toBe('mismatched owner');
   });
 
+  it.each(['discard', 'failed copy', 'added file', 'replaced directory'])(
+    'keeps nested remapped memory recoverable after %s', async (scenario) => {
+      const userData = root();
+      const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+      const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+      const from = guest('bots', 'bot');
+      const to = owner('bots', 'bot');
+      const guestScope = guest('maker-memory', memoryScopeDirName(from));
+      const ownerScope = owner('maker-memory', memoryScopeDirName(to));
+      const file = (scope: string) => path.join(scope, 'nested', 'deep', 'notes.md');
+      fs.mkdirSync(from, { recursive: true });
+      write(path.join(guestScope, 'meta.json'), JSON.stringify({ absPath: from }));
+      write(path.join(guestScope, 'notes.md'), 'top-level');
+      write(file(guestScope), 'nested');
+      fs.mkdirSync(path.join(guestScope, 'empty'));
+      write(owner('maker-memory', 'unrelated', 'notes.md'), 'existing');
+      const ordinary = owner('maker-memory', 'ordinary', 'nested', 'notes.md');
+      write(guest('maker-memory', 'ordinary', 'nested', 'notes.md'), 'ordinary');
+      const copy = () => copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+        projects: false, memory: true, partners: true,
+      });
+      if (scenario === 'failed copy') {
+        const link = fs.promises.link.bind(fs.promises);
+        const failure = vi.spyOn(fs.promises, 'link').mockImplementation(async (stage, target) => {
+          if (target === file(ownerScope)) throw Object.assign(new Error('fixture failure'), { code: 'EIO' });
+          return link(stage, target);
+        });
+        await expect(copy()).rejects.toThrow('fixture failure');
+        failure.mockRestore();
+      } else {
+        await copy();
+        expect(fs.readFileSync(file(ownerScope), 'utf8')).toBe('nested');
+        expect(fs.existsSync(path.join(ownerScope, 'empty'))).toBe(false);
+      }
+      const ownedNested = path.join(ownerScope, 'nested', 'deep');
+      const later = path.join(ownedNested, 'added.md');
+      if (scenario === 'added file') write(later, 'added');
+      if (scenario === 'replaced directory') {
+        fs.renameSync(ownedNested, ownedNested + '-original');
+        fs.mkdirSync(ownedNested);
+      }
+      await discardGuestOwnerFileCopies(userData, 'owner-a');
+      expect(fs.existsSync(ordinary)).toBe(false);
+      if (scenario === 'added file' || scenario === 'replaced directory') {
+        if (scenario === 'added file') expect(fs.readFileSync(later, 'utf8')).toBe('added');
+        else expect(fs.readdirSync(ownedNested)).toEqual([]);
+      } else {
+        expect(fs.existsSync(ownerScope)).toBe(false);
+        await copy();
+        expect(fs.readFileSync(path.join(ownerScope, 'notes.md'), 'utf8')).toBe('top-level');
+        expect(fs.readFileSync(file(ownerScope), 'utf8')).toBe('nested');
+        expect(JSON.parse(fs.readFileSync(path.join(ownerScope, 'meta.json'), 'utf8'))).toEqual({ absPath: to });
+        expect(fs.existsSync(path.join(ownerScope, 'empty'))).toBe(false);
+        expect(fs.readFileSync(ordinary, 'utf8')).toBe('ordinary');
+      }
+      expect(fs.readFileSync(owner('maker-memory', 'unrelated', 'notes.md'), 'utf8')).toBe('existing');
+      expect(fs.readFileSync(file(guestScope), 'utf8')).toBe('nested');
+      expect(JSON.parse(fs.readFileSync(path.join(guestScope, 'meta.json'), 'utf8'))).toEqual({ absPath: from });
+    },
+  );
+
   it('counts memories without the generated index', () => {
     const userData = root();
     const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
