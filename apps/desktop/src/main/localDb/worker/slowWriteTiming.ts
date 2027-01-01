@@ -3,19 +3,24 @@ import type { SlowWriteTiming } from '../client/DbTransport.js';
 
 export const SLOW_WRITE_MS = 1_000;
 
-interface WriteProbe {
+export interface WriteProbe {
   startedAt: number;
   cpu?: NodeJS.CpuUsage;
+  cpuError?: unknown;
   lockWaitStartedAt?: number;
   lockedAt?: number;
   commitStartedAt?: number;
+  committedAt?: number;
   contentChars?: number;
 }
 
 let active: WriteProbe | undefined;
 
-export function startWriteTiming(): void {
-  active = { startedAt: performance.now(), cpu: readThreadCpu() };
+export function startWriteTiming(): WriteProbe {
+  const probe: WriteProbe = { startedAt: performance.now() };
+  probe.cpu = measure(readThreadCpu, (error) => { probe.cpuError = error; });
+  active = probe;
+  return probe;
 }
 
 export function timeMessageInsert<T>(
@@ -28,26 +33,30 @@ export function timeMessageInsert<T>(
   if (probe) probe.contentChars = contentChars;
   if (!probe || !startsWithWrite || db.inTransaction) return db.transaction(statements)();
   probe.lockWaitStartedAt = performance.now();
-  return db.transaction(() => {
+  const result = db.transaction(() => {
     probe.lockedAt = performance.now();
-    const result = statements();
+    const written = statements();
     probe.commitStartedAt = performance.now();
-    return result;
+    return written;
   }).immediate();
+  probe.committedAt = performance.now();
+  return result;
 }
 
 export function finishWriteTiming(
+  probe: WriteProbe,
   db: Database.Database | null,
   onProbeError: (error: unknown) => void,
   slowMs = SLOW_WRITE_MS,
 ): SlowWriteTiming | undefined {
-  const probe = active;
-  active = undefined;
-  if (!probe) return undefined;
+  if (active === probe) active = undefined;
   const finishedAt = performance.now();
   if (finishedAt - probe.startedAt < slowMs) return undefined;
-  const cpu = probe.cpu && readThreadCpu(probe.cpu);
-  const { lockWaitStartedAt, lockedAt, commitStartedAt, contentChars } = probe;
+  const cpu = measure(() => {
+    if (probe.cpuError) throw probe.cpuError;
+    return probe.cpu && readThreadCpu(probe.cpu);
+  }, onProbeError);
+  const { lockWaitStartedAt, lockedAt, commitStartedAt, committedAt, contentChars } = probe;
   return {
     ...(cpu ? { cpuMs: Math.round((cpu.user + cpu.system) / 1_000) } : {}),
     ...(lockWaitStartedAt === undefined ? {} : {
@@ -55,27 +64,34 @@ export function finishWriteTiming(
     }),
     ...(lockedAt === undefined || commitStartedAt === undefined ? {} : {
       statementsMs: Math.round(commitStartedAt - lockedAt),
-      commitMs: Math.round(finishedAt - commitStartedAt),
+      commitMs: Math.round((committedAt ?? finishedAt) - commitStartedAt),
     }),
     ...(contentChars === undefined ? {} : { contentChars }),
-    ...readWalProgress(db, onProbeError),
+    ...measure(() => readWalProgress(db), onProbeError),
   };
 }
 
+function measure<T>(read: () => T, onError: (error: unknown) => void): T | undefined {
+  try {
+    return read();
+  } catch (error) {
+    try {
+      onError(error);
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+}
+
 function readThreadCpu(since?: NodeJS.CpuUsage): NodeJS.CpuUsage | undefined {
-  return typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage(since) : undefined;
+  return process.threadCpuUsage?.(since);
 }
 
 function readWalProgress(
   db: Database.Database | null,
-  onProbeError: (error: unknown) => void,
 ): Pick<SlowWriteTiming, 'walPages' | 'walCheckpointedPages'> {
   if (!db?.open || db.inTransaction) return {};
-  try {
-    const [row] = db.pragma('wal_checkpoint(NOOP)') as Array<{ log: number; checkpointed: number }>;
-    return row && row.log >= 0 ? { walPages: row.log, walCheckpointedPages: row.checkpointed } : {};
-  } catch (error) {
-    onProbeError(error);
-    return {};
-  }
+  const [row] = db.pragma('wal_checkpoint(NOOP)') as Array<{ log: number; checkpointed: number }>;
+  return row && row.log >= 0 ? { walPages: row.log, walCheckpointedPages: row.checkpointed } : {};
 }

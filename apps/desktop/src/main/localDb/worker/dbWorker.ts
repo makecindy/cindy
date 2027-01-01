@@ -46,12 +46,12 @@ const admittedWorkerTransaction = () => {};
 
 activeWorkerPort.on('message', async (req: RpcRequest) => {
   const startedAt = performance.timeOrigin + performance.now();
+  const writeProbe = req.memberAdmission || isMutatingWorkerOp(req.op) ? startWriteTiming() : undefined;
   const timing = () => {
     const finishedAt = performance.timeOrigin + performance.now();
-    const slowWrite = finishWriteTiming(db, reportSlowWriteProbeError);
+    const slowWrite = writeProbe && finishWriteTiming(writeProbe, db, reportSlowWriteProbeError);
     return { startedAt, finishedAt, ...(slowWrite ? { slowWrite } : {}) };
   };
-  if (req.memberAdmission || isMutatingWorkerOp(req.op)) startWriteTiming();
   try {
     if (startupOptions.corruptionFlag && Atomics.load(startupOptions.corruptionFlag, 0)) {
       corruptionError ??= new Error('database corruption reported by another connection');
@@ -154,12 +154,12 @@ function reportBackgroundCorruption(err: unknown): void {
 }
 
 function reportSlowWriteProbeError(err: unknown): void {
+  if (isSqliteCorruption(err)) reportBackgroundCorruption(err);
   postEvent('log', {
     level: 'warn',
     scope: 'db-worker',
     payload: { event: 'dbWorker.slowWriteProbe.failed', code: serializeWorkerError(err).code },
   });
-  if (isSqliteCorruption(err)) reportBackgroundCorruption(err);
 }
 
 async function dispatchRequest(req: RpcRequest): Promise<unknown> {
