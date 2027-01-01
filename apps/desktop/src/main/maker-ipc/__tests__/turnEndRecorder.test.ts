@@ -220,10 +220,10 @@ describe('ordered turn end saving', () => {
     save('task', { reason: 'completed', endedAt: 1 }, firstBarrier, 1);
     save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve(), 2);
     save('other', { reason: 'error', endedAt: 3 }, Promise.resolve(), 3);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(written).toEqual(['error']);
     releaseFirst();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(written).toEqual(['error', 'completed', 'stopped']);
   });
 
@@ -236,7 +236,7 @@ describe('ordered turn end saving', () => {
     }, failed);
     save('task', { reason: 'completed', endedAt: 1 }, Promise.resolve(), 1);
     save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve(), 2);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(written).toEqual(['stopped']);
     expect(failed).toHaveBeenCalledTimes(1);
   });
