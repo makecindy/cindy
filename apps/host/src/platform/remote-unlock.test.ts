@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -108,7 +108,7 @@ test('removing one device ends its unlock at once and leaves the other device al
 });
 
 test('closing Host waits until a running unlock has ended, so the profile stays as Host recorded it', { timeout: 10_000 }, async t => {
-  const profile = await mkdtemp(path.join(tmpdir(), 'cindy-unlock-close-'));
+  const profile = await realpath(await mkdtemp(path.join(tmpdir(), 'cindy-unlock-close-')));
   t.after(() => rm(profile, { recursive: true, force: true }));
   await writeFile(path.join(profile, 'settings.json'), '{}');
   const before = await sharedProfileFingerprint(profile);
