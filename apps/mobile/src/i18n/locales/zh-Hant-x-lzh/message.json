@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Cindy 之訊一則",
     "turnChanges": {
       "title": "已改 {{count}} 卷",
+      "single": "已改 {{name}}",
       "partial": "僅錄可精確捕獲之部分變更"
     },
     "sourceLocalApp": "此機應用程式「{{name}}」所遣",
@@ -198,6 +199,7 @@
       "wechat": "微信",
       "wecom": "企業微信",
       "dingtalk": "釘釘",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "方錄",

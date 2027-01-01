@@ -99,7 +99,7 @@ function DesktopLine() {
 function LockScreenLine() {
   const { t } = useTranslation();
   const { desktop } = useStatus();
-  const { enabled, isWindows, windowsSupport, serviceFailure, busy } = desktop;
+  const { enabled, isWindows, windowsSupport, persistentApproval, serviceFailure, busy } = desktop;
   if (!enabled || (!windowsSupport && !isWindows)) return null;
   const icon = <MonitorCog size={16} aria-hidden />;
   const label = t('remoteDesktop.windowsTitle');
@@ -110,6 +110,11 @@ function LockScreenLine() {
       desktop.serviceErrorDetail ? t('remoteDesktop.windowsErrorDetail', { code: desktop.serviceErrorDetail }) : null,
     ].filter(Boolean).join(' ')
     : null;
+  const hint = persistentApproval && windowsSupport === 'ready'
+    ? t('remoteDesktop.windowsPersistentReady')
+    : persistentApproval && windowsSupport === 'mismatch'
+      ? t('remoteDesktop.windowsmismatch')
+      : t(`statusDevices.self.lock.${windowsSupport}`);
   const authorize = windowsSupport === 'installRequired'
     ? 'prepare'
     : windowsSupport === 'missing' ? 'authorize' : 'reauthorize';
@@ -117,7 +122,7 @@ function LockScreenLine() {
     <Line
       icon={icon}
       label={label}
-      hint={failure ?? t(`statusDevices.self.lock.${windowsSupport}`)}
+      hint={failure ?? hint}
       bad={failure !== null}
       end={
         <>

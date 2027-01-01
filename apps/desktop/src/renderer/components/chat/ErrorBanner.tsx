@@ -17,6 +17,7 @@ import { rememberFailedToolModel } from '@/lib/toolFailureRecovery';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
+import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
@@ -136,6 +137,7 @@ interface ErrorBannerProps {
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
+  onResendAfterReroute?: () => void;
   error: string;
   failureId?: string;
   pendingModelSwitch?: PendingModelSwitch | null;
@@ -227,6 +229,7 @@ export function ErrorBanner({
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal = false,
   onChooseComputer,
+  onResendAfterReroute,
   error,
   failureId,
   pendingModelSwitch,
@@ -600,9 +603,10 @@ export function ErrorBanner({
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
   const blockMediaRetry = mediaLimit && (!agentKind || agentKind === 'acp') && !continueWithText;
   const hideRetryBase = blockMediaRetry || isAttachmentSourceUnavailable || modelChangeRequired || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
-    remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
+    (remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' && !(isRemoteResumeRejected && onResendAfterReroute)) ||
+    remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
     isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
-    isRemoteResumeRejected ||
+    (isRemoteResumeRejected && !onResendAfterReroute) ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
@@ -624,10 +628,11 @@ export function ErrorBanner({
     && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
   const continueFallbackAllowed =
     !isRecoverable && !isInputLimitGuidance(errorReasonI18nKey) && !requiresAgentErrorConfigurationChange(error);
-  const retryAction = safeRetryText
+  const resendAfterReroute = isRemoteResumeRejected && !hideRetry ? onResendAfterReroute : undefined;
+  const retryAction = resendAfterReroute ?? (safeRetryText
     ? () => onRetry(safeRetryText)
     : !hideRetry && continueFallbackAllowed
-      ? onContinueAfterError : undefined;
+      ? onContinueAfterError : undefined);
   const switchRetryAction = switchRetryText
     ? () => onRetry(switchRetryText)
     : !hideRetryBase && continueFallbackAllowed
@@ -1042,7 +1047,7 @@ export function ErrorBanner({
     'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED',
   ].includes(remoteErrorCode ?? '');
   if (sharedRecoveryReason && !keepRemoteGuidance && !remoteRunKey) {
-    displayError = t(`sharedTaskRecovery.reason.${sharedRecoveryReason}`);
+    displayError = t(remoteAppNotRunningI18nKey(error) ?? `sharedTaskRecovery.reason.${sharedRecoveryReason}`);
     explain = undefined;
   }
   const canShowErrorDetails =

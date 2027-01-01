@@ -6,6 +6,7 @@ import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context
 import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization';
 import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 import { withoutScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline';
 
 import type { PrStatusQuery } from './prStatusService';
 
@@ -223,7 +224,7 @@ export class PrFollowWatch {
   private readonly caughtUp = new Map<string, { key: string; updatedAt: string }>();
   private openedAt: number | undefined;
   private readonly siblingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private retryTimer: (() => void) | undefined;
   private retryTimerAt: number | undefined;
   private drainingPending = false;
   private retryPendingAgain = false;
@@ -245,7 +246,7 @@ export class PrFollowWatch {
     this.openedAt = undefined;
     for (const timer of this.siblingRefreshTimers.values()) clearTimeout(timer);
     this.siblingRefreshTimers.clear();
-    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer?.();
     this.retryTimer = undefined;
     this.retryTimerAt = undefined;
     this.drainingPending = false;
@@ -456,7 +457,7 @@ export class PrFollowWatch {
 
   private scheduleRetryTimer(minDelayMs = 0): void {
     if (this.pending.size === 0) {
-      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer?.();
       this.retryTimer = undefined;
       this.retryTimerAt = undefined;
       return;
@@ -470,18 +471,17 @@ export class PrFollowWatch {
     if (this.retryTimer && this.retryTimerAt !== undefined && this.retryTimerAt <= targetAt) {
       return;
     }
-    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer?.();
     this.retryTimerAt = targetAt;
-    this.retryTimer = runDetached(() => setTimeout(() => {
+    this.retryTimer = runDetached(() => scheduleUnrefDeadline(() => {
       this.retryTimer = undefined;
       this.retryTimerAt = undefined;
       this.retryPending();
-    }, Math.max(0, targetAt - now)));
-    this.retryTimer.unref?.();
+    }, targetAt, this.now));
   }
 
   private retryPending(): void {
-    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer?.();
     this.retryTimer = undefined;
     this.retryTimerAt = undefined;
     if (this.drainingPending) {

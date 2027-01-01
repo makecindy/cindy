@@ -79,6 +79,7 @@ export function createDeviceShareOwner(profile: string, node: Pick<AgentNetNode,
           && s.guestSubject === request.scope.guestSubject);
       }
       active = { host, key, check: live, verify };
+      void host.resumeRevokedCleanup().catch(() => undefined);
     }
     return active.host;
   }
@@ -108,6 +109,7 @@ export function createDeviceShareOwner(profile: string, node: Pick<AgentNetNode,
   }
   return {
     close,
+    hasSharedExecution: () => active?.host.hasSharedExecution() ?? false,
     host() { return active?.host ?? denied(); },
     capture(peer: string) {
       const enabled = captureDeviceShareAccess(readSettings);

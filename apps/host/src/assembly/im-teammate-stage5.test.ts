@@ -110,8 +110,8 @@ async function fixture(t: TestContext, options: { opener?: boolean } = {}) {
 const telegramInput = { botId: 'bot-1', channel: 'telegram', token: '123456:AAAAAAAAAAAAAAAAAAAAAAAA', ownerUserId: '42' };
 const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-test('exposes exactly the 21 teammate keys and stays closed without a writer admission or runtime holder', async t => {
-  assert.equal(new Set(IM_TEAMMATE_STAGE5_CHANNELS).size, 21);
+test('exposes exactly the 22 teammate keys and stays closed without a writer admission or runtime holder', async t => {
+  assert.equal(new Set(IM_TEAMMATE_STAGE5_CHANNELS).size, 22);
   const f = await fixture(t);
   const closed = createImTeammateStage5({ ...f.ports, admission: () => null });
   for (const channel of IM_TEAMMATE_STAGE5_CHANNELS)
