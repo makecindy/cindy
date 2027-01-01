@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { sanitizeClaudeProjectKey } from '@cindy/maker-core';
 
+import { createLogger } from '../../logger.js';
 import { claudeConfigDir } from '../../remote-agent/controller/projectFiles.js';
 
 import { stripCompleteIdeOpenedFileBlocks } from '../../maker-host/imported-user-content.js';
@@ -26,6 +27,7 @@ const HEAD_FIRST_PASS_BYTES = 384 * 1024;
 const HEAD_MAX_BYTES = 16 * 1024 * 1024;
 const HEAD_MAX_LINES = 400;
 const TAIL_TITLE_WINDOW_BYTES = 256 * 1024;
+const log = createLogger('session-import-claude');
 const SESSION_ID = /^[0-9a-fA-F-]{20,}$/;
 const INTERNAL_CLAUDE_ENTRYPOINTS = new Set(['sdk-cli', 'sdk-py']);
 const INTERNAL_CLAUDE_SESSION_KINDS = new Set(['daemon', 'daemon-worker']);
@@ -261,7 +263,11 @@ async function scanHead(file: string, maxBytes: number): Promise<{ title: string
   return { title, cwd, internal: false, ok: saw, cindy, customTitle, aiTitle, lineCapped };
 }
 
-async function tailTitles(file: string, size: number): Promise<{ customTitle: string; aiTitle: string } | null> {
+async function tailTitles(
+  file: string,
+  size: number,
+  reportReadError: (code: string) => void,
+): Promise<{ customTitle: string; aiTitle: string } | null> {
   const start = Math.max(0, size - TAIL_TITLE_WINDOW_BYTES);
   const readStart = start > 0 ? start - 1 : 0;
   let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
@@ -279,18 +285,25 @@ async function tailTitles(file: string, size: number): Promise<{ customTitle: st
       else if (obj.type === 'ai-title') titles.aiTitle = str(obj.aiTitle) || titles.aiTitle;
     }
     return titles;
-  } catch {
+  } catch (err) {
+    const raw = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+    const code = typeof raw === 'string' && raw ? raw : 'UNKNOWN';
+    if (code !== 'ENOENT') reportReadError(code);
     return null;
   } finally {
     await handle?.close().catch(() => undefined);
   }
 }
 
-async function headSummary(file: string, size: number) {
+async function headSummary(
+  file: string,
+  size: number,
+  reportReadError: (code: string) => void,
+) {
   const head = await scanHead(file, HEAD_FIRST_PASS_BYTES);
   const base = (head.ok || head.internal || size <= HEAD_FIRST_PASS_BYTES) ? head : await scanHead(file, HEAD_MAX_BYTES);
   if (base.internal || !base.ok || (size <= HEAD_FIRST_PASS_BYTES && !base.lineCapped)) return base;
-  const tail = await tailTitles(file, size);
+  const tail = await tailTitles(file, size, reportReadError);
   if (!tail) return base;
   return { ...base, title: makeTitle(tail.customTitle, '') || makeTitle(base.customTitle, '') || makeTitle(tail.aiTitle, '') || makeTitle(base.aiTitle, '') || base.title };
 }
@@ -304,10 +317,16 @@ async function list(): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   let internalCount = 0;
   let unreadableCount = 0;
+  let tailReadErrorLogged = false;
+  const reportTailReadError = (code: string): void => {
+    if (tailReadErrorLogged) return;
+    tailReadErrorLogged = true;
+    log.warn('failed to read Claude Code transcript tail', { code });
+  };
   for (const f of files) {
     const id = sessionIdFromFile(f.file);
     if (!SESSION_ID.test(id) || f.size === 0) continue;
-    const head = await headSummary(f.file, f.size).catch(() => null);
+    const head = await headSummary(f.file, f.size, reportTailReadError).catch(() => null);
     if (!head) { unreadableCount += 1; continue; }
     if (head.internal) { internalCount += 1; continue; }
     if (!head.ok) continue;

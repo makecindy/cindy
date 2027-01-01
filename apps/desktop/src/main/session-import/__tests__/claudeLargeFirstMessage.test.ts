@@ -1,8 +1,14 @@
+import { promises as fsp } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const loggerWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ trace() {}, debug() {}, info() {}, warn: loggerWarn, error() {}, fatal() {} }),
+}));
 
 import { defaultClassifyEnv } from '../classify';
 import { mergeScannedSessions } from '../scan';
@@ -56,6 +62,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  loggerWarn.mockClear();
   const project = path.join(root, 'claude', 'projects', '-work');
   await rm(path.join(root, 'claude'), { recursive: true, force: true });
   await mkdir(project, { recursive: true });
@@ -227,5 +234,38 @@ describe('Claude Code import with a large first message', () => {
     const session = (await listed())!;
     expect(session.title).toBe(text.slice(0, 120));
     expect((await read(session))[0]!.content).toBe(text);
+  });
+
+  it('logs at most one warning when transcript tail reads fail with EIO and none for ENOENT', async () => {
+    const second = '22222222-3333-4444-8555-666666666666';
+    const secondFile = path.join(path.dirname(file), `${second}.jsonl`);
+    await put([record('user', PROMPT), reply([{ type: 'text', text: 'x'.repeat(400_000) }])]);
+    await writeFile(
+      secondFile,
+      [record('user', PROMPT, second), reply([{ type: 'text', text: 'x'.repeat(400_000) }], second)].join('\n') + '\n',
+    );
+    const failOpen = (code: string) => vi.spyOn(fsp, 'open').mockImplementation(async () => {
+      throw Object.assign(new Error(`${code}: open '${file}'`), { code });
+    });
+    const eio = failOpen('EIO');
+    try {
+      const result = await claudeAdapter.list({ homeDir: root, cindyUserDataDir: null });
+      expect(result.sessions.map((session) => [session.sourceSessionId, session.title])).toEqual(
+        expect.arrayContaining([[SESSION, PROMPT], [second, PROMPT]]),
+      );
+      expect(loggerWarn).toHaveBeenCalledTimes(1);
+      expect(loggerWarn).toHaveBeenCalledWith('failed to read Claude Code transcript tail', { code: 'EIO' });
+      expect(JSON.stringify(loggerWarn.mock.calls)).not.toContain(root);
+    } finally {
+      eio.mockRestore();
+    }
+    loggerWarn.mockClear();
+    const enoent = failOpen('ENOENT');
+    try {
+      await expect(listed()).resolves.toMatchObject({ title: PROMPT });
+      expect(loggerWarn).not.toHaveBeenCalled();
+    } finally {
+      enoent.mockRestore();
+    }
   });
 });
