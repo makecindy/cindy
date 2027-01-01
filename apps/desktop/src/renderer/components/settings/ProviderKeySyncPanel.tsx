@@ -21,8 +21,9 @@ function useDeviceName(view: ProviderUseView): (deviceId: string) => string {
   return (deviceId) => devices.find((device) => device.deviceId === deviceId)?.name ?? t('settings.providers.use.unknownComputer');
 }
 
-function JoinRow({ join, nameOf, busy, act }: {
+function JoinRow({ join, nameOf, busy, act, startOver }: {
   join: ProviderKeySyncJoin | undefined;
+  startOver(): void;
   nameOf(deviceId: string): string;
   busy: boolean;
   act: Act;
@@ -67,13 +68,24 @@ function JoinRow({ join, nameOf, busy, act }: {
       title={t('settings.providers.use.keys.notApproved')}
       hint={t(join ? `settings.providers.use.keys.failed.${join.reason}` : 'settings.providers.use.keys.notApprovedHint')}
       trailing={(
-        <Button
-          data-settings-search-action="Approve this computer to receive API keys"
-          variant="secondary" size="md" disabled={busy}
-          onClick={() => act({ type: 'join' })}
-        >
-          {t(join ? 'settings.providers.use.keys.retry' : 'settings.providers.use.keys.join')}
-        </Button>
+        <span className="flex shrink-0 gap-2">
+          {join?.reason === 'no-computer' || join?.reason === 'unavailable' ? (
+            <Button
+              data-settings-search-action="Start API key sync over from this computer"
+              variant="secondary" size="md" disabled={busy}
+              onClick={startOver}
+            >
+              {t('settings.providers.use.keys.startOver')}
+            </Button>
+          ) : null}
+          <Button
+            data-settings-search-action="Approve this computer to receive API keys"
+            variant="secondary" size="md" disabled={busy}
+            onClick={() => act({ type: 'join' })}
+          >
+            {t(join ? 'settings.providers.use.keys.retry' : 'settings.providers.use.keys.join')}
+          </Button>
+        </span>
       )}
     />
   );
@@ -94,6 +106,15 @@ function KeyRows({ view, keys }: { view: ProviderUseView; keys: ProviderKeySyncV
     });
     if (agreed) act({ type: 'remove-member', deviceId });
   };
+  const startOver = async () => {
+    const agreed = await confirm({
+      title: t('settings.providers.use.keys.startOverTitle'),
+      description: t('settings.providers.use.keys.startOverDescription'),
+      confirmText: t('settings.providers.use.keys.startOver'),
+      cancelText: t('settings.providers.button.cancel'),
+    });
+    if (agreed) act({ type: 'start-over' });
+  };
   return (
     <>
       <SettingsRow
@@ -110,7 +131,7 @@ function KeyRows({ view, keys }: { view: ProviderUseView; keys: ProviderKeySyncV
           />
         )}
       />
-      {keys.enabled && keys.secure && !keys.approved ? <JoinRow join={keys.join} nameOf={nameOf} busy={busy} act={act} /> : null}
+      {keys.enabled && keys.secure && !keys.approved ? <JoinRow join={keys.join} nameOf={nameOf} busy={busy} act={act} startOver={() => void startOver()} /> : null}
       {keys.enabled && keys.approved ? keys.members.map((deviceId) => (
         <SettingsRow
           key={deviceId}

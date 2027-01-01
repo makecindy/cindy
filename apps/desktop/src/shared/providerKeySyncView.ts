@@ -21,6 +21,7 @@ export interface ProviderKeySyncView {
 export type ProviderKeySyncAction =
   | { type: 'set-enabled'; enabled: boolean }
   | { type: 'join' }
+  | { type: 'start-over' }
   | { type: 'join-answer'; same: boolean }
   | { type: 'answer'; id: string; allow: boolean }
   | { type: 'remove-member'; deviceId: string }
@@ -37,6 +38,8 @@ export function parseProviderKeySyncAction(value: unknown): ProviderKeySyncActio
       return typeof input.enabled === 'boolean' ? { type: 'set-enabled', enabled: input.enabled } : null;
     case 'join':
       return { type: 'join' };
+    case 'start-over':
+      return { type: 'start-over' };
     case 'join-answer':
       return typeof input.same === 'boolean' ? { type: 'join-answer', same: input.same } : null;
     case 'answer':

@@ -60,6 +60,8 @@ export const additionalSettings = defineSettings({
       'settings.providers.use.keys.description',
       'settings.providers.use.keys.removeTitle',
       'settings.providers.use.keys.removeDescription',
+      'settings.providers.use.keys.startOverTitle',
+      'settings.providers.use.keys.startOverDescription',
       'settings.providers.use.keys.allowTitle',
       'settings.providers.use.keys.allowDescription',
     ],

@@ -574,6 +574,38 @@ describe('provider keys follow approved computers', () => {
     expect(laptop.state1('acme')).toBe('own');
   });
 
+  it('starts over from any computer when the approved ones are gone for good', async () => {
+    studio.put('acme', 'sk-acme-1');
+    studio.put('beta', 'sk-beta-1');
+    await pair();
+    const tablet = createComputer(world, 'tablet');
+    tablet.put('gamma', 'sk-gamma-1');
+    await settle();
+    world.offline.add('studio');
+    laptop.files.clear();
+    laptop.restart();
+    await settle();
+    await laptop.keys.act({ type: 'join' });
+    await settle();
+    expect(laptop.keys.view().join).toEqual({ phase: 'failed', reason: 'no-computer' });
+    await laptop.keys.act({ type: 'start-over' });
+    await settle();
+    expect(laptop.keys.view()).toMatchObject({ approved: true, members: ['laptop'] });
+    expect(laptop.state1('acme')).toBe('synced');
+    await expect(laptop.keys.act({ type: 'start-over' })).rejects.toMatchObject({ code: 'KEY_SYNC_UNAVAILABLE' });
+
+    studio.back();
+    await settle();
+    expect(studio.keys.view().approved).toBe(false);
+    expect(studio.key('beta')).toBe('sk-beta-1');
+    await approve(laptop, tablet);
+    expect(tablet.key('acme')).toBe('sk-acme-1');
+    expect(laptop.key('gamma')).toBe('sk-gamma-1');
+    laptop.put('acme', 'sk-acme-2');
+    await settle();
+    expect(studio.key('acme')).toBe('sk-acme-1');
+  });
+
   it('the last computer left starts over without waiting for anyone', async () => {
     studio.put('acme', 'sk-1');
     await pair();

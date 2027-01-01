@@ -567,6 +567,24 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     refresh();
   }
 
+  async function startOver(assertAllowed?: () => void): Promise<void> {
+    const at = await prepared(assertAllowed);
+    const self = ports.deviceId();
+    if (!self || !doc!.on || approvedHere()) throw new KeySyncError('KEY_SYNC_UNAVAILABLE');
+    await changeVault(at, () => createKeySyncVault());
+    await changeDoc(at, (latest) => {
+      for (const [deviceId, member] of latest.members) {
+        if (member.on) latest.members.set(deviceId, { on: false, at: Math.max(ports.now(), member.at + 1) });
+      }
+      latest.members.set(self, { on: true, at: Math.max(ports.now(), (latest.members.get(self)?.at ?? 0) + 1) });
+      latest.entries.clear();
+      return true;
+    }, assertAllowed);
+    join = null;
+    ports.log.info('provider key sync started over from this computer');
+    refresh();
+  }
+
   function failJoin(mine: Join, reason: ProviderKeySyncJoinFailure): void {
     if (join !== mine) return;
     join = { view: { phase: 'failed', reason } };
@@ -944,6 +962,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       switch (action.type) {
         case 'set-enabled': return setEnabled(action.enabled, assertAllowed);
         case 'join': return startJoin(assertAllowed);
+        case 'start-over': return startOver(assertAllowed);
         case 'join-answer': return answerJoin(action.same, assertAllowed);
         case 'answer':
           expireApproval();

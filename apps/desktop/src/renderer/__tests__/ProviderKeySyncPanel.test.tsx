@@ -112,6 +112,17 @@ it('walks a new computer through the code and says why it failed', async () => {
   expect(screen.getByRole('button', { name: copy.retry })).toBeTruthy();
 });
 
+it('offers to start over only when no approved computer can be reached, and asks first', async () => {
+  await open(view({ join: { phase: 'failed', reason: 'declined' } }));
+  expect(screen.queryByRole('button', { name: copy.startOver })).toBeNull();
+  await show(view({ join: { phase: 'failed', reason: 'no-computer' } }));
+  await click(copy.startOver);
+  expect(actOnProviderKeySync).not.toHaveBeenCalled();
+  const dialog = await screen.findByRole('alertdialog');
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: copy.startOver })); });
+  expect(actOnProviderKeySync).toHaveBeenCalledWith({ type: 'start-over' });
+});
+
 it('asks on the computer that has the keys, answers once, and goes away when the request ends', async () => {
   const asking = { id: 'r1', deviceId: 'studio', code: '654321' };
   await open(view({ approved: true, members: ['laptop'], asking }));

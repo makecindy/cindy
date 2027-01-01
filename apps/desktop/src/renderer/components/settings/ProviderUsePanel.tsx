@@ -332,6 +332,7 @@ export function ProviderUseSection({ entry, view }: { entry: ProviderUseViewEntr
       </button>
       {open ? (
         <div className="mt-2 flex flex-col">
+          <ProviderKeyEntryRow entry={entry} view={view} />
           {devices.map((device) => (
             <ProviderUseDeviceRow
               key={device.deviceId}
@@ -342,7 +343,6 @@ export function ProviderUseSection({ entry, view }: { entry: ProviderUseViewEntr
               onChoose={(value) => void choose(device.deviceId, value)}
             />
           ))}
-          <ProviderKeyEntryRow entry={entry} view={view} />
         </div>
       ) : null}
     </div>
