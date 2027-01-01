@@ -231,7 +231,23 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     let stopped = false;
     const previousVisibility = video.style.visibility;
     const idleGapMs = 250, motionGapMs = 90, motionFrames = 5;
+    const sampleMs = 2000, minPlaybackFps = 45, minDrops = 2, canvasHoldMs = 6000;
     let lastDecodedAt = null, continuous = 0, paintedRtp = null, handoff = null;
+    let playbackSample = null, playbackQualityFailed = false, holdUntil = 0;
+    function hasPlaybackDrops(now) {
+      const last = playbackSample?.revision === statsRevision ? playbackSample : null;
+      if (last && now - last.at < sampleMs) return false;
+      try {
+        const { totalVideoFrames: total, droppedVideoFrames: dropped } = video.getVideoPlaybackQuality();
+        playbackSample = { at: now, total, dropped, revision: statsRevision };
+        return last && (total - last.total) * 1000 >= (now - last.at) * minPlaybackFps &&
+          dropped - last.dropped >= minDrops;
+      } catch {
+        playbackQualityFailed = true;
+        playbackSample = null;
+        return false;
+      }
+    }
     function returnToVideo(_, metadata) {
       handoff = null;
       if (stopped) return;
@@ -265,8 +281,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               const now = performance.now();
               const gap = lastDecodedAt === null ? 0 : now - lastDecodedAt;
               lastDecodedAt = now;
-              if (!videoPresented || (fastVideo.style.display !== "block" && gap <= idleGapMs))
-                continue;
+              if (!videoPresented) continue;
+              const monitorPlayback = frame.displayWidth * frame.displayHeight > 2560 * 1440 &&
+                !document.hidden && !statsHidden && !playbackQualityFailed &&
+                typeof video.getVideoPlaybackQuality === "function";
+              if (gap > idleGapMs || !monitorPlayback) {
+                playbackSample = null;
+                holdUntil = 0;
+              }
+              if (fastVideo.style.display !== "block" && gap <= idleGapMs) {
+                if (!monitorPlayback || !hasPlaybackDrops(now)) continue;
+                holdUntil = now + canvasHoldMs;
+              }
+              playbackSample = null;
               paintedRtp = frame.metadata?.()?.rtpTimestamp;
               if (!Number.isInteger(paintedRtp)) break;
               continuous = gap <= motionGapMs ? continuous + 1 : 0;
@@ -282,7 +309,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               fastVideo.style.display = "block";
               video.style.visibility = "hidden";
             }
-            if (afterIdle && continuous >= motionFrames && handoff === null)
+            if (afterIdle && lastDecodedAt >= holdUntil && continuous >= motionFrames && handoff === null)
               handoff = video.requestVideoFrameCallback(returnToVideo);
           } finally {
             frame.close();
