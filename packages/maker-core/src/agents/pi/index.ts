@@ -423,7 +423,10 @@ async function resolvePiControl(title: string, raw: unknown, context: PiInternal
     }
     if (expired()) throw new Error('Internal request expired');
     return JSON.stringify(result);
-  } catch {
+  } catch (error) {
+    if (!hook && !expired() && error instanceof Error && 'action' in error && error.action === 'block') {
+      return JSON.stringify({ blocked: true, error: 'Model request blocked by task plugin' });
+    }
     return JSON.stringify({ error: hook ? 'Tool hook failed' : 'Model request control failed' });
   }
 }
@@ -3354,6 +3357,7 @@ export class PiAgent extends BaseAgent {
     };
     let activeToolsDisabled = false;
     let activeModelRequestControl: ModelRequestControl | undefined;
+    let latestModelControlSeq = 0;
     let textOnlyPolicyReady = false;
     let providerRequestSequence = 0;
     let providerRequestObservedAt: number | undefined;
@@ -4605,17 +4609,33 @@ export class PiAgent extends BaseAgent {
       controlModelRequest: async input => {
         const control = activeModelRequestControl;
         if (!control || internalExpired(subagent)) throw new Error('Model request control is unavailable');
+        const controlSeq = !subagent ? ++latestModelControlSeq : 0;
         const requestIdentity = !subagent && input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
         const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
         const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
-        const result = await control({ phase: input.phase,
-          ...(requestIdentity ? { requestIdentity } : {}),
-          providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
-          model: sourceModel?.id ?? input.model,
-          ...(input.request ? { request: input.request } : {}),
-          ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
-          ...(input.failure ? { failure: input.failure } : {}),
-        });
+        let result;
+        try {
+          result = await control({ phase: input.phase,
+            ...(requestIdentity ? { requestIdentity } : {}),
+            providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
+            model: sourceModel?.id ?? input.model,
+            ...(input.request ? { request: input.request } : {}),
+            ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
+            ...(input.failure ? { failure: input.failure } : {}),
+          });
+        } catch (error) {
+          if (control !== activeModelRequestControl || internalExpired(subagent)) {
+            throw new Error('Model request control expired');
+          }
+          if (!subagent && error instanceof Error && 'action' in error && error.action === 'block') {
+            if (requestIdentity !== undefined && ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
+            if (controlSeq === latestModelControlSeq) {
+              ctx.pendingDispatchedRequestLimits = undefined;
+              ctx.pluginBlockedTurn = true;
+            }
+          }
+          throw error;
+        }
         if (control !== activeModelRequestControl || internalExpired(subagent)) throw new Error('Model request control expired');
         if (!subagent && result.skip) {
           if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
@@ -5941,6 +5961,11 @@ export class PiAgent extends BaseAgent {
                 nativeRecovery.publish('pi', event.type, {});
                 break;
               case 'compaction_end':
+                nativeRecovery.publish('pi', event.type, {
+                  aborted: event.aborted === true,
+                  success: !isFailedOrAbortedPiCompaction(event),
+                });
+                break;
               case 'agent_settled':
                 nativeRecovery.publish('pi', event.type, { aborted: event.aborted === true });
                 break;
