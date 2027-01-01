@@ -283,14 +283,15 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           if (!('phase' in data) || data.phase !== 'payload' || !data.retained?.length) return;
           const aliasesByToken = new Map<string, string>();
           const tokensByAlias = new Map<string, string>();
+          const isDeliveryCurrent = async () => await scope.isConversationCurrent()
+            && scope.isGrantCurrent() && installationCurrent();
           const retained = data.retained.map(item => {
             const entry = retention.meta(item.token);
             const alias = (entry?.sessionId === input.sessionId && entry.ownerId === readOwnerId()
               ? retention.bindCompanionReader(item.token, {
                 grant: scope.grant,
                 pluginId: target.pluginId,
-                isCurrent: async () => await scope.isConversationCurrent()
-                  && scope.isGrantCurrent() && installationCurrent(),
+                isCurrent: isDeliveryCurrent,
               }) : undefined) ?? randomBytes(8).toString('hex');
             aliasesByToken.set(item.token, alias);
             tokensByAlias.set(alias, item.token);

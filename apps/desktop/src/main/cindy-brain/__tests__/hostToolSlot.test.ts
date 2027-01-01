@@ -1223,11 +1223,16 @@ describe('retained tool result readback', () => {
     });
 
     let granted = true;
+    let deliveryChecks = 0;
+    const isDeliveryCurrent = async () => {
+      deliveryChecks += 1;
+      return granted;
+    };
     const aliasA = store.bindCompanionReader(TOKEN, {
-      grant: 'grant-1', pluginId: 'dashboard', isCurrent: async () => granted,
+      grant: 'grant-1', pluginId: 'dashboard', isCurrent: isDeliveryCurrent,
     })!;
     const aliasB = store.bindCompanionReader(TOKEN_B, {
-      grant: 'grant-1', pluginId: 'dashboard', isCurrent: async () => granted,
+      grant: 'grant-1', pluginId: 'dashboard', isCurrent: isDeliveryCurrent,
     })!;
     expect(body(await lifecycleCall(f, store, {
       checks: [
@@ -1241,6 +1246,21 @@ describe('retained tool result readback', () => {
         { token: aliasB, status: 'mismatch', chars: 14 },
       ],
     });
+    expect(deliveryChecks).toBe(1);
+
+    const STALE_OTHER_SESSION = 'eeeeeeeeeeeeeeee';
+    store.put(STALE_OTHER_SESSION, {
+      sessionId: 'session-stale', toolUseId: '', file: keepFile('stale-delegated'), chars: 15, point: 'will-model-request',
+    });
+    const staleSameGrantAlias = store.bindCompanionReader(STALE_OTHER_SESSION, {
+      grant: 'grant-1', pluginId: 'dashboard', isCurrent: async () => false,
+    })!;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [
+        { token: aliasA, sha256: sha256('first-payload') },
+        { token: staleSameGrantAlias, sha256: sha256('stale-delegated') },
+      ],
+    }, 'verify', false))).toBe('PERMISSION_DENIED');
 
     granted = false;
     expect(code(await lifecycleCall(f, store, {

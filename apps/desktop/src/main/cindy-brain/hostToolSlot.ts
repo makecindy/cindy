@@ -105,8 +105,7 @@ async function verifyRetainedOriginals(
   const isSelected = ports.isControlPointSelected
     ?? ((sessionId: string, controlPoint: RetainedPayloadPoint, id: string) =>
       (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
-  const checkedGrants = new Map<string, boolean>();
-  let awaited = false;
+  const companionChecks = new Set<() => Promise<boolean>>();
   const resolved: Array<{
     token: string;
     sha256: string;
@@ -127,16 +126,7 @@ async function verifyRetainedOriginals(
     if (!ghostControlPointActive(ghost, point)) return fail('PERMISSION_DENIED');
     if (companion) {
       if (companion.pluginId !== pluginId) return fail('PERMISSION_DENIED');
-      let grantCurrent = checkedGrants.get(companion.grant);
-      if (grantCurrent === undefined) {
-        awaited = true;
-        grantCurrent = await companion.isCurrent().catch(() => false);
-        checkedGrants.set(companion.grant, grantCurrent);
-      }
-      if (!grantCurrent || !current() || activeOwnerScopeKey() !== currentOwnerId
-        || store.meta(retainedToken) !== meta || store.companionReader(check.token) !== companion) {
-        return fail('PERMISSION_DENIED');
-      }
+      companionChecks.add(companion.isCurrent);
     } else if (!isSelected(meta.sessionId, point, pluginId)) {
       return fail('PERMISSION_DENIED');
     }
@@ -149,8 +139,11 @@ async function verifyRetainedOriginals(
       ownerScoped: meta.ownerId !== undefined,
     });
   }
-  if (awaited) {
-    if (!current() || activeOwnerScopeKey() !== currentOwnerId) return fail('PERMISSION_DENIED');
+  if (companionChecks.size > 0) {
+    const outcomes = await Promise.all([...companionChecks].map((check) => check().catch(() => false)));
+    if (outcomes.some((ok) => !ok) || !current() || activeOwnerScopeKey() !== currentOwnerId) {
+      return fail('PERMISSION_DENIED');
+    }
     for (const item of resolved) {
       if (!item.meta || !item.retainedToken) continue;
       const point: RetainedPayloadPoint = item.meta.point ?? 'did-tool-result';
