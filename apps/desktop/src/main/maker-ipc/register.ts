@@ -29705,57 +29705,60 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const sid = requireSessionId(sessionId);
       await assertReviewExternalInputAllowed(sid);
-      return cloudClearCoordinator.runLocalClear(sid, async () => {
-        const releaseClear = tryBeginSessionWrite(sid, 'clear');
-        if (!releaseClear) throwIpcError('PRECONDITION_FAILED', 'COMPANION_HOME_CHANGING');
-        beginRemoteInputClearGate(sid);
-        try {
-          const remoteInvoke = isDeviceLinkInvoke();
-          const clearBoundary = resolveClearSessionBoundary({
-            clearedAt: typeof clearedAt === 'string' ? clearedAt : undefined,
-            isRemoteInvoke: remoteInvoke,
-          });
-          const clearBoundaryMs =
-            typeof clearBoundary === 'number' ? clearBoundary : new Date(clearBoundary).getTime();
-          cloudClearCoordinator.noteLocalClear(sid, clearBoundaryMs);
-          const projection = inputCoordinator.clearSession(sid, clearBoundary, { persistencePending: true });
-          discardLocalDeltaBroadcastForSession(sid);
-          clearSessionRuntimeRouteChange(sid);
-          handoffProvisioningHolder?.enforceLockIfBlocked(sid);
-          cindyMakeManager.cancelTasksForSession(sid);
-          workingDirectoryRecovery.discard(sid);
-          resetAutomaticRecoveryForExplicitStop(sid);
-          agentHandoffPending.invalidate(sid);
-          wireNoteMemory.reset(sid);
-          getAgentIslandService()?.notifyQueueEmptied(sid);
-          await Promise.resolve(goalClearObserver?.(sid)).catch((err) => {
-            const code =
-              typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-                ? (err as { code: string }).code
-                : undefined;
-            log.warn('clear session goal observer failed', {
-              sessionId: sid,
-              ...(code ? { code } : {}),
-              name: err instanceof Error ? err.name : 'UnknownError',
-            });
-          });
+      const releaseClear = tryBeginSessionWrite(sid, 'clear');
+      if (!releaseClear) throwIpcError('PRECONDITION_FAILED', 'COMPANION_HOME_CHANGING');
+      try {
+        return await cloudClearCoordinator.runLocalClear(sid, async () => {
+          beginRemoteInputClearGate(sid);
           try {
-            await clearSessionContextInDb(sid, clearBoundaryMs);
-            inputCoordinator.confirmClearBoundaryPersisted(sid, clearBoundaryMs);
-          } catch (err) {
-            log.error('clear session context persist failed', {
-              sessionId: sid,
-              remoteInvoke,
-              err: err instanceof Error ? err.message : String(err),
+            const remoteInvoke = isDeviceLinkInvoke();
+            const clearBoundary = resolveClearSessionBoundary({
+              clearedAt: typeof clearedAt === 'string' ? clearedAt : undefined,
+              isRemoteInvoke: remoteInvoke,
             });
+            const clearBoundaryMs =
+              typeof clearBoundary === 'number' ? clearBoundary : new Date(clearBoundary).getTime();
+            cloudClearCoordinator.noteLocalClear(sid, clearBoundaryMs);
+            const projection = inputCoordinator.clearSession(sid, clearBoundary, { persistencePending: true });
+            discardLocalDeltaBroadcastForSession(sid);
+            clearSessionRuntimeRouteChange(sid);
+            handoffProvisioningHolder?.enforceLockIfBlocked(sid);
+            cindyMakeManager.cancelTasksForSession(sid);
+            workingDirectoryRecovery.discard(sid);
+            resetAutomaticRecoveryForExplicitStop(sid);
+            agentHandoffPending.invalidate(sid);
+            wireNoteMemory.reset(sid);
+            getAgentIslandService()?.notifyQueueEmptied(sid);
+            await Promise.resolve(goalClearObserver?.(sid)).catch((err) => {
+              const code =
+                typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+                  ? (err as { code: string }).code
+                  : undefined;
+              log.warn('clear session goal observer failed', {
+                sessionId: sid,
+                ...(code ? { code } : {}),
+                name: err instanceof Error ? err.name : 'UnknownError',
+              });
+            });
+            try {
+              await clearSessionContextInDb(sid, clearBoundaryMs);
+              inputCoordinator.confirmClearBoundaryPersisted(sid, clearBoundaryMs);
+            } catch (err) {
+              log.error('clear session context persist failed', {
+                sessionId: sid,
+                remoteInvoke,
+                err: err instanceof Error ? err.message : String(err),
+              });
+            }
+            return projection;
+          } finally {
+            agentHandoffPending.sealClearBoundary(sid);
+            endRemoteInputClearGate(sid);
           }
-          return projection;
-        } finally {
-          releaseClear();
-          agentHandoffPending.sealClearBoundary(sid);
-          endRemoteInputClearGate(sid);
-        }
-      });
+        });
+      } finally {
+        releaseClear();
+      }
     },
   );
 

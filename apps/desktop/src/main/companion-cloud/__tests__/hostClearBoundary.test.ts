@@ -34,6 +34,7 @@ vi.mock('../../localDb/ipc/sessions.js', async (importOriginal) => {
 
 import { createCompanionCloudHost } from '../host.js';
 import { CloudClearRuntimeCoordinator } from '../clearSessionRuntimeCore.js';
+import { tryBeginSessionWrite } from '../../maker-ipc/clearSessionBoundary.js';
 
 function createTestDb() {
   const sqlite = new Database(':memory:');
@@ -451,5 +452,154 @@ describe('CloudClearRuntimeCoordinator', () => {
     } finally {
       sqlite.close();
     }
+  });
+
+  it('resumes only unfinished snapshot and db persistence after queue snapshot write failure without wiping post-clear work', async () => {
+    const sqlite = createTestDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at, updated_at, sdk_session_id) VALUES (?, ?, ?, ?)')
+        .run('sess-snap-retry', 1000, 1000, 'sdk-old');
+
+      let inMemoryBoundary: number | undefined = 1000;
+      let queuedItems = ['pre-clear-msg'];
+      let activeGoal: string | null = 'pre-clear-goal';
+      let clearGoalCalls = 0;
+      let clearRuntimeCalls = 0;
+      let snapshotWaitCalls = 0;
+      let snapshotFailuresRemaining = 1;
+      let persistFailuresRemaining = 1;
+
+      mocks.clearSessionContextInDb.mockImplementation(async (sessionId: string, atMs?: number) => {
+        if (persistFailuresRemaining > 0) {
+          persistFailuresRemaining -= 1;
+          throw new Error('SQLITE_BUSY_TRANSIENT');
+        }
+        const db = mocks.dbClient?.sqlite;
+        if (!db || typeof atMs !== 'number') return;
+        db.prepare('UPDATE sessions SET cleared_at = MAX(COALESCE(cleared_at, 0), ?), updated_at = MAX(COALESCE(updated_at, 0), ?), sdk_session_id = NULL WHERE id = ?')
+          .run(atMs, atMs, sessionId);
+      });
+
+      const coordinator = new CloudClearRuntimeCoordinator({
+        getInMemoryClearBoundaryMs: () => inMemoryBoundary,
+        confirmClearBoundaryPersisted: () => {},
+        beginRemoteInputClearGate: () => {},
+        endRemoteInputClearGate: () => {},
+        clearGoal: async () => {
+          clearGoalCalls += 1;
+          activeGoal = null;
+        },
+        clearRuntimeState: (_sid, clearedAtMs) => {
+          clearRuntimeCalls += 1;
+          inMemoryBoundary = clearedAtMs;
+          queuedItems = [];
+        },
+        awaitQueueSnapshotPersistence: async () => {
+          snapshotWaitCalls += 1;
+          if (snapshotFailuresRemaining > 0) {
+            snapshotFailuresRemaining -= 1;
+            throw new Error('SNAPSHOT_WRITE_FAILED');
+          }
+        },
+        sealClearBoundary: () => {},
+      });
+
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'sess-snap-retry',
+        rebuildContext: async () => 'rebuilt',
+        listDevices: async () => [],
+        clearSessionRuntime: (sid, atMs, recheck, persist) => coordinator.runCloudClear(sid, atMs, recheck, persist),
+      });
+
+      await expect(
+        host.materializer!.applySessionClearedAt!('sess-snap-retry', 5000, { assertCurrent() {} }),
+      ).rejects.toThrow('SNAPSHOT_WRITE_FAILED');
+
+      expect(clearGoalCalls).toBe(1);
+      expect(clearRuntimeCalls).toBe(1);
+      expect(snapshotWaitCalls).toBe(1);
+      expect(coordinator.shouldDeferPendingBoundaryPersist('sess-snap-retry', 5000, 1000)).toBe(true);
+
+      queuedItems.push('post-clear-msg');
+      activeGoal = 'post-clear-goal';
+
+      await expect(
+        host.materializer!.applySessionClearedAt!('sess-snap-retry', 5000, { assertCurrent() {} }),
+      ).rejects.toThrow('SQLITE_BUSY_TRANSIENT');
+
+      expect(clearGoalCalls).toBe(1);
+      expect(clearRuntimeCalls).toBe(1);
+      expect(snapshotWaitCalls).toBe(2);
+      expect(queuedItems).toEqual(['post-clear-msg']);
+      expect(activeGoal).toBe('post-clear-goal');
+      expect(coordinator.shouldDeferPendingBoundaryPersist('sess-snap-retry', 5000, 1000)).toBe(false);
+
+      const retried = await host.materializer!.applySessionClearedAt!('sess-snap-retry', 5000, { assertCurrent() {} });
+      expect(retried).toBe(true);
+      expect(clearGoalCalls).toBe(1);
+      expect(clearRuntimeCalls).toBe(1);
+      expect(snapshotWaitCalls).toBe(2);
+      expect(queuedItems).toEqual(['post-clear-msg']);
+      expect(activeGoal).toBe('post-clear-goal');
+      expect(sqlite.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get('sess-snap-retry')).toEqual({
+        cleared_at: 5000,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('blocks companion handover while a local clear is waiting on the per-session coordinator lock', async () => {
+    let releaseCloudGoal!: () => void;
+    let notifyCloudGoalEntered!: () => void;
+    const cloudGoalEntered = new Promise<void>((resolve) => {
+      notifyCloudGoalEntered = resolve;
+    });
+    const cloudGoalGate = new Promise<void>((resolve) => {
+      releaseCloudGoal = resolve;
+    });
+
+    const coordinator = new CloudClearRuntimeCoordinator({
+      getInMemoryClearBoundaryMs: () => 1000,
+      confirmClearBoundaryPersisted: () => {},
+      beginRemoteInputClearGate: () => {},
+      endRemoteInputClearGate: () => {},
+      clearGoal: async () => {
+        notifyCloudGoalEntered();
+        await cloudGoalGate;
+      },
+      clearRuntimeState: () => {},
+      awaitQueueSnapshotPersistence: async () => {},
+      sealClearBoundary: () => {},
+    });
+
+    const cloudPromise = coordinator.runCloudClear('sess-handover-fence', 5000, async () => true, async () => {});
+    await cloudGoalEntered;
+
+    const releaseClear = tryBeginSessionWrite('sess-handover-fence', 'clear');
+    expect(releaseClear).not.toBeNull();
+    let localRan = false;
+    const localPromise = (async () => {
+      try {
+        return await coordinator.runLocalClear('sess-handover-fence', async () => {
+          localRan = true;
+          expect(tryBeginSessionWrite('sess-handover-fence', 'handover')).toBeNull();
+        });
+      } finally {
+        releaseClear!();
+      }
+    })();
+
+    expect(localRan).toBe(false);
+    expect(tryBeginSessionWrite('sess-handover-fence', 'handover')).toBeNull();
+
+    releaseCloudGoal();
+    await Promise.all([cloudPromise, localPromise]);
+
+    expect(localRan).toBe(true);
+    const handoverAfterClear = tryBeginSessionWrite('sess-handover-fence', 'handover');
+    expect(handoverAfterClear).not.toBeNull();
+    handoverAfterClear!();
   });
 });

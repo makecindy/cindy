@@ -1,4 +1,4 @@
-export type CloudClearBoundaryStage = 'cleaning' | 'runtime-cleaned';
+export type CloudClearBoundaryStage = 'cleaning' | 'runtime-cleared' | 'snapshot-persisted';
 
 interface CloudClearBoundaryEntry {
   boundaryMs: number;
@@ -78,11 +78,35 @@ export class CloudClearRuntimeCoordinator {
       this.states.delete(sessionId);
       return false;
     }
-    return entry.stage === 'cleaning';
+    return entry.stage !== 'snapshot-persisted';
   }
 
   notePendingBoundaryPersisted(sessionId: string, boundaryMs: number): void {
     this.clearTrackedBoundaryIfCovered(sessionId, boundaryMs);
+  }
+
+  private async finishSnapshotAndPersist(
+    sessionId: string,
+    clearedAtMs: number,
+    recheckBoundary: () => Promise<boolean>,
+    persistClear: () => Promise<void>,
+  ): Promise<boolean> {
+    await this.deps.awaitQueueSnapshotPersistence(sessionId);
+    if (this.states.get(sessionId)?.boundaryMs === clearedAtMs) {
+      this.states.set(sessionId, { boundaryMs: clearedAtMs, stage: 'snapshot-persisted' });
+    }
+    if (!(await recheckBoundary())) {
+      this.clearTrackedBoundaryIfCovered(sessionId, clearedAtMs);
+      return false;
+    }
+    if (this.isSupersededInMemory(sessionId, clearedAtMs)) {
+      this.clearTrackedBoundaryIfCovered(sessionId, clearedAtMs);
+      return false;
+    }
+    await persistClear();
+    this.deps.confirmClearBoundaryPersisted(sessionId, clearedAtMs);
+    this.clearTrackedBoundaryIfCovered(sessionId, clearedAtMs);
+    return true;
   }
 
   runCloudClear(
@@ -108,11 +132,14 @@ export class CloudClearRuntimeCoordinator {
         }
 
         const existing = this.states.get(sessionId);
-        if (existing && existing.boundaryMs === clearedAtMs && existing.stage === 'runtime-cleaned') {
+        if (existing && existing.boundaryMs === clearedAtMs && existing.stage === 'snapshot-persisted') {
           await persistClear();
           this.deps.confirmClearBoundaryPersisted(sessionId, clearedAtMs);
           this.clearTrackedBoundaryIfCovered(sessionId, clearedAtMs);
           return true;
+        }
+        if (existing && existing.boundaryMs === clearedAtMs && existing.stage === 'runtime-cleared') {
+          return await this.finishSnapshotAndPersist(sessionId, clearedAtMs, recheckBoundary, persistClear);
         }
 
         await Promise.resolve(this.deps.clearGoal(sessionId));
@@ -128,22 +155,10 @@ export class CloudClearRuntimeCoordinator {
         this.states.set(sessionId, { boundaryMs: clearedAtMs, stage: 'cleaning' });
         try {
           this.deps.clearRuntimeState(sessionId, clearedAtMs);
-          await this.deps.awaitQueueSnapshotPersistence(sessionId);
           if (this.states.get(sessionId)?.boundaryMs === clearedAtMs) {
-            this.states.set(sessionId, { boundaryMs: clearedAtMs, stage: 'runtime-cleaned' });
+            this.states.set(sessionId, { boundaryMs: clearedAtMs, stage: 'runtime-cleared' });
           }
-          if (!(await recheckBoundary())) {
-            this.clearTrackedBoundaryIfCovered(sessionId, clearedAtMs);
-            return false;
-          }
-          if (this.isSupersededInMemory(sessionId, clearedAtMs)) {
-            this.clearTrackedBoundaryIfCovered(sessionId, clearedAtMs);
-            return false;
-          }
-          await persistClear();
-          this.deps.confirmClearBoundaryPersisted(sessionId, clearedAtMs);
-          this.clearTrackedBoundaryIfCovered(sessionId, clearedAtMs);
-          return true;
+          return await this.finishSnapshotAndPersist(sessionId, clearedAtMs, recheckBoundary, persistClear);
         } finally {
           this.deps.sealClearBoundary(sessionId);
         }
