@@ -1687,7 +1687,7 @@ export function ScheduleFormDialog({
                               workspaceKind="project"
                               onChange={(value) => setField('workingDir', value)}
                               onChangeWorkspaceKind={() => undefined}
-                              projectOptions={projectOptions}
+                              projectOptions={effectiveProjectOptions}
                               deviceScope={remoteProjectScope}
                               onRemoveRemoteProject={isRemoteHost ? remoteProjects.removeProject : undefined}
                               disabled={isProjectAutomationMode || isTargetHostOffline}

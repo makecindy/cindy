@@ -84,6 +84,7 @@
     "ROUTINES_WAITING": "有同伴之旧常务未转为自运，Cindy 故未移至后台服务，诸务与资料皆存原处。请重开 Cindy 再试。若仍见此示，请将下列同伴之名送交支援。",
     "SWITCH_POSTPONED": "此次未能移至后台服务，Cindy 照常可用。下次开启时当再试。",
     "SWITCH_POSTPONED_UNSENT": "今有未发之稿，此次未移至后台服务。毕后再启 Cindy，当复试之。",
+    "SWITCH_POSTPONED_BUSY": "今有差事方行，此次未移至后台服务。待其毕后再启 Cindy，当复试之。",
     "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
     "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",
@@ -19792,6 +19793,7 @@
       "attachmentMissingNamed": "附件「{{name}}」之卷未见，或已移去，或已删除。归于原处，可再试之。",
       "attachmentMissingList": "此诸附件之卷未见：{{names}}。或已移去，或已删除，归于原处，可再试之。",
       "attachmentMissingUnnamed": "附件之卷未见，或已移去，或已删除。归于原处，可再试之。",
+      "attachmentMissingMayHaveArrived": "彼机或已收此讯，再试必先核之。",
       "invalidInput": "此讯有误，此机未收。",
       "maintenanceRetry": "Cindy 后台服务将修，稿已留存，请稍后再试。",
       "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",
@@ -23989,6 +23991,12 @@
           "truncatedNotice": "仅呈前 {{shownRows}} 行、前 {{shownCols}} 列（凡 {{totalRows}} 行、{{totalCols}} 列）",
           "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
           "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
+        },
+        "docx": {
+          "loading": "方載文書預覽…",
+          "empty": "此文書為空",
+          "truncatedNotice": "文書頗繁，已截短僅呈其要 —— 於系統中啟之，以覽全文",
+          "numberingIncompleteNotice": "部分条列序号未能详复，未敢妄自重排"
         },
         "outline": {
           "title": "纲目",

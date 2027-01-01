@@ -18,6 +18,10 @@ export function isImChatSettingsChannel(value: unknown): value is ImChatSettings
 
 export const IM_CHAT_LEGACY_MEMBER_CHANNELS: readonly ImChatSettingsChannel[] = ['dingtalk'];
 
+export const IM_CHAT_LEGACY_COMPANION_MEMBER_CHANNELS: readonly ImChatSettingsChannel[] = ['dingtalk', 'feishu', 'imessage'];
+
+export const IM_CHAT_COMPANION_MEMBER_GATE_INTRODUCED_AT = Date.UTC(2026, 11, 31, 14, 35, 56);
+
 export const IM_CHAT_TRANSPORT_MEMBER_CHANNELS: readonly ImChatSettingsChannel[] = ['telegram'];
 
 export const IM_CHAT_MEMBER_PERMISSIONS = ['default', 'all'] as const;

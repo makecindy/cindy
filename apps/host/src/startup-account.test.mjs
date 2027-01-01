@@ -1,4 +1,7 @@
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.ts';
+import { ACCOUNT_BOUNDARY_REFRESH_GRACE_MS, createAuthRefreshAbortControl, settleAuthRefreshFlightForBoundary } from './auth/refresh-shutdown.ts';
+import { HostRefreshCommitError } from './auth/refresh.mjs';
+import { createShutdownDrainRegistry } from './agent/shutdownDrainCore.ts';
 import { createHostProfile } from './ipc-bindings/profile.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -60,7 +63,7 @@ test('owner storage closes only after retained auxiliary usage has settled', asy
   } finally { release(); await closing; }
   assert.deepEqual(events, ['clear', 'usage-settled', 'dispose']);
 });
-const accountReadFunctions = ['resolveAccountUser', 'adoptAuthenticatedAccount', 'adoptAccountRead'];
+const accountReadFunctions = ['readTrackedAccountUser', 'resolveAccountUser', 'adoptAuthenticatedAccount', 'adoptAccountRead'];
 const functions = [];
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && ['openHostOwnerDatabase', 'ensureRuntime', ...accountReadFunctions].includes(node.name?.text)) {
@@ -105,6 +108,8 @@ function setup(overrides = {}) {
     configureHostOwner: ({ ownerId }) => { steps.push(`owner:${ownerId}`); },
     observeSkillProjectionBoundary: (ownerId) => { steps.push(`boundary:${ownerId}`); return 'stable'; },
     startupSettled: false, shuttingDown: false, migrationProgress: createMigrationProgress(),
+    authRefreshControl: createAuthRefreshAbortControl({ isClosed: () => false }),
+    ownerBackgroundDrain: createShutdownDrainRegistry(),
     getActiveDataOwnerPushStamp: () => ({ ownerGeneration: 0 }), isAppSessionBoundaryPending: () => false,
     LOCAL_PROFILE_DATA_OWNER_ID: 'local-v1',
     isHostRuntimeLivenessOpen,
@@ -494,6 +499,11 @@ function renewalHarness(t, server) {
   const invalidated = [];
   const deps = {
     waitForRetainedDbClient,
+    shuttingDown: false,
+    ACCOUNT_BOUNDARY_REFRESH_GRACE_MS,
+    settleAuthRefreshFlightForBoundary,
+    HostRefreshCommitError,
+    authRefreshControl: createAuthRefreshAbortControl({ isClosed: () => false }),
     syncHostRemoteDaemonEdgeConfig: async () => {},
     refreshByokOwner: () => {},
     resolveHostDataDir: () => 'isolated-test-profile', resolveHostRegion: () => 'global', hostPackageRegion: () => 'global',

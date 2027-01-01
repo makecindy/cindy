@@ -12,11 +12,16 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { ListTree, Save, Table2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
 import { createFileTransferProgressValues } from '@/lib/fileTransferProgress';
 
@@ -59,6 +64,7 @@ import { OpenInSystemActions } from './OpenInSystemActions';
 import { isDrawioPath } from './lib/drawioExt';
 import { isImagePath } from './lib/imageExt';
 import { isPdfPath } from './lib/pdfExt';
+import { isDocxPath } from './lib/docxExt';
 import {
   delimiterForSpreadsheetPath,
   isCsvPath,
@@ -67,6 +73,7 @@ import {
 import { parseDelimitedPreview } from './lib/csvParser';
 import { SpreadsheetTable } from './SpreadsheetTable';
 import { XlsxPreview } from './XlsxPreview';
+import { DocxPreview } from './DocxPreview';
 import { MarkdownOutlinePanel } from './MarkdownOutlinePanel';
 import {
   AUTO_SHOW_OUTLINE_MIN_HEADINGS,
@@ -102,6 +109,31 @@ const CONTEXT_MENU_VIEWPORT_PADDING = 8;
 const CONTEXT_MENU_ESTIMATED_WIDTH = 168;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 40;
 
+function remoteSourceIdentity(
+  remoteHostId: string | null | undefined,
+  deviceId: string | null | undefined,
+  sessionId: string | null | undefined,
+  dataOwner: ReturnType<typeof getDataOwnerGeneration>,
+): string | null {
+  if (!remoteHostId && !deviceId) return null;
+  return JSON.stringify([
+    remoteHostId ?? null,
+    deviceId ?? null,
+    sessionId ?? null,
+    dataOwner.dataOwnerId,
+    dataOwner.generation,
+  ]);
+}
+
+function remoteDocumentIdentity(
+  workdir: string,
+  relPath: string | null | undefined,
+  cachedRelPath: string,
+): string | null {
+  if (!workdir || !cachedRelPath) return null;
+  return JSON.stringify([workdir, relPath ?? null, cachedRelPath]);
+}
+
 function getContextMenuPosition(x: number, y: number): { x: number; y: number } {
   const maxX = Math.max(
     CONTEXT_MENU_VIEWPORT_PADDING,
@@ -135,6 +167,7 @@ export interface FileBodyViewProps {
     resolvedPath?: string;
   }) => void;
   onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
+  remoteCopyIdentity?: { sourceId: string; documentId: string } | null;
   jumpQuery?: string | null;
   jumpLine?: number | null;
   onSearchJumpConsumed?: () => void;
@@ -155,6 +188,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     content,
     onSaved,
     onPdfRenderStateChange,
+    remoteCopyIdentity = null,
     allowEdit = true,
     visible = true,
     autosaveReady = true,
@@ -165,6 +199,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   ref,
 ) {
   const { t } = useTranslation();
+  const dataOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const saveFileShortcut = useAppShortcutDisplay('save-file');
   const bodyRootRef = useRef<HTMLDivElement>(null);
   const showContentSpinner = useDelayedFlag(content.kind === 'loading');
@@ -919,6 +954,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         workdir={workdir}
         stat={content.stat}
         cachePath={content.cachePath}
+        remoteSourceId={remoteSourceIdentity(remoteHostId, deviceId, sessionId, dataOwner)}
+        remoteDocumentId={remoteDocumentIdentity(workdir, relPath, content.stat.relPath)}
         stale={content.stale === true}
         progress={content.progress}
         visible={visible}
@@ -999,6 +1036,29 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           size={content.stat.size}
           mtimeMs={content.stat.mtimeMs}
           visible={visible}
+        />
+      );
+    }
+
+    if (isDocxPath(content.stat.relPath)) {
+      return (
+        <DocxPreview
+          workdir={workdir}
+          relPath={content.stat.relPath}
+          size={content.stat.size}
+          mtimeMs={content.stat.mtimeMs}
+          visible={visible}
+          remote={Boolean(remoteCopyIdentity?.sourceId && remoteCopyIdentity.documentId)}
+          remoteSourceId={remoteCopyIdentity?.sourceId ?? null}
+          remoteDocumentId={remoteCopyIdentity?.documentId ?? null}
+          onRenderStateChange={
+            onPdfRenderStateChange
+              ? (renderState) =>
+                  onPdfRenderStateChange(renderState === 'error', {
+                    relPath: content.stat.relPath,
+                  })
+              : undefined
+          }
         />
       );
     }
@@ -1519,6 +1579,8 @@ function CachedFileView({
   workdir,
   stat,
   cachePath,
+  remoteSourceId,
+  remoteDocumentId,
   stale,
   progress,
   visible,
@@ -1527,6 +1589,8 @@ function CachedFileView({
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
+  remoteSourceId?: string | null;
+  remoteDocumentId?: string | null;
   visible: boolean;
   stale?: boolean;
   progress?: Extract<FileContent, { kind: 'fetching' }>;
@@ -1551,6 +1615,8 @@ function CachedFileView({
           workdir={workdir}
           stat={stat}
           cachePath={cachePath}
+          remoteSourceId={remoteSourceId}
+          remoteDocumentId={remoteDocumentId}
           visible={visible}
           onPdfRenderStateChange={onPdfRenderStateChange}
         />
@@ -1619,47 +1685,38 @@ function CachedFileBody({
   workdir,
   stat,
   cachePath,
+  remoteSourceId,
+  remoteDocumentId,
   visible,
   onPdfRenderStateChange,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
+  remoteSourceId?: string | null;
+  remoteDocumentId?: string | null;
   visible: boolean;
   onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
 }) {
   const sep = Math.max(cachePath.lastIndexOf('/'), cachePath.lastIndexOf('\\'));
   const cacheDir = cachePath.slice(0, sep);
   const cacheBase = cachePath.slice(sep + 1);
-  const { t } = useTranslation();
-  const [text, setText] = useState<string | null>(null);
-  const [textTruncated, setTextTruncated] = useState(false);
-  const [probed, setProbed] = useState(false);
   const isImg = isImagePath(stat.relPath);
   const isPdf = isPdfPath(stat.relPath);
   const isXlsx = isXlsxPath(stat.relPath);
+  const isDocx = isDocxPath(stat.relPath);
   const isVideo = isVideoPath(stat.relPath);
-  const showLoading = useDelayedFlag(!probed && !isImg && !isPdf && !isXlsx);
-
-  useEffect(() => {
-    setText(null);
-    setTextTruncated(false);
-    setProbed(false);
-    if (isImg || isPdf || isVideo || isXlsx) return;
-    let cancelled = false;
-    void window.electronAPI.fileBrowser.readCached({ cachePath }).then((res) => {
-      if (cancelled) return;
-      if (res.ok && res.kind === 'text') {
-        setText(res.content);
-        setTextTruncated(res.truncated === true);
-      }
-      setProbed(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [cachePath, isImg, isPdf, isVideo, isXlsx]);
-
+  const textFallback = (
+    <CachedTextBody
+      key={JSON.stringify([cachePath, stat.size, stat.mtimeMs])}
+      workdir={workdir}
+      stat={stat}
+      cachePath={cachePath}
+      cacheDir={cacheDir}
+      cacheBase={cacheBase}
+      visible={visible}
+    />
+  );
   if (isImg) {
     return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
   }
@@ -1694,6 +1751,31 @@ function CachedFileBody({
       />
     );
   }
+  if (isDocx) {
+    return (
+      <DocxPreview
+        invalidDocumentFallback={visible ? textFallback : null}
+        workdir={cacheDir}
+        relPath={cacheBase}
+        size={stat.size}
+        mtimeMs={stat.mtimeMs}
+        visible={visible}
+        remote
+        remoteSourceId={remoteSourceId}
+        remoteDocumentId={remoteDocumentId}
+        localCopyPath={cachePath}
+        onRenderStateChange={
+          onPdfRenderStateChange
+            ? (renderState) =>
+                onPdfRenderStateChange(renderState === 'error', {
+                  relPath: stat.relPath,
+                  cachePath,
+                })
+            : undefined
+        }
+      />
+    );
+  }
   if (isVideo) {
     return (
       <VideoFilePreview
@@ -1702,6 +1784,45 @@ function CachedFileBody({
       />
     );
   }
+  return textFallback;
+}
+
+function CachedTextBody({
+  workdir, stat, cachePath, cacheDir, cacheBase, visible,
+}: {
+  workdir: string;
+  stat: { relPath: string; size: number; mtimeMs: number };
+  cachePath: string;
+  cacheDir: string;
+  cacheBase: string;
+  visible: boolean;
+}) {
+  const { t } = useTranslation();
+  const [text, setText] = useState<string | null>(null);
+  const [textTruncated, setTextTruncated] = useState(false);
+  const [probed, setProbed] = useState(false);
+  const showLoading = useDelayedFlag(!probed);
+
+  useEffect(() => {
+    setText(null);
+    setTextTruncated(false);
+    setProbed(false);
+    let cancelled = false;
+    void window.electronAPI.fileBrowser.readCached({ cachePath }).then((res) => {
+      if (cancelled) return;
+      if (res.ok && res.kind === 'text') {
+        setText(res.content);
+        setTextTruncated(res.truncated === true);
+      }
+      setProbed(true);
+    }, () => {
+      if (!cancelled) setProbed(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cachePath]);
+
   const isCachedSvg = /\.svg$/i.test(stat.relPath) && !isDrawioPath(stat.relPath);
   const isCachedCsv = isCsvPath(stat.relPath);
   if (text !== null && (isCachedSvg || isCachedCsv)) {

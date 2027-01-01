@@ -45,7 +45,7 @@ export default {
     },
     'busy-pick-remote': {
       about:
-        'Picking origin/main while busy auto-enables worktree with origin/main and shows info toast',
+        'Picking origin/main while busy uses a worktree for this task only and leaves the default off',
     },
     idle: { about: 'Idle sessions are named without blocking branch choices' },
     dirty: { about: 'Scrollable dirty file list with fixed actions and worktree alternative' },
@@ -55,7 +55,7 @@ export default {
     carried: { about: 'Carried changes produce a success toast with undo' },
     occupied: {
       about:
-        'Picking an occupied branch auto-enables worktree with that branch when worktree is available',
+        'Picking an occupied branch uses a worktree for this task only and leaves the default off',
     },
     success: { about: 'Successful checkout toast with undo leaves the controls aligned' },
     switching: {
@@ -92,6 +92,26 @@ export default {
         };
       }
       return result;
+    };
+    const expectOneOffWorktree = async (branch) => {
+      await page.getByTestId('create-agent-branch-name').filter({ hasText: branch }).waitFor();
+      const indicator = page.getByTestId('create-agent-worktree-indicator');
+      await indicator.waitFor({ state: 'visible' });
+      assert.equal(
+        await indicator.innerText(),
+        await ui.t('newChat.workspaceCapsule.pillOneOff'),
+      );
+      const feedback = page.locator('[data-toast-id]').getByRole('status');
+      await feedback.waitFor();
+      assert.equal(
+        await feedback.innerText(),
+        await ui.t('newChat.checkout.oneOffWorktreeEnabled', { branch }),
+      );
+      assert.equal(
+        await page.getByTestId('checkout-controls-row').getAttribute('data-worktree-default'),
+        'false',
+        'A one-off worktree must not turn on the default',
+      );
     };
     const before = await geometry();
     await ui.capture('before-feedback');
@@ -191,7 +211,14 @@ export default {
       await page.getByRole('option', { name: 'feature', exact: true }).click();
       if (ui.case !== 'fetched') {
         await page.getByRole('dialog').waitFor();
-        if (ui.case === 'stashed') await page.getByRole('radio').nth(1).check();
+        if (ui.case === 'stashed') {
+          const stash = page.getByRole('radio', {
+            name: await ui.t('newChat.checkout.stash'),
+            exact: true,
+          });
+          await stash.locator('..').click();
+          assert.equal(await stash.isChecked(), true);
+        }
         await page
           .getByRole('button', {
             name: await ui.t(
@@ -201,9 +228,14 @@ export default {
           })
           .click();
       }
-      const feedback = page.getByRole('status');
+      const feedback = page.locator('[data-toast-id]').getByRole('status');
       await feedback.waitFor();
       assert.ok((await feedback.innerText()).length > 0);
+      if (ui.case !== 'fetched')
+        assert.ok(
+          (await feedback.innerText()).includes((await ui.t('newChat.checkout.' + ui.case)).trim()),
+          'The toast must say what happened to the changes',
+        );
       assert.equal(
         await feedback
           .getByRole('button', { name: await ui.t('newChat.checkout.undo'), exact: true })
@@ -217,29 +249,12 @@ export default {
       await remoteOption.scrollIntoViewIfNeeded();
       await ui.capture('menu-busy-clickable');
       await remoteOption.click();
-      await page
-        .getByTestId('create-agent-branch-name')
-        .filter({ hasText: 'origin/main' })
-        .waitFor();
-      await page.getByTestId('create-agent-worktree-indicator').waitFor();
-      const feedback = page.getByRole('status');
-      await feedback.waitFor();
-      assert.equal(
-        await feedback.innerText(),
-        await ui.t('newChat.checkout.autoWorktreeEnabled', { branch: 'origin/main' }),
-      );
+      await expectOneOffWorktree('origin/main');
     } else if (ui.case === 'occupied') {
       const option = page.getByRole('option', { name: 'release', exact: true });
       assert.equal(await option.getAttribute('aria-disabled'), 'false');
       await option.click();
-      await page.getByTestId('create-agent-branch-name').filter({ hasText: 'release' }).waitFor();
-      await page.getByTestId('create-agent-worktree-indicator').waitFor();
-      const feedback = page.getByRole('status');
-      await feedback.waitFor();
-      assert.equal(
-        await feedback.innerText(),
-        await ui.t('newChat.checkout.autoWorktreeEnabled', { branch: 'release' }),
-      );
+      await expectOneOffWorktree('release');
     } else if (ui.case === 'switching') {
       await page.getByRole('option', { name: 'feature', exact: true }).click();
       await page.locator('[data-testid="create-agent-branch-chip"][aria-busy="true"]').waitFor();
