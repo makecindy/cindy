@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Eine Cindy-Nachricht",
     "turnChanges": {
       "title": "{{count}} Dateien geändert",
+      "single": "{{name}} geändert",
       "partial": "Es werden nur exakt erfasste Änderungen angezeigt"
     },
     "sourceLocalApp": "Von lokaler App „{{name}}“ gesendet",
