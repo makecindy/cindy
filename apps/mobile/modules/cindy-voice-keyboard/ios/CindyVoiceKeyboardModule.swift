@@ -3,6 +3,7 @@ import Foundation
 
 public final class CindyVoiceKeyboardModule: Module {
   private static let directoryName = "voice-keyboard"
+  private static let commandsDirectoryName = "commands"
   private static let commandFileName = "command.json"
   private static let stateFileName = "state.json"
   private static let commandNotification = "com.xd.cindy.voice-keyboard.command"
@@ -30,14 +31,25 @@ public final class CindyVoiceKeyboardModule: Module {
     (Bundle.main.object(forInfoDictionaryKey: "CindyVoiceKeyboardEnabled") as? Bool) == true
   }
 
-  private func fileURL(_ fileName: String) -> URL? {
+  private func ipcDirectoryURL() -> URL? {
     guard let group = appGroupId,
           let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
       return nil
     }
     let directory = container.appendingPathComponent(Self.directoryName, isDirectory: true)
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return directory.appendingPathComponent(fileName)
+    return directory
+  }
+
+  private func fileURL(_ fileName: String) -> URL? {
+    ipcDirectoryURL()?.appendingPathComponent(fileName)
+  }
+
+  private func commandsDirectoryURL() -> URL? {
+    guard let base = ipcDirectoryURL() else { return nil }
+    let directory = base.appendingPathComponent(Self.commandsDirectoryName, isDirectory: true)
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
   }
 
   private func readLatestCommandJson() -> String? {
@@ -48,9 +60,33 @@ public final class CindyVoiceKeyboardModule: Module {
     return String(data: data, encoding: .utf8)
   }
 
-  private func emitLatestCommand() {
-    guard let json = readLatestCommandJson() else { return }
-    sendEvent("onCommand", ["json": json])
+  private func drainPendingCommands() -> [String] {
+    guard let directory = commandsDirectoryURL(),
+          let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+          ) else {
+      return []
+    }
+    let sorted = files
+      .filter { $0.pathExtension == "json" }
+      .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    var payloads: [String] = []
+    for file in sorted {
+      defer { try? FileManager.default.removeItem(at: file) }
+      if let data = try? Data(contentsOf: file),
+         let json = String(data: data, encoding: .utf8) {
+        payloads.append(json)
+      }
+    }
+    return payloads
+  }
+
+  private func emitPendingCommands() {
+    for json in drainPendingCommands() {
+      sendEvent("onCommand", ["json": json])
+    }
   }
 
   private func registerDarwinObserver() {
@@ -65,13 +101,14 @@ public final class CindyVoiceKeyboardModule: Module {
         guard let observer else { return }
         let module = Unmanaged<CindyVoiceKeyboardModule>.fromOpaque(observer).takeUnretainedValue()
         DispatchQueue.main.async {
-          module.emitLatestCommand()
+          module.emitPendingCommands()
         }
       },
       Self.commandNotification as CFString,
       nil,
       .deliverImmediately
     )
+    emitPendingCommands()
   }
 
   private func unregisterDarwinObserver() {

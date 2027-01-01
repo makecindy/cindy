@@ -15,6 +15,7 @@ final class VoiceKeyboardBridge: ObservableObject {
   @Published private(set) var elapsedSeconds: TimeInterval = 0
   @Published private(set) var transientNotice: String?
   @Published private(set) var canUndo = false
+  @Published private(set) var hostUnresponsive = false
   @Published var hasFullAccess = false
   @Published var hasTextToTranslate = false
   @Published var needsInputModeSwitchKey = true
@@ -42,6 +43,11 @@ final class VoiceKeyboardBridge: ObservableObject {
   private var elapsedTimer: Timer?
   private var pollTimer: Timer?
   private var noticeTimer: Timer?
+  private var livenessTimer: Timer?
+  private var startAckTimer: Timer?
+  private var livenessCheckSentAtMs: Double?
+  private var unresponsiveSinceMs: Double = 0
+  private var commandSequence: UInt64 = 0
   private var startedAt: Date?
   private var darwinObserverRegistered = false
   private var cachedIpcDirectory: URL?
@@ -70,7 +76,7 @@ final class VoiceKeyboardBridge: ObservableObject {
   }
 
   var isHostArmed: Bool {
-    hasFullAccess && hostState.isArmed()
+    hasFullAccess && !hostUnresponsive && hostState.isArmed()
   }
 
   var isExpanded: Bool {
@@ -103,6 +109,18 @@ final class VoiceKeyboardBridge: ObservableObject {
     registerDarwinObserver()
     refreshHostState()
     if hasFullAccess {
+      let sentAtMs = Date().timeIntervalSince1970 * 1000
+      livenessCheckSentAtMs = sentAtMs
+      livenessTimer?.invalidate()
+      if hostState.isArmed() {
+        livenessTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+          Task { @MainActor [weak self] in
+            guard let self, self.livenessCheckSentAtMs != nil else { return }
+            self.livenessCheckSentAtMs = nil
+            self.markHostUnresponsive()
+          }
+        }
+      }
       sendCommand(action: .ping, deliveryMode: primaryDeliveryMode, contextBefore: nil, textToTranslate: nil)
     }
     pollTimer?.invalidate()
@@ -120,6 +138,11 @@ final class VoiceKeyboardBridge: ObservableObject {
     elapsedTimer = nil
     noticeTimer?.invalidate()
     noticeTimer = nil
+    livenessTimer?.invalidate()
+    livenessTimer = nil
+    startAckTimer?.invalidate()
+    startAckTimer = nil
+    livenessCheckSentAtMs = nil
     unregisterDarwinObserver()
   }
 
@@ -164,6 +187,7 @@ final class VoiceKeyboardBridge: ObservableObject {
     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     onExpansionChanged?(true)
     let context = onReadContextBefore?(200)
+    scheduleStartAckTimeout(commandId: commandId)
     sendCommand(
       id: commandId,
       action: .start,
@@ -216,6 +240,8 @@ final class VoiceKeyboardBridge: ObservableObject {
 
   func cancelVoiceCapture() {
     stopElapsedTimer()
+    startAckTimer?.invalidate()
+    startAckTimer = nil
     let commandId = activeCommandId
     activeCommandId = nil
     pendingTranslationCharCount = nil
@@ -268,11 +294,15 @@ final class VoiceKeyboardBridge: ObservableObject {
     )
   }
 
+  func invalidateUndo() {
+    lastUndoEntry = nil
+    canUndo = false
+  }
+
   func validateUndoContext(contextBefore: String) {
     guard let entry = lastUndoEntry else { return }
     if !contextBefore.hasSuffix(entry.insertedText) {
-      lastUndoEntry = nil
-      canUndo = false
+      invalidateUndo()
     }
   }
 
@@ -293,7 +323,19 @@ final class VoiceKeyboardBridge: ObservableObject {
       return
     }
     hostState = state
+    if let pingMs = livenessCheckSentAtMs, state.updatedAtMs >= pingMs - 100 {
+      livenessCheckSentAtMs = nil
+      livenessTimer?.invalidate()
+      livenessTimer = nil
+      if hostUnresponsive {
+        hostUnresponsive = false
+      }
+    } else if hostUnresponsive, state.updatedAtMs > unresponsiveSinceMs {
+      hostUnresponsive = false
+    }
     guard let activeId = activeCommandId, state.commandId == activeId else { return }
+    startAckTimer?.invalidate()
+    startAckTimer = nil
     switch state.phase {
     case .committed:
       if lastAppliedCommandId != activeId {
@@ -369,14 +411,41 @@ final class VoiceKeyboardBridge: ObservableObject {
     startedAt = nil
   }
 
-  private func ipcFileURL(_ fileName: String) -> URL? {
+  private func markHostUnresponsive() {
+    unresponsiveSinceMs = Date().timeIntervalSince1970 * 1000
+    hostUnresponsive = true
+  }
+
+  private func scheduleStartAckTimeout(commandId: String) {
+    startAckTimer?.invalidate()
+    startAckTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, self.activeCommandId == commandId, self.hostState.commandId != commandId else {
+          return
+        }
+        self.startAckTimer = nil
+        self.stopElapsedTimer()
+        self.activeCommandId = nil
+        self.pendingTranslationCharCount = nil
+        self.isRecording = false
+        self.isProcessing = false
+        self.tapMode = false
+        self.activeZone = .primary
+        self.markHostUnresponsive()
+        self.onExpansionChanged?(false)
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+      }
+    }
+  }
+
+  private func ipcDirectoryURL() -> URL? {
     if let cached = cachedIpcDirectory {
-      return cached.appendingPathComponent(fileName)
+      return cached
     }
     if let override = ipcDirectoryOverride {
       try? FileManager.default.createDirectory(at: override, withIntermediateDirectories: true)
       cachedIpcDirectory = override
-      return override.appendingPathComponent(fileName)
+      return override
     }
     guard !appGroupId.isEmpty,
           let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) else {
@@ -385,7 +454,35 @@ final class VoiceKeyboardBridge: ObservableObject {
     let directory = container.appendingPathComponent(VoiceKeyboardIPC.directoryName, isDirectory: true)
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     cachedIpcDirectory = directory
-    return directory.appendingPathComponent(fileName)
+    return directory
+  }
+
+  private func ipcFileURL(_ fileName: String) -> URL? {
+    ipcDirectoryURL()?.appendingPathComponent(fileName)
+  }
+
+  private func ipcCommandsDirectoryURL() -> URL? {
+    guard let base = ipcDirectoryURL() else { return nil }
+    let directory = base.appendingPathComponent(VoiceKeyboardIPC.commandsDirectoryName, isDirectory: true)
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
+  }
+
+  private func pruneStaleQueuedCommands(in directory: URL, maxRetained: Int = 16) {
+    guard let files = try? FileManager.default.contentsOfDirectory(
+      at: directory,
+      includingPropertiesForKeys: nil,
+      options: [.skipsHiddenFiles]
+    ) else {
+      return
+    }
+    let sorted = files
+      .filter { $0.pathExtension == "json" }
+      .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    guard sorted.count > maxRetained else { return }
+    for obsolete in sorted.prefix(sorted.count - maxRetained) {
+      try? FileManager.default.removeItem(at: obsolete)
+    }
   }
 
   private func sendCommand(
@@ -395,7 +492,8 @@ final class VoiceKeyboardBridge: ObservableObject {
     contextBefore: String?,
     textToTranslate: String?
   ) {
-    guard let url = ipcFileURL(VoiceKeyboardIPC.commandFileName) else { return }
+    guard let latestURL = ipcFileURL(VoiceKeyboardIPC.commandFileName) else { return }
+    let sentAtMs = Date().timeIntervalSince1970 * 1000
     let command = VoiceKeyboardCommand(
       id: id,
       action: action,
@@ -403,10 +501,21 @@ final class VoiceKeyboardBridge: ObservableObject {
       targetLanguage: targetLanguage,
       contextBefore: contextBefore,
       textToTranslate: textToTranslate,
-      sentAtMs: Date().timeIntervalSince1970 * 1000
+      sentAtMs: sentAtMs
     )
     guard let data = try? encoder.encode(command) else { return }
-    try? data.write(to: url, options: .atomic)
+    if let commandsDir = ipcCommandsDirectoryURL() {
+      commandSequence &+= 1
+      let fileName = String(
+        format: "%016llu-%06llu-%@.json",
+        UInt64(max(0, sentAtMs)),
+        commandSequence,
+        id
+      )
+      try? data.write(to: commandsDir.appendingPathComponent(fileName), options: .atomic)
+      pruneStaleQueuedCommands(in: commandsDir)
+    }
+    try? data.write(to: latestURL, options: .atomic)
     let center = CFNotificationCenterGetDarwinNotifyCenter()
     let name = CFNotificationName(VoiceKeyboardIPC.commandNotification as CFString)
     CFNotificationCenterPostNotification(center, name, nil, nil, true)

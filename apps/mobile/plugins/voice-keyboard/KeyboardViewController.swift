@@ -6,6 +6,7 @@ final class KeyboardViewController: UIInputViewController {
   private let bridge = VoiceKeyboardBridge()
   private var hostingController: UIHostingController<VoiceKeyboardView>?
   private var heightConstraint: NSLayoutConstraint?
+  private var lastDocumentIdentifier: UUID?
 
   private static let collapsedHeight: CGFloat = 236
   private static let expandedHeight: CGFloat = 344
@@ -60,6 +61,15 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func syncInputState(includeInputModeSwitchKey: Bool) {
+    let currentDocumentId = textDocumentProxy.documentIdentifier
+    if let previous = lastDocumentIdentifier, previous != currentDocumentId {
+      if bridge.isExpanded {
+        bridge.cancelVoiceCapture()
+      }
+      bridge.invalidateUndo()
+    }
+    lastDocumentIdentifier = currentDocumentId
+
     bridge.hasFullAccess = hasFullAccess
     if includeInputModeSwitchKey {
       bridge.needsInputModeSwitchKey = needsInputModeSwitchKey

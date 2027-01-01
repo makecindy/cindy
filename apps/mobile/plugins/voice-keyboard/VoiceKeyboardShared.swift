@@ -2,6 +2,7 @@ import Foundation
 
 enum VoiceKeyboardIPC {
   static let directoryName = "voice-keyboard"
+  static let commandsDirectoryName = "commands"
   static let commandFileName = "command.json"
   static let stateFileName = "state.json"
   static let commandNotification = "com.xd.cindy.voice-keyboard.command"
