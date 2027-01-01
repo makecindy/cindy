@@ -386,12 +386,12 @@
   "taskMove": {
     "sourceProjects": "タスクのコンピューターのプロジェクト",
     "offline": "オフライン",
+    "wakes": "自動で起動します",
     "loading": "読み込み中…",
     "retry": "読み込めませんでした。再試行",
     "moved": "タスクを移動しました",
     "failed": "タスクを移動できませんでした。タスクを停止し、移動先フォルダーを確認して再試行してください。",
     "otherComputers": "別のコンピューターで続ける",
-    "remoteAgentUnavailable": "Agent が別のコンピューターで動いているため、タスク全体はまだ移動できません。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "このターンが終わったら移動",
@@ -406,13 +406,19 @@
         "remoteControl": "リモート操作がオフ",
         "upgrade": "Cindy の更新が必要",
         "model": "このタスクに使えるモデルがありません",
+        "sourceUpgrade": "タスクがあるコンピューターの Cindy の更新が必要",
         "unreachable": "接続できません"
       },
+      "offlineCount_one": "{{count}} 台がオフライン",
+      "offlineCount_other": "{{count}} 台がオフライン",
+      "borrowsModel": "{{name}} にはこのタスクに使えるモデルがないため、移動後も {{source}} のモデルを使います。{{source}} の電源を入れたまま、オンラインにしておいてください。",
       "sourceUpgrade": "タスクを移動するには、タスクがあるコンピューターの Cindy を更新してください。",
       "autoContinue": "到着したら自動で続ける",
       "autoContinueOn": "到着後すぐに、中断したところから続けます。",
       "autoContinueOff": "そのコンピューターで次のメッセージを待ちます。",
       "running": "タスクは実行中です",
+      "queued": "待機中のメッセージがあります。すべて処理されると自動で移動します。",
+      "waking": "{{name}} を起動しています…",
       "whenRunning": {
         "wait": "このターンが終わったら移動（その間に新しいメッセージを送るとここに残ります）",
         "stop": "今すぐ停止して移動"
@@ -420,7 +426,8 @@
       "bindings": "次の項目はこのコンピューターに残り、タスクの移動後に一時停止されます。必要に応じて移動先で設定し直してください：",
       "bindingsMove": "以下はタスクと一緒に移動し、移動先でも引き続き動作します：",
       "leavesBehind": "含まれないもの：プロジェクトフォルダー外のもの、実行中のプロセスやサーバー、このコンピューターのサインイン情報と設定。",
-      "start": "{{name}} に移動"
+      "start": "{{name}} に移動",
+      "choose": "コンピューターを選択"
     },
     "bindings": {
       "schedule": "自動化",
@@ -439,12 +446,14 @@
     },
     "banner": {
       "waiting": "このターンが終わると、タスクは {{name}} に移動します。",
+      "waitingQueue": "待機中のメッセージがすべて処理されると、タスクは {{name}} に移動します。",
+      "waitingDirectory": "別のタスクが同じフォルダーを使用しています。終わると自動で {{name}} に移動します。",
       "keepHere": "ここに残す",
       "moving": "{{name}} に移動中…",
       "movingProgress": "{{name}} に移動中… {{percent}}%",
       "movingLocked": "移動が終わるまで新しいメッセージは受け付けません。",
       "cancel": "移動をキャンセル",
-      "confirming": "{{name}} がこのタスクを受け取ったか確認できません。確認できるまで、ここはロックされたままです。",
+      "confirming": "{{name}} がこのタスクを受け取ったか確認しています。確認できると自動で続行します。それまで、ここはロックされたままです。",
       "interrupted": "{{name}} への移動が中断されました。",
       "retry": "再試行",
       "moved": "このタスクは {{name}} で続いています。ここは読み取り専用です。",
@@ -462,6 +471,8 @@
     "divider": {
       "moved": "{{from}} から {{to}} に移動しました",
       "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
+      "modelHost": "モデルは引き続き {{host}} のものを使います。電源を入れたまま、オンラインにしておいてください。",
+      "needsModel": "ここにはこのタスクに使えるモデルがありません。モデルを選んで続けてください。",
       "anotherComputer": "別のコンピューター"
     },
     "headerChip": {
@@ -525,7 +536,6 @@
       "MIGRATION_PATH_COLLISION": "別のファイルと大文字・小文字だけが異なる",
       "MIGRATION_UNSUPPORTED_ENTRY": "移動できない特殊ファイル（ソケットやパイプなど）"
     },
-    "selectedComputer": "選択したコンピューター",
     "estimating": "ファイル数とサイズを計算中…",
     "fileSummary": "プロジェクトファイル：{{count}} 個、合計 {{size}}",
     "changesSummary": "コードの変更だけを送ります：{{count}} 個のファイル、合計 {{size}}。依存関係やビルド成果物など Git が無視するファイルは送りません（.worktreeinclude に書いたものは除く）。",

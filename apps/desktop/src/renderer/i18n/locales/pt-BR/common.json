@@ -388,12 +388,12 @@
   "taskMove": {
     "sourceProjects": "Projetos no computador da tarefa",
     "offline": "Offline",
+    "wakes": "Será acordado",
     "loading": "Carregando…",
     "retry": "Não foi possível carregar. Tentar novamente",
     "moved": "Tarefa movida",
     "failed": "Não foi possível mover a tarefa. Pare-a, verifique o diretório de destino e tente novamente.",
     "otherComputers": "Continuar em outro computador",
-    "remoteAgentUnavailable": "O Agent está em execução em outro computador, então a tarefa completa ainda não pode ser movida.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Mover quando esta rodada terminar",
@@ -408,13 +408,20 @@
         "remoteControl": "Controle remoto desativado",
         "upgrade": "Precisa atualizar o Cindy",
         "model": "Nenhum modelo para esta tarefa",
+        "sourceUpgrade": "O computador da tarefa precisa atualizar o Cindy",
         "unreachable": "Inacessível"
       },
+      "offlineCount_one": "{{count}} computador offline",
+      "offlineCount_other": "{{count}} computadores offline",
+      "offlineCount_many": "{{count}} computadores offline",
+      "borrowsModel": "{{name}} não tem um modelo para esta tarefa, então ela continua usando o de {{source}}. Mantenha {{source}} ligado e online.",
       "sourceUpgrade": "Atualize o Cindy no computador em que esta tarefa está para movê-la.",
       "autoContinue": "Continuar automaticamente ao chegar",
       "autoContinueOn": "A tarefa retoma de onde parou assim que chega.",
       "autoContinueOff": "A tarefa espera sua próxima mensagem nesse computador.",
       "running": "A tarefa está em execução",
+      "queued": "Ainda há mensagens na fila. A tarefa será movida sozinha quando terminarem.",
+      "waking": "Acordando {{name}}…",
       "whenRunning": {
         "wait": "Mover quando esta rodada terminar (uma nova mensagem a mantém aqui)",
         "stop": "Parar agora e mover"
@@ -422,7 +429,8 @@
       "bindings": "Estes itens ficam neste computador e são pausados quando a tarefa é movida. Configure-os de novo lá se precisar:",
       "bindingsMove": "Estes itens vão junto com a tarefa e continuam funcionando lá:",
       "leavesBehind": "Não incluído: nada fora da pasta do projeto, processos e servidores em execução, nem logins e configurações deste computador.",
-      "start": "Mover para {{name}}"
+      "start": "Mover para {{name}}",
+      "choose": "Escolha um computador"
     },
     "bindings": {
       "schedule": "Automação",
@@ -441,12 +449,14 @@
     },
     "banner": {
       "waiting": "Esta tarefa vai para {{name}} quando esta rodada terminar.",
+      "waitingQueue": "Esta tarefa vai para {{name}} quando as mensagens na fila terminarem.",
+      "waitingDirectory": "Outra tarefa está usando a mesma pasta. Quando terminar, esta vai sozinha para {{name}}.",
       "keepHere": "Manter aqui",
       "moving": "Movendo para {{name}}…",
       "movingProgress": "Movendo para {{name}}… {{percent}}%",
       "movingLocked": "Ela não aceita novas mensagens até a mudança terminar.",
       "cancel": "Cancelar mudança",
-      "confirming": "Não foi possível confirmar se {{name}} recebeu esta tarefa. Ela fica bloqueada aqui até que isso se esclareça.",
+      "confirming": "Verificando se {{name}} recebeu esta tarefa. Ela continua sozinha assim que isso se esclarecer e, até lá, fica bloqueada aqui.",
       "interrupted": "A mudança para {{name}} foi interrompida.",
       "retry": "Tentar novamente",
       "moved": "Esta tarefa agora continua em {{name}}. Esta cópia é somente leitura.",
@@ -467,6 +477,8 @@
     "divider": {
       "moved": "Movida de {{from}} para {{to}}",
       "modelChanged": "{{from}} não está disponível aqui, então continua com {{to}}",
+      "modelHost": "O modelo continua em {{host}}. Mantenha esse computador ligado e online.",
+      "needsModel": "Não há modelo para esta tarefa aqui. Escolha um modelo para continuar.",
       "anotherComputer": "outro computador"
     },
     "headerChip": {
@@ -530,7 +542,6 @@
       "MIGRATION_PATH_COLLISION": "Difere de outro arquivo apenas entre maiúsculas e minúsculas",
       "MIGRATION_UNSUPPORTED_ENTRY": "Arquivo especial (como socket ou pipe) que não pode ser movido"
     },
-    "selectedComputer": "computador selecionado",
     "estimating": "Contando arquivos e calculando o tamanho…",
     "fileSummary": "Arquivos do projeto: {{count}}, totalizando {{size}}",
     "changesSummary": "Só as alterações de código são enviadas: {{count}} arquivos, totalizando {{size}}. Dependências, saídas de build e outros arquivos que o Git ignora ficam aqui, exceto os listados em .worktreeinclude.",

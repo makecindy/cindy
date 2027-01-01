@@ -386,12 +386,12 @@
   "taskMove": {
     "sourceProjects": "Projekte auf dem Computer der Aufgabe",
     "offline": "Offline",
+    "wakes": "Wird aufgeweckt",
     "loading": "Wird geladen…",
     "retry": "Laden fehlgeschlagen. Erneut versuchen",
     "moved": "Aufgabe verschoben",
     "failed": "Die Aufgabe konnte nicht verschoben werden. Stoppe sie, prüfe das Zielverzeichnis und versuche es erneut.",
     "otherComputers": "Auf einem anderen Computer fortsetzen",
-    "remoteAgentUnavailable": "Der Agent läuft auf einem anderen Computer, daher lässt sich die vollständige Aufgabe noch nicht verschieben.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Nach dieser Runde verschieben",
@@ -406,13 +406,19 @@
         "remoteControl": "Fernsteuerung ist aus",
         "upgrade": "Cindy-Update nötig",
         "model": "Kein Modell für diese Aufgabe",
+        "sourceUpgrade": "Der Computer der Aufgabe braucht ein Cindy-Update",
         "unreachable": "Nicht erreichbar"
       },
+      "offlineCount_one": "{{count}} Computer offline",
+      "offlineCount_other": "{{count}} Computer offline",
+      "borrowsModel": "Auf {{name}} gibt es kein Modell für diese Aufgabe, daher nutzt sie weiter das Modell von {{source}}. Lass {{source}} eingeschaltet und online.",
       "sourceUpgrade": "Aktualisiere Cindy auf dem Computer der Aufgabe, um sie zu verschieben.",
       "autoContinue": "Nach dem Eintreffen automatisch fortsetzen",
       "autoContinueOn": "Die Aufgabe macht dort weiter, wo sie aufgehört hat, sobald sie eintrifft.",
       "autoContinueOff": "Die Aufgabe wartet auf diesem Computer auf deine nächste Nachricht.",
       "running": "Die Aufgabe läuft",
+      "queued": "Es warten noch Nachrichten. Danach wird die Aufgabe automatisch verschoben.",
+      "waking": "{{name}} wird aufgeweckt…",
       "whenRunning": {
         "wait": "Nach dieser Runde verschieben (eine neue Nachricht hält sie hier)",
         "stop": "Jetzt stoppen und verschieben"
@@ -420,7 +426,8 @@
       "bindings": "Diese bleiben auf diesem Computer und werden pausiert, sobald die Aufgabe verschoben ist. Richte sie bei Bedarf dort neu ein:",
       "bindingsMove": "Diese ziehen mit der Aufgabe um und laufen dort weiter:",
       "leavesBehind": "Nicht enthalten: alles außerhalb des Projektordners, laufende Prozesse und Server sowie Anmeldungen und Einstellungen dieses Computers.",
-      "start": "Nach {{name}} verschieben"
+      "start": "Nach {{name}} verschieben",
+      "choose": "Computer auswählen"
     },
     "bindings": {
       "schedule": "Automatisierung",
@@ -439,12 +446,14 @@
     },
     "banner": {
       "waiting": "Diese Aufgabe wird nach dieser Runde nach {{name}} verschoben.",
+      "waitingQueue": "Diese Aufgabe wird nach {{name}} verschoben, sobald die wartenden Nachrichten abgearbeitet sind.",
+      "waitingDirectory": "Eine andere Aufgabe verwendet denselben Ordner. Danach wird diese Aufgabe automatisch nach {{name}} verschoben.",
       "keepHere": "Hier behalten",
       "moving": "Wird nach {{name}} verschoben…",
       "movingProgress": "Wird nach {{name}} verschoben… {{percent}} %",
       "movingLocked": "Bis zum Ende des Verschiebens nimmt sie keine neuen Nachrichten an.",
       "cancel": "Verschieben abbrechen",
-      "confirming": "Es ließ sich nicht bestätigen, ob {{name}} diese Aufgabe erhalten hat. Bis das geklärt ist, bleibt sie hier gesperrt.",
+      "confirming": "Es wird geprüft, ob {{name}} diese Aufgabe erhalten hat. Danach geht es automatisch weiter. Bis dahin bleibt sie hier gesperrt.",
       "interrupted": "Das Verschieben nach {{name}} wurde unterbrochen.",
       "retry": "Erneut versuchen",
       "moved": "Diese Aufgabe läuft jetzt auf {{name}} weiter. Diese Kopie ist schreibgeschützt.",
@@ -462,6 +471,8 @@
     "divider": {
       "moved": "Von {{from}} nach {{to}} verschoben",
       "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
+      "modelHost": "Das Modell läuft weiterhin auf {{host}}. Lass diesen Computer eingeschaltet und online.",
+      "needsModel": "Hier ist kein Modell für diese Aufgabe verfügbar. Wähle ein Modell, um fortzufahren.",
       "anotherComputer": "einem anderen Computer"
     },
     "headerChip": {
@@ -525,7 +536,6 @@
       "MIGRATION_PATH_COLLISION": "Unterscheidet sich von einer anderen Datei nur durch Groß- und Kleinschreibung",
       "MIGRATION_UNSUPPORTED_ENTRY": "Sonderdatei (etwa Socket oder Pipe), die sich nicht verschieben lässt"
     },
-    "selectedComputer": "ausgewählter Computer",
     "estimating": "Dateien werden gezählt und Größe berechnet…",
     "fileSummary": "Projektdateien: {{count}}, insgesamt {{size}}",
     "changesSummary": "Nur Codeänderungen werden übertragen: {{count}} Dateien, insgesamt {{size}}. Abhängigkeiten, Build-Ausgaben und andere von Git ignorierte Dateien bleiben hier, außer denen in .worktreeinclude.",

@@ -538,6 +538,8 @@
     "taskMove": {
       "moved": "Dipindahkan dari {{from}} ke {{to}}",
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
+      "modelHost": "Model tetap disediakan oleh {{host}}. Pastikan komputer itu tetap menyala dan online.",
+      "needsModel": "Tidak ada model untuk tugas ini di sini. Pilih model untuk melanjutkan.",
       "anotherComputer": "komputer lain"
     }
   },
