@@ -620,6 +620,26 @@ describe('provider keys follow approved computers', () => {
     expect(laptop.state1('acme')).toBe('synced');
   });
 
+  it('does not treat a supplier whose headers cannot be read right now as missing', async () => {
+    studio.put('acme', 'sk-1');
+    await pair();
+    laptop.put('acme', 'sk-local', { headersState: 'unknown' });
+    await settle(120_000);
+    studio.put('acme', 'sk-2');
+    await settle(120_000);
+    expect(laptop.key('acme')).toBe('sk-local');
+    expect(laptop.writes.filter((line) => line === 'update acme')).toHaveLength(0);
+  });
+
+  it('does not replace an identity that could not be read when switching on', async () => {
+    const load = studio.files.get.bind(studio.files);
+    studio.files.get = () => { throw new Error('locked'); };
+    studio.restart();
+    await settle();
+    await expect(studio.keys.act({ type: 'set-enabled', enabled: true })).rejects.toThrow('KEY_SYNC_UNAVAILABLE');
+    studio.files.get = load;
+  });
+
   it('needs secure storage and says so', async () => {
     studio.state.secure = false;
     await expect(studio.keys.act({ type: 'set-enabled', enabled: true })).rejects.toThrow('KEY_SYNC_NO_SECURE_STORAGE');

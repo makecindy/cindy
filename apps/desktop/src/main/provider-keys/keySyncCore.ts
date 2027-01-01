@@ -290,12 +290,13 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     return vault;
   }
 
-  function changeVault(at: number, change: (current: KeySyncVault | null) => KeySyncVault | null): Promise<void> {
+  function changeVault(at: number, change: (current: KeySyncVault | null) => KeySyncVault | null, mayReplaceUnreadable = false): Promise<void> {
     const task = vaultQueue.catch(() => undefined).then(async () => {
       assertCurrent(at);
       const before = await readVault(at);
       const next = change(before ? { ...before, peers: new Map(before.peers), entries: new Map(before.entries) } : null);
       if (!next) return;
+      if (!before && vaultUnread && !vaultRead && !mayReplaceUnreadable) throw new KeySyncError('KEY_SYNC_UNAVAILABLE');
       await ports.vault.save(account!, keySyncVaultValue(next));
       assertCurrent(at);
       vault = next;
@@ -571,7 +572,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     const at = await prepared(assertAllowed);
     const self = ports.deviceId();
     if (!self || !doc!.on || approvedHere()) throw new KeySyncError('KEY_SYNC_UNAVAILABLE');
-    await changeVault(at, () => createKeySyncVault());
+    await changeVault(at, () => createKeySyncVault(), true);
     await changeDoc(at, (latest) => {
       for (const [deviceId, member] of latest.members) {
         if (member.on) latest.members.set(deviceId, { on: false, at: Math.max(ports.now(), member.at + 1) });
@@ -663,7 +664,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       ...identity,
       peers: new Map([...peers].filter(([deviceId]) => deviceId !== self)),
       entries: new Map(),
-    }));
+    }), true);
     if (join === mine) join = null;
     ports.log.info('this computer was approved for provider key sync');
     refresh();

@@ -96,7 +96,7 @@ export function createKeySyncLocal(sources: KeySyncLocalSources): KeySyncLocal {
       for (const config of configs) {
         if (!usable(config)) continue;
         const full = structuredClone(sources.hydrate(config));
-        if (Object.values(full.runtimes).some((runtime) => runtime?.headersState === 'unknown')) continue;
+        if (Object.values(full.runtimes).some((runtime) => runtime?.headersState === 'unknown')) return null;
         for (const runtime of Object.values(full.runtimes)) delete runtime?.headersState;
         const keys = Object.entries(sources.keys(config.id)).filter(([agent]) => full.runtimes[agent as keyof typeof full.runtimes]);
         items.set(entryKeyOf(config.id), { config: full, keys: Object.fromEntries(keys) });

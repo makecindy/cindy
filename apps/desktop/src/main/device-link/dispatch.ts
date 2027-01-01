@@ -7553,6 +7553,19 @@ function withProviderListingFor(
   return changed ? { ...(result as Record<string, unknown>), providers: next } : result;
 }
 
+function withPluginEngineListingFor(
+  result: unknown,
+  requesterDeviceId: string,
+  allowed: (requesterDeviceId: string, providerId: string) => boolean,
+): unknown {
+  if (!Array.isArray(result)) return result;
+  const next = result.filter((engine: unknown) => {
+    const providerId = engine && typeof engine === 'object' ? (engine as { providerId?: unknown }).providerId : undefined;
+    return typeof providerId !== 'string' || allowed(requesterDeviceId, providerId);
+  });
+  return next.length === result.length ? result : next;
+}
+
 function projectProviderListForShare(
   result: unknown, providerId: string, guestRunning: number | null = null, groupStatus: ProviderShareGroupState[] | null = null,
   controller?: string,
@@ -8559,7 +8572,10 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         isProviderSharePeer(src),
       ));
     const ownList = payload.channel === 'maker:provider:list' && isSameAccountController(src);
-    const listed = ownList && providerListingAllowed ? withProviderListingFor(projected, src, providerListingAllowed) : projected;
+    const ownEngineList = payload.channel === PLUGIN_ENGINES_INVOKE.LIST && isSameAccountController(src);
+    const listed = ownList && providerListingAllowed
+      ? withProviderListingFor(projected, src, providerListingAllowed)
+      : ownEngineList && providerListingAllowed ? withPluginEngineListingFor(projected, src, providerListingAllowed) : projected;
     const decorated = ownList && providerGroupRemoteHandler
       ? await timing.measure('decorate', () => Promise.resolve(providerGroupRemoteHandler!.decorateProviderList(listed)))
       : listed;
@@ -8742,6 +8758,7 @@ const __testing = {
   sendInvokeResultSafe,
   projectInvokeResultForTunnel,
   withProviderListingFor,
+  withPluginEngineListingFor,
   projectProviderListForShare,
   capScheduleSidebarIndexForTunnel,
   remoteScheduleIndexMaxBytes: REMOTE_SCHEDULE_INDEX_MAX_BYTES,

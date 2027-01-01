@@ -993,6 +993,20 @@ describe('what a computer offers to another one of the same account', () => {
     expect(listed.providers[1]).toEqual({ id: 'openai', remoteInvocationEnabled: true });
   });
 
+  it('leaves out the plugin engines the table says the asking computer does not use through here', () => {
+    const engines = [{ providerId: 'plugin-engine:a' }, { providerId: 'plugin-engine:b' }];
+    const asked: string[] = [];
+    const result = __testing.withPluginEngineListingFor(engines, 'laptop-2', (requester, providerId) => {
+      asked.push(`${requester}:${providerId}`);
+      return providerId !== 'plugin-engine:b';
+    });
+    expect(asked).toEqual(['laptop-2:plugin-engine:a', 'laptop-2:plugin-engine:b']);
+    expect(result).toEqual([{ providerId: 'plugin-engine:a' }]);
+    expect(engines).toHaveLength(2);
+    expect(__testing.withPluginEngineListingFor(engines, 'laptop-2', () => true)).toBe(engines);
+    expect(__testing.withPluginEngineListingFor(null, 'laptop-2', () => false)).toBe(null);
+  });
+
   it('hands the list back untouched when every copy is allowed or the reply is not a list', () => {
     expect(__testing.withProviderListingFor(listed, 'laptop-2', () => true)).toBe(listed);
     expect(__testing.withProviderListingFor(null, 'laptop-2', () => false)).toBe(null);
