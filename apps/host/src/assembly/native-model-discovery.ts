@@ -80,8 +80,8 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
   let allowNextClaudeShrink = false;
   let hadClaudePool = false;
   let unidentifiedCodexNote: NotedCodexModels | undefined;
-  let codexNoteReadsInFlight = 0;
-  let codexNoteReads: Promise<unknown> = Promise.resolve();
+  const codexNoteScopesReading = new Set<Omit<NotedCodexModels, 'models'>>();
+  let codexNoteReads: Promise<void> = Promise.resolve();
   let queuedCodexSave: (NotedCodexModels & { accountKey: string; confirmedAt: number }) | undefined;
   let codexSaveLoop: Promise<void> | undefined;
   const claudePoolSnapshots = new Map<string, PoolClaudeSnapshot>();
@@ -343,12 +343,14 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       if (restoredModels.length > 0) {
         const latest = codexPoolSnapshots.get(account.id);
         const live = latest?.accountKey === accountKey ? latest : undefined;
-        const keepLive = live && ((live.confirmedAt !== undefined && live.confirmedAt >= (restoredAt ?? 0))
-          || (!allowShrink && live.models.length > restoredModels.length));
+        const liveNotOlder = live?.confirmedAt !== undefined && live.confirmedAt >= (restoredAt ?? 0);
+        const keepLive = live && (live.models.length > restoredModels.length
+          ? !allowShrink || liveNotOlder
+          : live.models.length === restoredModels.length && liveNotOlder);
         const nextModels = keepLive ? live.models : restoredModels;
         codexPoolSnapshots.set(account.id, {
           accountKey, models: nextModels, probedInSession: forceReloadSnapshots ? true : latest?.probedInSession ?? false,
-          confirmedAt: keepLive ? live.confirmedAt : restoredAt,
+          ...(keepLive ? { confirmedAt: live.confirmedAt } : {}),
           ...(restored?.retainedDisplay ? { retainedDisplay: restored.retainedDisplay.models } : {}),
         });
         if (!sameModels(latest?.models, nextModels)) changed = true;
@@ -782,13 +784,14 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
   }
 
   async function identifyNotedCodexModels(scope: Omit<NotedCodexModels, 'models'>): Promise<void> {
-    codexNoteReadsInFlight += 1;
+    codexNoteScopesReading.add(scope);
     const preview = await readCodexLocalAuthPreview(ports.codexHome()).catch(() => null);
-    codexNoteReadsInFlight -= 1;
+    codexNoteScopesReading.delete(scope);
+    const noted = sameCodexScope(unidentifiedCodexNote, scope) ? unidentifiedCodexNote : undefined;
+    if (!noted) return;
     const accountKey = preview?.authenticated && preview.authSource === 'oauth' ? preview.accountKey : undefined;
-    const noted = accountKey && sameCodexScope(unidentifiedCodexNote, scope) ? unidentifiedCodexNote : undefined;
-    if (noted || codexNoteReadsInFlight === 0) unidentifiedCodexNote = undefined;
-    if (!accountKey || !noted || !codexScopeCurrent(noted)) return;
+    if (accountKey || ![...codexNoteScopesReading].some(other => sameCodexScope(other, scope))) unidentifiedCodexNote = undefined;
+    if (!accountKey || !codexScopeCurrent(noted)) return;
     try { commitNotedCodexModels(accountKey, noted); }
     catch (error) { log.warn('could not publish Codex model list', { error: errorCode(error) }); }
   }
@@ -806,7 +809,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       ?? ports.subscriptionAccounts?.()?.facts.known('openai', 'default')?.accountKey;
     unidentifiedCodexNote = knownKey ? undefined : noted;
     if (knownKey) commitNotedCodexModels(knownKey, noted);
-    else codexNoteReads = Promise.all([codexNoteReads, identifyNotedCodexModels(scope)]);
+    else codexNoteReads = Promise.all([codexNoteReads, identifyNotedCodexModels(scope)]).then(() => undefined);
     return true;
   }
 

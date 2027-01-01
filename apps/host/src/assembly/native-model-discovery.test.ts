@@ -1655,7 +1655,31 @@ async function setupNotedCodex(t: TestContext) {
   };
 }
 
-function gateFirstSnapshotWrite(h: Awaited<ReturnType<typeof setupNotedCodex>>) {
+type NotedCodex = Awaited<ReturnType<typeof setupNotedCodex>>;
+
+function interceptReads(h: NotedCodex, file: string, step: (index: number) => void | Promise<void>) {
+  const original = fs.promises.readFile;
+  let reads = 0;
+  fs.promises.readFile = (async (...args: Parameters<typeof original>) => {
+    const result = await original(...args);
+    if (args[0] === file) await step(reads++);
+    return result;
+  }) as typeof original;
+  syncBuiltinESMExports();
+  h.f.after(() => { fs.promises.readFile = original; syncBuiltinESMExports(); });
+}
+
+function gateAccountReads(h: NotedCodex) {
+  const gates = Array.from({ length: 2 }, () => Promise.withResolvers<void>());
+  const release = (index: number) => gates[index]!.resolve();
+  h.f.after(() => gates.forEach(gate => gate.resolve()));
+  interceptReads(h, path.join(h.codexHome, 'auth.json'), index => gates[index]?.promise);
+  return release;
+}
+
+const settleTurns = async () => { for (let turn = 0; turn < 200; turn += 1) await nextTurn(); };
+
+function gateFirstSnapshotWrite(h: NotedCodex) {
   const original = fs.promises.writeFile;
   const reached = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
@@ -1677,6 +1701,7 @@ function gateFirstSnapshotWrite(h: Awaited<ReturnType<typeof setupNotedCodex>>) 
   };
 }
 
+const catalogOf = (ids: string[]) => mapCodexAppServerModelsToCatalog(ids.map(id => codexItem(id, id)));
 const earlierList = ['gpt-5.3', 'gpt-5.4'];
 const laterList = ['gpt-5.4', 'gpt-5.5'];
 const longerList = ['gpt-5.3', 'gpt-5.4', 'gpt-5.5'];
@@ -1701,7 +1726,7 @@ for (const [title, start] of [
   ['right after an earlier one', h => { h.identifyAccount(); h.note(earlierList); h.note(laterList); }],
   ['while an earlier one is being written', h => { h.identifyAccount(); h.note(earlierList); }],
   ['inside the change notification of an earlier one', h => { h.onNextChange(() => { h.note(laterList); }); h.note(earlierList); }],
-] satisfies Array<[string, (h: Awaited<ReturnType<typeof setupNotedCodex>>) => void]>) {
+] satisfies Array<[string, (h: NotedCodex) => void]>) {
   test(`a model list noted ${title} is saved last and waited for`, { timeout: TEST_TIMEOUT_MS }, async t => {
     const h = await setupNotedCodex(t);
     const gate = gateFirstSnapshotWrite(h);
@@ -1710,7 +1735,7 @@ for (const [title, start] of [
     if (title.startsWith('while')) h.note(laterList);
     let synced = false;
     const syncing = h.discovery.syncCodexPoolSnapshots().then(() => { synced = true; });
-    for (let turn = 0; turn < 200; turn += 1) await nextTurn();
+    await settleTurns();
     const syncedWhileWriting = synced;
     gate.release();
     await syncing;
@@ -1808,7 +1833,7 @@ for (const [title, saved, kept] of [
     h.note(earlierList);
     await h.discovery.syncCodexPoolSnapshots();
     await saveCodexModelSnapshot('default', h.noteKey, {
-      models: mapCodexAppServerModelsToCatalog(saved.map(id => codexItem(id, id))),
+      models: catalogOf(saved),
       confirmedAt: Date.now() + 1_000,
     }, () => true);
     await h.discovery.syncCodexPoolSnapshots();
@@ -1821,12 +1846,113 @@ test('keeping the noted list on reload still shows the retained models of the sa
   h.identifyAccount();
   h.note(laterList);
   await h.discovery.syncCodexPoolSnapshots();
-  const catalog = (ids: string[]) => mapCodexAppServerModelsToCatalog(ids.map(id => codexItem(id, id)));
   const confirmedAt = Date.now() - 60_000;
   await saveCodexModelSnapshot('default', h.noteKey, {
-    models: catalog(earlierList), confirmedAt, retainedDisplay: { models: catalog(['gpt-5.2']), confirmedAt },
+    models: catalogOf(earlierList), confirmedAt, retainedDisplay: { models: catalogOf(['gpt-5.2']), confirmedAt },
   }, () => true);
   await h.discovery.syncCodexPoolSnapshots();
   assert.deepEqual(h.listed(), laterList);
   assert.deepEqual(h.discovery.readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(m => m.id).sort(), ['gpt-5.2', ...laterList]);
+});
+
+const extraEarlier = ['gpt-5.0', 'gpt-5.1'];
+
+async function setupTwoCodexAccounts(t: TestContext) {
+  const h = await setupNotedCodex(t);
+  const extraId = `cindy-${accountOwnerPrefix()}-77777777-7777-7777-7777-777777777777`;
+  const directory = accountDirectory('openai', extraId);
+  fs.mkdirSync(directory, { recursive: true });
+  const token = fakeJwt('acct-extra', 'extra@example.test');
+  fs.writeFileSync(path.join(directory, 'auth.json'), JSON.stringify({
+    tokens: { access_token: token, id_token: token, account_id: 'acct-extra' },
+  }));
+  await updatePool('openai', () => ({
+    legacyCodexDefault: true,
+    strategy: 'rotate',
+    accounts: ['default', extraId].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+  }));
+  const extraKey = codexAccountDisplayKey('extra@example.test', 'acct-extra')!;
+  return {
+    ...h,
+    saveDefault: (ids: string[], confirmedAt: number) => saveCodexModelSnapshot('default', h.noteKey, { models: catalogOf(ids), confirmedAt }, () => true),
+    saveExtra: (ids: string[], confirmedAt: number) => saveCodexModelSnapshot(extraId, extraKey, { models: catalogOf(ids), confirmedAt }, () => true),
+    listedSorted: () => h.listed()?.sort(),
+  };
+}
+
+for (const [title, loadedAhead] of [['earlier than', 300_000], ['the same as', 0]] satisfies Array<[string, number]>) {
+  test(`a longer saved snapshot replaces a loaded list for every account when its time is ${title} the loaded one`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const h = await setupTwoCodexAccounts(t);
+    const now = Date.now();
+    await h.saveDefault(earlierList, now + loadedAhead);
+    await h.saveExtra(extraEarlier, now + loadedAhead);
+    await h.discovery.hydrateFromCache();
+    assert.deepEqual(h.listedSorted(), [...extraEarlier, ...earlierList]);
+    await h.saveDefault(longerList, now);
+    await h.saveExtra([...extraEarlier, 'gpt-5.2'], now);
+    await h.discovery.syncCodexPoolSnapshots();
+    assert.deepEqual(h.listedSorted(), [...extraEarlier, 'gpt-5.2', ...longerList]);
+  });
+}
+
+test('a saved snapshot of the same length replaces a loaded list even when its time is earlier', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await setupTwoCodexAccounts(t);
+  const now = Date.now();
+  await h.saveDefault(earlierList, now);
+  await h.saveExtra(extraEarlier, now);
+  await h.discovery.hydrateFromCache();
+  await h.saveDefault(laterList, now - 60_000);
+  await h.saveExtra(['gpt-5.1', 'gpt-5.2'], now - 60_000);
+  await h.discovery.syncCodexPoolSnapshots();
+  assert.deepEqual(h.listedSorted(), ['gpt-5.1', 'gpt-5.2', ...laterList]);
+});
+
+test('a shorter list noted while a longer snapshot is being read does not hide it when its save fails', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await setupNotedCodex(t);
+  await saveCodexModelSnapshot('default', h.noteKey, { models: catalogOf(longerList), confirmedAt: Date.now() - 60_000 }, () => true);
+  const gate = gateFirstSnapshotWrite(h);
+  const failed = gate.reached.then(() => gate.fail());
+  interceptReads(h, h.snapshotFile, index => { if (index === 0) assert.equal(h.note(['gpt-5.5']), true); });
+  await h.discovery.hydrateFromCache();
+  const hydrated = h.listed();
+  await failed;
+  await h.discovery.syncCodexPoolSnapshots();
+  assert.deepEqual({ hydrated, synced: h.listed(), saved: h.savedModels() }, { hydrated: longerList, synced: longerList, saved: longerList });
+});
+
+test('a longer list noted while an older snapshot is being read survives a reload that allows shorter lists', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await setupNotedCodex(t);
+  await saveCodexModelSnapshot('default', h.noteKey, { models: catalogOf(['gpt-5.5']), confirmedAt: Date.now() - 60_000 }, () => true);
+  interceptReads(h, h.snapshotFile, index => { if (index === 0) assert.equal(h.note(longerList), true); });
+  await h.discovery.hydrateFromCache(true);
+  assert.deepEqual(h.listed(), longerList);
+});
+
+test('a slow account read from before an account switch does not keep a later failed list waiting', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await setupNotedCodex(t);
+  const release = gateAccountReads(h);
+  h.note(earlierList);
+  h.discovery.authChanged('openai', false);
+  h.failNextAccountRead();
+  h.note(longerList);
+  await settleTurns();
+  h.note(['gpt-5.5']);
+  release(1);
+  release(0);
+  await h.discovery.syncCodexPoolSnapshots();
+  assert.deepEqual({ listed: h.listed(), saved: h.savedModels() }, { listed: ['gpt-5.5'], saved: ['gpt-5.5'] });
+});
+
+test('an account read from before an account switch leaves the list waiting for the new account', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await setupNotedCodex(t);
+  const release = gateAccountReads(h);
+  h.note(earlierList);
+  h.discovery.authChanged('openai', false);
+  h.note(laterList);
+  release(0);
+  await settleTurns();
+  assert.deepEqual(h.listed() ?? [], []);
+  release(1);
+  await h.discovery.syncCodexPoolSnapshots();
+  assert.deepEqual({ listed: h.listed(), saved: h.savedModels() }, { listed: laterList, saved: laterList });
 });
