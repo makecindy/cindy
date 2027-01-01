@@ -5459,7 +5459,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     });
     expect(result.stopped).toBe(true);
     expect(mocks.noteSilentStopSessionReset).not.toHaveBeenCalled();
-    expect(mocks.stopSessionTurnExplicitly).toHaveBeenCalledWith('feishu-session');
+    expect(mocks.stopSessionTurnExplicitly).toHaveBeenCalledWith('feishu-session', { trigger: 'chat-command' });
     expect(h.abort).toHaveBeenCalledTimes(1);
 
     const settleCb = (mocks.onSilentStopSettled.mock.calls[0] as unknown[])[1] as (

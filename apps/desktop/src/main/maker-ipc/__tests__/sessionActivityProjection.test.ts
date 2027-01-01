@@ -106,6 +106,19 @@ describe('canonical session activity reader', () => {
     });
   });
 
+  it('says how the last turn was stopped instead of calling it a normal completion', async () => {
+    const { deps } = setup({ persisted: facts({ startedAt: 100, endedAt: 200 }) });
+    const getLatestTurnEnd = vi.fn(async () => ({
+      reason: 'stopped' as const, endedAt: 200, trigger: 'stop-button' as const,
+    }));
+    const read = createSessionActivityReader({ ...deps, getLatestTurnEnd });
+
+    await expect(read('stopped')).resolves.toMatchObject({
+      phase: 'completed', currentActionSummary: '上次运行被停止（点了停止按钮）', attention: false,
+    });
+    expect(getLatestTurnEnd).toHaveBeenCalledWith('stopped', 100);
+  });
+
   it('projects an error terminal without exposing its persisted body', async () => {
     const { deps, read } = setup({
       persisted: facts({ startedAt: 100, endedAt: 150, clearedAt: 80 }),

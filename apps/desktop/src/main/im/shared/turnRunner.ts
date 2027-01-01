@@ -7194,7 +7194,7 @@ export function createTurnRunner(
       active.permissionWait?.abort();
       const waitingOverloadRetry = active.overloadRetryPending || active.overloadRetryTimer !== null;
       clearOverloadRetryTimer(active);
-      await stopSessionTurnExplicitly(state.makerSession.id);
+      await stopSessionTurnExplicitly(state.makerSession.id, { trigger: 'chat-command' });
       if (waitingOverloadRetry) await settleAbortedOverloadRetryTurn(state, active);
       return { stopped: true, droppedQueued: removed.length };
     }
@@ -7212,7 +7212,7 @@ export function createTurnRunner(
       waitingOverloadRetry = activeTurn.overloadRetryPending || activeTurn.overloadRetryTimer !== null;
       clearOverloadRetryTimer(activeTurn);
     }
-    await stopSessionTurnExplicitly(state.makerSession.id);
+    await stopSessionTurnExplicitly(state.makerSession.id, { trigger: 'chat-command' });
     if (activeTurn && waitingOverloadRetry) {
       await settleAbortedOverloadRetryTurn(state, activeTurn);
     }

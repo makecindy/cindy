@@ -160,7 +160,7 @@ export function moveTaskAfterTurn({
         if (disposed) break;
         if (stopRequested.has(id) || !isTaskTurnRunning([id], deviceId)) continue;
         stopRequested.add(id);
-        makerChatStore.stopSession(id, { keepQueue: true, pauseQueue: true });
+        makerChatStore.stopSession(id, { keepQueue: true, pauseQueue: true, stopTrigger: 'move-task' });
         sent = true;
       }
     } finally {

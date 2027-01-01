@@ -574,7 +574,7 @@ it('keeps the iOS stop entry usable through continuous message and read updates 
   const button = screenStop(stop);
   expect(button.disabled).toBe(false);
   button.press();
-  expect(stop).toHaveBeenCalledExactlyOnceWith('task-1', { keepQueue: true, pauseQueue: true });
+  expect(stop).toHaveBeenCalledExactlyOnceWith('task-1', { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
   await act(async () => vi.advanceTimersByTimeAsync(100));
   expect(result.ready).toBe(true);
 });

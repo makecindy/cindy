@@ -187,6 +187,7 @@ export interface SessionControlServiceDeps {
   sessionExists(sessionId: string): Promise<boolean>;
   isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
+  noteStopRequested?(sessionId: string): void;
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   readQueueBlock(sessionId: string): Promise<SessionQueueBlock | undefined>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
@@ -639,6 +640,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
           message: `agent ${live.agentKind} does not support graceful stop`,
         };
       }
+      if (result.status !== 'no-active-turn') deps.noteStopRequested?.(params.targetSessionId);
       return {
         ok: true,
         status: result.status,

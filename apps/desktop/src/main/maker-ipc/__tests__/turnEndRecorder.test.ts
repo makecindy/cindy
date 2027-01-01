@@ -1,0 +1,114 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { TurnEndRecord } from '@cindy/maker-shared/turn-end';
+
+import { createTurnEndRecorder, readTurnStopNote, type EndedTurnEvent } from '../turnEndRecorder.js';
+import { summarizeTurnEnd } from '../turnEndSummary.js';
+
+const macbook = { deviceId: 'macbook', platform: 'desktop', name: 'MacBook Pro' } as const;
+const barrier = Promise.resolve();
+
+function setup(live = true) {
+  const session = { instanceId: 'instance', generation: 3, getTurnGeneration: () => session.generation };
+  const saved: TurnEndRecord[] = [];
+  const log = vi.fn();
+  const recorder = createTurnEndRecorder({
+    getSession: () => (live ? session : null),
+    save: (_sessionId, record) => { saved.push(record); },
+    log,
+    now: () => 1_000,
+  });
+  const end = (event: Partial<EndedTurnEvent> = {}) => recorder.recordEnd('task', {
+    type: 'done',
+    data: {},
+    sessionInstanceId: 'instance',
+    sessionTurnGeneration: session.generation,
+    ...event,
+  }, barrier);
+  return { session, saved, log, recorder, end };
+}
+
+describe('turn end recorder', () => {
+  it('records an Escape stop sent from another computer', () => {
+    const { recorder, saved, end } = setup();
+    recorder.noteStop('task', readTurnStopNote({ stopTrigger: 'escape-key', stopRequestId: '20d22a63' }, macbook));
+    end({ data: { replyInterrupted: true } });
+    expect(saved).toEqual([{
+      reason: 'stopped', endedAt: 1_000, trigger: 'escape-key', device: macbook, requestId: '20d22a63',
+    }]);
+    expect(summarizeTurnEnd(saved[0])).toBe('上次运行被停止（按了 Esc，来自MacBook Pro）');
+  });
+
+  it('marks stops from clients that do not report a trigger as unspecified', () => {
+    const { recorder, saved, end } = setup();
+    recorder.noteStop('task', readTurnStopNote({ stopTrigger: 'made-up', stopRequestId: 'private text' }));
+    end();
+    expect(saved).toEqual([{ reason: 'stopped', endedAt: 1_000, trigger: 'unspecified' }]);
+    expect(summarizeTurnEnd(saved[0])).toBe('上次运行被停止');
+  });
+
+  it('separates normal completion, errors and unexplained interruptions', () => {
+    const { session, saved, end } = setup();
+    end();
+    session.generation += 1;
+    end({ type: 'error', data: { message: 'private detail', reason: 'stream_disconnected', isTerminal: true } });
+    session.generation += 1;
+    end({ data: { status: 'interrupted' } });
+    expect(saved.map(({ reason }) => reason)).toEqual(['completed', 'error', 'interrupted']);
+    expect(JSON.stringify(saved)).not.toContain('private detail');
+  });
+
+  it.each([
+    [{ silentStop: true }, { reason: 'interrupted', errorCode: 'silent_stop' }, '上次运行提前结束，没有给出结果'],
+    [{ reason: 'stream_end' }, { reason: 'interrupted', errorCode: 'stream_end' }, '上次运行被中断，模型连接提前断开'],
+    [{ is_error: true, result: 'private detail' }, { reason: 'error' }, '上次运行出错'],
+  ])('does not call an unfinished turn completed: %j', (data, expected, summary) => {
+    const { saved, end } = setup();
+    end({ data });
+    expect(saved).toEqual([{ endedAt: 1_000, ...expected }]);
+    expect(summarizeTurnEnd(saved[0])).toBe(summary);
+  });
+
+  it('keeps the first ending when a turn reports more than one', () => {
+    const { saved, end, recorder } = setup();
+    end({ type: 'error', data: { message: 'failed' } });
+    end();
+    recorder.recordEnd('task', { sessionInstanceId: 'instance', sessionTurnGeneration: 3 }, barrier);
+    expect(saved.map(({ reason }) => reason)).toEqual(['error']);
+  });
+
+  it('never blames a later turn for a stop that arrived after the previous one ended', () => {
+    const { session, recorder, saved, end } = setup();
+    end();
+    recorder.noteStop('task', { trigger: 'stop-button' });
+    session.generation += 1;
+    end();
+    expect(saved.map(({ reason }) => reason)).toEqual(['completed', 'completed']);
+  });
+
+  it('treats a reply delivered before the stop landed as completed', () => {
+    const { recorder, saved, end } = setup();
+    recorder.noteStop('task', { trigger: 'stop-button' });
+    end({ data: { status: 'cancelled', replyDelivered: true } });
+    expect(saved.map(({ reason }) => reason)).toEqual(['completed']);
+  });
+
+  it('ignores background work and sessions without a known turn', () => {
+    const running = setup();
+    running.end({ turnScope: 'background' });
+    expect(running.saved).toEqual([]);
+    const missing = setup(false);
+    missing.recorder.recordEnd('task', undefined, barrier);
+    expect(missing.saved).toEqual([]);
+  });
+
+  it('logs codes without the task id or device name', () => {
+    const { recorder, log, end } = setup();
+    recorder.noteStop('task-private', { trigger: 'stop-button', device: macbook });
+    recorder.recordEnd('task-private', undefined, barrier);
+    end();
+    const output = log.mock.calls.flat().join('\n');
+    expect(output).toContain('"trigger":"stop-button"');
+    expect(output).not.toContain('task-private');
+    expect(output).not.toContain('MacBook Pro');
+  });
+});
