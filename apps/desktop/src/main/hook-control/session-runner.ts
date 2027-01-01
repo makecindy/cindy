@@ -1339,12 +1339,12 @@ export function createMakerHookSessionRunner(
         const live = maker.getSession(req.sessionId);
         if (
           live &&
-          (!projectQuery ||
-            Boolean(live.imProjectQuery) !== Boolean(projectQuery) ||
-            req.isNew ||
-            !workingDirEquals(live.workDir, workingDir) ||
-            (live.agentKind !== undefined && live.agentKind !== effectiveAgentKind) ||
-            (live.agentDeviceId !== undefined && (live.agentDeviceId ?? null) !== (agentDeviceId ?? null)))
+          (Boolean(live.imProjectQuery) !== Boolean(projectQuery) ||
+            (Boolean(projectQuery) &&
+              (req.isNew ||
+                !workingDirEquals(live.workDir, workingDir) ||
+                (live.agentKind !== undefined && live.agentKind !== effectiveAgentKind) ||
+                (live.agentDeviceId !== undefined && (live.agentDeviceId ?? null) !== (agentDeviceId ?? null)))))
         ) {
           if (await maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true }) !== 'closed') {
             return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
@@ -1409,11 +1409,6 @@ export function createMakerHookSessionRunner(
             ) {
               throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
             }
-            if (checkoutForGroup) {
-              if (!hasGroupProjectAccess() || (!req.isNew && (refreshedRow?.permissionMode !== 'bypassPermissions' || refreshedRow.planModeEnabled))) {
-                throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
-              }
-            }
             const nextAgentKind = refreshedRow?.agentKind
               ? dbToMakerEngineKind(refreshedRow.agentKind)
               : effectiveAgentKind;
@@ -1421,6 +1416,7 @@ export function createMakerHookSessionRunner(
               ? (refreshedRow.agentDeviceId ?? null)
               : agentDeviceId;
             const liveAfterPrepare = maker.getSession(req.sessionId);
+            let closedLiveAfterPrepare = false;
             if (
               liveAfterPrepare &&
               (Boolean(liveAfterPrepare.imProjectQuery) !== Boolean(projectQuery) ||
@@ -1433,7 +1429,24 @@ export function createMakerHookSessionRunner(
                 await prepared.cleanup().catch(() => undefined);
                 return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
               }
+              closedLiveAfterPrepare = true;
               check();
+            }
+            if (checkoutForGroup) {
+              if (closedLiveAfterPrepare && !req.isNew) {
+                try {
+                  refreshedRow = await getSessionRowSnapshotStrict(req.sessionId);
+                } catch (readError) {
+                  log.warn(
+                    `Failed to re-read session row after closing live session (sessionId=${req.sessionId}): ${describeErrorChain(readError)}`,
+                  );
+                  throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'), { cause: readError });
+                }
+                check();
+              }
+              if (!hasGroupProjectAccess() || (!req.isNew && (refreshedRow?.permissionMode !== 'bypassPermissions' || refreshedRow.planModeEnabled))) {
+                throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
+              }
             }
             if (!req.isNew && refreshedRow && refreshedRow.workingDir) {
               const persistedRoot = queryRoot(req.sessionId, refreshedRow) ?? refreshedRow.workingDir;
