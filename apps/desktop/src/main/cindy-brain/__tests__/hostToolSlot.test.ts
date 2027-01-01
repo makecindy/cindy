@@ -1106,6 +1106,28 @@ describe('retained tool result readback', () => {
     expect(body(await lifecycleCall(f, store))).toMatchObject({ text: 'marker' });
   });
 
+  it('re-evaluates every access gate after the companion await instead of a fixed recheck list', async () => {
+    const f = fixture();
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result', 'will-model-request'] };
+    const store = createToolResultRetention();
+    store.put(TOKEN, {
+      sessionId: 'companion-chat', toolUseId: '', file: keepFile('marker'), chars: 6,
+      point: 'will-model-request',
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const alias = store.bindCompanionReader(TOKEN, {
+      grant: 'first', pluginId: 'dashboard', isCurrent: async () => { await gate; return true; },
+    })!;
+    const sha256 = createHash('sha256').update('marker').digest('hex');
+    const verify = lifecycleCall(f, store, { checks: [{ token: alias, sha256 }] }, 'verify', false);
+    const original = lifecycleCall(f, store, { token: alias, offset: 0, limit: 3 }, 'original', false);
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    release();
+    expect(code(await verify)).toBe('PERMISSION_DENIED');
+    expect(code(await original)).toBe('PERMISSION_DENIED');
+  });
+
   it('serves retained model-request payloads to selected will-model-request plugins and isolates owners', async () => {
     const f = fixture();
     const store = createToolResultRetention();
@@ -1409,6 +1431,35 @@ describe('retained tool result readback', () => {
     expect(code(await lifecycleCall(f, store, {
       checks: Array.from({ length: 513 }, () => ({ token: TOKEN, sha256: sha256('first-payload') })),
     }, 'verify'))).toBe('INVALID_PARAMS');
+  });
+
+  it('re-evaluates every retained gate after the companion await instead of a hand-picked subset', async () => {
+    const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
+    const f = fixture();
+    const store = createToolResultRetention();
+    const REVOKED_MID_AWAIT = 'a1a1a1a1a1a1a1a1';
+    const text = 'revoked-mid-await';
+    store.put(REVOKED_MID_AWAIT, {
+      sessionId: 'session-revoked', toolUseId: '', file: keepFile(text), chars: text.length, point: 'will-model-request',
+    });
+    const revokingDelivery = {
+      grant: 'grant-revoked',
+      pluginId: 'dashboard',
+      isCurrent: async () => {
+        f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+        return true;
+      },
+      isGrantCurrent: () => true,
+    };
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request', 'did-tool-result'] };
+    const verifyAlias = store.bindCompanionReader(REVOKED_MID_AWAIT, revokingDelivery)!;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: verifyAlias, sha256: sha256(text) }],
+    }, 'verify'))).toBe('PERMISSION_DENIED');
+
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request', 'did-tool-result'] };
+    const originalAlias = store.bindCompanionReader(REVOKED_MID_AWAIT, revokingDelivery)!;
+    expect(code(await lifecycleCall(f, store, { token: originalAlias }, 'original'))).toBe('PERMISSION_DENIED');
   });
 
   it('invalidates cached cindy_helper provider hostTools on account switch and clearHostToolProviders', async () => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -227,11 +227,17 @@ describe('tool result retention store', () => {
       status: 'match', chars: 'mutated-payload'.length,
     });
     writeFileSync(replacedFile, Buffer.from('changed-payload', 'utf16le'));
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(replacedFile, later, later);
     expect(retention.verify('8888888888888888', sha256('mutated-payload'), 'owner-a')).toEqual({
       status: 'mismatch', chars: 'changed-payload'.length,
     });
     expect(retention.verify('8888888888888888', sha256('changed-payload'), 'owner-a')).toEqual({
       status: 'match', chars: 'changed-payload'.length,
+    });
+    writeFileSync(replacedFile, Buffer.from('short', 'utf16le'));
+    expect(retention.verify('8888888888888888', sha256('changed-payload'), 'owner-a')).toEqual({
+      status: 'unavailable', chars: 0,
     });
   });
 
@@ -445,6 +451,32 @@ describe('withRetainedToolResults', () => {
     retention.dropOwner('owner-a');
     expect(existsSync(f2)).toBe(false);
     expect(retention.stats.entries).toBe(0);
+  });
+
+  it('prunes revoked companion deliveries before the per-plugin alias cap so live deliveries keep their aliases', () => {
+    const root = tempDir('cindy-retention-alias-prune-');
+    const file = join(root, 'ab12cd34ef567890.txt');
+    writeFileSync(file, Buffer.from('shared-original', 'utf16le'));
+    const retention = createToolResultRetention();
+    retention.put('ab12cd34ef567890', {
+      sessionId: 's1', toolUseId: 'c1', file, chars: 15, point: 'will-model-request',
+    });
+    const live = retention.bindCompanionReader('ab12cd34ef567890', {
+      grant: 'grant-shared', pluginId: 'dashboard', isCurrent: async () => true, isGrantCurrent: () => true,
+    })!;
+    const revoked: string[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const alias = retention.bindCompanionReader('ab12cd34ef567890', {
+        grant: 'grant-shared',
+        pluginId: 'dashboard',
+        isCurrent: async () => true,
+        isGrantCurrent: () => false,
+      })!;
+      revoked.push(alias);
+    }
+    expect(retention.companionReader(live)?.token).toBe('ab12cd34ef567890');
+    expect(retention.companionReader(revoked[19])?.token).toBe('ab12cd34ef567890');
+    revoked.slice(0, 19).forEach((alias) => expect(retention.companionReader(alias)).toBeUndefined());
   });
 
   it('reclaims stale crashed retention directories without deleting live or fresh directories', async () => {

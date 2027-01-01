@@ -45,12 +45,21 @@ export interface RetainedToolResultPage {
   chars: number;
 }
 
-interface CompanionReader {
+export interface CompanionReader {
   token: string;
   pluginId: string;
   grant: string;
   isCurrent(): Promise<boolean>;
   isGrantCurrent?(): boolean;
+}
+
+export function isCompanionGrantCurrent(reader: Pick<CompanionReader, 'isGrantCurrent'> | undefined): boolean {
+  if (!reader?.isGrantCurrent) return true;
+  try {
+    return reader.isGrantCurrent();
+  } catch {
+    return false;
+  }
 }
 
 export interface ToolResultRetention {
@@ -331,11 +340,7 @@ export function createToolResultRetention(
       if (group) {
         for (const alias of [...group]) {
           const existing = companionReaders.get(alias);
-          if (!existing) {
-            group.delete(alias);
-            continue;
-          }
-          if (existing.grant !== reader.grant) {
+          if (!existing || !isCompanionGrantCurrent(existing) || existing.grant !== reader.grant) {
             companionReaders.delete(alias);
             group.delete(alias);
           } else if (existing.isCurrent === reader.isCurrent) {

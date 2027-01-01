@@ -100,7 +100,8 @@ const verified = await cindy.host.call('lifecycle', 'verify', {
 });
 // content[0].text 是 { ok, results: [{ token, status, chars }] }；
 // status 为 match / mismatch / unavailable / deferred，单次最多 512 项。
-// 单次调用不能混用多个伙伴交付或会话的别名。
+// 单次调用不能混用多个伙伴交付或会话的别名；original 与 verify 共用同一个伙伴访问判定，
+// 在读盘前和唯一一次异步等待后各整体求值一次，两次结果不一致即整批 PERMISSION_DENIED。
 ```
 
 只有声明对应控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、且当前任务

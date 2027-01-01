@@ -12,10 +12,13 @@ import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
 import {
   getToolResultRetention,
+  isCompanionGrantCurrent,
   RETAINED_VERIFY_MAX_CHECKS,
   RETAINED_VERIFY_MAX_UNCACHED_BYTES,
+  type CompanionReader,
   type RetainedPayloadPoint,
   type RetainedToolResult,
+  type RetainedVerifyResult,
   type ToolResultRetention,
 } from './toolResultRetention.js';
 import { runPluginHostToolCall } from '../mcp-integrations/hostToolCaller.js';
@@ -74,11 +77,80 @@ const LIFECYCLE_SERVER = 'lifecycle';
 const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
 const RETAINED_TOKEN_RE = /^[0-9a-f]{16}$/;
 const RETAINED_SHA256_RE = /^[0-9a-f]{64}$/;
+const EMPTY_PAGE = { ok: true as const, text: '', nextOffset: null, chars: 0 };
 
-function isCompanionGrantCurrent(companion: NonNullable<ReturnType<ToolResultRetention['companionReader']>>): boolean {
-  if (!companion.isGrantCurrent) return true;
+type RetainedAccess = {
+  companion?: CompanionReader;
+  current(): boolean;
+  meta: RetainedToolResult;
+  ownerId: string | undefined;
+  ownerScope: string;
+  point: RetainedPayloadPoint;
+  retainedToken: string;
+};
+
+type RetainedAccessLookup = (token: string) => RetainedAccess | 'unavailable';
+
+function resolveRetainedAccess(
+  pluginId: string,
+  ghost: PluginHostToolGhost,
+  store: ToolResultRetention,
+  isSelected: NonNullable<PluginHostToolPorts['isControlPointSelected']>,
+  token: string,
+): RetainedAccess | 'unavailable' {
+  const companion = store.companionReader(token);
+  const retainedToken = companion?.token ?? token;
+  const meta = store.meta(retainedToken);
+  const ownerScope = activeOwnerScopeKey();
+  if (!meta || (meta.ownerId !== undefined && meta.ownerId !== ownerScope)) return 'unavailable';
+  const point: RetainedPayloadPoint = meta.point ?? 'did-tool-result';
+  if (!ghostControlPointActive(ghost, point)) throw new Error('PERMISSION_DENIED');
+  if (companion) {
+    if (companion.pluginId !== pluginId) throw new Error('PERMISSION_DENIED');
+  } else if (!isSelected(meta.sessionId, point, pluginId)) {
+    throw new Error('PERMISSION_DENIED');
+  }
+  return {
+    companion,
+    current: () => store.meta(retainedToken) === meta && store.companionReader(token) === companion,
+    meta,
+    ownerId: meta.ownerId !== undefined ? ownerScope : undefined,
+    ownerScope,
+    point,
+    retainedToken,
+  };
+}
+
+function createRetainedAccessLookup(
+  pluginId: string,
+  ghost: PluginHostToolGhost,
+  store: ToolResultRetention,
+  ports: PluginHostToolPorts,
+): RetainedAccessLookup {
+  const isSelected =
+    ports.isControlPointSelected ??
+    ((sessionId: string, controlPoint: RetainedPayloadPoint, id: string) =>
+      (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
+  return (token) => resolveRetainedAccess(pluginId, ghost, store, isSelected, token);
+}
+
+function sameRetainedAccess(before: RetainedAccess, after: RetainedAccess | 'unavailable'): boolean {
+  return (
+    after !== 'unavailable' &&
+    after.companion === before.companion &&
+    after.meta === before.meta &&
+    after.ownerId === before.ownerId &&
+    after.ownerScope === before.ownerScope &&
+    after.point === before.point &&
+    after.retainedToken === before.retainedToken &&
+    after.current() &&
+    isCompanionGrantCurrent(after.companion)
+  );
+}
+
+async function confirmRetainedCompanion(isCurrent: CompanionReader['isCurrent']): Promise<boolean> {
   try {
-    return companion.isGrantCurrent();
+    return await isCurrent();
   } catch {
     return false;
   }
@@ -110,78 +182,39 @@ async function verifyRetainedOriginals(
   const checks = parseRetainedVerifyChecks(args.checks);
   if (!checks) return fail('INVALID_PARAMS');
   const store = ports.retainedToolResults?.() ?? getToolResultRetention();
-  const currentOwnerId = activeOwnerScopeKey();
-  const isSelected = ports.isControlPointSelected
-    ?? ((sessionId: string, controlPoint: RetainedPayloadPoint, id: string) =>
-      (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
-  const companionChecks = new Set<() => Promise<boolean>>();
-  const resolved: Array<{
-    token: string;
-    sha256: string;
-    retainedToken?: string;
-    meta?: RetainedToolResult;
-    companion?: ReturnType<ToolResultRetention['companionReader']>;
-    ownerScoped?: boolean;
-  }> = [];
+  const lookup = createRetainedAccessLookup(pluginId, ghost, store, ports);
+  const resolved: Array<{ token: string; sha256: string; access: RetainedAccess | 'unavailable' }> = [];
   for (const check of checks) {
-    const companion = store.companionReader(check.token);
-    const retainedToken = companion?.token ?? check.token;
-    const meta = store.meta(retainedToken);
-    if (!meta || (meta.ownerId !== undefined && meta.ownerId !== currentOwnerId)) {
-      resolved.push({ token: check.token, sha256: check.sha256 });
+    try {
+      resolved.push({ token: check.token, sha256: check.sha256, access: lookup(check.token) });
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : 'PERMISSION_DENIED');
+    }
+  }
+  const companions = new Set<CompanionReader['isCurrent']>();
+  for (const item of resolved) {
+    if (item.access !== 'unavailable' && item.access.companion) companions.add(item.access.companion.isCurrent);
+  }
+  if (companions.size > 1) return fail('PERMISSION_DENIED');
+  const companionCheck = companions.values().next().value as CompanionReader['isCurrent'] | undefined;
+  if (companionCheck && !(await confirmRetainedCompanion(companionCheck))) return fail('PERMISSION_DENIED');
+  if (!current()) return fail('PERMISSION_DENIED');
+  const budget = { uncachedBytes: 0, maxUncachedBytes: RETAINED_VERIFY_MAX_UNCACHED_BYTES };
+  const results: Array<{ token: string } & RetainedVerifyResult> = [];
+  for (const item of resolved) {
+    if (item.access === 'unavailable') {
+      results.push({ token: item.token, status: 'unavailable', chars: 0 });
       continue;
     }
-    const point: RetainedPayloadPoint = meta.point ?? 'did-tool-result';
-    if (!ghostControlPointActive(ghost, point)) return fail('PERMISSION_DENIED');
-    if (companion) {
-      if (companion.pluginId !== pluginId) return fail('PERMISSION_DENIED');
-      companionChecks.add(companion.isCurrent);
-    } else if (!isSelected(meta.sessionId, point, pluginId)) {
+    let after: RetainedAccess | 'unavailable';
+    try {
+      after = lookup(item.token);
+    } catch {
       return fail('PERMISSION_DENIED');
     }
-    resolved.push({
-      token: check.token,
-      sha256: check.sha256,
-      retainedToken,
-      meta,
-      companion,
-      ownerScoped: meta.ownerId !== undefined,
-    });
+    if (after === 'unavailable' || !sameRetainedAccess(item.access, after)) return fail('PERMISSION_DENIED');
+    results.push({ token: item.token, ...store.verify(after.retainedToken, item.sha256, after.ownerId, budget) });
   }
-  if (companionChecks.size > 1) return fail('PERMISSION_DENIED');
-  const [companionCheck] = companionChecks;
-  if (companionCheck) {
-    const ok = await companionCheck().catch(() => false);
-    if (!ok || !current() || activeOwnerScopeKey() !== currentOwnerId) {
-      return fail('PERMISSION_DENIED');
-    }
-    for (const item of resolved) {
-      if (!item.meta || !item.retainedToken) continue;
-      const point: RetainedPayloadPoint = item.meta.point ?? 'did-tool-result';
-      if (item.companion) {
-        if (store.meta(item.retainedToken) !== item.meta
-          || store.companionReader(item.token) !== item.companion
-          || !isCompanionGrantCurrent(item.companion)) {
-          return fail('PERMISSION_DENIED');
-        }
-      } else if (store.meta(item.retainedToken) !== item.meta || !isSelected(item.meta.sessionId, point, pluginId)) {
-        return fail('PERMISSION_DENIED');
-      }
-    }
-  }
-  const budget = { uncachedBytes: 0, maxUncachedBytes: RETAINED_VERIFY_MAX_UNCACHED_BYTES };
-  const results = resolved.map((item) => {
-    if (!item.meta || !item.retainedToken) {
-      return { token: item.token, status: 'unavailable' as const, chars: 0 };
-    }
-    const verified = store.verify(
-      item.retainedToken,
-      item.sha256,
-      item.ownerScoped ? currentOwnerId : undefined,
-      budget,
-    );
-    return { token: item.token, status: verified.status, chars: verified.chars };
-  });
   return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, results }) }] };
 }
 
@@ -201,34 +234,29 @@ async function handleLifecycleTool(
   const { token, offset, limit } = args;
   if (typeof token !== 'string' || !RETAINED_TOKEN_RE.test(token)) return fail('INVALID_PARAMS');
   const store = ports.retainedToolResults?.() ?? getToolResultRetention();
-  const companion = store.companionReader(token);
-  const retainedToken = companion?.token ?? token;
-  const meta = store.meta(retainedToken);
-  const currentOwnerId = activeOwnerScopeKey();
-  if (meta) {
-    if (meta.ownerId !== undefined && meta.ownerId !== currentOwnerId) {
-      return { isError: false, content: [{ type: 'text' as const,
-        text: JSON.stringify({ ok: true, text: '', nextOffset: null, chars: 0 }) }] };
-    }
-    const point: RetainedPayloadPoint = meta.point ?? 'did-tool-result';
-    if (!ghostControlPointActive(ghost, point)) return fail('PERMISSION_DENIED');
-    const isSelected = ports.isControlPointSelected
-      ?? ((sessionId: string, controlPoint: RetainedPayloadPoint, id: string) =>
-        (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
-    if (companion) {
-      if (companion.pluginId !== pluginId || !await companion.isCurrent().catch(() => false) || !current()
-        || activeOwnerScopeKey() !== currentOwnerId
-        || store.meta(retainedToken) !== meta || store.companionReader(token) !== companion
-        || !isCompanionGrantCurrent(companion)) {
-        return fail('PERMISSION_DENIED');
-      }
-    } else if (!isSelected(meta.sessionId, point, pluginId)) return fail('PERMISSION_DENIED');
+  const lookup = createRetainedAccessLookup(pluginId, ghost, store, ports);
+  let before: RetainedAccess | 'unavailable';
+  try {
+    before = lookup(token);
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : 'PERMISSION_DENIED');
   }
+  if (before !== 'unavailable' && before.companion) {
+    if (!(await confirmRetainedCompanion(before.companion.isCurrent)) || !current()) return fail('PERMISSION_DENIED');
+    let after: RetainedAccess | 'unavailable';
+    try {
+      after = lookup(token);
+    } catch {
+      return fail('PERMISSION_DENIED');
+    }
+    if (!sameRetainedAccess(before, after)) return fail('PERMISSION_DENIED');
+  }
+  if (before === 'unavailable') return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(EMPTY_PAGE) }] };
   const page = store.read(
-    retainedToken,
+    before.retainedToken,
     typeof offset === 'number' ? offset : undefined,
     typeof limit === 'number' ? limit : undefined,
-    meta?.ownerId !== undefined ? currentOwnerId : undefined,
+    before.ownerId,
   );
   return { isError: false, content: [{ type: 'text' as const,
     text: JSON.stringify({ ok: true, text: page.text, nextOffset: page.nextOffset, chars: page.chars }) }] };
