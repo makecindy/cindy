@@ -1,4 +1,11 @@
-import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
+import { channel } from 'node:diagnostics_channel';
+import {
+  constants,
+  monitorEventLoopDelay,
+  PerformanceObserver,
+  type IntervalHistogram,
+  type PerformanceEntry,
+} from 'node:perf_hooks';
 
 export const DEFAULT_LAG_SAMPLE_INTERVAL_MS = 500;
 export const DEFAULT_LAG_WARN_THRESHOLD_MS = 500;
@@ -40,6 +47,141 @@ export interface EventLoopLagMonitorOptions {
   memoryUsage?: () => { rss: number; heapUsed: number };
   createHistogram?: (resolutionMs: number) => Pick<IntervalHistogram, 'enable' | 'disable' | 'reset' | 'max' | 'percentile'>;
   getRecentTags?: () => string[];
+  monotonicNow?: () => number;
+  createGcSource?: () => GcSource;
+}
+
+export interface GcPause {
+  startTime: number;
+  duration: number;
+  major: boolean;
+}
+
+export interface GcSource {
+  drain(): GcPause[];
+  stop(): void;
+}
+
+interface GcTotals {
+  gcMs: number;
+  majorGcMs: number;
+  maxGcMs: number;
+}
+
+interface LagSample {
+  lagMs: number;
+  driftMs: number;
+  histogramMaxMs: number;
+  p99Ms: number;
+  recentTags: string[];
+  sampleEndAtMs: number;
+  sampleElapsedMs: number;
+  mainThreadCpuMs: number | undefined;
+  spawnMs: number | undefined;
+  processQueryMs: number;
+  gc: GcTotals | undefined;
+}
+
+const mainLoopWaitMs = { spawn: 0, processQuery: 0 };
+let spawnTimingAvailable = false;
+
+function readClock(monotonicNow: () => number): number | undefined {
+  try {
+    return monotonicNow();
+  } catch {
+    return undefined;
+  }
+}
+
+function addMainLoopWait(
+  kind: keyof typeof mainLoopWaitMs,
+  startedAt: number | undefined,
+  endedAt: number | undefined,
+): void {
+  if (startedAt === undefined || endedAt === undefined) return;
+  mainLoopWaitMs[kind] += Math.max(0, endedAt - startedAt);
+}
+
+export function measureProcessQuery<T>(
+  query: () => T,
+  monotonicNow: () => number = () => performance.now(),
+): T {
+  const startedAt = readClock(monotonicNow);
+  try {
+    return query();
+  } finally {
+    addMainLoopWait('processQuery', startedAt, readClock(monotonicNow));
+  }
+}
+
+function watchSpawnWait(monotonicNow: () => number): () => void {
+  let startedAt: number | undefined;
+  const onStart = () => {
+    startedAt = readClock(monotonicNow);
+  };
+  const onSettled = () => {
+    spawnTimingAvailable = true;
+    addMainLoopWait('spawn', startedAt, readClock(monotonicNow));
+    startedAt = undefined;
+  };
+  const subscriptions = [
+    ['tracing:child_process.spawn:start', onStart],
+    ['tracing:child_process.spawn:end', onSettled],
+    ['tracing:child_process.spawn:error', onSettled],
+  ] as const;
+  const stop = () => {
+    for (const [name, listener] of subscriptions) {
+      try {
+        channel(name).unsubscribe(listener);
+      } catch {
+      }
+    }
+  };
+  try {
+    for (const [name, listener] of subscriptions) channel(name).subscribe(listener);
+  } catch {
+    stop();
+  }
+  return stop;
+}
+
+function createPerformanceGcSource(): GcSource {
+  let pauses: GcPause[] = [];
+  const collect = (entries: readonly PerformanceEntry[]) => {
+    for (const entry of entries) {
+      const { detail } = entry as PerformanceEntry & { detail?: { kind?: number } };
+      pauses.push({
+        startTime: entry.startTime,
+        duration: entry.duration,
+        major: detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR,
+      });
+    }
+  };
+  const observer = new PerformanceObserver((list) => collect(list.getEntries()));
+  observer.observe({ entryTypes: ['gc'] });
+  return {
+    drain() {
+      collect(observer.takeRecords());
+      const drained = pauses;
+      pauses = [];
+      return drained;
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
+function totalGcWithin(pauses: readonly GcPause[], startAt: number, endAt: number): GcTotals {
+  let gcMs = 0;
+  let majorGcMs = 0;
+  let maxGcMs = 0;
+  for (const pause of pauses) {
+    const overlapMs = Math.min(endAt, pause.startTime + pause.duration) - Math.max(startAt, pause.startTime);
+    if (overlapMs <= 0) continue;
+    gcMs += overlapMs;
+    if (pause.major) majorGcMs += overlapMs;
+    maxGcMs = Math.max(maxGcMs, overlapMs);
+  }
+  return { gcMs: Math.round(gcMs), majorGcMs: Math.round(majorGcMs), maxGcMs: Math.round(maxGcMs) };
 }
 
 const globalRecentTags: Array<{ tag: string; at: number }> = [];
@@ -81,7 +223,7 @@ function toMb(bytes: number): number {
 }
 
 function readMainThreadCpuUs(platform: NodeJS.Platform): number | undefined {
-  if (platform !== 'linux' || typeof process.threadCpuUsage !== 'function') return;
+  if ((platform !== 'linux' && platform !== 'darwin') || typeof process.threadCpuUsage !== 'function') return;
   try {
     const { user, system } = process.threadCpuUsage();
     return user + system;
@@ -102,6 +244,15 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
     options.getRecentTags ? options.getRecentTags() : readRecentMainLoopOperations(nowFn(), maxAgeMs)
   );
 
+  const monotonicNow = options.monotonicNow ?? (() => performance.now());
+  let gcSource: GcSource | null = null;
+  try {
+    gcSource = (options.createGcSource ?? createPerformanceGcSource)();
+  } catch {
+    gcSource = null;
+  }
+  const stopSpawnWatch = watchSpawnWait(monotonicNow);
+
   let histogram: Pick<IntervalHistogram, 'enable' | 'disable' | 'reset' | 'max' | 'percentile'> | null = null;
   try {
     histogram = (options.createHistogram ?? ((resolution) => monitorEventLoopDelay({ resolution })))(HISTOGRAM_RESOLUTION_MS);
@@ -116,16 +267,11 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
   let lastReportAt = Number.NEGATIVE_INFINITY;
   let windowStartAt = lastTickAt;
   let windowLagEvents = 0;
-  let peak: {
-    lagMs: number;
-    driftMs: number;
-    histogramMaxMs: number;
-    p99Ms: number;
-    recentTags: string[];
-    sampleEndAtMs: number;
-    sampleElapsedMs: number;
-    mainThreadCpuMs: number | undefined;
-  } | null = null;
+  let lastMonotonicAt = readClock(monotonicNow);
+  let lastWaitMs = { ...mainLoopWaitMs };
+  let carriedGc: GcPause[] | undefined = [];
+  let peak: LagSample | null = null;
+  let awaitingGc: { sample: LagSample; startAt: number; endAt: number; logged: boolean } | null = null;
   let suppressedEvents = 0;
   let totalLagEvents = 0;
   let severeLagEvents = 0;
@@ -145,6 +291,9 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
       sampleEndAtMs: peak.sampleEndAtMs,
       sampleElapsedMs: peak.sampleElapsedMs,
       ...(peak.mainThreadCpuMs !== undefined ? { mainThreadCpuMs: peak.mainThreadCpuMs } : {}),
+      ...(peak.spawnMs !== undefined ? { spawnMs: peak.spawnMs } : {}),
+      processQueryMs: peak.processQueryMs,
+      ...peak.gc,
       histogramMaxMs: Math.round(histogramMaxMs),
       p99Ms: Math.round(p99Ms),
       lagEventsInWindow: windowLagEvents,
@@ -156,6 +305,7 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
       heapUsedMb: toMb(mem.heapUsed),
       ...(recentTags.length > 0 ? { recentTags } : {}),
     });
+    if (awaitingGc?.sample === peak) awaitingGc.logged = true;
     lastReportAt = nowMs;
     windowStartAt = nowMs;
     windowLagEvents = 0;
@@ -163,8 +313,41 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
     suppressedEvents = 0;
   };
 
+  const drainGc = (): GcPause[] | undefined => {
+    try {
+      return gcSource?.drain();
+    } catch {
+      return undefined;
+    }
+  };
+
+  const settleGc = (pauses: GcPause[] | undefined) => {
+    const pending = awaitingGc;
+    awaitingGc = null;
+    if (!pending || !pauses || !carriedGc) return;
+    const { sample } = pending;
+    sample.gc = totalGcWithin([...carriedGc, ...pauses], pending.startAt, pending.endAt);
+    if (!pending.logged || sample.lagMs < severeThresholdMs) return;
+    try {
+      options.logger.info('main process event loop lag gc detail', {
+        sampleEndAtMs: sample.sampleEndAtMs,
+        lagMs: Math.round(sample.lagMs),
+        ...sample.gc,
+      });
+    } catch {
+    }
+  };
+
   const tick = () => {
     if (!running) return;
+    const drainedGc = drainGc();
+    settleGc(drainedGc);
+    carriedGc = drainedGc;
+    const previousMonotonicAt = lastMonotonicAt;
+    const monotonicAt = readClock(monotonicNow);
+    lastMonotonicAt = monotonicAt;
+    const previousWaitMs = lastWaitMs;
+    lastWaitMs = { ...mainLoopWaitMs };
     const nowMs = nowFn();
     const elapsedMs = Math.max(0, nowMs - lastTickAt);
     lastTickAt = nowMs;
@@ -188,7 +371,13 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
         peak = {
           lagMs, driftMs, histogramMaxMs, p99Ms, recentTags,
           sampleEndAtMs: nowMs, sampleElapsedMs: elapsedMs, mainThreadCpuMs,
+          spawnMs: spawnTimingAvailable ? Math.round(lastWaitMs.spawn - previousWaitMs.spawn) : undefined,
+          processQueryMs: Math.round(lastWaitMs.processQuery - previousWaitMs.processQuery),
+          gc: undefined,
         };
+        awaitingGc = previousMonotonicAt !== undefined && monotonicAt !== undefined
+          ? { sample: peak, startAt: previousMonotonicAt, endAt: monotonicAt, logged: false }
+          : null;
       }
       lastLagMs = lagMs;
       lastLagAt = nowMs;
@@ -215,6 +404,11 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
         histogram?.disable();
       } catch {
       }
+      try {
+        gcSource?.stop();
+      } catch {
+      }
+      stopSpawnWatch();
     },
     snapshot(): EventLoopLagSnapshot {
       return {

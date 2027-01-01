@@ -1,9 +1,13 @@
+import { channel } from 'node:diagnostics_channel';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createEventLoopLagMonitor,
   markMainLoopOperation,
+  measureProcessQuery,
   readRecentMainLoopOperations,
   resetMainLoopOperationsForTest,
+  type EventLoopLagMonitorOptions,
+  type GcPause,
 } from '../eventLoopLagMonitorCore.js';
 
 describe('eventLoopLagMonitorCore', () => {
@@ -284,5 +288,179 @@ describe('eventLoopLagMonitorCore', () => {
     expect(recent[0]).toBe('op-11');
     expect(recent.at(-1)).toBe('op-4');
     expect(readRecentMainLoopOperations(40_000, 15_000)).toEqual([]);
+  });
+
+  describe('stall attribution', () => {
+    const idleHistogram = () => ({ enable: vi.fn(), disable: vi.fn(), reset: vi.fn(), max: 0, percentile: () => 0 });
+
+    function startMonitor(overrides: Partial<EventLoopLagMonitorOptions> = {}) {
+      const clock = { now: 10_000 };
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      const monitor = createEventLoopLagMonitor({
+        logger,
+        platform: 'darwin',
+        now: () => clock.now,
+        monotonicNow: () => clock.now,
+        createHistogram: idleHistogram,
+        createGcSource: () => ({ drain: () => [], stop: vi.fn() }),
+        ...overrides,
+      });
+      const tick = (elapsedMs: number) => {
+        clock.now += elapsedMs;
+        vi.advanceTimersByTime(500);
+      };
+      return { clock, logger, monitor, tick };
+    }
+
+    it('separates a busy macOS main thread from one that is only waiting', () => {
+      const cpu = vi.spyOn(process, 'threadCpuUsage').mockReturnValue({ user: 0, system: 0 });
+      const { logger, monitor, tick } = startMonitor({ reportCooldownMs: 500 });
+      try {
+        cpu.mockReturnValue({ user: 9_000_000, system: 500_000 });
+        tick(10_000);
+        cpu.mockReturnValue({ user: 9_003_000, system: 501_000 });
+        tick(34_000);
+        expect(logger.warn.mock.calls[0]![1]).toMatchObject({ sampleElapsedMs: 10_000, mainThreadCpuMs: 9_500 });
+        expect(logger.warn.mock.calls[1]![1]).toMatchObject({ sampleElapsedMs: 34_000, mainThreadCpuMs: 4 });
+      } finally {
+        monitor.stop();
+        cpu.mockRestore();
+      }
+    });
+
+    it('logs garbage collection that is only delivered after the stalled sample was reported', () => {
+      let pending: GcPause[] = [];
+      const { logger, monitor, tick } = startMonitor({
+        createGcSource: () => ({
+          drain: () => {
+            const drained = pending;
+            pending = [];
+            return drained;
+          },
+          stop: vi.fn(),
+        }),
+      });
+      try {
+        pending = [{ startTime: 10_100, duration: 200, major: false }];
+        tick(8_000);
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+        expect(logger.warn.mock.calls[0]![1]).not.toHaveProperty('gcMs');
+
+        pending = [
+          { startTime: 11_000, duration: 6_500, major: true },
+          { startTime: 18_100, duration: 300, major: false },
+        ];
+        tick(500);
+        expect(logger.info).toHaveBeenCalledTimes(1);
+        expect(logger.info).toHaveBeenCalledWith('main process event loop lag gc detail', {
+          sampleEndAtMs: 18_000, lagMs: 7_500, gcMs: 6_700, majorGcMs: 6_500, maxGcMs: 6_500,
+        });
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('puts garbage collection in the warning itself when that stall is reported after the cooldown', () => {
+      let pending: GcPause[] = [];
+      const { logger, monitor, tick } = startMonitor({
+        createGcSource: () => ({
+          drain: () => {
+            const drained = pending;
+            pending = [];
+            return drained;
+          },
+          stop: vi.fn(),
+        }),
+      });
+      try {
+        tick(3_000);
+        tick(6_000);
+        pending = [{ startTime: 14_000, duration: 4_000, major: true }];
+        for (let i = 0; i < 60; i += 1) tick(500);
+        expect(logger.warn).toHaveBeenCalledTimes(2);
+        expect(logger.warn.mock.calls[1]![1]).toMatchObject({
+          sampleEndAtMs: 19_000, gcMs: 4_000, majorGcMs: 4_000, maxGcMs: 4_000,
+        });
+        expect(logger.info).toHaveBeenCalledTimes(1);
+        expect(logger.info.mock.calls[0]![1]).toMatchObject({ sampleEndAtMs: 13_000, gcMs: 0 });
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('reports how long the stalled sample spent starting and querying processes', () => {
+      const { clock, logger, monitor, tick } = startMonitor({ reportCooldownMs: 500 });
+      try {
+        channel('tracing:child_process.spawn:start').publish({});
+        clock.now += 2_400;
+        channel('tracing:child_process.spawn:end').publish({});
+        expect(measureProcessQuery(() => {
+          clock.now += 1_100;
+          return 'row';
+        }, () => clock.now)).toBe('row');
+        tick(0);
+        expect(logger.warn.mock.calls[0]![1]).toMatchObject({ spawnMs: 2_400, processQueryMs: 1_100 });
+        tick(3_000);
+        expect(logger.warn.mock.calls[1]![1]).toMatchObject({ spawnMs: 0, processQueryMs: 0 });
+      } finally {
+        monitor.stop();
+      }
+      expect(channel('tracing:child_process.spawn:start').hasSubscribers).toBe(false);
+      expect(channel('tracing:child_process.spawn:end').hasSubscribers).toBe(false);
+      expect(channel('tracing:child_process.spawn:error').hasSubscribers).toBe(false);
+    });
+
+    it.each([
+      ['creating the garbage collection source', {
+        createGcSource: () => { throw new Error('gc source'); },
+      }],
+      ['reading and stopping the garbage collection source', {
+        createGcSource: () => ({
+          drain: () => { throw new Error('gc drain'); },
+          stop: () => { throw new Error('gc stop'); },
+        }),
+      }],
+      ['the monotonic clock', {
+        monotonicNow: () => { throw new Error('clock'); },
+      }],
+    ] satisfies Array<[string, Partial<EventLoopLagMonitorOptions>]>)(
+      'still reports every stall when %s fails',
+      (_name, overrides) => {
+        const { logger, monitor, tick } = startMonitor({ reportCooldownMs: 500, ...overrides });
+        tick(7_000);
+        channel('tracing:child_process.spawn:start').publish({});
+        channel('tracing:child_process.spawn:end').publish({});
+        tick(4_000);
+        expect(logger.warn.mock.calls.map((call) => call[1])).toEqual([
+          expect.objectContaining({ severity: 'severe', lagMs: 6_500, sampleEndAtMs: 17_000 }),
+          expect.objectContaining({ severity: 'severe', lagMs: 3_500, sampleEndAtMs: 21_000 }),
+        ]);
+        for (const [, meta] of logger.warn.mock.calls) expect(meta).not.toHaveProperty('gcMs');
+        expect(logger.info).not.toHaveBeenCalled();
+        expect(() => monitor.stop()).not.toThrow();
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
+
+    it('keeps monitoring when writing the garbage collection detail fails', () => {
+      const logger = { info: vi.fn(() => { throw new Error('log stream'); }), warn: vi.fn() };
+      const { monitor, tick } = startMonitor({ logger, reportCooldownMs: 500 });
+      try {
+        tick(7_000);
+        tick(4_000);
+        expect(logger.info).toHaveBeenCalledTimes(1);
+        expect(logger.warn).toHaveBeenCalledTimes(2);
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('returns the process query result and its original error when timing fails', () => {
+      const brokenClock = () => { throw new Error('clock'); };
+      const failure = new Error('ps exited');
+      expect(measureProcessQuery(() => 'row', brokenClock)).toBe('row');
+      expect(() => measureProcessQuery(() => { throw failure; }, brokenClock)).toThrow(failure);
+      expect(() => measureProcessQuery(() => { throw failure; })).toThrow(failure);
+    });
   });
 });
