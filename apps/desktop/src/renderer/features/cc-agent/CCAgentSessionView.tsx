@@ -725,6 +725,8 @@ interface PluginEngineSwitchOptions {
   alreadyLocked?: boolean;
   fastMode?: boolean | 'ultrafast';
   onFailure?: (reason: string) => void;
+  onSwitchStaged?: (revision: number) => void;
+  onSelectionApplied?: () => void;
 }
 
 interface CCAgentSessionViewProps {
@@ -4297,6 +4299,7 @@ function CCAgentSessionContent({
           },
         );
         if (result?.superseded) return false;
+        options?.onSelectionApplied?.();
         noteSafetyRefusalModelSwitched(modelId);
         if (!pluginEngineDeviceId) void refreshServerSession();
         return true;
@@ -4386,8 +4389,16 @@ function CCAgentSessionContent({
         fastMode: session.fastMode ?? false,
         speedConfigurable: true,
         bindingRemoved: byokBindingRemoved,
-        onSelectModel: (modelId, effort, fastMode) => handlePluginEngineModelSelect(
-          modelId, effort, undefined, fastMode === undefined ? undefined : { fastMode },
+        onSelectModel: (modelId, effort, fastMode, options) => handlePluginEngineModelSelect(
+          modelId,
+          effort,
+          undefined,
+          fastMode === undefined && !options?.onSelectionApplied
+            ? undefined
+            : {
+                ...(fastMode === undefined ? {} : { fastMode }),
+                ...(options?.onSelectionApplied ? { onSelectionApplied: options.onSelectionApplied } : {}),
+              },
         ),
         onSelectEffort: handlePluginEngineEffortSelect,
         onSelectSpeed: handlePluginEngineSpeedSelect,
@@ -4476,7 +4487,13 @@ function CCAgentSessionContent({
         }
         return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { ...options, fastMode: resolvedFastMode, alreadyLocked: true });
       }
-      if ((await switchTo()).sameEngineSuperseded) return false;
+      const switchResult = await switchTo();
+      if (switchResult.sameEngineSuperseded) return false;
+      if (switchResult.deferred && switchResult.pendingSwitchRevision !== undefined) {
+        options?.onSwitchStaged?.(switchResult.pendingSwitchRevision);
+      } else if (switchResult.switched && !switchResult.deferred) {
+        options?.onSelectionApplied?.();
+      }
       noteSafetyRefusalModelSwitched(selection.modelId);
       if (makerChatStore.getSnapshot(sessionId).agentStatus.isRunning) {
         toast.success(t('newChat.chatInput.agentSwitch.deferred', {
@@ -6115,7 +6132,17 @@ function CCAgentSessionContent({
     return proceed;
   }, [vendorAuthGate, cindyMakeInputLocked]);
 
-  const failedModelPickerRecoveryClientIdRef = useRef<string | null>(null);
+  const failedModelPickerRecoveryRef = useRef<{
+    nonce: number;
+    sessionId: string;
+    recoveryClientId: string;
+  } | null>(null);
+  useEffect(() => {
+    failedModelPickerRecoveryRef.current = null;
+    return () => {
+      failedModelPickerRecoveryRef.current = null;
+    };
+  }, [sessionId]);
   const getCurrentRecoveryClientId = useCallback((): string | null => {
     const rec = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
     const raw = rec?.kind === 'active-turn'
@@ -6127,9 +6154,23 @@ function CCAgentSessionContent({
   }, [sessionId]);
 
   const handleOpenFailedModelPicker = useCallback(() => {
-    failedModelPickerRecoveryClientIdRef.current = getCurrentRecoveryClientId();
-    sharedTaskRecovery.openModelPicker();
-  }, [getCurrentRecoveryClientId, sharedTaskRecovery]);
+    const recoveryClientId = getCurrentRecoveryClientId();
+    const nonce = sharedTaskRecovery.openModelPicker();
+    failedModelPickerRecoveryRef.current = sessionId && recoveryClientId
+      ? { nonce, sessionId, recoveryClientId }
+      : null;
+  }, [getCurrentRecoveryClientId, sessionId, sharedTaskRecovery]);
+
+  const clearFailedModelPickerRecoveryIfIdle = useCallback((info?: {
+    hasPendingSelection?: boolean;
+    requestNonce?: number;
+  }) => {
+    if (info?.hasPendingSelection || (sessionId && hasPendingAgentSwitchOperation(sessionId))) return;
+    const pending = failedModelPickerRecoveryRef.current;
+    if (!pending) return;
+    if (info?.requestNonce !== undefined && pending.nonce !== info.requestNonce) return;
+    failedModelPickerRecoveryRef.current = null;
+  }, [sessionId]);
 
   const handleRetry = useCallback((_retryText?: string, capturedRecoveryClientId?: string | null) => {
     if (isHistoryRecoveryPending()) return;
@@ -6147,21 +6188,33 @@ function CCAgentSessionContent({
   const reroutedFailedTurn = activeTurnRecovery && session?.id === sessionId
     && isReroutedSwitch(storedAgentSwitchIntent, session);
 
-  const handleModelPickerSelectionApplied = useCallback(async (options?: { expectedSwitchRevision?: number }) => {
-    const capturedRecoveryClientId = failedModelPickerRecoveryClientIdRef.current;
-    failedModelPickerRecoveryClientIdRef.current = null;
-    if (isSafetyRefusalOffer || isHistoryRecoveryPending() || !capturedRecoveryClientId
-      || options?.expectedSwitchRevision === undefined) return;
-    if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
+  const handleModelPickerSelectionApplied = useCallback(async (options?: {
+    requestNonce?: number;
+    expectedSwitchRevision?: number;
+    directSelectionApplied?: boolean;
+  }) => {
+    const pending = failedModelPickerRecoveryRef.current;
+    if (!pending || options?.requestNonce === undefined || pending.nonce !== options.requestNonce) return;
+    failedModelPickerRecoveryRef.current = null;
+    const hasConfirmedSwitch =
+      options.expectedSwitchRevision !== undefined || options.directSelectionApplied === true;
+    if (!sessionId || pending.sessionId !== sessionId || isSafetyRefusalOffer || isHistoryRecoveryPending()
+      || !hasConfirmedSwitch) return;
+    if (getCurrentRecoveryClientId() !== pending.recoveryClientId) return;
     invalidateHistoryRecoveryNavigation();
     await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
-    if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
-    const recovery = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
-    if (recovery?.kind !== 'queue-head') return;
-    await retryLastError(capturedRecoveryClientId, {
-      expectedQueueHeadClientId: capturedRecoveryClientId,
-      expectedSwitchRevision: options.expectedSwitchRevision,
-    });
+    if (getCurrentRecoveryClientId() !== pending.recoveryClientId) return;
+    const recovery = makerChatStore.getSnapshot(sessionId).inputRecovery;
+    if (options.expectedSwitchRevision !== undefined) {
+      if (recovery?.kind !== 'queue-head') return;
+      await retryLastError(pending.recoveryClientId, {
+        expectedQueueHeadClientId: pending.recoveryClientId,
+        expectedSwitchRevision: options.expectedSwitchRevision,
+      });
+    } else {
+      if (recovery?.kind !== 'queue-head' && recovery?.kind !== 'active-turn') return;
+      await retryLastError(pending.recoveryClientId);
+    }
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, isSafetyRefusalOffer, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError, sessionId]);
 
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {
@@ -6856,16 +6909,21 @@ function CCAgentSessionContent({
     taskModelGroupSwitchBusy,
     triggerPendingSafetySwitchRetry,
   ]);
-  const handleModelPickerIdleClose = useCallback(() => {
+  const handleModelPickerIdleClose = useCallback((info?: {
+    hasPendingSelection?: boolean;
+    requestNonce?: number;
+  }) => {
+    clearFailedModelPickerRecoveryIfIdle(info);
     if (triggerPendingSafetySwitchRetry()) return;
-    if (sessionId && hasPendingAgentSwitchOperation(sessionId)) return;
+    if (info?.hasPendingSelection || (sessionId && hasPendingAgentSwitchOperation(sessionId))) return;
     updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
-  }, [sessionId, triggerPendingSafetySwitchRetry, updateSafetyRefusalEpisode]);
+  }, [clearFailedModelPickerRecoveryIfIdle, sessionId, triggerPendingSafetySwitchRetry, updateSafetyRefusalEpisode]);
   const canSwitchModelForSafetyRefusal =
     !hideRuntimeControls && !readOnly && !remoteWritesBlocked && session?.source !== 'review';
   const handleLiveSwitchModelAndRetry = useCallback(() => {
     const active = activeSafetyRefusalRef.current;
     if (!sessionId || !active || !canSwitchModelForSafetyRefusal) return;
+    failedModelPickerRecoveryRef.current = null;
     updateSafetyRefusalEpisode((prev) =>
       armSafetyRefusalAutoRetry(prev, {
         sessionId,
@@ -6879,6 +6937,7 @@ function CCAgentSessionContent({
   const handleTailSwitchModelAndRetry = useCallback(() => {
     const active = activeSafetyRefusalRef.current;
     if (!sessionId || !active || !canSwitchModelForSafetyRefusal) return;
+    failedModelPickerRecoveryRef.current = null;
     updateSafetyRefusalEpisode((prev) =>
       armSafetyRefusalAutoRetry(prev, {
         sessionId,
@@ -8269,11 +8328,14 @@ function CCAgentSessionContent({
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
                   key={takeoverPicker ? 'takeover-picker' : 'composer'}
                   modelPickerOnly={takeoverPicker}
-                  onModelPickerSelectionApplied={takeoverPicker ? handleModelPickerSelectionApplied : undefined}
+                  onModelPickerSelectionApplied={handleModelPickerSelectionApplied}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
                   onModelPickerRequestConsumed={takeoverPicker ? undefined : sharedTaskRecovery.consumeModelPickerRequest}
                   onModelPickerIdleClose={takeoverPicker
-                    ? () => sharedTaskRecovery.consumeModelPickerRequest(sharedTaskRecovery.modelPickerRequest)
+                    ? (info) => {
+                        clearFailedModelPickerRecoveryIfIdle(info);
+                        sharedTaskRecovery.consumeModelPickerRequest(sharedTaskRecovery.modelPickerRequest);
+                      }
                     : handleModelPickerIdleClose}
                   topSlot={cindyMakeRecoveryId && session ? (
                     <CindyMakeEditingActions
