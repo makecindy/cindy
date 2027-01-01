@@ -391,7 +391,11 @@ describe('Pi model changes under the session lock', () => {
     f: Awaited<ReturnType<typeof scheduledPiSession>>,
     entry: 'direct' | 'queued' = 'direct',
     cold = false,
-    dispatch?: { queue?: MakerScheduleRunnerDeps['schedulerQueue']; notify: Notifier['notify'] },
+    dispatch?: {
+      queue?: MakerScheduleRunnerDeps['schedulerQueue'];
+      notify: Notifier['notify'];
+      touchUserSendInDb?: () => Promise<void>;
+    },
   ) {
     const { id } = f.row;
     const listeners = new Set<(event: AgentEvent) => void>();
@@ -435,7 +439,8 @@ describe('Pi model changes under the session lock', () => {
     }, {
       getSessionRowSnapshot: async () => f.row, getSessionFsSnapshot: async () => ({ permissionMode: 'ask', planModeEnabled: false }),
       restoreScheduledTarget: vi.fn(), isSessionInTurn: () => false, wireSessionToIpc: vi.fn(), noteSilentStopUserSend: vi.fn(),
-      createMessage: vi.fn(), touchUserSendInDb: vi.fn(async () => {}), agentHandoffPending: { peek: async () => null },
+      createMessage: vi.fn(), touchUserSendInDb: dispatch?.touchUserSendInDb ?? vi.fn(async () => {}),
+      agentHandoffPending: { peek: async () => null },
     } as unknown as SchedulerRunnerRuntime);
     const schedule: Schedule = {
       id: 'follow-pi', targetSessionId: id, name: 'Follow Pi', prompt: 'Continue', jobType: 'prompt',
@@ -501,6 +506,7 @@ describe('Pi model changes under the session lock', () => {
     'direct-hot', 'queued-hot', 'direct-shrink', 'queued-shrink',
     'queued-high', 'queued-unknown', 'queued-cancel', 'direct-muted', 'queued-muted',
     'queued-late-pause', 'queued-owner-change', 'queued-delivery-error', 'queued-stale-route',
+    'queued-once-touch', 'queued-once-mobile', 'queued-stale-pause', 'queued-stale-delete', 'queued-stale-stop',
   ] as const)('settles Pi timed dispatch after enqueue returns (%s)', async scenario => {
     const queued = scenario.startsWith('queued');
     const muted = scenario.endsWith('muted');
@@ -512,7 +518,13 @@ describe('Pi model changes under the session lock', () => {
     const ownerChange = scenario === 'queued-owner-change';
     const deliveryError = scenario === 'queued-delivery-error';
     const staleRoute = scenario === 'queued-stale-route';
-    const delayedMobile = latePause || ownerChange || deliveryError;
+    const onceTouch = scenario === 'queued-once-touch';
+    const onceMobile = scenario === 'queued-once-mobile';
+    const stalePause = scenario === 'queued-stale-pause';
+    const staleDelete = scenario === 'queued-stale-delete';
+    const staleStop = scenario === 'queued-stale-stop';
+    const staleSchedule = stalePause || staleDelete || staleStop;
+    const delayedMobile = latePause || ownerChange || deliveryError || onceMobile || staleSchedule;
     const shrink = !hot && !unknown && !high && !cancel;
     const f = await scheduledPiCustomModel(shrink ? 800_000 : undefined);
     if (unknown) { delete f.provider.models.pi![0]!.contextWindow; f.provider.models.pi![0]!.contextWindowVerified = false; }
@@ -526,6 +538,9 @@ describe('Pi model changes under the session lock', () => {
     let resolveEnqueue!: () => void;
     let finishMobileLookup!: () => void;
     const mobileLookup = new Promise<void>(resolve => { finishMobileLookup = resolve; });
+    const touchUserSendInDb = vi.fn(async () => { if (onceTouch) await mobileLookup; });
+    let finishScheduleWrite!: () => void;
+    const scheduleWrite = new Promise<void>(resolve => { finishScheduleWrite = resolve; });
     const resolveMobileTeammate = vi.fn(async () => {
       if (delayedMobile) await mobileLookup;
       return undefined;
@@ -557,6 +572,7 @@ describe('Pi model changes under the session lock', () => {
         },
       } : undefined,
       notify: (schedule, run, guard) => notifications.notify(schedule, run, guard),
+      touchUserSendInDb,
     });
     if (hot) {
       const selectedModel = f.row.model;
@@ -586,12 +602,21 @@ describe('Pi model changes under the session lock', () => {
     }
     const base = Date.UTC(2026, 0, 1);
     let now = base;
-    let schedule: Schedule = { ...fixture.schedule, silentWhenIdle: muted, nextFireAt: base + 60_000 };
+    let schedule: Schedule = {
+      ...fixture.schedule, recurring: !onceTouch && !onceMobile, silentWhenIdle: muted, nextFireAt: base + 60_000,
+    };
+    let deleted = false;
     const rows = new Map<string, ScheduleRun>();
     const storage = {
       listActive: async () => schedule.status === 'active' ? [schedule] : [],
-      get: async (id: string) => id === schedule.id ? schedule : null,
-      update: async (_id: string, patch: Partial<Schedule>) => { schedule = { ...schedule, ...patch }; return schedule; },
+      get: async (id: string) => !deleted && id === schedule.id ? schedule : null,
+      update: async (_id: string, patch: Partial<Schedule>) => {
+        if (onceMobile && patch.status === 'expired') await scheduleWrite;
+        schedule = { ...schedule, ...patch };
+        return schedule;
+      },
+      delete: async () => { deleted = true; },
+      hasUnfinishedRuns: async () => false,
       claimDueFire: async (_id: string, expected: number) => {
         if (schedule.status !== 'active' || schedule.nextFireAt !== expected) return null;
         schedule = { ...schedule, nextFireAt: undefined, lastFiredAt: now };
@@ -663,6 +688,10 @@ describe('Pi model changes under the session lock', () => {
             }
           }
         }
+        if (onceMobile) {
+          await vi.waitFor(() => expect(resolveMobileTeammate).toHaveBeenCalledTimes(1));
+          finishScheduleWrite();
+        }
         await tick;
       }
       const last = [...rows.values()].at(-1)!;
@@ -682,12 +711,48 @@ describe('Pi model changes under the session lock', () => {
       if (cancel) expect(request).toBeUndefined();
       if (scenario === 'queued-shrink') expect(history).toMatch(/requires confirmation/);
       if (high) expect(history).toMatch(/compact the session/);
+      if (onceTouch || onceMobile) {
+        expect(schedule.status).toBe('expired');
+        expect(schedule.lastFiredAt).toBe(last.firedAt);
+      }
+      if (onceTouch) {
+        expect(touchUserSendInDb).toHaveBeenCalledTimes(1);
+        expect(desktop).toHaveLength(0);
+        finishMobileLookup();
+      }
       if (delayedMobile) {
         await vi.waitFor(() => expect(resolveMobileTeammate).toHaveBeenCalledTimes(1));
         expect(desktop).toHaveLength(1);
         if (latePause) await scheduler.pause(schedule.id);
         if (ownerChange) ownerCurrent = false;
-        finishMobileLookup();
+        if (staleSchedule) {
+          let returnSnapshot!: () => void;
+          const heldSnapshot = new Promise<void>(resolve => { returnSnapshot = resolve; });
+          const getSchedule = scheduler.get.bind(scheduler);
+          const snapshot = vi.fn();
+          const get = vi.spyOn(scheduler, 'get').mockImplementationOnce(async id => {
+            const row = await getSchedule(id);
+            snapshot(row?.status);
+            await heldSnapshot;
+            return row;
+          });
+          try {
+            finishMobileLookup();
+            await vi.waitFor(() => expect(snapshot).toHaveBeenCalledExactlyOnceWith('active'));
+            if (stalePause) expect((await scheduler.pause(schedule.id)).status).toBe('paused');
+            if (staleDelete) {
+              await scheduler.delete(schedule.id);
+              expect(await getSchedule(schedule.id)).toBeNull();
+            }
+            if (staleStop) await scheduler.stop();
+            expect(mobile).toHaveLength(0);
+          } finally {
+            returnSnapshot();
+            get.mockRestore();
+          }
+        } else {
+          finishMobileLookup();
+        }
       }
       const notices = hot ? turns : cancel || unknown || muted || staleRoute ? 0 : 1;
       const notifierCalls = muted ? 1 : notices;
@@ -695,11 +760,11 @@ describe('Pi model changes under the session lock', () => {
       await Promise.all(fixture.notify.mock.results.map(result => result.value));
       expect(fixture.notify).toHaveBeenCalledTimes(notifierCalls);
       expect(desktop).toHaveLength(notices);
-      expect(mobile).toHaveLength(delayedMobile ? 0 : notices);
+      expect(mobile).toHaveLength(delayedMobile && !onceMobile ? 0 : notices);
       if (notices === 1) {
         expect(desktop[0]?.sessionId).toBe(f.row.id);
         expect(desktop[0]?.body).toBe(history);
-        if (!delayedMobile) {
+        if (!delayedMobile || onceMobile) {
           expect(mobile[0]?.sessionId).toBe(f.row.id);
           expect(mobile[0]?.eventId).toBe(`schedule-run:${last.id}`);
           expect(mobile[0]?.detail).toBe(history);
@@ -707,6 +772,7 @@ describe('Pi model changes under the session lock', () => {
       }
     } finally {
       finishMobileLookup();
+      finishScheduleWrite();
       await scheduler.stop();
     }
   }, 4_000);

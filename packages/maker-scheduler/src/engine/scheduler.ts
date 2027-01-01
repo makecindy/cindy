@@ -730,6 +730,7 @@ export class Scheduler extends EventEmitter {
   private lastStorageResponseAt = 0;
   private lifecycleGeneration = 0;
   private readonly scheduleMutationTails = new Map<string, Promise<void>>();
+  private readonly pendingScheduleNotifications = new Map<string, Set<symbol>>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private started = false;
   private stopRequested = false;
@@ -945,6 +946,7 @@ export class Scheduler extends EventEmitter {
 
   async stop(options?: { interrupted?: boolean }): Promise<void> {
     this.stopRequested = true;
+    this.pendingScheduleNotifications.clear();
     if (this.tickHandle) {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
@@ -3081,6 +3083,7 @@ export class Scheduler extends EventEmitter {
     this.assertWorkingDirNotFenced(nextSchedule);
     const updated = await this.trackScheduleWrite(() => this.storage.update(id, updates, existing));
     if (!updated) return this.updateUnlocked(id, patch, expected);
+    this.pendingScheduleNotifications.delete(id);
     this.resetPersistentPrecheck(id);
     this.refreshAutomaticDispatchSchedules(updated);
     if (updated.status === 'active') {
@@ -3152,6 +3155,7 @@ export class Scheduler extends EventEmitter {
   private async persistPaused(id: string): Promise<Schedule> {
     const updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
+    this.pendingScheduleNotifications.delete(id);
     this.invalidateReplanWriteReceipts(id);
     this.invalidScheduleIds.delete(id);
     this.resetPersistentPrecheck(id);
@@ -3185,6 +3189,7 @@ export class Scheduler extends EventEmitter {
       nextFireAt: hasExpired(existing, now) ? undefined : beforeDeadline(existing, next),
     });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
+    this.pendingScheduleNotifications.delete(id);
     this.invalidateReplanWriteReceipts(id);
     this.invalidScheduleIds.delete(id);
     this.resetPersistentPrecheck(id);
@@ -3271,6 +3276,7 @@ export class Scheduler extends EventEmitter {
   }
 
   private forgetDeletedSchedule(id: string, schedule?: Schedule): void {
+    this.pendingScheduleNotifications.delete(id);
     this.clearWebhookDeferredFailureLogs(id);
     this.invalidScheduleIds.delete(id);
     this.schedulesWithKnownCleanCheck.delete(id);
@@ -3544,6 +3550,23 @@ export class Scheduler extends EventEmitter {
 
   isRunAbandoned(runId: string): boolean {
     return this.abandonedRuns.has(runId);
+  }
+
+  trackScheduleNotification(scheduleId: string): { isCurrent(): boolean; release(): void } | undefined {
+    if (this.stopRequested) return;
+    const pending = this.pendingScheduleNotifications.get(scheduleId) ?? new Set<symbol>();
+    const notification = Symbol();
+    this.pendingScheduleNotifications.set(scheduleId, pending);
+    pending.add(notification);
+    return {
+      isCurrent: () => this.pendingScheduleNotifications.get(scheduleId)?.has(notification) === true,
+      release: () => {
+        pending.delete(notification);
+        if (pending.size === 0 && this.pendingScheduleNotifications.get(scheduleId) === pending) {
+          this.pendingScheduleNotifications.delete(scheduleId);
+        }
+      },
+    };
   }
 
   isRunSilenced(runId: string): boolean {

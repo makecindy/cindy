@@ -6197,22 +6197,29 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (!scheduler || schedule.source === 'bot') return;
     const live = this.deps.maker.getSession(sessionId);
     if (live && (live.agentKind !== 'pi' || live.agentDeviceId)) return;
-    const isCurrent = () => !ctx.signal.aborted && this.isFireOwnerStillCurrent(ctx, holder) &&
-      !scheduler.isRunAbandoned(ctx.runId) && ctx.canDispatch?.() !== false &&
-      routeIsCurrent();
-    await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId, {
-      isCurrent,
-      confirmCurrent: async () => {
-        if (!isCurrent()) return false;
-        const row = await this.runtime.getSessionRowSnapshot(sessionId);
-        if (row?.status !== 'active' || row.agentKind !== 'pi' || row.remoteHostId || row.agentDeviceId ||
-          !isCurrent()) return false;
-        const current = await scheduler.get(schedule.id);
-        return current?.status === 'active' && current.targetSessionId === sessionId &&
-          current.createdAt === schedule.createdAt && current.updatedAt === schedule.updatedAt &&
-          !this.readTaskMoveBlock(schedule) && isCurrent();
-      },
-    });
+    const pending = scheduler.trackScheduleNotification(schedule.id);
+    if (!pending) return;
+    const isCurrent = () => pending.isCurrent() && !ctx.signal.aborted &&
+      this.isFireOwnerStillCurrent(ctx, holder) && !scheduler.isRunAbandoned(ctx.runId) && routeIsCurrent();
+    try {
+      await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId, {
+        isCurrent,
+        confirmCurrent: async () => {
+          if (!isCurrent()) return false;
+          const row = await this.runtime.getSessionRowSnapshot(sessionId);
+          if (row?.status !== 'active' || row.agentKind !== 'pi' || row.remoteHostId || row.agentDeviceId ||
+            !isCurrent()) return false;
+          const current = await scheduler.get(schedule.id);
+          return !!current && (current.status === 'active' ||
+            (current.status === 'expired' && ctx.timed && current.lastFiredAt === ctx.firedAt &&
+              current.lastFinishedAt !== undefined)) && current.targetSessionId === sessionId &&
+            current.createdAt === schedule.createdAt && current.updatedAt === schedule.updatedAt &&
+            !this.readTaskMoveBlock(schedule) && isCurrent();
+        },
+      });
+    } finally {
+      pending.release();
+    }
   }
 }
 
