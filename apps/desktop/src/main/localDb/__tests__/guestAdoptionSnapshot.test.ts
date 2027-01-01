@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { memoryScopeDirName } from '@cindy/maker-core';
+import { Scheduler } from '@cindy/maker-scheduler';
 import { ownerScopedPath } from '../../dataOwnerPath.js';
 import { copyGuestOwnerFiles } from '../../guestAdoptionFiles.js';
 import { teammateWorkspaceDir } from '../../maker-ipc/botProjectMemory.js';
@@ -12,6 +13,10 @@ import { prepareBotWorkspaceRuntime } from '../../maker-ipc/botWorkspaceRuntime.
 import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest.js';
 import { ownTeammateProjectState, readOwnTeammateProject } from '../../scheduler-host/ownTeammateProject.js';
 import { shellQuotePath } from '../../scheduler-host/hookCommandCore.js';
+import { ProjectAutomationLoader } from '../../scheduler-host/project-automation-loader.js';
+import { ScriptScheduleRunner } from '../../scheduler-host/script-runner.js';
+import { DrizzleScheduleStorage } from '../../scheduler-host/storage.js';
+import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths.js';
 import { withTeammateHomeGuard } from '../../scheduler-host/teammateHomeGuard.js';
 import { scheduleToCamel } from '../mapper.js';
 import { schedules } from '../schema.js';
@@ -20,6 +25,7 @@ import { runMigrations } from '../migrate';
 import { configureMigrationRuntime } from '../migrationRuntime';
 import { registerCjkSeg } from '../registerCjkSeg';
 import {
+  assertCopiedProjectScheduleBindings,
   GUEST_ADOPTION_NEVER_ADOPTED_TABLES,
   GUEST_ADOPTION_TARGET_CONTENT_TABLES,
   isGuestAdoptionTargetDbEmpty,
@@ -220,6 +226,86 @@ afterAll(() => {
 });
 
 describe('guest adoption snapshot', () => {
+  it('runs a retained script-mode schedule against the independently copied script', async () => {
+    const userData = path.join(dir, 'script-schedule-accounts');
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
+    const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
+    const script = path.join(guest, 'job fixture.cjs');
+    const fixture = (text: string) => `console.log(JSON.stringify({ protocol: 'cindy-script/1', type: 'complete', resultText: ${JSON.stringify(text)} + ':' + process.argv[2] }))`;
+    mkdirSync(guest, { recursive: true });
+    writeFileSync(script, fixture('guest'));
+    const scriptConfig = { command: `node ${shellQuotePath(script)} "literal arg"`, capabilities: [], timeoutMs: 3000 };
+    const target = freshDb();
+    const db = createBetterSqliteDatabase(target);
+    try {
+      const storage = new DrizzleScheduleStorage(() => drizzle(db), vi.fn());
+      const scheduler = new Scheduler({ storage, runner: { fire: vi.fn() } });
+      const saved = await scheduler.create({
+        name: 'Fixture', prompt: '', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true,
+        agentKind: 'codex', workspaceKind: 'project', workingDir: guest, executionMode: 'script',
+        useWorktree: false, manual: true, scriptConfig, notify: { desktop: false, feishu: false },
+      });
+      expect(saved.scriptConfig).toEqual(scriptConfig);
+      const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+        projects: false, memory: false, partners: true,
+      });
+      await pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
+      const adoptedScript = path.join(owner, 'job fixture.cjs');
+      writeFileSync(adoptedScript, fixture('account'));
+      const schedule = scheduleToCamel(drizzle(db).select().from(schedules).get()!);
+      expect(schedule.workingDir).toBe(owner);
+      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      expect(await runner.fire(schedule, {
+        runId: 'fixture-run', firedAt: 1, signal: new AbortController().signal,
+      })).toMatchObject({ resultText: 'account:literal arg' });
+      expect(schedule.scriptConfig).toEqual({
+        command: `node ${shellQuotePath(adoptedScript)} "literal arg"`, capabilities: [], timeoutMs: 3000,
+      });
+      expect(readFileSync(script, 'utf8')).toBe(fixture('guest'));
+    } finally {
+      db.close();
+    }
+  });
+
+  it('blocks a copied project automation that would reload its old guest hook after schedule pruning', async () => {
+    const userData = path.join(dir, 'project-hook-accounts');
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
+    const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
+    const config = path.join(guest, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    const script = path.join(guest, 'fixture.cjs');
+    mkdirSync(path.dirname(config), { recursive: true });
+    writeFileSync(script, 'fixture');
+    const command = `node ${shellQuotePath(script)}`;
+    const raw = JSON.stringify({ version: 1, schedules: [{
+      id: 'project-hook', name: 'Fixture', prompt: 'Fixture', cronExpr: '0 9 * * *', preRunHook: { command },
+    }] });
+    writeFileSync(config, raw);
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: false, memory: false, partners: true,
+    });
+    const target = freshDb();
+    const db = createBetterSqliteDatabase(target);
+    const create = vi.fn();
+    const loader = new ProjectAutomationLoader({
+      scheduler: { create } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+      storage: { list: async () => [] },
+      getDb: () => drizzle(db),
+      logger: {},
+      getTeammateProjectState: async () => 'active',
+    });
+    try {
+      expect(await loader.reconcile(owner)).toMatchObject({ inserted: 1 });
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ workingDir: owner, preRunHook: { command, timeoutMs: undefined } }));
+      expect(readFileSync(path.join(owner, ...PROJECT_AUTOMATION_REL_SEGMENTS), 'utf8')).toBe(raw);
+      await pruneGuestAdoptionSnapshot(target, { ...ALL, schedules: false }, undefined, workspaces);
+      expect(() => assertCopiedProjectScheduleBindings(workspaces, ownerScopedPath(userData, 'local-v1', 'bots')))
+        .toThrow(/cannot publish/i);
+      expect(readFileSync(config, 'utf8')).toBe(raw);
+    } finally {
+      db.close();
+    }
+  });
+
   it('rebinds only the script operand of retained local user hooks', async () => {
     const userData = path.join(dir, 'hook-accounts');
     const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
@@ -243,7 +329,7 @@ describe('guest adoption snapshot', () => {
       ['relative', 'user', relativeCommand],
       ['outside', 'user', externalCommand],
       ['managed', 'user', managedCommand],
-      ['project', 'project', absoluteCommand],
+      ['project', 'project', externalCommand],
     ] as const;
     try {
       const insert = guestDb.prepare(`INSERT INTO schedules
@@ -272,7 +358,7 @@ describe('guest adoption snapshot', () => {
       { id: 'absolute', command: `node ${shellQuotePath(path.join(owner, relative))}${suffix}` },
       { id: 'managed', command: `cindy-node-script "${path.join(owner, relative)}"` },
       { id: 'outside', command: externalCommand },
-      { id: 'project', command: absoluteCommand },
+      { id: 'project', command: externalCommand },
       { id: 'relative', command: relativeCommand },
     ]);
     await pruneGuestAdoptionSnapshot(prunedTarget, { ...ALL, schedules: false }, undefined, workspaces, guestPartnerRoot);

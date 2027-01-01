@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { guestAdoptionPathMapper, guestAdoptionPathMatcher, UnmigratedGuestCheckoutError, type GuestAdoptionWorkspace } from '../guestAdoptionPaths.js';
@@ -6,6 +6,8 @@ import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projec
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import type { MediaRefKind } from '../cindy-media/ledger.js';
 import { rebindPreRunHookScript } from '../scheduler-host/hookCommandCore.js';
+import { isProjectAutomationsFile } from '../scheduler-host/project-automation-config.js';
+import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths.js';
 import { createBetterSqliteDatabase } from './betterSqliteFactory.js';
 import { BUILT_IN_TASK_TAG_IDS } from './taskTagPresets.js';
 
@@ -567,13 +569,13 @@ function rewriteWorkspacePaths(db: SnapshotDb, workspaces: readonly GuestAdoptio
   })();
 }
 
-function rewriteWorkspaceScheduleHooks(
-  db: SnapshotDb,
+const unavailableScheduleBinding = () =>
+  new UnmigratedGuestCheckoutError('Guest adoption cannot publish a schedule bound to unavailable workspace content');
+
+function workspaceScheduleCommandRebinder(
   workspaces: readonly GuestAdoptionWorkspace[],
   guestPartnerRoot?: string,
-): void {
-  if ((!guestPartnerRoot && !workspaces.length) || !hasTable(db, 'schedules') ||
-      !hasColumn(db, 'schedules', 'pre_run_hook_command')) return;
+) {
   const map = guestAdoptionPathMapper(workspaces);
   const guestRoots = guestPartnerRoot ? [guestPartnerRoot] : workspaces.map(({ source }) => source);
   const inGuestWorkspace = guestAdoptionPathMatcher(guestRoots);
@@ -589,50 +591,110 @@ function rewriteWorkspaceScheduleHooks(
   const guestProfile = guestPartnerRoot ? path.dirname(guestPartnerRoot) : undefined;
   const inGuestProfile = guestAdoptionPathMatcher(guestProfile ? [guestProfile, realLocalPath(guestProfile) ?? guestProfile] : []);
   const leftInPlace = guestAdoptionPathMatcher(workspaces.flatMap(({ uncopiedFiles }) => uncopiedFiles ?? []));
+  return (command: string, cwd: string | null) =>
+    rebindPreRunHookScript(command, (script, canRewrite) => {
+      const absolute = path.isAbsolute(script);
+      if (!absolute && (!cwd || !path.isAbsolute(cwd))) return script;
+      const source = absolute ? script : cwd! + path.sep + script;
+      const physicalSource = realLocalPath(source);
+      if (!inGuestWorkspace(source)) {
+        if (inGuestProfile(source) ||
+            (physicalSource && (inGuestProfile(physicalSource) || inPhysicalGuestWorkspace(physicalSource)))) throw unavailableScheduleBinding();
+        if (!absolute && cwd) {
+          const adoptedCwd = map(cwd);
+          if (adoptedCwd !== cwd &&
+              (!physicalSource || realLocalPath(adoptedCwd + path.sep + script) !== physicalSource)) throw unavailableScheduleBinding();
+        }
+        return script;
+      }
+      const target = map(source);
+      if (!canRewrite || target === source || leftInPlace(source) || /["\r\n]/.test(target) ||
+          (process.platform === 'win32' && /[%!]/.test(target))) throw unavailableScheduleBinding();
+      const physicalTarget = realLocalPath(target);
+      if (!physicalSource || !physicalTarget || inPhysicalGuestWorkspace(physicalTarget) ||
+          physicalSource !== realLocalPath(path.resolve(source))) throw unavailableScheduleBinding();
+      try {
+        if (!lstatSync(target).isFile()) throw unavailableScheduleBinding();
+      } catch {
+        throw unavailableScheduleBinding();
+      }
+      return !absolute && path.resolve(map(cwd!), script) === target ? script : target;
+    });
+}
+
+export function assertCopiedProjectScheduleBindings(
+  workspaces: readonly GuestAdoptionWorkspace[],
+  guestPartnerRoot: string,
+): void {
+  const configs = workspaces.flatMap(({ projectAutomationFiles }) => projectAutomationFiles ?? []);
+  if (!configs.length) return;
+  const rebind = workspaceScheduleCommandRebinder(workspaces, guestPartnerRoot);
+  const projectDir = (file: string) => path.resolve(file, '../../..');
+  for (const { source, target, staged } of configs) {
+    const cwd = projectDir(source);
+    if (path.basename(path.dirname(path.dirname(source))) === '.xdmaker' &&
+        lstatSync(path.join(projectDir(target), ...PROJECT_AUTOMATION_REL_SEGMENTS), { throwIfNoEntry: false })) continue;
+    const raw = readFileSync(staged, 'utf8');
+    let config: unknown;
+    try {
+      config = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!isProjectAutomationsFile(config)) continue;
+    for (const { preRunHook } of config.schedules) {
+      if (preRunHook?.command && rebind(preRunHook.command, cwd) !== preRunHook.command) throw unavailableScheduleBinding();
+    }
+  }
+}
+
+function rewriteWorkspaceScheduleBindings(
+  db: SnapshotDb,
+  workspaces: readonly GuestAdoptionWorkspace[],
+  guestPartnerRoot?: string,
+): void {
+  if ((!guestPartnerRoot && !workspaces.length) || !hasTable(db, 'schedules')) return;
+  const hasHook = hasColumn(db, 'schedules', 'pre_run_hook_command');
+  const hasScript = hasColumn(db, 'schedules', 'execution_mode') && hasColumn(db, 'schedules', 'script_config');
+  if (!hasHook && !hasScript) return;
+  const rebind = workspaceScheduleCommandRebinder(workspaces, guestPartnerRoot);
   const scheduleDir = hasColumn(db, 'schedules', 'working_dir') ? 'schedules.working_dir' : 'NULL';
   const sessionDir = hasColumn(db, 'schedules', 'target_session_id') && hasTable(db, 'sessions') &&
     hasColumn(db, 'sessions', 'id') && hasColumn(db, 'sessions', 'working_dir')
     ? "(SELECT sessions.working_dir FROM sessions WHERE sessions.id = schedules.target_session_id AND TRIM(sessions.working_dir) <> '')"
     : 'NULL';
-  const filters = ['pre_run_hook_command IS NOT NULL'];
-  if (hasColumn(db, 'schedules', 'source')) filters.push("(source IS NULL OR source NOT IN ('bot', 'project'))");
-  if (hasColumn(db, 'schedules', 'remote_host_id')) filters.push('remote_host_id IS NULL');
-  const rows = db.prepare(`SELECT rowid, pre_run_hook_command AS command,
-    COALESCE(${sessionDir}, ${scheduleDir}) AS cwd FROM schedules WHERE ${filters.join(' AND ')}`).all() as
-    Array<{ rowid: number; command: string; cwd: string | null }>;
-  const update = db.prepare('UPDATE schedules SET pre_run_hook_command = ? WHERE rowid = ?');
-  const unavailable = () => new UnmigratedGuestCheckoutError('Guest adoption cannot publish a schedule whose workspace pre-run hook was not safely rebound');
+  const script = hasScript ? "CASE WHEN execution_mode = 'script' THEN script_config END" : 'NULL';
+  const hook = hasHook ? 'pre_run_hook_command' : 'NULL';
+  const source = hasColumn(db, 'schedules', 'source') ? 'source' : 'NULL';
+  const local = hasColumn(db, 'schedules', 'remote_host_id') ? ' AND remote_host_id IS NULL' : '';
+  const rows = db.prepare(`SELECT rowid, ${hook} AS command, ${script} AS script, ${source} AS source,
+    ${scheduleDir} AS scriptCwd, COALESCE(${sessionDir}, ${scheduleDir}) AS cwd
+    FROM schedules WHERE (${hook} IS NOT NULL OR (${script}) IS NOT NULL)${local}`).all() as
+    Array<{ rowid: number; command: string | null; script: string | null; source: string | null; scriptCwd: string | null; cwd: string | null }>;
+  const updateHook = hasHook ? db.prepare('UPDATE schedules SET pre_run_hook_command = ? WHERE rowid = ?') : null;
+  const updateScript = hasScript ? db.prepare('UPDATE schedules SET script_config = ? WHERE rowid = ?') : null;
   db.transaction(() => {
-    for (const { rowid, command, cwd } of rows) {
-      const rebound = rebindPreRunHookScript(command, (script, canRewrite) => {
-        const absolute = path.isAbsolute(script);
-        if (!absolute && (!cwd || !path.isAbsolute(cwd))) return script;
-        const source = absolute ? script : cwd! + path.sep + script;
-        const physicalSource = realLocalPath(source);
-        if (!inGuestWorkspace(source)) {
-          if (inGuestProfile(source) ||
-              (physicalSource && (inGuestProfile(physicalSource) || inPhysicalGuestWorkspace(physicalSource)))) throw unavailable();
-          if (!absolute && cwd) {
-            const adoptedCwd = map(cwd);
-            if (adoptedCwd !== cwd &&
-                (!physicalSource || realLocalPath(adoptedCwd + path.sep + script) !== physicalSource)) throw unavailable();
-          }
-          return script;
+    for (const row of rows) {
+      if (row.command && row.source !== 'bot') {
+        const command = rebind(row.command, row.script ? row.scriptCwd : row.cwd);
+        if (command !== row.command) {
+          if (row.source === 'project') throw unavailableScheduleBinding();
+          updateHook?.run(command, row.rowid);
         }
-        const target = map(source);
-        if (!canRewrite || target === source || leftInPlace(source) || /["\r\n]/.test(target) ||
-            (process.platform === 'win32' && /[%!]/.test(target))) throw unavailable();
-        const physicalTarget = realLocalPath(target);
-        if (!physicalSource || !physicalTarget || inPhysicalGuestWorkspace(physicalTarget) ||
-            physicalSource !== realLocalPath(path.resolve(source))) throw unavailable();
-        try {
-          if (!lstatSync(target).isFile()) throw unavailable();
-        } catch {
-          throw unavailable();
-        }
-        return !absolute && path.resolve(map(cwd!), script) === target ? script : target;
-      });
-      if (rebound !== command) update.run(rebound, rowid);
+      }
+      if (!row.script) continue;
+      let config: { command?: unknown } | null;
+      try {
+        config = JSON.parse(row.script);
+      } catch {
+        continue;
+      }
+      if (typeof config?.command !== 'string') continue;
+      const command = rebind(config.command, row.scriptCwd);
+      if (command !== config.command) {
+        if (row.source === 'project') throw unavailableScheduleBinding();
+        updateScript?.run(JSON.stringify({ ...config, command }), row.rowid);
+      }
     }
   })();
 }
@@ -674,7 +736,7 @@ export async function pruneGuestAdoptionSnapshot(
     const sessions = prunedSessions(db, selection);
     if (sessions) await removeSessions(db, sessions, progress);
     await removeUnofferedMedia(db, selection, progress);
-    if (selection.schedules) rewriteWorkspaceScheduleHooks(db, workspaces, guestPartnerRoot);
+    if (selection.schedules || selection.partners) rewriteWorkspaceScheduleBindings(db, workspaces, guestPartnerRoot);
     if (workspaces.length) {
       assertNoUnmigratedCheckoutBindings(db, workspaces);
       rewriteWorkspacePaths(db, workspaces);

@@ -21,6 +21,7 @@ import {
 } from './secrets/localProviderKeyAdoption.js';
 import { recordModelVisibilityAdoption } from './localDb/modelVisibilityAdoption.js';
 import {
+  assertCopiedProjectScheduleBindings,
   pruneGuestAdoptionSnapshot,
   type GuestAdoptionDbSelection,
 } from './localDb/guestAdoptionSnapshot.js';
@@ -1063,7 +1064,7 @@ async function copyDatabaseAtomically(
     if (selection) {
       if (!deps.fs.pruneDatabase) throw new Error('guest adoption snapshot pruning is unavailable');
       const reportPruning = (fraction: number) => onProgress?.('pruning', fraction);
-      if (selection.schedules) {
+      if (selection.schedules || selection.partners) {
         const guestPartnerRoot = ownerScopedPath(deps.userDataDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots');
         await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces, guestPartnerRoot);
       } else if (options.workspaces?.length) await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces);
@@ -1196,6 +1197,10 @@ export async function adoptLocalProfileDatabase(
         status: 'failed',
         error: 'database copy publication has an unproven target owner',
       };
+    }
+    if (options.workspaces?.length) {
+      assertCopiedProjectScheduleBindings(options.workspaces,
+        ownerScopedPath(deps.userDataDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots'));
     }
     const targetState = await databaseFileGroupState(deps, targetDb);
     if (targetState.sidecarExists && !targetState.mainExists) {

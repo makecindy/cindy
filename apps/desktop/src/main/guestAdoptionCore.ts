@@ -390,7 +390,7 @@ async function applyAdoption(
         }),
       );
       const confirm = selectionPending ? () => writeRecord(deps, ownerId, 'adopting', selection) : undefined;
-      const validateWorkspaceBindings = selection.schedules || workspaces?.some(({ linkedCheckouts }) => linkedCheckouts?.length);
+      const validateWorkspaceBindings = selection.schedules || selection.partners;
       if (!validateWorkspaceBindings) confirm?.();
       await atStep('database', () =>
         adoptDatabase(deps, ownerId, selection, {

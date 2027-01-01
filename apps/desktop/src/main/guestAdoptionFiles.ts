@@ -6,6 +6,7 @@ import { activeMemoryScopeDirNames, localScopeDirectory, readStoredScope } from 
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { memoryScopeDirNames } from '@cindy/maker-core/memory-storage';
 import { isManagedWorktreeDirectoryName } from '../shared/managedWorktreePaths.js';
+import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../shared/projectAutomationPaths.js';
 
 import { guestAdoptionPathMapper, guestAdoptionPathMatcher, type GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
 import { ownerScopedPath } from './dataOwnerPath.js';
@@ -205,15 +206,15 @@ async function copyExclusively(stage: string, target: string, journal: CopyJourn
   }
 }
 
-async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal, transform?: (raw: string) => string): Promise<boolean> {
+async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal, transform?: (raw: string) => string): Promise<string | null> {
   journal.checkWritable();
-  if (!(await pathExists(source)) || (await pathExists(target))) return false;
+  if (!(await pathExists(source)) || (await pathExists(target))) return null;
   const stage = journal.nextStage();
   journal.checkWritable();
   try {
     await fs.promises.copyFile(source, stage, fs.constants.COPYFILE_EXCL);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
     throw error;
   }
   await flushFile(stage, journal, transform);
@@ -223,12 +224,12 @@ async function copyFileIfAbsent(source: string, target: string, journal: CopyJou
   journal.checkWritable();
   try {
     await fs.promises.link(stage, target);
-    return true;
+    return stage;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code ?? '';
-    if (code === 'EEXIST') return false;
+    if (code === 'EEXIST') return null;
     if (!HARD_LINK_UNSUPPORTED.includes(code)) throw error;
-    return copyExclusively(stage, target, journal);
+    return await copyExclusively(stage, target, journal) ? stage : null;
   }
 }
 
@@ -275,7 +276,15 @@ type WorkspaceCopy = {
   excluded: string[];
   linkedCheckouts: string[];
   uncopiedFiles: string[];
+  projectAutomationFiles: Array<{ source: string; target: string; staged: string }>;
 };
+
+function isProjectAutomationFile(file: string): boolean {
+  const [directory, folder, name] = PROJECT_AUTOMATION_REL_SEGMENTS;
+  const parent = path.dirname(file);
+  return path.basename(file) === name && path.basename(parent) === folder &&
+    [directory, '.xdmaker'].includes(path.basename(path.dirname(parent)));
+}
 
 async function readGitText(file: string): Promise<string | null> {
   const stat = await fs.promises.lstat(file, { bigint: true });
@@ -285,12 +294,44 @@ async function readGitText(file: string): Promise<string | null> {
 
 type GitBinding = { kind: 'absent' | 'directory' | 'external' } | { kind: 'pointer'; text: string };
 
+async function hasExternalGitAlternates(metadata: string): Promise<boolean> {
+  const objects = path.join(metadata, 'objects');
+  const info = path.join(objects, 'info');
+  const alternates = path.join(info, 'alternates');
+  if (await pathExists(objects) && !(await fs.promises.lstat(objects)).isDirectory()) return true;
+  if (!await pathExists(alternates)) return false;
+  if (!(await fs.promises.lstat(info)).isDirectory()) return true;
+  const raw = await readGitText(alternates);
+  if (raw === null) return true;
+  for (const entry of raw.split(/\r?\n/)) {
+    if (!entry || entry.startsWith('#')) continue;
+    if (!plainRelativeGitPath(entry)) return true;
+    const alternate = path.resolve(objects, entry);
+    const relative = path.relative(objects, alternate);
+    const segments = relative.split(path.sep);
+    if (!relative || path.isAbsolute(relative) || segments[0] === '..' ||
+        segments.some((segment) => isManagedWorktreeDirectoryName(segment) || isSkippedEntry(segment, true))) return true;
+    let directory = objects;
+    try {
+      for (const segment of segments) {
+        directory = path.join(directory, segment);
+        if (!(await fs.promises.lstat(directory)).isDirectory()) return true;
+      }
+      if (await pathExists(path.join(alternate, 'info', 'alternates'))) return true;
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return true;
+      throw error;
+    }
+  }
+  return false;
+}
+
 async function inspectGitBinding(directory: string): Promise<GitBinding> {
   const file = path.join(directory, '.git');
   try {
     if (!(await fs.promises.lstat(directory, { bigint: true })).isDirectory()) return { kind: 'absent' };
     if ((await fs.promises.lstat(file, { bigint: true })).isDirectory()) {
-      if (await pathExists(path.join(file, 'commondir'))) return { kind: 'external' };
+      if (await pathExists(path.join(file, 'commondir')) || await hasExternalGitAlternates(file)) return { kind: 'external' };
       const config = path.join(file, 'config');
       if (!await pathExists(config)) return { kind: 'directory' };
       const text = await readGitText(config);
@@ -349,9 +390,10 @@ async function isSelfContainedSubmodule(source: string, pointer: string, workspa
       directory = path.join(directory, segment);
       if (!(await fs.promises.lstat(directory, { bigint: true })).isDirectory()) return false;
     }
-    for (const name of ['commondir', 'gitdir', 'config.worktree', 'objects/info/alternates', 'worktrees']) {
+    for (const name of ['commondir', 'gitdir', 'config.worktree', 'worktrees']) {
       if (await pathExists(path.join(metadata, name))) return false;
     }
+    if (await hasExternalGitAlternates(metadata)) return false;
     for (const name of ['objects', 'refs']) {
       if (!(await fs.promises.lstat(path.join(metadata, name), { bigint: true })).isDirectory()) return false;
     }
@@ -380,6 +422,7 @@ async function copyDirectoryIfPresent(
   inGitMetadata = false,
 ): Promise<void> {
   let pointer: string | undefined;
+  const entries = inGitMetadata ? directoryEntries(source) : undefined;
   if (workspace) {
     if (!inGitMetadata) {
       const binding = await inspectGitBinding(source);
@@ -391,6 +434,11 @@ async function copyDirectoryIfPresent(
         return;
       }
       if (binding.kind === 'pointer') pointer = binding.text;
+    } else if (entries?.some((entry) => entry.name === 'objects') &&
+        await hasExternalGitAlternates(source)) {
+      if (path.basename(source) === '.git') throw new Error('Git object dependency changed before guest adoption');
+      workspace.excluded.push(source);
+      return;
     }
     if (!(await ensureCopyDirectory(target, journal))) {
       workspace.excluded.push(source);
@@ -398,7 +446,7 @@ async function copyDirectoryIfPresent(
     }
   }
   const atGitRoot = inGitMetadata && path.basename(source) === '.git';
-  for (const entry of directoryEntries(source)) {
+  for (const entry of entries ?? directoryEntries(source)) {
     const from = path.join(source, entry.name);
     if (workspace && atGitRoot && (entry.name === 'worktrees' || entry.name === 'commondir')) {
       workspace.excluded.push(from);
@@ -432,9 +480,22 @@ async function copyDirectoryIfPresent(
           if (!isPortableDirectoryGitConfig(raw, source)) throw new Error('Git directory binding changed before guest adoption');
           return raw;
         });
+      } else if (inGitMetadata && entry.name === 'alternates' && path.basename(source) === 'info' &&
+          path.basename(path.dirname(source)) === 'objects') {
+        const original = await readGitText(from);
+        if (original === null || await hasExternalGitAlternates(path.resolve(source, '../..'))) {
+          throw new Error('Git object dependency changed before guest adoption');
+        }
+        await copyFileIfAbsent(from, to, journal, (raw) => {
+          if (raw !== original) throw new Error('Git object dependency changed before guest adoption');
+          return raw;
+        });
       } else {
-        const copied = await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
-        if (!copied) workspace?.uncopiedFiles.push(from);
+        const staged = await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
+        if (!staged) workspace?.uncopiedFiles.push(from);
+        else if (workspace && !inGitMetadata && isProjectAutomationFile(from)) {
+          workspace.projectAutomationFiles.push({ source: from, target: to, staged });
+        }
       }
     } else {
       workspace?.excluded.push(from);
@@ -564,12 +625,14 @@ export async function copyGuestOwnerFiles(
             const excluded: string[] = [];
             const linkedCheckouts: string[] = [];
             const uncopiedFiles: string[] = [];
+            const projectAutomationFiles: WorkspaceCopy['projectAutomationFiles'] = [];
             await copyDirectoryIfPresent(source, target, journal, {
               sourceRoot: source, freshTarget: !(await pathExists(target)), deferredMetadata, excluded, linkedCheckouts,
-              uncopiedFiles,
+              uncopiedFiles, projectAutomationFiles,
             });
             workspaces.push({ source, target, excluded, linkedCheckouts,
               ...(uncopiedFiles.length ? { uncopiedFiles } : {}),
+              ...(projectAutomationFiles.length ? { projectAutomationFiles } : {}),
             });
           } else if (entry.isFile()) await copyFileIfAbsent(source, target, journal);
         }

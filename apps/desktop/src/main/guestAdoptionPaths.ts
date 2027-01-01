@@ -15,6 +15,7 @@ export interface GuestAdoptionWorkspace {
   readonly excluded?: readonly string[];
   readonly linkedCheckouts?: readonly string[];
   readonly uncopiedFiles?: readonly string[];
+  readonly projectAutomationFiles?: ReadonlyArray<{ source: string; target: string; staged: string }>;
 }
 
 function matchesRoot(key: string | null, root: string): boolean {

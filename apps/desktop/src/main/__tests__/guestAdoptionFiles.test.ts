@@ -116,11 +116,21 @@ describe('guest adoption files', () => {
     const index = (dir: string) => run(dir, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
     expect(physicalPath(index(copied))).toBe(path.join(copiedMetadata, 'index'));
     expect(run(path.join(source, 'component'), 'ls-files')).toBe('');
+    const originalWorktree = run(path.join(source, 'component'), 'config', '--get', 'core.worktree');
     run(path.join(source, 'component'), 'config', 'core.worktree', path.join(source, 'component'));
     const unsafe = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-b', selection);
     const unsafeCopy = ownerScopedPath(userData, 'owner-b', 'bots', 'buddy', 'workspace', 'component');
     expect(fs.existsSync(unsafeCopy)).toBe(false);
     expect(guestAdoptionPathMapper(unsafe)(path.join(source, 'component'))).toBe(path.join(source, 'component'));
+    run(path.join(source, 'component'), 'config', 'core.worktree', originalWorktree);
+    const alternates = path.join(source, '.git', 'modules', 'component', 'objects', 'info', 'alternates');
+    write(alternates, path.join(moduleSource, '.git', 'objects').split(path.sep).join('/') + '\n');
+    const borrowed = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-c', selection);
+    const borrowedCopy = ownerScopedPath(userData, 'owner-c', 'bots', 'buddy', 'workspace');
+    expect(fs.existsSync(path.join(borrowedCopy, 'component'))).toBe(false);
+    expect(fs.existsSync(path.join(borrowedCopy, '.git', 'modules', 'component'))).toBe(false);
+    expect(guestAdoptionPathMapper(borrowed)(path.join(source, 'component'))).toBe(path.join(source, 'component'));
+    expect(fs.existsSync(alternates)).toBe(true);
   });
 
   it('excludes directory-form Git bindings that would still point to the guest workspace', async () => {
@@ -200,6 +210,49 @@ describe('guest adoption files', () => {
       expect(run(copied, 'ls-files')).toBe('project.lock');
       expect(fs.existsSync(path.join(original, '.git', 'index'))).toBe(false);
     }
+  });
+
+  it('excludes directory-form repositories that borrow objects outside their checkout', async () => {
+    const userData = root();
+    const run = fixtureGit(userData);
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'buddy');
+    const target = ownerScopedPath(userData, 'owner-a', 'bots', 'buddy');
+    const donor = path.join(guest, 'donor');
+    fs.mkdirSync(donor, { recursive: true });
+    run(donor, 'init', '-q');
+    run(donor, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '-q', '--allow-empty', '-m', 'fixture');
+    const cases = ['absolute', 'relative', 'missing', 'multiple'];
+    for (const name of cases) {
+      const checkout = path.join(guest, name);
+      run(guest, 'clone', '-q', '--shared', donor, checkout);
+      const objects = path.join(checkout, '.git', 'objects');
+      const alternates = path.join(objects, 'info', 'alternates');
+      const absolute = path.join(donor, '.git', 'objects').split(path.sep).join('/');
+      if (name === 'relative') write(alternates, path.relative(objects, absolute).split(path.sep).join('/') + '\n');
+      if (name === 'missing') write(alternates, '../missing-objects\n');
+      if (name === 'multiple') write(alternates, absolute + '\n../missing-objects\n');
+      if (name !== 'missing') expect(run(checkout, 'cat-file', '-t', 'HEAD')).toBe('commit');
+    }
+    const original = cases.map((name) => fs.readFileSync(path.join(guest, name, '.git', 'objects', 'info', 'alternates')));
+    const internal = path.join(guest, 'internal');
+    run(guest, 'clone', '-q', '--shared', donor, internal);
+    const internalObjects = path.join(internal, '.git', 'objects');
+    fs.cpSync(path.join(donor, '.git', 'objects'), path.join(internalObjects, 'contained'), { recursive: true });
+    write(path.join(internalObjects, 'info', 'alternates'), 'contained\n');
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: true, memory: false, partners: true,
+    });
+    const map = guestAdoptionPathMapper(workspaces);
+    for (const [index, name] of cases.entries()) {
+      const checkout = path.join(guest, name);
+      expect(fs.existsSync(path.join(target, name))).toBe(false);
+      expect(map(checkout)).toBe(checkout);
+      expect(fs.readFileSync(path.join(checkout, '.git', 'objects', 'info', 'alternates'))).toEqual(original[index]);
+    }
+    expect(run(path.join(target, 'donor'), 'cat-file', '-t', 'HEAD')).toBe('commit');
+    expect(map(internal)).toBe(path.join(target, 'internal'));
+    expect(run(path.join(target, 'internal'), 'cat-file', '-t', 'HEAD')).toBe('commit');
   });
 
   it('copies matching legacy and active generated memory into readable scopes without mixing collisions', async () => {

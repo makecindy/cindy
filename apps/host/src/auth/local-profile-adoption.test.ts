@@ -224,6 +224,70 @@ for (const kind of ['copied', 'excluded', 'partners omitted', 'target collision'
   });
 }
 
+for (const scope of ['copied', 'legacy', 'existing target', 'retained row', 'pruned row'] as const) {
+  test(`guest adoption preserves project hook approval boundaries: ${scope}`, async (t) => {
+    const profileDir = makeTempDir(t, 'cindy-host-adoption-project-hook-');
+    const { localDbPath } = seedLocalProfileData(profileDir);
+    const ownerId = 'cloud-owner-project-hook';
+    const parts = ['bots', 'bot-local-1', 'workspace'];
+    const guest = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, ...parts);
+    const owner = ownerScopedPath(profileDir, ownerId, ...parts);
+    const script = path.join(guest, 'check.cjs');
+    fs.mkdirSync(guest, { recursive: true });
+    fs.writeFileSync(script, 'source script fixture');
+    const command = `node ${shellQuotePath(script)}`;
+    const config = JSON.stringify({ version: 1, schedules: [{
+      id: 'project-hook', name: 'Fixture', prompt: 'Fixture', cronExpr: '0 9 * * *', preRunHook: { command },
+    }] });
+    const configPath = path.join(guest, scope === 'legacy' ? '.xdmaker' : '.cindy', 'automations', 'schedules.json');
+    const existingPath = path.join(owner, '.cindy', 'automations', 'schedules.json');
+    if (!scope.endsWith('row')) {
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fs.writeFileSync(configPath, config);
+    }
+    if (scope === 'existing target') {
+      fs.mkdirSync(path.dirname(existingPath), { recursive: true });
+      fs.writeFileSync(existingPath, '{"version":1,"schedules":[]}');
+    }
+    const source = createBetterSqliteDatabase(localDbPath);
+    source.exec(`
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY);
+      INSERT INTO bot_profiles VALUES ('bot-local-1');
+      CREATE TABLE schedules (id TEXT PRIMARY KEY, source TEXT, working_dir TEXT, pre_run_hook_command TEXT);
+    `);
+    if (scope.endsWith('row')) source.prepare("INSERT INTO schedules VALUES ('project-hook', 'project', ?, ?)").run(guest, command);
+    source.close();
+    const original = fs.readFileSync(localDbPath);
+    const targetDb = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
+    const empty = createBetterSqliteDatabase(targetDb);
+    empty.exec("CREATE TABLE fixture_only (marker TEXT); INSERT INTO fixture_only VALUES ('empty target')");
+    empty.close();
+    const saved = fs.readFileSync(targetDb);
+    const { coordinator, setState } = makeCoordinator(profileDir, ownerId);
+    setState('awaiting');
+    const selection = { ...ALL_TRUE_SELECTION, schedules: scope === 'retained row' };
+    const result = await coordinator.ensureReadyForClient(ownerId, { accept: true, selection });
+    if (scope === 'existing target' || scope === 'pruned row') {
+      assert.equal(result.ready, true);
+      if (scope === 'existing target') assert.equal(fs.readFileSync(existingPath, 'utf8'), '{"version":1,"schedules":[]}');
+    } else {
+      assert.ok(!result.ready && 'guestAdoption' in result && result.guestAdoption.reselection);
+      assert.deepEqual(fs.readFileSync(targetDb), saved);
+      assert.equal(fs.existsSync(localMarkerPath(profileDir)), false);
+      assert.equal(fs.existsSync(owner), false);
+      const retry = await coordinator.ensureReadyForClient(ownerId, {
+        accept: true, selection: { ...selection, schedules: false, partners: false },
+      });
+      assert.equal(retry.ready, true);
+      assert.deepEqual(readSessions(targetDb), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
+      assert.equal(fs.existsSync(owner), false);
+    }
+    assert.equal(fs.readFileSync(script, 'utf8'), 'source script fixture');
+    if (!scope.endsWith('row')) assert.equal(fs.readFileSync(configPath, 'utf8'), config);
+    assert.deepEqual(fs.readFileSync(localDbPath), original);
+  });
+}
+
 for (const scope of ['guest-private', 'shared', 'shared-missing'] as const) {
   test(`guest adoption checks the effective path of a relative pre-run script in ${scope}`, async (t) => {
     const profileDir = makeTempDir(t, 'cindy-host-adoption-relative-hook-');
