@@ -38,6 +38,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
   const status = sharedTaskConnection?.status ?? primaryStatus;
   const knownShares = useRef(new Set<string>());
   const [owned, setOwned] = useState<{ owner: ReturnType<typeof getMobileAuthOwner>; tasks: SharedTaskListItem[] } | null>(null);
+  useEffect(() => onSharedTaskListRefresh(() => { void api.retryHost?.(); }), [api]);
   useEffect(() => {
     if (!isAuthenticated || status !== 'online' || sharedTaskAvailable !== true) {
       setOwned(null);

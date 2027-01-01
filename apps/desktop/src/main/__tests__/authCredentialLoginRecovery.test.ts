@@ -102,6 +102,7 @@ function setup({
   const compiled = transpileModule(
     `
     let loginFlowState = initialError ? { step: 'error', code: 'NETWORK_ERROR' } : previous;
+    let loginLeave, loginPreviewRevision = 0;
     let loginFlowEpoch = 1;
     const AUTH_REGION = 'global', activeAuthRealm = 'global';
     let pendingAuthRealm = null;
@@ -202,7 +203,7 @@ describe('credential failure during fresh sign-in', () => {
     );
     const compiled = transpileModule(
       `
-      let loginFlowState = null, loginFlowEpoch = 1, accessToken = null;
+      let loginFlowState = null, loginFlowEpoch = 1, loginPreviewRevision = 0, accessToken = null;
       const credentialStoreHealth = { unavailable: false };
       ${getSource.replace('export async function', 'async function')}
       return { get: getLoginState, newFlow: () => { loginFlowState = null; loginFlowEpoch++; } };

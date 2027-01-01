@@ -12,6 +12,7 @@ export interface WindowGeometry {
   regions: ReservedRegion[];
   reservedRegionsSupported: boolean;
   keyboardOverlap?: number;
+  systemGestureLeft?: number;
   windowControls?: LayoutRect;
 }
 
