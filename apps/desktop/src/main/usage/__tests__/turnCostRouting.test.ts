@@ -666,4 +666,74 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
       billingSource: 'subscription',
     });
   });
+
+  it('tries the selected Auto user-override quote before accepting SDK fallback', () => {
+    const autoOverride: ModelPriceQuote = {
+      ...quote('auto', 4, 20),
+      providerId: 'anthropic',
+      source: 'user-override',
+      approximate: true,
+    };
+    const fastSegment = {
+      id: 'claude:1:__main__',
+      model: 'gpt-5.5',
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+      priceVariant: 'fast' as const,
+      complete: true,
+    };
+    const unpricedFast = resolveClaudeTurnCostSinks(
+      [delta({ model: 'auto', inputTokensDelta: 1_000_000, costUsdDelta: 3 })],
+      { anthropic: { auto: autoOverride } },
+      {
+        providerId: 'anthropic',
+        billingRoute: 'provider-api',
+        accessKind: 'api',
+        region: 'global',
+        selectedModel: 'auto',
+      },
+      [fastSegment],
+      true,
+    );
+    const pricedStandard = resolveClaudeTurnCostSinks(
+      [delta({ model: 'auto', inputTokensDelta: 1_000_000, costUsdDelta: 3 })],
+      {
+        anthropic: {
+          auto: autoOverride,
+          'gpt-5.5': {
+            ...quote('gpt-5.5', 2, 10),
+            providerId: 'anthropic',
+            source: 'provider-reference',
+            approximate: true,
+          },
+        },
+      },
+      {
+        providerId: 'anthropic',
+        billingRoute: 'provider-api',
+        accessKind: 'api',
+        region: 'global',
+        selectedModel: 'auto',
+      },
+      [{ ...fastSegment, priceVariant: 'standard' as const }],
+      true,
+    );
+
+    expect(unpricedFast.turnMoney).toBeNull();
+    expect(unpricedFast.perModel[0]).toMatchObject({
+      model: 'auto',
+      pricingModel: 'gpt-5.5',
+      money: null,
+      source: 'reference',
+    });
+    expect(pricedStandard.turnMoney).toBeNull();
+    expect(pricedStandard.perModel[0]).toMatchObject({
+      model: 'auto',
+      pricingModel: 'gpt-5.5',
+      money: { amount: 4, currency: 'USD', kind: 'value-estimate' },
+      source: 'reference',
+    });
+  });
 });

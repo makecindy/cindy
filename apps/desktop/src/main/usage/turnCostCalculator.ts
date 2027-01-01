@@ -635,15 +635,31 @@ export function resolveTurnCost(args: {
     context.opaqueModelIds?.some((id) => normalizeModelIdForPricing(id) === candidate) === true;
   const isSelectedOpaque = context.opaqueModelId === true || isOpaqueId(selectedModel);
   const isOpaqueModel = isSelectedOpaque || isOpaqueId(model) || isOpaqueId(pricingModel);
-  const providerQuoteModel = isSelectedOpaque && selectedModel ? selectedModel : pricingModel;
-  const providerQuote =
+  const primaryProviderQuoteModel = isSelectedOpaque && selectedModel ? selectedModel : pricingModel;
+  const primaryProviderQuote =
     context.billingRoute === 'provider-api'
-      ? getModelPriceQuote(pricing, context.providerId, providerQuoteModel, agent)
+      ? getModelPriceQuote(pricing, context.providerId, primaryProviderQuoteModel, agent)
       : undefined;
+  const fallbackProviderQuote =
+    !(isSelectedOpaque && selectedModel) &&
+    context.billingRoute === 'provider-api' &&
+    pricingModel !== model &&
+    primaryProviderQuote?.source !== 'user-override'
+      ? getModelPriceQuote(pricing, context.providerId, model, agent)
+      : undefined;
+  const useFallbackProviderQuote =
+    fallbackProviderQuote !== undefined &&
+    (!primaryProviderQuote || fallbackProviderQuote.source === 'user-override');
+  const providerQuoteModel = useFallbackProviderQuote ? model : primaryProviderQuoteModel;
+  const providerQuote = useFallbackProviderQuote ? fallbackProviderQuote : primaryProviderQuote;
   const undatedRouteModel = providerQuoteModel.replace(/-\d{8}$/, '');
   const officialOverride =
     context.officialAnthropicModels?.[providerQuoteModel] ??
     context.officialAnthropicModels?.[undatedRouteModel] ??
+    (providerQuoteModel !== pricingModel
+      ? context.officialAnthropicModels?.[pricingModel] ??
+        context.officialAnthropicModels?.[pricingModel.replace(/-\d{8}$/, '')]
+      : undefined) ??
     context.officialAnthropicModels?.[rawModel.trim()];
   const isOfficialAnthropic =
     officialOverride !== undefined
