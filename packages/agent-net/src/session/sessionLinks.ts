@@ -10,7 +10,7 @@ import {
 } from '@cindy/device-link';
 import { EXPIRED_BEFORE_DELIVERY, SessionError, newSessionRequestId, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionResult } from './peer.js';
 import type { SessionLane } from './lanes.js';
-import { ReturnTrafficSummary, returnTrafficKind, type ReturnTrafficKind } from './returnTraffic.js';
+import { ReturnTrafficSummary, returnTrafficKind, type ReturnTrafficSample } from './returnTraffic.js';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinkMergedMethod, type PeerLinkRoutedMethod, type PeerLinks } from './peerLinks.js';
 
 type PushOwnerStamp = NonNullable<PushPayload['ownerStamp']>;
@@ -767,15 +767,12 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const budget = roughBudget();
     const approxBytes = roughBytes(payload, budget);
     if (approxBytes > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'invoke result too large for an Agent-Net session message');
-    if (session.bufferedAmount > SEND_BACKLOG_LIMIT_BYTES) throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
-    const peer = this.peers.get(dst);
-    this.countReturn(dst, peer?.requests.get(requestId), returnTrafficKind(payload), approxBytes, budget.nodes < 0, session.bufferedAmount, requestId);
-    try {
-      session.respond(requestId, { ok: true, result: payload });
-    } catch (error) {
-      this.returnTraffic?.unsent(dst, requestId);
-      throw error;
-    }
+    const peer = this.peers.get(dst), channel = peer?.requests.get(requestId);
+    const waitingBytes = this.admitReturn(session, dst, channel);
+    session.respond(requestId, { ok: true, result: payload });
+    this.countReturn(dst, () => ({
+      channel, kind: returnTrafficKind(payload), approxBytes, sizeTruncated: budget.nodes < 0, waitingBytes, bufferedBytes: session.bufferedAmount, requestId,
+    }));
     peer?.requests.delete(requestId);
     if (peer) peer.sentAt = performance.now();
   }
@@ -798,18 +795,27 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const budget = roughBudget();
     const approxBytes = roughBytes(push, budget);
     if (approxBytes > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'push too large for an Agent-Net session message');
-    if (session.bufferedAmount > SEND_BACKLOG_LIMIT_BYTES) throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
-    const bufferedBytes = session.bufferedAmount;
+    const waitingBytes = this.admitReturn(session, dst, channel);
     session.push(channel, push);
-    this.countReturn(dst, channel, 'push', approxBytes, budget.nodes < 0, bufferedBytes);
+    this.countReturn(dst, () => ({
+      channel, kind: 'push', approxBytes, sizeTruncated: budget.nodes < 0, waitingBytes, bufferedBytes: session.bufferedAmount,
+    }));
     if (peer) peer.sentAt = performance.now();
   }
 
-  private countReturn(
-    dst: string, channel: string | undefined, kind: ReturnTrafficKind,
-    approxBytes: number, sizeTruncated: boolean, bufferedBytes: number, requestId?: string,
-  ): void {
-    this.returnTraffic?.record({ dst, path: this.options.path?.(dst), channel, kind, approxBytes, sizeTruncated, bufferedBytes, requestId });
+  private admitReturn(session: SessionHandle, dst: string, channel: string | undefined): number {
+    const waitingBytes = session.bufferedAmount;
+    if (waitingBytes > SEND_BACKLOG_LIMIT_BYTES) {
+      this.countReturn(dst, () => ({ channel, kind: 'refused', approxBytes: 0, sizeTruncated: false, waitingBytes, bufferedBytes: waitingBytes }));
+      throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
+    }
+    return waitingBytes;
+  }
+
+  private countReturn(dst: string, sample: () => Omit<ReturnTrafficSample, 'dst' | 'path'>): void {
+    if (!this.returnTraffic || this.stopped) return;
+    try { this.returnTraffic.record({ ...sample(), dst, path: this.options.path?.(dst) }); }
+    catch { }
   }
 
   onFrame(cb: FrameHandler): () => void { this.frameHandlers.add(cb); return () => this.frameHandlers.delete(cb); }
