@@ -273,7 +273,6 @@ function hasReliableFileIdentity(stat) {
   return Boolean(
     stat &&
       typeof stat.dev === "bigint" &&
-      stat.dev !== 0n &&
       typeof stat.ino === "bigint" &&
       stat.ino !== 0n,
   );

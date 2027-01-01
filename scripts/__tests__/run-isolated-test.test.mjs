@@ -1104,6 +1104,54 @@ test("CLI tolerates zero-inode filesystems while still blocking host directories
     );
     assert.equal(markerOverwriteRun.status, EXIT_ISOLATION_STOP);
     assert.match(markerOverwriteRun.stderr, /--receipt cannot overwrite sandbox marker/);
+
+    if (process.platform !== "win32") {
+      const zeroDevPreloadPath = path.join(root, "zero-dev-preload.mjs");
+      fs.writeFileSync(
+        zeroDevPreloadPath,
+        [
+          "import fs from 'node:fs';",
+          "const zeroDev = (st) => {",
+          "  if (st && typeof st.dev === 'bigint') Object.defineProperty(st, 'dev', { value: 0n, configurable: true });",
+          "  return st;",
+          "};",
+          "for (const name of ['statSync', 'lstatSync', 'fstatSync']) {",
+          "  const orig = fs[name];",
+          "  fs[name] = function wrapped(...args) { return zeroDev(orig.apply(this, args)); };",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      const zeroDevUrl = pathToFileURL(zeroDevPreloadPath).href;
+      const hardlinkBox = makeOwnedSandbox("cindy-iso-zero-dev-");
+      const hardlinkReceipt = path.join(root, "zero-dev-hardlink.json");
+      try {
+        fs.linkSync(path.join(hardlinkBox, SANDBOX_MARKER_FILENAME), hardlinkReceipt);
+        const zeroDevHardlinkRun = spawnSync(
+          process.execPath,
+          [
+            "--import",
+            zeroDevUrl,
+            RUNNER_PATH,
+            "--sandbox",
+            hardlinkBox,
+            "--cleanup",
+            "slim",
+            "--receipt",
+            hardlinkReceipt,
+            "--",
+            process.execPath,
+            "-e",
+            "process.exit(0)",
+          ],
+          { env, encoding: "utf8" },
+        );
+        assert.equal(zeroDevHardlinkRun.status, EXIT_ISOLATION_STOP);
+        assert.match(zeroDevHardlinkRun.stderr, /--receipt cannot overwrite sandbox marker/);
+      } finally {
+        fs.rmSync(hardlinkBox, { recursive: true, force: true });
+      }
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
