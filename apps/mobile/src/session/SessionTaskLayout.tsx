@@ -5,6 +5,9 @@ import { usePendingOpenArrival } from './pendingOpen';
 import type { Href } from 'expo-router';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { useAuth } from '@/auth/AuthContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import {
@@ -87,6 +90,18 @@ export function SessionTaskLayout({ children }: {
   const listedSession = useRemoteSessionLinkTarget(sessionId);
   const explicitlyLinked = useRemoteSessionDetail(linkedDeviceId ?? '', sessionId);
   const pageLink = explicitlyLinked?.source === 'plugin-page' || listedSession?.source === 'plugin-page';
+  const { user, accountGeneration } = useAuth();
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection();
+  const { getPresenceAvailability } = useDeviceLinkActions();
+  const cachedHome = pageLink
+    || readRouteParam(params.resourceThreadRootSessionId)
+    || readRouteParam(params.resourceThreadRootClientId)
+    || readRouteParam(params.resourceHistorySessionId) === sessionId
+    || readRouteParam(params.focusClientId)
+    ? null
+    : remoteSessionStore.getCompanionHomeTarget?.(
+        sessionId, currentBotId, `${user?.id ?? ''}:${accountGeneration}`, { status, connectionEpoch, getPresenceAvailability },
+      ) ?? null;
   const deviceId = ((pageLink ? linkedDeviceId : undefined) ?? resolveSessionLinkDeviceId({
     listedDeviceId: listedSession?.canonicalDeviceId ?? listedSession?.deviceLinkDeviceId,
     listedPhysicalDeviceId: listedSession?.deviceLinkDeviceId,
@@ -99,17 +114,7 @@ export function SessionTaskLayout({ children }: {
       || readRouteParam(params.resourceThreadRootClientId)
       || readRouteParam(params.focusClientId),
     ),
-    companionHomeDeviceId: (
-      readRouteParam(params.resourceThreadRootSessionId)
-      || readRouteParam(params.resourceThreadRootClientId)
-      || readRouteParam(params.resourceHistorySessionId) === sessionId
-      || readRouteParam(params.focusClientId)
-    )
-      ? null
-      : remoteSessionStore.getCompanionHomeDeviceId?.(
-          sessionId,
-          readRouteParam(params.resourceKind) === 'bot' ? readRouteParam(params.resourceId) : undefined,
-        ),
+    companionHomeDeviceId: cachedHome?.deviceId,
     currentDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
   })) ?? '';
   const session = useRemoteSessionDetail(deviceId, sessionId);
@@ -167,12 +172,7 @@ export function SessionTaskLayout({ children }: {
     if (peekRemoteResourceSnapshot(authOwner.accountId)) return;
     void readRemoteResourceSnapshot(authOwner.accountId).catch(() => undefined);
   }, [authOwner.accountId, canResolveHome]);
-  const companionHomeTarget = canResolveHome
-    ? (remoteSessionStore.getCompanionHomeTarget?.(
-        sessionId,
-        routeResourceKind === 'bot' ? routeResourceId : undefined,
-      ) ?? null)
-    : null;
+  const companionHomeTarget = canResolveHome ? cachedHome : null;
   const companionLookupScope = companionHomeTarget
     ? JSON.stringify([authOwner.generation, sessionId, companionHomeTarget.deviceId, companionHomeTarget.botId])
     : null;

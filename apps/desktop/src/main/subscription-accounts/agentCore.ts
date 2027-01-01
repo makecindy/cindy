@@ -21,7 +21,7 @@ import type { ProviderGroupBinding } from '../provider-group/bindings.js';
 import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
 import { readModelGroupReserveForDispatch } from '../model-groups/sessionBindings.js';
 import { assertOpenAiDefaultAvailable, watchOpenAiPause } from './openAiPause.js';
-import { codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged } from './accountServiceError.js';
+import { currentCodexAccountReadRetryIdentity, codexAccountReadRetryIdentityChanged } from './accountServiceError.js';
 import { assertCodexSourceReselectionCurrent, finishCodexSourceReselection, readCodexSourceReselection } from './codexSourceReselection.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
 import { isSubscriptionProvider, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
@@ -683,7 +683,8 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
         };
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
-          const retryIdentity = codexAccountReadRetryAttempt.getStore()?.identity;
+          const retryIdentity = currentCodexAccountReadRetryIdentity({ agentKind: target.kind,
+            providerId: options.providerId?.trim() || null, remoteHostId: options.remoteHostId, deviceHosted: !!options.deviceHosted });
           const startLegacy = async () => {
             if (retryIdentity) throw new AgentStartupStoppedError(codexAccountReadRetryIdentityChanged());
             const owner = activeOwnerScopeKey();

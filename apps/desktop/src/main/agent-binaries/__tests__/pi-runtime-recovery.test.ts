@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { ScriptTarget, transpileModule } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { Maker, createConsoleLogger, type BaseAgent } from '@cindy/maker-core';
 
@@ -5,7 +7,162 @@ import {
   createPiRuntimeRecovery,
   prepareOptionalPiRuntime,
   PI_RUNTIME_RECOVERY_RETRY_DELAYS_MS,
+  type PiRuntimeRecovery,
 } from '../pi-runtime-recovery.js';
+import { createHeldRequests, loadHostConnectivity } from '../../maker-ipc/__tests__/hostConnectivityHarness.js';
+import type { PrepareResult } from '../types.js';
+
+function createDesktopPiRecovery(outboundFetch: () => Promise<{ status: number }>, reportedOnline = false) {
+  const source = readFileSync(new URL('../../bootstrap-electron.ts', import.meta.url), 'utf8');
+  const marker = 'createPiRecovery: () => createPiRuntimeRecovery(';
+  const start = source.indexOf(marker);
+  const end = source.indexOf('startBackgroundUpdates:', start);
+  if (start < 0 || end < 0) throw new Error('Missing Pi recovery wiring');
+  const body = transpileModule('return ({' + source.slice(start, end) + '}).createPiRecovery();', {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText;
+  const net = { isOnline: () => reportedOnline };
+  const prepare = vi.fn(async (): Promise<PrepareResult> => ({ ready: true, path: '/managed/pi', downloaded: true }));
+  const register = vi.fn(() => true);
+  const ports = {
+    createPiRuntimeRecovery, net,
+    checkHostOutboundConnectivity: loadHostConnectivity({ net, outboundFetch }).check,
+    binaryPrepare: prepare, registerPiAgentIfAvailable: register,
+    PI_AGENT_INSTALL_STARTUP_DEADLINE_MS: 60_000,
+    console: { info: vi.fn(), warn: vi.fn() },
+  };
+  const recovery = new Function(...Object.keys(ports), body)(...Object.values(ports)) as PiRuntimeRecovery;
+  return { recovery, prepare, register };
+}
+
+describe('desktop Pi recovery while the system reports offline', () => {
+  it('repairs Pi on the first scheduled retry when the network actually works', async () => {
+    vi.useFakeTimers();
+    const outboundFetch = vi.fn(async () => ({ status: 200 }));
+    const { recovery, prepare, register } = createDesktopPiRecovery(outboundFetch);
+    try {
+      recovery.markUnavailable('manifest_failed');
+      await vi.advanceTimersByTimeAsync(PI_RUNTIME_RECOVERY_RETRY_DELAYS_MS[0]);
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(register).toHaveBeenCalledOnce();
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      expect(recovery.isDisabled()).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      recovery.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('only checks the network on the existing backoff during a real outage, then repairs Pi once', async () => {
+    vi.useFakeTimers();
+    let reachable = false;
+    const outboundFetch = vi.fn(async () => {
+      if (!reachable) throw new Error('ENOTFOUND');
+      return { status: 200 };
+    });
+    const { recovery, prepare } = createDesktopPiRecovery(outboundFetch);
+    try {
+      recovery.markUnavailable('manifest_failed');
+      await vi.advanceTimersByTimeAsync(30_000 + 60_000 + 120_000);
+      expect(outboundFetch).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(3_600_000 - 210_000);
+      expect(outboundFetch).toHaveBeenCalledTimes(14);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(outboundFetch).toHaveBeenCalledTimes(15);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      recovery.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not check, prepare or move the next retry when the window is focused repeatedly', async () => {
+    vi.useFakeTimers();
+    const outboundFetch = vi.fn(async () => { throw new Error('ENOTFOUND'); });
+    const { recovery, prepare } = createDesktopPiRecovery(outboundFetch);
+    try {
+      recovery.markUnavailable('manifest_failed');
+      for (let second = 1; second < 30; second += 1) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(recovery.retryNow('window-focus')).resolves.toBe(false);
+      }
+      expect(outboundFetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      await recovery.retryNow('window-focus');
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outboundFetch).toHaveBeenCalledTimes(2);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      recovery.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a focus join the scheduled check and still backs off when it fails', async () => {
+    vi.useFakeTimers();
+    const { requests, outboundFetch } = createHeldRequests();
+    const { recovery, prepare } = createDesktopPiRecovery(outboundFetch);
+    try {
+      recovery.markUnavailable('manifest_failed');
+      await vi.advanceTimersByTimeAsync(30_000);
+      const focused = recovery.retryNow('window-focus');
+      requests[0].reject(new Error('ENOTFOUND'));
+      await expect(focused).resolves.toBe(false);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outboundFetch).toHaveBeenCalledTimes(2);
+      expect(prepare).not.toHaveBeenCalled();
+    } finally {
+      recovery.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['disposed', 'permanently unavailable'] as const)('does not prepare Pi when it becomes %s during the check', async (change) => {
+    vi.useFakeTimers();
+    const { requests, outboundFetch } = createHeldRequests();
+    const { recovery, prepare } = createDesktopPiRecovery(outboundFetch);
+    try {
+      recovery.markUnavailable('manifest_failed');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      const joined = recovery.retryNow('window-focus');
+      if (change === 'disposed') recovery.dispose();
+      else recovery.markUnavailable('asset_missing');
+      requests[0].resolve({ status: 200 });
+      await expect(joined).resolves.toBe(false);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      recovery.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not add a network check when the system reports online', async () => {
+    const outboundFetch = vi.fn(async () => ({ status: 200 }));
+    const { recovery, prepare } = createDesktopPiRecovery(outboundFetch, true);
+    try {
+      recovery.markUnavailable('manifest_failed');
+      await expect(recovery.retryNow('window-focus')).resolves.toBe(true);
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      recovery.dispose();
+    }
+  });
+});
 
 describe('Pi runtime recovery', () => {
   it('retries after the network returns and registers Pi once', async () => {

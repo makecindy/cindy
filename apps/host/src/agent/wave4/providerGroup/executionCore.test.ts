@@ -54,6 +54,7 @@ import { OWNER_DEVICE, SHARE as PEER_SHARE, sharePeers } from '../../../test-sup
 import { outboundPayload } from '../../../test-support/share-guest-outbound-owner.js';
 import { createProviderGroupRebalanceEligibility, type ProviderGroupEligibilitySources } from './ownerLoadCore.js';
 import { createProviderGroupHostRuntime, createProviderGroupWriterSlot } from './hostRuntimeCore.js';
+import { quietFastPolicies } from '../../../test-support/quiet-fast-policies.js';
 
 async function openProfile(ownerId = 'owner-a') {
   const dir = fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), 'pg-execution-'));
@@ -239,7 +240,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
       readAccount: async () => null,
       readCodexRateLimits: async () => null,
     } as unknown as ProviderGroupOwnerServices['usage'],
-    providerConfig: null, codexRuntime: null, confirmations: null, agentGraph: null,
+    providerConfig: null, fastPolicies: quietFastPolicies, confirmations: null, agentGraph: null,
   });
   let owner = services();
   const inputs = createProviderGroupHostInputs({

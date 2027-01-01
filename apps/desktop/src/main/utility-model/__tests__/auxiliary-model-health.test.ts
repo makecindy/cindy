@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const chainState: { source: 'auto' | 'custom' | 'env'; refs: string[] } = { source: 'auto', refs: [] };
+
 vi.mock('../resolveAuxiliaryModelChain.js', () => ({
-  getEffectiveAuxiliaryModelChain: () => ({ source: 'auto', refs: [] }),
+  getEffectiveAuxiliaryModelChain: () => ({ source: chainState.source, refs: [...chainState.refs] }),
 }));
 
 vi.mock('../../appSessionState.js', () => ({
@@ -17,6 +19,8 @@ import {
   getAuxiliaryModelHealthSnapshot,
   isAuxiliaryModelTemporarilyUnavailable,
   recordAuxiliaryModelResult,
+  recoverTestedAuxiliaryRoutes,
+  setAuxiliaryModelHealthBroadcaster,
 } from '../auxiliary-model-health.js';
 import type { UtilityTextResult } from '../../../shared/utilityTextResult.js';
 
@@ -35,7 +39,12 @@ const failed = (reason: 'request_failed' | 'http_error' = 'request_failed'): Uti
 });
 
 describe('auxiliary model health', () => {
-  beforeEach(() => __testing.reset());
+  beforeEach(() => {
+    chainState.source = 'auto';
+    chainState.refs = [];
+    setAuxiliaryModelHealthBroadcaster(undefined);
+    __testing.reset();
+  });
 
   it('warns after three transient failures, isolates after five, and recovers on success', () => {
     expect(isAuxiliaryModelTemporarilyUnavailable('provider', 'model')).toBe(false);
@@ -209,5 +218,114 @@ describe('auxiliary model health', () => {
       }],
     });
     expect(isAuxiliaryModelTemporarilyUnavailable('provider', 'model')).toBe(true);
+  });
+
+  it('clears a monitoring snapshot once ten consecutive successes empty the failure window', () => {
+    const push = vi.fn();
+    setAuxiliaryModelHealthBroadcaster(push);
+    recordAuxiliaryModelResult(failed());
+    recordAuxiliaryModelResult(failed());
+    expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'monitoring', failureCount: 2, attemptCount: 2 });
+    for (let i = 0; i < 9; i++) recordAuxiliaryModelResult(succeeded());
+    expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'monitoring', failureCount: 1, attemptCount: 10 });
+    push.mockClear();
+    recordAuxiliaryModelResult(succeeded());
+    expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+    expect(push).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ providerId: 'provider', model: 'model', removed: true }));
+    recordAuxiliaryModelResult(failed());
+    expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'monitoring', failureCount: 1, attemptCount: 10, failureRate: 0.1 });
+  });
+
+  it('expires a stale monitoring route after thirty minutes once its latest attempt succeeded', () => {
+    vi.useFakeTimers();
+    const push = vi.fn();
+    setAuxiliaryModelHealthBroadcaster(push);
+    try {
+      recordAuxiliaryModelResult(failed());
+      recordAuxiliaryModelResult(succeeded());
+      expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'monitoring', failureCount: 1, attemptCount: 2, failureRate: 0.5 });
+      vi.advanceTimersByTime(29 * 60_000);
+      expect(getAuxiliaryModelHealthSnapshot()).toHaveLength(1);
+      push.mockClear();
+      vi.advanceTimersByTime(60_001);
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      expect(push).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ providerId: 'provider', model: 'model', removed: true }));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('preserves last-ten-attempt breaker history across expired healthy monitoring notices', () => {
+    vi.useFakeTimers();
+    try {
+      for (let pair = 1; pair <= 5; pair++) {
+        recordAuxiliaryModelResult(failed());
+        const snapshot = getAuxiliaryModelHealthSnapshot()[0];
+        if (pair < 3) {
+          expect(snapshot).toMatchObject({ status: 'monitoring', failureCount: pair });
+          recordAuxiliaryModelResult(succeeded());
+          vi.advanceTimersByTime(31 * 60_000);
+          expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+        } else if (pair < 5) {
+          expect(snapshot).toMatchObject({ status: 'warning', failureCount: pair });
+          recordAuxiliaryModelResult(succeeded());
+          vi.advanceTimersByTime(31 * 60_000);
+          expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'warning', failureCount: pair });
+        } else {
+          expect(snapshot).toMatchObject({ status: 'isolated', failureCount: 5 });
+          expect(isAuxiliaryModelTemporarilyUnavailable('provider', 'model')).toBe(true);
+        }
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('ignores skipped model_unavailable candidates on the automatic chain while isolating custom picks', () => {
+    const ref = 'cat:xd:codex:tencent/hy3';
+    const skippedUnavailable = (): UtilityTextResult => ({
+      ok: false,
+      reason: 'no_candidate',
+      attempts: [{
+        providerId: 'xd',
+        model: 'tencent/hy3',
+        transport: 'litellm-chat-completions',
+        status: 'skipped',
+        reason: 'model_unavailable',
+        auxiliaryRef: ref,
+      }],
+    });
+    chainState.source = 'auto';
+    chainState.refs = [ref];
+    recordAuxiliaryModelResult(skippedUnavailable());
+    expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+    expect(isAuxiliaryModelTemporarilyUnavailable('xd', 'tencent/hy3', ref)).toBe(false);
+
+    chainState.source = 'custom';
+    chainState.refs = [ref];
+    recordAuxiliaryModelResult(skippedUnavailable());
+    expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'isolated', reason: 'model_unavailable', model: 'tencent/hy3' });
+    expect(isAuxiliaryModelTemporarilyUnavailable('xd', 'tencent/hy3', ref)).toBe(true);
+  });
+
+  it('clears a monitoring route when retested and saved', () => {
+    const ref = 'cat:xd:codex:qwen/qwen3.8-flash';
+    const push = vi.fn();
+    chainState.source = 'custom';
+    chainState.refs = [ref];
+    setAuxiliaryModelHealthBroadcaster(push);
+    recordAuxiliaryModelResult({
+      ok: false,
+      reason: 'all_candidates_failed',
+      attempts: [{
+        providerId: 'xd',
+        model: 'qwen/qwen3.8-flash',
+        transport: 'litellm-chat-completions',
+        status: 'failed',
+        reason: 'request_failed',
+        auxiliaryRef: ref,
+      }],
+    });
+    expect(getAuxiliaryModelHealthSnapshot()[0]?.status).toBe('monitoring');
+    push.mockClear();
+    recoverTestedAuxiliaryRoutes([ref]);
+    expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+    expect(push).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ auxiliaryRef: ref, removed: true }));
   });
 });

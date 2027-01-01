@@ -92,6 +92,15 @@ describe('neutralizeExternalImports', () => {
 });
 
 describe('sanitizeGuestOpenPayload', () => {
+  it('drops shared workspace context from a third-party model request', () => {
+    const input = payload([], []);
+    input.workspace.projectContext = 'untrusted';
+    input.workspace.piReadRanges = true;
+    const { workspace } = sanitizeGuestOpenPayload(input);
+    expect(workspace).not.toHaveProperty('projectContext');
+    expect(workspace).not.toHaveProperty('piReadRanges');
+  });
+
   it('filters project files to the instruction allowlist', () => {
     const out = sanitizeGuestOpenPayload(payload([
       { path: 'CLAUDE.md', data: b64('# hi') },

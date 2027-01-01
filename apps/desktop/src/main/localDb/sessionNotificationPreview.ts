@@ -9,17 +9,17 @@ import { isTopLevelTitleAssistant } from './latestMessageText.logic.js';
 import { extractText } from '../sessionTaskSummary.logic.js';
 import { selectNotificationReply } from './sessionNotificationPreview.logic.js';
 import { notificationAvatar } from '../notificationAvatar.js';
-import type { NotifySender } from '@cindy/device-link';
+import type { NotificationAvatar } from '../notificationAvatar.js';
 
 export interface NotificationTeammateIdentity {
   teammateBotId: string;
-  teammateAvatar?: NotifySender['avatar'];
+  teammateAvatar?: NotificationAvatar;
 }
 
 export interface SessionNotificationPreview {
   teammateName?: string;
   teammateBotId?: string;
-  teammateAvatar?: NotifySender['avatar'];
+  teammateAvatar?: NotificationAvatar;
   linkToTeammate?: boolean;
   threadRoot?: { rootSessionId: string; rootClientId: string };
   reply?: { clientId: string; text: string };

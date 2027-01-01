@@ -1407,19 +1407,26 @@ describe('Pi package executable-code boundary', () => {
     },
   );
 
-  it('fails explicitly instead of widening a filtered package when settings are invalid', async () => {
+  it.each([
+    ['corrupt', '{"packages":', 1],
+    ['BOM-prefixed corrupt', '\uFEFF{"packages":', 1],
+    ['invalid structure', '{"packages":false}', 0],
+    ['BOM-prefixed invalid structure', '\uFEFF{"packages":false}', 0],
+  ] as const)('fails explicitly for %s Pi filter JSON without rewriting it', async (_label, rawSettings, warningCount) => {
     const { root, source } = await createPackage({ source: 'npm:filtered-invalid' });
     runtime.listOutput = `User packages:\n  ${source} (filtered)\n    ${root}\n`;
-    const packageHome = path.join(runtime.userData, 'pi-package-home');
-    await fs.mkdir(packageHome, { recursive: true });
-    await fs.writeFile(path.join(packageHome, 'settings.json'), '{"packages":');
+    const settingsFile = path.join(runtime.userData, 'pi-package-home', 'settings.json');
+    const contents = Buffer.from(rawSettings);
+    await fs.mkdir(path.dirname(settingsFile), { recursive: true });
+    await fs.writeFile(settingsFile, contents);
     const store = await import('../pi-package-store.js');
 
     await expect(store.resolveManagedPiNativePackagePaths()).rejects.toThrow('state is unavailable');
-    expect(loggerRuntime.warn).toHaveBeenCalledWith(
+    expect(loggerRuntime.warn.mock.calls).toEqual(Array.from({ length: warningCount }, () => [
       'Pi package filter settings unavailable',
       { failureCategory: 'state-unavailable' },
-    );
+    ]));
+    await expect(fs.readFile(settingsFile)).resolves.toEqual(contents);
   });
 
   it('preserves native filters from a valid settings file above the inspection byte limit', async () => {
@@ -1481,12 +1488,11 @@ describe('Pi package executable-code boundary', () => {
     await expect(store.resolveManagedPiNativePackagePaths()).resolves.toEqual([root]);
   });
 
-  it('preserves Pi object-form resource filters when projecting an installed root', async () => {
+  it.each(['', '\uFEFF'])('preserves object-form Pi filter JSON with prefix %j', async (prefix) => {
     const { root, source } = await createPackage({ source: 'npm:filtered-package' });
     runtime.listOutput = `User packages:\n  ${source} (filtered)\n    ${root}\n`;
-    const packageHome = path.join(runtime.userData, 'pi-package-home');
-    await fs.mkdir(packageHome, { recursive: true });
-    await fs.writeFile(path.join(packageHome, 'settings.json'), JSON.stringify({
+    const settingsFile = path.join(runtime.userData, 'pi-package-home', 'settings.json');
+    const contents = Buffer.from(prefix + JSON.stringify({
       packages: [{
         source,
         extensions: ['extensions/*.ts', '!extensions/legacy.ts'],
@@ -1494,6 +1500,8 @@ describe('Pi package executable-code boundary', () => {
         prompts: ['prompts/review.md'],
       }],
     }));
+    await fs.mkdir(path.dirname(settingsFile), { recursive: true });
+    await fs.writeFile(settingsFile, contents);
     const store = await import('../pi-package-store.js');
 
     const projected = await store.resolveManagedPiNativePackagePaths();
@@ -1504,6 +1512,7 @@ describe('Pi package executable-code boundary', () => {
       skills: [],
       prompts: ['prompts/review.md'],
     }]);
+    await expect(fs.readFile(settingsFile)).resolves.toEqual(contents);
   });
 
   it('keeps compatibility analysis informational during install', async () => {
@@ -4228,13 +4237,44 @@ describe('Pi package executable-code boundary', () => {
     await expect(fs.readFile(stateFile, 'utf8')).resolves.toBe(persistedState);
   });
 
-  it('fails local projection closed for corrupt Cindy state without overwriting it', async () => {
+  it.each(['', '\uFEFF'])('applies Pi state JSON with prefix %j without rewriting it', async (prefix) => {
+    const disabled = await createSkillOnlyPackage('npm:state-disabled');
+    const enabled = await createSkillOnlyPackage('npm:state-enabled');
+    runtime.listOutput = [
+      'User packages:',
+      '  ' + disabled.source,
+      '    ' + disabled.root,
+      '  ' + enabled.source,
+      '    ' + enabled.root,
+    ].join('\n');
+    const stateFile = path.join(runtime.userData, 'pi-package-home', 'cindy-package-state.json');
+    const contents = Buffer.from(prefix + JSON.stringify({
+      version: 3,
+      disabledSources: [disabled.source],
+      approvedExtensionSources: [],
+      approvedExtensionFingerprints: {},
+    }));
+    await fs.mkdir(path.dirname(stateFile), { recursive: true });
+    await fs.writeFile(stateFile, contents);
+    const store = await import('../pi-package-store.js');
+
+    await expect(store.resolveManagedPiNativePackagePaths()).resolves.toEqual([enabled.root]);
+    await expect(fs.readFile(stateFile)).resolves.toEqual(contents);
+    expect(loggerRuntime.warn.mock.calls).toEqual([]);
+  });
+
+  it.each([
+    ['corrupt', '{"version":3,"disabledSources":['],
+    ['BOM-prefixed corrupt', '\uFEFF{"version":3,"disabledSources":['],
+    ['invalid structure', '{"version":3,"disabledSources":false}'],
+    ['BOM-prefixed invalid structure', '\uFEFF{"version":3,"disabledSources":false}'],
+  ])('fails local projection closed for %s Pi state JSON without overwriting it', async (_label, rawState) => {
     const { source } = await createSkillOnlyPackage('npm:corrupt-state-skill-package');
     const stateDir = path.join(runtime.userData, 'pi-package-home');
     const stateFile = path.join(stateDir, 'cindy-package-state.json');
-    const corruptState = '{"version":3,"disabledSources":[';
+    const contents = Buffer.from(rawState);
     await fs.mkdir(stateDir, { recursive: true });
-    await fs.writeFile(stateFile, corruptState);
+    await fs.writeFile(stateFile, contents);
     const store = await import('../pi-package-store.js');
 
     await expect(store.listPiPackages()).rejects.toThrow('state is unavailable');
@@ -4249,7 +4289,7 @@ describe('Pi package executable-code boundary', () => {
       source,
       enabled: false,
     })).rejects.toThrow('state is unavailable');
-    await expect(fs.readFile(stateFile, 'utf8')).resolves.toBe(corruptState);
+    await expect(fs.readFile(stateFile)).resolves.toEqual(contents);
   });
 
   it('does not overwrite a corrupt disable ledger after native remove succeeds', async () => {

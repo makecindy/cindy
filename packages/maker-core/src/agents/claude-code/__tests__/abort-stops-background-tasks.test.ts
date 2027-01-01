@@ -2309,7 +2309,11 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     const { handle, stream, events, fakeQuery, fakeQueries } = await startSessionWithStream();
 
     await handle.send({ type: 'user', content: 'ordinary foreground turn' });
+    const timers = vi.spyOn(globalThis, 'setTimeout');
     await handle.abort();
+    const limits = timers.mock.results.filter((_, index) => timers.mock.calls[index]![1] === 5_000);
+    timers.mockRestore();
+    expect(limits.map(({ value }) => (value as NodeJS.Timeout).hasRef())).toEqual([false]);
 
     expect(fakeQuery.interrupt).toHaveBeenCalledTimes(1);
     expect(fakeQuery.close).not.toHaveBeenCalled();

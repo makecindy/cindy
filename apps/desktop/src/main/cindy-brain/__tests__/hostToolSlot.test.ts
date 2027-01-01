@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1105,6 +1106,28 @@ describe('retained tool result readback', () => {
     expect(body(await lifecycleCall(f, store))).toMatchObject({ text: 'marker' });
   });
 
+  it('re-evaluates every access gate after the companion await instead of a fixed recheck list', async () => {
+    const f = fixture();
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result', 'will-model-request'] };
+    const store = createToolResultRetention();
+    store.put(TOKEN, {
+      sessionId: 'companion-chat', toolUseId: '', file: keepFile('marker'), chars: 6,
+      point: 'will-model-request',
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const alias = store.bindCompanionReader(TOKEN, {
+      grant: 'first', pluginId: 'dashboard', isCurrent: async () => { await gate; return true; },
+    })!;
+    const sha256 = createHash('sha256').update('marker').digest('hex');
+    const verify = lifecycleCall(f, store, { checks: [{ token: alias, sha256 }] }, 'verify', false);
+    const original = lifecycleCall(f, store, { token: alias, offset: 0, limit: 3 }, 'original', false);
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    release();
+    expect(code(await verify)).toBe('PERMISSION_DENIED');
+    expect(code(await original)).toBe('PERMISSION_DENIED');
+  });
+
   it('serves retained model-request payloads to selected will-model-request plugins and isolates owners', async () => {
     const f = fixture();
     const store = createToolResultRetention();
@@ -1169,6 +1192,274 @@ describe('retained tool result readback', () => {
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
     expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
+  });
+
+  it('batch verifies retained handles with control-point, selection, owner isolation, and companion checks', async () => {
+    const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
+    const f = fixture();
+    const store = createToolResultRetention();
+    const TOKEN_B = 'bbbbbbbbbbbbbbbb';
+    const OTHER_OWNER = 'cccccccccccccccc';
+    const MISSING = 'dddddddddddddddd';
+    store.put(TOKEN, {
+      sessionId: 'session-1', toolUseId: '', file: keepFile('first-payload'), chars: 13, point: 'will-model-request',
+    });
+    store.put(TOKEN_B, {
+      sessionId: 'session-1', toolUseId: '', file: keepFile('second-payload'), chars: 14, point: 'will-model-request',
+    });
+    store.put(OTHER_OWNER, {
+      sessionId: 'session-2', toolUseId: '', file: keepFile('other-owner-secret'), chars: 18,
+      ownerId: 'different-owner-scope', point: 'will-model-request',
+    });
+
+    f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: TOKEN, sha256: sha256('first-payload') }],
+    }, 'verify'))).toBe('PERMISSION_DENIED');
+
+    f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: TOKEN, sha256: sha256('first-payload') }],
+    }, 'verify'))).toBe('PERMISSION_DENIED');
+
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request'] };
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: TOKEN, sha256: sha256('first-payload') }],
+    }, 'verify', false))).toBe('PERMISSION_DENIED');
+
+    expect(body(await lifecycleCall(f, store, {
+      checks: [
+        { token: TOKEN, sha256: sha256('first-payload') },
+        { token: TOKEN_B, sha256: sha256('wrong-payload') },
+        { token: OTHER_OWNER, sha256: sha256('other-owner-secret') },
+        { token: MISSING, sha256: sha256('missing') },
+      ],
+    }, 'verify'))).toEqual({
+      ok: true,
+      results: [
+        { token: TOKEN, status: 'match', chars: 13 },
+        { token: TOKEN_B, status: 'mismatch', chars: 14 },
+        { token: OTHER_OWNER, status: 'unavailable', chars: 0 },
+        { token: MISSING, status: 'unavailable', chars: 0 },
+      ],
+    });
+
+    let granted = true;
+    let deliveryChecks = 0;
+    const isDeliveryCurrent = async () => {
+      deliveryChecks += 1;
+      return granted;
+    };
+    const aliasA = store.bindCompanionReader(TOKEN, {
+      grant: 'grant-1', pluginId: 'dashboard', isCurrent: isDeliveryCurrent,
+    })!;
+    const aliasB = store.bindCompanionReader(TOKEN_B, {
+      grant: 'grant-1', pluginId: 'dashboard', isCurrent: isDeliveryCurrent,
+    })!;
+    expect(body(await lifecycleCall(f, store, {
+      checks: [
+        { token: aliasA, sha256: sha256('first-payload') },
+        { token: aliasB, sha256: sha256('wrong-payload') },
+      ],
+    }, 'verify', false))).toEqual({
+      ok: true,
+      results: [
+        { token: aliasA, status: 'match', chars: 13 },
+        { token: aliasB, status: 'mismatch', chars: 14 },
+      ],
+    });
+    expect(deliveryChecks).toBe(1);
+
+    const STALE_OTHER_SESSION = 'eeeeeeeeeeeeeeee';
+    store.put(STALE_OTHER_SESSION, {
+      sessionId: 'session-stale', toolUseId: '', file: keepFile('stale-delegated'), chars: 15, point: 'will-model-request',
+    });
+    const staleSameGrantAlias = store.bindCompanionReader(STALE_OTHER_SESSION, {
+      grant: 'grant-1', pluginId: 'dashboard', isCurrent: async () => false,
+    })!;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [
+        { token: aliasA, sha256: sha256('first-payload') },
+        { token: staleSameGrantAlias, sha256: sha256('stale-delegated') },
+      ],
+    }, 'verify', false))).toBe('PERMISSION_DENIED');
+
+    let firstDeliveryCheckCount = 0;
+    let secondDeliveryCheckCount = 0;
+    const MID_AWAIT_TOKEN_A = '1111222233334444';
+    const MID_AWAIT_TOKEN_B = 'ffffffffffffffff';
+    store.put(MID_AWAIT_TOKEN_A, {
+      sessionId: 'session-mid-await-a', toolUseId: '', file: keepFile('mid-await-a'), chars: 11, point: 'will-model-request',
+    });
+    store.put(MID_AWAIT_TOKEN_B, {
+      sessionId: 'session-mid-await-b', toolUseId: '', file: keepFile('mid-await-b'), chars: 11, point: 'will-model-request',
+    });
+    const firstDeliveryAlias = store.bindCompanionReader(MID_AWAIT_TOKEN_A, {
+      grant: 'grant-race-1',
+      pluginId: 'dashboard',
+      isCurrent: async () => {
+        firstDeliveryCheckCount += 1;
+        return true;
+      },
+      isGrantCurrent: () => true,
+    })!;
+    const secondDeliveryAlias = store.bindCompanionReader(MID_AWAIT_TOKEN_B, {
+      grant: 'grant-race-2',
+      pluginId: 'dashboard',
+      isCurrent: async () => {
+        secondDeliveryCheckCount += 1;
+        return true;
+      },
+      isGrantCurrent: () => true,
+    })!;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [
+        { token: firstDeliveryAlias, sha256: sha256('mid-await-a') },
+        { token: secondDeliveryAlias, sha256: sha256('mid-await-b') },
+      ],
+    }, 'verify', false))).toBe('PERMISSION_DENIED');
+    expect(firstDeliveryCheckCount).toBe(0);
+    expect(secondDeliveryCheckCount).toBe(0);
+
+    let singleDeliveryGrant = true;
+    const singleGrantAlias = store.bindCompanionReader(MID_AWAIT_TOKEN_A, {
+      grant: 'grant-race-3',
+      pluginId: 'dashboard',
+      isCurrent: async () => {
+        await Promise.resolve();
+        singleDeliveryGrant = false;
+        return true;
+      },
+      isGrantCurrent: () => singleDeliveryGrant,
+    })!;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: singleGrantAlias, sha256: sha256('mid-await-a') }],
+    }, 'verify', false))).toBe('PERMISSION_DENIED');
+
+    const OVERLAP_SHARED = '1212121212121212';
+    const OVERLAP_FIRST_ONLY = '3434343434343434';
+    const OVERLAP_SECOND_ONLY = '5656565656565656';
+    store.put(OVERLAP_SHARED, {
+      sessionId: 'session-overlap', toolUseId: '', file: keepFile('overlap-shared'), chars: 14, point: 'will-model-request',
+    });
+    store.put(OVERLAP_FIRST_ONLY, {
+      sessionId: 'session-overlap', toolUseId: '', file: keepFile('overlap-first'), chars: 13, point: 'will-model-request',
+    });
+    store.put(OVERLAP_SECOND_ONLY, {
+      sessionId: 'session-overlap', toolUseId: '', file: keepFile('overlap-second'), chars: 14, point: 'will-model-request',
+    });
+    const overlapDelivery1 = async () => true;
+    const overlapDelivery2 = async () => true;
+    const overlap1Shared = store.bindCompanionReader(OVERLAP_SHARED, {
+      grant: 'grant-overlap', pluginId: 'dashboard', isCurrent: overlapDelivery1,
+    })!;
+    const overlap1Only = store.bindCompanionReader(OVERLAP_FIRST_ONLY, {
+      grant: 'grant-overlap', pluginId: 'dashboard', isCurrent: overlapDelivery1,
+    })!;
+    const overlap2Shared = store.bindCompanionReader(OVERLAP_SHARED, {
+      grant: 'grant-overlap', pluginId: 'dashboard', isCurrent: overlapDelivery2,
+    })!;
+    const overlap2Only = store.bindCompanionReader(OVERLAP_SECOND_ONLY, {
+      grant: 'grant-overlap', pluginId: 'dashboard', isCurrent: overlapDelivery2,
+    })!;
+    expect(overlap2Shared).not.toBe(overlap1Shared);
+    expect(body(await lifecycleCall(f, store, {
+      checks: [
+        { token: overlap1Shared, sha256: sha256('overlap-shared') },
+        { token: overlap1Only, sha256: sha256('overlap-first') },
+      ],
+    }, 'verify', false))).toEqual({
+      ok: true,
+      results: [
+        { token: overlap1Shared, status: 'match', chars: 14 },
+        { token: overlap1Only, status: 'match', chars: 13 },
+      ],
+    });
+    expect(body(await lifecycleCall(f, store, {
+      checks: [
+        { token: overlap2Shared, sha256: sha256('overlap-shared') },
+        { token: overlap2Only, sha256: sha256('overlap-second') },
+      ],
+    }, 'verify', false))).toEqual({
+      ok: true,
+      results: [
+        { token: overlap2Shared, status: 'match', chars: 14 },
+        { token: overlap2Only, status: 'match', chars: 14 },
+      ],
+    });
+
+    granted = false;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: aliasA, sha256: sha256('first-payload') }],
+    }, 'verify', false))).toBe('PERMISSION_DENIED');
+
+    let pageAlive = true;
+    const toctouAlias = store.bindCompanionReader(TOKEN, {
+      grant: 'grant-2',
+      pluginId: 'dashboard',
+      isCurrent: async () => {
+        pageAlive = false;
+        return true;
+      },
+    })!;
+    expect(code(await handlePluginHostToolRequest('dashboard', {
+      type: 'host-tool-request',
+      server: 'lifecycle',
+      tool: 'verify',
+      args: { checks: [{ token: toctouAlias, sha256: sha256('first-payload') }] },
+    }, () => pageAlive, {
+      ...f.ports,
+      retainedToolResults: () => store,
+      isControlPointSelected: () => false,
+    }))).toBe('PERMISSION_DENIED');
+
+    const foreignAlias = store.bindCompanionReader(TOKEN, {
+      grant: 'grant-3', pluginId: 'other-plugin', isCurrent: async () => true,
+    })!;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: foreignAlias, sha256: sha256('first-payload') }],
+    }, 'verify', false))).toBe('PERMISSION_DENIED');
+
+    expect(code(await lifecycleCall(f, store, { checks: [] }, 'verify'))).toBe('INVALID_PARAMS');
+    expect(code(await lifecycleCall(f, store, { checks: 'bad' }, 'verify'))).toBe('INVALID_PARAMS');
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: TOKEN, sha256: sha256('first-payload').toUpperCase() }],
+    }, 'verify'))).toBe('INVALID_PARAMS');
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: '../../etc', sha256: sha256('first-payload') }],
+    }, 'verify'))).toBe('INVALID_PARAMS');
+    expect(code(await lifecycleCall(f, store, {
+      checks: Array.from({ length: 513 }, () => ({ token: TOKEN, sha256: sha256('first-payload') })),
+    }, 'verify'))).toBe('INVALID_PARAMS');
+  });
+
+  it('re-evaluates every retained gate after the companion await instead of a hand-picked subset', async () => {
+    const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
+    const f = fixture();
+    const store = createToolResultRetention();
+    const REVOKED_MID_AWAIT = 'a1a1a1a1a1a1a1a1';
+    const text = 'revoked-mid-await';
+    store.put(REVOKED_MID_AWAIT, {
+      sessionId: 'session-revoked', toolUseId: '', file: keepFile(text), chars: text.length, point: 'will-model-request',
+    });
+    const revokingDelivery = {
+      grant: 'grant-revoked',
+      pluginId: 'dashboard',
+      isCurrent: async () => {
+        f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
+        return true;
+      },
+      isGrantCurrent: () => true,
+    };
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request', 'did-tool-result'] };
+    const verifyAlias = store.bindCompanionReader(REVOKED_MID_AWAIT, revokingDelivery)!;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: verifyAlias, sha256: sha256(text) }],
+    }, 'verify'))).toBe('PERMISSION_DENIED');
+
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request', 'did-tool-result'] };
+    const originalAlias = store.bindCompanionReader(REVOKED_MID_AWAIT, revokingDelivery)!;
+    expect(code(await lifecycleCall(f, store, { token: originalAlias }, 'original'))).toBe('PERMISSION_DENIED');
   });
 
   it('invalidates cached cindy_helper provider hostTools on account switch and clearHostToolProviders', async () => {

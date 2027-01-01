@@ -2,6 +2,7 @@
 
 import { createRef, useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { confirm, listAccounts, runningSnapshot, schedules, syncAccounts, switchAccount, toastError, translate } =
@@ -120,6 +121,74 @@ describe('AccountSwitcherDialog', () => {
     await waitFor(() => expect(switchAccount).toHaveBeenCalledWith('org-key'));
     expect(confirm).not.toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('announces the only current account and keeps it reachable without switching', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const accounts = [...snapshot.accounts, { ...snapshot.accounts[1], accountKey: 'other-key', orgName: 'Other Corp' }];
+    listAccounts.mockResolvedValue({ ...snapshot, accounts });
+    syncAccounts.mockResolvedValue({ ...snapshot, accounts });
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={onOpenChange}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    const current = await screen.findByRole('button', { name: /^Personal Cindy/ });
+    await screen.findByRole('button', { name: /^Other Corp/ });
+    await waitFor(() => expect(screen.queryByText('sidebar.accountSwitcher.syncing')).toBeNull());
+    expect(screen.getAllByRole('button', { current: true })).toEqual([current]);
+    expect(current.getAttribute('aria-disabled')).toBe('true');
+    expect(document.querySelectorAll('[aria-disabled]')).toHaveLength(1);
+
+    screen.getByRole('button', { name: 'sidebar.accountSwitcher.close' }).focus();
+    await user.tab();
+    expect(document.activeElement).toBe(current);
+    await user.keyboard('{Enter} ');
+    await user.click(current);
+    expect(switchAccount).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Example Corp/ }));
+  });
+
+  it('keeps the current account announced while syncing and while another account is switching', async () => {
+    let finishSync = (_value: typeof snapshot) => {};
+    let finishSwitch = () => {};
+    syncAccounts.mockReturnValue(new Promise((resolve) => { finishSync = resolve; }));
+    switchAccount.mockReturnValue(new Promise<void>((resolve) => { finishSwitch = resolve; }));
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={vi.fn()}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    const current = await screen.findByRole('button', { name: /^Personal Cindy/ });
+    const other = screen.getByRole('button', { name: /^Example Corp/ }) as HTMLButtonElement;
+    expect(screen.getByText('sidebar.accountSwitcher.syncing')).toBeTruthy();
+    expect(screen.getAllByRole('button', { current: true })).toEqual([current]);
+    expect(other.disabled).toBe(false);
+
+    fireEvent.click(other);
+    await waitFor(() => expect(switchAccount).toHaveBeenCalledWith('org-key'));
+    expect(other.disabled).toBe(true);
+    expect(other.getAttribute('aria-current')).toBeNull();
+    expect(screen.getAllByRole('button', { current: true })).toEqual([current]);
+    expect((current as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(current);
+
+    finishSync(snapshot);
+    finishSwitch();
+    await waitFor(() => expect(other.disabled).toBe(false));
+    expect(switchAccount.mock.calls).toEqual([['org-key']]);
   });
 
   it('starts the full sign-in flow from the add-account action', async () => {

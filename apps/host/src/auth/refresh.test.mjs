@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { accountVaultKey, AuthApiError, parseAuthSessionRecord, serializeAuthSessionRecord } from '@cindy/auth-client';
+import {
+  accountVaultKey,
+  AuthApiError,
+  CindyAuthClient,
+  parseAuthSessionRecord,
+  serializeAuthSessionRecord,
+} from '@cindy/auth-client';
 
 import {
   AUTH_ACCOUNT_VAULT_KEY,
@@ -249,6 +255,18 @@ test('a renewal whose replacements are used up while other apps keep rotating is
   assert.equal(store.records.get(AUTH_ACCOUNT_VAULT_KEY), before.get(AUTH_ACCOUNT_VAULT_KEY), 'nothing of this renewal is written');
 });
 
+test('a renewal the service is too busy for keeps the saved session, its answer and the wait it asks for', async () => {
+  const store = profileStore();
+  const before = new Map(store.records);
+  await assert.rejects(refreshHostSession({ store, withVaultLock: noLock, buildRegion: 'global',
+    refresh: async () => { throw new AuthApiError('RATE_LIMITED', 429, 'Too many requests', 1_800_000_000_000); } }), (error) => {
+    assert.ok(error instanceof HostRefreshDeferredError);
+    assert.deepEqual([error.status, error.retryAt, error.networkFailure], [429, 1_800_000_000_000, false]);
+    return true;
+  });
+  assert.deepEqual(store.records, before);
+});
+
 test('the write-back waits for the account-vault lock another process holds', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-refresh-lock-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -273,4 +291,105 @@ test('after `cindy-host login` left an older token of the account in the vault, 
     refresh: async (token) => { requests.push(token); throw new AuthApiError('INVALID_REFRESH_TOKEN', 401, 'revoked'); } }),
   error => error instanceof AuthApiError && error.code === 'INVALID_REFRESH_TOKEN');
   assert.deepEqual(requests, ['host-login-token', 'older-desktop-token']);
+});
+
+test('shutdown abort cancels an offline hanging refresh promptly without signing the user out', async () => {
+  const store = profileStore('r0');
+  const controller = new AbortController();
+  const client = new CindyAuthClient({
+    baseUrl: 'https://auth.example.test',
+    region: 'global',
+    deviceId: 'dev-1',
+    clientType: 'desktop',
+    fetch: (_input, init) => new Promise((_resolve, reject) => {
+      const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      if (init?.signal?.aborted) { abort(); return; }
+      init?.signal?.addEventListener('abort', abort, { once: true });
+    }),
+  });
+  const startedAt = Date.now();
+  const refreshing = refreshHostSession({
+    store,
+    refresh: token => client.refresh(token, { signal: controller.signal }),
+    withVaultLock: noLock,
+    buildRegion: 'global',
+    signal: controller.signal,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(refreshing, HostRefreshDeferredError);
+  assert.ok(Date.now() - startedAt < 2_000, 'aborted refresh must settle promptly');
+  assert.deepEqual(stored(store), { session: 'r0', vault: 'r0', legacy: 'r0' });
+});
+
+test('shutdown abort during replacement recheck wakes up immediately without throwing a definitive error', async () => {
+  const store = profileStore('r0');
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const refreshing = refreshHostSession({
+    store,
+    refresh: async () => {
+      queueMicrotask(() => controller.abort());
+      throw new AuthApiError('INVALID_REFRESH_TOKEN', 401, 'rotated');
+    },
+    withVaultLock: noLock,
+    buildRegion: 'global',
+    signal: controller.signal,
+  });
+  await assert.rejects(refreshing, HostRefreshDeferredError);
+  assert.ok(Date.now() - startedAt < 500, 'recheck sleep must cancel immediately on abort');
+});
+
+test('shutdown abort after the server rotated a token still finishes reading and persisting the new token', async () => {
+  const store = profileStore('r0');
+  const controller = new AbortController();
+  let releaseBody;
+  let bodyReadStarted;
+  const bodyEntered = new Promise(resolve => { bodyReadStarted = resolve; });
+  const client = new CindyAuthClient({
+    baseUrl: 'https://auth.example.test',
+    region: 'global',
+    deviceId: 'dev-1',
+    clientType: 'desktop',
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      async json() {
+        bodyReadStarted();
+        await new Promise(resolve => { releaseBody = resolve; });
+        return {
+          [ACCESS]: 'access-rotated',
+          [REFRESH]: 'r1-rotated',
+          expiresIn: 3600,
+          membership: MEMBERSHIP,
+        };
+      },
+    }),
+  });
+  let releaseLock;
+  let lockStarted;
+  const lockEntered = new Promise(resolve => { lockStarted = resolve; });
+  const refreshing = refreshHostSession({
+    store,
+    refresh: token => client.refresh(token, { signal: controller.signal }),
+    withVaultLock: async task => {
+      lockStarted();
+      await new Promise(resolve => { releaseLock = resolve; });
+      return task();
+    },
+    buildRegion: 'global',
+    signal: controller.signal,
+  });
+
+  await bodyEntered;
+  controller.abort();
+  releaseBody();
+  await lockEntered;
+  releaseLock();
+
+  const result = await refreshing;
+  assert.equal(result.rotated, true);
+  assert.equal(result.sessionToken, 'access-rotated');
+  assert.deepEqual(stored(store), { session: 'r1-rotated', vault: 'r1-rotated', legacy: 'r1-rotated' });
 });
