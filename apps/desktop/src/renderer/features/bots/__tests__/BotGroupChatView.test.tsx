@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { resolveInvokePriority } from '../../../../../../../packages/device-link/src/invokePolicy';
 import { InvokeScheduler } from '../../../../../../../packages/device-link/src/invokeScheduler';
 
@@ -22,8 +26,10 @@ import { FeatureSidebarSlotProvider, useFeatureContentHeader } from '../../featu
 import { markBotRead, getBotLastReadAt, botGroupReadKey, resetBotReadStateForTests } from '../botReadState';
 import { botGroupAttachmentScope, botGroupDraftDoc, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
-import { botGroupSendSignature, discardFailedBotGroupSend, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
-import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
+import { botGroupSendSignature, discardFailedBotGroupSend, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests, startBotGroupOutbox } from '../botGroupOutbox';
+import { createBotGroupOutboxStorage } from '../../../../main/maker-ipc/botGroupOutboxCore';
+import * as atomic from '../../../../main/utils/atomicWriteFile';
+import type { BotGroupOutboxChanged, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
 import { addSessionAttention, clearSessionAttention, getSessionAttentionKind } from '@/lib/sessionAttentionStore';
@@ -46,6 +52,8 @@ import type {
   BotGroupDetail,
   BotGroupMessageView,
   BotGroupPlanView,
+  BotGroupSendInput,
+  BotGroupSendResult,
 } from '../../../../shared/botGroupChat';
 import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes } from '../../../../shared/botGroupChat';
 import { GHOST_MEDIA_HANDOVER_MIME } from '../../../../shared/ghost';
@@ -79,6 +87,7 @@ const mocks = vi.hoisted(() => ({
     openGroupInviteMenu?: { groupId: string; owner: { dataOwnerId: string; generation: number } } | null;
   } | null,
   navigationType: 'POP' as 'POP' | 'PUSH' | 'REPLACE',
+  confirmOutboxDelete: null as null | (() => Promise<boolean>),
   ownedBots: vi.fn(),
   createInvite: vi.fn(),
   navigate: vi.fn(),
@@ -153,9 +162,13 @@ vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError, warning: mocks.toastWarning, info: mocks.toastInfo } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }),
-  useOptionalConfirmDialog: () => null,
+  useOptionalConfirmDialog: () => mocks.confirmOutboxDelete ? { confirm: mocks.confirmOutboxDelete } : null,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'account-a' } }) }));
+vi.mock('@/lib/authService', async (original) => ({
+  ...await original<typeof import('@/lib/authService')>(),
+  getDataOwnerAuthMode: () => 'cloud',
+}));
 vi.mock('@/components/chat/MarkdownRenderer', async () => {
   const { RichAnswer } = await import('@/components/chat/RichAnswer');
   const { splitRichAnswer } = await import('@cindy/maker-shared/rich-answer');
@@ -439,6 +452,7 @@ it('refreshes the open group header when only the group photo changes', async ()
 });
 
 beforeEach(() => {
+  mocks.confirmOutboxDelete = null;
   mocks.renderGroupMentions = false;
   clearBotGroupDetails();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -495,6 +509,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      clientEndpoints: { shareBaseUrl: 'https://share.example' },
       onSelectionContextMenuAddToChat: () => () => {},
       onAuthStateChange: (cb: (state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) => {
         mocks.authListeners.push(cb);
@@ -547,6 +562,377 @@ beforeEach(() => {
 });
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe('desktop group outbox storage failure', () => {
+  const head = '@咪咪 第一条';
+  const follower = '第二条 @咪咪';
+  const afterRestart = '@咪咪 重启后';
+  const windowsText = '另一设备 @咪咪';
+  const afterWindows = '对照后 @咪咪';
+  const afterRecovery = '@咪咪 恢复后';
+  const rowFor = (text: string) => screen.queryAllByTestId('bot-group-outbox')
+    .find(row => row.textContent?.includes(text));
+  const actionsFor = (row: HTMLElement) => within(row).queryAllByRole('button', {
+    name: /^(bots\.retry|newChat\.remoteOutbox\.delete)$/,
+  }).filter(button => !(button as HTMLButtonElement).disabled);
+
+  function openOutbox({ hostOwned = false, rateLimitHead = false, sendWriteOnly = false, failAllHeadWrites = false,
+    failSentWrite = false, journalReceipt = false } = {}) {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-outbox-view-'));
+    const owner = mocks.ownerGeneration;
+    const listeners = new Set<(event: BotGroupOutboxChanged) => void>();
+    const newSender = () => Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    const openMain = () => createBotGroupOutboxStorage({
+      currentOwner: () => owner,
+      boundaryPending: () => false,
+      ownerRoot: () => root,
+      legacyPolicy: hostOwned ? 'preserve' : undefined,
+      readReceipt: input => journalReceipt ? accepted.get(input.clientId) : undefined,
+      retain: async () => async () => {},
+      release: async () => {},
+      publish: event => { for (const listener of listeners) listener(event); },
+    });
+    let main = openMain();
+    let sender = newSender();
+    let stop = () => {};
+    let faultEnabled = !rateLimitHead;
+    let faultStatus: BotGroupOutboxStoredEntry['status'] = failSentWrite ? 'sent' : 'sending';
+    let historyDelayed = false;
+    const accepted = new Map<string, string>();
+    const attempts: string[] = [];
+    let rejectHeadOnce = rateLimitHead;
+    let sendingThroughMain = false;
+    let writeFailures = 0;
+    const realWrite = atomic.atomicWriteFileSync;
+    const write = vi.spyOn(atomic, 'atomicWriteFileSync').mockImplementation((filename, raw, options) => {
+      if (faultEnabled && (!sendWriteOnly || sendingThroughMain) && path.dirname(filename) === root && existsSync(filename)) {
+        const entry = JSON.parse(raw) as BotGroupOutboxStoredEntry | null;
+        if (entry?.input.groupId === 'g1' && entry.input.text === head && (failAllHeadWrites || entry.status === faultStatus)) {
+          writeFailures += 1;
+          throw Object.assign(new Error('outbox write failed'), { code: 'EIO' });
+        }
+      }
+      realWrite(filename, raw, options);
+    });
+    onTestFinished(() => {
+      stop();
+      write.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    });
+    mocks.confirmOutboxDelete = async () => true;
+    Object.defineProperty(window.electronAPI, 'platform', { value: 'darwin' });
+    mocks.renderGroupMentions = true;
+    window.electronAPI.maker.botGroupOutbox = request => main.access(request);
+    window.electronAPI.maker.botGroupOutboxCommand = request => main.command(sender, request);
+    window.electronAPI.maker.onBotGroupOutboxChanged = listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    };
+    const groups = new Map(['g1', 'g2'].map(id => [id, detail({
+      id, name: id, messages: [], serverBacked: true, external: false, replyMode: 'mentioned',
+    })]));
+    const history = (id = 'g1') => groups.get(id)!.messages;
+    const service = async (input: BotGroupSendInput): Promise<BotGroupSendResult> => {
+      attempts.push(input.clientId);
+      const known = accepted.get(input.clientId);
+      if (known) return { ok: true, messageId: known };
+      if (input.text === head && rejectHeadOnce) {
+        rejectHeadOnce = false;
+        return { ok: false, errorCode: 'SERVICE_ERROR', retryAt: Date.now() + 60_000, message: '' };
+      }
+      const group = groups.get(input.groupId)!;
+      const sequence = group.messages.length + 1;
+      const messageId = `cloud-${sequence}`;
+      const messages = [...group.messages, msg({
+        id: messageId, sequence, content: input.text, isSelf: true, mentions: input.mentions,
+      })];
+      if (input.mentions.botIds.includes('mimi')) {
+        messages.push(msg({
+          id: `reply-${sequence}`, sequence: sequence + 1, authorKind: 'bot',
+          authorBotId: 'mimi', authorName: '咪咪', content: `收到了：${input.text}`,
+        }));
+      }
+      groups.set(group.id, { ...group, messages });
+      accepted.set(input.clientId, messageId);
+      for (const push of mocks.pushes) push({ groupId: group.id, change: 'messages' });
+      return { ok: true, messageId };
+    };
+    mocks.getBotGroup.mockImplementation(async (id: string) => ({ ok: true,
+      group: historyDelayed ? { ...groups.get(id)!, messages: [] } : groups.get(id)! }));
+    window.electronAPI.maker.sendBotGroupMessage = async (input, execution) => {
+      sendingThroughMain = true;
+      try { return await main.send(sender, input, execution, service); }
+      finally { sendingThroughMain = false; }
+    };
+    const mount = () => {
+      stop = startBotGroupOutbox();
+      return renderView();
+    };
+    let view = mount();
+    return {
+      history,
+      failures: () => writeFailures,
+      failWrites: () => { faultEnabled = true; },
+      failPreparation: () => { faultStatus = 'sending'; faultEnabled = true; },
+      delayHistory: () => { historyDelayed = true; },
+      showHistory: () => { historyDelayed = false; },
+      attempts,
+      restoreWrites: () => { faultEnabled = false; },
+      async flush() {
+        return (await main.command(sender, { action: 'snapshot', owner })).entries;
+      },
+      async showGroup(groupId: string) {
+        view.unmount();
+        mocks.groupId = groupId;
+        view = renderView();
+        await screen.findByRole('textbox');
+      },
+      async restart(beforeReopen?: () => void) {
+        await act(async () => { await main.command(sender, { action: 'snapshot', owner }); });
+        view.unmount();
+        stop();
+        resetBotGroupOutboxForTests();
+        clearBotGroupDetails();
+        await main.command(sender, { action: 'snapshot', owner });
+        beforeReopen?.();
+        main = openMain();
+        sender = newSender();
+        view = mount();
+        await screen.findByRole('textbox');
+      },
+      sendViaWindows: () => main.send(newSender(), {
+        groupId: 'g1', clientId: 'windows-message', text: windowsText, mentions: { all: false, botIds: ['mimi'] },
+      }, undefined, service),
+    };
+  }
+
+  async function sendFromComposer(text: string, file?: File) {
+    const input = await screen.findByRole('textbox');
+    if (file) {
+      pickFiles([file]);
+      await screen.findByAltText(file.name);
+    }
+    fireEvent.change(input, { target: { value: text, selectionStart: text.length } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+  }
+
+  async function expectDelivered(text: string, history: () => BotGroupMessageView[]) {
+    await waitFor(() => {
+      const delivered = history().filter(message => message.content === text);
+      expect(delivered, `server history for ${text}`).toHaveLength(1);
+      expect(delivered[0]!.mentions.botIds).toEqual(['mimi']);
+      expect(history()).toContainEqual(expect.objectContaining({
+        authorBotId: 'mimi', sequence: delivered[0]!.sequence + 1, content: `收到了：${text}`,
+      }));
+      expect(rowFor(text)).toBeUndefined();
+      expect(document.querySelector(`[data-bot-group-message-id="${delivered[0]!.id}"]`)).toBeTruthy();
+    }, { onTimeout: error => error });
+  }
+
+  it('offers failure and a recovery action when a local group message cannot be written for delivery', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await sendFromComposer(follower);
+    await waitFor(() => {
+      const row = rowFor(head)!;
+      expect(row).toBeTruthy();
+      expect(row.querySelector('[data-bot-group-mention]')?.textContent).toBe('@咪咪');
+      expect(outbox.history().some(message => message.content === head)).toBe(false);
+      const status = within(row).queryByRole('status')?.textContent;
+      expect({
+        failure: within(row).queryByRole('alert')?.textContent,
+        actions: actionsFor(row).map(button => button.textContent),
+      }, `message status: ${status}`).toEqual({
+        failure: expect.stringMatching(/\S/),
+        actions: expect.arrayContaining([expect.any(String)]),
+      });
+    }, { onTimeout: error => error });
+  });
+
+  it('delivers queued and new mentions after reopening a group with a local storage failure', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await sendFromComposer(follower);
+    await waitFor(() => expect(rowFor(follower)).toBeTruthy());
+    await outbox.restart();
+    await sendFromComposer(afterRestart);
+    await act(async () => { expect(await outbox.sendViaWindows()).toMatchObject({ ok: true }); });
+    await expectDelivered(windowsText, outbox.history);
+    await sendFromComposer(afterWindows);
+    await waitFor(() => expect(rowFor(afterWindows) ?? outbox.history().find(message => message.content === afterWindows)).toBeTruthy());
+    const row = rowFor(head);
+    const actions = row ? actionsFor(row) : [];
+    const clear = actions.find(button => button.textContent === 'newChat.remoteOutbox.delete');
+    if (clear) fireEvent.click(clear);
+    else if (actions[0]) {
+      outbox.restoreWrites();
+      fireEvent.click(actions[0]);
+      await expectDelivered(head, outbox.history);
+    }
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    const queued = [follower, afterRestart, afterWindows];
+    const deliveredTexts = () => outbox.history()
+      .filter(message => message.authorKind === 'user' && message.content !== head && message.content !== windowsText)
+      .map(message => message.content);
+    await waitFor(() => expect(deliveredTexts(), 'local messages delivered after restart').toEqual(queued),
+      { onTimeout: error => error });
+    for (const text of queued) await expectDelivered(text, outbox.history);
+    await sendFromComposer(afterRecovery);
+    await expectDelivered(afterRecovery, outbox.history);
+    expect(deliveredTexts()).toEqual([...queued, afterRecovery]);
+  });
+
+  it('still delivers mentions at either end of the composer text in another group on the same desktop', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await outbox.showGroup('g2');
+    for (const text of ['@咪咪 另一群开头', '另一群结尾 @咪咪']) {
+      await sendFromComposer(text);
+      await expectDelivered(text, () => outbox.history('g2'));
+    }
+    expect(outbox.history()).toEqual([]);
+  });
+
+  it('still delivers and triggers the same partner via the other device while the local message is unsent', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    expect(outbox.history()).toEqual([]);
+    await act(async () => { expect(await outbox.sendViaWindows()).toMatchObject({ ok: true }); });
+    await expectDelivered(windowsText, outbox.history);
+    expect(outbox.history().map(message => message.sequence)).toEqual([1, 2]);
+    expect(rowFor(head)).toBeTruthy();
+  });
+
+  it.each([false, true])('retries the queue head automatically after a transient write failure (Host-owned: %s)', async (hostOwned) => {
+    const outbox = openOutbox({ hostOwned });
+    await sendFromComposer(head);
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    await outbox.flush();
+    expect(outbox.failures()).toBe(1);
+    outbox.restoreWrites();
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await sendFromComposer(follower);
+    for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+    expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+  });
+
+  it.each(['image', 'rate limit'] as const)('resumes the %s queue head in order after repeated write failures and restart', async (scenario) => {
+    const rateLimitHead = scenario === 'rate limit';
+    const outbox = openOutbox({ rateLimitHead });
+    const realNow = Date.now;
+    const now = vi.spyOn(Date, 'now');
+    onTestFinished(() => { now.mockRestore(); });
+    await sendFromComposer(head, rateLimitHead ? undefined : diskFile('photo.png', 'image/png'));
+    if (rateLimitHead) {
+      await waitFor(() => expect(getBotGroupOutbox('g1')[0]?.retryAt).toBeGreaterThan(realNow()));
+      const retryAt = getBotGroupOutbox('g1')[0]!.retryAt!;
+      outbox.failWrites();
+      now.mockImplementation(() => Math.max(realNow(), retryAt + 1));
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+    }
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await outbox.flush();
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    if (!rateLimitHead) expect(within(rowFor(head)!).getByAltText('photo.png')).toBeTruthy();
+    expect(outbox.history()).toEqual([]);
+    outbox.restoreWrites();
+    await outbox.restart();
+    await sendFromComposer(follower);
+    for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+    expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+  });
+
+  it('retries the original message from the failure bubble after writes recover', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    const retry = await waitFor(() => within(rowFor(head)!).getByRole('button', { name: 'bots.retry' }));
+    await outbox.flush();
+    outbox.restoreWrites();
+    fireEvent.click(retry);
+    await expectDelivered(head, outbox.history);
+  });
+
+  it('keeps the message recoverable when every update to the queue head fails', async () => {
+    const outbox = openOutbox({ failAllHeadWrites: true });
+    await sendFromComposer(head);
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    await sendFromComposer(follower);
+    await screen.findByText('bots.groupChat.outbox.waitingForFailed');
+    const entries = await outbox.flush();
+    expect(entries).toContainEqual(expect.objectContaining({ status: 'sending', input: expect.objectContaining({ text: head }) }));
+    expect(outbox.history()).toEqual([]);
+    outbox.restoreWrites();
+    await outbox.restart();
+    for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+    expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+  });
+
+  it.each(['available', 'delayed'] as const)(
+    'never offers edit or delete for an accepted message whose receipt was not saved (history %s)', async (receipt) => {
+      const outbox = openOutbox({ failSentWrite: true, journalReceipt: receipt === 'available' });
+      await sendFromComposer(head);
+      await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+      await outbox.flush();
+      const [stored] = await outbox.flush();
+      expect(stored).toMatchObject({ status: 'sending', input: { text: head } });
+      expect(stored).not.toHaveProperty('deliveryPending');
+      expect(outbox.history().filter(message => message.content === head)).toHaveLength(1);
+
+      if (receipt === 'delayed') outbox.delayHistory();
+      const failuresBeforeRestart = outbox.failures();
+      await outbox.restart(outbox.failPreparation);
+      await waitFor(() => expect(outbox.failures()).toBeGreaterThan(failuresBeforeRestart));
+      await act(async () => { await outbox.flush(); });
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      await waitFor(() => expect(outbox.failures()).toBeGreaterThan(failuresBeforeRestart + 1));
+      const row = rowFor(head)!;
+      expect(row).toBeTruthy();
+      expect(within(row).queryByRole('alert')).toBeNull();
+      expect(actionsFor(row)).toEqual([]);
+
+      outbox.restoreWrites();
+      outbox.showHistory();
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      await sendFromComposer(follower);
+      for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+      expect(new Set(outbox.attempts.slice(0, -1))).toEqual(new Set([outbox.attempts[0]]));
+      expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+    });
+
+  it('keeps the never-submitted message recoverable after a restart while preparation still fails', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    const failuresBeforeRestart = outbox.failures();
+    await outbox.restart();
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(failuresBeforeRestart));
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    expect(actionsFor(rowFor(head)!).map(button => button.textContent))
+      .toEqual(expect.arrayContaining(['newChat.remoteOutbox.delete']));
+    expect(outbox.attempts).toEqual([]);
+    expect(outbox.history()).toEqual([]);
+  });
+
+  it('keeps the existing recovery for a storage failure during send admission', async () => {
+    const outbox = openOutbox({ sendWriteOnly: true });
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await outbox.flush();
+    expect(within(rowFor(head)!).queryByRole('alert')).toBeNull();
+    expect(outbox.history()).toEqual([]);
+    outbox.restoreWrites();
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await sendFromComposer(follower);
+    for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+    expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+  });
+});
 
 describe('BotGroupChatView', () => {
   it.each(['hidden', 'owner', 'generation', 'revision'] as const)('rejects a late sidebar preview after %s', async boundary => {
@@ -5613,7 +5999,7 @@ describe('BotGroupChatView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
     await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
     expect(market.detail).toHaveBeenCalledWith(item.pluginId);
-    expect(lastSend().text).toBe([caption, '[[cindy:org-plugin:' + item.pluginId + ']]'].filter(Boolean).join('\n'));
+    expect(lastSend()).toMatchObject({ text: caption, pluginCard: { data: { pluginId: item.pluginId, scope: 'organization' } } });
     restored.unmount();
     expect(getDraft(botGroupAttachmentScope('g1'))?.botGroupPlugin).toBeUndefined();
   });
@@ -5667,25 +6053,25 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
     await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
-    expect(lastSend().text).toBe('[[cindy:org-plugin:' + item.pluginId + ']]');
+    expect(lastSend()).toMatchObject({ text: '', pluginCard: { data: { pluginId: item.pluginId, scope: 'organization' } } });
     expect(market.prepareShare).not.toHaveBeenCalled();
   });
 
   it('batches repeated enterprise cards and keeps their layout during a foreground check', async () => {
     const pluginId = 'c' + '6'.repeat(24);
     const plugin = { pluginId, name: 'Office hours', description: null };
-    const organizationPreviews = vi.fn().mockResolvedValueOnce([plugin]);
-    Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews } });
+    const groupPreviews = vi.fn().mockResolvedValueOnce([plugin]);
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews } });
     const group = detail({ messages: [1, 2].map(sequence => msg({ id: 'p' + sequence, sequence,
       content: '[[cindy:org-plugin:' + pluginId + ']]' })) });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group });
     renderView();
     await waitFor(() => expect(screen.getAllByText(plugin.name)).toHaveLength(2));
-    expect(organizationPreviews).toHaveBeenCalledExactlyOnceWith([pluginId]);
+    expect(groupPreviews).toHaveBeenCalledExactlyOnceWith([pluginId], 'organization');
     let finish!: (items: typeof plugin[]) => void;
-    organizationPreviews.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    groupPreviews.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     fireEvent.focus(window);
-    await waitFor(() => expect(organizationPreviews).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(2));
     expect(screen.getAllByText(plugin.name)).toHaveLength(2);
     await act(async () => finish([]));
     expect(screen.queryByText(plugin.name)).toBeNull();
@@ -5696,22 +6082,244 @@ describe('BotGroupChatView', () => {
     const pluginId = 'c' + '5'.repeat(24);
     const plugin = { pluginId, name: 'Room bookings', description: null };
     let finish!: (items: typeof plugin[]) => void;
-    const organizationPreviews = vi.fn().mockResolvedValueOnce([plugin])
+    const groupPreviews = vi.fn().mockResolvedValueOnce([plugin])
       .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     const detailRead = vi.fn().mockRejectedValue(Error('NOT_FOUND'));
-    Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews, detail: detailRead } });
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews, detail: detailRead } });
     const group = detail({ messages: [1, 2].map(sequence => msg({ id: 'p' + sequence, sequence,
       content: '[[cindy:org-plugin:' + pluginId + ']]' })) });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group });
     renderView();
     await waitFor(() => expect(screen.getAllByText(plugin.name)).toHaveLength(2));
     fireEvent.focus(window);
-    await waitFor(() => expect(organizationPreviews).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(2));
     await act(async () => { fireEvent.click(screen.getAllByText(plugin.name)[0]!); });
     expect(detailRead).toHaveBeenCalledWith(pluginId);
     await act(async () => finish([plugin]));
     expect(screen.queryAllByText(plugin.name)).toHaveLength(0);
     expect(screen.getAllByText('bots.groupChat.composer.organizationPluginDenied')).toHaveLength(2);
+  });
+
+  it('reuses public market previews across group visits, respects freshness and never substitutes a preview for details', async () => {
+    const { pluginCatalogMemory, pluginCatalogOwnerKey, resetPluginCatalogMemoryForTest } = await import('../../plugin/lib/pluginCatalogMemory');
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const key = pluginCatalogOwnerKey('cloud', 'account-a', 1, 'en');
+    const catalog = pluginCatalogMemory(key, 'local');
+    onTestFinished(() => { resetPluginCatalogMemoryForTest(); });
+    const native = (id: string, sequence: number) => msg({ id, sequence, content: '[插件]', pluginCard: {
+      type: 'card', namespace: 'cindy.plugin', schemaRevision: 1, fallback: '[插件]', data: { scope: 'public', pluginId: id },
+    } });
+    const item = (ch: string, name: string) => ({ pluginId: 'c' + ch.repeat(24), releaseId: 'c' + ch.repeat(23) + '1', name, description: null, scope: 'public', sourceType: 'server' });
+    const page = item('j', 'Market page'), detailItem = item('k', 'Market detail');
+    const installed = item('l', 'Installed'), missing = item('u', 'Loaded only in chat');
+    catalog.browser.current.pages.set(0, [page, { ...missing, scope: 'organization', name: 'Private' }] as any);
+    catalog.browser.current.refreshedAt = Date.now();
+    catalog.snapshot = { items: [installed] } as any;
+    catalog.snapshotAt = Date.now();
+    await marketDetailCacheFor(key).load(detailItem.pluginId, async () => detailItem as any);
+    const groupPreviews = vi.fn().mockResolvedValueOnce([missing]).mockReturnValue(new Promise(() => {}));
+    const publicSharePreview = vi.fn();
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview, groupPreviews } });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [page, detailItem, installed, missing].map((p, i) => native(p.pluginId, i + 1)) }) });
+    const first = renderView();
+    await screen.findByText(missing.name);
+    for (const p of [page, detailItem, installed]) expect(screen.getByText(p.name)).toBeTruthy();
+    expect(groupPreviews).toHaveBeenCalledExactlyOnceWith([missing.pluginId], 'public');
+    expect(publicSharePreview).not.toHaveBeenCalled();
+    expect(screen.queryByText('Private')).toBeNull();
+    first.unmount();
+    const second = renderView();
+    await screen.findByText(page.name);
+    expect(screen.getByText(missing.name)).toBeTruthy();
+    expect(groupPreviews).toHaveBeenCalledTimes(1);
+    expect(marketDetailCacheFor(key).peek(missing.pluginId)).toBeUndefined();
+    expect(marketDetailCacheFor(key).isFresh(missing.pluginId)).toBe(false);
+    second.unmount();
+    const later = Date.now() + 61_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    onTestFinished(() => clock.mockRestore());
+    catalog.browser.current.pages.set(0, [page, { ...detailItem, name: 'Newer listing' }] as any);
+    catalog.browser.current.refreshedAt = later;
+    catalog.snapshotAt = later;
+    const third = renderView();
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(2));
+    expect(groupPreviews).toHaveBeenLastCalledWith([missing.pluginId], 'public');
+    expect(screen.getByText('Newer listing')).toBeTruthy();
+    expect(screen.queryByText(detailItem.name)).toBeNull();
+    third.unmount();
+    clock.mockRestore();
+    mocks.ownerGeneration = { dataOwnerId: 'account-b', generation: 2 };
+    renderView();
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(3));
+    for (const p of [page, detailItem, installed]) expect(screen.queryByText(p.name)).toBeNull();
+    expect(marketDetailCacheFor(key).peek(detailItem.pluginId)?.name).toBe(detailItem.name);
+    expect(pluginCatalogMemory(key, 'local')).toBe(catalog);
+  });
+
+  it('keeps a warm native plugin visible while refreshing an expired preview in place', async () => {
+    const { GroupPluginCard } = await import('../GroupPluginShare');
+    const { pluginCatalogOwnerKey } = await import('../../plugin/lib/pluginCatalogMemory');
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const key = pluginCatalogOwnerKey('cloud', 'account-a', 1, 'en');
+    const plugin = { pluginId: 'c' + 'e'.repeat(24), name: 'Warm card', description: null };
+    const now = Date.now();
+    marketDetailCacheFor(key).rememberPreview(plugin, now);
+    let complete!: (items: typeof plugin[]) => void;
+    const groupPreviews = vi.fn().mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews } });
+    const card = () => <GroupPluginCard market={{ pluginId: plugin.pluginId, scope: 'public' }} caption="" links={[]} />;
+    const view = render(card());
+    expect(screen.getByText(plugin.name)).toBeTruthy();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+    onTestFinished(() => clock.mockRestore());
+    view.rerender(card());
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(plugin.name)).toBeTruthy();
+    await act(async () => complete([{ ...plugin, name: 'Updated card' }]));
+    expect(screen.getByText('Updated card')).toBeTruthy();
+  });
+
+  it('recovers a retained offline share on reconnect without remounting the group', async () => {
+    const { useGroupPluginPreview } = await import('../GroupPluginShare');
+    const url = 'https://share.example/s/' + 'd'.repeat(32);
+    const plugin = { pluginId: 'c' + 'd'.repeat(24), name: 'Back online', description: null };
+    const publicSharePreview = vi.fn().mockRejectedValueOnce(Error('offline')).mockResolvedValue(plugin);
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    const { result } = renderHook(() => useGroupPluginPreview(url, true));
+    await waitFor(() => expect(result.current).toBeNull());
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(result.current?.links[0]?.plugin).toEqual(plugin);
+    expect(publicSharePreview).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a confirmed non-plugin share alone on focus and reconnect', async () => {
+    const { useGroupPluginPreview } = await import('../GroupPluginShare');
+    const url = 'https://share.example/s/' + '6'.repeat(32);
+    const publicSharePreview = vi.fn().mockResolvedValueOnce(null).mockReturnValue(new Promise(() => {}));
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    const { result } = renderHook(() => useGroupPluginPreview(url, true));
+    await waitFor(() => expect(result.current).toBeNull());
+    fireEvent.focus(window);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(result.current).toBeNull();
+    expect(publicSharePreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a verified share on a cancelled or offline detail read but clears it on denial', async () => {
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const market = marketDetailCacheFor('retained-share');
+    const plugin = { pluginId: 'c' + 'y'.repeat(24), name: 'Verified', description: null };
+    const url = 'https://share.example/s/' + 'y'.repeat(32);
+    market.rememberPreview(plugin, Date.now(), url);
+    await market.load(plugin.pluginId, async () => plugin as any, 'open', () => false);
+    expect(market.publicShare(url)).toEqual(plugin);
+    await expect(market.load(plugin.pluginId, async () => { throw Error('offline'); })).rejects.toThrow('offline');
+    expect(market.publicShare(url)).toEqual(plugin);
+    expect(market.peek(plugin.pluginId)).toBeUndefined();
+    await expect(market.load(plugin.pluginId, async () => { throw Error('[PERMISSION_DENIED] Denied'); })).rejects.toThrow('Denied');
+    expect(market.publicShare(url)).toBeUndefined();
+  });
+
+  it('uses newer market details for a verified link without extending its verification', async () => {
+    const { useGroupPluginPreview } = await import('../GroupPluginShare');
+    const { pluginCatalogOwnerKey } = await import('../../plugin/lib/pluginCatalogMemory');
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const market = marketDetailCacheFor(pluginCatalogOwnerKey('cloud', 'account-a', 1, 'en'));
+    const plugin = { pluginId: 'c' + 'h'.repeat(24), name: 'Original', description: null };
+    const url = 'https://share.example/s/' + 'h'.repeat(32);
+    market.rememberPreview(plugin, Date.now() - 10_000, url);
+    await market.load(plugin.pluginId, async () => ({ ...plugin, scope: 'public', sourceType: 'server', releaseId: 'r', name: 'Renamed' }) as any);
+    const { result } = renderHook(() => useGroupPluginPreview(url, true));
+    expect(result.current?.links[0]?.plugin?.name).toBe('Renamed');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 21_000);
+    onTestFinished(() => clock.mockRestore());
+    expect(market.publicShare(url)).toBeUndefined();
+    expect(market.publicItem(plugin.pluginId)?.item.name).toBe('Renamed');
+  });
+
+  it('keeps two different share links to one public plugin warm and expires them independently', async () => {
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const market = marketDetailCacheFor('public-plugin-shares');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    onTestFinished(() => clock.mockRestore());
+    const first = 'https://share.example/s/' + 'v'.repeat(32);
+    const second = 'https://share.example/s/' + 'w'.repeat(32);
+    const plugin = { pluginId: 'c' + 'v'.repeat(24), name: 'Shared twice', description: null };
+    market.rememberPreview(plugin, now - 20_000, first);
+    market.rememberPreview(plugin, now - 10_000, second);
+    market.rememberPreview(plugin, now);
+    expect(market.publicShare(first)).toEqual(plugin);
+    expect(market.publicShare(second)).toEqual(plugin);
+    clock.mockReturnValue(now + 10_000);
+    expect(market.publicShare(first)).toBeUndefined();
+    expect(market.publicShare(second)).toEqual(plugin);
+    expect(market.peek(plugin.pluginId)).toBeUndefined();
+  });
+
+  it('leaves unrelated share paths untouched and only labels a verified plugin in the topic summary', async () => {
+    const { useGroupPluginSummary } = await import('../GroupPluginShare');
+    const other = 'https://other.example/s/' + 'j'.repeat(32);
+    const url = 'https://share.example/s/' + 'j'.repeat(32);
+    let complete!: (value: unknown) => void;
+    const publicSharePreview = vi.fn().mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    const { result, rerender } = renderHook((text: string) => useGroupPluginSummary(text), { initialProps: other });
+    expect(result.current).toBe(other);
+    expect(publicSharePreview).not.toHaveBeenCalled();
+    rerender(url);
+    expect(result.current).toBe('…');
+    await act(async () => complete(null));
+    expect(result.current).toBe(url);
+  });
+
+  it('does not flash an earlier offline fallback when reopening an unverified link', async () => {
+    const url = 'https://share.example/s/' + 'q'.repeat(32);
+    let complete!: (item: unknown) => void;
+    const publicSharePreview = vi.fn().mockRejectedValueOnce(Error('offline'))
+      .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [msg({ id: 'offline', content: url })] }) });
+    const first = renderView();
+    await waitFor(() => expect(document.body.textContent).toContain(url));
+    first.unmount();
+    renderView();
+    await waitFor(() => expect(publicSharePreview).toHaveBeenCalledTimes(2));
+    expect(document.body.textContent).not.toContain(url);
+    await act(async () => complete({ pluginId: 'c' + 'q'.repeat(24), name: 'Back online', description: null }));
+    await screen.findByText('Back online');
+  });
+
+  it('renders a native public card by market identity without looking up a share', async () => {
+    const pluginId = 'c' + 'a'.repeat(24);
+    const groupPreviews = vi.fn().mockResolvedValue([{ pluginId, name: 'Native GitHub', description: null }]);
+    const publicSharePreview = vi.fn();
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews, publicSharePreview } });
+    const group = detail({ messages: [msg({ isSelf: false, content: 'Try this\n[插件] GitHub',
+      pluginCard: { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1, fallback: '[插件] GitHub', data: { pluginId, scope: 'public' } } })] });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    expect(await screen.findByText('Native GitHub')).toBeTruthy();
+    expect(document.body.textContent).toContain('Try this');
+    expect(document.body.textContent).not.toContain('[插件] GitHub');
+    expect(groupPreviews).toHaveBeenCalledWith([pluginId], 'public');
+    expect(publicSharePreview).not.toHaveBeenCalled();
+  });
+
+  it('expands pasted plugin links inside prose and leaves unverified links intact', async () => {
+    const url = 'https://share.example/s/' + 'b'.repeat(32);
+    const other = 'https://share.example/s/' + 'd'.repeat(32);
+    const publicSharePreview = vi.fn(async (link: string) => link === url
+      ? { pluginId: 'c' + 'b'.repeat(24), name: 'Pasted GitHub', description: null } : null);
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    const group = detail({ messages: [msg({ isSelf: false, content: '试试这个：' + url + '，看代码\n' + other + '\n' + url })] });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    expect(await screen.findByText('Pasted GitHub')).toBeTruthy();
+    expect(screen.getAllByText('Pasted GitHub')).toHaveLength(1);
+    expect(document.body.textContent).toContain('看代码');
+    expect(document.body.textContent).toContain(other);
+    expect(publicSharePreview).toHaveBeenCalledTimes(2);
   });
 
   it('renders a public plugin card from a teammate reply', async () => {
@@ -5729,7 +6337,7 @@ describe('BotGroupChatView', () => {
   it('renders an organization plugin only for authorized readers and hides it after access is lost', async () => {
     const id = 'c' + '3'.repeat(24);
     const item = { pluginId: id, name: 'Org Calendar', description: 'Book rooms', scope: 'organization', sourceType: 'server', icon: null };
-    const market = { organizationPreviews: vi.fn().mockResolvedValue([item]), publicSharePreview: vi.fn(),
+    const market = { groupPreviews: vi.fn().mockResolvedValue([item]), publicSharePreview: vi.fn(),
       detail: vi.fn().mockRejectedValue(Error('NETWORK_ERROR')) };
     Object.assign(window.electronAPI, { pluginMarket: market });
     const group = detail({ messages: [msg({ isSelf: false, content: 'Hello\n[[cindy:org-plugin:' + id + ']]' })] });
@@ -5740,11 +6348,11 @@ describe('BotGroupChatView', () => {
     fireEvent.click(screen.getByText(item.name));
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('settings.ghosts.market.errors.generic'));
     expect(screen.getByText(item.name)).toBeTruthy();
-    market.organizationPreviews.mockRejectedValueOnce(Error('NETWORK_ERROR'));
+    market.groupPreviews.mockRejectedValueOnce(Error('NETWORK_ERROR'));
     fireEvent.focus(window);
     fireEvent.click(await screen.findByText('bots.retry'));
     await screen.findByText(item.name);
-    market.organizationPreviews.mockRejectedValue(Error('NOT_FOUND'));
+    market.groupPreviews.mockRejectedValue(Error('NOT_FOUND'));
     fireEvent.focus(window);
     await screen.findByText('bots.groupChat.composer.organizationPluginDenied');
     expect(screen.queryByText(item.name)).toBeNull();
@@ -5753,7 +6361,7 @@ describe('BotGroupChatView', () => {
     expect(market.publicSharePreview).not.toHaveBeenCalled();
   });
 
-  it('shares only public server plugins and defers creation until the user sends', async () => {
+  it('sends only public market cards and never creates a share', async () => {
     const url = 'https://share.cindy.app/s/' + 'x'.repeat(32);
     const item = { pluginId: 'c' + '1'.repeat(24), name: 'GitHub', scope: 'public', sourceType: 'server', icon: null };
     const prepareShare = vi.fn().mockResolvedValue({ url });
@@ -5779,8 +6387,9 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
     await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
-    expect(prepareShare).toHaveBeenCalledWith(item.pluginId, { includeAttribution: false });
-    expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe('Review here\n' + url);
+    expect(prepareShare).not.toHaveBeenCalled();
+    expect(mocks.sendBotGroupMessage.mock.calls[0][0]).toMatchObject({ text: 'Review here',
+      pluginCard: { type: 'card', namespace: 'cindy.plugin', data: { pluginId: item.pluginId, scope: 'public' } } });
   });
 
   describe('附件', () => {
@@ -7623,7 +8232,7 @@ describe('thread previews and posting to the main chat', () => {
   it.each(['bot', 'user'] as const)('renders a plugin card on the original %s reply posted back to the group', async authorKind => {
     const pluginId = 'c' + '5'.repeat(24);
     const plugin = { pluginId, name: 'Shared calendar', description: null };
-    Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews: async () => [plugin] } });
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews: async () => [plugin] } });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([msg({ id: 'copy', threadShare: share({
       authorKind, content: 'Rooms\n[[cindy:org-plugin:' + pluginId + ']]',
     }) })]) });
@@ -7772,7 +8381,7 @@ describe('thread previews and posting to the main chat', () => {
     expect(mocks.shareToMain).toHaveBeenCalledTimes(retrying ? 2 : 1);
   });
 
-  it('restores a failed plugin-only reply with its original share and client ID on remount', async () => {
+  it.each([false, true])('reuses a failed plugin-only reply ID on remount only for an identical card (label changed: %s)', async changed => {
     const item = { pluginId: 'c' + '3'.repeat(24), name: 'Calendar', scope: 'public', sourceType: 'server', icon: null };
     const url = 'https://share.cindy.app/s/' + 't'.repeat(32);
     const prepareShare = vi.fn().mockResolvedValue({ url });
@@ -7791,13 +8400,27 @@ describe('thread previews and posting to the main chat', () => {
     fireEvent.click(panel.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
     await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(1));
     view.unmount();
+    if (changed) {
+      const original = mocks.t;
+      const translate = vi.spyOn(mocks, 't').mockImplementation((key, options) => key === 'settings.tabs.ghosts' ? 'Plugins' : original(key, options));
+      onTestFinished(() => { translate.mockRestore(); });
+    }
     renderView();
     const reopened = await open();
     await reopened.findByText(item.name);
     fireEvent.click(reopened.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
     await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(2));
-    expect(prepareShare).toHaveBeenCalledTimes(1);
-    expect(mocks.reply.mock.calls[1][0]).toMatchObject({ text: url, clientId: mocks.reply.mock.calls[0][0].clientId });
+    expect(prepareShare).not.toHaveBeenCalled();
+    const first = mocks.reply.mock.calls[0][0];
+    const retry = mocks.reply.mock.calls[1][0];
+    expect(retry).toMatchObject({ text: '', pluginCard: { data: { pluginId: item.pluginId, scope: 'public' } } });
+    if (changed) {
+      expect(retry.pluginCard.fallback).not.toBe(first.pluginCard.fallback);
+      expect(retry.clientId).not.toBe(first.clientId);
+    } else {
+      expect(retry.pluginCard).toEqual(first.pluginCard);
+      expect(retry.clientId).toBe(first.clientId);
+    }
   });
 
   it('keeps one send identity across a failed reply and never posts to the main chat before it lands', async () => {

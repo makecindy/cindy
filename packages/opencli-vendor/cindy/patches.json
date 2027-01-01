@@ -4476,5 +4476,25 @@
     "file": "clis/endoflife/product.js",
     "before": "            if (eol === 'ongoing') eolStatus = 'ongoing';\n            else if (typeof eol === 'string' && eol >= today) eolStatus = 'active';\n            else if (typeof eol === 'string') eolStatus = 'eol';",
     "after": "            if (rawEol === true) {\n                eol = 'ended';\n                eolStatus = 'eol';\n            } else if (rawEol === false) {\n                eolStatus = 'ongoing';\n            } else if (typeof rawEol === 'string') {\n                const trimmed = rawEol.trim();\n                if (trimmed) {\n                    eol = trimmed;\n                    eolStatus = trimmed >= today ? 'active' : 'eol';\n                }\n            }"
+  },
+  {
+    "file": "clis/twitter/reply.js",
+    "before": "import { parseTweetUrl, unwrapBrowserResult } from './shared.js';",
+    "after": "import { buildTwitterArticleScopeSource, parseTweetUrl, unwrapBrowserResult } from './shared.js';"
+  },
+  {
+    "file": "clis/twitter/reply.js",
+    "before": "async function openReplyComposer(page, rawUrl) {\n    await page.goto(buildReplyComposerUrl(rawUrl), { waitUntil: 'load', settleMs: 2500 });\n    try {\n        await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });\n        return { ok: true };\n    } catch {\n        // X sometimes leaves /compose/post?in_reply_to=<id> on the Home\n        // timeline behind a loading dialog. Fall back to the canonical tweet\n        // page and click the visible Reply action there.\n        await page.goto(rawUrl, { waitUntil: 'load', settleMs: 2500 });\n        const clicked = requireReplyActionResult(await page.evaluate(`(() => {\n            const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);\n            const buttons = Array.from(document.querySelectorAll('[data-testid=\"reply\"]'));\n            const btn = buttons.find((el) => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');\n            if (!btn) return { ok: false, message: 'Could not find the reply button on the target tweet.' };\n            btn.click();\n            return { ok: true };\n        })()`), 'Twitter target reply click');\n        if (!clicked?.ok) return clicked;\n        await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });\n        return { ok: true };\n    }\n}",
+    "after": "async function openReplyComposer(page, rawUrl) {\n    const target = parseTweetUrl(rawUrl);\n    await page.goto(buildReplyComposerUrl(target.url), { waitUntil: 'load', settleMs: 2500 });\n    try {\n        await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });\n        return { ok: true };\n    } catch {\n        // X sometimes leaves /compose/post?in_reply_to=<id> on the Home\n        // timeline behind a loading dialog. Fall back to the canonical tweet\n        // page and click the visible Reply action there.\n        await page.goto(target.url, { waitUntil: 'load', settleMs: 2500 });\n        const clicked = requireReplyActionResult(await page.evaluate(`(() => {\n            ${buildTwitterArticleScopeSource(target.id)}\n            const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);\n            const targetArticle = findTargetArticle();\n            if (!targetArticle) return { ok: false, message: 'Could not find the target tweet on this page.' };\n            const belongsToTargetArticle = (el) => typeof el.closest !== 'function' || el.closest('article') === targetArticle;\n            const buttons = Array.from(targetArticle.querySelectorAll('[data-testid=\"reply\"]')).filter(belongsToTargetArticle);\n            const btn = buttons.find((el) => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');\n            if (!btn) return { ok: false, message: 'Could not find the reply button on the target tweet.' };\n            btn.click();\n            return { ok: true };\n        })()`), 'Twitter target reply click');\n        if (!clicked?.ok) return clicked;\n        await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });\n        return { ok: true };\n    }\n}"
+  },
+  {
+    "file": "clis/xianyu/im.js",
+    "before": "        if (afterMessages.length > beforeMessages.length && afterMessages.at(-1) === ${JSON.stringify(text)}) {",
+    "after": "        if (afterMessages.length > beforeMessages.length && afterMessages.at(-1) === clean(${JSON.stringify(text)})) {"
+  },
+  {
+    "file": "clis/xianyu/chat.js",
+    "before": "        if (!sent?.ok) {\n            throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${sent?.reason || 'unknown-reason'}`);\n        }",
+    "after": "        if (!sent?.ok) {\n            const reason = sent?.reason || 'unknown-reason';\n            if (reason === 'send-postcondition-timeout') {\n                throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${reason}（消息可能已经发出，请先查看对话再决定是否重试）`);\n            }\n            throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${reason}`);\n        }"
   }
 ]

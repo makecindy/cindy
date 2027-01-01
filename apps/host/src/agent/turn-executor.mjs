@@ -25,7 +25,7 @@ import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agen
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
-import { isMobileControllerInvoke } from '../../../desktop/src/main/device-link/invoke-context.ts';
+import { isMobileControllerInvoke, runOutsideSharedTaskInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { setSendToSessionLockStage, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
@@ -805,6 +805,16 @@ export function createTurnExecutor(deps) {
         errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
+      if (
+        prepared
+        && event.type === 'status'
+        && event.data
+        && turns.get(sessionId)?.running !== true
+        && (isForegroundRunningStatus(event.data, event)
+          || (event.data.isRunning === false && event.turnScope !== 'background'))
+      ) {
+        deps.onForegroundRunning?.(sessionId);
+      }
       let preTerminalDeliveredTurn;
       if (
         prepared
@@ -1078,6 +1088,7 @@ export function createTurnExecutor(deps) {
       isStaleTerminal: event => isFencedStaleTerminalEvent(deps.staleTerminals, sessionId, event),
       hasPendingQueuedWork: deps.silentStopCoordinator?.hasPendingQueuedWork });
     const unsubscribe = session.onEvent(event => {
+      deps.noteTurnEvidence?.(session, event);
       const projected = projectScheduledGroupOutput(event, handleEvent);
       if (projected) handleEvent(projected);
     });
@@ -1349,7 +1360,7 @@ export function createTurnExecutor(deps) {
         const signal = routeStartupSignal && turnSignal ? AbortSignal.any([routeStartupSignal, turnSignal])
           : routeStartupSignal ?? turnSignal;
         const taskPlugins = deps.getTaskRuntimePlugins?.();
-        const session = await (taskPlugins
+        const session = await runOutsideSharedTaskInvokeContext(() => taskPlugins
           ? taskPlugins.createSessionWithRuntimePlugins({ ...opts }, signal)
           : deps.getMaker().createSession({ ...opts }, signal));
         if (turn?.groupAccountKey) liveGroupAccount.set(session, turn.groupAccountKey);
@@ -2154,7 +2165,7 @@ export function createTurnExecutor(deps) {
         deps.assertCurrent();
         const settling = assertCurrent();
         await settling;
-        session = await maker.createSession({ ...start }, undefined, observer);
+        session = await runOutsideSharedTaskInvokeContext(() => maker.createSession({ ...start }, undefined, observer));
         recordRestoredSession(session);
         await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
           settling ? assertCurrent : undefined);

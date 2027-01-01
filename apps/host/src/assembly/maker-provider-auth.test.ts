@@ -725,6 +725,35 @@ test('OAuth import rolls back Codex credentials when the capabilities transactio
   assert.equal(f.state.changes, 1);
 });
 
+test('a ChatGPT connection still signing in when Cindy switches accounts and its window closes is stopped', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  const id = 'openai-test';
+  await createCustomProvider({ id, name: 'Synthetic account', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', wireProtocol: 'openai-responses',
+      models: [{ id: 'test-model', name: 'Test' }] } } });
+  await f.providerConfig.list({ migrate: false });
+  const started = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  t.mock.method(f.providerConfig.codexAccounts, 'loginCodexAccount', async (
+    ...[, , , options]: Parameters<typeof f.providerConfig.codexAccounts.loginCodexAccount>
+  ) => {
+    options?.signal?.addEventListener('abort', () => stopped.resolve(), { once: true });
+    started.resolve();
+    await stopped.promise;
+    return { ok: false, reason: 'login_cancelled' };
+  });
+  const signingIn = a.send(login, [id]).catch(() => undefined);
+  await started.promise;
+  t.after(() => { commitVolatileAppSession('cloud', 'owner', true); });
+
+  commitVolatileAppSession('cloud', 'someone-else', true);
+  a.close();
+
+  await stopped.promise;
+  await signingIn;
+});
+
 test('OAuth import rechecks admission inside the credential writer', async t => {
   const f = await imported(t);
   const { done } = await f.run();
@@ -948,6 +977,7 @@ test('cancelling a Google AI Ultra sign-in stops Pi and keeps the saved one', { 
 test('a Google AI Ultra sign-in that loses the profile is not saved', { timeout: 30_000 }, async t => {
   const f = await ultraFixture(t);
   await f.signIn('kept');
+  const inFlight = t.mock.method(f.providerConfig.piGoogleAiUltra, 'login');
   const { terminal, done } = f.begin();
   const pi = await terminal;
   pi.say(consent + '\n');
@@ -955,6 +985,9 @@ test('a Google AI Ultra sign-in that loses the profile is not saved', { timeout:
   f.changeHold();
   pi.exit(0);
   await done.then(result => assert.equal(result.ok, false), () => {});
+  assert.equal(inFlight.mock.callCount(), 1);
+  assert.equal((await inFlight.mock.calls[0]!.result)?.ok, false);
+  inFlight.mock.restore();
   f.changeHold();
   assert.deepEqual(await f.saved(), { account: 'kept', files: 2 });
 

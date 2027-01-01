@@ -5,6 +5,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { discardDraft } from '@/lib/composerDraftStore';
 import type { BotGroupAssistantDeviceWait, BotGroupMemberView, BotGroupMessageView, BotGroupSpeaker } from '../../../../shared/botGroupChat';
 import { formatBotGroupSelectionQuotes } from '../../../../shared/botGroupChat';
@@ -215,6 +216,19 @@ afterEach(() => {
 });
 
 describe('BotGroupMessageEdit', () => {
+  it('edits only the caption and allows clearing it while retaining the plugin', async () => {
+    const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { pluginId: 'c' + 'g'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' } as const;
+    render(<Harness messages={[makeMessage({ content: 'Check this\n' + pluginCard.fallback, pluginCard })]} />);
+    mocks.editMessage.mockResolvedValueOnce({ ok: true, revision: 2 });
+    fireEvent.click(screen.getByTestId('trigger-edit-' + MSG_ID));
+    const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    expect(input.value).toBe('Check this');
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledWith(expect.objectContaining({ text: '' })));
+  });
+
   it('keeps a quoted fragment quoted and its names silent when the reply under it is edited', async () => {
     const quotes = [{ authorName: 'Ann', text: '@Mia please, or @' }];
     render(<Harness messages={[makeMessage({ content: formatBotGroupSelectionQuotes(quotes, 'first answer') })]} />);
@@ -731,10 +745,13 @@ describe('BotGroupMessageEdit', () => {
     const { rerender } = render(<VirtualizedHarness mounted />);
     fireEvent.click(screen.getByTestId('start-virtual-edit'));
     const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    expect(await collectUnsentWork()).toEqual([]);
     fireEvent.change(input, { target: { value: 'Unsaved thread draft' } });
+    expect(await collectUnsentWork()).toEqual(['message-edit']);
 
     rerender(<VirtualizedHarness mounted={false} />);
     expect(screen.queryByTestId('bot-group-edit-input')).toBeNull();
+    expect(await collectUnsentWork()).toEqual(['message-edit']);
 
     rerender(<VirtualizedHarness mounted />);
     const remountedInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;

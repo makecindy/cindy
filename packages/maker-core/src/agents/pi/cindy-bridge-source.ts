@@ -167,7 +167,7 @@ import * as piCodingAgent from '@earendil-works/pi-coding-agent';
 
 // 设备托管(CINDY_PI_HOSTED)：Pi 在本机运行，任务、项目文件与命令在同账号另一台电脑上。
 // 文件与命令工具改走本机隧道上的执行器；工具与提示里的路径都是那台电脑的真实工作目录。
-type CindyHostedConfig = { url: string; token: string; cwd: string; platform: string; shell: string; mirrorRoot: string; guest: boolean };
+type CindyHostedConfig = { url: string; token: string; cwd: string; platform: string; shell: string; mirrorRoot: string; guest: boolean; piReadRanges: boolean };
 const CINDY_HOSTED: CindyHostedConfig | null = (() => {
   try {
     const raw = process.env.CINDY_PI_HOSTED;
@@ -181,6 +181,7 @@ const CINDY_HOSTED: CindyHostedConfig | null = (() => {
       platform: typeof value.platform === 'string' ? value.platform : '',
       shell: typeof value.shell === 'string' ? value.shell : '',
       mirrorRoot: typeof value.mirrorRoot === 'string' ? value.mirrorRoot : '',
+      piReadRanges: value.piReadRanges === true,
       // 受邀者(供应商分享的另一个账号)的会话。
       guest: value.guest === true,
     };
@@ -2153,6 +2154,10 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
   if (result?.skip === true) {
     ctx.abort();
     throw new Error('Selected task plugin skipped this request');
+  }
+  if (result?.blocked === true) {
+    ctx.abort();
+    throw new Error(result.error ?? 'Model request blocked by task plugin');
   }
   if (result?.degraded === true) return {};
   if (!result || result.error) throw new Error(result?.error ?? 'Model request control is unavailable');
@@ -5347,15 +5352,39 @@ async function cindyHostedCall(op: string, body: unknown, signal?: AbortSignal):
   return parsed;
 }
 
-function cindyHostedReadOps() {
+function cindyHostedReadOps(range?: { offset: number; limit: number }, signal?: AbortSignal) {
   return {
-    readFile: async (filePath: string) => Buffer.from((await cindyHostedCall('fs.read', { path: filePath })).data, 'base64'),
+    readFile: async (filePath: string) => Buffer.from((await cindyHostedCall('fs.read', { path: filePath, ...range }, signal)).data, 'base64'),
     access: async (filePath: string) => {
-      await cindyHostedCall('fs.access', { path: filePath });
+      await cindyHostedCall('fs.access', { path: filePath }, signal);
     },
     detectImageMimeType: async (filePath: string) => {
-      const result = await cindyHostedCall('fs.mime', { path: filePath });
+      const result = await cindyHostedCall('fs.mime', { path: filePath }, signal);
       return typeof result.mime === 'string' ? result.mime : null;
+    },
+  };
+}
+
+function cindyHostedReadTool(factory: any, cwd: string) {
+  const tool = factory(cwd, { operations: cindyHostedReadOps() });
+  if (!CINDY_HOSTED?.piReadRanges) return tool;
+  return {
+    ...tool,
+    execute: async (id: string, params: any, signal: AbortSignal, ...rest: unknown[]) => {
+      const { offset = 1, limit = ((piCodingAgent as any).DEFAULT_MAX_LINES ?? 2000) + 1, ...input } = params;
+      const operations = cindyHostedReadOps({ offset, limit }, signal);
+      const page = factory(cwd, { operations });
+      const result = await page.execute(id, input, signal, ...rest);
+      const truncation = result.details?.truncation;
+      if (!truncation || result.content?.[0]?.type !== 'text') return result;
+      const first = Math.max(1, offset);
+      const next = first + truncation.outputLines;
+      if (truncation.firstLineExceedsLimit) {
+        result.content[0].text = result.content[0].text.replace(/^\[Line 1 /, '[Line ' + first + ' ').replace("sed -n '1p'", "sed -n '" + first + "p'");
+      } else if (truncation.truncated) {
+        result.content[0].text = truncation.content + '\n\n[Showing lines ' + first + '-' + (next - 1) + '. Use offset=' + next + ' to continue.]';
+      }
+      return result;
     },
   };
 }
@@ -5457,7 +5486,7 @@ function registerCindyHostedTools(
   const readFactory = typeof agentApi.createReadToolDefinition === 'function' ? agentApi.createReadToolDefinition : agentApi.createReadTool;
   const writeFactory = typeof agentApi.createWriteToolDefinition === 'function' ? agentApi.createWriteToolDefinition : agentApi.createWriteTool;
   const editFactory = typeof agentApi.createEditToolDefinition === 'function' ? agentApi.createEditToolDefinition : agentApi.createEditTool;
-  pi.registerTool(readFactory(cwd, { operations: cindyHostedReadOps() }));
+  pi.registerTool(cindyHostedReadTool(readFactory, cwd));
   pi.registerTool(writeFactory(cwd, { operations: cindyHostedWriteOps() }));
   pi.registerTool(editFactory(cwd, { operations: cindyHostedEditOps() }));
   const grepTool = createGrepTool(cwd);
@@ -6200,6 +6229,22 @@ export default async function cindyBridge(piApi: any) {
       usageBefore: fitUsageTokens(ctx),
     };
   }
+  function fitChatAssistantTokens(ctx: any, usageTokens: number, tailRows: number) {
+    const manager = ctx?.sessionManager;
+    if (typeof manager?.getLeafEntry !== 'function' || typeof manager.getEntry !== 'function'
+        || typeof piCodingAgent.estimateTokens !== 'function') return usageTokens;
+    let entry = manager.getLeafEntry();
+    let toolTokens = 0;
+    for (let i = 0; i < tailRows && entry?.type === 'message' && entry.message?.role === 'toolResult'; i++) {
+      toolTokens += piCodingAgent.estimateTokens(entry.message);
+      entry = manager.getEntry(entry.parentId);
+    }
+    const assistant = entry?.type === 'message' ? entry.message : undefined;
+    const total = assistant?.usage?.totalTokens;
+    return assistant?.role === 'assistant' && assistant.api === 'openai-completions'
+      && Number.isSafeInteger(total) && total > 0 && total + toolTokens === usageTokens
+      ? total : usageTokens;
+  }
   function fitToolRequest(payload: any, model: any, ctx?: any) {
     const window = model?.contextWindow;
     if (!Number.isSafeInteger(window) || window <= 0) return { request: payload };
@@ -6249,7 +6294,7 @@ export default async function cindyBridge(piApi: any) {
     const lastAssistant = fitLastAssistant(rows);
     const usage = ctx?.getContextUsage?.();
     const usageTokens = Number.isSafeInteger(usage?.tokens) && usage.tokens > 0 ? usage.tokens : null;
-    const trustedTokens = lastAssistant >= 0
+    const trustedUsage = lastAssistant >= 0
       && usageTokens !== null
       && usage?.contextWindow === window
       && confirmedFitRequestTrust?.usageTokens === usageTokens
@@ -6258,6 +6303,8 @@ export default async function cindyBridge(piApi: any) {
       && fitRowsFingerprint(rows, 0, confirmedFitRequestTrust.rowsLength) === confirmedFitRequestTrust.rowsFingerprint
       && fitRowsFingerprint(rows, confirmedFitRequestTrust.rowsLength, lastAssistant + 1) === confirmedFitRequestTrust.responseFingerprint
       ? usageTokens : null;
+    const trustedTokens = trustedUsage !== null && model.api === 'openai-completions'
+      ? fitChatAssistantTokens(ctx, trustedUsage, rows.length - lastAssistant - 1) : trustedUsage;
     const measuredPrefixFingerprint = trustedTokens === null ? '' : fitRowsFingerprint(rows, 0, lastAssistant + 1);
     function measureInput(messages: any[]) {
       if (trustedTokens === null) return measure(messages);
@@ -6593,7 +6640,29 @@ export default async function cindyBridge(piApi: any) {
       '. Values above the maximum are rejected as invalid.'
     );
   }
-  const bashTool = createBashTool(process.cwd(), {
+  async function findBashInUnicodeGitInstall() {
+    const pathValue = process.env.PATH ?? '';
+    const nonAscii = /[^\p{ASCII}]/u;
+    if (process.platform !== 'win32' || !nonAscii.test(pathValue)) return undefined;
+
+    const win = path.win32;
+    const isFile = async (candidate) => stat(candidate).then((info) => info.isFile(), () => false);
+    for (const base of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]) {
+      if (base && await isFile(win.join(base, 'Git', 'bin', 'bash.exe'))) return undefined;
+    }
+
+    for (const entry of pathValue.split(';')) {
+      const directory = win.normalize(entry.trim().replace(/^"|"$/g, ''));
+      if (!/^[a-z]:[\\/]/i.test(directory) || !await isFile(win.join(directory, 'git.exe'))) continue;
+      if (!nonAscii.test(directory) || win.basename(directory).toLowerCase() !== 'cmd') return undefined;
+      const root = win.dirname(directory);
+      const bash = win.join(root, 'bin', 'bash.exe');
+      if (await isFile(bash) && await isFile(win.join(root, 'usr', 'bin', 'sh.exe'))) return bash;
+      return undefined;
+    }
+  }
+
+  const bashOptions = {
     // PI_SESSION_FILE 会暴露 agentHome，继而让一次获批的 shell 定位并篡改
     // permission file；其余 PI_SESSION_* 元数据对完成编码任务也不是必需能力。
     exposeSessionEnvironment: false,
@@ -6608,7 +6677,15 @@ export default async function cindyBridge(piApi: any) {
       cwd,
       env: isolatedBashEnvironment(env, bashPackageHome),
     }),
-  });
+  };
+  const bashCwd = process.cwd();
+  const bashTool = createBashTool(bashCwd, bashOptions);
+  let unicodeGitBashTool;
+  function resolveLocalBashTool() {
+    if (bashOptions.shellPath || process.platform !== 'win32') return bashTool;
+    return unicodeGitBashTool ??= findBashInUnicodeGitInstall().then((shellPath) =>
+      shellPath ? createBashTool(bashCwd, { ...bashOptions, shellPath }) : bashTool);
+  }
   var bashParameters = bashTool.parameters;
   if (
     bashParameters &&
@@ -6638,7 +6715,8 @@ export default async function cindyBridge(piApi: any) {
           'Direct Pi management changes are routed through the host. Use cindy_pi_command to run the Pi command through Cindy.',
         );
       }
-      return bashTool.execute(id, nextParams as any, signal, onUpdate as any);
+      const localBashTool = await resolveLocalBashTool();
+      return localBashTool.execute(id, nextParams as any, signal, onUpdate as any);
     },
   });
 
@@ -6801,10 +6879,19 @@ export default async function cindyBridge(piApi: any) {
   pi.registerCommand('cindy-retry-history', {
     description: 'Cindy internal retry branch inspection',
     handler: async (args: string, ctx: any) => {
-      const { nonce, entryId } = JSON.parse(decodeURIComponent(args.trim()));
+      const { nonce, entryId, includeUserEntryIds } = JSON.parse(decodeURIComponent(args.trim()));
       if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return;
       const manager = ctx.sessionManager;
       const leafId = manager.getLeafId();
+      if (includeUserEntryIds === true && entryId === undefined) {
+        const activeUserEntryIds = manager.getBranch().flatMap((entry: any) =>
+          entry?.type === 'message' && entry.message?.role === 'user' && typeof entry.id === 'string' && entry.id.length > 0
+            ? [entry.id]
+            : [],
+        );
+        ctx.ui.notify('cindy:retry-history:' + nonce + ':' + JSON.stringify({ leafId, activeUserEntryIds }), 'info');
+        return;
+      }
       let result;
       try {
         const branch = entryId === undefined ? null
@@ -6844,6 +6931,7 @@ export default async function cindyBridge(piApi: any) {
         summarize?: unknown;
         customInstructions?: unknown;
         label?: unknown;
+        preserveModel?: unknown;
       };
       try {
         payload = JSON.parse(decodeURIComponent(args.trim()));
@@ -6860,11 +6948,34 @@ export default async function cindyBridge(piApi: any) {
         ? payload.label.trim().slice(0, 120)
         : undefined;
       await ctx.waitForIdle();
-      await ctx.navigateTree(payload.entryId, {
+      const beforeModel = ctx.model;
+      const beforeThinking = ctx.thinkingLevel;
+      const navResult = await ctx.navigateTree(payload.entryId, {
         summarize: payload.summarize === true,
         ...(customInstructions ? { customInstructions } : {}),
         ...(label ? { label } : {}),
       });
+      if (!navResult?.cancelled && payload.preserveModel !== false) {
+        if (
+          beforeModel &&
+          beforeModel.provider !== 'cindy-runtime-router' &&
+          typeof pi.setModel === 'function' &&
+          (ctx.model?.provider !== beforeModel.provider || ctx.model?.id !== beforeModel.id)
+        ) {
+          const restored = await pi.setModel(beforeModel);
+          if (restored === false) {
+            throw new Error('Cannot restore the selected model after branch navigation');
+          }
+        }
+        if (
+          typeof beforeThinking === 'string' &&
+          beforeThinking.length > 0 &&
+          ctx.thinkingLevel !== beforeThinking &&
+          typeof pi.setThinkingLevel === 'function'
+        ) {
+          pi.setThinkingLevel(beforeThinking);
+        }
+      }
     },
   });
 

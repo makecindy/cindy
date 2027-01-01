@@ -128,6 +128,7 @@ export interface AgentInputChatMessage {
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: Array<{ start: number; end: number; display: string }>;
   slashCommandRanges?: Array<{ start: number; end: number }>;
+  retryPlanMode?: boolean;
 }
 
 export interface AgentInputCreateOpts {
@@ -141,6 +142,7 @@ export interface AgentInputCreateOpts {
   fastMode?: boolean | 'ultrafast';
   permissionMode?: string;
   planMode?: boolean;
+  preservePlanMode?: boolean;
   userPrompt?: string;
   makerMemoryEnabled?: boolean;
   displayReasoning?: 'off' | 'summarized' | 'full';
@@ -280,9 +282,11 @@ export function isUncertainIsolatedQueueItem(
 }
 
 export const ORCA_PEER_CLOSURE_NOTICE_PREFIXES = [
+  'orca-peer-void:',
   'orca-peer-noreply:',
   'orca-peer-archived:',
   'orca-peer-hotoff:',
+  'orca-peer-removed:',
 ] as const;
 
 export const ORCA_PEER_HOST_NOTICE_PREFIXES = [
@@ -290,6 +294,7 @@ export const ORCA_PEER_HOST_NOTICE_PREFIXES = [
   'orca-peer-noreply:',
   'orca-peer-archived:',
   'orca-peer-hotoff:',
+  'orca-peer-removed:',
   'orca-peer-mutual:',
 ] as const;
 
@@ -547,7 +552,13 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   sessionId: string;
   unsentInputs?: (UnsentInput<AgentInputQueuedMessage> & { retryBlockedByByokBinding?: true })[];
   withdrawnQueueClientIds?: string[];
-  queueSnapshot?: { host: string; sequence: number; dispatchClientId?: string | null; pendingSteerClientIds?: string[] };
+  queueSnapshot?: {
+    host: string;
+    sequence: number;
+    dispatchClientId?: string | null;
+    dispatchDelivery?: AgentInputDelivery;
+    pendingSteerClientIds?: string[];
+  };
   turnInProgress?: boolean;
   pendingQueue: AgentInputQueuedMessage[];
   clearBoundaryMs?: number | null;
@@ -822,17 +833,29 @@ export function updateQueuedMessageContent(
   next: AgentInputQueuedMessage,
   attachmentEditApproval?: unknown,
 ): AgentInputQueuedMessage {
+  const entryPlanMode =
+    typeof entry.createOpts?.planMode === 'boolean'
+      ? entry.createOpts.planMode
+      : typeof entry.chatMessage.retryPlanMode === 'boolean'
+        ? entry.chatMessage.retryPlanMode
+        : undefined;
+  const mergedChatMessage: AgentInputChatMessage = {
+    ...next.chatMessage,
+    clientId: entry.clientId,
+    ...(entry.chatMessage.createdAt !== undefined
+      ? { createdAt: entry.chatMessage.createdAt }
+      : {}),
+  };
+  if (typeof entryPlanMode === 'boolean') {
+    mergedChatMessage.retryPlanMode = entryPlanMode;
+  } else {
+    delete mergedChatMessage.retryPlanMode;
+  }
   const merged: AgentInputQueuedMessage = {
     ...entry,
     text: next.text,
     persistedContent: next.persistedContent,
-    chatMessage: {
-      ...next.chatMessage,
-      clientId: entry.clientId,
-      ...(entry.chatMessage.createdAt !== undefined
-        ? { createdAt: entry.chatMessage.createdAt }
-        : {}),
-    },
+    chatMessage: mergedChatMessage,
   };
   if (next.files && next.files.length > 0) merged.files = next.files;
   else delete merged.files;

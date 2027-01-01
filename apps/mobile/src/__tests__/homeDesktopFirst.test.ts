@@ -867,6 +867,7 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('progressViewOffset={scrollTopInset}');
     expect(source).toContain('onRefresh={refreshHome}');
     expect(source).toContain('onPress={refreshHome}');
+    expect(source).toContain('setHomeCollectionsRefreshNonce((nonce) => nonce + 1);\n    refreshSharedTaskList();');
     expect(source).toContain('patchDeviceViewsWithPresence(');
     expect(source).toContain('result.becameControllable');
     expect(source).toContain('remoteSessionStore.registerReseedHandler(item.device.deviceId');

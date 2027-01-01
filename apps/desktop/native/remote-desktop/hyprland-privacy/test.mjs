@@ -187,17 +187,22 @@ test('away watchdog locks on heartbeat loss and uncovers only after compositor l
 #include <chrono>
 PrivacyGate gate;
 bool awayLocked=false;
-int lockChild=-1, locks=0, stops=0;
+int lockChild=-1, locks=0, fallbackLocks=0, stops=0;
+std::chrono::steady_clock::time_point lockingSince{};
+constexpr size_t fallbackLockerCount=4;
+size_t fallbackLockerIndex=0;
 int watchdog=0;
 #include <sys/wait.h>
-int fakeWaitpid(int, void*, int) { return 1; }
+int waitResult=1;
+int fakeWaitpid(int, void*, int) { return waitResult; }
 #define waitpid fakeWaitpid
 struct Manager { bool locked=false; bool isSessionLocked() { return locked; } } manager;
 auto* g_pSessionLockManager=&manager;
 auto heartbeat=std::chrono::steady_clock::now();
 bool active() { return gate.phase!=PrivacyGate::Off; }
-void requestLock() { ++locks; }
-void stop() { ++stops; gate.stop(); }
+void requestLock() { ++locks; lockChild=10; }
+void requestFallbackLock() { ++fallbackLocks; ++fallbackLockerIndex; lockChild=40+fallbackLocks; }
+void stop() { ++stops; gate.stop(); lockingSince={}; fallbackLockerIndex=0; }
 int damaged=0;
 void damage() { ++damaged; }
 void wl_event_source_timer_update(int, int) {}
@@ -223,14 +228,34 @@ int main() {
   assert(damaged==2);
   renderedSpot=3;
   heartbeat-=std::chrono::seconds(7);
+  waitResult=0;
   tick(nullptr);
   assert(locks==1 && stops==0 && gate.phase==PrivacyGate::Pending);
+  assert(fallbackLocks==0 && lockChild==10);
   tick(nullptr);
   assert(locks==1 && stops==0); // no automatic command storm when the locker fails
+  assert(fallbackLocks==0);
+  lockingSince-=std::chrono::seconds(12);
+  tick(nullptr);
+  assert(locks==1 && fallbackLocks==0 && fallbackLockerIndex==0 && stops==0 && active());
+  waitResult=1;
+  tick(nullptr);
+  assert(locks==1 && fallbackLocks==1 && fallbackLockerIndex==1 && stops==0 && active());
+  waitResult=0;
+  tick(nullptr);
+  assert(locks==1 && fallbackLocks==1 && fallbackLockerIndex==1 && stops==0 && active());
+  waitResult=1;
+  tick(nullptr);
+  assert(locks==1 && fallbackLocks==2 && fallbackLockerIndex==2 && stops==0 && active());
+  tick(nullptr);
+  tick(nullptr);
+  assert(fallbackLocks==4 && fallbackLockerIndex==4 && stops==0 && active());
+  tick(nullptr);
+  assert(fallbackLocks==4 && fallbackLockerIndex==4 && stops==0 && active());
   assert(gate.consume(true, 30, true, true));
   manager.locked=true;
   tick(nullptr);
-  assert(awayLocked && !active() && stops==0);
+  assert(awayLocked && !active() && stops==0 && fallbackLockerIndex==0);
   assert(!gate.consume(true, 30, true, true)); // authentication receives input
   manager.locked=false;
   awayLocked=false;

@@ -171,6 +171,8 @@ function omitProviderModelReasoning(row: ProviderModelRecord): ProviderModelReco
   return { ...row, reasoning: false, efforts: [], defaultEffort: null };
 }
 
+const CLOSED_CLAUDE_REQUEST_SESSION_RETENTION_MS = 10 * 60_000;
+
 export function createAnthropicCompatProxyHost(ports: AnthropicCompatProxyHostPorts) {
 const imagePreprocessor = createInlineImagePreprocessor();
 const { createAttachmentRecovery, createRequestSizeController, outboundFetch, isOpenAiSubscriptionProviderId, createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSocketTransforms, isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId, getPiNativeSubscriptionHandler, getResponsesBridgeHandler, subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy, resolveDesktopOutboundProxy, claudeUpstreamEndpoint, readSilentEncryptedRetrySettings } = ports;
@@ -248,6 +250,30 @@ function setClaudeProxySessionIdResolver(
   fn: (sdkSessionId: string) => string | null,
 ): void {
   _resolveCcSessionId = fn;
+}
+
+const openClaudeRequestSessions = new Map<string, number>();
+const closedClaudeRequestSessions = new Map<string, number>();
+function trackClaudeRequestSession(sdkSessionId: string): () => void {
+  openClaudeRequestSessions.set(sdkSessionId, (openClaudeRequestSessions.get(sdkSessionId) ?? 0) + 1);
+  closedClaudeRequestSessions.delete(sdkSessionId);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (openClaudeRequestSessions.get(sdkSessionId) ?? 1) - 1;
+    if (remaining > 0) {
+      openClaudeRequestSessions.set(sdkSessionId, remaining);
+      return;
+    }
+    openClaudeRequestSessions.delete(sdkSessionId);
+    const now = Date.now();
+    closedClaudeRequestSessions.set(sdkSessionId, now);
+    for (const [id, closedAt] of closedClaudeRequestSessions) {
+      if (now - closedAt < CLOSED_CLAUDE_REQUEST_SESSION_RETENTION_MS) break;
+      closedClaudeRequestSessions.delete(id);
+    }
+  };
 }
 
 function observeCcSessionId(sdkSessionId: string): string | null {
@@ -752,6 +778,9 @@ function createModelRoutingTransform(): RoutingTransform {
     const ccSessionId = sdkSessionId && _resolveCcSessionId
       ? _resolveCcSessionId(sdkSessionId)
       : null;
+    if (!piSessionId && !guest && sdkSessionId && !ccSessionId && closedClaudeRequestSessions.has(sdkSessionId)) {
+      return refuseGuestProviderRoute(403, 'task_closed', 'This task has been closed.');
+    }
     const sessionId = piSessionId ?? (guest ? guest.sessionId : ccSessionId);
     if (sdkSessionId && !isClaudeContextUsageProbeUrl(ctx.url)) {
       recordClaudeApiActivity(
@@ -1385,5 +1414,5 @@ async function disposeAnthropicCompatProxy(): Promise<void> {
   return stop;
 }
 
-return { setClaudeProxyGatewayKeyReader, setClaudeProxyOAuthSpawnChecker, setClaudeProxySessionIdResolver, setClaudeProxyOwnerBoundaryPendingChecker, setClaudeProxyOwnerScopeKeyReader, piGatewayRequestAgent, createModelRoutingTransform, ensureAnthropicCompatProxyReady, isAnthropicCompatProxyHandleReady, getClaudeEndpoint, resolveClaudeAgentEndpoint, disposeAnthropicCompatProxy };
+return { setClaudeProxyGatewayKeyReader, setClaudeProxyOAuthSpawnChecker, setClaudeProxySessionIdResolver, trackClaudeRequestSession, setClaudeProxyOwnerBoundaryPendingChecker, setClaudeProxyOwnerScopeKeyReader, piGatewayRequestAgent, createModelRoutingTransform, ensureAnthropicCompatProxyReady, isAnthropicCompatProxyHandleReady, getClaudeEndpoint, resolveClaudeAgentEndpoint, disposeAnthropicCompatProxy };
 }

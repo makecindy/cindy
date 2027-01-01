@@ -1,3 +1,4 @@
+import { isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
 import type { AgentInputCreateOpts, AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import type { SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
 import { assertSharedTaskReferences, sharedTaskOwnedQueueReferences } from '../device-link/sharedTaskDispatch.js';
@@ -5,6 +6,7 @@ import { assertSharedTaskReferences, sharedTaskOwnedQueueReferences } from '../d
 export function stampSharedTaskInput(
   item: AgentInputQueuedMessage, capture: SharedTaskPeerCapture | undefined,
   task: AgentInputCreateOpts | undefined,
+  options?: { allowAnsweredQuestionReply?: boolean },
 ): AgentInputQueuedMessage {
   const stamped = { ...item };
   delete stamped.sharedTaskAuthor;
@@ -13,7 +15,12 @@ export function stampSharedTaskInput(
   delete stamped.sourcePlugin;
   delete stamped.agentOmitsTriggerPrefix;
   delete stamped.botTaskCoordination;
-  if (!task || !capture.isCurrent() || !capture.authorize('input.send')) {
+  const allowAnswered = options?.allowAnsweredQuestionReply === true
+    && isAnsweredAsyncQuestionClientId(item.clientId)
+    && (!item.chatMessage?.clientId || item.chatMessage.clientId === item.clientId);
+  if (!task || !capture.isCurrent() || !capture.authorize('input.send')
+    || (!allowAnswered && (isAsyncQuestionReplyClientId(item.clientId)
+      || isAsyncQuestionReplyClientId(item.chatMessage?.clientId)))) {
     throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
   }
   assertSharedTaskReferences(item, capture.author.sessionId, 0, capture.author.sharedTaskId, sharedTaskOwnedQueueReferences(capture, item.clientId));

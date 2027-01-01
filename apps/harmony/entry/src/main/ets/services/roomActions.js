@@ -9,6 +9,38 @@ import { groupChoices } from './groupSettings';
 import { chatId } from './groupChats';
 import { serverMessage } from './companionTimeline';
 
+const HOST_SEND_REFUSALS = [
+  'NOT_FOUND',
+  'PERMISSION_DENIED',
+  'FORBIDDEN',
+  'PRECONDITION_FAILED',
+  'UNSUPPORTED_CAPABILITY',
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'PAYLOAD_TOO_LARGE',
+];
+
+const HOST_INVALID_PARAM_REASONS = [
+  'INVALID_PARAMS',
+  'INVALID_ATTACHMENT',
+  'ATTACHMENT_TOO_LARGE',
+  'ALL_BOTS_MENTION_DISABLED',
+  'ALL_HUMANS_MENTION_FORBIDDEN',
+  'PLAN_OPEN',
+  'MEMBER_UNAVAILABLE',
+  'MENTION_UNAVAILABLE',
+  'GROUP_ARCHIVED',
+  'GROUP_DISSOLVED',
+  'PERMISSION_DENIED',
+  'PRECONDITION_FAILED',
+  'QUOTE_UNAVAILABLE',
+  'TOPIC_POST_FORBIDDEN',
+  'THREAD_SHARE_FORBIDDEN',
+  'TOPIC_ROOT_DELETED',
+  'TOPIC_LOCKED',
+  'TOPIC_TITLE_REQUIRED',
+];
+
 export class RoomActions {
   constructor(roster) { this.roster = roster; this.app = roster.app; this.sends = new Map(); this.images = Promise.resolve(); }
   current(room) {
@@ -160,7 +192,9 @@ export class RoomActions {
       else await this.roster.api('/conversations/' + room.id + '/messages', pending.body);
     } catch (error) {
       if (this.app.companions !== this.roster) throw error;
-      const definitive = [400, 403, 404, 409, 413, 422].includes(error.httpStatus);
+      const definitive = [400, 403, 404, 409, 413, 422].includes(error.httpStatus) ||
+        (!!room.host && (HOST_SEND_REFUSALS.includes(error.code) ||
+          (error.code === 'INVALID_PARAMS' && HOST_INVALID_PARAM_REASONS.includes(error.remoteDetail))));
       if (definitive) await this.app.cache.write(key, null);
       if (this.sameScope(room)) {
         const current = this.roster.open;

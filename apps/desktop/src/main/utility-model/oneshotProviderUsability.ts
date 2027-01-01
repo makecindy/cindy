@@ -10,9 +10,9 @@ import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js'
 import { readCustomProviderKey } from '../secrets/providerSecretStore.js';
 import { createOneshotProviderUsability } from './oneshotProviderUsabilityCore.js';
 
-const desktopProbe = createOneshotProviderUsability({
+const createDesktopProbe = (retainUnreachable: boolean) => createOneshotProviderUsability({
   subscriptionPoolConnected: (providerId) =>
-    readSubscriptionPoolCodexModels(providerId) !== null ? hasConnectedSubscriptionPool(providerId) : null,
+    readSubscriptionPoolCodexModels(providerId) !== null ? hasConnectedSubscriptionPool(providerId, { retainUnreachable }) : null,
   hasGrokOAuthLogin: (...args) => hasGrokOAuthLogin(...args),
   codexAccountAuthenticated: (providerId) => codexAccountState(providerId).authenticated,
   hasCindyAiGateway: () => Boolean(readClaudeApiKey()) && effectiveXdGatewayBaseUrl().trim().length > 0,
@@ -20,6 +20,13 @@ const desktopProbe = createOneshotProviderUsability({
   readCachedGenericOAuthAccessToken: (...args) => readCachedGenericOAuthAccessToken(...args),
   readCustomProviderKey: (...args) => readCustomProviderKey(...args),
 });
+
+const desktopProbe = createDesktopProbe(false);
+const auxiliaryRoutingProbe = createDesktopProbe(true);
+
+export function hasAuxiliaryRoutingCredential(provider: Provider, agentKind: AgentKind): boolean {
+  return auxiliaryRoutingProbe.hasOneshotProviderCredential(provider, agentKind);
+}
 
 export function hasOneshotProviderCredential(provider: Provider, agentKind: AgentKind): boolean {
   return desktopProbe.hasOneshotProviderCredential(provider, agentKind);

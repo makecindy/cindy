@@ -301,10 +301,112 @@ function foldCasePath(p: string): string {
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
 
+const MAX_CANONICAL_SYMLINK_DEPTH = 40;
+
+async function resolveCanonicalPathInternal(targetPath: string, depth: number): Promise<string> {
+  try {
+    return await fs.promises.realpath(targetPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      return path.resolve(targetPath);
+    }
+  }
+  const splitPattern = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+  let current: string;
+  let remainder: string;
+  if (path.isAbsolute(targetPath)) {
+    const root = path.parse(targetPath).root;
+    current = root;
+    remainder = targetPath.slice(root.length);
+  } else {
+    current = process.cwd();
+    remainder = targetPath;
+  }
+  try {
+    current = await fs.promises.realpath(current);
+  } catch {
+  }
+  const segments = remainder.split(splitPattern).filter((seg) => seg.length > 0 && seg !== '.');
+  let missing = false;
+  for (const segment of segments) {
+    if (segment === '..') {
+      current = path.dirname(current);
+      if (missing) {
+        try {
+          current = await fs.promises.realpath(current);
+          missing = false;
+        } catch {
+        }
+      }
+      continue;
+    }
+    const next = path.join(current, segment);
+    if (missing) {
+      current = next;
+      continue;
+    }
+    try {
+      current = await fs.promises.realpath(next);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' && depth < MAX_CANONICAL_SYMLINK_DEPTH) {
+        try {
+          const linkTarget = await fs.promises.readlink(next);
+          const resolvedLink = path.isAbsolute(linkTarget)
+            ? linkTarget
+            : `${current}${current.endsWith(path.sep) ? '' : path.sep}${linkTarget}`;
+          current = await resolveCanonicalPathInternal(resolvedLink, depth + 1);
+          missing = true;
+          try {
+            current = await fs.promises.realpath(current);
+            missing = false;
+          } catch {
+          }
+          continue;
+        } catch {
+        }
+      }
+      current = next;
+      missing = true;
+    }
+  }
+  return current;
+}
+
+export async function resolveCanonicalPath(targetPath: string): Promise<string> {
+  return resolveCanonicalPathInternal(targetPath, 0);
+}
+
 function isInsideDir(base: string, target: string): boolean {
   const b = foldCasePath(path.resolve(base));
   const t = foldCasePath(path.resolve(target));
-  return t === b || t.startsWith(b + path.sep);
+  if (t === b) return true;
+  const prefix = b.endsWith(path.sep) ? b : b + path.sep;
+  return t.startsWith(prefix);
+}
+
+export async function isLibraryTargetInsideCurrent(
+  currentLibraryRoot: string,
+  candidate: string,
+  ghostId: string,
+): Promise<boolean> {
+  const libraryRoot = path.join(candidate, ghostId);
+  if (isInsideDir(currentLibraryRoot, candidate) || isInsideDir(currentLibraryRoot, libraryRoot)) {
+    return true;
+  }
+  const [realCurrent, realCandidate, canonicalWriteRoot] = await Promise.all([
+    resolveCanonicalPath(currentLibraryRoot),
+    resolveCanonicalPath(candidate),
+    resolveCanonicalPath(libraryRoot),
+  ]);
+  const realLibraryRoot = await resolveCanonicalPath(path.join(realCandidate, ghostId));
+  return (
+    isInsideDir(realCurrent, realCandidate) ||
+    isInsideDir(realCurrent, path.join(realCandidate, ghostId)) ||
+    isInsideDir(realCurrent, realLibraryRoot) ||
+    isInsideDir(realCurrent, canonicalWriteRoot)
+  );
 }
 
 export async function validateLibraryCandidateLocation(req: {
@@ -313,6 +415,7 @@ export async function validateLibraryCandidateLocation(req: {
   deps: LibraryBindingDeps;
   getDiskFreeBytes?: (root: string) => Promise<number | null>;
   allowInsideManagedRoot?: boolean;
+  currentLibraryRoot?: string;
 }): Promise<LocationValidation> {
   const { candidate, ghostId, deps } = req;
   if (typeof candidate !== 'string' || candidate.length === 0 || !path.isAbsolute(candidate)) {
@@ -323,21 +426,25 @@ export async function validateLibraryCandidateLocation(req: {
   }
   const libraryRoot = path.join(candidate, ghostId);
   if (req.allowInsideManagedRoot !== true) {
-    let realCandidate = candidate;
-    try {
-      realCandidate = await fs.promises.realpath(candidate);
-    } catch {
-    }
+    const [realCandidate, canonicalWriteRoot] = await Promise.all([
+      resolveCanonicalPath(candidate),
+      resolveCanonicalPath(libraryRoot),
+    ]);
+    const realLibraryRoot = await resolveCanonicalPath(path.join(realCandidate, ghostId));
     for (const managed of deps.getManagedRoots()) {
-      let realManaged = managed;
-      try {
-        realManaged = await fs.promises.realpath(managed);
-      } catch {
-      }
-      if (isInsideDir(realManaged, path.join(realCandidate, ghostId)) || isInsideDir(managed, libraryRoot)) {
+      const realManaged = await resolveCanonicalPath(managed);
+      if (
+        isInsideDir(realManaged, realCandidate) ||
+        isInsideDir(realManaged, realLibraryRoot) ||
+        isInsideDir(realManaged, canonicalWriteRoot) ||
+        isInsideDir(managed, libraryRoot)
+      ) {
         return { ok: false, errorCode: 'PATH_INVALID', message: '所选目录位于 Cindy 管理的数据区内;请选择其它位置' };
       }
     }
+  }
+  if (req.currentLibraryRoot && (await isLibraryTargetInsideCurrent(req.currentLibraryRoot, candidate, ghostId))) {
+    return { ok: false, errorCode: 'PATH_INVALID', message: '目标位置不能是当前作品库目录或其子目录;请选择作品库以外的文件夹' };
   }
   const warnings: string[] = [];
   const foldedLower = candidate.toLowerCase();

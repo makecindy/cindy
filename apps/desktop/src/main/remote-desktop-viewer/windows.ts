@@ -21,7 +21,7 @@ import {
   remoteDesktopRequiresEncryption,
 } from '@cindy/device-link';
 import { createHash } from 'node:crypto';
-import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics';
+import { DiagnosticRepeatLimiter, desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics';
 import {
   DEFAULT_VIEWER_PREFERENCES,
   LIVE_SCREEN_EMBED,
@@ -59,6 +59,7 @@ import { t } from '../i18n.desktop.js';
 import { markRemoteDesktopViewer } from './registry.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { RemoteViewerConnection } from './connection.js';
+import { settleViewerFailure } from './requestFailure.js';
 import { EmbeddedLiveScreens } from './embedded.js';
 import type { PluginLiveScreenViews } from './pluginViews.js';
 import { LIVE_SCREEN_RELAY } from '../../shared/liveScreenView.js';
@@ -83,6 +84,7 @@ import {
 } from '../remote-desktop/clipboard.js';
 
 const log = createLogger('remote-viewer');
+const relayTimeouts = new DiagnosticRepeatLimiter();
 
 export const DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS = 5 * 60_000;
 
@@ -120,17 +122,26 @@ async function requestRemote<T>(
     try {
       const parsed = parseRemoteDesktopRequest(request);
       const lease = 'lease' in parsed ? parsed.lease : null;
-      log.debug('desktop request failed', {
+      const code = desktopDiagnosticCode(
+        error instanceof DeviceLinkError
+          ? error.code
+          : (extractIpcError(error)?.message ?? error),
+      );
+      const failedAt = performance.now();
+      const timeout =
+        code === 'INVOKE_TIMEOUT'
+          ? relayTimeouts.admit(`${device}\0${parsed.op}`, failedAt)
+          : null;
+      const record = timeout ? log.warn : log.debug;
+      record('desktop request failed', {
+        path: 'relay',
+        ...timeout,
         at: Date.now(),
         startedAt,
-        elapsedMs: performance.now() - startedMonotonic,
+        elapsedMs: failedAt - startedMonotonic,
         operation: parsed.op,
         session: lease ? createHash('sha256').update(lease).digest('hex').slice(0, 16) : null,
-        code: desktopDiagnosticCode(
-          error instanceof DeviceLinkError
-            ? error.code
-            : (extractIpcError(error)?.message ?? error),
-        ),
+        code,
         signaling: getDeviceLinkStatus(),
         peerUnresponsive: getUnresponsiveDeviceIds().includes(device),
         inFlight: error instanceof DeviceLinkError ? (error.inFlight ?? null) : null,
@@ -1524,7 +1535,7 @@ export class RemoteDesktopViewerWindows {
     });
     ipcMain.handle(LIVE_SCREEN_EMBED.CHANNEL_REPLY, (event, embedId, generation, id, outcome) => {
       assertTrustedAppRendererEvent(event);
-      this.embedded.channelReply(event.sender, embedId, generation, id, outcome);
+      return this.embedded.channelReply(event.sender, embedId, generation, id, outcome);
     });
     ipcMain.handle(REMOTE_VIEWER.STATE, (event) => this.entry(event).connection.snapshot());
     ipcMain.handle(REMOTE_VIEWER.READY, (event) => {
@@ -1581,9 +1592,10 @@ export class RemoteDesktopViewerWindows {
       }
     });
     ipcMain.handle(REMOTE_VIEWER.CHANNEL_REPLY, (event, generation, id, outcome) => {
-      const entry = this.entry(event);
+      const { connection } = this.entry(event);
+      if (connection.hasEnded(generation)) return;
       try {
-        entry.connection.channelReply(generation, id, outcome);
+        return connection.channelReply(generation, id, outcome);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
       }
@@ -1591,25 +1603,28 @@ export class RemoteDesktopViewerWindows {
     ipcMain.handle(REMOTE_VIEWER.SAFETY, async (event, generation, retry) => {
       if (retry !== undefined && typeof retry !== 'boolean')
         throwIpcError('INVALID_PARAMS', 'Invalid retry');
+      const { connection } = this.entry(event);
       try {
-        return await this.entry(event).connection.safety(generation, retry);
+        return { result: await connection.safety(generation, retry) };
       } catch {
-        throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
+        return settleViewerFailure(connection, generation, 'DESKTOP_STOPPED');
       }
     });
     ipcMain.handle(REMOTE_VIEWER.CLIPBOARD_SYNC, async (event, generation, intent) => {
       if (intent !== undefined && intent !== 'copy' && intent !== 'paste')
         throwIpcError('INVALID_PARAMS', 'Invalid clipboard sync intent');
+      const { connection } = this.entry(event);
       try {
-        return await this.entry(event).connection.syncClipboard(generation, intent);
+        return { result: await connection.syncClipboard(generation, intent) };
       } catch {
-        throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
+        return settleViewerFailure(connection, generation, 'DESKTOP_STOPPED');
       }
     });
     ipcMain.handle(REMOTE_VIEWER.REQUEST, async (event, generation, request, attempt) => {
-      const result = await this.entry(event).connection.request(generation, request, attempt);
-      if (!result.ok) throwIpcError('PRECONDITION_FAILED', result.code);
-      return result.result;
+      const { connection } = this.entry(event);
+      const result = await connection.request(generation, request, attempt);
+      if (!result.ok) return settleViewerFailure(connection, generation, result.code);
+      return { result: result.result };
     });
     ipcMain.handle(REMOTE_VIEWER.CLIPBOARD, async (event, generation, action) => {
       const { connection } = this.entry(event);

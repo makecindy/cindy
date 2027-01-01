@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-22T00:20:00.001Z",
+  "updatedAt": "2026-12-22T00:20:00.002Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -3184,6 +3184,76 @@
             ],
             "defaultEffort": "high",
             "maxOutputTokens": 384000
+          },
+          "interfaces": [
+            {
+              "profileId": "aliyun-bailian-token-plan-team-cn-anthropic-messages"
+            },
+            {
+              "profileId": "aliyun-bailian-token-plan-team-cn-openai-responses"
+            },
+            {
+              "profileId": "aliyun-bailian-token-plan-team-cn-openai-completions"
+            }
+          ],
+          "preferredInterfaces": {
+            "claude-code": [
+              "aliyun-bailian-token-plan-team-cn-openai-completions"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "aliyun-bailian-token-plan/deepseek-v4.1-flash-1214",
+      "name": "DeepSeek V4.1 Flash 1214",
+      "routes": [
+        {
+          "providerId": "aliyun-bailian-token-plan-cn",
+          "modelId": "deepseek-v4.1-flash-1214",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "defaults": {
+            "contextWindow": 1000000,
+            "efforts": [
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high"
+          },
+          "interfaces": [
+            {
+              "profileId": "aliyun-bailian-token-plan-cn-anthropic-messages"
+            },
+            {
+              "profileId": "aliyun-bailian-token-plan-cn-openai-responses"
+            },
+            {
+              "profileId": "aliyun-bailian-token-plan-cn-openai-completions"
+            }
+          ],
+          "preferredInterfaces": {
+            "claude-code": [
+              "aliyun-bailian-token-plan-cn-openai-completions"
+            ]
+          }
+        },
+        {
+          "providerId": "aliyun-bailian-token-plan-team-cn",
+          "modelId": "deepseek-v4.1-flash-1214",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "defaults": {
+            "contextWindow": 1000000,
+            "efforts": [
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high"
           },
           "interfaces": [
             {

@@ -8,6 +8,7 @@ export const PORTS_ONLY_CODEX_READS = {
   armCodexHttpRecovery: undefined,
   getObservedCodexUpstreamCapacity: undefined,
   getCodexBudgetResponse: undefined,
+  getCodexLocalRequestBodyLimit: undefined,
   hasCodexUpstreamServerError: undefined,
   getRejectedCodexDownshiftModel: undefined,
   subscribeCodexUpstreamCapacity: undefined,
@@ -22,6 +23,7 @@ export const PORTS_ONLY_CODEX_READS = {
   isolateCodexAccountSessions: undefined,
   needsCodexFastCatalog: undefined,
   onCodexLocalModelsListed: undefined,
+  codexCommandGate: undefined,
   prepareCodexExtraSpawnConfig: undefined,
   prepareCodexHostToolCatalog: undefined,
   prepareCodexLocalCredentialModeSwitch: undefined,
@@ -85,6 +87,7 @@ export const PORTS_ONLY_PI_READS = {
 
 export const PORTS_ONLY_CLAUDE_READS = {
   claudeAllowedTools: undefined,
+  trackClaudeRequestSession: undefined,
   claudeCommandGate: undefined,
   claudeHooks: undefined,
   getClaudeSubagentTaskUsage: undefined,

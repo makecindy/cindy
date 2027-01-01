@@ -36,7 +36,7 @@ const baseline = 'a'.repeat(64);
 const schemaSQL = fs.readFileSync(new URL('../../../../desktop/drizzle/0155_account_usage_first_day.sql', import.meta.url), 'utf8');
 
 type Reply = { ok: boolean; sends: number; armed: number; published: number };
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, now?: () => number) {
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'analytics-owner-')));
   const profile = join(root, 'CindyHost', resolveHostRegion());
   const importSource = join(root, 'source');
@@ -142,7 +142,7 @@ async function fixture(t: TestContext) {
   });
   const entries = HOST_IPC_ENTRIES.filter(entry => entry.channel in bindings);
   assert.equal(entries.length, 2);
-  const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: lease.assertCurrent });
+  const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: lease.assertCurrent, ...(now ? { now } : {}) });
   const child = fork(new URL('./analyticsNative.fixture.ts', import.meta.url), [], {
     execArgv: ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs'],
   });
@@ -212,7 +212,9 @@ test('analytics process signs three stages, serializes timer reentry and revokes
   f.add();
   assert.equal((await f.send('tick')).sends, 1);
   assert.equal((await f.send('tick')).sends, 1);
-  assert.equal((await f.send('disable')).armed, 0);
+  const disabled = await f.send('disable');
+  assert.equal(disabled.ok, true);
+  assert.equal(disabled.armed, 0);
   assert.equal((await f.send('tick')).sends, 1);
   assert.deepEqual([f.read(), f.generation(), f.days()], ['{}', undefined, 0]);
   assert.equal(f.sink.received, 1);
@@ -276,11 +278,31 @@ test('legacy reporting index reuses the original window and revocation ends all 
   assert.equal((await f.send('tick')).sends, 1);
   assert.equal(f.sink.received, 1);
   assert.deepEqual(Object.keys(JSON.parse(f.read())), [accountKey]);
-  assert.equal((await f.send('disable')).armed, 0);
+  const disabled = await f.send('disable');
+  assert.equal(disabled.ok, true);
+  assert.equal(disabled.armed, 0);
   f.spend();
   assert.equal((await f.send('tick')).sends, 1);
   assert.equal(f.sink.received, 1);
   assert.deepEqual([f.read(), f.generation(), f.days()], ['{}', undefined, 0]);
+});
+
+test('revocation clears grants and reporting window when client clock leads host by 15ms', async t => {
+  const f = await fixture(t, () => Date.now() - 15);
+  await f.seedLegacyGrant();
+  const enabled = await f.send('reset');
+  assert.equal(enabled.ok, true);
+  assert.equal(enabled.armed, 1);
+  f.add();
+  assert.equal((await f.send('tick')).sends, 1);
+  assert.equal(f.sink.received, 1);
+  const disabled = await f.send('disable');
+  assert.equal(disabled.ok, true);
+  assert.equal(disabled.armed, 0);
+  f.spend();
+  assert.equal((await f.send('tick')).sends, 1);
+  assert.equal(f.sink.received, 1);
+  assert.deepEqual([f.read(), f.generation(), f.days(), f.setting().analyticsEnabled], ['{}', undefined, 0, false]);
 });
 
 for (const change of ['other-member-record', 'other-realm-record', 'member', 'realm'] as const) {

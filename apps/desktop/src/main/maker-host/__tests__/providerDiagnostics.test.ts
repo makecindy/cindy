@@ -2267,7 +2267,7 @@ describe('saved Grok subscription probes', () => {
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'pong' }] }],
     }));
     const result = await testProviderConnection({ kind: 'saved', providerId: account.id, agent }, send);
-    expect(readToken).toHaveBeenCalledWith(account.id, agent, undefined);
+    expect(readToken).toHaveBeenCalledWith(account.id, agent, { userInitiated: true });
     expect(readKey).not.toHaveBeenCalled();
     expect(result.ok).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
@@ -2599,4 +2599,22 @@ it('retains the cause of a default Bedrock HTTP/2 stream TLS failure', async () 
     expect(sdk).toHaveBeenCalledOnce();
   } finally { sdk.mockRestore(); }
   expect([created.hasSubscribers, failed.hasSubscribers]).toEqual(previous);
+});
+
+it('rejects saved probe resolution when custom provider headers are unreadable', async () => {
+  const broken = buildUserProvider({
+    id: 'broken-probe-headers',
+    name: 'Broken Probe Headers',
+    runtimes: {
+      'claude-code': {
+        baseUrl: 'https://broken.example.invalid/v1',
+        wireProtocol: 'anthropic-messages',
+        headersState: 'unknown',
+        models: [{ id: 'claude-test', name: 'Claude Test' }],
+      },
+    },
+  });
+  setCustomProviders([broken]);
+  setDiagnosticsKeyReader(() => 'invalid-readable-key');
+  await expect(resolveSavedProbeSpec(broken.id, 'claude-code')).rejects.toThrow(/unreadable custom headers/);
 });
