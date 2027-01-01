@@ -68,7 +68,7 @@ import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorke
 import { hasInputDeliveryCancellation, inheritSnapshotLoadedDbClient, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { botGroupRuntimeFailureCode, isReadOnlyEngineUnsupportedError } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
-import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
+import { isRealAutomationOrigin, sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { requireQueueHoldReleaseClientId, requireQueueMoveAnchor } from '../../../desktop/src/main/maker-ipc/inputQueueEditCore.ts';
@@ -113,7 +113,7 @@ function requireTailRecoveryGuard(opts) {
 }
 
 function canSteerStoredRow(row) {
-  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox || row.channelGuestInput) return false;
+  if ((row.origin?.kind === 'scheduler' && !isRealAutomationOrigin(row.origin)) || row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox || row.channelGuestInput) return false;
   if (row.origin?.kind !== 'orca' && row.sourcePlugin?.pluginId) return false;
   return !row.text.startsWith(UI_ACTION_TRIGGER_PREFIX) && !isHiddenPendingQueueClientId(row.clientId);
 }

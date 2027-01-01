@@ -4465,8 +4465,25 @@ test('the Host records silence only on the trigger of a completed turn that was 
     [['turn', undefined], ['turn', undefined], ['turn', true]]);
 });
 
+test('a real automation scheduler row can be steered and leaves the queue', async () => {
+  const h = createHarness();
+  await enqueue(h, 'steer-automation', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-automation');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+  const handoff = trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } });
+  await h.queue.enqueue('steer-automation', { clientId: 'queued', text: 'queued follow-up' }, handoff);
+  assert.deepEqual(h.queue.projection('steer-automation').pendingQueue.map(item => item.clientId), ['queued']);
+
+  assert.equal(await h.queue.steer('steer-automation', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true }), true);
+  assert.equal(steers, 1);
+  assert.deepEqual(h.queue.projection('steer-automation').pendingQueue.map(item => item.clientId), []);
+  await h.queue.dispose();
+});
+
 for (const [kind, handoff] of [
-  ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
+  ['hook scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'hook:connection', scheduleName: 'Hook', runId: 'run' } })],
   ['plugin', trustedHandoff({ sourcePlugin: { pluginId: 'plugin', name: 'Plugin' } })],
   ['silent', trustedHandoff({ origin: { kind: 'orca', senderSessionId: 'lead', senderLabel: 'Lead' }, silent: true })],
   ['Feishu card', trustedHandoff({ feishuCardReply: { cardId: 'card', inputDigest: 'digest' }, feishuGuestScope: 'mutating' })],
