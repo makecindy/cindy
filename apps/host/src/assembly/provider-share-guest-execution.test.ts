@@ -1524,11 +1524,14 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
     if ((args[1] as { clientId?: string }).clientId === 'current') await savedHooks.shift()?.();
     return saved;
   };
+  const armedRecoveries = new Set<() => void>();
   const queue = createInputQueue({
     getMaker: () => maker,
     hub: { publish() {} },
     sent() {},
     supportsDeviceAgent: true,
+    remoteStartupRecoverySetTimer: (fire: () => void) => { armedRecoveries.add(fire); return fire; },
+    remoteStartupRecoveryClearTimer: (fire: () => void) => { armedRecoveries.delete(fire); },
     renewSharedModelTask: tasks.renew,
     resolveSharedHandoffWindow,
     captureSharedAccess,
@@ -1559,7 +1562,20 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
     };
   };
   const rows = () => db().drizzle.select().from(messages).where(eq(messages.sessionId, SESSION_ID)).all();
+  const attemptSettled = () => {
+    const projection = queue.projection(SESSION_ID);
+    return !projection.turnInProgress && Boolean(projection.error || projection.autoResumePending || w.sameLedger.sends.length);
+  };
+  const runArmedRecoveries = async () => {
+    await waitFor(attemptSettled, 'the attempt settles');
+    for (const fire of armedRecoveries) {
+      armedRecoveries.delete(fire);
+      fire();
+      await waitFor(() => !queue.projection(SESSION_ID).autoResumePending && attemptSettled(), 'the automatic recovery settles');
+    }
+  };
   return {
+    runArmedRecoveries,
     ...w, maker, queue, patch, message, rows, catalogReads, catalogHooks, savedHooks, codexStarts, engineHooks,
     nativeId: () => db().drizzle.select().from(sessions).where(eq(sessions.id, SESSION_ID)).get()!.sdkSessionId,
     markers: () => rows().filter(row => row.role === 'context_rebuild').length,
@@ -1752,14 +1768,16 @@ for (const [moment, regrantDuring] of regrants) {
     regrantDuring(w);
 
     await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
-    await w.failed();
-    await new Promise(resolve => setTimeout(resolve, 1_500));
+    await w.runArmedRecoveries();
 
     assert.deepEqual([w.sameLedger.sends.length, w.markers()], [0, 1]);
+    assert.ok(w.queue.projection(SESSION_ID).error);
     assert.equal(w.maker.getSession(SESSION_ID), undefined);
 
     await w.queue.retryLastError(SESSION_ID);
     await waitFor(() => w.sameLedger.sends.length === 1, 'an explicit retry is delivered');
+    await w.runArmedRecoveries();
+    assert.equal(w.sameLedger.sends.length, 1);
     assert.match(w.sameLedger.sends[0]!, /earlier-fact-149 /);
     assert.equal(occurrences(w.sameLedger.sends[0]!, 'current-question'), 1);
   });
