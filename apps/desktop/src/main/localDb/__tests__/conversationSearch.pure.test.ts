@@ -313,6 +313,14 @@ describe('conversationSearch.pure', () => {
     });
   });
 
+  it.each(['i', '"i\u0307"'])('keeps the original Unicode boundaries in the snippet for %s', (query) => {
+    const content = 'before '.repeat(30) + '\u{1F642} \u0130 xy' + ' \u0130'.repeat(512);
+    expect(normalizeConversationContentPreview('assistant', content, query, 5)).toMatchObject({
+      snippet: '...\u{1F642} \u0130 x...',
+      keywordMatchedVisibleText: true,
+    });
+  });
+
   it('centers snippets on exact phrase and underscore identifier hits instead of earlier sub-tokens', () => {
     const content = `iOS build step ${'a'.repeat(240)} updated ios_build_manifest now`;
     expect(normalizeConversationContentPreview('assistant', content, 'ios_build_manifest', 120).snippet)

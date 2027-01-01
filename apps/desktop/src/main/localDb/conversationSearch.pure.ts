@@ -418,11 +418,33 @@ function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16:
   return { lowerText: foldConversationSearchCase(text), foldOffsetToOrig16 };
 }
 
-function findRangesForTokens(
+function firstRangeForToken(text: string, token: string): { start: number; end: number } | null {
+  const foldedToken = foldConversationSearchCase(token);
+  if (!foldedToken) return null;
+  const matchStart = foldConversationSearchCase(text).indexOf(foldedToken);
+  if (matchStart < 0) return null;
+  const matchEnd = matchStart + foldedToken.length;
+
+  let originalOffset = 0;
+  let foldedOffset = 0;
+  let start: number | undefined;
+  for (const char of text) {
+    foldedOffset += foldConversationSearchCase(char).length;
+    if (foldedOffset > matchStart) start ??= originalOffset;
+    originalOffset += char.length;
+    if (foldedOffset >= matchEnd && start !== undefined) {
+      return { start, end: originalOffset };
+    }
+  }
+  return null;
+}
+
+function firstRangeForTokens(
   text: string,
   tokens: readonly string[],
-): Array<{ start: number; end: number }> {
-  if (tokens.length === 0 || !text) return [];
+): { start: number; end: number } | null {
+  if (tokens.length === 0) return null;
+  if (tokens.length === 1) return firstRangeForToken(text, tokens[0]!);
   const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
   const ranges: Array<{ start: number; end: number }> = [];
   for (const token of tokens) {
@@ -436,13 +458,12 @@ function findRangesForTokens(
       const end = endRaw + origEndLen(text, endRaw);
       const next = { start, end };
       if (next.end > next.start && !ranges.some((range) => rangesOverlap(range, next))) {
-        if (tokens.length === 1) return [next];
         ranges.push(next);
       }
       index = lowerText.indexOf(lowerToken, index + lowerToken.length);
     }
   }
-  return ranges.sort((a, b) => a.start - b.start);
+  return ranges.sort((a, b) => a.start - b.start)[0] ?? null;
 }
 
 function primaryKeywordRange(text: string, query: string): { start: number; end: number } | null {
@@ -452,17 +473,17 @@ function primaryKeywordRange(text: string, query: string): { start: number; end:
     const explicitTokens = [
       ...new Set(parsed.terms.map((term) => term.text).filter((termText) => termText.length > 0)),
     ].sort((a, b) => b.length - a.length);
-    return findRangesForTokens(text, explicitTokens)[0] ?? null;
+    return firstRangeForTokens(text, explicitTokens);
   }
   const tokens = extractCompoundSearchTokens(query)
     .sort((a, b) => b.length - a.length);
   if (tokens.length === 0) return null;
   const trimmed = query.trim();
   if (trimmed && !tokens.includes(trimmed)) {
-    const exactHit = findRangesForTokens(text, [trimmed])[0];
+    const exactHit = firstRangeForToken(text, trimmed);
     if (exactHit) return exactHit;
   }
-  return findRangesForTokens(text, tokens)[0] ?? null;
+  return firstRangeForTokens(text, tokens);
 }
 
 function visibleSnippet(text: string, range: { start: number; end: number }, max: number): string {
