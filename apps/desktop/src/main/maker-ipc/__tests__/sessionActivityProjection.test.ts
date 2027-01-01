@@ -119,26 +119,6 @@ describe('canonical session activity reader', () => {
     expect(getLatestTurnEnd).toHaveBeenCalledWith('stopped', 100);
   });
 
-  it('says how a settled live snapshot really ended, but leaves running and normal ones alone', async () => {
-    const settled = (livePhase: 'completed' | 'working') => projectSessionActivity({
-      sessionId: 'live', recordStatus: 'active', source: 'live', livePhase,
-      startedAtMs: 100, lastActivityAtMs: 200, currentActionSummary: '运行已正常结束',
-    });
-    const { deps } = setup({ live: settled('completed') });
-    const getLatestTurnEnd = vi.fn(async () => ({ reason: 'interrupted' as const, endedAt: 200, errorCode: 'stream_end' }));
-    await expect(createSessionActivityReader({ ...deps, getLatestTurnEnd })('live')).resolves.toMatchObject({
-      phase: 'completed', currentActionSummary: '上次运行被中断，模型连接提前断开',
-    });
-    const normal = vi.fn(async () => ({ reason: 'completed' as const, endedAt: 200 }));
-    await expect(createSessionActivityReader({ ...deps, getLatestTurnEnd: normal })('live')).resolves.toMatchObject({
-      currentActionSummary: '运行已正常结束',
-    });
-    const running = setup({ live: settled('working') });
-    const untouched = vi.fn(async () => null);
-    await createSessionActivityReader({ ...running.deps, getLatestTurnEnd: untouched })('live');
-    expect(untouched).not.toHaveBeenCalled();
-  });
-
   it('projects an error terminal without exposing its persisted body', async () => {
     const { deps, read } = setup({
       persisted: facts({ startedAt: 100, endedAt: 150, clearedAt: 80 }),

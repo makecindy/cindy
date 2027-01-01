@@ -106,6 +106,7 @@ export function createCanonicalSessionRightStatusBatchReader(
 export function createCanonicalSessionActivityBatchReader(
   persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
   getLatestTerminal: typeof readLatestSessionTerminal = readLatestSessionTerminal,
+  getLatestTurnEnd: typeof readLatestTurnEndRecord = readLatestTurnEndRecord,
 ) {
   const live = new Map(
     (getAgentIslandService()?.getSessionActivitySnapshots() ?? []).map((item) => [item.sessionId, item]),
@@ -115,6 +116,7 @@ export function createCanonicalSessionActivityBatchReader(
     getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
     getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
     getLatestTerminal,
+    getLatestTurnEnd,
     isTurnRunning: (sessionId) => turnRunningLookup?.(sessionId) === true,
   });
 }

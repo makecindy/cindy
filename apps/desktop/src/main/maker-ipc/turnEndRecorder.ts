@@ -27,7 +27,6 @@ export interface EndedTurnEvent {
   turnScope?: string;
   sessionInstanceId?: string;
   sessionTurnGeneration?: number;
-  /** When the turn really ended, if this report is a delayed replay of an earlier ending. */
   endedAt?: number;
 }
 
@@ -92,10 +91,7 @@ export function classifyTurnEnd(
 }
 
 export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
-  // Several stop requests can name the same turn; the first one still standing is the one that counts.
   const pendingStops = new Map<string, { turnKey: string; notes: TurnStopNote[] }>();
-  // A bare idle status (or an identity-only report) is only a provisional ending:
-  // the real terminal event may follow and replaces it.
   const recordedTurns = new Map<string, { turnKey: string; provisional: boolean }>();
 
   const currentTurnKey = (sessionId: string, event?: EndedTurnEvent): string | null => {
@@ -107,7 +103,6 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
   };
 
   return {
-    /** Returns a function that withdraws this note if the stop turns out not to apply. */
     noteStop(sessionId: string, note: TurnStopNote): () => void {
       const turnKey = currentTurnKey(sessionId);
       const recorded = recordedTurns.get(sessionId);
@@ -135,7 +130,6 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
       const provisional = typeof event?.type !== 'string' || event.type === 'status';
       const replacesProvisional = recorded?.turnKey === turnKey && recorded.provisional && !provisional;
       if (recorded?.turnKey === turnKey && !replacesProvisional) return;
-      // A provisional record leaves the stop note in place for the terminal event that follows.
       const note = pending?.turnKey === turnKey ? pending.notes[0] : undefined;
       recordedTurns.set(sessionId, { turnKey, provisional });
       if (!provisional) pendingStops.delete(sessionId);

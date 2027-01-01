@@ -187,7 +187,6 @@ export interface SessionControlServiceDeps {
   sessionExists(sessionId: string): Promise<boolean>;
   isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
-  /** May return a function that withdraws the note when the stop turns out not to apply. */
   noteStopRequested?(sessionId: string): void | (() => void);
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   readQueueBlock(sessionId: string): Promise<SessionQueueBlock | undefined>;
@@ -633,7 +632,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       if (missing) return missing;
       const live = deps.getLiveSession(params.targetSessionId);
       if (!live) return { ok: true, status: 'no-active-turn' };
-      // Note the stop first: the turn can finish while the provider is still confirming it.
       const withdrawStopNote = deps.noteStopRequested?.(params.targetSessionId);
       let result: Awaited<ReturnType<typeof live.requestGracefulStop>>;
       try {
