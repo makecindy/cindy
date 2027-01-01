@@ -150,6 +150,44 @@ function errorCode(error: unknown): string {
   return typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? code : 'UNKNOWN';
 }
 
+function remapModelGroupReferences(
+  unit: ModelGroupUnit,
+  routes: ReadonlyMap<string, string> | undefined,
+  sources: ReadonlyMap<string, string> | undefined,
+): ModelGroupUnit {
+  const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+  let changed = false;
+  const swap = (id: unknown, map: ReadonlyMap<string, string> | undefined): unknown => {
+    const next = typeof id === 'string' ? map?.get(id) : undefined;
+    if (next === undefined) return id;
+    changed = true;
+    return next;
+  };
+  const value: Record<string, unknown> = { ...unit.value };
+  if (Array.isArray(value.exceptions)) {
+    value.exceptions = value.exceptions.map((item) => {
+      if (!record(item) || !record(item.use) || item.use.type !== 'route') return item;
+      const routeId = swap(item.use.routeId, routes);
+      return routeId === item.use.routeId ? item : { ...item, use: { ...item.use, routeId } };
+    });
+  }
+  if (unit.kind === 'route' && Array.isArray(value.candidates)) {
+    value.candidates = value.candidates.map((item) => {
+      if (!record(item)) return item;
+      const merged = record(item.merged) ? swap(item.merged.id, sources) : undefined;
+      const via = record(item.via) ? swap(item.via.sourceRouteId, sources) : undefined;
+      if ((merged === undefined || merged === (item.merged as Record<string, unknown>).id)
+        && (via === undefined || via === (item.via as Record<string, unknown>).sourceRouteId)) return item;
+      return {
+        ...item,
+        ...(merged !== undefined ? { merged: { ...(item.merged as Record<string, unknown>), id: merged } } : {}),
+        ...(via !== undefined ? { via: { ...(item.via as Record<string, unknown>), sourceRouteId: via } } : {}),
+      };
+    });
+  }
+  return changed ? { ...unit, value } : unit;
+}
+
 export function createModelGroupSync(ports: ModelGroupSyncPorts): ModelGroupSync {
   let started = false;
   let epoch = 0;
@@ -373,10 +411,19 @@ export function createModelGroupSync(ports: ModelGroupSyncPorts): ModelGroupSync
     if (own.length > 0) {
       const shown = splitModelGroups(showModelGroups(liveUnits(next), index.order.refs, self));
       const here = splitModelGroups(config);
+      const renamed = new Map<ModelGroupUnitKind, Map<string, string>>();
       for (const { ref, item } of own) {
         if (sameUnit(shown.units.get(ref), here.units.get(ref))) continue;
         const id = ports.newId();
         next.units.set(modelGroupUnitRef(item.unit.kind, id), { ...item, unit: { ...item.unit, id, value: { ...item.unit.value, id } } });
+        renamed.set(item.unit.kind, (renamed.get(item.unit.kind) ?? new Map()).set(item.unit.id, id));
+      }
+      if (renamed.size > 0) {
+        for (const [ref, item] of next.units) {
+          if (!item.joining || item.sent || !item.unit || item.unit.kind === 'auto') continue;
+          const unit = remapModelGroupReferences(item.unit, renamed.get('route'), renamed.get('source'));
+          if (unit !== item.unit) next.units.set(ref, { ...item, unit });
+        }
       }
     }
     const device = ports.deviceName();

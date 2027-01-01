@@ -626,8 +626,10 @@ describe('provider keys follow approved computers', () => {
     laptop.put('acme', 'sk-local', { headersState: 'unknown' });
     await settle(120_000);
     studio.put('acme', 'sk-2');
+    studio.put('beta', 'sk-beta');
     await settle(120_000);
     expect(laptop.key('acme')).toBe('sk-local');
+    expect(laptop.key('beta')).toBe('sk-beta');
     expect(laptop.writes.filter((line) => line === 'update acme')).toHaveLength(0);
   });
 

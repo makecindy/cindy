@@ -421,7 +421,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       else if (theirs && isNewerKeyStamp(theirs, known)) want.add(entryKey);
     }
     for (const entryKey of listed.entries.keys()) {
-      if (alone || local.has(entryKey) || listed.excluded.has(entryKey)) continue;
+      if (alone || local.has(entryKey) || local.unreadable.has(entryKey) || listed.excluded.has(entryKey)) continue;
       const known = entries.get(entryKey);
       const use = ports.wanted(entryKey);
       if (use === 'unknown') unsure = true;
@@ -871,6 +871,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       const theirs = doc!.entries.get(entryKey);
       if (!theirs || doc!.excluded.has(entryKey) || isNewerKeyStamp(theirs, stamp)) return false;
       const known = vault!.entries.get(entryKey);
+      if (local.unreadable.has(entryKey)) return false;
       const payload = local.get(entryKey);
       if (!payload) return ports.wanted(entryKey) === 'chosen' || (!known && ports.wanted(entryKey) === 'yes');
       return requested.has(entryKey) || !known || known.gone !== undefined

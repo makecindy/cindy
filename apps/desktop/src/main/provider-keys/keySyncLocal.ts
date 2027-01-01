@@ -24,8 +24,12 @@ export interface KeySyncLocalSources {
   update(config: CustomProviderConfig, keys: Record<string, string>): Promise<boolean>;
 }
 
+export interface KeySyncSnapshot extends Map<string, KeySyncPayload> {
+  readonly unreadable: Set<string>;
+}
+
 export interface KeySyncLocal {
-  read(): Promise<Map<string, KeySyncPayload> | null>;
+  read(): Promise<KeySyncSnapshot | null>;
   apply(item: KeySyncItem, assertCurrent: () => void): Promise<boolean>;
 }
 
@@ -92,11 +96,14 @@ export function createKeySyncLocal(sources: KeySyncLocalSources): KeySyncLocal {
     async read() {
       const configs = await sources.configs();
       if (!configs) return null;
-      const items = new Map<string, KeySyncPayload>();
+      const items: KeySyncSnapshot = Object.assign(new Map<string, KeySyncPayload>(), { unreadable: new Set<string>() });
       for (const config of configs) {
         if (!usable(config)) continue;
         const full = structuredClone(sources.hydrate(config));
-        if (Object.values(full.runtimes).some((runtime) => runtime?.headersState === 'unknown')) return null;
+        if (Object.values(full.runtimes).some((runtime) => runtime?.headersState === 'unknown')) {
+          items.unreadable.add(entryKeyOf(config.id));
+          continue;
+        }
         for (const runtime of Object.values(full.runtimes)) delete runtime?.headersState;
         const keys = Object.entries(sources.keys(config.id)).filter(([agent]) => full.runtimes[agent as keyof typeof full.runtimes]);
         items.set(entryKeyOf(config.id), { config: full, keys: Object.fromEntries(keys) });

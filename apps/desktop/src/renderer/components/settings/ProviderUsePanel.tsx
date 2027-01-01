@@ -425,9 +425,7 @@ export function ProviderUseElsewhereGroup({ view, selectedKey, onOpen }: {
   const [open, setOpen] = useState(false);
   const devices = useShownProviderUseDevices(view);
   const shownIds = new Set(devices.filter((device) => !device.needsUpdate).map((device) => device.deviceId));
-  const self = view.selfDeviceId;
   const elsewhere = view.entries.filter((entry) => !entry.localProviderId
-    && (!self || entry.cells[self]?.mode !== 'via')
     && Object.entries(entry.cells).some(([deviceId, cell]) => shownIds.has(deviceId)
       && (cell.mode !== 'off' || cell.status !== undefined)));
   const holdsSelection = selectedKey !== null && elsewhere.some((entry) => entry.key === selectedKey);

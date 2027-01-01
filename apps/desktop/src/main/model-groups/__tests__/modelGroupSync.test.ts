@@ -228,6 +228,26 @@ describe('smart routing follows the account', () => {
     expect(laptop.file()!.before!.routes.map((item) => item.name)).toEqual(['Code', 'Writing', 'Only here']);
   });
 
+  it('points a kept route at the renamed copy when an id clashes with a different route on the account', async () => {
+    const studio = createComputer(server, STUDIO, { routes: [route('b', 'Night')] });
+    const laptop = createComputer(server, LAPTOP, {
+      routes: [
+        route('a', 'Day', undefined, { exceptions: [{ when: { type: 'hours', from: 1, to: 5 }, use: { type: 'route', routeId: 'b' } }] }),
+        route('b', 'Night', [candidate('openai')]),
+      ],
+    });
+    studio.start();
+    await settle();
+    laptop.start();
+    await settle();
+    const day = laptop.config().routes.find((item) => item.name === 'Day')!;
+    const mine = laptop.config().routes.find((item) => item.candidates[0]?.providerId === 'openai')!;
+    expect(mine.id).not.toBe('b');
+    expect(day.exceptions).toEqual([{ when: { type: 'hours', from: 1, to: 5 }, use: { type: 'route', routeId: mine.id } }]);
+    expect(laptop.config().routes.find((item) => item.id === 'b')!.candidates[0]!.providerId).toBe('anthropic');
+    expect(studio.config()).toEqual(laptop.config());
+  });
+
   it('does not duplicate routes that are identical on both computers', async () => {
     const same = { routes: [route('a', 'Code', undefined, { exceptions: [{ when: { type: 'hours', from: 1, to: 5 }, use: { type: 'route', routeId: 'b' } }] }), route('b', 'Night')] };
     const studio = createComputer(server, STUDIO, same);
