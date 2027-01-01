@@ -8,6 +8,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applySecondaryWindowAssignment } from '@/lib/secondaryWindow';
 import { clearSharedTaskHostRemoteDisabled } from '../sharedTaskVisibility';
 import { _resetRemoteConnectionV2ForTests } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { OwnedSharedTasksProvider } from '../OwnedSharedTasksProvider';
 import { notifySharedTaskMembershipChanged, useSharedTaskTasks } from '../useSharedTaskTasks';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '../remoteSessionActivityStore';
 
@@ -663,6 +664,31 @@ it.each([
     await advance(seconds * 500);
   }
   expect([state.invoke, state.account].map(call => call.mock.calls.length)).toEqual([expected, expected]);
+});
+
+it('bounds reads for an hour next to the owned task list when every reconnect also reopens the link', async () => {
+  const reopened = new Set<(event: { deviceId: string }) => void>();
+  Object.assign(window.electronAPI.deviceLink, {
+    onPeerLinkReopened: (listener: (event: { deviceId: string }) => void) => {
+      reopened.add(listener);
+      return () => { reopened.delete(listener); };
+    },
+  });
+  state.account.mockImplementation(async command => command.action === 'list' ? [task] : []);
+  state.invoke.mockRejectedValue(new Error(peerNotConnected));
+  await act(async () => root.render(createElement(OwnedSharedTasksProvider, null, createElement(Probe))));
+  expect(reopened.size).toBe(2);
+  state.invoke.mockClear();
+  for (let elapsed = 0; elapsed < 60 * 60; elapsed += 5) {
+    await hostSignal(false);
+    await advance(2_500);
+    await act(async () => {
+      state.hostSession?.({ deviceId: peer, connected: true });
+      for (const listener of reopened) listener({ deviceId: peer });
+    });
+    await advance(2_500);
+  }
+  expect(state.invoke).toHaveBeenCalledTimes(122);
 });
 
 it('reads at once for the first three recoveries and catches up on a postponed one', async () => {
