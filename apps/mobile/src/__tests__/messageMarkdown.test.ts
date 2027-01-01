@@ -2944,4 +2944,26 @@ describe('streaming past a table', () => {
     ]);
     expect(tableBlock.rows[1].cells[1].some((inline) => inline.type === 'break')).toBe(false);
   });
+
+  it('ignores <br> nested inside HTML tag attributes while still breaking standalone <br> in the same cell', () => {
+    const blocks = parseMobileMarkdown(
+      '| 单元格 A | 单元格 B |\n| --- | --- |\n| <span title="a<br>b">x</span> | <img alt="<br>"> |\n| <a title=\'a<br>b\'>前<br>后</a> | `<span title="` <br> `">` |',
+    );
+    const tableBlock = blocks[0];
+    if (tableBlock?.type !== 'table') throw new Error('missing table');
+    expect(tableBlock.rows[0].cells[0]).toEqual([{ type: 'text', text: '<span title="a<br>b">x</span>' }]);
+    expect(tableBlock.rows[0].cells[1]).toEqual([{ type: 'text', text: '<img alt="<br>">' }]);
+    expect(tableBlock.rows[1].cells[0]).toEqual([
+      { type: 'text', text: "<a title='a<br>b'>前" },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '后</a>' },
+    ]);
+    expect(tableBlock.rows[1].cells[1]).toEqual([
+      { type: 'code', text: '<span title="' },
+      { type: 'text', text: ' ' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: ' ' },
+      { type: 'code', text: '">' },
+    ]);
+  });
 });

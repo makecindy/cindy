@@ -1716,13 +1716,21 @@ function matchTableLineBreak(
   context: InlineParseContext,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
   if (!context.hasTableLineBreak) return null;
-  const codeBlanked = context.needsCommentCheck ? context.commentProbe() : null;
+  const codeBlanked = context.commentProbe();
   const { startsInsideHtmlComment } = context;
+  let htmlTagProbe: string | null = null;
   TABLE_LINE_BREAK_TAG_RE.lastIndex = from;
   let match: RegExpExecArray | null;
   while ((match = context.search.exec(TABLE_LINE_BREAK_TAG_RE)) !== null) {
-    if (codeBlanked && isInsideHtmlComment(codeBlanked, match.index, startsInsideHtmlComment)) continue;
+    if (context.needsCommentCheck && isInsideHtmlComment(codeBlanked, match.index, startsInsideHtmlComment)) continue;
     if (isBackslashEscaped(input, match.index)) continue;
+    if (htmlTagProbe === null) {
+      const commentBlanked = context.needsCommentCheck
+        ? blankHtmlComments(codeBlanked, startsInsideHtmlComment)
+        : codeBlanked;
+      htmlTagProbe = blankEscapedAngles(commentBlanked);
+    }
+    if (isNestedInsideHtmlTag(htmlTagProbe, match.index)) continue;
     return { index: match.index, end: match.index + match[0].length, inline: { type: 'break', text: '\n' } };
   }
   return null;
@@ -1826,6 +1834,17 @@ function parseLocalMarkdownDestination(raw: string): string {
 
 const HTML_TAG_SPAN_RE =
   /<\/?[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?\/?>/g;
+
+function isNestedInsideHtmlTag(input: string, index: number): boolean {
+  if (!input.includes('<')) return false;
+  HTML_TAG_SPAN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = HTML_TAG_SPAN_RE.exec(input)) !== null) {
+    if (index > m.index && index < m.index + m[0].length) return true;
+    if (m.index >= index) return false;
+  }
+  return false;
+}
 
 function isInsideHtmlTagMarkup(input: string, index: number): boolean {
   if (!input.includes('<')) return false;
