@@ -17,6 +17,7 @@ import { createLogger } from '../logger.js';
 
 import type { ModelGroupResolveLimits } from './resolver.js';
 import type { AppliedModelGroupBinding, ModelGroupSessionTarget } from './sessionBindings.js';
+import { reportRouteStartCooldownSkips } from './sourceCooldown.js';
 import { createModelGroupRetryFilter } from './startRetry.js';
 
 const log = createLogger('model-groups:session-start');
@@ -319,6 +320,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
           }
         }
         if (item.result.decisionId) ports.commit(item.result.decisionId);
+        if (item.result.outcome === 'routed') reportRouteStartCooldownSkips(item.result.trace);
         const note = buildModelGroupRouteNote(
           item.result,
           item.keptModelName,
