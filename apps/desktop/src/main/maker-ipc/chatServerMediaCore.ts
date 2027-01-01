@@ -20,6 +20,11 @@ export type ChatUploadAttachment = BotGroupAttachment & {
   omitIfUnavailable?: boolean;
 };
 
+export interface ChatMediaUploadOptions {
+  reusedBlocks?: ReadonlyMap<number, ChatContentBlock>;
+  onPartialUploaded?: (index: number, attachment: ChatUploadAttachment, block: ChatContentBlock) => void;
+}
+
 export const CHAT_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
 const UPLOAD_CONCURRENCY = 3;
 const COMPANION_BLOB_MAX_BYTES = 100 * 1024 * 1024;
@@ -102,7 +107,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         return Buffer.concat(chunks);
       },
     },
-    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void, onUploaded?: (attachment: ChatUploadAttachment, block: ChatContentBlock) => void): Promise<ChatContentBlock[]> {
+    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void, onUploaded?: (attachment: ChatUploadAttachment, block: ChatContentBlock) => void, uploadOptions?: ChatMediaUploadOptions): Promise<ChatContentBlock[]> {
       const assertCacheCurrent = ports.captureCacheValidity();
       const checkUpload = async () => { check(); await assertCurrent?.(); check(); };
       const results: Array<PromiseSettledResult<ChatContentBlock | null>> = new Array(attachments.length);
@@ -110,13 +115,27 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
       const worker = async () => {
         while (next < attachments.length) {
           const index = next++;
-          results[index] = await uploadOne(attachments[index]!).then(
+          const attachment = attachments[index]!;
+          const reused = uploadOptions?.reusedBlocks?.get(index);
+          results[index] = await (reused ? reuseOne(attachment, reused) : uploadOne(attachment)).then(
             value => ({ status: 'fulfilled' as const, value }), reason => ({ status: 'rejected' as const, reason }));
         }
       };
       await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, attachments.length) }, worker));
       const failed = results.find(result => result.status === 'rejected');
       if (failed) {
+        if (uploadOptions?.onPartialUploaded) {
+          await checkUpload();
+          for (const attachment of attachments) {
+            attachment.assertCurrent?.();
+          }
+          for (let index = 0; index < results.length; index += 1) {
+            const result = results[index]!;
+            if (result.status === 'fulfilled' && result.value) {
+              uploadOptions.onPartialUploaded(index, attachments[index]!, result.value);
+            }
+          }
+        }
         if (failed.reason instanceof Error) {
           let deadline = 0;
           for (const result of results) {
@@ -135,6 +154,12 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
       }
       return blocks;
+
+      async function reuseOne(attachment: ChatUploadAttachment, block: ChatContentBlock): Promise<ChatContentBlock> {
+        await checkUpload();
+        attachment.assertCurrent?.();
+        return block;
+      }
 
       async function uploadOne(attachment: ChatUploadAttachment): Promise<ChatContentBlock | null> {
         let stage = 'read';

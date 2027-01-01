@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
@@ -30,7 +30,7 @@ import {
   type GroupAttachmentResolverDeps,
   type ScheduledGroupTurnContext,
 } from './chatServerGroupAttachmentsCore.js';
-import type { createChatMediaCore } from './chatServerMediaCore.js';
+import type { ChatMediaUploadOptions, ChatUploadAttachment, createChatMediaCore } from './chatServerMediaCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
 import {
   finalizeInlineAttachmentLinks,
@@ -383,6 +383,50 @@ type SavedSend = {
   hasAttachments?: boolean;
 };
 
+type PartialAttachmentUpload = {
+  signature: string;
+  fingerprints: string[];
+  uploadedBlocks: Map<number, ChatContentBlock>;
+  pluginScope?: 'public' | 'organization';
+};
+
+function shouldDiscardIdempotentCache(error: unknown): boolean {
+  if (error instanceof WriteGuardError || error instanceof AgentGroupToolError) return true;
+  if (error instanceof Error && error.message === 'OWNER_CHANGED') return true;
+  if (error instanceof ChatResponseError) {
+    return error.status >= 400 && error.status < 500 && error.status !== 429 && error.status !== 409;
+  }
+  return isPermanentAttachmentUploadError(error);
+}
+
+function sameFingerprints(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+async function fingerprintExplicitAttachments(
+  attachments: readonly ChatUploadAttachment[],
+  assertCurrent: () => Promise<void>,
+): Promise<string[]> {
+  const fingerprints: string[] = [];
+  for (const attachment of attachments) {
+    await assertCurrent();
+    attachment.assertCurrent?.();
+    if (!attachment.readBytes) {
+      throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `无法读取附件文件：${attachment.name}`);
+    }
+    const bytes = await attachment.readBytes();
+    await assertCurrent();
+    attachment.assertCurrent?.();
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    fingerprints.push(JSON.stringify([attachment.id, attachment.name, attachment.mimeType, attachment.size, sha256]));
+  }
+  return fingerprints;
+}
+
 function attachmentReceipts(content: unknown): Array<{ media_id: string | null; name: string }> {
   if (!Array.isArray(content)) return [];
   const receipts: Array<{ media_id: string | null; name: string }> = [];
@@ -416,6 +460,7 @@ function teammateMentionReceipt(snapshot: Snapshot, mentions: string[]) {
 
 export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): GroupChatAgentService {
   const idempotentSendCache = new Map<string, SavedSend>();
+  const partialAttachmentUploads = new Map<string, PartialAttachmentUpload>();
   const rememberIdempotentSend = (key: string, entry: SavedSend) => {
     idempotentSendCache.delete(key);
     idempotentSendCache.set(key, entry);
@@ -423,6 +468,46 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       const oldest = idempotentSendCache.keys().next().value;
       if (oldest !== undefined) idempotentSendCache.delete(oldest);
     }
+  };
+  const rememberPartialAttachmentUpload = (key: string, entry: PartialAttachmentUpload) => {
+    partialAttachmentUploads.delete(key);
+    partialAttachmentUploads.set(key, entry);
+    if (partialAttachmentUploads.size > MAX_IDEMPOTENT_SEND_CACHE) {
+      const oldest = partialAttachmentUploads.keys().next().value;
+      if (oldest !== undefined) partialAttachmentUploads.delete(oldest);
+    }
+  };
+  const savePartialAttachmentUpload = (
+    key: string,
+    signature: string,
+    fingerprints: string[],
+    uploadedBlocks: ReadonlyMap<number, ChatContentBlock>,
+    pluginScope?: 'public' | 'organization',
+  ) => {
+    if (!uploadedBlocks.size || idempotentSendCache.has(key)) return;
+    const existing = partialAttachmentUploads.get(key);
+    if (existing) {
+      if (
+        existing.signature !== signature
+        || existing.pluginScope !== pluginScope
+        || !sameFingerprints(existing.fingerprints, fingerprints)
+      ) {
+        return;
+      }
+      for (const [index, block] of uploadedBlocks) {
+        if (!existing.uploadedBlocks.has(index)) {
+          existing.uploadedBlocks.set(index, block);
+        }
+      }
+      rememberPartialAttachmentUpload(key, existing);
+      return;
+    }
+    rememberPartialAttachmentUpload(key, {
+      signature,
+      fingerprints,
+      uploadedBlocks: new Map(uploadedBlocks),
+      ...(pluginScope ? { pluginScope } : {}),
+    });
   };
 
   async function resolvePluginCard(
@@ -452,6 +537,11 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     callerSessionId: string | undefined,
     rawAttachments: readonly string[] | undefined,
     guard: GroupMessageWriteGuard,
+    idempotency?: {
+      cacheKey: string;
+      signature: string;
+      pluginScope?: 'public' | 'organization';
+    },
   ): Promise<ChatContentBlock[]> {
     if (!rawAttachments?.length) return [];
     const parsed = explicitAttachmentListParam.parse(rawAttachments);
@@ -471,13 +561,58 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       ports.attachments,
     );
     await assertCurrent();
-    return ports.uploadMedia(
-      roomId,
-      `agent-tool:${operationId}`,
-      prepared.attachments,
-      authorActorId,
-      assertCurrent,
-    );
+    if (!idempotency) {
+      return ports.uploadMedia(
+        roomId,
+        `agent-tool:${operationId}`,
+        prepared.attachments,
+        authorActorId,
+        assertCurrent,
+      );
+    }
+    const fingerprints = await fingerprintExplicitAttachments(prepared.attachments, assertCurrent);
+    const partial = partialAttachmentUploads.get(idempotency.cacheKey);
+    if (
+      partial
+      && (partial.signature !== idempotency.signature
+        || partial.pluginScope !== idempotency.pluginScope
+        || !sameFingerprints(partial.fingerprints, fingerprints))
+    ) {
+      throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+    }
+    const reusedBlocks = partial ? new Map(partial.uploadedBlocks) : undefined;
+    const partialUploaded = new Map<number, ChatContentBlock>(reusedBlocks);
+    const uploadOptions: ChatMediaUploadOptions = {
+      ...(reusedBlocks?.size ? { reusedBlocks } : {}),
+      onPartialUploaded: (index, _attachment, block) => {
+        partialUploaded.set(index, block);
+      },
+    };
+    try {
+      return await ports.uploadMedia(
+        roomId,
+        `agent-tool:${operationId}`,
+        prepared.attachments,
+        authorActorId,
+        assertCurrent,
+        undefined,
+        undefined,
+        uploadOptions,
+      );
+    } catch (error) {
+      if (shouldDiscardIdempotentCache(error)) {
+        partialAttachmentUploads.delete(idempotency.cacheKey);
+      } else if (partialUploaded.size > 0) {
+        savePartialAttachmentUpload(
+          idempotency.cacheKey,
+          idempotency.signature,
+          fingerprints,
+          partialUploaded,
+          idempotency.pluginScope,
+        );
+      }
+      throw error;
+    }
   }
 
   const attachmentLabel = (block: Message['content'][number]) =>
@@ -1501,12 +1636,19 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             })
           : null;
         const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
+        const partial = cacheKey ? partialAttachmentUploads.get(cacheKey) : undefined;
         const guard = interactiveWriteGuard(s, input, postActorId);
         if (cached && (cached.pluginScope || input.pluginId || cached.hasAttachments || hasAttachments) && cached.signature !== signature) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
+        if (partial && partial.signature !== signature) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+        }
         const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard) : null;
         if (cached && resolvedPlugin && cached.pluginScope !== resolvedPlugin.scope) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+        }
+        if (partial && resolvedPlugin && partial.pluginScope !== resolvedPlugin.scope) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
         let postBody: GroupPostBody;
@@ -1533,6 +1675,13 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             input.callerSessionId,
             input.attachments,
             guard,
+            cacheKey && signature
+              ? {
+                  cacheKey,
+                  signature,
+                  ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
+                }
+              : undefined,
           );
           postBody = {
             operationId,
@@ -1563,19 +1712,15 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                   ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
                   ...(hasAttachments ? { hasAttachments: true } : {}),
                 });
+                partialAttachmentUploads.delete(cacheKey);
                 insertedCacheEntry = true;
               }
             },
           });
         } catch (error) {
-          if (
-            insertedCacheEntry &&
-            cacheKey &&
-            (error instanceof WriteGuardError || error instanceof AgentGroupToolError ||
-              (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 &&
-                error.status !== 429 && error.status !== 409))
-          ) {
-            idempotentSendCache.delete(cacheKey);
+          if (cacheKey && shouldDiscardIdempotentCache(error)) {
+            if (insertedCacheEntry) idempotentSendCache.delete(cacheKey);
+            partialAttachmentUploads.delete(cacheKey);
           }
           throw error;
         }
@@ -1654,11 +1799,18 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             })
           : null;
         const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
+        const partial = cacheKey ? partialAttachmentUploads.get(cacheKey) : undefined;
         if (cached && (cached.pluginScope || input.pluginId || cached.hasAttachments || hasAttachments) && cached.signature !== signature) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+        }
+        if (partial && partial.signature !== signature) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
         const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard) : null;
         if (cached && resolvedPlugin && cached.pluginScope !== resolvedPlugin.scope) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+        }
+        if (partial && resolvedPlugin && partial.pluginScope !== resolvedPlugin.scope) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
         let body: GroupPostBody;
@@ -1674,6 +1826,13 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             input.callerSessionId,
             input.attachments,
             guard,
+            cacheKey && signature
+              ? {
+                  cacheKey,
+                  signature,
+                  ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
+                }
+              : undefined,
           );
           body = {
             operationId,
@@ -1702,19 +1861,15 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                   ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
                   ...(hasAttachments ? { hasAttachments: true } : {}),
                 });
+                partialAttachmentUploads.delete(cacheKey);
                 insertedCacheEntry = true;
               }
             },
           });
         } catch (error) {
-          if (
-            insertedCacheEntry &&
-            cacheKey &&
-            (error instanceof WriteGuardError || error instanceof AgentGroupToolError ||
-              (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 &&
-                error.status !== 429 && error.status !== 409))
-          ) {
-            idempotentSendCache.delete(cacheKey);
+          if (cacheKey && shouldDiscardIdempotentCache(error)) {
+            if (insertedCacheEntry) idempotentSendCache.delete(cacheKey);
+            partialAttachmentUploads.delete(cacheKey);
           }
           throw error;
         }
