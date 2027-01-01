@@ -1899,7 +1899,6 @@ interface ElectronAPI {
         ghostName: string;
         reason: string;
         text: string;
-        literalText?: boolean;
       }) => void,
     ) => () => void;
     /** 订阅槽①:用户消息被意识钩子改写(renderer 把气泡正文静默换成改写版;v1 无留痕标记)。 */

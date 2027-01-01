@@ -180,7 +180,6 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
     allowPlanModeOverride && item.createOpts?.preservePlanMode === true ? true : undefined;
   const result = { clientId: item.clientId, text, persistedContent: content,
     model, workingDir, effort, permissionMode,
-    ...(item.literalText === true ? { literalText: true } : {}),
     chatMessage: { ...item.chatMessage, clientId: item.clientId, role: 'user', content: displayContent },
     createOpts: { agentKind, model, workingDir, effort: effort || undefined,
       permissionMode: permissionMode || undefined, providerId: stored.providerId ?? undefined,
@@ -2813,7 +2812,6 @@ export function createInputQueue(deps) {
             assertEditAdmitted();
           }
           const edited = { ...(request ? queueEditBase(old) : old), ...item, clientId,
-            ...(old.literalText === true || item.literalText === true ? { literalText: true } : {}),
             persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
           const remoteHostId = stored.remoteHostId || old.createOpts.remoteHostId;
           if (remoteHostId) assertSshInputFields(edited);

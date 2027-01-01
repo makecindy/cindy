@@ -1133,51 +1133,22 @@ describe('side chat task entry', () => {
     expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
   });
 
-  it('keeps slash-prefixed side-chat prompts in draft without auto-submitting on ACP plugin engines', async () => {
-    mocks.findSession.mockReturnValue({
-      id: 'parent',
-      userId: 'user-1',
-      title: 'Plugin task',
-      workingDir: '/repo',
-      model: 'gemini-4-neon',
-      providerId: 'acp-plugin:antigravity:agy',
-      effort: 'high',
-      permissionMode: 'default',
-      status: 'active',
-      sdkSessionId: null,
-      totalTokenUsage: 0,
-      totalCostUsd: 0,
-      contextTokens: 0,
-      contextWindow: 0,
-      fastMode: false,
-      clearedAt: null,
-      pinnedAt: null,
-      userSendAt: '2026-11-27T00:00:00.000Z',
-      agentKind: 'acp' as Session['agentKind'],
-      agentDeviceId: null,
-      workspaceKind: 'project',
-      source: 'desktop',
-      extraDirs: [],
-      writableDirs: [],
-      createdAt: '2026-11-27T00:00:00.000Z',
-      updatedAt: '2026-11-27T00:00:00.000Z',
-    });
-
-    expect(await openSideChatTab('parent', { prompt: '/compact explain this command' })).toBe(true);
+  it.each([
+    '/compact explain this command',
+    '  /clear',
+    '$cindy-github status',
+    '＄bark-push test',
+  ])('keeps command-prefixed side-chat prompt %s in draft without auto-submitting', async prompt => {
+    expect(await openSideChatTab('parent', { prompt })).toBe(true);
     await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
     expect(getPendingSideChat('tab-0')?.initialSubmit).toBeUndefined();
     expect(mocks.save).toHaveBeenCalledWith(getPendingSideChat('tab-0')!.draftKey, {
-      text: { type: 'doc', text: '/compact explain this command' },
+      text: { type: 'doc', text: prompt },
       attachments: [],
-      literalText: true,
     });
-
-    expect(await openSideChatTab('parent', { prompt: 'Explain further' })).toBe(true);
-    await vi.waitFor(() => expect(getPendingSideChat('tab-1')?.status).toBe('ready'));
-    expect(getPendingSideChat('tab-1')?.initialSubmit?.text).toBe('Explain further');
   });
 
-  it('keeps slash-prefixed side-chat prompts in draft for remote Device Link peers while auto-submitting plain prompts', async () => {
+  it('auto-submits plain prompts for remote Device Link and hosted-agent sessions', async () => {
     mocks.device = 'execution-host';
     mocks.createRemote.mockResolvedValue({ id: 'remote-child', agentKind: 'cc' });
     const remoteParent = {
@@ -1191,53 +1162,10 @@ describe('side chat task entry', () => {
     expect(await openSideChatTab('parent', {
       deviceId: 'execution-host',
       parentSession: remoteParent,
-      prompt: '/compact explain this command',
-    })).toBe(true);
-    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
-    expect(getPendingSideChat('tab-0')?.initialSubmit).toBeUndefined();
-
-    expect(await openSideChatTab('parent', {
-      deviceId: 'execution-host',
-      parentSession: remoteParent,
       prompt: 'Explain further',
     })).toBe(true);
-    await vi.waitFor(() => expect(getPendingSideChat('tab-1')?.status).toBe('ready'));
-    expect(getPendingSideChat('tab-1')?.initialSubmit?.text).toBe('Explain further');
-  });
-
-  it('keeps slash-prefixed side-chat prompts in draft for hosted-agent sessions while auto-submitting plain prompts', async () => {
-    mocks.create
-      .mockResolvedValueOnce({ id: 'hosted-child-1', agentKind: 'cc', agentDeviceId: 'agent-host-1' })
-      .mockResolvedValueOnce({ id: 'hosted-child-2', agentKind: 'cc', agentDeviceId: 'agent-host-1' })
-      .mockResolvedValueOnce({ id: 'hosted-child-3', agentKind: 'cc', agentDeviceId: 'agent-host-1' });
-    const hostedParent = {
-      id: 'parent',
-      status: 'active',
-      source: 'desktop',
-      agentKind: 'cc',
-      agentDeviceId: 'agent-host-1',
-    } as unknown as Session;
-
-    expect(await openSideChatTab('parent', {
-      parentSession: hostedParent,
-      prompt: '/compact explain this command',
-    })).toBe(true);
     await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
-    expect(getPendingSideChat('tab-0')?.initialSubmit).toBeUndefined();
-
-    expect(await openSideChatTab('parent', {
-      parentSession: hostedParent,
-      prompt: 'Explain further',
-    })).toBe(true);
-    await vi.waitFor(() => expect(getPendingSideChat('tab-1')?.status).toBe('ready'));
-    expect(getPendingSideChat('tab-1')?.initialSubmit?.text).toBe('Explain further');
-
-    mocks.findSession.mockReturnValue(null);
-    expect(await openSideChatTab('parent', {
-      prompt: '/compact explain this command',
-    })).toBe(true);
-    await vi.waitFor(() => expect(getPendingSideChat('tab-2')?.status).toBe('ready'));
-    expect(getPendingSideChat('tab-2')?.initialSubmit).toBeUndefined();
+    expect(getPendingSideChat('tab-0')?.initialSubmit?.text).toBe('Explain further');
   });
 
   it('pins explicit remote device origin before creating a side chat from an unvisited task menu', async () => {

@@ -1477,18 +1477,6 @@ describe('late task-link read guidance', () => {
 });
 
 describe('maker SEND transaction', () => {
-  it('persists literal slash intent for history recovery', async () => {
-    const { deps, session } = createDeps();
-    const content = '/compact explain this command';
-    await createMakerSendTransaction(deps).sendToAgentAccepted(session.id, content, undefined, {
-      literalText: true,
-      persistUserMessage: { clientId: 'literal-side', content },
-    });
-    expect(vi.mocked(deps.createDbMessage).mock.calls[0]![1]).toMatchObject({
-      content, agentMeta: { literalText: true },
-    });
-  });
-
   it.each(['no-credential', 'not-captured', 'ineligible', 'send-written-or-unconfirmed', 'share-unavailable', 'stop', 'new-input'] as const)(
     'preserves the original quota error without consuming a reopen offer (%s)', async reason => {
       const quotaError = new RemoteAgentRemoteError({
@@ -2346,17 +2334,6 @@ describe('maker SEND transaction', () => {
       ...edited,
       files: [{} as never],
     }, false).origin).toBeUndefined();
-    const literal = stampTrustedDesktopQueuedOrigin({
-      ...edited,
-      literalText: true,
-    }, false);
-    expect(literal.origin).toBeUndefined();
-    expect((literal as unknown as Record<string, unknown>)[TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT])
-      .toBeUndefined();
-    expect(restoreTrustedDesktopQueuedOrigin({
-      ...edited,
-      literalText: true,
-    }).origin).toBeUndefined();
   });
 
   it('rebuilds the existing Desktop command route from a JSON crash snapshot', async () => {

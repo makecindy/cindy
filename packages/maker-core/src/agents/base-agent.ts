@@ -1546,7 +1546,6 @@ export interface SendOptions {
   turnAttemptToken?: number;
   turnPermissionPolicy?: TurnPermissionPolicy;
   toolsDisabled?: boolean;
-  literalText?: true;
   executionActor?: ExecutionActor;
 }
 

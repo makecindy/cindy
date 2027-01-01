@@ -7558,10 +7558,8 @@ assertRouteCurrent();
         includeUnmanagedResizedOriginalPaths:
           !hosted && !hostedGuest && !opts.deviceHosted && !opts.remoteHostId && !hardReadOnly && !reviewMode,
       };
-      const literalText = sendOpts?.literalText === true;
-      const effectivePinnedSkill = literalText ? undefined : pinnedSkill;
       if (hardReadOnly) {
-        if (effectivePinnedSkill) {
+        if (pinnedSkill) {
           throw new Error('A pinned Skill invocation is not allowed in review mode');
         }
         if (reviewMode) {
@@ -7575,21 +7573,18 @@ assertRouteCurrent();
         );
       }
       if (typeof content !== 'string') {
-        if (effectivePinnedSkill) {
+        if (pinnedSkill) {
           throw new Error('A pinned Skill invocation requires a text command');
         }
-        return toAppServerInput(content, opts.workingDir, inputOptions);
-      }
-      if (literalText) {
         return toAppServerInput(content, opts.workingDir, inputOptions);
       }
 
       const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT];
       const wireSlash = parseLeadingSlashToken(content.trim());
-      if (effectivePinnedSkill) {
+      if (pinnedSkill) {
         const slash = typeof sourceContent === 'string' ? parseLeadingSlashToken(sourceContent.trim()) : wireSlash;
         const normalizedSlashName = slash?.name.toLowerCase();
-        const normalizedSkillName = effectivePinnedSkill.name.toLowerCase();
+        const normalizedSkillName = pinnedSkill.name.toLowerCase();
         if (
           !slash
           || (normalizedSlashName !== normalizedSkillName
@@ -7599,8 +7594,8 @@ assertRouteCurrent();
         }
         const inputs: UserInput[] = [{
           type: 'skill',
-          name: effectivePinnedSkill.name,
-          path: effectivePinnedSkill.path,
+          name: pinnedSkill.name,
+          path: pinnedSkill.path,
         }];
         const prompt = (wireSlash?.name.toLowerCase() === normalizedSlashName
           ? wireSlash.rest
@@ -14632,7 +14627,7 @@ assertRouteCurrent();
             withLibraryNativeReadContext(message.content, mutableLibraryRoot, mutableExtraDirs),
             'send',
             sendOpts,
-            sendOpts?.literalText === true ? undefined : sendOpts?.[PINNED_SKILL_INVOCATION],
+            sendOpts?.[PINNED_SKILL_INVOCATION],
           );
           if (rejectClosedOrCancelledSend(sendOpts, 'after input preparation')) {
             isTurnStartPending = false;

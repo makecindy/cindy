@@ -70,8 +70,6 @@ vi.mock("../rpc-client.js", () => ({
       knobs.onEvent = opts.onEvent ?? null;
     }
     async request(cmd: Record<string, unknown>): Promise<{
-      type?: 'response';
-      command?: string;
       success: boolean;
       data?: unknown;
       error?: string;
@@ -79,7 +77,7 @@ vi.mock("../rpc-client.js", () => ({
       knobs.rpcCalls.push(cmd);
       if (cmd.type === 'get_messages') return { success: true, data: { messages: knobs.contextMessages } };
       if (cmd.type === 'get_tree') return { success: true, data: knobs.contextTree };
-      if (cmd.type === 'get_commands') return { type: 'response', command: 'get_commands', success: true, data: { commands: [
+      if (cmd.type === 'get_commands') return { success: true, data: { commands: [
         { name: 'cindy-native-provider-refresh', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
         { name: 'cindy-runtime-settings-reload', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
         ...(knobs.outputLimited !== undefined ? [{ name: 'cindy-retry-history', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } }] : []),
@@ -1285,34 +1283,6 @@ describe("PiAgent native auto-compaction ownership", () => {
     expect(models.find((model) => model.id === "n")?.contextWindow).toBe(100_000);
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(125_000);
     await handle.close();
-  });
-
-  it.each([true, false])('runs model preflight for /compact only as literal text (literal=%s)', async literal => {
-    knobs.outputLimited = false;
-    const handle = await new PiAgent(buildDeps()).startSession({
-      sessionId: 'compact-input', workingDir: cwd, model: 'm', resumeSessionId: '/mock/s.jsonl',
-    });
-    try {
-      await handle.setModel!('n');
-      knobs.rpcCalls = [];
-      const content = '/compact explain this';
-      await handle.send({ type: 'user', content }, {
-        [MODEL_REQUEST_CONTROL]: async () => ({}),
-        ...(literal ? { literalText: true as const } : {}),
-      });
-      const prompts = () => knobs.rpcCalls.filter(call => call.type === 'prompt').map(call => String(call.message));
-      const isRetryCheck = (message: string) => message.startsWith('/cindy-retry-history ');
-      const sent = prompts();
-      expect(sent.at(-1)?.endsWith(content)).toBe(true);
-      const preflight = sent.slice(0, -1);
-      expect(preflight.some(isRetryCheck)).toBe(literal);
-      expect(preflight.includes('/cindy-runtime-settings-reload')).toBe(literal);
-      knobs.onEvent?.({ type: 'agent_start' });
-      settleWithUsage(100);
-      knobs.rpcCalls = [];
-      await handle.send({ type: 'user', content: 'Next' });
-      expect(prompts().some(isRetryCheck)).toBe(!literal);
-    } finally { await handle.close(); }
   });
 
   it("keeps a cross-window router switch hot and reloads live compaction settings before the routed turn", async () => {

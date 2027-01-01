@@ -598,7 +598,6 @@ export interface ChatMessage {
   clientId: string;
   id?: string;
   quotesEncoded?: boolean;
-  literalText?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -1884,7 +1883,6 @@ function registerRemoteOptimisticSend(
         workingDir: queued.workingDir,
         attachments: toOutboxAttachments(recoveryFiles ?? queued.chatMessage.retryFiles),
         ...(queued.mentions?.length ? { mentions: queued.mentions } : {}),
-        ...(queued.literalText === true ? { literalText: true as const } : {}),
         ...(queued.chatMessage.quotesEncoded ? { quotesEncoded: true } : {}),
         ...(queued.chatMessage.agentReferences?.length
           ? { agentReferences: queued.chatMessage.agentReferences }
@@ -10378,7 +10376,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                     retryFiles,
                     retryMentions,
                     {
-                      ...(lastUser?.literalText === true ? { literalText: true } : {}),
                       ...(lastUser?.quotesEncoded === true ? { quotesEncoded: true } : {}),
                       agentReferences: lastUser?.agentReferences,
                       pastedTextRanges: lastUser?.pastedTextRanges,
@@ -11806,7 +11803,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         ghostName?: string;
         reason?: string;
         text?: string;
-        literalText?: boolean;
       } | null;
       if (!p?.sessionId || !p.clientId || !p.ghostId) return;
       const blocked = {
@@ -11820,10 +11816,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           typeof queuedItem?.createOpts.planMode === 'boolean'
             ? queuedItem.createOpts.planMode
             : getSentMessagePlanMode(p.sessionId!, p.clientId!);
-        const literalText =
-          p.literalText === true ||
-          queuedItem?.literalText === true ||
-          queuedItem?.chatMessage.literalText === true;
         if (s.messages.some((m) => m.clientId === p.clientId)) {
           return {
             ...s,
@@ -11833,7 +11825,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                     ...m,
                     blockedByGhost: blocked,
                     isPendingPersist: false,
-                    ...(literalText ? { literalText: true } : {}),
                     ...(typeof m.retryPlanMode !== 'boolean' &&
                     typeof queuedPlanMode === 'boolean'
                       ? { retryPlanMode: queuedPlanMode }
@@ -11850,7 +11841,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           isStreaming: false,
           createdAt: new Date().toISOString(),
           blockedByGhost: blocked,
-          ...(literalText ? { literalText: true } : {}),
           ...(queuedItem?.chatMessage.retryFiles
             ? { retryFiles: queuedItem.chatMessage.retryFiles }
             : {}),
@@ -14336,8 +14326,6 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
               sessionId,
               record.queued.text,
               record.recoveryFiles ?? record.queued.chatMessage.retryFiles,
-              undefined,
-              { literalText: record.queued.literalText },
             )
           : undefined);
       onFailure?.(clientId, error);
@@ -14469,7 +14457,6 @@ export function createRecoveredRemoteOptimisticFailureHandler(
   files: readonly AttachedFile[] | undefined,
   onAfterRestore?: () => void,
   options?: {
-    literalText?: boolean;
     builtInSkillIntent?: composerDraftStore.RemoteOptimisticDraftFragment['builtInSkillIntent'];
   },
 ): (clientId: string, error?: unknown) => void {
@@ -14490,17 +14477,21 @@ export function createRecoveredRemoteOptimisticFailureHandler(
       if (typeof composerDraftStore.flushDraft === 'function') {
         composerDraftStore.flushDraft(sessionId);
       }
-      const draft = {
-        text,
-        ...(options?.literalText === true ? { literalText: true } : {}),
-        ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
-        attachments,
-        browserComments: [],
-      };
       if (typeof composerDraftStore.restoreRemoteOptimisticDraft === 'function') {
-        composerDraftStore.restoreRemoteOptimisticDraft(sessionId, { clientId, ...draft });
+        composerDraftStore.restoreRemoteOptimisticDraft(sessionId, {
+          clientId,
+          text,
+          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
+          attachments,
+          browserComments: [],
+        });
       } else {
-        composerDraftStore.saveDraft(sessionId, draft);
+        composerDraftStore.saveDraft(sessionId, {
+          text,
+          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
+          attachments,
+          browserComments: [],
+        });
       }
     }
     onAfterRestore?.();
@@ -14521,7 +14512,6 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   }
   const files = fromOutboxAttachments(record.queued.attachments);
   const queuedOpts = {
-    ...(record.queued.literalText === true ? { literalText: true } : {}),
     ...(record.queued.quotesEncoded ? { quotesEncoded: true } : {}),
     ...(record.queued.agentReferences
       ? { agentReferences: record.queued.agentReferences as AgentInputReference[] }
@@ -14553,8 +14543,6 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     sessionId,
     record.queued.content,
     files,
-    undefined,
-    { literalText: queued.literalText },
   );
   const knownBoundary = observedRemoteInputClearBoundary(sessionId);
   if (
@@ -16856,7 +16844,6 @@ function buildQueuedMessage(
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
     voiceDictation?: boolean;
-    literalText?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -16898,7 +16885,6 @@ function buildQueuedMessage(
     isStreaming: false,
     createdAt: identity?.createdAt ?? new Date().toISOString(),
     ...(opts?.quotesEncoded === true && { quotesEncoded: true }),
-    ...(opts?.literalText === true && { literalText: true }),
     ...(opts?.agentReferences?.length && { agentReferences: opts.agentReferences }),
     ...(opts?.pastedTextRanges?.length && { pastedTextRanges: opts.pastedTextRanges }),
     ...(opts?.slashCommandRanges !== undefined && {
@@ -16943,7 +16929,6 @@ function buildQueuedMessage(
     userName: currentUserName,
     ...(opts?.bypassGhostHooks ? { bypassGhostHooks: true } : {}),
     ...(opts?.voiceDictation === true ? { voiceDictation: true as const } : {}),
-    ...(opts?.literalText === true ? { literalText: true as const } : {}),
   };
 }
 
@@ -17341,7 +17326,6 @@ function queuedContentProjectionMatches(
     JSON.stringify(stableFiles(accepted.files)) ===
       JSON.stringify(stableFiles(replacement.files)) &&
     JSON.stringify(accepted.mentions ?? []) === JSON.stringify(replacement.mentions ?? []) &&
-    accepted.literalText === replacement.literalText &&
     accepted.chatMessage.quotesEncoded === replacement.chatMessage.quotesEncoded &&
     JSON.stringify(accepted.chatMessage.agentReferences ?? []) ===
       JSON.stringify(replacement.chatMessage.agentReferences ?? []) &&
@@ -17587,7 +17571,6 @@ async function updateQueueItemContent(
     content.mentions,
     {
       ...(queued.vendorOptions ? { vendorOptions: queued.vendorOptions } : {}),
-      ...(queued.literalText === true ? { literalText: true } : {}),
       ...((textUnchanged ? queued.chatMessage.quotesEncoded === true : content.hasQuotes)
         ? { quotesEncoded: true }
         : {}),
@@ -17806,7 +17789,6 @@ type SendMessageOpts = {
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
   voiceDictation?: boolean;
-  literalText?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -18353,7 +18335,6 @@ function steerMessage(
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
     voiceDictation?: boolean;
-    literalText?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -18511,7 +18492,6 @@ async function steerMessageCore(
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
     voiceDictation?: boolean;
-    literalText?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -18716,7 +18696,6 @@ async function resendBlockedMessage(
   newText: string,
   opts?: {
     quotesEncoded?: boolean;
-    literalText?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -18745,7 +18724,6 @@ async function resendBlockedMessage(
           : resolveMessageRetryPlanMode(sessionId, msg);
       const sendOpts: SendMessageOpts = {
         ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
-        ...(opts?.literalText === true ? { literalText: true } : {}),
         ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
         ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
         ...(opts?.slashCommandRanges !== undefined
@@ -22832,7 +22810,6 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(parsed.images.length > 0 && { images: parsed.images }),
         ...(parsed.files.length > 0 && { files: parsed.files }),
         ...(parsed.quotesEncoded === true && { quotesEncoded: true }),
-        ...(m.agentMeta?.literalText === true && { literalText: true }),
         ...(parsed.replyQuote && { replyQuote: parsed.replyQuote }),
         ...(parsed.agentReferences?.length && {
           agentReferences: parsed.agentReferences,

@@ -82,9 +82,7 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
     resolveRequestedEffort: () => 'high', getRememberedEffort: () => undefined, resolveFastSupported: () => false,
     makerApiFor: () => ({ switchSessionAgent }), makerApiForDevice: () => ({ switchSessionAgent }),
     resolveAgentSwitchAckAction, isAgentSwitchEchoConfigConsistent,
-    syncSessionDraftModelPrefs: vi.fn(), syncRelocatedModelPrefs: vi.fn(), rememberCatalogModelPrefs: vi.fn(), taskComputerModelMemory: null,
-    cancelUnsupportedSlashInitialSubmit: vi.fn(), storageKeyForDraftRef: { current: 's1' },
-    mapIpcErrorToI18nKey: (error: unknown) => { throw error; },
+    syncSessionDraftModelPrefs: vi.fn(), syncRelocatedModelPrefs: vi.fn(), rememberCatalogModelPrefs: vi.fn(), taskComputerModelMemory: null, mapIpcErrorToI18nKey: (error: unknown) => { throw error; },
   };
   const compiled = ts.transpileModule(`const confirmModelSwitchContextGuard = ${callbacks.get('confirmModelSwitchContextGuard')};
     return ${callbacks.get('performAgentSwitch')};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;

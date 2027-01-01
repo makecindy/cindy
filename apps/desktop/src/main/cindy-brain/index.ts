@@ -3896,7 +3896,6 @@ export function broadcastGhostMessageBlocked(payload: {
   ghostName: string;
   reason: string;
   text: string;
-  literalText?: boolean;
 }): void {
   broadcastGhostWindowPush(GHOST_MESSAGE_BLOCKED_CHANNEL, payload);
 }

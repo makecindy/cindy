@@ -84,7 +84,6 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       messageUuid?: string;
       userName?: string;
       toolsDisabled?: boolean;
-      literalText?: true;
       signal?: AbortSignal;
       beforeProviderStart?: () => Promise<void>;
       fromMobileClient?: boolean;
@@ -168,8 +167,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (!sess.isTurnRunning()) {
       throwIpcError('NO_ACTIVE_TURN', `Session ${sessionId} has no active turn`);
     }
-    const steerPromptNoteOpts = so.literalText === true ? { literalText: true } : undefined;
-    const steerReplyQuoteNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts)
+    const steerReplyQuoteNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
       ? ((await readReplyQuoteNote(sessionId, so[REPLY_QUOTE_SOURCE_CONTENT]).catch(() => null)) ?? null)
       : null;
     const meta = await maker.getSessionMeta(sessionId).catch(() => null);
@@ -203,7 +201,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     const hasSteerSource = Boolean(
       so.sourceOrigin || so[FORWARDED_REQUEST_RECEIPT] || so.sourcePlugin || so.sharedTaskAuthor,
     );
-    const shouldBuildSteerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts) && hasSteerSource;
+    const shouldBuildSteerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind) && hasSteerSource;
     const steerHintSession = sess as Session & {
       sendToSessionHint?: AgentSendToSessionHint;
       sendToSessionInitiatorId?: string;
@@ -239,7 +237,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       ? prependNoteToWireUserMessage(withSteerReplyQuoteNote as HandoffWireMessage, steerSourceNote)
       : withSteerReplyQuoteNote;
     const steerDevice = readWireSourceDevice(so.sourceDevice);
-    const steerAllowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts);
+    const steerAllowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
     const deviceInput = so[DEVICE_INPUT_ORIGIN] !== 'unknown' && isDeviceInputSource({ ...so, origin: so.sourceOrigin }) && !so[FORWARDED_REQUEST_RECEIPT]
       && !so[AUTO_REVIEW_DELEGATED_CONTINUATION] && (!so[MCP_APP_MESSAGE_GUARD] || so[DEVICE_INPUT_ORIGIN] !== undefined);
     const steerNote = steerAllowsEnvironmentNotes && deviceInput
@@ -282,7 +280,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     })
       ? inputHandoffSteerNote(sessionId, message)
       : null;
-    const steerHandoffNote = pendingHandoffNote && shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts) ? pendingHandoffNote : null;
+    const steerHandoffNote = pendingHandoffNote && shouldPrependMobileClientPromptNote(normalized, sess.agentKind) ? pendingHandoffNote : null;
     if (pendingHandoffNote && !steerHandoffNote) inputHandoffNoteDelivered(sessionId);
     if (steerHandoffNote) {
       steerPayload = prependNoteToWireUserMessage(steerPayload as HandoffWireMessage, steerHandoffNote);
@@ -290,7 +288,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (steerPlannedNotes['side-chat']) {
       steerPayload = prependNoteToWireUserMessage(steerPayload as HandoffWireMessage, steerPlannedNotes['side-chat']);
     }
-    const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts)
+    const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
       ? await mcpAppModelContext(sessionId)
       : undefined;
     if (appContext?.text) {
@@ -358,7 +356,6 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         logTitle: meta?.title,
         messageUuid: so.messageUuid,
         userName: so.userName,
-        ...(so.literalText === true ? { literalText: true as const } : {}),
         signal: so.signal,
         [MAIN_OWNED_SEND_CONTEXT]: so[MAIN_OWNED_SEND_CONTEXT],
         [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],

@@ -28177,7 +28177,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.mergedDeliveryClientIds;
     if (normalized.durableDelivery !== true) delete normalized.durableDelivery;
     if (normalized.voiceDictation !== true) delete normalized.voiceDictation;
-    if (normalized.literalText !== true) delete normalized.literalText;
     delete normalized.toolsDisabled;
     delete normalized.feishuCardReply;
     delete normalized.feishuGuestScope;
@@ -29138,7 +29137,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           );
         }
         const runSteer = () => inputCoordinator.steer(sid, queued, steerOpts);
-        const accepted = await (deviceLinkInvoke || queued.literalText === true
+        const accepted = await (deviceLinkInvoke
           ? runSteer()
           : trustedDesktopSteerText.run(queued.text, runSteer));
         acceptedByCoordinator = accepted;

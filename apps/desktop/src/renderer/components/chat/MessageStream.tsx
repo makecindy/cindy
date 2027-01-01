@@ -8418,7 +8418,6 @@ export const MessageItem = memo(function MessageItem({
             workingDir={workingDir}
             content={message.content}
             quotesEncoded={message.quotesEncoded}
-            literalText={message.literalText}
             agentReferences={message.agentReferences}
             pastedTextRanges={message.pastedTextRanges}
             slashCommandRanges={message.slashCommandRanges}

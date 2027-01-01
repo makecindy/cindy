@@ -426,7 +426,6 @@ export interface AgentInputSendOpts {
   deviceLinkRecovery?: true;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
-  literalText?: true;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: string;
   readonly [AUTO_REVIEW_USER_INTENT]?: string;
   readonly [AUTO_REVIEW_COMPOSER_QUOTES]?: readonly AutoReviewQuotedMessage[];
@@ -4951,7 +4950,6 @@ export class AgentInputCoordinator {
         messageUuid,
         userName: item.userName,
         ...(item.toolsDisabled === true ? { toolsDisabled: true } : {}),
-        ...(item.literalText === true ? { literalText: true as const } : {}),
         signal: AbortSignal.any([inputBoundarySignal, steerAbort.signal]),
         expectedClearBoundaryMs: steerClearBoundaryMs,
         expectedInputGeneration: steerGeneration,
@@ -10215,7 +10213,6 @@ export class AgentInputCoordinator {
         messageUuid: active.messageUuid,
         userName: head.userName,
         ...(head.toolsDisabled === true ? { toolsDisabled: true } : {}),
-        ...(head.literalText === true ? { literalText: true as const } : {}),
         ...(head.feishuCardReply && head.text === head.persistedContent && !head.files?.length &&
           !head.sessionRefs?.length && !head.mentions?.length && !head.agentReferences?.length &&
           !head.contextFiles?.length && !head.mergedDeliveryClientIds?.length && { [FEISHU_CARD_REPLY]: head.feishuCardReply }),
@@ -14851,7 +14848,6 @@ export class AgentInputCoordinator {
           content: item.persistedContent,
           agentMeta: {
             uuid: active.messageUuid,
-            ...(item.literalText === true ? { literalText: true } : {}),
             ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
             ...(item.feishuGuestScope ? { feishuGuestScope: item.feishuGuestScope } : {}),
             ...(item.peerInbox ? { peerInbox: item.peerInbox } : {}),

@@ -240,7 +240,6 @@ export function createRuntimePluginInputHooks({
         sessionId,
         clientId: item.clientId,
         text: item.text,
-        ...(item.literalText === true ? { literalText: true } : {}),
         ...verdict,
       });
     },

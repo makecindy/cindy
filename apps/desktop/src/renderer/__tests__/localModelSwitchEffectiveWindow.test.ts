@@ -150,8 +150,6 @@ function setup(options: {
     syncRelocatedModelPrefs: vi.fn(),
     rememberCatalogModelPrefs: vi.fn(),
     taskComputerModelMemory: null,
-    cancelUnsupportedSlashInitialSubmit: vi.fn(),
-    storageKeyForDraftRef: { current: 's1' },
     mapIpcErrorToI18nKey: (error: unknown) => {
       throw error;
     },

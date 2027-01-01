@@ -1134,7 +1134,7 @@ export class Session {
               && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
           });
           onProviderDispatch?.();
-          const runtimeSlashInput = handleOpts.literalText !== true && isRuntimeSlashInput(msg.content, this.handle);
+          const runtimeSlashInput = isRuntimeSlashInput(msg.content, this.handle);
           const releaseNotice = this.orcaQuestionReleaseNoticePending
             && !handleOpts.toolsDisabled && !runtimeSlashInput;
           const recoverySummary = !runtimeSlashInput ? this.pendingToolLoopRecovery : null;
@@ -1324,7 +1324,7 @@ export class Session {
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
     try {
       this.toolLoopUserIntent = loopIntent;
-      const payload = withSteerContextNote(msg, this.handle, handleOpts.literalText === true);
+      const payload = withSteerContextNote(msg, this.handle);
       onProviderDispatch?.();
       await this.handle.steer(payload, { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
@@ -3996,13 +3996,9 @@ function withToolLoopRecoveryNote(message: UserMessage, note: string): UserMessa
   };
 }
 
-function withSteerContextNote(
-  message: UserMessage,
-  handle: AgentSessionHandle,
-  literalText = false,
-): UserMessage {
+function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {
   const { content } = message;
-  if (!literalText && isRuntimeSlashInput(content, handle)) return message;
+  if (isRuntimeSlashInput(content, handle)) return message;
   if (typeof content === 'string' ? !content.trim()
     : !content.some((block) => block.type !== 'text' || block.text.trim())) return message;
 

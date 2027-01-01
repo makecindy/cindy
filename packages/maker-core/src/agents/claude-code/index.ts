@@ -1,6 +1,5 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
-import { neutralizeLiteralSlashText } from '../shared/literal-text.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import { claudeProfileSessionStore } from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
@@ -315,23 +314,6 @@ function isSlashCommandUserContent(content: string | ClaudeSdkContentBlock[] | u
     }
   }
   return false;
-}
-
-export function neutralizeLiteralSlashClaudeSdkContent(
-  content: string | ClaudeSdkContentBlock[],
-): string | ClaudeSdkContentBlock[] {
-  if (typeof content === 'string') return neutralizeLiteralSlashText(content);
-  for (let i = 0; i < content.length; i += 1) {
-    const block = content[i];
-    if (block && block.type === 'text' && block.text.trim().length > 0) {
-      const nextText = neutralizeLiteralSlashText(block.text);
-      if (nextText === block.text) return content;
-      const next = [...content];
-      next[i] = { ...block, text: nextText };
-      return next;
-    }
-  }
-  return content;
 }
 
 export function buildClaudeSystemPromptAppend(parts: {
@@ -7159,8 +7141,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
             };
           }
-          const literalText = sendOpts?.literalText === true;
-          const pinnedSkill = literalText ? undefined : sendOpts?.[PINNED_SKILL_INVOCATION];
+          const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
           let providerContent = message.content;
           if (pinnedSkill) {
             if (typeof providerContent !== 'string') {
@@ -7172,13 +7153,12 @@ export class ClaudeCodeAgent extends BaseAgent {
             );
           }
           const invalidImageNotices: string[] = [];
-          const rawContent = await toClaudeSdkContent(
+          const content = await toClaudeSdkContent(
             withLibraryNativeReadContext(providerContent, mutableLibraryRoot, activeQueryReadonlyDirs),
             undefined,
             !opts.remoteHostId,
             notice => invalidImageNotices.push(notice),
           );
-          const content = literalText ? neutralizeLiteralSlashClaudeSdkContent(rawContent) : rawContent;
           if (sendOpts?.signal?.aborted) {
             throw new Error('Claude send cancelled before acceptance');
           }
@@ -7258,15 +7238,12 @@ export class ClaudeCodeAgent extends BaseAgent {
           };
         }
         const invalidImageNotices: string[] = [];
-        const rawContent = await toClaudeSdkContent(
+        const content = await toClaudeSdkContent(
           message.content,
           undefined,
           !opts.remoteHostId,
           notice => invalidImageNotices.push(notice),
         );
-        const content = sendOpts?.literalText === true
-          ? neutralizeLiteralSlashClaudeSdkContent(rawContent)
-          : rawContent;
         if (sendOpts?.signal?.aborted) {
           throw new Error('Claude steer cancelled before acceptance');
         }

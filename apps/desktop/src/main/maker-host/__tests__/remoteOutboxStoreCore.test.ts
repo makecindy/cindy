@@ -100,7 +100,6 @@ describe('remoteOutboxStoreCore', () => {
       queued: {
         clientId: 'c2',
         content: 'second offline message',
-        literalText: true,
         createdAt: new Date(clock).toISOString(),
         attachments: [
           {
@@ -127,7 +126,7 @@ describe('remoteOutboxStoreCore', () => {
       firstMessage: { attachments: creation.firstMessage.attachments },
     });
     expect(list[1]?.kind).toBe('message');
-    expect(list[1]).toMatchObject({ companionId: 'writer', queued: { literalText: true } });
+    expect(list[1]).toMatchObject({ companionId: 'writer' });
     expect(list[0]?.localSeq).toBe(1);
     expect(list[1]?.localSeq).toBe(2);
     expect(restarted.getAllProtectedMediaUrlsSync().sort()).toEqual([BLOB_A, BLOB_B].sort());

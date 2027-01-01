@@ -958,13 +958,9 @@ function managedExtensionSlashCommandName(
   return match[1];
 }
 
-function escapeLeadingSlashCommand(
-  text: string,
-  manifest: PiRuntimeCapabilityManifest | undefined,
-  literalText = false,
-): string {
+function escapeLeadingSlashCommand(text: string, manifest: PiRuntimeCapabilityManifest | undefined): string {
   const trimmed = text.trimStart();
-  if (trimmed.startsWith('/') && (literalText || !isExecutablePiSlashCommand(text, manifest))) return ' ' + text;
+  if (trimmed.startsWith('/') && !isExecutablePiSlashCommand(text, manifest)) return ' ' + text;
   return text;
 }
 
@@ -3277,12 +3273,8 @@ export class PiAgent extends BaseAgent {
       directoryContextGeneration++;
       deliveredDirectoryFingerprint = undefined;
     };
-    const preparePromptDelivery = (
-      text: string,
-      manifest: PiRuntimeCapabilityManifest | undefined,
-      literalText = false,
-    ) => {
-      if (!literalText && isExecutablePiSlashCommand(text, manifest)) return { text };
+    const preparePromptDelivery = (text: string, manifest: PiRuntimeCapabilityManifest | undefined) => {
+      if (isExecutablePiSlashCommand(text, manifest)) return { text };
       const { fingerprint, declaration } = directorySnapshot;
       const generation = directoryContextGeneration;
       const fullAccess = permissionMode === 'bypassPermissions';
@@ -8381,41 +8373,33 @@ export class PiAgent extends BaseAgent {
             }
             await applyPlanMode(requestedPlanTurn);
           };
-          const literalText = sendOpts?.literalText === true;
-          const managedPackageRoute = literalText
-            ? { text, accepted: false }
-            : await runExclusivePiRpc(() => routeManagedPackageCommand(
-                text,
-                images.length,
-                Array.isArray(message.content) && message.content.some((block) => block.type !== 'text'),
-                sendOpts?.[MAIN_OWNED_SEND_CONTEXT],
-                async () => {
-                  await applyRequestedPlanMode();
-                  rejectIfCancelled(sendOpts, 'send');
-                },
-              ));
+          const managedPackageRoute = await runExclusivePiRpc(() => routeManagedPackageCommand(
+            text,
+            images.length,
+            Array.isArray(message.content) && message.content.some((block) => block.type !== 'text'),
+            sendOpts?.[MAIN_OWNED_SEND_CONTEXT],
+            async () => {
+              await applyRequestedPlanMode();
+              rejectIfCancelled(sendOpts, 'send');
+            },
+          ));
           text = managedPackageRoute.text;
           if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'send');
-          if (!literalText) {
-            await awaitRuntimeCapabilitiesForSlashCommand(
-              text,
-              pinnedSkill !== undefined,
-              managedPackageRoute.accepted ? undefined : sendOpts?.signal,
-            );
-          }
+          await awaitRuntimeCapabilitiesForSlashCommand(
+            text,
+            pinnedSkill !== undefined,
+            managedPackageRoute.accepted ? undefined : sendOpts?.signal,
+          );
           if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'send');
-          if (pinnedSkill && !literalText) {
+          if (pinnedSkill) {
             text = preparePinnedPiSkillInvocation(text, pinnedSkill, runtimeCapabilityManifest);
           }
           const manifest = runtimeCapabilityManifest;
-          const managedExtensionCommandName = literalText
-            ? undefined
-            : managedExtensionSlashCommandName(
-                text,
-                manifest,
-              );
+          const managedExtensionCommandName = managedExtensionSlashCommandName(
+            text,
+            manifest,
+          );
           const managedExtensionCommand = managedExtensionCommandName !== undefined;
-          const nativeCompactCommand = !literalText && /^\/compact(?:\s|$)/.test(text.trim());
           const lifecycleSequenceBeforePrompt = piAgentLifecycleSequence;
           const capturedExtensionNotifications: string[] | null = managedExtensionCommand ? [] : null;
           const isDoctorCommand = isContextModeDoctorCommandName(managedExtensionCommandName);
@@ -8521,7 +8505,7 @@ export class PiAgent extends BaseAgent {
                   rejectIfCancelled(sendOpts, 'send');
                 }
               }
-              if (!managedPackageRoute.accepted && !managedExtensionCommand && !nativeCompactCommand
+              if (!managedPackageRoute.accepted && !managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())
                   && (retryHistoryInspectionPending || ctx.finalAssistantStopReason === 'length')
                   && !ctx.isStreaming && ctx.pendingHostTurnStartToken === null) {
                 retryHistoryInspectionPending = true;
@@ -8580,7 +8564,7 @@ export class PiAgent extends BaseAgent {
                 }
               }
               if (activeModelRequestControl && !managedPackageRoute.accepted && !managedExtensionCommand
-                  && !nativeCompactCommand) {
+                  && !/^\/compact(?:\s|$)/.test(text.trim())) {
                 await ensureLiveRouterCompactionForTurn();
                 rejectIfCancelled(sendOpts, 'send');
               }
@@ -8594,8 +8578,8 @@ export class PiAgent extends BaseAgent {
                   success ? 'ok' : 'degraded',
                 );
               };
-              const delivery = preparePromptDelivery(text, manifest, literalText);
-              command.message = runtimeControlledInput(escapeLeadingSlashCommand(delivery.text, manifest, literalText));
+              const delivery = preparePromptDelivery(text, manifest);
+              command.message = runtimeControlledInput(escapeLeadingSlashCommand(delivery.text, manifest));
               const resp = await proc.request(command, {
                 timeoutMs: PI_PROMPT_ACCEPTANCE_TIMEOUT_MS,
                 refreshTimeoutOnEvent: (event) =>
@@ -8603,7 +8587,7 @@ export class PiAgent extends BaseAgent {
               }).then(response => {
                 logPromptResponse(response.success);
                 if (response.success) {
-                  if (!managedExtensionCommand && !nativeCompactCommand) {
+                  if (!managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())) {
                     retryHistoryInspectionPending = false;
                   }
                   delivery.accept?.();
@@ -8821,29 +8805,22 @@ export class PiAgent extends BaseAgent {
                 priorPolicy.forceConfirmToolCall(name, input) || incomingPolicy.forceConfirmToolCall(name, input) }
             : incomingPolicy;
         }
-        const literalText = sendOpts?.literalText === true;
-        const managedPackageRoute = literalText
-          ? { text, accepted: false }
-          : await routeManagedPackageCommand(
-              text,
-              images.length,
-              Array.isArray(message.content) && message.content.some((block) => block.type !== 'text'),
-              sendOpts?.[MAIN_OWNED_SEND_CONTEXT],
-            );
+        const managedPackageRoute = await routeManagedPackageCommand(
+          text,
+          images.length,
+          Array.isArray(message.content) && message.content.some((block) => block.type !== 'text'),
+          sendOpts?.[MAIN_OWNED_SEND_CONTEXT],
+        );
         text = managedPackageRoute.text;
         if (managedPackageRoute.accepted && rpcUnavailable()) return;
         if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
-        if (!literalText) {
-          await awaitRuntimeCapabilitiesForSlashCommand(text);
-        }
+        await awaitRuntimeCapabilitiesForSlashCommand(text);
         if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
         const manifest = runtimeCapabilityManifest;
-        const managedExtensionCommandName = literalText
-          ? undefined
-          : managedExtensionSlashCommandName(
-              text,
-              manifest,
-            );
+        const managedExtensionCommandName = managedExtensionSlashCommandName(
+          text,
+          manifest,
+        );
         const managedExtensionCommand = managedExtensionCommandName !== undefined;
         const command: Record<string, unknown> = {
           type: managedExtensionCommand ? 'prompt' : 'steer',
@@ -8863,8 +8840,8 @@ export class PiAgent extends BaseAgent {
               }
             }
             if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
-            const delivery = preparePromptDelivery(text, manifest, literalText);
-            command.message = escapeLeadingSlashCommand(delivery.text, manifest, literalText);
+            const delivery = preparePromptDelivery(text, manifest);
+            command.message = escapeLeadingSlashCommand(delivery.text, manifest);
             const response = await proc.request(command);
             if (response.success) delivery.accept?.();
             return response;

@@ -795,26 +795,6 @@ describe('renderer input queue facade', () => {
     );
   });
 
-  it.each(['', ' edited'])('keeps literal intent when saving a queued question%s', async (suffix) => {
-    const item = { ...queued('q-literal', '/compact explain this command'), literalText: true as const };
-    const sid = `literal-edit-${Math.random().toString(36).slice(2, 8)}`;
-    makerChatStore.initGlobalListeners();
-    projectionHandler?.(projection(sid, { pendingQueue: [item] }));
-    const saved = await makerChatStore.updateQueueItemContent(sid, item.clientId, {
-      content: {
-        text: item.text + suffix,
-        mentions: [],
-        hasQuotes: false,
-        agentReferences: [],
-        pastedTextRanges: [],
-        slashCommandRanges: [],
-      },
-      files: [],
-    });
-    expect(saved).toBe(true);
-    expect(input.updateContent.mock.calls.at(-1)?.[2]).toMatchObject({ literalText: true });
-  });
-
   it('keeps the voice dictation marker when a queued row is edited', async () => {
     const dictated = { ...queued('q-voice', 'dictated text'), voiceDictation: true as const };
     const typed = queued('q-typed', 'typed text');
@@ -2091,7 +2071,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     expect(warningToast).toHaveBeenCalledTimes(1);
   });
 
-  it('restores plan mode and literal intent on remote outbox replay after restart', async () => {
+  it('persists planModeAtSend on remote outbox messages and restores createOpts.planMode after restart', async () => {
     setDataOwnerGeneration('owner-plan');
     resetDesktopRemoteOutboxForTest();
     const persisted = new Map<string, DesktopRemoteOutboxMessageRecord>();
@@ -2112,12 +2092,11 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     makerChatStore.setSessionRuntime(sid, { planModeEnabled: true });
     remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
 
-    await makerChatStore.sendMessage(sid, '/compact explain this command', MODEL, EFFORT, PERM, WD, undefined, undefined, { literalText: true });
+    await makerChatStore.sendMessage(sid, 'plan only change', MODEL, EFFORT, PERM, WD);
     await flushPromises();
 
     const saved = [...persisted.values()].find((r) => r.sessionId === sid);
     expect(saved?.queued.planModeAtSend).toBe(true);
-    expect(saved?.queued.literalText).toBe(true);
 
     const recoveredSid = `${sid}-restarted`;
     const recoveredRecord: DesktopRemoteOutboxMessageRecord = {
@@ -2131,11 +2110,11 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       },
     };
     remoteProjectsStore.pinSessionOrigin('mac-mini', recoveredSid);
-    const dispatchedItems: AgentInputQueuedMessage[] = [];
+    const dispatchedCreateOpts: Array<{ planMode?: boolean }> = [];
     remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === 'maker:input:enqueue') {
         const item = args[1] as AgentInputQueuedMessage;
-        dispatchedItems.push(item);
+        dispatchedCreateOpts.push({ planMode: item.createOpts?.planMode });
         return projection(recoveredSid, { pendingQueue: [item] });
       }
       return undefined;
@@ -2143,10 +2122,9 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
 
     makerChatStore.rehydratePersistedRemoteOptimisticSend(recoveredRecord);
     await vi.waitFor(() => {
-      expect(dispatchedItems).toHaveLength(1);
+      expect(dispatchedCreateOpts).toHaveLength(1);
     });
-    expect(dispatchedItems[0]?.createOpts?.planMode).toBe(true);
-    expect(dispatchedItems[0]?.literalText).toBe(true);
+    expect(dispatchedCreateOpts[0]?.planMode).toBe(true);
     resetDesktopRemoteOutboxForTest();
   });
 
@@ -2343,8 +2321,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       state: 'queued',
       queued: {
         clientId: 'dispatch-fail-1',
-        literalText: true,
-        content: '/compact explain this command',
+        content: 'recover me after dispatch failure',
         createdAt: '2026-12-09T00:00:00.000Z',
         model: MODEL,
         effort: EFFORT,
@@ -2359,10 +2336,9 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
         dispatchFailSid,
         expect.objectContaining({
           clientId: 'dispatch-fail-1',
-          literalText: true,
           text: {
             type: 'doc',
-            content: [{ type: 'paragraph', content: [{ type: 'text', text: '/compact explain this command' }] }],
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover me after dispatch failure' }] }],
           },
           attachments: [],
           browserComments: [],
@@ -3111,8 +3087,6 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       PERM,
       WD,
       [croppedFile],
-      undefined,
-      { literalText: true },
     );
     expect(accepted).toBe(true);
 
@@ -3120,7 +3094,6 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
         sid,
         expect.objectContaining({
-          literalText: true,
           attachments: [croppedFile],
         }),
       );
@@ -3451,43 +3424,5 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       expect(makerChatStore.getSnapshot(sid).planModeEnabled).toBe(false);
     });
     resetDesktopRemoteOutboxForTest();
-  });
-
-  it('hydrates agentMeta.literalText from persisted history onto ChatMessage for edit-and-resend', async () => {
-    const sid = `hydrate-literal-${Math.random().toString(36).slice(2, 8)}`;
-    vi.mocked(listMessages).mockResolvedValueOnce([{
-      id: 'persisted-literal-1',
-      clientId: 'client-literal-1',
-      sessionId: sid,
-      role: 'user',
-      content: '/compact explain this command',
-      createdAt: '2026-12-28T18:00:00.000Z',
-      toolUseId: null,
-      agentMeta: { delivery: 'steer', literalText: true },
-    }]);
-
-    makerChatStore.reloadMessages(sid);
-    await vi.waitFor(() => expect(makerChatStore.getSnapshot(sid).historyLoaded).toBe(true));
-
-    const hydrated = makerChatStore.getSnapshot(sid).messages.find((m) => m.clientId === 'client-literal-1');
-    expect(hydrated?.literalText).toBe(true);
-    expect(hydrated?.content).toBe('/compact explain this command');
-
-    expect(await makerChatStore.sendMessage(
-      sid,
-      hydrated!.content,
-      MODEL,
-      EFFORT,
-      PERM,
-      WD,
-      undefined,
-      undefined,
-      { literalText: hydrated!.literalText, slashCommandRanges: [] },
-    )).toBe(true);
-
-    const [, enqueued] = input.enqueue.mock.calls.at(-1)!;
-    expect(enqueued.literalText).toBe(true);
-    expect(enqueued.chatMessage.literalText).toBe(true);
-    expect(enqueued.chatMessage.slashCommandRanges).toEqual([]);
   });
 });

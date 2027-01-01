@@ -48,23 +48,17 @@ vi.mock('@/voice-input/useFieldVoiceInput', async (importOriginal) => {
 type MessageOptions = {
   sessionId?: string;
   content?: string;
-  literalText?: boolean;
-  slashCommandRanges?: Array<{ start: number; end: number }>;
   images?: Array<{ base64: string; mimeType: string; originalName?: string }>;
   isLastUserMessage?: boolean;
   sessionRunning?: boolean;
-  blockedByGhost?: { ghostId: string; ghostName: string; reason: string };
 };
 
 function message({
   sessionId = 'task-a',
   content = 'original text',
-  literalText,
-  slashCommandRanges,
   images,
   isLastUserMessage = true,
   sessionRunning = false,
-  blockedByGhost,
 }: MessageOptions = {}) {
   return (
     <MemoryRouter>
@@ -74,15 +68,12 @@ function message({
             <UserMessage
               pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
               content={content}
-              literalText={literalText}
-              slashCommandRanges={slashCommandRanges}
               images={images}
               workingDir=""
               sessionId={sessionId}
               messageClientId="message-1"
               isLastUserMessage={isLastUserMessage}
               sessionRunning={sessionRunning}
-              blockedByGhost={blockedByGhost}
             />
           </ConfirmDialogProvider>
         </Tooltip.Provider>
@@ -282,76 +273,5 @@ describe('UserMessage unsent edits', () => {
     setDataOwnerGeneration('owner-a');
     render(message());
     expect(editor()).toBeNull();
-  });
-
-  it('preserves literalText through UserMessage edit-and-resend when text is unchanged and drops it on edit', async () => {
-    const view = startEditing(undefined, {
-      content: '/compact explain this command',
-      literalText: true,
-      slashCommandRanges: [],
-    });
-    fireEvent.click(button('chat.userMessage.editSend'));
-    await waitFor(() => expect(editor()).toBeNull());
-    expect(commitEditAndResendWithRunningRetry).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        sessionId: 'task-a',
-        clientId: 'message-1',
-        text: '/compact explain this command',
-        literalText: true,
-        slashCommandRanges: [],
-      }),
-    );
-    view.unmount();
-
-    startEditing('/compact', {
-      content: '/compact explain this command',
-      literalText: true,
-      slashCommandRanges: [],
-    });
-    fireEvent.click(button('chat.userMessage.editSend'));
-    await waitFor(() => expect(editor()).toBeNull());
-    const lastCall = vi.mocked(commitEditAndResendWithRunningRetry).mock.calls.at(-1)?.[0];
-    expect(lastCall?.text).toBe('/compact');
-    expect(lastCall?.literalText).toBeUndefined();
-  });
-
-  it('preserves literalText when resending a plugin-blocked UserMessage unchanged and drops it on edit', async () => {
-    const resendBlocked = vi.spyOn(makerChatStore, 'resendBlockedMessage').mockResolvedValue(undefined);
-    const blockedByGhost = {
-      ghostId: 'dlp-guard',
-      ghostName: 'DLP Guard',
-      reason: 'Blocked',
-    };
-    const view = startEditing(undefined, {
-      content: '/compact explain this command',
-      literalText: true,
-      blockedByGhost,
-    });
-    fireEvent.click(button('chat.userMessage.editSend'));
-    await waitFor(() => expect(editor()).toBeNull());
-    expect(resendBlocked).toHaveBeenLastCalledWith(
-      'task-a',
-      'message-1',
-      '/compact explain this command',
-      {
-        literalText: true,
-        slashCommandRanges: [],
-      },
-    );
-    view.unmount();
-
-    startEditing('/compact', {
-      content: '/compact explain this command',
-      literalText: true,
-      blockedByGhost,
-    });
-    fireEvent.click(button('chat.userMessage.editSend'));
-    await waitFor(() => expect(editor()).toBeNull());
-    expect(resendBlocked).toHaveBeenLastCalledWith(
-      'task-a',
-      'message-1',
-      '/compact',
-      {},
-    );
   });
 });

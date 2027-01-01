@@ -29,8 +29,7 @@ import { isSharedTaskPeer, remoteAgentErrorCode } from '@cindy/device-link';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { sharedTaskRecoveryI18nKey } from '../../../../shared/sharedTaskRecovery';
 import { remoteAgentLimitErrorKey } from '../../../../shared/remoteAgentLimits';
-import { matchDbEngineKind, normalizeDbEngineKind } from '../../../../shared/agentKindConversion';
-import { PLUGIN_ENGINE_PROVIDER_PREFIX } from '../../../../shared/pluginEngines';
+import { parseGhostCommandToken } from '@/cindy-brain/ghostCommand';
 import type { Session } from '@/lib/ccAgent.types';
 import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -73,37 +72,8 @@ const log = createLogger('side-chat');
 const restoring = new Map<string, { revision: number; schedule: ReturnType<typeof createCoalescedRefresh<void>> }>();
 const deferredRestores = new Set<string>();
 
-function supportsAutoSubmitPromptForSession(
-  session: Pick<
-    Session,
-    | 'agentKind'
-    | 'providerId'
-    | 'deviceLinkDeviceId'
-    | 'agentDeviceId'
-    | 'remoteHostId'
-    | 'runtimeEffective'
-    | 'runtimePending'
-  > | null | undefined,
-  prompt: string | undefined,
-  deviceId: string | null,
-): boolean {
-  if (!prompt || !prompt.startsWith('/')) return true;
-  if (
-    deviceId
-    || session?.deviceLinkDeviceId
-    || session?.agentDeviceId
-    || session?.remoteHostId
-    || session?.runtimeEffective?.agentDeviceId
-    || session?.runtimePending?.profile?.agentDeviceId
-  ) return false;
-  if (!session) return true;
-  if (session.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return false;
-  return matchDbEngineKind(normalizeDbEngineKind(session.agentKind), {
-    cc: () => true,
-    codex: () => true,
-    pi: () => true,
-    acp: () => false,
-  });
+function isPlainAutoSubmitPrompt(prompt: string | undefined): prompt is string {
+  return Boolean(prompt && !prompt.startsWith('/') && !parseGhostCommandToken(prompt));
 }
 
 function makerApiForSideChatOrigin(deviceId: string | null) {
@@ -213,9 +183,7 @@ function settlePendingSideChatCreation(
         failPendingSideChat(tabId, message, child);
         toast.error(message);
       } else {
-        const pendingBeforeResolve = getPendingSideChat(tabId);
         const keepInitialSubmit = isSidebarSessionActive(sessionId)
-          && supportsAutoSubmitPromptForSession(child, pendingBeforeResolve?.initialSubmit?.text, deviceId)
           && (isSideChatTabBodyMounted(tabId)
             || customPlacement
             || getGroupActiveTabId(getTabGroup(tabId), sessionId) === tabId);
@@ -550,7 +518,6 @@ export async function openSideChatTab(
       saveDraft(draftKey, {
         text: options.prompt ? textToTiptapDoc(options.prompt) : null,
         attachments: options.attachments ?? [],
-        ...(prompt?.startsWith('/') && !options.quote ? { literalText: true } : {}),
       });
     }
     if (options.quote) appendQuoteToDraft(draftKey, { text: options.quote });
@@ -567,8 +534,7 @@ export async function openSideChatTab(
         status: 'creating',
         childSession: null,
         hasTransferredAttachments,
-        initialSubmit: prompt && !options.quote && isSidebarSessionActive(sessionId)
-          && supportsAutoSubmitPromptForSession(parentSession, prompt, deviceId) ? {
+        initialSubmit: isPlainAutoSubmitPrompt(prompt) && !options.quote && isSidebarSessionActive(sessionId) ? {
           storageKey: draftKey,
           text: prompt,
           attachmentIds: options.attachments?.map(file => file.id) ?? [],

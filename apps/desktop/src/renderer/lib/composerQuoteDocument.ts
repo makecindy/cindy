@@ -24,7 +24,6 @@ export interface ComposerSerializedBlock {
 export interface ComposerHistoryEntry {
   content: string;
   quotesEncoded?: boolean;
-  literalText?: boolean;
 }
 
 function trimRangeToText(

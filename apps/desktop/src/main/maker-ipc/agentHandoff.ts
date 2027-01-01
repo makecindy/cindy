@@ -2534,16 +2534,13 @@ export function attachHandoffToUserMessage(
   message: HandoffWireMessage,
   handoff: string,
   agentKind?: string,
-  options?: { literalText?: boolean },
 ): { wire: HandoffWireMessage; attached: boolean } {
   if (!handoff) return { wire: message, attached: false };
-  if (options?.literalText !== true) {
-    if (isPureControlSlashCommand(message)) {
-      return { wire: message, attached: false };
-    }
-    if (preservesLeadingSlashCommand(message, agentKind)) {
-      return { wire: appendNoteToWireUserMessage(message, handoff.toWellFormed()), attached: true };
-    }
+  if (isPureControlSlashCommand(message)) {
+    return { wire: message, attached: false };
+  }
+  if (preservesLeadingSlashCommand(message, agentKind)) {
+    return { wire: appendNoteToWireUserMessage(message, handoff.toWellFormed()), attached: true };
   }
   return { wire: prependHandoffToUserMessage(message, handoff), attached: true };
 }

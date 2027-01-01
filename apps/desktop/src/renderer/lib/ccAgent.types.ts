@@ -138,7 +138,6 @@ export interface CcMeta {
   imSource?: ImMessageSource;
   sourceDevice?: MessageSourceDevice;
   dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
-  literalText?: boolean;
   sourcePlugin?: MessageSourcePlugin;
   engineReported?: true;
   sourceGroup?: MessageSourceGroup;

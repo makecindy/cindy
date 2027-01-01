@@ -49,7 +49,6 @@ export interface DesktopRemoteOutboxMessagePayload {
   workingDir?: string;
   attachments?: DesktopRemoteOutboxAttachment[];
   mentions?: unknown[];
-  literalText?: true;
   quotesEncoded?: boolean;
   agentReferences?: unknown[];
   pastedTextRanges?: unknown[];
@@ -221,7 +220,6 @@ function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload
       : {}),
     ...(attachments && attachments.length > 0 ? { attachments } : {}),
     ...(Array.isArray(raw.mentions) ? { mentions: raw.mentions } : {}),
-    ...(raw.literalText === true ? { literalText: true as const } : {}),
     ...(raw.quotesEncoded === true ? { quotesEncoded: true } : {}),
     ...(Array.isArray(raw.agentReferences) ? { agentReferences: raw.agentReferences } : {}),
     ...(Array.isArray(raw.pastedTextRanges) ? { pastedTextRanges: raw.pastedTextRanges } : {}),

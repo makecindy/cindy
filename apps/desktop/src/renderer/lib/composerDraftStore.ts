@@ -22,7 +22,6 @@ import {
   writePersistedComposerDraft,
 } from './composerDraftPersistence';
 import {
-  composerDocumentToPlainText,
   insertComposerDocumentForRestore,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
@@ -60,7 +59,6 @@ export interface ComposerDraft {
   };
   pendingGhostId?: string;
   builtInSkillIntent?: BuiltInSkillDraftIntent;
-  literalText?: boolean;
   focusAtEnd?: boolean;
   quotes?: ChatQuote[];
   botGroupQuote?: BotGroupQuoteView;
@@ -73,7 +71,6 @@ export interface ComposerDraft {
 
 export interface RemoteOptimisticDraftFragment {
   builtInSkillIntent?: BuiltInSkillDraftIntent;
-  literalText?: boolean;
   clientId: string;
   text: JSONContent | null;
   attachments: readonly AttachedFile[];
@@ -83,7 +80,6 @@ export interface RemoteOptimisticDraftFragment {
 
 export interface RemoteOptimisticDraftSnapshot {
   builtInSkillIntent?: BuiltInSkillDraftIntent;
-  literalText?: boolean;
   text: JSONContent | null;
   attachments: readonly AttachedFile[];
   browserComments: readonly BrowserCommentDraftItem[];
@@ -544,19 +540,6 @@ export function withRecordedImageMigration(file: AttachedFile): AttachedFile {
   return info ? withMigratedImageUrl(file, info) : file;
 }
 
-type PersistedDraftDocument = JSONContent & { cindyLiteralText?: true };
-
-function persistedDocument(draft?: ComposerDraft): PersistedDraftDocument | null {
-  const text = draft?.text ?? null;
-  return text && draft?.literalText ? { ...text, cindyLiteralText: true } : text;
-}
-
-function restoreDocument(text: PersistedDraftDocument | null): Pick<ComposerDraft, 'text' | 'literalText'> {
-  if (!text || !('cindyLiteralText' in text)) return { text, literalText: undefined };
-  const { cindyLiteralText, ...document } = text;
-  return { text: document, literalText: cindyLiteralText === true || undefined };
-}
-
 const syncBridge = createComposerDraftSyncBridge({
   beginLocalImageAdd: (localKey, id, url, knownIds) => {
     const key = draftKey(localKey);
@@ -600,7 +583,7 @@ const syncBridge = createComposerDraftSyncBridge({
     const key = draftKey(localKey);
     const existing = drafts.get(key);
     return {
-      text: persistedDocument(existing),
+      text: existing?.text ?? null,
       attachments: existing?.attachments ?? [],
       browserComments: existing?.browserComments ?? [],
       hasPendingLocalTextTimer: persistTimers.has(key),
@@ -629,7 +612,6 @@ const syncBridge = createComposerDraftSyncBridge({
       const next: ComposerDraft = {
         ...(existing ?? { text: null, attachments: [] }),
         text: null,
-        literalText: undefined,
         attachments: [],
         browserComments: nextBrowserComments,
       };
@@ -681,19 +663,19 @@ const syncBridge = createComposerDraftSyncBridge({
     const nextBrowserComments = browserCommentsUnchanged
       ? existingBrowserComments
       : candidateBrowserComments;
-    const existingText = persistedDocument(existing);
+    const existingText = existing?.text ?? null;
     const nextText = update.text !== undefined ? update.text : existingText;
     if (update.text !== undefined) cancelPersistDraft(key);
     if (existing && attachmentsUnchanged && browserCommentsUnchanged) {
       if (existingText === nextText || JSON.stringify(existingText) === JSON.stringify(nextText)) return;
       if (!tiptapDocHasContent(existingText) && !tiptapDocHasContent(nextText)) {
-        storeDraft(key, { ...existing, ...restoreDocument(nextText) });
+        storeDraft(key, { ...existing, text: nextText });
         return;
       }
     }
     const nextDraft: ComposerDraft = {
       ...(existing ?? { text: null, attachments: [] }),
-      ...restoreDocument(nextText),
+      text: nextText,
       attachments: nextAttachments,
       browserComments: nextBrowserComments,
     };
@@ -797,7 +779,7 @@ function hydratePersistedDrafts(): void {
   for (const { sessionId, text } of readPersistedComposerDrafts(prefix)) {
     const key = `${prefix}${sessionId}`;
     if (drafts.has(key)) continue;
-    storeDraft(key, { ...restoreDocument(text), attachments: [] });
+    storeDraft(key, { text, attachments: [] });
     persistedTextSnapshots.set(key, JSON.stringify(text));
     notifyDraftListeners(key, 'storage-sync');
     recomputeDraftPresence(sessionId, key);
@@ -845,7 +827,7 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   const key = `${prefix}${change.sessionId}`;
   flushDraft(change.sessionId);
   const existing = drafts.get(key);
-  const current = existing?.text && tiptapDocHasContent(existing.text) ? JSON.stringify(persistedDocument(existing)) : undefined;
+  const current = existing?.text && tiptapDocHasContent(existing.text) ? JSON.stringify(existing.text) : undefined;
   const hasLocalEdit = persistTimers.has(key) && current !== persistedTextSnapshots.get(key);
   const incoming = change.text && tiptapDocHasContent(change.text) ? change.text : null;
   const serialized = incoming ? JSON.stringify(incoming) : undefined;
@@ -854,13 +836,13 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   if (hasLocalEdit && current !== serialized) return;
   cancelPersistDraft(key);
   if (current === serialized) return;
-  storeDraft(key, { ...(existing ?? { attachments: [] }), ...restoreDocument(incoming) });
+  storeDraft(key, { ...(existing ?? { attachments: [] }), text: incoming });
   notifyDraftListeners(key, 'storage-sync');
   recomputeDraftPresence(change.sessionId, key);
 }
 
 function persistDraftText(sessionId: string, key: string): void {
-  const text = persistedDocument(drafts.get(key));
+  const text = drafts.get(key)?.text ?? null;
   if (isHostComposerDraftBridgeAvailable()) {
     void syncBridge.pushText(sessionId, text);
     return;
@@ -1224,36 +1206,22 @@ function saveDraftAtKey(
           quotes: [],
         }
       : draft;
-  const previous = drafts.get(key);
   const intent = withQuotes.builtInSkillIntent
-    ?? (opts?.silent ? previous?.builtInSkillIntent : undefined);
+    ?? (opts?.silent ? drafts.get(key)?.builtInSkillIntent : undefined);
   const firstBlock = withQuotes.text?.content?.[0];
   const leadingText = firstBlock?.type === 'paragraph'
     ? (firstBlock.content ?? []).map((node) => node.type === 'text' ? node.text ?? '' : '\uFFFC').join('')
     : '';
-  const nextPlainText = composerDocumentToPlainText(withQuotes.text).trim();
-  const sameNormalizedText =
-    nextPlainText.length > 0 &&
-    composerDocumentToPlainText(previous?.text).trim() === nextPlainText;
-  const literalText = withQuotes.literalText !== undefined
-    ? Boolean(withQuotes.literalText && nextPlainText.length > 0)
-    : Boolean(opts?.silent && previous?.literalText && sameNormalizedText);
-  const { builtInSkillIntent: _previousIntent, literalText: _previousLiteralText, ...withoutIntent } = withQuotes;
-  const permissionModeOverride = withoutIntent.permissionModeOverride ?? previous?.permissionModeOverride;
+  const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
+  const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
   const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
-  const savedDraft: ComposerDraft = {
-    ...nextDraft,
-    ...(intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
-      ? { builtInSkillIntent: intent }
-      : {}),
-    ...(literalText ? { literalText: true } : {}),
-  };
   if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
-      (previous?.literalText !== savedDraft.literalText ||
-       JSON.stringify(previous?.text ?? null) !== JSON.stringify(savedDraft.text))) {
-    syncBridge.stageLocalTextEdit(sessionId, persistedDocument(savedDraft));
+      JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
+    syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
   }
-  storeDraft(key, savedDraft);
+  storeDraft(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
+    ? { ...nextDraft, builtInSkillIntent: intent }
+    : nextDraft);
   if (!opts?.silent) {
     const set = listeners.get(key);
     if (set)
@@ -1437,13 +1405,6 @@ export function moveDraftToSession(
   const targetBlocks = normalizedDraftBlocks(target?.text);
   const blocks = [...targetBlocks, ...movedBlocks];
   const intent = targetBlocks.length === 0 ? source?.builtInSkillIntent : target?.builtInSkillIntent;
-  const sourceLiteralText = Boolean(
-    source?.literalText &&
-    composerDocumentToPlainText(source.text).trim() === composerDocumentToPlainText(liveText).trim(),
-  );
-  const literalText = targetBlocks.length === 0
-    ? sourceLiteralText
-    : (movedBlocks.length === 0 ? Boolean(target?.literalText) : false);
   const pendingGhostId = target?.pendingGhostId ?? source?.pendingGhostId;
   saveDraftAtKey(
     toSessionId,
@@ -1459,7 +1420,6 @@ export function moveDraftToSession(
       ],
       browserComments: [...(target?.browserComments ?? []), ...movedComments],
       ...(intent ? { builtInSkillIntent: intent } : {}),
-      ...(literalText ? { literalText: true } : {}),
       ...(pendingGhostId ? { pendingGhostId } : {}),
     },
     { silent: true },
@@ -1614,10 +1574,8 @@ export function restoreRemoteOptimisticDraft(
   const currentComments = [
     ...(effectiveOverride?.browserComments ?? existing?.browserComments ?? []),
   ];
-  const baseLiteralText = effectiveOverride?.literalText ?? existing?.literalText;
   const baseDraft: ComposerDraft = {
     builtInSkillIntent: effectiveOverride?.builtInSkillIntent ?? existing?.builtInSkillIntent,
-    ...(baseLiteralText ? { literalText: true } : {}),
     text: currentText,
     attachments: currentAttachments,
     quotes: [],
@@ -1628,7 +1586,6 @@ export function restoreRemoteOptimisticDraft(
   const rememberBatchSnapshot = (draft: ComposerDraft): void => {
     batchSnapshots?.set(key, {
       builtInSkillIntent: draft.builtInSkillIntent,
-      ...(draft.literalText ? { literalText: true } : {}),
       text: draft.text,
       attachments: draft.attachments,
       browserComments: draft.browserComments ?? [],
@@ -1662,14 +1619,10 @@ export function restoreRemoteOptimisticDraft(
 
   let restoredText = currentText;
   let restoredIntent = baseDraft.builtInSkillIntent;
-  let restoredLiteralText = baseDraft.literalText;
   if (opts?.textAfterCurrent && tiptapDocHasContent(fragment.text) && tiptapDocHasContent(currentText)) {
     restoredText = insertComposerDocumentForRestore(currentText!, fragment.text!).document;
   } else if (tiptapDocHasContent(fragment.text)) {
-    if (recovery.textPrefix.length === 0) {
-      restoredIntent = fragment.builtInSkillIntent;
-      restoredLiteralText = fragment.literalText;
-    }
+    if (recovery.textPrefix.length === 0) restoredIntent = fragment.builtInSkillIntent;
     const insertion = insertComposerDocumentForRestore(
       fragment.text!,
       currentText ?? { type: 'doc', content: [] },
@@ -1704,7 +1657,6 @@ export function restoreRemoteOptimisticDraft(
   const restored: ComposerDraft = {
     ...baseDraft,
     builtInSkillIntent: restoredIntent,
-    literalText: Boolean(restoredLiteralText),
     text: restoredText,
     attachments: restoredAttachments,
     browserComments: restoredComments,
