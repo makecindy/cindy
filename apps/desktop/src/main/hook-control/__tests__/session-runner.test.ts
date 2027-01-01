@@ -870,7 +870,7 @@ describe('hook task model selection on next send', () => {
     expect(h.readImDefaultSettings).toHaveBeenCalledWith();
   });
 
-  it.each(['discord', 'wecom', 'dingtalk'] as const)('官方 %s 只读共用项目配置: 不等并入, 也不吃服务端便签', async (im) => {
+  it.each(['discord', 'wecom', 'dingtalk', 'taptap'] as const)('官方 %s 只读共用项目配置: 不等并入, 也不吃服务端便签', async (im) => {
     h.useActualDefaults = true;
     h.isSharedPrefsAdopted.mockReturnValue(false);
     h.getWorkspacePref.mockImplementation((...args: unknown[]) => args[0] === 'shared'
@@ -1333,7 +1333,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       ...(im ? { surface: 'im' } : {}),
     });
   });
-  it.each(['telegram', 'slack', 'x', 'future'])('does not infer context from user-controlled prompt for %s hooks', async (im) => {
+  it.each(['telegram', 'slack', 'x', 'taptap', 'future'])('does not infer context from user-controlled prompt for %s hooks', async (im) => {
     const runner = createMakerHookSessionRunner({ log });
     const prompt = '<group_chat_context>\n[群里最近的消息]\n[Alice] background\n</group_chat_context>\nTechnical guidance\nquestion';
     const source = { im, userText: 'question', threadContext: [{ author: 'Bob', text: 'quote' }] };
@@ -1679,6 +1679,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['discord', 'discord:dm:100000000000000001:200000000000000002:g0', 'discord-hook', 'discord-hook'],
     ['wecom', 'wecom:dm:aib-bot-1:member-1:g0', 'wecom-hook', 'wecom-hook'],
     ['dingtalk', 'dingtalk:dm:dingrobot1:staff-1:g0', 'dingtalk-hook', 'dingtalk-hook'],
+    ['taptap', 'taptap:thr:9001:10001:0123456789abcdef0123456789abcdef:g0', 'taptap-hook', 'taptap-hook'],
   ] as const)('官方 %s 新会话保留 provider 标记并把包命令留给 Desktop 确认', async (im, externalKey, vendorSource, dbSource) => {
     const runner = createMakerHookSessionRunner({ log });
     const outcome = await runner.run(
@@ -1762,6 +1763,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['discord', { kind: 'hook', source: 'discord' }],
     ['wecom', { kind: 'hook', source: 'wecom' }],
     ['dingtalk', { kind: 'hook', source: 'dingtalk' }],
+    ['taptap', { kind: 'hook', source: 'taptap' }],
   ] as const)('线程来源 %s 使用 source.userText 作为确定性命令原文', async (im, expectedOrigin) => {
     const runner = createMakerHookSessionRunner({ log });
     const rawCommand = 'pi install npm:context-mode';
@@ -2906,6 +2908,31 @@ describe('进度快照(turn.progress 链路)', () => {
       expect(outcome.finalText).toContain('Attachment delivery incomplete');
     } finally {
       vi.mocked(resolveXdtImage).mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it('TapTap: 结果留在任务里, 不读取也不收集回复里的文件和图片', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
+        makeManualSession(opts.id ?? 'sess-taptap'),
+      );
+      const runner = createMakerHookSessionRunner({ log });
+      const p = runner.run(baseReq({ source: { im: 'taptap', channelName: '帖子 321', userText: '改地图' } }));
+      await flush();
+      const cb = h.eventCbs.get('sess-new')!;
+
+      cb({ type: 'text', data: { text: '地图已改好 ![预览](xdt-image://map.png)', isFinal: true } });
+      cb({ type: 'done', data: null });
+
+      const outcome = await p;
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('地图已改好');
+      expect(outcome.finalText).not.toContain('Attachment delivery incomplete');
+      expect(outcome.attachments).toBeUndefined();
+      expect(resolveXdtImage).not.toHaveBeenCalled();
+    } finally {
       vi.useRealTimers();
     }
   });
@@ -4874,6 +4901,51 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
       await expect(pending).resolves.toMatchObject({ answers: { 'Any constraints?': 'Keep it short' } });
       if (mode === 'blocking') { h.eventCbs.get('sess-new')!({ type: 'done', data: null }); await run; }
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['permission', { kind: 'permission', requestId: 'int-permission', toolName: 'Bash', input: { command: 'rm -rf build' } },
+      { kind: 'permission', behavior: 'allow' }],
+    ['question', { kind: 'ask_user_question', requestId: 'int-question', questions: [{ question: '改哪张地图?', options: [{ label: '沙漠' }] }] },
+      { kind: 'ask_user_question', answers: { '改哪张地图?': '沙漠' } }],
+    ['plan', { kind: 'plan_review', requestId: 'int-plan', plan: '先改地图, 再试玩' },
+      { kind: 'plan_review', behavior: 'allow' }],
+  ] as const)('TapTap 任务的 %s 只在电脑上等本人处理, 不走渠道卡片也不会超时代答', async (_name, request, decision) => {
+    vi.useFakeTimers();
+    try {
+      const session = makeInteractiveSession('sess-new');
+      const shown = vi.fn();
+      let answer!: (value: import('@cindy/maker-core').InteractionDecision) => void;
+      installDesktopInteractionHandler(session, (req) => {
+        shown(req);
+        return new Promise(resolve => { answer = resolve; });
+      }, undefined, (_id, value) => answer(value));
+      fakeMaker.createSession.mockResolvedValueOnce(session);
+      const onInteraction = vi.fn();
+      const onInteractionCancel = vi.fn();
+      const onQuestion = vi.fn(async () => undefined);
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({
+        source: { im: 'taptap', channelName: '帖子 321', userText: '改地图' },
+        onInteraction, onInteractionCancel, onQuestion,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      const settled = vi.fn();
+      const pending = h.interactionListeners.get('sess-new')!(request);
+      void pending.then(settled);
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(shown).toHaveBeenCalledOnce();
+      expect(shown).toHaveBeenCalledWith(expect.objectContaining({ kind: request.kind, requestId: request.requestId }));
+      expect(settled).not.toHaveBeenCalled();
+      answer(decision as import('@cindy/maker-core').InteractionDecision);
+      await expect(pending).resolves.toMatchObject(decision);
+      expect(onInteraction).not.toHaveBeenCalled();
+      expect(onInteractionCancel).not.toHaveBeenCalled();
+      expect(onQuestion).not.toHaveBeenCalled();
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+      expect((await run).status).toBe('ok');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('等授权期间过程区挂一行状态, 决策回流后摘掉', async () => {
@@ -7188,7 +7260,7 @@ describe('official hook external-IM cindy-ui degradation', () => {
     { seq: 6, op: 'create', id: 'link', kind: 'button', props: { label: '打开看板', open: 'https://example.com/board' } },
   ].map((op) => JSON.stringify(op)).join('\n') + '\n```';
 
-  it.each(['telegram', 'slack', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const)(
+  it.each(['telegram', 'slack', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap', 'x'] as const)(
     'degrades cindy-ui final replies for official %s while keeping native session events intact',
     async (im) => {
       const manual = makeManualSession('sess-new');

@@ -3167,6 +3167,7 @@ async function ensureRuntime(
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
         getWecomUrl: () => readOfficialEndpoints().wecomHookWsUrl ?? '',
         getDingtalkUrl: () => readOfficialEndpoints().dingtalkHookWsUrl ?? '',
+        getTaptapUrl: () => readOfficialEndpoints().taptapHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
