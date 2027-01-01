@@ -74,6 +74,8 @@ describe('editFeedback', () => {
     expect(findClosestEditMatch(content, 'zzz_completely_unrelated_token')).toBeNull();
     expect(findClosestEditMatch('', 'abc')).toBeNull();
     expect(findClosestEditMatch(content, '   \n   ')).toBeNull();
+    expect(findClosestEditMatch(`${`${'x'.repeat(600)}\n`.repeat(1_000)}`, 'x'.repeat(20))).toBeNull();
+    expect(findClosestEditMatch('const x = 1;\n', 'a'.repeat(9_000))).toBeNull();
   });
 
   it('preserves valid UTF-16 surrogate pairs when single-line diff or closest snippets exceed budget', () => {

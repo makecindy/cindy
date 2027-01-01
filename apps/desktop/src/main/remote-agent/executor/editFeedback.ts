@@ -7,6 +7,9 @@ export const EDIT_CLOSEST_MAX_CHARS = 1_500;
 const DIFF_CONTEXT_LINES = 2;
 const DIFF_MAX_EDITS = 256;
 const CLOSEST_MAX_FILE_LINES = 20_000;
+const CLOSEST_MAX_CONTENT_CHARS = 512 * 1024;
+const CLOSEST_MAX_NEEDLE_CHARS = 8 * 1024;
+const CLOSEST_MAX_LINE_CHARS = 4_000;
 const CLOSEST_MIN_SCORE = 0.4;
 
 function splitLines(text: string): string[] {
@@ -112,6 +115,11 @@ export function formatEditDiff(
   return capLines(formatted, maxChars, '[... diff truncated; read the file to see the rest]');
 }
 
+interface PreparedLine {
+  normalized: string;
+  tokens?: Set<string>;
+}
+
 function normalizeForSimilarity(line: string): string {
   return line.trim().replace(/\s+/g, ' ');
 }
@@ -121,21 +129,34 @@ function tokenize(text: string): Set<string> {
   return new Set(tokens ?? []);
 }
 
-function lineSimilarity(a: string, b: string): number {
-  const na = normalizeForSimilarity(a);
-  const nb = normalizeForSimilarity(b);
+function prepareLine(line: string): PreparedLine {
+  const bounded = line.length > CLOSEST_MAX_LINE_CHARS ? line.slice(0, CLOSEST_MAX_LINE_CHARS) : line;
+  return { normalized: normalizeForSimilarity(bounded) };
+}
+
+function getTokens(line: PreparedLine): Set<string> {
+  if (!line.tokens) {
+    line.tokens = line.normalized ? tokenize(line.normalized) : new Set<string>();
+  }
+  return line.tokens;
+}
+
+function lineSimilarity(a: PreparedLine, b: PreparedLine): number {
+  const na = a.normalized;
+  const nb = b.normalized;
   if (na === '' && nb === '') return 1;
   if (na === '' || nb === '') return 0;
   if (na === nb) return 1;
   if (na.includes(nb) || nb.includes(na)) {
     return (Math.min(na.length, nb.length) / Math.max(na.length, nb.length)) * 0.9;
   }
-  const ta = tokenize(na);
-  const tb = tokenize(nb);
+  const ta = getTokens(a);
+  const tb = getTokens(b);
   if (ta.size === 0 || tb.size === 0) return 0;
+  const [smaller, larger] = ta.size <= tb.size ? [ta, tb] : [tb, ta];
   let shared = 0;
-  for (const token of ta) {
-    if (tb.has(token)) shared += 1;
+  for (const token of smaller) {
+    if (larger.has(token)) shared += 1;
   }
   if (shared === 0) return 0;
   return (2 * shared) / (ta.size + tb.size);
@@ -147,24 +168,32 @@ export function findClosestEditMatch(
   maxLines = EDIT_CLOSEST_MAX_LINES,
   maxChars = EDIT_CLOSEST_MAX_CHARS,
 ): string | null {
-  if (!content || !needle) return null;
+  if (
+    !content
+    || !needle
+    || content.length > CLOSEST_MAX_CONTENT_CHARS
+    || needle.length > CLOSEST_MAX_NEEDLE_CHARS
+  ) {
+    return null;
+  }
   const fileLines = splitLines(content);
   const needleLines = splitLines(needle);
   if (fileLines.length === 0 || needleLines.length === 0 || fileLines.length > CLOSEST_MAX_FILE_LINES) {
     return null;
   }
   const windowSize = Math.min(needleLines.length, maxLines, fileLines.length);
-  const sampleNeedle = needleLines.slice(0, windowSize);
-  const nonEmptyNeedleCount = sampleNeedle.filter((line) => normalizeForSimilarity(line).length > 0).length;
+  const preparedNeedle = needleLines.slice(0, windowSize).map(prepareLine);
+  const nonEmptyNeedleCount = preparedNeedle.filter((line) => line.normalized.length > 0).length;
   if (nonEmptyNeedleCount === 0) return null;
 
+  const preparedFile = fileLines.map(prepareLine);
   let bestScore = 0;
   let bestStart = -1;
   const limit = fileLines.length - windowSize;
   for (let start = 0; start <= limit; start += 1) {
     let scoreSum = 0;
     for (let offset = 0; offset < windowSize; offset += 1) {
-      scoreSum += lineSimilarity(fileLines[start + offset], sampleNeedle[offset]);
+      scoreSum += lineSimilarity(preparedFile[start + offset], preparedNeedle[offset]);
     }
     const score = scoreSum / windowSize;
     if (score > bestScore) {
