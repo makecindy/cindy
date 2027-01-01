@@ -672,8 +672,14 @@ describe('MakerMemoryEntrySheet', () => {
     h.invoke.mockImplementation(async (_device: string, _channel: string, [req]: any[]) => {
       if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.READ) {
         reads += 1;
+        if (reads === 4) {
+          throw new Error('Transient refresh failure');
+        }
         const detail = reads === 2 ? v2 : v1;
         return { effects: [], result: { ok: true, value: { scopeKey: '__user__', scope: null, detail } } };
+      }
+      if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.UPDATE) {
+        return { effects: [], result: { ok: false, code: 'PRECONDITION_FAILED', message: MAKER_MEMORY_CHANGED } };
       }
       throw new Error(`unexpected action ${req.actionId}`);
     });
@@ -692,6 +698,16 @@ describe('MakerMemoryEntrySheet', () => {
 
     h.openLink = vi.fn(async () => {});
     await render();
+    await settle();
+    expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).not.toBeNull();
+
+    h.openLink = vi.fn(async () => {});
+    await render();
+    await settle();
+    expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).toBeNull();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')?.value).toBe('Local edit');
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.done"]')!.click());
     await settle();
     expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).not.toBeNull();
 

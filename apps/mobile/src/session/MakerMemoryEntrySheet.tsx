@@ -350,9 +350,11 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
             latestRef.current = loaded.detail;
             setLatest(loaded.detail);
             setSaveState('conflict');
-          } else if (latestRef.current !== null) {
-            latestRef.current = null;
-            setLatest(null);
+          } else {
+            if (latestRef.current !== null) {
+              latestRef.current = null;
+              setLatest(null);
+            }
             setSaveState((prev) => (prev === 'conflict' ? 'idle' : prev));
           }
           return;
