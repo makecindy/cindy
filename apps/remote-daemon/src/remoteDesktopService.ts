@@ -223,6 +223,7 @@ export class RemoteDesktopService {
           },
           onStopped: (lease, reason) => {
             const offer = this.mediaOffers.get(lease);
+            if (reason === 'command-stop' && !offer?.retireSent) return;
             const userStopped = reason === 'capture-user-stopped';
             if (offer) {
               if (userStopped) offer.userStopped = true;
