@@ -133,12 +133,13 @@ describe('provider-info Desktop cache readers', () => {
     deps.poolRef.mockReturnValue({ providerId, kind: 'openai', ownAccount: 'account-a', created: true });
     deps.poolSources.mockReturnValue([{ id: 'account-a', usable: true }, { id: 'paused', usable: false }]);
     deps.poolUsage.mockImplementation((_providerId, accountId) => accountId === 'account-a' ? { codex: {
+      credits: { hasCredits: false, unlimited: false, balance: '0' },
       buckets: { codex: { updatedAt: now, primary: { usedPercent: 27, windowMinutes: 300, resetsAt: now / 1000 + 3600 } } },
     } } : undefined);
 
-    const reading = await readDesktopProviderInfo({ providerId });
-    expect(reading).toMatchObject({ connected: true, billingMode: 'subscription',
-      source: { windows: [{ usedPercent: 27 }] } });
+    await expect(inspect({ providerId })).resolves.toMatchObject({ connected: true, billingMode: 'subscription',
+      quota: { status: 'available', updatedAt: now, windows: [{ usedPercent: 27, updatedAt: now }],
+        balances: [{ currency: 'credits', remaining: 0 }] } });
     expect(deps.poolUsage.mock.calls).toEqual([[providerId, 'account-a']]);
     expect(deps.codex).not.toHaveBeenCalled();
   });

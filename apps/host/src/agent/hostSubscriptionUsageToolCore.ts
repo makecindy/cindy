@@ -1,10 +1,10 @@
-import type { XdtHelperMcpDeps } from '@cindy/mcps';
+import type { LiziMcpSessionContext, XdtHelperMcpDeps } from '@cindy/mcps';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
-import { runSubscriptionUsageRequest } from '../../../desktop/src/main/mcp-integrations/subscriptionUsageRemote.js';
+import { runSubscriptionUsageRequest, type SubscriptionUsageAction, type SubscriptionUsageRemotePorts } from '../../../desktop/src/main/mcp-integrations/subscriptionUsageRemote.js';
 import { readSessionQuota } from '../../../desktop/src/main/mcp-integrations/sessionQuota.js';
 import { readDeviceProviderCatalog } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
@@ -28,6 +28,8 @@ export interface HostSubscriptionUsageToolPorts {
   isCallerBlocked?(sessionId: string): boolean;
   withAccountDataAccess: WithAccountDataAccess;
   readLocal(providerId?: string): Promise<{ scope: 'local'; accounts: unknown[] }>;
+  readProviderAccountUsage: SubscriptionUsageRemotePorts['local'];
+  remoteProviderAccountUsage?: SubscriptionUsageRemotePorts['remote'];
   readSessionAccount?(provider: SubscriptionProvider, query: SubscriptionSessionAccountQuery): Promise<unknown>;
   scriptUsage?(): SchedulerScriptSubscriptionUsage | null;
   link?(): HostScriptUsageLink | null;
@@ -79,11 +81,14 @@ export function createHostSubscriptionUsageTool(
     return response;
   };
 
-  return {
-    read: (context, providerId, device) => ports.withAccountDataAccess(context.sessionId, async assertCurrent => {
+  const readUsage = (action: SubscriptionUsageAction, context: LiziMcpSessionContext, providerId?: string, device?: string) =>
+    ports.withAccountDataAccess(context.sessionId, async (assertCurrent, assertCurrentSync) => {
       const plugin = !context.sessionId ? getPluginHostToolCaller() : undefined;
       const owner = activeOwnerScopeKey();
-      const assertSync = () => assertOwnerSync(owner, plugin, context.sessionId);
+      const assertSync = () => {
+        assertCurrentSync();
+        assertOwnerSync(owner, plugin, context.sessionId);
+      };
       const assertCurrentFull = async () => {
         await assertCurrent();
         assertSync();
@@ -91,22 +96,19 @@ export function createHostSubscriptionUsageTool(
       assertSync();
       const selfId = ports.deviceId?.();
       const normalizedDevice = device && selfId && device === selfId ? 'local' : device;
-      const scriptUsage = ports.scriptUsage?.();
       return runSubscriptionUsageRequest(
-        { providerId, device: normalizedDevice },
-        {
-          local: ports.readLocal,
-          ...(scriptUsage?.remoteUsage
-            ? {
-                remote: (deviceId, payload, preSend) =>
-                  scriptUsage.remoteUsage!(deviceId, payload, () => { assertSync(); preSend(); }),
-              }
-            : {}),
-        },
+        { action, providerId, device: normalizedDevice },
+        action === 'usage'
+          ? { local: ports.readLocal, remote: ports.scriptUsage?.()?.remoteUsage }
+          : { local: ports.readProviderAccountUsage, remote: ports.remoteProviderAccountUsage },
         assertCurrentFull,
         assertSync,
       );
-    }),
+    });
+
+  return {
+    read: (context, providerId, device) => readUsage('usage', context, providerId, device),
+    readProviderAccounts: (context, providerId, device) => readUsage('provider-account-usage', context, providerId, device),
     ...(ports.readSessionAccount ? {
       readSession: (context, sessionId) => ports.withAccountDataAccess(context.sessionId, async assertCurrent => {
         const plugin = !context.sessionId ? getPluginHostToolCaller() : undefined;

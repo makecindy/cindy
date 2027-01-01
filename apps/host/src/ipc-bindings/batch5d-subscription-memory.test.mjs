@@ -19,8 +19,12 @@ import { createHostMemoryStatusReader, makerMemoryIpcBindings } from './maker-me
 import { makerSubscriptionAccountsIpcBindings } from './maker-subscription-accounts.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import {
+  resetProviderAccountUsageForTest, setAccountUsageFetch, setAccountUsageKeyReader, setAccountUsageOwnerStampReader,
+  setAccountUsageProviderReader,
+} from '../../../desktop/src/main/maker-host/provider-account-usage.ts';
 import { setCustomProviders } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -35,6 +39,7 @@ import {
 } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { createSubscriptionProvider, writeSubscriptionAccountName } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { readHostProviderAccountUsage } from '../provider-account-usage.ts';
 import { readPluginEnginePoolSnapshot, readPluginEnginePoolView, readPluginEngineSessionAccountSnapshot } from '../../../desktop/src/main/plugin-engine-accounts/runtime.ts';
 import { readHostModelGroupTaskAccount } from '../agent/model-groups.ts';
 import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
@@ -334,7 +339,7 @@ test('the held Host reads a native binding backup without repairing it', { timeo
   assert.deepEqual(h.fingerprint(), revoked);
 });
 
-test('plugin pool and bound session reads never start account or quota probes', { timeout: TEST_TIMEOUT_MS }, async t => {
+async function pluginQuotaHarness(t) {
   const h = await createHarness(t);
   const engineKey = 'fixture:engine';
   const providerId = `acp-plugin:${engineKey}`;
@@ -374,6 +379,93 @@ test('plugin pool and bound session reads never start account or quota probes', 
     },
   });
   t.after(() => reconcilePluginHarnesses([]));
+  return { h, engineKey, providerId, ghost, probes, useIdentityOnly() { identityOnly = true; } };
+}
+
+test('Host quota revalidates the profile on a filtered catalog read and fails closed on lookup errors', { timeout: TEST_TIMEOUT_MS }, async t => {
+  await createHarness(t);
+  const xai = { id: 'xai', name: 'xAI', source: 'builtin', auth: { method: 'oauth', native: 'xai' }, connected: true, routing: {} };
+  for (const failure of ['lookup', 'profile']) {
+    let current = true;
+    let reads = 0;
+    const result = await readHostProviderAccountUsage(async () => {
+      if (reads) {
+        if (failure === 'lookup') throw new Error('catalog unavailable');
+        current = false;
+      }
+      return [xai];
+    }, {
+      readXaiSubscription: async () => {
+        reads++;
+        return { creditUsagePercent: 10, resetsAt: Date.now() / 1000 + 3600, updatedAt: Date.now() };
+      },
+    }, assert.fail, 'xai', () => current);
+    assert.equal(reads, 1);
+    assert.deepEqual(result, { status: 'unavailable', accounts: [] });
+  }
+});
+
+test('Host quota revalidates catalog connections after concurrent reads', { timeout: TEST_TIMEOUT_MS }, async t => {
+  await createHarness(t);
+  t.after(resetProviderAccountUsageForTest);
+  const kimi = {
+    id: 'kimi-custom', name: 'Kimi', source: 'user', connected: true, auth: { method: 'apiKey' }, models: {}, agents: ['pi'],
+    routing: { pi: { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'api-key-header' } },
+  };
+  const xai = { id: 'xai', name: 'xAI', source: 'builtin', auth: { method: 'oauth', native: 'xai' }, connected: true, routing: {} };
+  setAccountUsageProviderReader(id => id === kimi.id ? kimi : undefined);
+  setAccountUsageOwnerStampReader(getActiveAppSession);
+  setAccountUsageKeyReader(() => 'fixture');
+  setAccountUsageFetch(async () => Response.json({
+    usages: { limit_5h: { used_ratio: '0.23', reset_time: new Date(Date.now() + 3600000).toISOString() } },
+  }));
+  const read = replacement => {
+    let providers = [kimi, xai];
+    return readHostProviderAccountUsage(async () => providers, {
+      readXaiSubscription: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        providers = replacement ? [replacement, xai] : [xai];
+        return { creditUsagePercent: 10, resetsAt: Date.now() / 1000 + 3600, updatedAt: Date.now() };
+      },
+    }, assert.fail);
+  };
+  assert.ok((await read({ ...kimi })).accounts.some(row => row.providerId === kimi.id && row.status === 'available'));
+  for (const change of [null, { suspended: true }, { removed: true }, { connected: false }, { subscriptionPoolAlias: true }, { routing: {} }]) {
+    const result = await read(change && { ...kimi, ...change });
+    assert.deepEqual(result.accounts.map(row => row.providerId), ['xai']);
+  }
+});
+
+for (const removed of ['pool account', 'pooled engine', 'standalone engine']) {
+  test('Host quota excludes a removed ' + removed + ' while another provider is pending', { timeout: TEST_TIMEOUT_MS }, async t => {
+    const { engineKey, providerId, ghost, probes, useIdentityOnly } = await pluginQuotaHarness(t);
+    const standalone = removed === 'standalone engine';
+    if (standalone) useIdentityOnly();
+    reconcilePluginHarnesses([ghost]);
+    if (!standalone) await readPluginEnginePoolView(providerId);
+    const read = async mutate => readHostProviderAccountUsage(async () => [
+      { id: 'xai', name: 'xAI', source: 'builtin', auth: { method: 'oauth', native: 'xai' }, connected: true, routing: {} },
+    ], {
+      readXaiSubscription: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        await mutate();
+        return { creditUsagePercent: 10, resetsAt: Date.now() / 1000 + 3600, updatedAt: Date.now() };
+      },
+    }, assert.fail);
+    const before = await read(() => {});
+    assert.ok(before.accounts.some(row => row.providerId === providerId && row.status === 'available'));
+    probes.length = 0;
+    const after = await read(() => removed === 'pool account'
+      ? updatePluginEnginePool(engineKey, pool => ({ ...pool, accounts: [] }))
+      : reconcilePluginHarnesses([]));
+    assert.deepEqual(after.accounts.map(row => row.providerId), ['xai']);
+    assert.equal(after.status, 'available');
+    if (!standalone) assert.deepEqual(probes, []);
+  });
+}
+
+test('plugin pool and bound session reads never start account or quota probes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { h, engineKey, providerId, ghost, probes, useIdentityOnly } = await pluginQuotaHarness(t);
   const cold = h.fingerprint();
   assert.equal((await h.invokeSubscription({ action: 'read', providerId })).configured, false);
   assert.deepEqual(probes, [], 'cold read must not reconcile installed plugins');
@@ -386,6 +478,10 @@ test('plugin pool and bound session reads never start account or quota probes', 
   assert.deepEqual(probes, [], 'a published engine must not receive status or usage calls');
   assert.equal(pool.pluginEngine.statusReadOnly, true);
   assert.equal(pool.accounts[0].status, 'unavailable');
+  const readQuota = () => readHostProviderAccountUsage(async () => [], null, assert.fail, providerId);
+  assert.deepEqual(await readQuota(), { status: 'unavailable', accounts: [] });
+  assert.equal(probes.some(probe => probe === 'accountStatus' || probe === 'usage'), false);
+  probes.length = 0;
   assert.equal(fs.existsSync(ownerScopedUserDataPath('plugin-engine-accounts.json')), false);
 
   const secondId = newPluginEngineAccountId();
@@ -411,6 +507,12 @@ test('plugin pool and bound session reads never start account or quota probes', 
   await readPluginEnginePoolView(providerId);
   const cachedAt = Date.now();
   const confirmed = h.fingerprint();
+  probes.length = 0;
+  const warmQuota = await readQuota();
+  assert.equal(warmQuota.status, 'available');
+  assert.equal(warmQuota.accounts[0].windows[0].usedPercent, 100);
+  assert.equal(JSON.stringify(warmQuota).includes('@example.test'), false);
+  assert.equal(probes.some(probe => probe === 'accountStatus' || probe === 'usage'), false);
   probes.length = 0;
   const cached = await h.invokeSubscription({ action: 'read', providerId, retryStatus: 'default' });
   assert.equal(cached.accounts[0].status, 'ready');
@@ -441,7 +543,7 @@ test('plugin pool and bound session reads never start account or quota probes', 
     clock.mock.restore();
   }
 
-  identityOnly = true;
+  useIdentityOnly();
   reconcilePluginHarnesses([ghost]);
   const identityOnlyPool = await h.invokeSubscription({ action: 'read', providerId });
   assert.deepEqual(identityOnlyPool.pluginEngine.methods, []);

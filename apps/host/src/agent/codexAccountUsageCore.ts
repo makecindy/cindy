@@ -110,10 +110,10 @@ async function belongsToCurrentLogin(fingerprint: string, providerId: string): P
   return fingerprint === (await readCodexLocalAuthPreview(home)).accountKey;
 }
 
-export async function readHostCodexAccountUsage(providerId: string = DEFAULT_LOGIN): Promise<CodexAccountUsagePayload | null> {
+export async function readHostCodexAccountUsage(providerId: string = DEFAULT_LOGIN, view: 'quota' | 'public' = 'public'): Promise<CodexAccountUsagePayload | null> {
   await settleHostCodexAccountUsage();
   if (owed.get(ownerId())?.has(providerId)) return null;
-  const found = await readAttributedCodexAccountUsage(providerId);
+  const found = await readAttributedCodexAccountUsage(providerId, view);
   if (!found) return null;
   if (found.fingerprint !== null && !await belongsToCurrentLogin(found.fingerprint, providerId)) return null;
   return found.snapshot;

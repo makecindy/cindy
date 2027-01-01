@@ -35,8 +35,8 @@ export function createHeldGenericOAuth(ports: {
       if (service.getGenericOAuthLoginGeneration(providerId) !== generation) throw new Error('provider_oauth_login_changed');
       return token;
     },
-    async refreshGenericOAuthIfNeeded(providerId, oauth) {
-      if (cache.settle(providerId)) await service.refreshGenericOAuthIfNeeded(providerId, oauth);
+    async refreshGenericOAuthIfNeeded(providerId, oauth, assertCommit) {
+      if (cache.settle(providerId)) await service.refreshGenericOAuthIfNeeded(providerId, oauth, assertCommit);
     },
     discoverGenericOAuthModels: async (providerId, ...rest) =>
       cache.settle(providerId) ? service.discoverGenericOAuthModels(providerId, ...rest) : null,

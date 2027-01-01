@@ -302,66 +302,55 @@ async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor,
   return { access_token: body.token, refresh_token: githubToken, expires_at: body.expires_at * 1000 - 300_000 };
 }
 
-async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Promise<void> {
+async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor, assertCommit?: () => void): Promise<void> {
   const fresh = readBlob(providerId);
   if (fresh === null || !isExpiringSoon(fresh) || !fresh.refresh_token) return;
+  assertCommit?.();
   const refreshToken = fresh.refresh_token;
   if (refreshBackoffs.get(providerId)?.blocks(refreshToken, 'request') || ports.refreshAllowed?.() === false) return;
   const generation = getGenericOAuthLoginGeneration(providerId);
-  const recordFailure = (response?: Response): void => {
-    if (getGenericOAuthLoginGeneration(providerId) !== generation || readBlob(providerId) !== fresh) return;
-    const backoff = refreshBackoffs.get(providerId) ?? createTokenRefreshBackoff(() => io.now());
-    refreshBackoffs.set(providerId, backoff);
-    backoff.recordFailure(refreshToken, response ? retryAfterDelayMs(response) : null);
-  };
   let res: Response | undefined;
+  let tok: TokenResponse | null = null;
   try {
     if (providerOAuthContract(oauth) === 'copilot') {
-      const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS), response => { res = response; });
-      if (readBlob(providerId) === fresh) {
-        const updated = blobFromTokenResponse(tok, fresh);
-        writeBlob(providerId, updated);
-        refreshBackoffs.delete(providerId);
-        log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
+      tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS), response => { res = response; });
+    } else {
+      const nous = providerOAuthContract(oauth) === 'nous';
+      res = await io.fetchImpl(oauth.tokenUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', ...(nous ? { 'x-nous-refresh-token': refreshToken } : {}) },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          ...(nous ? {} : { refresh_token: refreshToken }),
+          client_id: oauth.clientId,
+        }).toString(),
+        signal: AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS),
+      });
+      if (res.ok) {
+        try {
+          tok = normalizeProviderToken((await res.json()) as TokenResponse, oauth);
+        } catch {
+        }
+      } else {
+        log.warn('generic oauth token 刷新失败', { providerId, status: res.status });
       }
-      return;
     }
-    const nous = providerOAuthContract(oauth) === 'nous';
-    res = await io.fetchImpl(oauth.tokenUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', ...(nous ? { 'x-nous-refresh-token': refreshToken } : {}) },
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        ...(nous ? {} : { refresh_token: refreshToken }),
-        client_id: oauth.clientId,
-      }).toString(),
-      signal: AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS),
-    });
   } catch (err) {
     log.warn('generic oauth token 刷新请求失败', {
       providerId,
       err: err instanceof Error ? err.message : String(err),
     });
-    recordFailure(res);
-    return;
   }
-  if (!res.ok) {
-    recordFailure(res);
-    log.warn('generic oauth token 刷新失败', { providerId, status: res.status });
-    return;
-  }
-  let tok: TokenResponse | null = null;
-  try {
-    tok = normalizeProviderToken((await res.json()) as TokenResponse, oauth);
-  } catch {
-  }
+  if (getGenericOAuthLoginGeneration(providerId) !== generation || readBlob(providerId) !== fresh) return;
+  assertCommit?.();
   if (!tok?.access_token) {
-    recordFailure(res);
+    const backoff = refreshBackoffs.get(providerId) ?? createTokenRefreshBackoff(() => io.now());
+    refreshBackoffs.set(providerId, backoff);
+    backoff.recordFailure(refreshToken, res ? retryAfterDelayMs(res) : null);
     return;
   }
-  if (readBlob(providerId) !== fresh) return;
   const updated = blobFromTokenResponse(tok, fresh);
-  if (!writeBlob(providerId, updated)) {
+  if (!writeBlob(providerId, updated, assertCommit)) {
     log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
   }
   refreshBackoffs.delete(providerId);
@@ -371,11 +360,12 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
 function refreshGenericOAuthIfNeeded(
   providerId: string,
   oauth: OAuthProviderDescriptor,
+  assertCommit?: () => void,
 ): Promise<void> {
   const blob = readBlob(providerId);
   const inFlight = refreshInFlight.get(providerId);
   if (inFlight?.blob === blob) return inFlight.promise;
-  const promise = doRefresh(providerId, oauth).catch(() => {
+  const promise = doRefresh(providerId, oauth, assertCommit).catch(() => {
     log.warn('generic oauth 刷新异常', { providerId });
   });
   const flight = { blob, promise };

@@ -893,6 +893,36 @@ test('the account list shows each ChatGPT account\'s real sign-in and quota', un
 
   assert.deepEqual(view.accounts.map(account => [account.id, account.status]),
     [['default', 'ready'], [SECOND, 'signed-out'], [THIRD, 'limited']]);
+  const refresh = t.mock.method(activeHostSubscriptionAccounts()!, 'read');
+  const known = await readDefaultSubscriptionPoolView('openai', { accountRead: 'known' });
+  const limited = known.accounts.find(account => account.id === THIRD);
+  assert.ok(limited?.usage?.codex?.buckets.codex?.updatedAt);
+  assert.equal(limited.usageUpdatedAt, limited.usage.codex.buckets.codex.updatedAt);
+  assert.equal(known.accounts.find(account => account.id === SECOND)?.status, 'signed-out');
+  const updatedAt = Date.now() - 60_000;
+  const credits = { hasCredits: true, unlimited: false, balance: '17', observedAtMs: updatedAt - 60_000 };
+  const accountFingerprint = codexAccountDisplayKey(`${THIRD}@example.com`, `workspace-${THIRD}`);
+  assert.ok(accountFingerprint);
+  await writeStoredAccountUsage('openai', THIRD, { credits, updatedAt, accountFingerprint });
+  const saved = await readDefaultSubscriptionPoolView('openai', { accountRead: 'known' });
+  const account = saved.accounts.find(row => row.id === THIRD);
+  assert.deepEqual(account?.usage?.codex?.credits, credits);
+  assert.equal(account?.usageUpdatedAt, limited.usageUpdatedAt);
+  assert.deepEqual(account?.usage?.codex?.buckets, limited.usage.codex.buckets);
+  const newerAt = limited.usageUpdatedAt + 1;
+  const latest = { ...limited.usage.codex.buckets.codex, updatedAt: newerAt };
+  await writeStoredAccountUsage('openai', THIRD, { accountFingerprint, updatedAt: newerAt,
+    appServerBuckets: { codex: latest }, credits: { ...credits, observedAtMs: null } });
+  const newer = await readDefaultSubscriptionPoolView('openai', { accountRead: 'known' });
+  const refreshed = newer.accounts.find(row => row.id === THIRD);
+  assert.equal(refreshed?.usageUpdatedAt, newerAt);
+  assert.equal(refreshed?.usage?.codex?.credits?.observedAtMs, null);
+  await writeStoredAccountUsage('openai', THIRD, { credits, updatedAt, accountFingerprint: 'other-login' });
+  const switched = await readDefaultSubscriptionPoolView('openai', { accountRead: 'known' });
+  const current = switched.accounts.find(row => row.id === THIRD);
+  assert.equal(current?.usage?.codex?.credits, null);
+  assert.deepEqual(current?.usage?.codex?.buckets, limited.usage.codex.buckets);
+  assert.equal(refresh.mock.callCount(), 0);
   assert.equal(f.calls('launch').length, 0);
 });
 

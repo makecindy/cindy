@@ -5,6 +5,7 @@ import type { ClaudeSubscriptionUsageSnapshot } from './claudeSubscriptionUsage.
 import type { OpenAiGroupAccount } from './openAiAccountGroup.js';
 
 export const SUBSCRIPTION_ACCOUNTS_CHANNEL = 'maker:subscription-accounts';
+export const PROVIDER_ACCOUNT_USAGE_CHANNEL = 'maker:provider-account-usage';
 export const pluginLoginErrorKeys = new Map([
   ['timeout', 'subscriptionAccounts.pluginLoginTimeout'],
   ['login_in_progress', 'subscriptionAccounts.pluginLoginBusy'],
@@ -120,7 +121,7 @@ export interface SubscriptionAccountUsage {
   codex?: {
     planType?: string;
     buckets: Record<string, SubscriptionCodexUsageBucket>;
-    credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null;
+    credits: { hasCredits: boolean; unlimited: boolean; balance: string | null; observedAtMs?: number | null } | null;
   };
 }
 export const codexAccountErrorKeys = new Map([
@@ -155,6 +156,7 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
+  usageUpdatedAt?: number;
   usageRefreshTimedOut?: true;
   capacity?: SubscriptionCapacityEstimate[];
   coolingScopes?: Record<string, number>;

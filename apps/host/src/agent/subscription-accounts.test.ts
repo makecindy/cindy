@@ -300,6 +300,14 @@ test('the account list shows each account\'s real sign-in and quota', unix, asyn
 
   assert.deepEqual(view.accounts.map(account => [account.id, account.status]),
     [['default', 'ready'], [SECOND, 'signed-out'], [THIRD, 'limited']]);
+  const limited = view.accounts.find(account => account.id === THIRD);
+  assert.ok(limited?.usage?.claude?.updatedAt);
+  assert.equal(limited.usageUpdatedAt, limited.usage.claude.updatedAt);
+  const refresh = t.mock.method(activeHostSubscriptionAccounts()!, 'read');
+  const known = await readDefaultSubscriptionPoolView('anthropic', { accountRead: 'known' });
+  assert.equal(refresh.mock.callCount(), 0);
+  assert.equal(known.accounts.find(account => account.id === SECOND)?.status, 'signed-out');
+  assert.equal(known.accounts.find(account => account.id === THIRD)?.usageUpdatedAt, limited.usageUpdatedAt);
   assert.equal(f.calls('launch').length, 0);
 });
 

@@ -217,6 +217,7 @@ async function setupUsageFixture(context: test.TestContext, options?: { wireSubs
               state.localCalls.push(providerId);
               return { scope: 'local', accounts: [makeAccount(providerId ?? 'anthropic')] };
             },
+            readProviderAccountUsage: async () => ({ status: 'unavailable', accounts: [] }),
             readSessionAccount: async provider => makeBoundSessionAccount(provider),
             scriptUsage: () => createHostScriptSubscriptionUsage({
               ownerKey: () => `cloud:${OWNER}:1`,
@@ -309,6 +310,7 @@ test('owner direct IM turns can read subscription usage while guest direct IM tu
   const ownerImCall = f.openRuntime('owner-im-direct');
   const ownerImUsage = await ownerImCall('get_subscription_usage', {});
   assert.equal(ownerImUsage.ok, true, JSON.stringify(ownerImUsage));
+  assert.equal((await ownerImCall('get_provider_account_usage', {})).ok, true);
   const ownerImQuota = await ownerImCall('get_session_quota', { sessionId: 'caller-local' });
   assert.equal(ownerImQuota.ok, true, JSON.stringify(ownerImQuota));
 
@@ -329,12 +331,14 @@ test('owner direct IM turns can read subscription usage while guest direct IM tu
   const guestImCall = f.openRuntime('guest-im-direct');
   const guestImUsage = await guestImCall('get_subscription_usage', {});
   assert.equal(guestImUsage.ok, false, JSON.stringify(guestImUsage));
+  assert.equal((await guestImCall('get_provider_account_usage', {})).ok, false);
   const guestImQuota = await guestImCall('get_session_quota', { sessionId: 'caller-local' });
   assert.equal(guestImQuota.ok, false, JSON.stringify(guestImQuota));
 
   const guestCall = f.openRuntime('guest-session');
   const guestUsage = await guestCall('get_subscription_usage', {});
   assert.equal(guestUsage.ok, false);
+  assert.equal((await guestCall('get_provider_account_usage', {})).ok, false);
   const guestQuota = await guestCall('get_session_quota', { sessionId: 'caller-local' });
   assert.equal(guestQuota.ok, false);
 

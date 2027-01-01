@@ -136,6 +136,7 @@ import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import {
+  DeviceLinkError,
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers,
   remoteDesktopVideoIcePath, resolveDesktopVideoIceConfig,
@@ -1742,7 +1743,6 @@ const modelOperation = createModelOperationScope();
 let receiverPorts: ReceiverPorts | null = null;
 let modelAccess: ReturnType<typeof createHostModelAccess> | null = null;
 const currentGateway = () => modelAccess?.gateway.credential && modelAccess.gateway.endpoint ? modelAccess.gateway : null;
-
 const botModelChainStore = createBotModelChainStore({
   legacyUserDataDir: () => profileDir,
   readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
@@ -2420,6 +2420,11 @@ async function ensureRuntime(
     asyncQuestions: asyncQuestions.tools,
     subscriptionUsage: {
       isCallerBlocked: id => isSharedGuestTurnActive(id) || isSessionSharedTaskActive(id) || inputQueue.isActiveInputGuestScoped(id),
+      readProviderAccountUsage: hostAssemblyContext.subscriptionPoolQuota.readProviderAccountUsage,
+      remoteProviderAccountUsage: (peer, channel, payload, assertCurrent) => {
+        if (!deviceLink) throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
+        return deviceLink.invokeRemoteSubscriptionUsage(peer, channel, [payload], assertCurrent);
+      },
       readLocal: readDefaultSubscriptionUsage,
       readSessionAccount: (providerId, query) => readDefaultSubscriptionSessionAccount(providerId, query, { localView: true }),
       scriptUsage: () => createHostSchedulerScriptUsage({
@@ -4989,6 +4994,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   get currentSessionToken() { return currentSessionToken; },
   get groupEntry() { return groupEntry; },
   get hostSsh() { return hostSsh; },
+  get hostUsageService() { return hostUsageService; },
   get mcpProviders() { return currentMcpProviders; },
   get orca() { return orca; },
   get setupBrowser() { return platformTools?.browser ?? null; },
@@ -7708,6 +7714,7 @@ function startDeviceLink(): void {
     mcpApps: pluginGateway ?? undefined,
     usageService: hostUsageService ?? undefined,
     subscriptionAccounts: {
+      readProviderAccountUsage: hostAssemblyContext.subscriptionPoolQuota.readProviderAccountUsage,
       isPluginEngineRemoteOffered: (providerId, model) => Boolean(
         pluginEngines
         && !pluginEngines.remoteUse.isPluginEngineModelTurnedOff(providerId, model)

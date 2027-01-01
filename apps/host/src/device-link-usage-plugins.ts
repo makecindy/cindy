@@ -36,6 +36,7 @@ import {
   isSubscriptionProvider,
   SUBSCRIPTION_ACCOUNTS_CHANGED,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  PROVIDER_ACCOUNT_USAGE_CHANNEL,
   type SubscriptionAccountUsage,
   type SubscriptionAccountConfig,
   type SubscriptionAccountView,
@@ -44,6 +45,7 @@ import {
   type SubscriptionSessionAccountQuery,
   type SubscriptionSessionAccountView,
 } from '../../desktop/src/shared/subscriptionAccounts.js';
+import { parseProviderAccountUsageQuery, type ProviderAccountQuotaResult } from '../../desktop/src/shared/providerAccountQuota.js';
 import type { BotToolsetContext } from '../../desktop/src/shared/botRemoteCapabilities.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
 import {
@@ -128,7 +130,6 @@ import {
 import {
   readAgentTodayUsage,
   readClaudeSubscriptionUsageSnapshot,
-  readCodexAccountUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
   recordCodexAccountUsageSnapshot,
 } from '../../desktop/src/main/usageBroadcasterCore.js';
@@ -163,6 +164,7 @@ export {
 const log = createLogger('host-device-link-usage-plugins');
 
 export interface HostSubscriptionAccountsPorts {
+  readProviderAccountUsage(providerId?: string): Promise<ProviderAccountQuotaResult>;
   isPluginEngineRemoteOffered?(providerId: string, model?: string): boolean;
   runPluginEngineAccountCommand?: typeof runPluginEngineAccountCommand;
 }
@@ -308,6 +310,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   refuseWhileHeld(): void;
   isProfileHeld(): boolean;
   isControllerAuthorized(controllerDeviceId: string): boolean;
+  captureControllerRead(controllerDeviceId: string): () => void;
   emitScoped(channel: string, payload: unknown): void;
   computerLocations(): Promise<LocationsSnapshot>;
   readComputer(
@@ -347,6 +350,10 @@ function assertSameAccountOwner(message = 'An authorized same-account device lin
   return source;
 }
 
+function storedObservationTime(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown): SubscriptionAccountUsage | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   if (provider === 'anthropic') {
@@ -369,10 +376,12 @@ function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown)
       };
     }
   }
-  if (Object.keys(buckets).length === 0) return undefined;
-  const credits = codex.credits && typeof codex.credits === 'object' && !Array.isArray(codex.credits)
-    ? codex.credits as NonNullable<SubscriptionAccountUsage['codex']>['credits']
+  const { hasCredits, unlimited, balance = null, observedAtMs } = codex.credits && typeof codex.credits === 'object'
+    ? codex.credits as Record<string, unknown> : {};
+  const credits = typeof hasCredits === 'boolean' && typeof unlimited === 'boolean' && (balance === null || typeof balance === 'string')
+    ? { hasCredits, unlimited, balance, ...(observedAtMs === undefined ? {} : { observedAtMs: storedObservationTime(observedAtMs) }) }
     : null;
+  if (Object.keys(buckets).length === 0 && !credits) return undefined;
   return {
     codex: {
       ...(typeof codex.planType === 'string' ? { planType: codex.planType } : {}),
@@ -387,14 +396,43 @@ function liveAccountUsage(provider: SubscriptionProvider, info: HostSubscription
   return storedUsageToAccountUsage(provider, provider === 'anthropic' ? info.usage?.claudeUsage : info.usage?.codexUsage);
 }
 
+function poolAccountUsage(
+  provider: SubscriptionProvider,
+  info: HostSubscriptionAccountFacts | null | undefined,
+  stored: Record<string, unknown> | null,
+  knownOnly: boolean,
+) {
+  const active = liveAccountUsage(provider, info);
+  const savedAt = storedObservationTime(stored?.updatedAt);
+  if (!active) {
+    const mismatched = knownOnly && provider === 'openai' && info && stored?.accountFingerprint !== undefined
+      && stored.accountFingerprint !== info.accountKey;
+    return { usage: mismatched ? undefined : storedUsageToAccountUsage(provider, stored), usageUpdatedAt: savedAt };
+  }
+  if (!active.codex) return { usage: active, usageUpdatedAt: storedObservationTime(active.claude?.updatedAt) };
+  const saved = knownOnly && info?.accountKey && stored?.accountFingerprint === info.accountKey
+    ? storedUsageToAccountUsage(provider, stored)?.codex : undefined;
+  if (saved) {
+    for (const [id, bucket] of Object.entries(saved.buckets)) {
+      const at = storedObservationTime(bucket.updatedAt);
+      if (at && savedAt && at <= savedAt && at > (active.codex.buckets[id]?.updatedAt ?? 0)) active.codex.buckets[id] = bucket;
+    }
+    const { credits } = saved;
+    if (credits) active.codex.credits = credits.observedAtMs === undefined ? { ...credits, observedAtMs: savedAt } : credits;
+  }
+  const latest = Object.values(active.codex.buckets).reduce((at, bucket) => Math.max(at, bucket.updatedAt ?? 0), 0);
+  return { usage: active, usageUpdatedAt: storedObservationTime(latest) };
+}
+
 function storedSubscriptionDisplayIdentity(account: SubscriptionAccountConfig, localView: boolean): string | undefined {
   return account.lastConfirmedIdentity || (localView ? account.linkedLogin?.identity.trim() || undefined : undefined);
 }
 
 export async function readDefaultSubscriptionPoolView(
   providerId: string,
-  { taskId, previewDefault = false, localView = false, readTask }: {
+  { taskId, previewDefault = false, localView = false, accountRead = 'refresh', readTask }: {
     taskId?: string; previewDefault?: boolean; localView?: boolean;
+    accountRead?: 'refresh' | 'known';
     readTask?: (id: string) => Promise<(Pick<SessionMeta, 'sdkSessionId' | 'agentDeviceId' | 'remoteHostId' | 'providerId'>
       & { agentKind: SessionMeta['agentKind'] | 'cc' }) | null | undefined> | undefined;
   } = {},
@@ -457,10 +495,11 @@ export async function readDefaultSubscriptionPoolView(
   const accounts: SubscriptionAccountView[] = await Promise.all(members.map(async (account) => {
     const label = readSubscriptionAccountName(ref.kind, account.id);
     const [stored, info] = await Promise.all([
-      readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent), live?.read(ref.kind, account.id),
+      readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent),
+      accountRead === 'known' ? live?.facts.known(ref.kind, account.id) : live?.read(ref.kind, account.id),
     ]);
     assertCurrent();
-    const usage = liveAccountUsage(ref.kind, info) ?? storedUsageToAccountUsage(ref.kind, stored);
+    const { usage, usageUpdatedAt } = poolAccountUsage(ref.kind, info, stored, accountRead === 'known');
     const cooling = live?.cooling(ref.kind, account.id);
     const accountDisconnected = Boolean(effectivePool.disconnected && accountProviderId(ref.kind, account.id) === ref.kind);
     const preview = previewDefault && account.id === 'default';
@@ -489,7 +528,9 @@ export async function readDefaultSubscriptionPoolView(
       ...(ref.kind === 'openai'
         ? { codexResetProviderId: readLegacyCodexProviderId(account.id) ?? codexResetScope(account.id) }
         : {}),
-      ...(!preview && usage ? { usage } : {}),
+      ...(!preview && usage ? { usage,
+        ...(usageUpdatedAt === null ? {} : { usageUpdatedAt }),
+      } : {}),
     };
   }));
   assertCurrent();
@@ -1067,6 +1108,19 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       assertCurrent,
       schedulingAllowed: !context || isOwnComputerContext(context),
     })(args);
+  });
+
+  registry.register(PROVIDER_ACCOUNT_USAGE_CHANNEL, async (params) => {
+    assertCurrent();
+    const caller = assertSameAccountOwner('Provider account usage requires the owner');
+    const checkAccess = args.captureControllerRead(caller.controllerDeviceId);
+    checkAccess();
+    const request = params.length === 1 && parseProviderAccountUsageQuery(params[0]);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid provider account usage query');
+    if (!subPorts) throwIpcError('UNSUPPORTED_CAPABILITY', 'Provider account usage is unavailable');
+    const result = await readRemoteSubscription(() => subPorts.readProviderAccountUsage(request.providerId));
+    checkAccess();
+    return result;
   });
 
   registry.register(SUBSCRIPTION_ACCOUNTS_CHANNEL, async ([raw]) => {
