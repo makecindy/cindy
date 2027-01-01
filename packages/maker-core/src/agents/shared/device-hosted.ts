@@ -86,7 +86,15 @@ export function deviceHostedMcpUrl(hosted: DeviceHostedSession, name: string): s
 export function deviceHostedPiMcpBridge(hosted: DeviceHostedSession): NonNullable<PiExtraSpawnConfig['mcpBridge']> {
   return {
     token: hosted.tunnelToken,
-    servers: hosted.mcpServers.map((name) => ({ name, url: deviceHostedMcpUrl(hosted, name) })),
+    servers: hosted.mcpServers.map((name) => {
+      const timeout = hosted.mcpServerStartupTimeouts?.[name];
+      return {
+        name,
+        url: deviceHostedMcpUrl(hosted, name),
+        ...(typeof timeout === 'number' && Number.isInteger(timeout) && timeout > 0 && timeout <= 60_000
+          ? { startupTimeoutMs: timeout } : {}),
+      };
+    }),
   };
 }
 

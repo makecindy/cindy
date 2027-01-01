@@ -270,6 +270,7 @@ export interface HostedStartInput {
   workspace: RemoteAgentWireWorkspace;
   tunnel: { url: string; token: string; linkActivity?: () => DeviceHostedLinkActivity };
   mcpServers: string[];
+  mcpServerStartupTimeouts?: Record<string, number>;
   onInvalidResumeSession?: (expectedSdkSessionId: string) => Promise<boolean>;
   guest?: boolean;
   guestHome?: string;
@@ -2866,6 +2867,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           workspace: payload.workspace,
           tunnel: { url: tunnel.url, token: tunnel.token, linkActivity: () => tunnel.linkActivity() },
           mcpServers: payload.mcpServers,
+          ...(payload.mcpServerStartupTimeouts ? { mcpServerStartupTimeouts: payload.mcpServerStartupTimeouts } : {}),
           ...(controllerManagedSkills ? { controllerManagedSkills } : {}),
           ...(run.kind === 'claude-code'
             ? {

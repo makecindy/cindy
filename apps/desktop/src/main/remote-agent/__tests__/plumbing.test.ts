@@ -42,6 +42,7 @@ import { runRegisteredSharedProviderTrustAction } from '../controller/sharedProv
 import { decodeOpenPayload, decodeStartOptions, encodeStartOptions, decodeSendOptions, encodeSendOptions, isSafeProjectFilePath } from '../wire';
 import { MAX_CONTEXT_WINDOW_BUDGET } from '../../../shared/sessionContextWindowBudget';
 import { hostedContextWindowBudget } from '../host/hostedStartOptions';
+import { mcpTargets } from '../controller/localEnvironment';
 
 let root: string;
 
@@ -1060,6 +1061,34 @@ describe('exec-server relay gate', () => {
 });
 
 describe('wire payloads', () => {
+  it('preserves stdio startup budgets on mcp targets and wire payloads', () => {
+    const targets = mcpTargets({
+      mcpBridge: { token: 'tok', servers: [
+        { name: 'local_stdio', url: 'http://127.0.0.1:1/mcp', startupTimeoutMs: 60_000 },
+        { name: 'remote_http', url: 'https://example.test/mcp', remote: {
+          headerEnvVars: {}, startupTimeoutMs: 10_000, requestTimeoutMs: 10_000,
+        } },
+      ] },
+    });
+    expect(targets.get('local_stdio')).toMatchObject({ localBridge: true, startupTimeoutMs: 60_000 });
+    expect(targets.get('remote_http')).toMatchObject({ startupTimeoutMs: 10_000 });
+    const payload = decodeOpenPayload({
+      sessionId: 's-stdio',
+      options: { model: 'm' },
+      workspace: { workingDir: '/p', platform: 'darwin', extraDirs: [], writableDirs: [] },
+      projectFiles: [], ancestorFiles: [], personal: { files: [] },
+      mcpServers: ['local_stdio', 'remote_http'],
+      mcpServerStartupTimeouts: { local_stdio: 60_000, remote_http: 10_000, bad: 90_000, negative: -1 },
+    });
+    expect(payload.mcpServerStartupTimeouts).toEqual({ local_stdio: 60_000, remote_http: 10_000 });
+    expect(decodeOpenPayload({
+      sessionId: 's-stdio-old',
+      options: { model: 'm' },
+      workspace: { workingDir: '/p', platform: 'darwin', extraDirs: [], writableDirs: [] },
+      projectFiles: [], ancestorFiles: [], personal: { files: [] },
+      mcpServers: [],
+    }).mcpServerStartupTimeouts).toBeUndefined();
+  });
   it('accepts imported files with relative paths and personal files in the new Skill and rule folders', () => {
     const payload = decodeOpenPayload({
       sessionId: 's1',

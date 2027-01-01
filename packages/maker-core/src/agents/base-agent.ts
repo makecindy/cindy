@@ -1316,6 +1316,7 @@ export interface DeviceHostedSession {
   tunnelUrl: string;
   tunnelToken: string;
   mcpServers: string[];
+  mcpServerStartupTimeouts?: Record<string, number>;
   mirrorRoot?: string;
   personalInstructions?: string;
   projectContext?: string;

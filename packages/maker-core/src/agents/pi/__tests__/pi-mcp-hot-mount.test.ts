@@ -17,6 +17,7 @@ const captured = vi.hoisted(() => ({
   mcpSyncPayloads: [] as Array<{ mcpSync: unknown; env: unknown }>,
   mcpSyncAckMode: 'ok' as 'ok' | 'unsupported' | 'throw' | 'partial-fail',
   mcpSyncFailedServers: [] as string[],
+  requestOptions: [] as Array<{ command: Record<string, unknown>; options: unknown }>,
 }));
 
 vi.mock('../transport.js', () => ({
@@ -55,8 +56,9 @@ vi.mock('../rpc-client.js', () => {
       constructor(opts: { onEvent: (event: Record<string, unknown>) => void }) {
         captured.onEvent = opts.onEvent;
       }
-      async request(command: Record<string, unknown>) {
+      async request(command: Record<string, unknown>, options?: unknown) {
         captured.requests.push(command);
+        captured.requestOptions.push({ command, options });
         if (command.type === 'get_state') {
           return {
             success: true,
@@ -311,6 +313,9 @@ describe('PiAgent MCP hot-mount', () => {
       });
       expect(previewFlags).toEqual([false, true, true, false]);
       expect(captured.mcpSyncPayloads).toHaveLength(1);
+      expect(captured.requestOptions.find(entry => entry.command.type === 'prompt'
+        && typeof entry.command.message === 'string' && entry.command.message.startsWith('/cindy-native-provider-refresh '))?.options)
+        .toEqual({ timeoutMs: 90_000 });
       expect(captured.mcpSyncPayloads[0]!.mcpSync).toMatchObject({
         token: 'tok-4',
         servers: [

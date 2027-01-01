@@ -487,6 +487,7 @@ const PI_IMAGE_INPUT_UNSUPPORTED_CODE = 'PI_IMAGE_INPUT_UNSUPPORTED';
 const PI_COMPACT_TIMEOUT_MS = 600_000;
 const PI_RESUME_TIMEOUT_MS = 60_000;
 const PI_STARTUP_READY_TIMEOUT_MS = 120_000;
+const PI_MCP_SYNC_TIMEOUT_MS = 90_000;
 const PI_PROMPT_ACCEPTANCE_TIMEOUT_MS = PI_COMPACT_TIMEOUT_MS;
 const PI_PROMPT_ACCEPTANCE_PROGRESS_EVENTS = new Set([
   'compaction_start',
@@ -7149,14 +7150,17 @@ export class PiAgent extends BaseAgent {
       }
       const nonce = randomBytes(24).toString('base64url');
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const ackTimeoutMs = operation === 'mcp-sync' ? 15_000 : 10_000;
+      const ackTimeoutMs = operation === 'mcp-sync' ? PI_MCP_SYNC_TIMEOUT_MS : 10_000;
       const ack = new Promise<{ ok: boolean; code?: string; settings?: unknown }>((resolve) => {
         providerRefreshStages.set(nonce, { nonce, operation, env, aliases, toolRequest, mcpSync,
           acknowledge: (ok, code, settings) => resolve({ ok, code, settings }) });
         timer = setTimeout(() => resolve({ ok: false, code: 'ACK_TIMEOUT' }), ackTimeoutMs);
       });
       try {
-        const response = await proc.request({ type: 'prompt', message: `/cindy-native-provider-refresh ${nonce}` });
+        const response = await proc.request(
+          { type: 'prompt', message: `/cindy-native-provider-refresh ${nonce}` },
+          operation === 'mcp-sync' ? { timeoutMs: PI_MCP_SYNC_TIMEOUT_MS } : undefined,
+        );
         if (!response.success) return { ok: false, code: 'COMMAND_FAILED' };
         const receipt = await ack;
         if (!receipt.ok) return receipt;

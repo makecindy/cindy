@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_BRIDGE_EXTENSION_SOURCE } from '../cindy-bridge-source.js';
+import { deviceHostedPiMcpBridge } from '../../shared/device-hosted.js';
 
 const source = CINDY_BRIDGE_EXTENSION_SOURCE;
 const hookStart = source.indexOf("  pi.on('tool_call', async");
@@ -1006,5 +1007,20 @@ describe('Pi MCP request lifecycle', () => {
     await expect(business.call()).resolves.toMatchObject({
       isError: true, content: [{ type: 'text', text: 'Plugin unavailable' }],
     });
+  });
+});
+
+
+describe('device-hosted Pi MCP descriptors', () => {
+  it('keeps the controller-reported stdio startup budget', () => {
+    const bridge = deviceHostedPiMcpBridge({
+      tunnelUrl: 'https://tunnel.example.test', tunnelToken: 'tok',
+      mcpServers: ['local_stdio', 'remote_http'],
+      mcpServerStartupTimeouts: { local_stdio: 60_000 },
+    } as Parameters<typeof deviceHostedPiMcpBridge>[0]);
+    expect(bridge.servers).toEqual([
+      { name: 'local_stdio', url: 'https://tunnel.example.test/mcp/local_stdio', startupTimeoutMs: 60_000 },
+      { name: 'remote_http', url: 'https://tunnel.example.test/mcp/remote_http' },
+    ]);
   });
 });
