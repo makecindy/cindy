@@ -1,7 +1,7 @@
 import { parseRemoteCredentialRequest } from '@cindy/device-link';
 
 export const HOST_REMOTE_UNLOCK_NOTES = Object.freeze([
-  'Unlocking with a password needs the signed helper, and only the Cindy window may start it. Host checks the device and the account, passes the encrypted message on, and checks both again before it answers.',
+  'Unlocking with a password needs the signed helper, and only the Cindy window may start it. Host checks the device and the account, passes the encrypted message on, and checks both again before it answers. A computer that was removed from the account refuses new unlocks and ends the running ones at once.',
   'A Mac without a Cindy window says that it cannot unlock even when asked for its lock state, because viewers stay silent about an unavailable state.',
   'Linux keeps its unlock key under the path of the old data folder, so the helper would refuse the moved folder. Host answers unavailable there until that key can be found again.',
 ]);
@@ -72,7 +72,10 @@ export function createHostRemoteUnlock(ports: HostRemoteUnlockPorts) {
         window.call({ action: 'request', peer, identity, message }, entry.stop.signal), stopped,
       ]);
       const now = readAccount();
-      if (!ports.allowed(peer) || JSON.stringify(now) !== JSON.stringify(identity)) throw new Error('CREDENTIAL_CANCELLED');
+      if (!ports.allowed(peer) || JSON.stringify(now) !== JSON.stringify(identity)) {
+        close(peer);
+        throw new Error('CREDENTIAL_CANCELLED');
+      }
       return answer;
     } catch (error) {
       const { code, message: text } = error as { code?: unknown; message?: unknown };

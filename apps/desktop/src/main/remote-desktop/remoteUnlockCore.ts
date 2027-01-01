@@ -50,6 +50,8 @@ export function createRemoteUnlockWindow(helper: UnlockHelper, readLockState: ()
       const cancel = () => { void end(() => helper.close(peer)); };
       signal.addEventListener('abort', cancel, { once: true });
       try {
+        await closing;
+        if (signal.aborted) throw new Error('CREDENTIAL_CANCELLED');
         if (!sameAccount(identity)) throw new Error('CREDENTIAL_INVALID_IDENTITY');
         return await answerCredentialRequest(helper, readLockState, peer, message, async () => {
           throw new Error('DESKTOP_UNAVAILABLE');

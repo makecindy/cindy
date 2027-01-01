@@ -3305,6 +3305,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       agentNet.noteIdentityRefused('relay closed 4410');
       setTimeout(() => { client.stop(); client.start(); }, 0);
     }
+    if (value?.kind === 'device-removed') syncRemoteDesktop(settings.readDeviceLinkSettings());
     if (value?.kind === 'auth-failed' && current() && deps.refreshToken && !authRecovery) {
       if (deps.maintenance?.closed) deps.maintenance.invalidate();
       authRecovery = deps.refreshToken().catch(() => { issue = 'auth-failed'; currentConnectionIssue = { kind: 'auth-failed', at: Date.now() }; }).finally(() => { authRecovery = null; });

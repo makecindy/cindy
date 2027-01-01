@@ -340,6 +340,7 @@ export function connectHostPlatformClient(
   const close = () => closing ??= (async () => {
     if (closed) return;
     closed = true; clearTimeout(retryTimer); rpc.close(); socket.terminate();
+    remoteUnlock.disconnected();
     await rpc.whenDrained();
     const cleanup = await Promise.allSettled([browser.dispose(),
       ...[...computerSessions].map(sessionId => cleanupComputerDriverSession(sessionId))]);

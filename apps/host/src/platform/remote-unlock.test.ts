@@ -119,8 +119,13 @@ test('an unlock that takes too long is cancelled in the helper too', { timeout: 
 test('cancelling an unlock and closing its device at the same moment keeps the helper running for other devices', { timeout: 10_000 }, async t => {
   const f = await setup(t);
   const cancelled = new AbortController();
-  f.state.request = () => new Promise((_resolve, reject) => { f.state.closed = () => reject(new Error('CREDENTIAL_CANCELLED')); });
+  const asked = Promise.withResolvers<void>();
+  f.state.request = () => new Promise((_resolve, reject) => {
+    f.state.closed = () => reject(new Error('CREDENTIAL_CANCELLED'));
+    asked.resolve();
+  });
   const waiting = assert.rejects(f.window.answer({ action: 'request', peer: 'phone', identity: OWNER, message: exchange }, cancelled.signal));
+  await asked.promise;
   cancelled.abort();
   const signal = new AbortController().signal;
   await Promise.all([
@@ -128,6 +133,19 @@ test('cancelling an unlock and closing its device at the same moment keeps the h
   ]);
   await waiting;
   assert.deepEqual(f.helper, ['request phone', 'close phone', 'close phone', 'close tablet']);
+});
+
+test('an unlock that was cancelled before it began never reaches the helper, and a new one waits for the old one to end', { timeout: 10_000 }, async t => {
+  const f = await setup(t);
+  const signal = new AbortController().signal;
+  const ask = (stop: AbortSignal) => f.window.answer({ action: 'request', peer: 'phone', identity: OWNER, message: exchange }, stop);
+  const cancelled = new AbortController();
+  const waiting = assert.rejects(ask(cancelled.signal), { message: 'CREDENTIAL_CANCELLED' });
+  cancelled.abort();
+  await waiting;
+  const ending = f.window.answer({ action: 'close', peer: 'phone' }, signal);
+  await Promise.all([ending, ask(signal)]);
+  assert.deepEqual(f.helper, ['close phone', 'close phone', 'request phone']);
 });
 
 test('an unlock never crosses accounts', { timeout: 10_000 }, async t => {
@@ -144,7 +162,8 @@ test('an unlock never crosses accounts', { timeout: 10_000 }, async t => {
   await assert.rejects(f.unlock.request('phone', exchange), /DESKTOP_UNAVAILABLE/);
   f.state.readAccount = () => { throw new Error('ENOENT /private/endpoints.json'); };
   await assert.rejects(f.unlock.request('phone', exchange), { message: 'DESKTOP_UNAVAILABLE' });
-  assert.deepEqual(f.helper, ['request phone']);
+  await f.windowIdle();
+  assert.deepEqual(f.helper, ['request phone', 'close phone']);
 });
 
 test('the other device learns the helper\'s reason and nothing else', { timeout: 10_000 }, async t => {

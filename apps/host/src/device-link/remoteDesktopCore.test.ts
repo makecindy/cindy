@@ -295,6 +295,8 @@ for (const [ending, end] of Object.entries({
   'the device is removed': f => { f.settings.revokedControllers = [PHONE]; f.desktop.settingsChanged(); },
   'the device leaves': f => f.desktop.stop(PHONE, undefined, 'peer-closed'),
   'the device drops off the network': f => f.desktop.signalingLost(PHONE),
+  'this computer is removed from the account': f => { f.refused = true; f.desktop.settingsChanged(); },
+  'somebody stops remote desktop here': f => f.desktop.stopByUser(),
   'Host closes': f => f.desktop.close(5_000),
 } satisfies Record<string, (f: ReturnType<typeof setup>) => unknown>)) {
   test(`a password unlock ends as soon as ${ending}`, async t => {
@@ -308,10 +310,26 @@ for (const [ending, end] of Object.entries({
     await unlocking;
     assert.deepEqual(asked, [
       { action: 'request', peer: PHONE, identity: { realm: 'global', membership: 'owner', authDevice: 'computer' }, message: { op: 'credential', version: 1, kind: 'prepare' } },
-      { action: 'close', ...(['the account signs out', 'Host closes'].includes(ending) ? {} : { peer: PHONE }) },
+      { action: 'close', ...(['the account signs out', 'Host closes', 'somebody stops remote desktop here'].includes(ending) ? {} : { peer: PHONE }) },
     ]);
   });
 }
+
+test('a computer that was removed from the account refuses an unlock, and keeps back an answer that was already on its way', async t => {
+  const f = setup(t);
+  const answer = Promise.withResolvers<unknown>();
+  const asked: unknown[] = [];
+  f.unlockWindow = { call: async payload => { asked.push(payload.action); return answer.promise; } };
+  f.desktop.bind(f.link);
+  await flush();
+  const unlock = () => f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' });
+  const late = assert.rejects(unlock(), { message: 'CREDENTIAL_CANCELLED' });
+  f.refused = true;
+  answer.resolve({ version: 1, ready: true, descriptor: 'descriptor' });
+  await late;
+  await assert.rejects(unlock(), { message: 'DESKTOP_UNAVAILABLE' });
+  assert.deepEqual(asked, ['request', 'close']);
+});
 
 test('losing the relay leaves the unlock of a device that is still connected directly', async t => {
   const f = setup(t);

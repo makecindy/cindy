@@ -170,4 +170,16 @@ describe('remote unlock through the window', () => {
       await vi.waitFor(() => expect(f.unlock.closeAll).toHaveBeenCalledOnce());
     } finally { await client.close(); }
   });
+
+  it('ends every unlock as soon as the window closes its connection, before the socket reports it', async () => {
+    f.unlock.closeAll.mockClear();
+    const client = connectHostPlatformClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', instanceId: 'host' });
+    const socket = f.sockets.at(-1);
+    const report = vi.spyOn(socket, 'terminate').mockImplementation(() => {});
+    const closing = client.close();
+    await vi.waitFor(() => expect(f.unlock.closeAll).toHaveBeenCalledOnce());
+    expect(report).toHaveBeenCalledOnce();
+    socket.emit('close');
+    await closing;
+  });
 });

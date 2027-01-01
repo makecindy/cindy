@@ -148,7 +148,7 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
       const account = ports.account();
       return account ? { realm: account.realm, membership: account.ownerId, authDevice: account.deviceId } : null;
     },
-    allowed: peer => !closed && authorized(peer),
+    allowed: peer => !closed && !link?.identityRefused() && authorized(peer),
   });
 
   const router = createStandbyRemoteDesktopRouter({
@@ -353,6 +353,7 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
     readPermissions: () => attached()?.desktopPermissions() ?? Promise.resolve(null),
     async stopByUser(): Promise<void> {
       router.cancel();
+      unlock.close();
       const service = attached();
       const active = service?.currentRemoteDesktop;
       for (const lease of active?.leases ?? (active ? [active.lease] : [])) await service!.stopRemoteDesktopLease(lease);

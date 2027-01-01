@@ -127,6 +127,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
   let desktop: HostRemoteDesktop | null = null;
   let link: ReturnType<typeof createHostDeviceLink> | null = null;
   let joinService: () => Promise<void> = async () => {};
+  let unlockWindow: ReturnType<Parameters<typeof createHostRemoteDesktop>[0]['unlockWindow']> = null;
   async function openHost(): Promise<void> {
     health = http.createServer((_request, response) =>
       response.end(JSON.stringify({ service: 'cindy-host', ...(link?.ownsRelayConnection() ? { relay: true } : {}) })));
@@ -157,7 +158,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
         return Object.assign(() => { bridge?.disconnect(); bridge = null; }, { settled: async () => {} });
       },
       turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
-      loadIce: async () => ({ kind: 'stun' }), unlockWindow: () => null, stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
+      loadIce: async () => ({ kind: 'stun' }), unlockWindow: () => unlockWindow, stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
     });
     link = createHostDeviceLink({
       ...idlePorts,
@@ -208,6 +209,11 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
       await until('the service has looked for Host', () => checks > before);
     },
     get kicked() { return kicked; },
+    removeFromAccount() { current!.close(4410, 'device removed'); },
+    unlock(window: NonNullable<typeof unlockWindow>) {
+      unlockWindow = window;
+      return desktop!.request('phone', { op: 'credential', version: 1, kind: 'prepare' });
+    },
     set held(reason: string | null) { held = reason; },
     set busy(value: boolean) { busy = value; },
     set accepted(value: boolean) { accepted = value; },
@@ -442,4 +448,19 @@ test('the service gets a renewed identity without the account token, and nothing
   signedIn = false;
   assert.equal(await bound.edgeConfig(), null);
   assert.equal(host.ownsRelayConnection(), false);
+});
+
+test('a password unlock ends the moment this computer is removed from the account', { timeout: 30_000 }, async t => {
+  const f = await computer(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  await f.startHost();
+  await until('Host is online', () => f.hostStatus === 'online');
+  const asked: unknown[] = [];
+  let ended = '';
+  f.unlock({ call: async ({ action }) => { asked.push(action); return action === 'close' || new Promise(() => {}); } })
+    .catch((error: Error) => { ended = error.message; });
+  f.removeFromAccount();
+  await until('the unlock has ended', () => ended !== '');
+  assert.equal(ended, 'CREDENTIAL_CANCELLED');
+  assert.deepEqual(asked, ['request', 'close']);
 });
