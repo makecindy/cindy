@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const CLOUD_PERSONALIZATION_CHANNEL = 'cloud:personalization:v1';
 export const CLOUD_USER_PROMPT_MAX_LENGTH = 8000;
+export const CLOUD_LEGACY_USER_PROMPT_MAX_LENGTH = 16 * 1024 * 1024;
 
 const ownerGeneration = z.number().int().nonnegative();
 const revision = z.string().min(1).max(256);
@@ -24,7 +25,7 @@ export const cloudPersonalizationStateSchema = z.discriminatedUnion('status', [
       status: z.literal('ready'),
       ownerGeneration,
       revision,
-      userPrompt: z.string().max(CLOUD_USER_PROMPT_MAX_LENGTH),
+      userPrompt: z.string().max(CLOUD_LEGACY_USER_PROMPT_MAX_LENGTH),
       customized: z.boolean(),
     }),
   z.strictObject({ status: z.enum(['unavailable', 'unreadable']), ownerGeneration }),

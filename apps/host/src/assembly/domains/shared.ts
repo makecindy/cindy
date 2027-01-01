@@ -9,6 +9,7 @@ import { localDbRecordsAssembly } from '../local-db-records.js';
 import { makerAgentResourceSettingsFamily } from '../maker-agent-resource-settings.js';
 import { mediaPlanAssembly } from '../media-plan.js';
 import { ownerLocationResetAssembly } from '../owner-location-resets.js';
+import { personalizationAssembly } from '../personalization.js';
 import { profileFamily } from '../profile.js';
 import { projectImportsAssembly } from '../project-imports.js';
 import { savedSettingsFamily } from '../saved-settings.js';
@@ -25,6 +26,7 @@ export const families = [
   makerAgentResourceSettingsFamily,
   mediaPlanAssembly,
   ownerLocationResetAssembly,
+  personalizationAssembly,
   profileFamily,
   projectImportsAssembly,
   savedSettingsFamily,

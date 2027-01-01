@@ -2,12 +2,16 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { getUserPrompt, setUserPromptOwner } from '@/lib/userPromptStore';
+import { setUserPromptOwner } from '@/lib/userPromptStore';
 import { useUserPrompt } from '../useUserPrompt';
 
 beforeEach(() => {
-  vi.stubGlobal('navigator', { locks: { request: async (_key: string, write: () => unknown) => write() } });
-  localStorage.clear();
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { personalization: {
+    get: vi.fn().mockResolvedValue({ initialized: true, userPrompt: 'first', revision: 'r1', acceptsLegacy: false }),
+    migrate: vi.fn(),
+    save: vi.fn().mockResolvedValue({ initialized: true, userPrompt: 'saved', revision: 'r2', acceptsLegacy: false }),
+    onChanged: vi.fn().mockReturnValue(() => {}),
+  } } });
   setDataOwnerGeneration('owner-a', 1);
   setUserPromptOwner('owner-a');
 });
@@ -15,26 +19,23 @@ afterEach(() => {
   cleanup();
   setDataOwnerGeneration(null, 0);
   setUserPromptOwner(null);
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('local prompt editor saves', () => {
-  it('rejects a save based on an outdated value even before the storage event arrives', async () => {
+  it('rejects a save based on an outdated revision without overwriting the newer prompt', async () => {
+    vi.mocked(window.electronAPI.personalization.save).mockRejectedValueOnce(new Error('Personalization changed; reload and retry'));
     const { result } = renderHook(useUserPrompt);
-    localStorage.setItem('userPrompt.value.owner-a', 'other window');
-    await expect(result.current.setValue('my draft')).rejects.toThrow('USER_PROMPT_CONFLICT');
-    expect(getUserPrompt()).toBe('other window');
+    await vi.waitFor(() => expect(result.current.revision).toBe('r1'));
+    await expect(result.current.setValue('my draft', 'stale-revision')).rejects.toThrow('Personalization changed');
+    expect(window.electronAPI.personalization.save).toHaveBeenCalledWith({ dataOwnerId: 'owner-a', ownerGeneration: 1 }, 'my draft', 'stale-revision');
   });
 
-  it('rejects a save callback retained by an earlier account generation', async () => {
+  it('exposes the owner key and revision so drafts cannot be saved into another account', async () => {
     const { result } = renderHook(useUserPrompt);
-    const save = result.current.setValue;
-    act(() => {
-      setDataOwnerGeneration('owner-b', 2);
-      setUserPromptOwner('owner-b');
-    });
-    await expect(save('old account draft')).rejects.toThrow('USER_PROMPT_OWNER_CHANGED');
-    expect(getUserPrompt()).toBe('');
-    expect(localStorage.getItem('userPrompt.value.owner-a')).toBeNull();
+    await vi.waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.ownerKey).toBe('owner-a:1');
+    act(() => { setDataOwnerGeneration('owner-b', 2); setUserPromptOwner('owner-b'); });
+    expect(result.current.ownerKey).toBe('owner-b:2');
   });
 });

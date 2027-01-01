@@ -28,6 +28,7 @@ export interface InstanceSessionDependencies {
   };
   readBootstrap(): string | null;
   exchange(token: string): Promise<AuthTokenPair>;
+  beforeInvalidate?: () => void;
   now?(): number;
 }
 
@@ -250,6 +251,7 @@ export class InstanceSession {
       try { this.validatePair(explicit); pair = explicit; } catch { }
     }
     const identity = this.validatePair(pair);
+    this.dependencies.beforeInvalidate?.();
     this.acceptedPair = null;
     this.pending = { pair, record: { ...identity, deviceId: previous.deviceId,
       membershipId: previous.membershipId, authBaseUrl: previous.authBaseUrl,
@@ -328,6 +330,7 @@ export class InstanceSession {
         "Instance authorization rejected",
       );
     const storeWasHealthy = this.storeHealthy;
+    dependencies.beforeInvalidate?.();
     this.storeHealthy = false;
     dependencies.store.preflight();
     if (!this.pending) {

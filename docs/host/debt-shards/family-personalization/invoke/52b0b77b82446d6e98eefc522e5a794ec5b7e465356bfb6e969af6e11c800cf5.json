@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "personalization:save",
+  "row": "| `personalization:save` | invoke | contract | — | 0 | `host-settings/personalization-ipc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

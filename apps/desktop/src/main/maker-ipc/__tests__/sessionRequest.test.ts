@@ -37,6 +37,12 @@ describe('session IPC request parsing', () => {
     expect('modelGroupStart' in opts).toBe(false);
   });
 
+  it('does not accept a caller-supplied host startup snapshot', () => {
+    const opts = readCreateSessionOpts({ agentKind: 'codex', model: 'gpt-5.4', workingDir: '/workspace',
+      hostStartupPreferences: { userPrompt: 'caller supplied' } });
+    expect(opts.hostStartupPreferences).toBeUndefined();
+  });
+
   it('rejects invalid create-session required fields before Maker side effects', () => {
     expect(() => readCreateSessionOpts(null)).toThrow('[INVALID_PARAMS]');
     expect(() =>

@@ -4,7 +4,8 @@ export const MESSAGE_METADATA_REFRESH = Symbol('message metadata refresh');
 
 export function isOwnerScopedHostEvent(event) {
   return (event.type === 'input_projection' || event.type === 'message_created' || event.type === 'error'
-    || event.type === 'schedule_event')
+    || event.type === 'schedule_event'
+    || (event.type === 'plugin_push' && event.channel === 'personalization:changed'))
     && Object.hasOwn(event, 'ownerStamp');
 }
 

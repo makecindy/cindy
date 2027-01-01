@@ -2869,6 +2869,7 @@ async function ensureRuntime(
       onWorktreeChanged: hibernation.onWorktreeChanged,
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
+      personalizationChanged: ownerStamp => eventHub.publish({ type: 'plugin_push', channel: 'personalization:changed', payload: null, ownerStamp }),
       deviceShareSession: createDeviceShareSessionPorts({
         profile: ownerScopedPath(dataDir, ownerId),
         getSession: id => agentGraph?.maker.getSession(id),
