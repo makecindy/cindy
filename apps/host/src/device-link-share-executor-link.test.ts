@@ -544,6 +544,26 @@ test('the main share task executor drives the same-region executor link and refu
   assert.deepEqual(releasedGenerations, [firstGrant.generation, secondGrant.generation]);
 });
 
+test('with the encrypted network on, only what carries the sharer counts as a lost link: the relay or remote control going away', { timeout: 60_000 }, async t => {
+  const h = await shareOutboundLinkHarness(t, ownerHandler([]), { encryptedNetwork: true });
+  const lost: Array<string | null> = [];
+  t.after(h.host.createShareExecutorLink().onPeerClosed(peer => { lost.push(peer); }));
+
+  h.dropEncryptedNetwork();
+  await until(() => h.host.state().status !== 'online', 'the encrypted network is lost');
+  await until(() => h.host.state().status === 'online', 'the encrypted network is back');
+  assert.equal(lost.length, 0);
+
+  h.dropGuestSocket();
+  await until(() => lost.length > 0, 'the relay loss is reported');
+  assert.ok(lost.every(peer => peer === null));
+  await until(() => h.sockets.has('host'), 'the relay is back');
+
+  lost.length = 0;
+  await h.host.setEnabled(false);
+  assert.ok(lost.includes(null), 'remote control off takes the relay away');
+});
+
 test('the executor link stays dormant: nothing outside device-link and its tests creates it', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');

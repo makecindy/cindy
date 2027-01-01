@@ -9,7 +9,7 @@ import { createHostShareTaskExecutor } from './provider-share-task-executor.js';
 
 export const HOST_PROVIDER_SHARE_EXECUTOR_OUTBOUND_NOTES = {
   dormant: '分享对话改连实际执行电脑的装配，暂无生产导入者，不注册通道，不放开任何拒绝点。',
-  target: '出站在开局前读取执行器的当前授权，只连授权里的执行电脑；没有有效授权就拒绝，不退回属主本机，除非属主分配的就是自己。',
+  target: '出站在开局前读取执行器的当前授权，只连授权里的执行电脑；没有有效授权就拒绝，不退回属主本机。属主分配的就是自己，或明确答复不另派电脑时，授权里的执行电脑就是属主那台。',
   checks: '执行电脑凭据的 assertCurrent 进入 beforeDispatch、每次 preSend 和回包复核；原地续租时凭据跟随租约继续有效，链路重建即作废。',
   renewal: '只有会话还在跑时才续租；授权结束（到期、换机、撤权）时出站按对应原因结束这一轮。',
   region: '同一授权的建链、连接戳、发送和断链通知统一按区选择：同区取同区发送口，跨区取跨区发送口；跨区端口缺失时拒绝，不回退同区。',

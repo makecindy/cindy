@@ -779,6 +779,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     prior: readonly BoundReceipt[],
     spawnTimeoutMs: number,
     coldStart: boolean,
+    retained: readonly MaintenanceGeneration[] = [],
   ): Promise<{
     nextGeneration: number;
     ownerRoot: string;
@@ -803,6 +804,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       hasExited: (host) => hasLaunchClaimExited(host),
       machine,
       prior,
+      ...(retained.length > 0 ? { retained } : {}),
       ...(coldStart && nextGeneration === 1 ? {
         coldStart: {
           prove: proveLeftoverExit,
@@ -1022,8 +1024,9 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     prior: readonly BoundReceipt[],
     coldStart = false,
     readinessTimeoutMs = prior.length > 0 ? maintenanceReadinessTimeoutMs : timeoutMs,
+    retained: readonly MaintenanceGeneration[] = [],
   ) {
-    const prepared = await buildMaintenanceSpawnForNextGeneration(prior, readinessTimeoutMs, coldStart);
+    const prepared = await buildMaintenanceSpawnForNextGeneration(prior, readinessTimeoutMs, coldStart, retained);
     const ready = await ensureBackgroundHost(
       {
         profile: profileDir,
@@ -1071,7 +1074,10 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     };
   }
 
-  async function collectPriorForNextGeneration(old: SupervisedChildState): Promise<BoundReceipt[]> {
+  async function collectPriorForNextGeneration(old: SupervisedChildState): Promise<{
+    prior: BoundReceipt[];
+    retained: MaintenanceGeneration[];
+  }> {
     const allReceipts: BoundReceipt[] = [
       ...old.boundReceipts,
       ...[...old.registeredReceipts.values()].map(({ target, stamp }) => ({ target, stamp })),
@@ -1108,6 +1114,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     }
 
     const stillPending: BoundReceipt[] = [];
+    const retained: MaintenanceGeneration[] = [];
     for (const { item, verdict } of classifications) {
       if (verdict.state === 'pending') {
         stillPending.push(item);
@@ -1118,6 +1125,11 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
           stillPending.push(item);
           continue;
         }
+        if (verdict.retainedForHold) {
+          retained.push(item.stamp);
+          registrarTokensByReceipt.delete(item.target.receipt.receiptId);
+          continue;
+        }
         const forgotten = await store.forgetTerminal(item.stamp, verdict.terminal, false);
         if (!forgotten) {
           throw new Error(`Terminal maintenance receipt ${item.target.receipt.receiptId} could not be forgotten`);
@@ -1125,7 +1137,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
         registrarTokensByReceipt.delete(item.target.receipt.receiptId);
       }
     }
-    return stillPending;
+    return { prior: stillPending, retained };
   }
 
   async function awaitOldExitAndSeal(old: SupervisedChildState, limitMs = maintenanceExitTimeoutMs): Promise<void> {
@@ -1172,8 +1184,8 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       await awaitOldExitAndSeal(old);
       if (activeChild === old) setActiveChild(null);
       retiredPendingHandover = old;
-      const prior = await collectPriorForNextGeneration(old);
-      const next = await launchHostWithPrior(prior);
+      const { prior, retained } = await collectPriorForNextGeneration(old);
+      const next = await launchHostWithPrior(prior, false, undefined, retained);
       retiredPendingHandover = null;
       lastRestart = { ok: true, instanceId: next.instanceId, pid: next.pid, baseUrl: next.baseUrl };
       return lastRestart;
@@ -1206,8 +1218,8 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
           retiredPendingHandover = old;
           source = old;
         }
-        const prior = await collectPriorForNextGeneration(source!);
-        const next = await launchHostWithPrior(prior);
+        const { prior, retained } = await collectPriorForNextGeneration(source!);
+        const next = await launchHostWithPrior(prior, false, undefined, retained);
         retiredPendingHandover = null;
         lastRestart = { ok: true, instanceId: next.instanceId, pid: next.pid, baseUrl: next.baseUrl };
         return lastRestart;

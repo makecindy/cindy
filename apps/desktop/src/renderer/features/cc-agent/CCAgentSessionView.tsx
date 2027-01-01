@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
@@ -2297,8 +2298,7 @@ function CCAgentSessionContent({
     && !session.remoteHostId;
   const scheduleSessionInfo = useAutomationScheduleSessionInfo(sessionId);
   const pluginEngineSwitchEligible = pluginEngineOnTaskComputer && !!sessionId && !readOnly
-    && isPluginEngineSwitchSourceAllowed(session.source)
-    && session.status !== 'archived';
+    && isPluginEngineSwitchSourceAllowed(session.source);
   const localPluginEngines = usePluginEngines(!pluginEngineDeviceId && (pluginEngineTask || pluginEngineSwitchEligible));
   const remotePluginCatalogue = useRemotePluginEngines(
     pluginEngineOnTaskComputer && !readOnly && (pluginEngineTask || pluginEngineSwitchEligible)
@@ -4449,8 +4449,7 @@ function CCAgentSessionContent({
     options?: PluginEngineSwitchOptions,
   ): Promise<boolean> => {
     if (!sessionId || !session || !pluginEngineSwitchEligible || remoteWritesBlocked) {
-      if (session?.status === 'archived') options?.onFailure?.(t('modelGroups.picker.taskGone'));
-      else if (remoteWritesBlocked) options?.onFailure?.(t('ccAgent.remoteSession.actionsUnavailable'));
+      if (remoteWritesBlocked) options?.onFailure?.(t('ccAgent.remoteSession.actionsUnavailable'));
       return false;
     }
     if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
@@ -5965,12 +5964,12 @@ function CCAgentSessionContent({
     });
   }, [sessionId, messageReadAloud.stopForVoiceMode, openVoiceSettings, t]);
 
-  const handleStopSession = useCallback(() => {
+  const handleStopSession = useCallback((trigger: TurnStopTrigger) => {
     if (remoteSessionUnavailable) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    stopSession();
+    stopSession(trigger);
   }, [remoteSessionUnavailable, stopSession, t]);
 
   useEffect(() => {
@@ -6001,6 +6000,8 @@ function CCAgentSessionContent({
     compactRequestGuardRef.current = createSessionScopedRequestGuard();
   }
   const compactRequestGuard = compactRequestGuardRef.current;
+  const [pendingContextCompactions, setPendingContextCompactions] = useState<ReadonlySet<string>>(() => new Set());
+  const contextCompactionPending = !!sessionId && pendingContextCompactions.has(sessionId);
   useLayoutEffect(() => {
     const committedSessionId = sessionId ?? null;
     compactRequestGuard.setCurrentSession(committedSessionId);
@@ -6012,7 +6013,7 @@ function CCAgentSessionContent({
   }, [compactRequestGuard, sessionId]);
   const handleCompactRequest = useCallback(async () => {
     const sourceSession = session;
-    if (!sourceSession) return;
+    if (!sourceSession || contextCompactionPending) return;
     const sourceSessionId = sourceSession.id;
     const sourceCompactChannel = compactChannel;
     if (sourceCompactChannel === null) return;
@@ -6047,6 +6048,7 @@ function CCAgentSessionContent({
       if (channelNow === 'compact-session' && isRunningRef.current) return;
       if (channelNow === 'compact-session') {
         const maker = makerApiForSticky(sourceSessionId);
+        setPendingContextCompactions((pending) => new Set(pending).add(sourceSessionId));
         try {
           const result = await maker.compactSession(sourceSessionId);
           if (!compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
@@ -6063,6 +6065,12 @@ function CCAgentSessionContent({
           toast.warning(t(extractIpcError(err)?.code === 'NOT_FOUND'
             ? 'ccAgent.sidebar.sessionMenu.compactResumeFirst'
             : 'ccAgent.sidebar.sessionMenu.compactFailed'));
+        } finally {
+          setPendingContextCompactions((pending) => {
+            const next = new Set(pending);
+            next.delete(sourceSessionId);
+            return next;
+          });
         }
         return;
       }
@@ -6085,6 +6093,7 @@ function CCAgentSessionContent({
     compactRequestGuard,
     compactSession,
     confirmDialog,
+    contextCompactionPending,
     providers,
     catalogDeviceId,
     session,
@@ -8719,6 +8728,11 @@ function CCAgentSessionContent({
                       />
                     )}
                     </>)}</TaskMixedBalanceScope>
+                    {contextCompactionPending && (
+                      <span role="status" className="shrink-0 text-12 text-muted-foreground">
+                        {t('ccAgent.sidebar.sessionMenu.compacting')}
+                      </span>
+                    )}
                     <ContextCapacityRing
                       visible={viewVisible}
                       reportedOnly={pluginEngineTask}
@@ -8748,6 +8762,7 @@ function CCAgentSessionContent({
                       onCompact={
                         !readOnly &&
                         !compactWriteBlocked &&
+                        !contextCompactionPending &&
                         compactChannel !== null &&
                         !(compactChannel === 'compact-session' && !!session?.remoteHostId) &&
                         session != null &&

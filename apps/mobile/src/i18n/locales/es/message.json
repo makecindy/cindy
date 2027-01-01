@@ -540,6 +540,8 @@
     "taskMove": {
       "moved": "Movida de {{from}} a {{to}}",
       "modelChanged": "{{from}} no está disponible aquí, así que continúa con {{to}}",
+      "modelHost": "El modelo sigue en {{host}}. Mantén esa computadora encendida y conectada.",
+      "needsModel": "Aquí no hay ningún modelo para esta tarea. Elige un modelo para continuar.",
       "anotherComputer": "otra computadora"
     }
   },

@@ -76,7 +76,7 @@ export function installTaskMoveHost(): void {
         const controller = getGoalController();
         const before = await controller?.getStatus(sessionId).catch(() => null);
         if (!stillOwned()) return null;
-        await stopSessionTurnExplicitly(sessionId, { keepQueue: true, stillOwned });
+        await stopSessionTurnExplicitly(sessionId, { keepQueue: true, stillOwned, trigger: 'move-task' });
         if (before?.status !== 'active' && before?.status !== 'usageLimited') return null;
         if (!stillOwned() || getGoalController() !== controller) return null;
         const paused = await controller?.getStatus(sessionId).catch(() => null);
