@@ -1661,8 +1661,9 @@ function interceptReads(h: NotedCodex, file: string, step: (index: number) => vo
   const original = fs.promises.readFile;
   let reads = 0;
   fs.promises.readFile = (async (...args: Parameters<typeof original>) => {
+    const index = args[0] === file ? reads++ : undefined;
     const result = await original(...args);
-    if (args[0] === file) await step(reads++);
+    if (index !== undefined) await step(index);
     return result;
   }) as typeof original;
   syncBuiltinESMExports();
