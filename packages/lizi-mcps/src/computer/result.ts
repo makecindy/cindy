@@ -198,7 +198,6 @@ export function refusalAdvice(
 const CLI_SESSION_ADVICE_PREFIX = /Snapshots belong to the session that read them, and an unnamed one-shot CLI call/gi;
 
 export function withoutCliSessionAdvice(text: string): string {
-  // Literal prefix match plus indexOf, instead of a `[^.]*` regex, so repeated prefixes cannot cause polynomial backtracking.
   const prefix = new RegExp(CLI_SESSION_ADVICE_PREFIX.source, 'gi');
   let out = '';
   let from = 0;
