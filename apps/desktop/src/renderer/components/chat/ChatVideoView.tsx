@@ -16,6 +16,7 @@ import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
 import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
+import { remoteVideoCoverUrl } from '@/lib/mediaThumbnail';
 import { useVideoContextMenu } from './useVideoContextMenu';
 import { VideoLightbox } from './VideoLightbox';
 import { PreviewButton } from './PreviewChrome';
@@ -145,6 +146,7 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
           key={displaySrc}
           ref={videoRef}
           src={mediaSrc}
+          poster={remoteVideoCoverUrl(displaySrc)}
           aria-label={filename}
           tabIndex={0}
           preload="metadata"
