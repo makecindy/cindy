@@ -13,6 +13,7 @@ import {
 } from '@/session/mobileVoiceInput';
 import { startMobileRealtimeAudio } from '@/session/mobileRealtimeAudio';
 import { readCachedMobileVoiceDictionary } from '@/session/mobileVoiceDictionaryCache';
+import { classifyMobileVoiceFailure, logMobileVoice } from '@/session/mobileVoiceDiagnostics';
 import {
   createVoiceKeyboardState,
   VOICE_KEYBOARD_DEFAULT_ARM_SECONDS,
@@ -74,6 +75,7 @@ type CaptureLifecycle =
 export class VoiceKeyboardRunner {
   private lifecycle: CaptureLifecycle = { kind: 'idle' };
   private pendingTeardown: Promise<void> | null = null;
+  private lastTerminalState: VoiceKeyboardState | null = null;
   private captureGeneration = 0;
   private lastHandledCommandKey: string | null = null;
   private readonly armDurationSeconds: number;
@@ -142,6 +144,7 @@ export class VoiceKeyboardRunner {
     this.captureGeneration += 1;
     const session = this.sessionFromLifecycle(this.lifecycle);
     this.lifecycle = { kind: 'idle' };
+    this.lastTerminalState = null;
     if (session) {
       await this.runTeardown(session);
     } else if (this.pendingTeardown) {
@@ -243,6 +246,9 @@ export class VoiceKeyboardRunner {
     const generation = ++this.captureGeneration;
     const previousSession = this.sessionFromLifecycle(this.lifecycle);
     const priorTeardown = this.pendingTeardown;
+    if (this.lastTerminalState?.commandId !== command.id) {
+      this.lastTerminalState = null;
+    }
     this.lifecycle = { kind: 'starting', commandId: command.id, generation };
 
     const cleanupTasks: Promise<void>[] = [];
@@ -439,6 +445,14 @@ export class VoiceKeyboardRunner {
       return;
     }
     if (this.lifecycle.kind === 'idle') {
+      if (this.lastTerminalState && this.lastTerminalState.commandId === command.id) {
+        this.publish({
+          ...this.lastTerminalState,
+          armedUntilMs: this.deps.native.getArmedUntilMs() || this.lastTerminalState.armedUntilMs,
+          updatedAtMs: this.now(),
+        });
+        return;
+      }
       this.publishIdle(command.id);
       return;
     }
@@ -478,7 +492,13 @@ export class VoiceKeyboardRunner {
         this.releaseCaptureToKeepAlive(active);
         const rawSource = (active.rawSubmittedText || stoppedDraft).trim();
         if (rawSource) {
-          finalText = await this.refineModeSwitchWithFallback(active.refiner, rawSource, command.id);
+          finalText = await this.refineModeSwitchWithFallback(
+            active.refiner,
+            rawSource,
+            command.id,
+            command.deliveryMode,
+            command.targetLanguage,
+          );
           if (
             this.captureGeneration !== generation
             || this.lifecycle.kind !== 'finalizing'
@@ -547,15 +567,16 @@ export class VoiceKeyboardRunner {
       return this.deps.native.getArmedUntilMs();
     }
     capture.captureReleased = true;
-    const renewedUntil = this.deps.native.armBackgroundAudio(this.armDurationSeconds);
     this.deps.native.setAudioCaptureActive(false);
-    return renewedUntil;
+    return this.deps.native.armBackgroundAudio(this.armDurationSeconds);
   }
 
   private async refineModeSwitchWithFallback(
     refiner: SwitchableVoiceKeyboardRefiner,
     rawSource: string,
     commandId: string,
+    deliveryMode: VoiceKeyboardDeliveryMode,
+    targetLanguage: VoiceKeyboardTargetLanguage,
   ): Promise<string> {
     const deadlineMs = this.refinementIdleTimeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -592,11 +613,25 @@ export class VoiceKeyboardRunner {
           );
         },
       );
-      if (!result) return rawSource;
+      if (!result) {
+        logMobileVoice('warn', 'voice_keyboard_mode_switch_refine_fallback', {
+          stage: 'mode_switch_refine',
+          code: 'refine_idle_timeout',
+          deliveryMode,
+          targetLanguage,
+        });
+        return rawSource;
+      }
       return (
         result.accepted ? (result.refinedText ?? result.basedOnText) : result.basedOnText
       ).trim() || rawSource;
-    } catch {
+    } catch (error) {
+      logMobileVoice('warn', 'voice_keyboard_mode_switch_refine_fallback', {
+        stage: 'mode_switch_refine',
+        code: classifyMobileVoiceFailure(error),
+        deliveryMode,
+        targetLanguage,
+      });
       return rawSource;
     } finally {
       if (timer) clearTimeout(timer);
@@ -604,6 +639,9 @@ export class VoiceKeyboardRunner {
   }
 
   private async cancelCapture(commandId: string): Promise<void> {
+    if (!commandId || this.lastTerminalState?.commandId === commandId) {
+      this.lastTerminalState = null;
+    }
     if (this.lifecycle.kind === 'idle') {
       this.deps.native.setAudioCaptureActive(false);
       this.publishIdle(commandId);
@@ -711,6 +749,9 @@ export class VoiceKeyboardRunner {
   }
 
   private publish(state: VoiceKeyboardState): void {
+    if ((state.phase === 'committed' || state.phase === 'error') && state.commandId) {
+      this.lastTerminalState = state;
+    }
     this.deps.native.publishState(JSON.stringify(state));
   }
 }

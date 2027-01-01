@@ -1,8 +1,10 @@
 import AVFoundation
 import Foundation
+import OSLog
 
 final class VoiceKeyboardKeepAlive {
   private let queue = DispatchQueue(label: "com.xd.cindy.voice-keyboard.keepalive")
+  private let logger = Logger(subsystem: "app.cindy.voice-keyboard", category: "keepalive")
   private var player: AVAudioPlayer?
   private var expiryWorkItem: DispatchWorkItem?
   private var armedUntilMs: Double = 0
@@ -23,12 +25,16 @@ final class VoiceKeyboardKeepAlive {
   func arm(durationSeconds: TimeInterval) -> Double {
     queue.sync {
       let clamped = max(60, min(durationSeconds, 3600))
+      if !captureActive && !startSilentLoopLocked() {
+        expiryWorkItem?.cancel()
+        expiryWorkItem = nil
+        armedUntilMs = 0
+        stopSilentLoopLocked(deactivateSession: false)
+        return 0
+      }
       let expiresAt = Date().timeIntervalSince1970 * 1000 + clamped * 1000
       armedUntilMs = expiresAt
       scheduleExpiryLocked(after: clamped)
-      if !captureActive {
-        startSilentLoopLocked()
-      }
       return expiresAt
     }
   }
@@ -50,8 +56,15 @@ final class VoiceKeyboardKeepAlive {
         stopSilentLoopLocked(deactivateSession: false)
       } else {
         let nowMs = Date().timeIntervalSince1970 * 1000
-        if armedUntilMs > nowMs {
-          startSilentLoopLocked()
+        if armedUntilMs > nowMs && !startSilentLoopLocked() {
+          expiryWorkItem?.cancel()
+          expiryWorkItem = nil
+          armedUntilMs = 0
+          stopSilentLoopLocked(deactivateSession: false)
+          let callback = onExpired
+          DispatchQueue.main.async {
+            callback?()
+          }
         }
       }
     }
@@ -79,24 +92,40 @@ final class VoiceKeyboardKeepAlive {
     queue.asyncAfter(deadline: .now() + seconds, execute: item)
   }
 
-  private func startSilentLoopLocked() {
+  private func startSilentLoopLocked() -> Bool {
     let session = AVAudioSession.sharedInstance()
     do {
       try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
       try session.setActive(true)
     } catch {
-      return
+      let nsError = error as NSError
+      logger.error(
+        "voice_keyboard_keepalive_start_failed stage=audio_session domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+      )
+      return false
     }
     if player == nil {
-      guard let created = try? AVAudioPlayer(data: Self.makeSilentWavData()) else { return }
-      created.numberOfLoops = -1
-      created.volume = 0.0001
-      created.prepareToPlay()
-      player = created
+      do {
+        let created = try AVAudioPlayer(data: Self.makeSilentWavData())
+        created.numberOfLoops = -1
+        created.volume = 0.0001
+        created.prepareToPlay()
+        player = created
+      } catch {
+        let nsError = error as NSError
+        logger.error(
+          "voice_keyboard_keepalive_start_failed stage=player_init domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+        )
+        return false
+      }
     }
     if player?.isPlaying != true {
-      player?.play()
+      guard player?.play() == true else {
+        logger.error("voice_keyboard_keepalive_start_failed stage=player_play code=play_returned_false")
+        return false
+      }
     }
+    return true
   }
 
   private func stopSilentLoopLocked(deactivateSession: Bool) {

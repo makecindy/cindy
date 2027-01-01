@@ -23,6 +23,7 @@ vi.mock('@/session/mobileRealtimeAudio', () => ({
 }));
 
 import type { MobileVoiceControllerSession } from '@/session/mobileVoiceController';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import {
   consumePendingVoiceKeyboardArm,
   isVoiceKeyboardArmDeepLink,
@@ -551,15 +552,19 @@ describe('VoiceKeyboardRunner', () => {
     expect(states.at(-1)?.finalText).toBe('Done after slow refine');
   });
 
-  it('falls back to raw transcript when mode-switch refinement fails or times out', async () => {
+  it('falls back to raw transcript and logs controlled diagnostics when mode-switch refinement fails or times out', async () => {
     const { native, states } = createFakeNative();
+    const debugEntries: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => {
+      debugEntries.push({ level, scope, args });
+    });
     let currentRefiner: SwitchableVoiceKeyboardRefiner | undefined;
     let mode: 'reject' | 'stall' = 'reject';
     const fakeSession: MobileVoiceControllerSession = {
       start: vi.fn(async () => undefined),
       stop: vi.fn(async () => {
         if (mode === 'reject') {
-          vi.spyOn(currentRefiner!, 'refine').mockRejectedValueOnce(new Error('HTTP 503'));
+          vi.spyOn(currentRefiner!, 'refine').mockRejectedValueOnce(new Error('Refiner failed with status 503'));
         } else {
           vi.spyOn(currentRefiner!, 'refine').mockImplementationOnce(
             () => new Promise(() => undefined),
@@ -571,56 +576,79 @@ describe('VoiceKeyboardRunner', () => {
       currentDraft: vi.fn(() => ''),
     };
 
-    const runner = new VoiceKeyboardRunner({
-      native,
-      isAuthenticated: () => true,
-      getAccessToken: async () => 'token',
-      refreshAccessToken: async () => 'token',
-      apiFetch: vi.fn(),
-      createSession: (options) => {
-        currentRefiner = options.refiner as SwitchableVoiceKeyboardRefiner;
-        return fakeSession;
-      },
-      refinementIdleTimeoutMs: 25,
-      now: () => 1_000_000,
-    });
+    try {
+      const runner = new VoiceKeyboardRunner({
+        native,
+        isAuthenticated: () => true,
+        getAccessToken: async () => 'token',
+        refreshAccessToken: async () => 'token',
+        apiFetch: vi.fn(),
+        createSession: (options) => {
+          currentRefiner = options.refiner as SwitchableVoiceKeyboardRefiner;
+          return fakeSession;
+        },
+        refinementIdleTimeoutMs: 25,
+        now: () => 1_000_000,
+      });
 
-    await runner.handleCommand({
-      id: 'utt-503',
-      action: 'start',
-      deliveryMode: 'refine',
-      targetLanguage: 'auto',
-      sentAtMs: 1_000_000,
-    });
-    await runner.handleCommand({
-      id: 'utt-503',
-      action: 'stop',
-      deliveryMode: 'translate',
-      targetLanguage: 'en',
-      sentAtMs: 1_001_000,
-    });
+      await runner.handleCommand({
+        id: 'utt-503',
+        action: 'start',
+        deliveryMode: 'refine',
+        targetLanguage: 'auto',
+        sentAtMs: 1_000_000,
+      });
+      await runner.handleCommand({
+        id: 'utt-503',
+        action: 'stop',
+        deliveryMode: 'translate',
+        targetLanguage: 'en',
+        sentAtMs: 1_001_000,
+      });
 
-    expect(states.at(-1)?.phase).toBe('committed');
-    expect(states.at(-1)?.finalText).toBe('今天把语音输入法发测试版');
+      expect(states.at(-1)?.phase).toBe('committed');
+      expect(states.at(-1)?.finalText).toBe('今天把语音输入法发测试版');
 
-    mode = 'stall';
-    await runner.handleCommand({
-      id: 'utt-stall',
-      action: 'start',
-      deliveryMode: 'refine',
-      targetLanguage: 'auto',
-      sentAtMs: 1_002_000,
-    });
-    await runner.handleCommand({
-      id: 'utt-stall',
-      action: 'stop',
-      deliveryMode: 'translate',
-      targetLanguage: 'en',
-      sentAtMs: 1_003_000,
-    });
+      mode = 'stall';
+      await runner.handleCommand({
+        id: 'utt-stall',
+        action: 'start',
+        deliveryMode: 'refine',
+        targetLanguage: 'auto',
+        sentAtMs: 1_002_000,
+      });
+      await runner.handleCommand({
+        id: 'utt-stall',
+        action: 'stop',
+        deliveryMode: 'translate',
+        targetLanguage: 'en',
+        sentAtMs: 1_003_000,
+      });
 
-    expect(states.at(-1)?.phase).toBe('committed');
-    expect(states.at(-1)?.finalText).toBe('今天把语音输入法发测试版');
+      expect(states.at(-1)?.phase).toBe('committed');
+      expect(states.at(-1)?.finalText).toBe('今天把语音输入法发测试版');
+
+      const fallbackLogs = debugEntries.filter(
+        (entry) => entry.scope === 'voice' && entry.args[0] === 'voice_keyboard_mode_switch_refine_fallback',
+      );
+      expect(fallbackLogs).toHaveLength(2);
+      expect(fallbackLogs[0]?.level).toBe('warn');
+      expect(fallbackLogs[0]?.args[1]).toEqual({
+        stage: 'mode_switch_refine',
+        code: 'http_503',
+        deliveryMode: 'translate',
+        targetLanguage: 'en',
+      });
+      expect(fallbackLogs[1]?.args[1]).toEqual({
+        stage: 'mode_switch_refine',
+        code: 'refine_idle_timeout',
+        deliveryMode: 'translate',
+        targetLanguage: 'en',
+      });
+      expect(JSON.stringify(fallbackLogs)).not.toContain('今天把语音输入法发测试版');
+    } finally {
+      setMobileDebugSink(undefined);
+    }
   });
 
   it('cancels an in-flight start while previous session cleanup is awaiting', async () => {
@@ -790,6 +818,19 @@ describe('VoiceKeyboardRunner', () => {
 
     expect(cancelSpy).toHaveBeenCalledTimes(1);
     expect(captureEvents).toEqual([true, false]);
+    expect(states.at(-1)?.phase).toBe('committed');
+    expect(states.at(-1)?.commandId).toBe('utt-salvage');
+    expect(states.at(-1)?.finalText).toBe('今天下午三点开会');
+    expect(states.at(-1)?.errorMessage).toBe('语音连接中断，已保留识别内容');
+
+    await runner.handleCommand({
+      id: 'utt-salvage',
+      action: 'stop',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_001_000,
+    });
+
     expect(states.at(-1)?.phase).toBe('committed');
     expect(states.at(-1)?.commandId).toBe('utt-salvage');
     expect(states.at(-1)?.finalText).toBe('今天下午三点开会');
