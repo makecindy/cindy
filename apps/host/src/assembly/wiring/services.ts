@@ -577,6 +577,39 @@ function batchWallpaper(s: BatchSource, realm: () => 'cn' | 'global', current: (
   };
 }
 
+type BotUpdateServices = Pick<BatchSource, 'companionProfilePorts' | 'inputQueue' | 'agentGraph' | 'pluginGateway'
+  | 'mcpProviders' | 'eventHub' | 'publishCompanionProfileChanged' | 'companionAssembly'>;
+
+export function botUpdatePorts(s: BotUpdateServices, source: { current(): boolean; invalidateBot(id: string): void }) {
+  const profilePorts = s.companionProfilePorts;
+  const originalQueue = s.inputQueue;
+  const botUpdate: NonNullable<BatchOnePorts['records']>['botUpdate'] = profilePorts && {
+    readEffectiveBotModelChain: profilePorts.readEffectiveBotModelChain,
+    validateTaskModel: profilePorts.validateTaskModel,
+    closeSession: profilePorts.closeSession,
+    onProjectAliasesChanged: profilePorts.onProjectAliasesChanged,
+    log: profilePorts.log,
+    getMaker: () => (source.current() ? s.agentGraph?.maker ?? null : null),
+    getCustomMcp: () => (source.current() ? s.pluginGateway?.customMcp ?? null : null),
+    getMcpProviders: () => (source.current() ? s.mcpProviders ?? [] : []),
+    isTurnRunning: id => originalQueue.isTurnRunning(id),
+    broadcastSessionPatched: (sessionId, patch) => {
+      if (!source.current()) missing();
+      s.eventHub.publish({ type: 'session_changed', sessionId, patch, ownerStamp: getActiveDataOwnerPushStamp() });
+    },
+    refreshCompanionResources: sessionId => {
+      if (source.current()) originalQueue.refreshCompanionResources(sessionId);
+    },
+    onChanged: (botId, change) => {
+      if (!source.current()) missing();
+      if (s.publishCompanionProfileChanged) s.publishCompanionProfileChanged(botId, change);
+      else source.invalidateBot(botId);
+      s.companionAssembly?.refresh();
+    },
+  };
+  return botUpdate;
+}
+
 export function batchOneSources(s: BatchSource, source: {
   current(): boolean;
   account: BatchAccount;
@@ -637,30 +670,7 @@ export function batchOneSources(s: BatchSource, source: {
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
     scope => (source.discovery?.[kind] ?? missing())(scope);
   const profilePorts = s.companionProfilePorts;
-  const botUpdate: NonNullable<BatchOnePorts['records']>['botUpdate'] = profilePorts && {
-    readEffectiveBotModelChain: profilePorts.readEffectiveBotModelChain,
-    validateTaskModel: profilePorts.validateTaskModel,
-    closeSession: profilePorts.closeSession,
-    onProjectAliasesChanged: profilePorts.onProjectAliasesChanged,
-    log: profilePorts.log,
-    getMaker: () => (source.current() ? s.agentGraph?.maker ?? null : null),
-    getCustomMcp: () => (source.current() ? s.pluginGateway?.customMcp ?? null : null),
-    getMcpProviders: () => (source.current() ? s.mcpProviders ?? [] : []),
-    isTurnRunning: id => originalQueue.isTurnRunning(id),
-    broadcastSessionPatched: (sessionId, patch) => {
-      if (!source.current()) missing();
-      s.eventHub.publish({ type: 'session_changed', sessionId, patch, ownerStamp: getActiveDataOwnerPushStamp() });
-    },
-    refreshCompanionResources: sessionId => {
-      if (source.current()) originalQueue.refreshCompanionResources(sessionId);
-    },
-    onChanged: (botId, change) => {
-      if (!source.current()) missing();
-      if (s.publishCompanionProfileChanged) s.publishCompanionProfileChanged(botId, change);
-      else source.invalidateBot(botId);
-      s.companionAssembly?.refresh();
-    },
-  };
+  const botUpdate = botUpdatePorts(s, source);
   const groupBotSettings: NonNullable<BatchOnePorts['records']>['groupBotSettings'] = profilePorts && {
     getGroupProjectDir: async groupId => {
       if (!source.current()) missing();

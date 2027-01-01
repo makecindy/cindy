@@ -582,7 +582,7 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
   configureHostOwner({ userDataDir: profile, ownerId: 'companion-entry-stale-list-fixture' });
   configureAppDataDir(path.join(profile, 'app-data'));
   const rows = {
-    profiles: [{ id: 'home-bot', description: 'Fixture buddy', avatar: '🙂', avatarColor: 'blue', status: 'active',
+    profiles: [{ id: 'home-bot', displayName: 'Home buddy', description: 'Fixture buddy', avatar: '🙂', avatarColor: 'blue', status: 'active',
       hiddenAt: null, pinnedAt: null, updatedAt: 1, currentVersion: 1 }],
     links: [{ botId: 'home-bot', sessionId: 'home-session' }],
   };
@@ -610,6 +610,7 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     now: () => clock,
+    async updateProfile() { assert.fail('listing profiles must not write'); },
     request(route) {
       routes.push(route);
       return route === '/me' ? me()
@@ -633,6 +634,7 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
   assert.deepEqual(routes, ['/me', '/actors']);
 
   clock = 60_001;
+  rows.profiles[0].displayName = 'Renamed buddy';
   const hung = Promise.withResolvers();
   me = () => hung.promise;
   const first = list();
@@ -640,6 +642,7 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
   assert.equal(await listedNow(first), true, 'an expired roster is listed without waiting for the identity read');
   assert.equal(await listedNow(second), true);
   assert.deepEqual(await roster(first), ['home-bot']);
+  assert.equal((await first.read).items[0].display.title, 'Renamed buddy');
   assert.deepEqual(await roster(second), ['home-bot']);
   assert.deepEqual(routes, ['/me', '/actors', '/me'], 'concurrent stale lists share one background refresh');
   hung.reject(new Error('network unavailable'));
@@ -683,7 +686,7 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
   }
 });
 
-test('companion-entry handles roster pin action idempotently and enforces access and param validation', async t => {
+async function companionProfileFixture(t, ports) {
   const Database = (await import('better-sqlite3')).default;
   const { drizzle } = await import('drizzle-orm/better-sqlite3');
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-pin-'));
@@ -723,8 +726,6 @@ test('companion-entry handles roster pin action idempotently and enforces access
     rmSync(profile, { recursive: true, force: true });
   });
 
-  let pinnedAtInDb = null;
-  let pinWrites = 0;
   const entry = createHostCompanionEntry({
     selfDeviceId: () => 'host-1',
     profileHoldGeneration: () => 0,
@@ -734,6 +735,84 @@ test('companion-entry handles roster pin action idempotently and enforces access
       if (route === '/actors') return [{ id: 'actor-1', kind: 'bot', externalId: 'bot-1', name: 'Sora', avatar: null, homeDeviceId: 'host-1' }];
       throw new Error(`Unexpected route ${route}`);
     },
+    ...ports,
+  });
+  t.after(() => entry.dispose());
+
+  const context = { controllerDeviceId: 'phone-1' };
+  const client = { protocolVersion: 1, primitives: [] };
+  const ref = { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
+
+  return { entry, sqlite, context, client, ref };
+}
+
+test('a Host without the profile writer keeps the actor name for both list and detail', async t => {
+  const { entry, context, client, ref, sqlite } = await companionProfileFixture(t, {});
+  sqlite.prepare('UPDATE bot_profiles SET display_name = ?').run('Local label');
+  const list = await entry.list(context, { collectionId: ref.collectionId, client });
+  assert.equal(list.items[0].display.title, 'Sora');
+  const detail = await entry.get(context, { ref, client: { ...client, primitives: ['form'] } });
+  assert.equal(detail.display.title, 'Sora');
+  assert.equal(detail.blocks?.some(block => block.id === 'profile') ?? false, false);
+});
+
+test('companion-entry binds profile edits to a single device, version and active home', async t => {
+  const writes = [];
+  let held = false;
+  const { entry, context, ref, sqlite } = await companionProfileFixture(t, {
+    profileHeld: () => held,
+    async updateProfile(patch, version, guard) {
+      guard();
+      writes.push({ patch, version });
+    },
+    async deleteCompanion() { throw new Error('unrelated action'); },
+  });
+  sqlite.exec(`
+    CREATE TABLE bot_profile_versions(bot_id TEXT, version INTEGER, identity_source TEXT, capabilities_json TEXT);
+    INSERT INTO bot_profile_versions VALUES ('bot-1', 1, 'Designer persona', '{"invitation":{"stage":"ready"}}');
+  `);
+  const client = { protocolVersion: 1, primitives: ['action', 'form'] };
+  const get = () => entry.get(context, { ref, client });
+  const panel = async () => (await get()).blocks.find(block => block.id === 'profile');
+  const submit = (actionId, input, device = context, guard = () => {}) =>
+    entry.invokeSettingsAction(device, { client, collectionId: ref.collectionId, resourceRef: ref, actionId, input }, guard);
+  const resource = await get();
+  const form = resource.blocks.find(block => block.id === 'profile');
+  assert.equal(form?.primitive, 'form');
+  assert.deepEqual(form.data.values, { name: 'Sora', description: 'Designer', identity: 'Designer persona' });
+  assert.equal(resource.actions.length, 2);
+  assert.ok(resource.actions.some(action => action.id === form.data.actionId));
+  const { actionId } = form.data;
+  const input = { name: 'Nova', description: 'Reviewer', identity: 'New persona' };
+  await assert.rejects(submit(actionId, input, { controllerDeviceId: 'other' }), /Refresh/);
+  await assert.rejects(submit(actionId, input, context, () => { throw new Error('revoked'); }), /revoked/);
+  await assert.rejects(submit((await panel()).data.actionId, { capabilities: {} }), { code: 'INVALID_PARAMS' });
+  assert.equal(writes.length, 0);
+  const receipt = await submit(actionId, input);
+  assert.ok(receipt.effects.some(e => e.kind === 'refresh-resource'));
+  assert.deepEqual(writes, [{ patch: { id: 'bot-1', name: 'Nova', description: 'Reviewer', identitySource: 'New persona' }, version: 1 }]);
+  await assert.rejects(submit(actionId, input), { code: 'PRECONDITION_FAILED' });
+  const stale = await panel();
+  sqlite.exec('UPDATE bot_profiles SET current_version = 2');
+  await assert.rejects(submit(stale.data.actionId, input), { code: 'PRECONDITION_FAILED' });
+  sqlite.exec('UPDATE bot_profiles SET current_version = 1');
+  const old = await entry.get(context, { ref, client: { ...client, primitives: ['action'] } });
+  assert.equal(old.blocks.some(b => b.id === 'profile'), false);
+  sqlite.prepare('UPDATE bot_profile_versions SET capabilities_json = ?').run(JSON.stringify({ invitation: { stage: 'welcome' } }));
+  const preparing = await get();
+  assert.equal(preparing.actions.find(a => a.id === preparing.blocks.find(b => b.id === 'profile').data.actionId).disabled, true);
+  sqlite.prepare('UPDATE bot_profile_versions SET capabilities_json = ?').run('{}');
+  const active = await panel();
+  held = true;
+  await assert.rejects(submit(active.data.actionId, input));
+  assert.equal(await panel(), undefined);
+  assert.equal(writes.length, 1);
+});
+
+test('companion-entry handles roster pin action idempotently and enforces access and param validation', async t => {
+  let pinnedAtInDb = null;
+  let pinWrites = 0;
+  const { entry, context, client, ref, sqlite } = await companionProfileFixture(t, {
     async setPinned(botId, pinned, assertAccess) {
       assertAccess();
       pinWrites += 1;
@@ -742,12 +821,6 @@ test('companion-entry handles roster pin action idempotently and enforces access
       return pinnedAtInDb;
     },
   });
-  t.after(() => entry.dispose());
-
-  const context = { controllerDeviceId: 'phone-1' };
-  const client = { protocolVersion: 1, primitives: [] };
-  const ref = { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
-
   const first = await entry.invokeSettingsAction(context, {
     client, collectionId: 'teammates', actionId: 'pin', resourceRef: ref, input: { pinned: true },
   }, () => {});

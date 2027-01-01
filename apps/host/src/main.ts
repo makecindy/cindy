@@ -311,7 +311,8 @@ import { createWave4ConfirmationsWiring, type Wave4ConfirmationsWiring } from '.
 import { createHostPluginTaskControls } from './assembly/plugin-task-controls.js';
 import { imRegionalProductionFor } from './assembly/im-regional-production.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
-import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
+import { createBotProfileUpdateCore } from './agent/wave4/botProfileUpdateCore.js';
+import { botUpdatePorts, createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createHostProviderGroupCutover } from './assembly/provider-group/provider-group-cutover.js';
 import type { HostProviderGroupRecoveryQueue } from './assembly/provider-group/provider-group-recovery.js';
@@ -7312,6 +7313,22 @@ function startDeviceLink(): void {
       const pinnedAt = await local.setPinned(botId, pinned, assertAccess);
       eventHub.publish({ type: 'companion_roster_changed' });
       return pinnedAt;
+    },
+    async updateProfile(patch, version, guard) {
+      const database = getCurrentDbClientSnapshot();
+      const ports = botUpdatePorts(hostWiringServices, {
+        current: () => !!database && getCurrentDbClientSnapshot() === database && !isAppSessionBoundaryPending(),
+        invalidateBot: publishCompanionProfileChanged,
+      });
+      if (!ports || !database) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
+      const admit = captureHostTaskWriteAdmission(taskWriteAdmission);
+      const writer = createBotProfileUpdateCore({ ...ports, profileDir });
+      await writer.update(patch, {
+        signal: new AbortController().signal,
+        assertDeliveryCurrent: guard,
+        assertWritable() { guard(); admit(); },
+      }, version);
+      eventHub.publish({ type: 'companion_roster_changed' });
     },
     createCompanion: createHostRemoteCompanionCreator({
       route: ipcRoute, instance: instanceId, owner: getActiveDataOwnerPushStamp,
