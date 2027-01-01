@@ -8915,6 +8915,8 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
 };
 
 const sessionTurnObserverDependencies = {
+  onSendWithdrawn: (session: Session, generation: number) =>
+    turnEndRecorder.forgetWithdrawnStop(session.id, session.instanceId, generation),
   onLocalTurnTerminal: settleDirectProviderDispatch,
   onProviderInitiatedTurn: (session: Session, generation: number) =>
     agentInputCoordinatorHolder?.noteProviderInitiatedTurn(session.id, generation),
