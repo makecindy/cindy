@@ -294,7 +294,7 @@ test('a check against the reserve does not settle for an older reading another c
   let reads = 0;
   const source = usageReads('openai', () => now, async () => { reads++; return used; });
   const usedPercent = (facts: { usage?: { codexUsage?: unknown } } | null) =>
-    (facts?.usage?.codexUsage as { primary?: { usedPercent?: number } } | undefined)?.primary?.usedPercent;
+    (facts?.usage?.codexUsage as ReturnType<typeof providerGroupCodexUsageFromReads> | undefined)?.appServerBuckets?.codex?.primary?.usedPercent;
   await source.facts('openai', 'acct', ok);
   now += 60_000;
   used = 95;
@@ -534,7 +534,9 @@ function usageReads(provider: SubscriptionProvider, now: () => number, read: () 
       const used = await read();
       const resetsAt = START / 1_000 + 86_400;
       return used === undefined ? undefined : provider === 'openai'
-        ? { codexUsage: { primary: { usedPercent: used, windowDurationMins: 300, resetsAt }, secondary: null } }
+        ? { codexUsage: providerGroupCodexUsageFromReads(null, {
+          rateLimits: { limitId: 'codex', primary: { usedPercent: used, windowDurationMins: 300, resetsAt }, secondary: null },
+        }, now()) }
         : { claudeUsage: { updatedAt: now(), fiveHour: { utilization: used, resetsAt } } };
     },
     async readModels() { return undefined; },
@@ -904,6 +906,7 @@ test('an account that is signing in reports signingIn without being read', async
   const id = f.ids.anthropic0!;
   f.state.signing.add(`anthropic:${id}`);
   assert.deepEqual(await f.source.facts('anthropic', id, ok), { authenticated: false, signingIn: true });
+  assert.deepEqual(f.source.known('anthropic', id), { authenticated: false, signingIn: true }, 'also before anything was ever read');
   assert.equal(f.state.statusCalls.length, 0);
   f.state.signing.clear();
   f.state.claude.set(path.join(os.homedir(), `.claude-${id}`), { loggedIn: true, email: 's@example.invalid' });

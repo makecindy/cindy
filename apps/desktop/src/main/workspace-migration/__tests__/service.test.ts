@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertWorkspaceMoveReady,
   cancelWorkspaceMove,
+  captureWorkspaceWithIdentity,
   previewWorkspaceMove,
   recoverWorkspaceMovesAtStartup,
   requestWorkspaceMove,
@@ -93,6 +94,23 @@ describe('offline workspace relocation', () => {
       await holder;
     }
   });
+  it('checks the captured directory identity even after the recorded path is restored', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess();
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    const captured = await captureWorkspaceWithIdentity(owner, bot);
+    expect(captured.completedRedirect).toBe(true);
+    const saved = path.join(temporary, 'saved-workspace');
+    await fs.rename(target, saved);
+    await fs.mkdir(target);
+    const other = await fs.lstat(target, { bigint: true });
+    await fs.rename(target, path.join(temporary, 'other-workspace'));
+    await fs.rename(saved, target);
+    captured.assertCurrent();
+    expect(() => captured.assertPinnedRoot(other)).toThrow();
+    captured.assertPinnedRoot(await fs.lstat(target, { bigint: true }));
+  });
+
   it('publishes a managed receipt only after pairing and checks it under the writer lock before every recovery mutation', async () => {
     await expect(requestWorkspaceMove(owner, bot, target, current, undefined, async () => {
       throw new Error('lost coverage');

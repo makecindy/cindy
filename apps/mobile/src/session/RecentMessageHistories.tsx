@@ -16,6 +16,7 @@ import { useResidentHomeListContextBridge, useSessionPaneLayout } from './Reside
 import {
   HistoryPaneProvider, PaneHistoryClip, PaneHistoryContent, SettledPaneEdgeProvider, useSessionPaneMotion, useSettledPaneWidth,
 } from './sessionPaneMotion';
+import { ChatKeyboardList, KeyboardClip, type KeyboardHeight, type ScreenKeyboard } from './chatKeyboardFollow';
 import { SidebarToggleEcho, SidebarToggleTouches } from './SidebarToggleEcho';
 import { isPaneDetailRoute } from './taskListNavigationPolicy';
 import { createHistoryPressureMonitor } from './historyMemoryPressure';
@@ -29,6 +30,7 @@ export { useMessageHistoryActive, useMessageHistoryPositioning } from './message
 type Frame = { left: number; top: number; width: number; height: number };
 type Entry = { key: string; owner: string; children: ReactNode; frame: Frame; paneRight?: number; collapsible: boolean; viewportHeight: number;
   focused: boolean; ready: boolean; topInset: number; bottomInset: number; interactive: boolean;
+  keyboardHeight?: KeyboardHeight;
   navigation: React.ContextType<typeof NavigationContext>;
   route: React.ContextType<typeof NavigationRouteContext> };
 const Context = createContext<{
@@ -54,6 +56,7 @@ function sameHistoryEntry(previous: Entry | undefined, next: Entry): boolean {
     && previous.topInset === next.topInset
     && previous.bottomInset === next.bottomInset
     && previous.interactive === next.interactive
+    && previous.keyboardHeight === next.keyboardHeight
     && previous.navigation === next.navigation
     && previous.route === next.route;
 }
@@ -118,10 +121,16 @@ const ResidentHistoryItem = memo(function ResidentHistoryItem({
   const backgroundColor = showWallpaper && active ? 'transparent' : surfaceColor;
   const opacity = active || covered ? 1 : 0;
   if (historyPane) return <PaneHistoryClip {...clipProps} {...historyPane}
-    height={entry.frame.height - top - bottom}
+    height={entry.frame.height - top - bottom} keyboardHeight={entry.keyboardHeight}
     contentTop={-top} contentHeight={entry.frame.height} style={[styles.clip, { top: entry.frame.top + top, backgroundColor, opacity }]}>
     {content}
   </PaneHistoryClip>;
+  if (entry.keyboardHeight) return <KeyboardClip {...clipProps} height={entry.keyboardHeight}
+    style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
+      width: entry.frame.width, height: entry.frame.height - top - bottom, backgroundColor, opacity }]}
+    contentStyle={{ position: 'absolute', top: -top, width: entry.frame.width, height: entry.frame.height }}>
+    {content}
+  </KeyboardClip>;
   return <View collapsable={false} {...clipProps}
     style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
       width: entry.frame.width, height: entry.frame.height - top - bottom, backgroundColor, opacity }]}>
@@ -286,9 +295,11 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   </Context.Provider>;
 }
 
-export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true, syncPaneWidth = false }: {
+export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true, syncPaneWidth = false, keyboard = null, keyboardHeight }: {
   activeKey: string; children: ReactNode; topInset?: number; bottomInset?: number; interactive?: boolean; ready?: boolean;
   syncPaneWidth?: boolean;
+  keyboard?: ScreenKeyboard | null;
+  keyboardHeight?: KeyboardHeight;
 }) {
   const context = useContext(Context);
   if (!context) throw new Error('RecentMessageHistoriesProvider is missing');
@@ -339,16 +350,16 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
     () => ({ width: viewport.width, height: viewport.height }),
     [viewport.width, viewport.height],
   );
-  const wrappedChildren = useMemo(
-    () => paneRight === undefined ? <PaneViewportProvider value={viewportValue}>{children}</PaneViewportProvider> : children,
-    [viewportValue, paneRight, children],
-  );
+  const wrappedChildren = useMemo(() => {
+    const list = keyboard ? <ChatKeyboardList keyboard={keyboard}>{children}</ChatKeyboardList> : children;
+    return paneRight === undefined ? <PaneViewportProvider value={viewportValue}>{list}</PaneViewportProvider> : list;
+  }, [viewportValue, paneRight, keyboard, children]);
   useLayoutEffect(() => {
     if (!frame || needsResidentHistoryUpgrade || (paneRight !== undefined && !paneFrame)) return;
     if (paneRight === undefined && Platform.OS === 'android' && syncPaneWidth && focused && ready && interactive && frame.paneWidth !== viewport.width) return;
-    publish({ key: activeKey, owner, frame: paneFrame ?? frame, paneRight, collapsible: syncPaneWidth, viewportHeight: viewport.height, focused, ready, topInset, bottomInset, interactive, navigation, route,
+    publish({ key: activeKey, owner, frame: paneFrame ?? frame, paneRight, collapsible: syncPaneWidth, viewportHeight: viewport.height, focused, ready, topInset, bottomInset, interactive, keyboardHeight, navigation, route,
       children: wrappedChildren });
-  }, [publish, activeKey, owner, frame, paneFrame, paneRight, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren, syncPaneWidth, viewport.width, viewport.height]);
+  }, [publish, activeKey, owner, frame, paneFrame, paneRight, focused, ready, topInset, bottomInset, interactive, keyboardHeight, navigation, route, wrappedChildren, syncPaneWidth, viewport.width, viewport.height]);
   if (needsResidentHistoryUpgrade) return <View style={styles.container}>
     <MessageHistoryPositioning.Provider value={focused && context.foreground}>
       <MessageHistoryActive.Provider value={focused}>

@@ -169,6 +169,8 @@ function contactChangeTargetBody(
   return target.type === "phone" ? { phone: target.phone } : { email: target.email };
 }
 
+const RESPONSE_BODY_TIMEOUT_MS = 5_000;
+
 export class CindyAuthClient {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
@@ -428,7 +430,10 @@ export class CindyAuthClient {
     });
   }
 
-  refresh(refreshToken: string): Promise<AuthTokenPair> {
+  refresh(
+    refreshToken: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AuthTokenPair> {
     return this.request(
       "/api/auth/refresh",
       tokenPairSchema,
@@ -436,7 +441,7 @@ export class CindyAuthClient {
         refreshToken,
         deviceId: this.options.deviceId,
       },
-      { timeoutMs: 0 },
+      { timeoutMs: 0, signal: options.signal, preserveResponseOnAbort: true },
     );
   }
 
@@ -501,9 +506,13 @@ export class CindyAuthClient {
     );
   }
 
-  getMe(accessToken: string): Promise<AuthMe> {
+  getMe(
+    accessToken: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AuthMe> {
     return this.request("/api/me", meResponseSchema, undefined, {
       token: accessToken,
+      signal: options.signal,
     });
   }
 
@@ -663,6 +672,7 @@ export class CindyAuthClient {
       token?: string;
       timeoutMs?: number;
       signal?: AbortSignal;
+      preserveResponseOnAbort?: boolean;
     } = {},
   ): Promise<T> {
     const timeoutMs = requestOptions.timeoutMs ?? this.timeoutMs;
@@ -695,12 +705,37 @@ export class CindyAuthClient {
         throw this.describeTransportFailure(error, external);
       }
 
+      if (requestOptions.preserveResponseOnAbort && response.ok) {
+        external?.removeEventListener("abort", forwardAbort);
+      }
+
       const retryAt =
         (response.status === 429 || response.status === 503) ? retryAfterDeadline(response) : undefined;
       const requestId = authRequestId(response);
       let data: unknown;
       try {
-        data = await response.json();
+        if (requestOptions.preserveResponseOnAbort && response.ok) {
+          let bodyTimer: ReturnType<typeof setTimeout> | undefined;
+          const bodyTimeout = new Promise<never>((_, reject) => {
+            bodyTimer = setTimeout(() => {
+              controller.abort();
+              reject(
+                Object.assign(new Error("Authentication response body timed out"), {
+                  name: "AbortError",
+                }),
+              );
+            }, RESPONSE_BODY_TIMEOUT_MS);
+          });
+          const bodyPromise = response.json();
+          void bodyPromise.catch(() => undefined);
+          try {
+            data = await Promise.race([bodyPromise, bodyTimeout]);
+          } finally {
+            if (bodyTimer !== undefined) clearTimeout(bodyTimer);
+          }
+        } else {
+          data = await response.json();
+        }
       } catch (error) {
         this.logRequestError(path, response.status, error);
         if (error instanceof Error && error.name === "AbortError") {

@@ -140,6 +140,21 @@ describe('usage device rows wire format', () => {
     expect(parseUsageDeviceRowsRequest('2026-09-25')).toBeNull();
   });
 
+  it('passes the incremental day to the spend reader and filters older rows from a full-history reader', async () => {
+    const getAllSpendDays = vi.fn(async () => rowsFor(['2026-09-24', '2026-09-25']).spendDays);
+    const response = await readUsageDeviceRows({
+      getAllSpendDays,
+      getModelUsageSince: async () => [],
+      getSessionUsageSince: async () => ({ rows: [], tasks: [] }),
+      remoteVisibleTaskIds: async () => new Set(),
+      todayKey: () => '2026-09-25',
+    }, { sinceDay: '2026-09-25' });
+    expect(getAllSpendDays).toHaveBeenCalledExactlyOnceWith('2026-09-25');
+    const decoded = await decodeUsageDeviceRowsResponse(response);
+    if (decoded?.kind !== 'rows') throw new Error('expected rows');
+    expect(decoded.rows.spendDays.map(row => row.day)).toEqual(['2026-09-25']);
+  });
+
   it('can request all model days without reading tasks or sending account and billing fields', async () => {
     const req = parseUsageDeviceRowsRequest({ modelsOnly: true });
     expect(req).toEqual({ sinceDay: null, modelsOnly: true });
@@ -949,5 +964,84 @@ describe('incremental task metadata delta sync', () => {
     expect(retainedGen4.tasksToken).toBe(scopeTokens[4]);
     expect(retainedGen4.tasks).toEqual([]);
     expect(retainedGen4.tasksDelta).toEqual({ removedTaskIds: [] });
+  });
+
+  it('drain waits for an in-flight cache write and blocks further writes afterwards', async () => {
+    let releaseWrite!: () => void;
+    let writeStarted!: () => void;
+    const writeEntered = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    let writeCalls = 0;
+    const h = harness({
+      invoke: async () => ({
+        ok: true as const,
+        result: await hostResponse(rowsFor(['2026-09-26']), '2026-09-26', null),
+      }),
+      listDevices: async () => ({ devices: [device({ deviceId: 'laptop' })] }),
+      writeCache: async (userId, contents) => {
+        writeCalls += 1;
+        writeStarted();
+        await new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+        h.written.set(userId, contents);
+        return true;
+      },
+    });
+    const sync = createPeerUsageSync(h.deps);
+
+    const syncing = sync.sync();
+    await writeEntered;
+
+    let drained = false;
+    const draining = sync.drain().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+
+    releaseWrite();
+    await draining;
+    await syncing;
+    expect(drained).toBe(true);
+    expect(writeCalls).toBe(1);
+    const snapshotAfterDrain = h.written.get('user-a');
+    expect(snapshotAfterDrain).toBeTruthy();
+
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCalls).toBe(1);
+    expect(h.written.get('user-a')).toBe(snapshotAfterDrain);
+  });
+
+  it('drain returns promptly during pending network sync and discards late responses without writing', async () => {
+    let resolveInvoke!: (value: { ok: true; result: unknown }) => void;
+    let invokeStarted!: () => void;
+    const invokeEntered = new Promise<void>((resolve) => {
+      invokeStarted = resolve;
+    });
+    const writeCache = vi.fn(async () => true);
+    const h = harness({
+      invoke: () =>
+        new Promise((resolve) => {
+          invokeStarted();
+          resolveInvoke = resolve;
+        }),
+      listDevices: async () => ({ devices: [device({ deviceId: 'laptop' })] }),
+      writeCache,
+    });
+    const sync = createPeerUsageSync(h.deps);
+
+    const syncing = sync.sync();
+    await invokeEntered;
+
+    await sync.drain();
+    resolveInvoke({
+      ok: true,
+      result: await hostResponse(rowsFor(['2026-09-26']), '2026-09-26', null),
+    });
+    await syncing;
+    expect(writeCache).not.toHaveBeenCalled();
   });
 });

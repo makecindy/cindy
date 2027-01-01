@@ -265,6 +265,7 @@ const SECRET_ENV_NAMES = new Set<string>([
   'CINDY_PI_IM_PROJECT_QUERY',
   'CINDY_PI_IM_QUERY_TOOLS',
   'CINDY_PI_TOOL_LIFECYCLE',
+  'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET',
   PI_PACKAGE_MANAGEMENT_ENV,
   PI_BASH_PACKAGE_HOME_ENV,
   MANAGED_RG_PATH_ENV,
@@ -290,6 +291,7 @@ function withoutPiSecrets(env: Record<string, string | undefined>): Record<strin
   for (const name of Object.keys(clean)) {
     if (/^CINDY_PI_KEY_[A-Z0-9_]+$/.test(name)
       || name === 'CINDY_PI_SESSION_TOKEN' || name === 'CINDY_PI_API_KEY'
+      || name === 'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET'
       || name === 'CINDY_PI_OPENAI_PROXY_KEY' || name === 'CINDY_PI_XAI_PROXY_API_KEY') delete clean[name];
   }
   return clean;
@@ -2059,7 +2061,45 @@ function installRuntimeModelControl(pi: any) {
 const bridgeRetainedDir = process.env.PI_CODING_AGENT_DIR
   ? path.join(process.env.PI_CODING_AGENT_DIR, 'tool-retention') : '';
 const BRIDGE_MODEL_RETENTION_MAX_BYTES = 512 * 1024 * 1024;
-const modelRequestRetentionSecret = randomBytes(32);
+const MODEL_REQUEST_RETENTION_SECRET_STASH = Symbol.for('cindy.pi.modelRequestRetentionSecret');
+function hexToSecretBytes(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+function readStashedModelRequestRetentionSecret(): string | undefined {
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, MODEL_REQUEST_RETENTION_SECRET_STASH);
+    if (!descriptor || descriptor.configurable || descriptor.writable) return undefined;
+    return typeof descriptor.value === 'string' && /^[0-9a-f]{64}$/.test(descriptor.value)
+      ? descriptor.value
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function resolveModelRequestRetentionSecret(): Uint8Array {
+  const raw = process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET;
+  delete process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET;
+  const stashed = readStashedModelRequestRetentionSecret();
+  if (stashed) return hexToSecretBytes(stashed);
+  const hex = typeof raw === 'string' && /^[0-9a-f]{64}$/.test(raw)
+    ? raw
+    : randomBytes(32).toString('hex');
+  try {
+    Object.defineProperty(globalThis, MODEL_REQUEST_RETENTION_SECRET_STASH, {
+      value: hex,
+      writable: false,
+      configurable: false,
+      enumerable: false,
+    });
+  } catch {
+  }
+  return hexToSecretBytes(hex);
+}
+const modelRequestRetentionSecret = resolveModelRequestRetentionSecret();
 const bridgeRetainedWritten = new Map<string, { file: string; chars: number }>();
 let bridgeRetainedBytes = 0;
 let bridgeRetainedPruned = false;
@@ -2154,6 +2194,10 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
   if (result?.skip === true) {
     ctx.abort();
     throw new Error('Selected task plugin skipped this request');
+  }
+  if (result?.blocked === true) {
+    ctx.abort();
+    throw new Error(result.error ?? 'Model request blocked by task plugin');
   }
   if (result?.degraded === true) return {};
   if (!result || result.error) throw new Error(result?.error ?? 'Model request control is unavailable');
@@ -6636,7 +6680,29 @@ export default async function cindyBridge(piApi: any) {
       '. Values above the maximum are rejected as invalid.'
     );
   }
-  const bashTool = createBashTool(process.cwd(), {
+  async function findBashInUnicodeGitInstall() {
+    const pathValue = process.env.PATH ?? '';
+    const nonAscii = /[^\p{ASCII}]/u;
+    if (process.platform !== 'win32' || !nonAscii.test(pathValue)) return undefined;
+
+    const win = path.win32;
+    const isFile = async (candidate) => stat(candidate).then((info) => info.isFile(), () => false);
+    for (const base of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]) {
+      if (base && await isFile(win.join(base, 'Git', 'bin', 'bash.exe'))) return undefined;
+    }
+
+    for (const entry of pathValue.split(';')) {
+      const directory = win.normalize(entry.trim().replace(/^"|"$/g, ''));
+      if (!/^[a-z]:[\\/]/i.test(directory) || !await isFile(win.join(directory, 'git.exe'))) continue;
+      if (!nonAscii.test(directory) || win.basename(directory).toLowerCase() !== 'cmd') return undefined;
+      const root = win.dirname(directory);
+      const bash = win.join(root, 'bin', 'bash.exe');
+      if (await isFile(bash) && await isFile(win.join(root, 'usr', 'bin', 'sh.exe'))) return bash;
+      return undefined;
+    }
+  }
+
+  const bashOptions = {
     // PI_SESSION_FILE 会暴露 agentHome，继而让一次获批的 shell 定位并篡改
     // permission file；其余 PI_SESSION_* 元数据对完成编码任务也不是必需能力。
     exposeSessionEnvironment: false,
@@ -6651,7 +6717,15 @@ export default async function cindyBridge(piApi: any) {
       cwd,
       env: isolatedBashEnvironment(env, bashPackageHome),
     }),
-  });
+  };
+  const bashCwd = process.cwd();
+  const bashTool = createBashTool(bashCwd, bashOptions);
+  let unicodeGitBashTool;
+  function resolveLocalBashTool() {
+    if (bashOptions.shellPath || process.platform !== 'win32') return bashTool;
+    return unicodeGitBashTool ??= findBashInUnicodeGitInstall().then((shellPath) =>
+      shellPath ? createBashTool(bashCwd, { ...bashOptions, shellPath }) : bashTool);
+  }
   var bashParameters = bashTool.parameters;
   if (
     bashParameters &&
@@ -6681,7 +6755,8 @@ export default async function cindyBridge(piApi: any) {
           'Direct Pi management changes are routed through the host. Use cindy_pi_command to run the Pi command through Cindy.',
         );
       }
-      return bashTool.execute(id, nextParams as any, signal, onUpdate as any);
+      const localBashTool = await resolveLocalBashTool();
+      return localBashTool.execute(id, nextParams as any, signal, onUpdate as any);
     },
   });
 
@@ -6896,6 +6971,7 @@ export default async function cindyBridge(piApi: any) {
         summarize?: unknown;
         customInstructions?: unknown;
         label?: unknown;
+        preserveModel?: unknown;
       };
       try {
         payload = JSON.parse(decodeURIComponent(args.trim()));
@@ -6912,11 +6988,34 @@ export default async function cindyBridge(piApi: any) {
         ? payload.label.trim().slice(0, 120)
         : undefined;
       await ctx.waitForIdle();
-      await ctx.navigateTree(payload.entryId, {
+      const beforeModel = ctx.model;
+      const beforeThinking = ctx.thinkingLevel;
+      const navResult = await ctx.navigateTree(payload.entryId, {
         summarize: payload.summarize === true,
         ...(customInstructions ? { customInstructions } : {}),
         ...(label ? { label } : {}),
       });
+      if (!navResult?.cancelled && payload.preserveModel !== false) {
+        if (
+          beforeModel &&
+          beforeModel.provider !== 'cindy-runtime-router' &&
+          typeof pi.setModel === 'function' &&
+          (ctx.model?.provider !== beforeModel.provider || ctx.model?.id !== beforeModel.id)
+        ) {
+          const restored = await pi.setModel(beforeModel);
+          if (restored === false) {
+            throw new Error('Cannot restore the selected model after branch navigation');
+          }
+        }
+        if (
+          typeof beforeThinking === 'string' &&
+          beforeThinking.length > 0 &&
+          ctx.thinkingLevel !== beforeThinking &&
+          typeof pi.setThinkingLevel === 'function'
+        ) {
+          pi.setThinkingLevel(beforeThinking);
+        }
+      }
     },
   });
 
