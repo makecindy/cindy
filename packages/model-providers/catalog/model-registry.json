@@ -7548,7 +7548,7 @@
           ]
         }
       ],
-      "contextWindow": 1000000
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/qwen-plus-2025-01-12",
@@ -7578,7 +7578,7 @@
           ]
         }
       ],
-      "contextWindow": 1000000
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/qwen-plus-2025-01-25",
@@ -7608,7 +7608,7 @@
           ]
         }
       ],
-      "contextWindow": 1000000
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/qwen-plus-character",
@@ -11680,7 +11680,7 @@
           ]
         }
       ],
-      "contextWindow": 131072
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-global/qwen-vl-ocr",
