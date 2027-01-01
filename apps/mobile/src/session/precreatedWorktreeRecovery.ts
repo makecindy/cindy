@@ -1,8 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  isPreconditionFailedRemoteError,
-  withTransientRemoteRetry,
-} from '@cindy/maker-shared/device-link-contract';
+import { isPreconditionFailedRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobile.precreated-worktree-recovery.v1.';
 const STORAGE_VERSION = 1;

@@ -33,6 +33,8 @@ import { isSharedTaskVaultUnreadableError, SHARED_TASK_VAULT_UNREADABLE_RETRY_MS
 
 const membershipChangedEvent = 'cindy:shared-task-membership-changed';
 const accessEndedEvent = 'cindy:shared-task-access-ended';
+const IMMEDIATE_RECOVERY_READS = 3;
+const RECOVERY_READ_MIN_INTERVAL_MS = 30_000;
 
 export function notifySharedTaskMembershipChanged(): void {
   window.dispatchEvent(new Event(membershipChangedEvent));
@@ -66,6 +68,28 @@ export function useSharedTaskTasks(): void {
     const linked = new Map<string, string>();
     const lostHostSessions = new Map<string, { offlineBackoff: boolean }>();
     const earlyRetryUsed = new Set<string>();
+    const recoveryReads = new Map<string, { count: number; at: number }>();
+    const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const cancelRecoveryTimer = (peer: string) => {
+      clearTimeout(recoveryTimers.get(peer));
+      recoveryTimers.delete(peer);
+    };
+    const readRecoveredPeer = (peer: string) => {
+      cancelRecoveryTimer(peer);
+      const previous = recoveryReads.get(peer);
+      const now = Date.now();
+      const waitMs = previous && previous.count >= IMMEDIATE_RECOVERY_READS
+        ? previous.at + RECOVERY_READ_MIN_INTERVAL_MS - now
+        : 0;
+      if (waitMs > 0 && waitMs <= RECOVERY_READ_MIN_INTERVAL_MS) {
+        recoveryTimers.set(peer, setTimeout(() => {
+          if (currentOwner()) readRecoveredPeer(peer);
+        }, waitMs));
+        return;
+      }
+      if (!clearSharedTaskHostRemoteDisabled(peer)) return;
+      recoveryReads.set(peer, { count: (previous?.count ?? 0) + 1, at: now });
+    };
     let activeRead: { peer: string; recovered: boolean } | null = null;
     let bypassNextPoll = false;
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
@@ -91,6 +115,11 @@ export function useSharedTaskTasks(): void {
           void window.electronAPI.deviceLink.closeLink(id);
         }
         for (const id of earlyRetryUsed) if (!current.has(id)) earlyRetryUsed.delete(id);
+        for (const id of recoveryReads.keys()) {
+          if (current.has(id)) continue;
+          recoveryReads.delete(id);
+          cancelRecoveryTimer(id);
+        }
         for (const sharedTask of sharedTasks) {
           if (!currentOwner()) return null;
           const peer = sharedTaskHostPeer(sharedTask.sharedTaskId, sharedTask.hostDeviceId);
@@ -120,6 +149,8 @@ export function useSharedTaskTasks(): void {
             if (session?.id !== sharedTask.sessionId) throw new Error('SharedTask task mismatch');
             lostHostSessions.delete(peer);
             earlyRetryUsed.delete(peer);
+            recoveryReads.delete(peer);
+            cancelRecoveryTimer(peer);
             clearSharedTaskPeerRemoteDisabled(peer);
             if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
               await leaveHiddenSharedTask(sharedTask, currentOwner);
@@ -130,15 +161,19 @@ export function useSharedTaskTasks(): void {
           } catch (error) {
             if (!currentOwner()) return null;
             const lostHost = lostHostSessions.get(peer);
-            const offlineBackoff = !!lostHost && isPeerOfflineError(error);
+            const peerOffline = isPeerOfflineError(error);
+            const peerUnreachable = isTransientPeerUnreachableError(error);
+            const offlineBackoff = !!lostHost && peerOffline;
             if (lostHost) lostHost.offlineBackoff = offlineBackoff;
             if (isDeterministicRemoteRefusalError(error)) {
               linked.delete(peer);
+              cancelRecoveryTimer(peer);
               recordSharedTaskPeerRemoteDisabled(peer);
-            } else if (read.recovered && !earlyRetryUsed.has(peer)) {
+            } else if (read.recovered && (peerOffline || peerUnreachable) && !earlyRetryUsed.has(peer)) {
               earlyRetryUsed.add(peer);
               clearSharedTaskHostRemoteDisabled(peer);
-            } else if (offlineBackoff || isTransientPeerUnreachableError(error)) {
+            } else if (offlineBackoff || peerUnreachable) {
+              cancelRecoveryTimer(peer);
               recordSharedTaskPeerUnreachable(peer);
             }
             remoteProjectsStore.markDeviceDisconnected(peer);
@@ -194,18 +229,19 @@ export function useSharedTaskTasks(): void {
       if (!currentOwner()) return;
       forgetLegacySharedTaskCompletions(deviceId);
       lostHostSessions.delete(deviceId);
-      markActiveRead(deviceId, true);
-      clearSharedTaskHostRemoteDisabled(deviceId);
+      if (markActiveRead(deviceId, true)) clearSharedTaskHostRemoteDisabled(deviceId);
+      else readRecoveredPeer(deviceId);
     };
     const offHostSession = window.electronAPI.deviceLink.onSharedTaskHostSession?.(({ deviceId, connected }) => {
       if (!currentOwner()) return;
       if (!connected) {
         markActiveRead(deviceId, false);
+        cancelRecoveryTimer(deviceId);
         if (!lostHostSessions.has(deviceId)) lostHostSessions.set(deviceId, { offlineBackoff: false });
         return;
       }
       lostHostSessions.delete(deviceId);
-      if (!markActiveRead(deviceId, true)) clearSharedTaskHostRemoteDisabled(deviceId);
+      if (!markActiveRead(deviceId, true)) readRecoveredPeer(deviceId);
     });
     const offPeerReset = window.electronAPI.deviceLink.onPeerLinkReset?.(handlePeerReset);
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(handlePeerReopened);
@@ -213,6 +249,10 @@ export function useSharedTaskTasks(): void {
       disposed = true;
       if (vaultRetryRef.current === vaultRetry) vaultRetryRef.current = null;
       pollerRefreshRef.current = null;
+      for (const [peer, timer] of recoveryTimers) {
+        clearTimeout(timer);
+        if (isDataOwnerGenerationCurrent(owner)) clearSharedTaskPeerRemoteDisabled(peer);
+      }
       poller.dispose();
       document.removeEventListener('visibilitychange', visibilityChanged);
       window.removeEventListener(membershipChangedEvent, refreshMembershipChanged);
