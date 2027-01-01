@@ -2,7 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
 export type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
 
-export const codexAccountReadRetryIdentities = new WeakMap<object, CodexAccountReadRetryIdentity>();
+export type CodexAccountReadRetryGuard = CodexAccountReadRetryIdentity | 'unverified';
+
+export const codexAccountReadRetryIdentities = new WeakMap<object, CodexAccountReadRetryGuard>();
 export interface CodexSourceDeparture {
   readonly leftByUser: boolean;
   readonly everLeft: boolean;
@@ -86,7 +88,7 @@ export class CodexAccountReadClosedError extends AccountServiceUnreachableError 
 export class CodexAccountReadDeferred extends Error {
   constructor(
     readonly retryAt: number | undefined,
-    readonly identity?: CodexAccountReadRetryIdentity,
+    readonly identity?: CodexAccountReadRetryGuard,
   ) {
     super('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] The Codex account service is temporarily unreachable');
   }
