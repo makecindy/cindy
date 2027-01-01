@@ -6883,7 +6883,13 @@ export async function dispatchLoginAction(action: unknown, source?: AbortSignal)
   if (parsedAction.type === 'cancel-browser') {
     if (isLoginFlowCommitSealed(loginFlowEpoch)) return { success: false, code: 'LOGIN_BUSY', state: null };
     if (loginLeave) {
+      const providers = providerConfig;
       cancelAddAccountLogin();
+      if (providers) {
+        providerConfig = providers;
+        loginFlowState = reduceAuthFlow(null, { type: 'providers-loaded', providers });
+        return { success: true, state: loginFlowState };
+      }
       return { success: true, state: { step: 'entry' } };
     }
     const pendingAction = loginActionPromiseEpoch === loginFlowEpoch ? loginActionPromise : null;

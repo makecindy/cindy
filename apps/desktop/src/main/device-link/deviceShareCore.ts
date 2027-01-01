@@ -153,56 +153,73 @@ export class DeviceShareHost {
     await Promise.all(work);
   }
 
+  private deferRevocation(shareId: string) {
+    if (!this.blocked.has(shareId)) return;
+    deferredRevocations.set(this.folder(shareId), { root: this.root, shareId });
+    if (deferredRevocations.size > 512) deferredRevocations.delete(deferredRevocations.keys().next().value!);
+  }
+
   async cleanupRevoked(shareId: string) {
-    if (this.closed || !this.current() || !this.blocked.has(shareId)) return;
+    if (!this.blocked.has(shareId)) return;
+    if (this.closed) { this.deferRevocation(shareId); return; }
     this.pendingCleanup.add(shareId);
-    if (this.running(shareId)) return;
+    if (!this.current() || this.running(shareId)) return;
     const existing = this.cleanupFlights.get(shareId);
     if (existing) return existing;
-    const flight = this.releaseRevoked(shareId);
+    let completed = false;
+    const flight = this.releaseRevoked(shareId).then(done => { completed = done; });
     this.cleanupFlights.set(shareId, flight);
     try { await flight; }
     finally {
       this.cleanupFlights.delete(shareId);
-      this.pendingCleanup.delete(shareId);
+      if (completed || !this.blocked.has(shareId)) this.pendingCleanup.delete(shareId);
+      else if (this.closed) this.deferRevocation(shareId);
     }
   }
 
-  private async releaseRevoked(shareId: string) {
+  private async releaseRevoked(shareId: string): Promise<boolean> {
     const folder = this.folder(shareId);
     const revoked = () => !this.closed && this.current() && this.blocked.has(shareId) && !this.running(shareId);
+    let incomplete = false;
     const deferred: Promise<void>[] = [];
     const cleanup = async (target: string) => {
-      if (!revoked() || this.unavailable(target)) return;
+      if (!revoked()) { incomplete = true; return; }
+      if (this.unavailable(target)) { if (!unsavedQuarantines.has(target)) incomplete = true; return; }
       const record = file(target, allocation);
       if (!record || record.terminationUnconfirmed || record.input.shareId !== shareId) return;
+      if (record.input.useWorktree && (record.retainWorktree || !record.input.projectRoot || !this.workspace.release)) return;
       const abort = new AbortController();
       const done = Promise.withResolvers<void>();
       draining.set(target, { remaining: 1, done });
       const timer = setInterval(() => { if (!revoked()) abort.abort(); }, 250);
       try {
         await this.release(target, record, abort.signal, revoked);
+      } catch {
+        incomplete = true;
       } finally {
         clearInterval(timer);
         draining.delete(target);
         done.resolve();
       }
     };
-    for (const member of readdirSync(folder, { withFileTypes: true })) {
+    let members;
+    try { members = readdirSync(folder, { withFileTypes: true }); } catch { return !incomplete && revoked(); }
+    for (const member of members) {
       if (!member.isDirectory() || !address.workspaceId.safeParse(member.name).success) continue;
       const dir = path.join(folder, member.name, 'workspaces');
       let records: string[];
       try { records = readdirSync(dir); } catch { continue; }
       for (const name of records) {
-        if (!revoked()) return;
+        if (!revoked()) return false;
         if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
         const target = path.join(dir, name);
         const drain = draining.get(target);
-        if (drain) deferred.push(drain.done.promise.then(() => cleanup(target)).catch(() => undefined));
-        else await cleanup(target).catch(() => undefined);
+        if (drain) deferred.push(drain.done.promise.then(() => cleanup(target)).catch(() => { incomplete = true; }));
+        else await cleanup(target).catch(() => { incomplete = true; });
       }
     }
     await Promise.all(deferred);
+    return !incomplete && revoked();
   }
 
   private unavailable(target: string) {
@@ -230,11 +247,7 @@ export class DeviceShareHost {
   close() {
     if (this.closed) return;
     this.closed = true;
-    for (const shareId of this.pendingCleanup) {
-      if (!this.blocked.has(shareId)) continue;
-      deferredRevocations.set(this.folder(shareId), { root: this.root, shareId });
-      if (deferredRevocations.size > 512) deferredRevocations.delete(deferredRevocations.keys().next().value!);
-    }
+    for (const shareId of this.pendingCleanup) this.deferRevocation(shareId);
     for (const { target } of this.active.values()) {
       const drain = draining.get(target);
       if (drain) drain.remaining++;

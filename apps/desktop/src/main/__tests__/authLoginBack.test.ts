@@ -353,3 +353,23 @@ it.each(['cancel', 'reopen'])('revokes a late successful browser exchange after 
   expect(main.revoke.mock.calls).toEqual([['late']]);
   expect(main.snapshot()).toEqual(current);
 });
+
+it('returns to identifier providers on cancel-browser in add-account flow and revokes late exchange', async () => {
+  const main = setup({ cached: true });
+  const doc = new AbortController();
+  main.bind(Object.assign(() => {}, { source: doc.signal }));
+  const started = deferred<void>();
+  const reply = deferred<unknown>();
+  main.exchangeAuthorizationCode.mockImplementationOnce(() => { started.resolve(); return reply.promise; });
+  const pending = main.dispatch({ type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' }, doc.signal);
+  await started.promise;
+  expect(await main.dispatch({ type: 'cancel-browser' }, doc.signal)).toMatchObject({
+    success: true,
+    state: { step: 'identifier', providers },
+  });
+  expect(await pending).toEqual({ success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null });
+  reply.resolve({ status: 'ok', accessToken: 'late-cancel' });
+  await reply.promise;
+  expect(main.revoke.mock.calls).toEqual([['late-cancel']]);
+  expect(main.accepts(undefined)).toBe(true);
+});

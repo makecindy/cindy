@@ -168,6 +168,29 @@ describe('device sharing host', () => {
     expect(readdirSync(root, { recursive: true }).some(name => name.toString().endsWith(id + '.json'))).toBe(false);
   });
 
+  it('keeps deferred revocation cleanup when owner validity ends before close', async () => {
+    const { root, workspace } = setup();
+    let active = true;
+    const host = new DeviceShareHost(root, workspace, () => active);
+    host.update('share', policy);
+    const { workspaceId } = await host.handle(guest, { ...prepare, useWorktree: true, projectRoot: 'project' }) as { workspaceId: string };
+    const started = Promise.withResolvers<void>();
+    workspace.release = vi.fn<NonNullable<DeviceShareWorkspace['release']>>(async () => undefined).mockImplementationOnce((_root, _id, signal) => new Promise<void>((_resolve, reject) => {
+      started.resolve();
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }));
+    host.update('share', null);
+    const pending = host.cleanupRevoked('share');
+    await started.promise;
+    active = false;
+    await pending;
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    await restored.resumeRevokedCleanup();
+    expect(workspace.release).toHaveBeenCalledTimes(2);
+    expect(readdirSync(root, { recursive: true }).some(name => name.toString().endsWith(workspaceId + '.json'))).toBe(false);
+  });
+
   it('counts in-flight requests against the owner replay limit before dispatch', async () => {
     const { call, workspace, allocate } = setup();
     const workspaceId = await allocate();

@@ -128,7 +128,7 @@ export function AccountSwitcherDialog({
       })) return;
       onAddAccount();
     } catch {
-      toast.error(t('sidebar.accountSwitcher.switchFailed'));
+      toast.error(t('sidebar.accountSwitcher.startFailed'));
     } finally {
       setAddingAccount(false);
     }

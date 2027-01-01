@@ -214,6 +214,7 @@ export function AuthProvider({
   const [hostUnavailableHasMultipleAccounts, setHostUnavailableHasMultipleAccounts] = useState(false);
   const [loginState, setLoginState] = useState<DesktopLoginState | null>(null);
   const loginOperationRef = useRef(0);
+  const preparedAdd = useRef<{ operation: number; owner: ReturnType<typeof getDataOwnerGeneration>; result: DesktopLoginActionResult } | null>(null);
   const { confirm } = useConfirmDialog();
   const { t } = useTranslation();
 
@@ -251,6 +252,7 @@ export function AuthProvider({
   }, [invalidateRestoredNotice]);
 
   const runDataOwnerBoundary = useCallback(async <T,>(operation: () => Promise<T>): Promise<T> => {
+    preparedAdd.current = null;
     publishDataOwnerGeneration(null, undefined, { finalizeSessions: false });
     invalidateRestoredNotice();
     try {
@@ -351,12 +353,16 @@ export function AuthProvider({
         { finalizeSessions: ownerBoundaryCommitted && !initialOwnerHydration },
       );
       if (ownerBoundaryCommitted) {
+        preparedAdd.current = null;
         pendingOwnerProjectionRef.current = false;
         sessionsStore.reset();
         clearWorkersCache();
         setLastWorkingDir(null);
       }
-      if (ownerRollbackProjection) void reconcileSessionsAfterDataOwnerRollback();
+      if (ownerRollbackProjection) {
+        preparedAdd.current = null;
+        void reconcileSessionsAfterDataOwnerRollback();
+      }
       if (!pendingSignedOutProjection) {
         activeDataOwnerIdRef.current = state.dataOwnerId;
         activeDataOwnerGenerationRef.current = state.ownerGeneration;
@@ -694,22 +700,24 @@ export function AuthProvider({
     [runDataOwnerBoundary],
   );
 
-  const preparedAdd = useRef<{ operation: number; result: DesktopLoginActionResult } | null>(null);
   const prepareAddAccount = useCallback(async (options: SharedExecutionConfirmation) => {
     const operation = ++loginOperationRef.current;
     const owner = getDataOwnerGeneration();
     const result = await authServiceRef.current!.beginAddAccount(options);
     if (operation !== loginOperationRef.current || owner !== getDataOwnerGeneration() || !result.success) throw new Error('AUTH_FLOW_SUPERSEDED');
-    preparedAdd.current = { operation, result };
+    preparedAdd.current = { operation, owner, result };
   }, []);
 
   const beginAddAccount = useCallback(async () => {
     const prepared = preparedAdd.current;
     preparedAdd.current = null;
     const operation = ++loginOperationRef.current;
+    const owner = getDataOwnerGeneration();
     let result: DesktopLoginActionResult;
     try {
-      result = prepared?.operation === operation - 1 ? prepared.result : await authServiceRef.current!.beginAddAccount();
+      result = prepared?.operation === operation - 1 && prepared.owner === owner
+        ? prepared.result
+        : await authServiceRef.current!.beginAddAccount();
     } catch (error) {
       if (extractIpcError(error)?.code !== 'RUNNING_TURNS_CONFIRMATION_REQUIRED') throw error;
       return retryAddAccount(operation);
@@ -722,6 +730,7 @@ export function AuthProvider({
   }, [retryAddAccount]);
 
   const cancelAddAccount = useCallback(async () => {
+    preparedAdd.current = null;
     const operation = ++loginOperationRef.current;
     await authServiceRef.current!.cancelAddAccount();
     if (operation === loginOperationRef.current) setLoginState(null);

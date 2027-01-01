@@ -1054,6 +1054,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
   function dispose(): void {
     flowEpoch += 1;
+    leaveCheck = undefined;
     providersFlight = null;
     cancelActiveBrowser();
     clearSecrets();
