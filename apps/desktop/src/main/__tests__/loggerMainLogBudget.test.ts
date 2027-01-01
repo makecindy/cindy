@@ -889,3 +889,34 @@ it('时钟在两个超限日期之间来回切换时每个日期只写一次上�
     vi.restoreAllMocks();
   }
 });
+
+it('突发写入排队时准入不随队列长度重复扫描', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  const dir = path.join(root, 'burst-linear');
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation(() => {
+    const stream = new Writable({ write(_chunk, _encoding, done) { done(); } });
+    process.nextTick(() => stream.emit('open'));
+    return stream as fs.WriteStream;
+  });
+  try {
+    const { createLogger, initLogger, __testing, flushMainLogSync } = await import('../logger.js');
+    initLogger({ isDev: false, level: 'trace', logDir: dir });
+    __testing.setMainLogDayByteLimit(8 * 1024 * 1024);
+    const logger = createLogger('burst');
+    const origByteLength = Buffer.byteLength;
+    let calls = 0;
+    const spy = vi.spyOn(Buffer, 'byteLength').mockImplementation(((value: unknown, encoding?: unknown) => {
+      calls += 1;
+      return (origByteLength as unknown as (value: unknown, encoding?: unknown) => number)(value, encoding);
+    }) as unknown as typeof Buffer.byteLength);
+    const count = 400;
+    for (let i = 0; i < count; i += 1) logger.info(`burst record ${i}`);
+    spy.mockRestore();
+    expect(calls).toBeLessThan(count * 25);
+    flushMainLogSync({ enterSyncMode: true });
+  } finally {
+    open.mockRestore();
+    vi.restoreAllMocks();
+  }
+});

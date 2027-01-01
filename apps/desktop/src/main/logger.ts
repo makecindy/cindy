@@ -48,6 +48,7 @@ let mainLogBudgetDateKey = '';
 let mainLogBudgetBytes = 0;
 let mainLogBudgetDiskBytes = 0;
 let mainLogAdmitReserveBytes = 0;
+let mainForeignReserve: Record<string, number> = {};
 const mainLogBudgetNoticeDates = new Set<string>();
 let mainLogReserveFileName = '';
 let mainLogReservePublished = '';
@@ -392,6 +393,7 @@ export function initLogger(opts?: InitOptions): void {
     agentSlot.dir = logDir;
     mainLogReserveFileName = `${MAIN_LOG_RESERVE_PREFIX}${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
     mainLogReservePublished = '';
+    mainForeignReserve = {};
     const bootNow = new Date();
     ensureDailySlot(mainSlot, bootNow);
     ensureDailySlot(agentSlot, bootNow);
@@ -632,15 +634,19 @@ function retainFatalMainEntriesOnFailure(
   }
   mainPendingQueue.length = 0;
   mainPendingQueue.push(...retained);
+  refreshForeignMainLogReserve();
+  publishActiveMainLogReservation();
 }
 
 function retainFailedRetiredFatals(failedFlights: readonly InFlightMainWrite[]): void {
   for (const flight of failedFlights) {
     for (const line of flight.fatalLines) {
-      if (mainFailedRetiredFatals.length >= MAX_BACKOFF_FATAL_QUEUE) return;
+      if (mainFailedRetiredFatals.length >= MAX_BACKOFF_FATAL_QUEUE) break;
       mainFailedRetiredFatals.push({ dateKey: flight.dateKey, line, isFatal: true });
     }
   }
+  refreshForeignMainLogReserve();
+  publishActiveMainLogReservation();
 }
 
 function scheduleMainPump(): void {
@@ -686,6 +692,8 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
         retainFailedRetiredFatals([{ stream: oldStream, dateKey: oldDateKey, payload, hasSentinel, fatalLines }]);
       }
     }
+    refreshForeignMainLogReserve();
+    publishActiveMainLogReservation();
     return;
   }
   const flight: InFlightMainWrite = {
@@ -715,11 +723,14 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
         retainFailedRetiredFatals([flight]);
       }
     }
+    refreshForeignMainLogReserve();
+    publishActiveMainLogReservation();
   }
 }
 
 function dropStaleMainQueueEntries(keepDateKey: string): void {
   let writeIdx = 0;
+  let released = false;
   for (let i = 0; i < mainPendingQueue.length; i++) {
     const entry = mainPendingQueue[i];
     if (entry.dateKey === keepDateKey) {
@@ -728,9 +739,14 @@ function dropStaleMainQueueEntries(keepDateKey: string): void {
       mainFailedRetiredFatals.push(entry);
     } else {
       releaseMainLogBytes(entry.dateKey, Buffer.byteLength(entry.line));
+      released = true;
     }
   }
   mainPendingQueue.length = writeIdx;
+  if (released) {
+    refreshForeignMainLogReserve();
+    publishActiveMainLogReservation();
+  }
 }
 
 function pumpMainQueue(): void {
@@ -752,6 +768,8 @@ function pumpMainQueue(): void {
   }
   if (staleCount > 0) {
     mainPendingQueue.splice(0, staleCount);
+    refreshForeignMainLogReserve();
+    publishActiveMainLogReservation();
   }
   if (mainPendingQueue.length === 0) return;
 
@@ -925,6 +943,7 @@ export function flushMainLogSync(options?: FlushMainLogSyncOptions): void {
     mainLogBudgetDiskBytes = disk;
     mainLogBudgetBytes = disk + mainLogDayReservedBytes(mainLogBudgetDateKey);
   }
+  mainForeignReserve = {};
   publishMainLogReservation({});
 }
 
@@ -1200,13 +1219,22 @@ function publishMainLogReservation(source?: Record<string, number>): boolean {
   }
 }
 
+function refreshForeignMainLogReserve(): void {
+  if (!mainLogBudgetDateKey) {
+    mainForeignReserve = {};
+    return;
+  }
+  const foreign: Record<string, number> = {};
+  for (const [key, bytes] of Object.entries(mainLogReservedMapByDate())) {
+    if (key !== mainLogBudgetDateKey) foreign[key] = bytes;
+  }
+  mainForeignReserve = foreign;
+}
+
 function publishActiveMainLogReservation(): boolean {
   if (!mainSlot.dir || !mainLogReserveFileName || !mainLogBudgetDateKey) return true;
   const pending = Math.max(0, mainLogBudgetBytes - mainLogBudgetDiskBytes) + mainLogAdmitReserveBytes;
-  const map: Record<string, number> = {};
-  for (const [key, bytes] of Object.entries(mainLogReservedMapByDate())) {
-    if (key !== mainLogBudgetDateKey) map[key] = bytes;
-  }
+  const map: Record<string, number> = { ...mainForeignReserve };
   if (pending > 0) map[mainLogBudgetDateKey] = pending;
   else delete map[mainLogBudgetDateKey];
   return publishMainLogReservation(map);
@@ -1269,12 +1297,16 @@ function syncMainLogDayBudget(dateKey: string): void {
   const disk = mainLogDayDiskBytes(dateKey, mainSlot.dateKey === dateKey ? mainSlot.stream : null);
   mainLogBudgetDiskBytes = disk;
   mainLogBudgetBytes = disk + mainLogDayReservedBytes(dateKey);
+  refreshForeignMainLogReserve();
   publishMainLogReservation();
 }
 
 function recomputeMainLogDayBudget(dateKey: string, stream?: fs.WriteStream | null): void {
   if (dateKey !== mainLogBudgetDateKey) {
-    publishActiveMainLogReservation();
+    if (mainLogBudgetDateKey) {
+      refreshForeignMainLogReserve();
+      publishActiveMainLogReservation();
+    }
     return;
   }
   const disk = mainLogDayDiskBytes(dateKey, stream);
