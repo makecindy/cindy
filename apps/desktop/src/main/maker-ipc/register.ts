@@ -28289,6 +28289,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   };
 
+  let shadowedReceiptReadWarnedAt: number | undefined;
+  const reportShadowedReceiptReadFailure = (): void => {
+    const at = Date.now();
+    if (shadowedReceiptReadWarnedAt !== undefined && at >= shadowedReceiptReadWarnedAt
+      && at - shadowedReceiptReadWarnedAt < 30_000) return;
+    shadowedReceiptReadWarnedAt = at;
+    try {
+      log.warn('shadowed companion input receipt read failed', {
+        stage: 'read-delivery-receipt', code: 'RECEIPT_READ_FAILED',
+      });
+    } catch {
+      return;
+    }
+  };
+
   const isShadowedRemoteCopyRow = (
     remote: boolean,
     row: Awaited<ReturnType<typeof getInputSessionRow>> | undefined,
@@ -28594,10 +28609,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const isShadowedRemoteCopy = (): boolean => isShadowedRemoteCopyRow(deviceLinkInvoke, inputSessionRow);
       const settleShadowedRemoteInput = async () => {
-        const [receipt] = await readInputDeliveryReceipts(sid, [parsed.clientId]).catch(() => throwIpcError(
-          'INTERNAL',
-          'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input dedupe state unavailable',
-        ));
+        const [receipt] = await readInputDeliveryReceipts(sid, [parsed.clientId]).catch(() => {
+          reportShadowedReceiptReadFailure();
+          return throwIpcError(
+            'INTERNAL',
+            'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input dedupe state unavailable',
+          );
+        });
         assertCurrentInputGeneration();
         if (inputCoordinator.hasKnownClientId(sid, parsed.clientId)
           || receipt.state === 'pending' || receipt.state === 'accepted') {

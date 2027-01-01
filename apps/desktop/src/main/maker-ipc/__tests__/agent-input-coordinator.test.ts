@@ -1802,6 +1802,53 @@ describe('INPUT_ENQUEUE from another computer for a buddy that moved to its main
     });
   });
 
+  const readFailure = {
+    code: 'INTERNAL', message: 'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input dedupe state unavailable',
+  };
+  const receiptWarning = ['shadowed companion input receipt read failed', {
+    stage: 'read-delivery-receipt', code: 'RECEIPT_READ_FAILED',
+  }];
+  const privateDetail = 'canary-text canary-client canary-session /canary/path SELECT canary sk-canary';
+
+  it('records an unreadable receipt once per window without any of its details', async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let broken = true;
+    const warn = vi.fn();
+    const { h, enqueue } = oldComputer({
+      warnReceiptReadFailure: warn,
+      readDeliveryReceiptState: () => {
+        if (broken) throw new SyntaxError(privateDetail);
+        return 'accepted';
+      },
+    });
+    const attempt = () => enqueue({}, sid, makeItem('canary-client', 'canary-text', { durableDelivery: true }));
+    const warnings = async (elapsedMs: number) => {
+      now += elapsedMs;
+      await expect(attempt()).rejects.toMatchObject(readFailure);
+      return warn.mock.calls.length;
+    };
+    expect([await warnings(0), await warnings(0), await warnings(29_999), await warnings(1), await warnings(-3_600_000)])
+      .toEqual([1, 1, 1, 2, 3]);
+    expect(warn.mock.calls).toEqual([receiptWarning, receiptWarning, receiptWarning]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('canary');
+    broken = false;
+    now += 60_000;
+    await expect(attempt()).resolves.toMatchObject({ accepted: true });
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(queuedIds(h)).toEqual([]);
+    clock.mockRestore();
+  });
+
+  it('keeps the same error when the record itself cannot be written', async () => {
+    const { h, enqueue } = oldComputer({
+      warnReceiptReadFailure: () => { throw new Error('log unavailable'); },
+      readDeliveryReceiptState: () => { throw new Error(privateDetail); },
+    });
+    await expect(enqueue({}, sid, makeItem('unread', 'Hello'))).rejects.toMatchObject(readFailure);
+    expect(queuedIds(h)).toEqual([]);
+  });
+
   it('uses the refusal that already released phones stop on', () => {
     expect(remoteInputRefusal(createIpcError('PRECONDITION_FAILED', refusalText).message)).toBe('taskInactive');
   });

@@ -94,6 +94,17 @@ function createShadowedRowCheck(isCompanionShadowed: (botId: string) => boolean 
   ) as (remote: boolean, row: unknown) => boolean;
 }
 
+const receiptReportStart = source.indexOf('  let shadowedReceiptReadWarnedAt');
+if (receiptReportStart < 0) throw new Error('Receipt failure report not found');
+const compiledReceiptReport = transpileModule(
+  `${source.slice(receiptReportStart, shadowedRowStart)}\nreturn reportShadowedReceiptReadFailure;`,
+  { compilerOptions: { target: ScriptTarget.ES2022 } },
+).outputText;
+
+function createReceiptReadReport(warn: (...args: unknown[]) => void = () => undefined) {
+  return new Function('log', compiledReceiptReport)({ warn }) as () => void;
+}
+
 export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?: (id: string, atMs?: number) => void) {
   const segment = (start: string, end: string) => {
     const from = source.indexOf(start);
@@ -504,6 +515,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   wasPersisted?: (sid: string, clientId: string) => boolean;
   isCompanionShadowed?: (botId: string) => boolean;
   readDeliveryReceiptState?: (sid: string, clientId: string) => InputDeliveryReceipt['state'];
+  warnReceiptReadFailure?: (...args: unknown[]) => void;
   materializeAttachments?: (item: AgentInputQueuedMessage) => Promise<{
     item: AgentInputQueuedMessage; cleanupBeforeAcceptance?: () => Promise<void>;
   }>;
@@ -581,6 +593,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) =>
       options.materializeAttachments?.(item) ?? { item },
     isShadowedRemoteCopyRow: createShadowedRowCheck(options.isCompanionShadowed),
+    reportShadowedReceiptReadFailure: createReceiptReadReport(options.warnReceiptReadFailure),
     readInputDeliveryReceipts: async (sid: string, clientIds: string[]) => clientIds.map(clientId => ({
       clientId, state: options.readDeliveryReceiptState?.(sid, clientId) ?? 'unknown',
     })),
