@@ -69,6 +69,7 @@ type NativeRealtimeAudioModule = {
     enableStartCue?: boolean;
     voiceProcessing?: boolean;
     allowBackground?: boolean;
+    allowKeyboardBackground?: boolean;
     playbackSampleRate?: number;
     captureMuted?: boolean;
     captureRound?: number;
@@ -208,7 +209,7 @@ export async function startMobileRealtimeAudio(
     bufferSize?: number;
     signal?: AbortSignal;
     enableStartCue?: boolean;
-    allowBackground?: boolean;
+    allowKeyboardBackground?: boolean;
   },
 ): Promise<(stoppedAt?: number) => Promise<void>> {
   if (isE2eMockRealtimeAudioEnabled()) {
@@ -237,7 +238,7 @@ async function startCustomNativeRealtimeAudio(
     bufferSize?: number;
     signal?: AbortSignal;
     enableStartCue?: boolean;
-    allowBackground?: boolean;
+    allowKeyboardBackground?: boolean;
   },
 ): Promise<(stoppedAt?: number) => Promise<void>> {
   if (options.signal?.aborted) {
@@ -434,7 +435,7 @@ async function startCustomNativeRealtimeAudio(
             bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
             captureId: activeCaptureId,
             ...(enableStartCue ? { enableStartCue } : {}),
-            ...(options.allowBackground ? { allowBackground: true } : {}),
+            ...(options.allowKeyboardBackground ? { allowKeyboardBackground: true } : {}),
           });
           if (stoppingRequested) return;
           readStartCueRoute(restarted);
@@ -481,7 +482,7 @@ async function startCustomNativeRealtimeAudio(
       bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
       captureId: activeCaptureId,
       ...(enableStartCue ? { enableStartCue } : {}),
-      ...(options.allowBackground ? { allowBackground: true } : {}),
+      ...(options.allowKeyboardBackground ? { allowKeyboardBackground: true } : {}),
     });
     if (stoppingRequested || options.signal?.aborted) {
       await stopCapture(undefined, false).catch(() => undefined);

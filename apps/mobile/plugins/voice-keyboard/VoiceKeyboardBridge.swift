@@ -38,7 +38,7 @@ final class VoiceKeyboardBridge: ObservableObject {
   private var activeCommandId: String?
   private var pendingTranslationCharCount: Int?
   private var lastAppliedCommandId: String?
-  private var lastUndoEntry: (insertedLength: Int, previousText: String)?
+  private var lastUndoEntry: (insertedText: String, previousText: String)?
   private var elapsedTimer: Timer?
   private var pollTimer: Timer?
   private var noticeTimer: Timer?
@@ -218,6 +218,7 @@ final class VoiceKeyboardBridge: ObservableObject {
     stopElapsedTimer()
     let commandId = activeCommandId
     activeCommandId = nil
+    pendingTranslationCharCount = nil
     isRecording = false
     isProcessing = false
     tapMode = false
@@ -267,11 +268,21 @@ final class VoiceKeyboardBridge: ObservableObject {
     )
   }
 
+  func validateUndoContext(contextBefore: String) {
+    guard let entry = lastUndoEntry else { return }
+    if !contextBefore.hasSuffix(entry.insertedText) {
+      lastUndoEntry = nil
+      canUndo = false
+    }
+  }
+
   func undoLastInsertion() {
     guard let entry = lastUndoEntry else { return }
-    onReplaceBeforeCursor?(entry.insertedLength, entry.previousText)
+    let currentBefore = onReadContextBefore?(entry.insertedText.count) ?? ""
     lastUndoEntry = nil
     canUndo = false
+    guard currentBefore == entry.insertedText else { return }
+    onReplaceBeforeCursor?(entry.insertedText.count, entry.previousText)
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
   }
 
@@ -292,10 +303,10 @@ final class VoiceKeyboardBridge: ObservableObject {
           if let replaceCount = pendingTranslationCharCount {
             let previous = onReadContextBefore?(replaceCount) ?? ""
             onReplaceBeforeCursor?(replaceCount, text)
-            lastUndoEntry = (insertedLength: text.count, previousText: previous)
+            lastUndoEntry = (insertedText: text, previousText: previous)
           } else {
             onInsertText?(text)
-            lastUndoEntry = (insertedLength: text.count, previousText: "")
+            lastUndoEntry = (insertedText: text, previousText: "")
           }
           canUndo = true
           UINotificationFeedbackGenerator().notificationOccurred(.success)

@@ -387,4 +387,114 @@ describe('VoiceKeyboardRunner', () => {
     expect(captureEvents).toEqual([true, false]);
     expect(states.at(-1)?.phase).toBe('idle');
   });
+
+  it('cancels the session handle when onError fires during an active capture', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    let onErrorCb: ((message: string) => void) | undefined;
+    const cancelSpy = vi.fn(async () => undefined);
+    const fakeSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => ''),
+      cancel: cancelSpy,
+      currentDraft: vi.fn(() => ''),
+    };
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: (options) => {
+        onErrorCb = options.onError;
+        return fakeSession;
+      },
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-err',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    onErrorCb?.('ASR connection failed');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(captureEvents).toEqual([true, false]);
+    expect(states.at(-1)?.phase).toBe('error');
+    expect(states.at(-1)?.errorMessage).toBe('ASR connection failed');
+  });
+
+  it('ignores stale stop completions after cancel and a new utterance start', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    let resolveSlowStop!: (text: string) => void;
+    const firstCancelSpy = vi.fn(async () => undefined);
+    const firstSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(() => new Promise<string>((resolve) => {
+        resolveSlowStop = resolve;
+      })),
+      cancel: firstCancelSpy,
+      currentDraft: vi.fn(() => ''),
+    };
+    const secondSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => 'Second utterance'),
+      cancel: vi.fn(async () => undefined),
+      currentDraft: vi.fn(() => ''),
+    };
+    const sessions = [firstSession, secondSession];
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: () => sessions.shift()!,
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-slow',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    const slowStopPromise = runner.handleCommand({
+      id: 'utt-slow',
+      action: 'stop',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_001_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-slow',
+      action: 'cancel',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_002_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-next',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_003_000,
+    });
+
+    resolveSlowStop('Stale first utterance');
+    await slowStopPromise;
+
+    expect(firstCancelSpy).toHaveBeenCalledTimes(1);
+    expect(captureEvents).toEqual([true, false, true]);
+    expect(states.some((s) => s.commandId === 'utt-slow' && s.phase === 'committed')).toBe(false);
+    expect(states.at(-1)?.commandId).toBe('utt-next');
+    expect(states.at(-1)?.phase).toBe('listening');
+  });
 });

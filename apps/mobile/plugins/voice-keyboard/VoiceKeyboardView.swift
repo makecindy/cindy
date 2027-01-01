@@ -42,6 +42,7 @@ struct VoiceKeyboardView: View {
   @State private var arcGestureMode: ArcGestureMode = .none
   @State private var repeatDeleteTimer: Timer?
   @GestureState private var isArcDragging = false
+  @GestureState private var isBackspacePressed = false
 
   private var palette: VoiceKeyboardPalette {
     VoiceKeyboardPalette(dark: colorScheme == .dark)
@@ -502,6 +503,11 @@ struct VoiceKeyboardView: View {
     .accessibilityLabel(accessibilityLabel)
   }
 
+  private func stopRepeatDelete() {
+    repeatDeleteTimer?.invalidate()
+    repeatDeleteTimer = nil
+  }
+
   private var backspaceButton: some View {
     Image(systemName: "delete.left")
       .font(.system(size: 16, weight: .medium))
@@ -511,6 +517,9 @@ struct VoiceKeyboardView: View {
       .contentShape(Circle())
       .gesture(
         DragGesture(minimumDistance: 0)
+          .updating($isBackspacePressed) { _, state, _ in
+            state = true
+          }
           .onChanged { _ in
             guard repeatDeleteTimer == nil else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -522,10 +531,17 @@ struct VoiceKeyboardView: View {
             }
           }
           .onEnded { _ in
-            repeatDeleteTimer?.invalidate()
-            repeatDeleteTimer = nil
+            stopRepeatDelete()
           }
       )
+      .onChange(of: isBackspacePressed) { _, pressed in
+        if !pressed {
+          stopRepeatDelete()
+        }
+      }
+      .onDisappear {
+        stopRepeatDelete()
+      }
       .accessibilityLabel("Delete")
   }
 

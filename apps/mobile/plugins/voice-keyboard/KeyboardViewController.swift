@@ -48,7 +48,7 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
-    if bridge.isRecording {
+    if bridge.isExpanded {
       bridge.cancelVoiceCapture()
     }
     bridge.stopObserving()
@@ -66,6 +66,7 @@ final class KeyboardViewController: UIInputViewController {
     }
     let before = textDocumentProxy.documentContextBeforeInput ?? ""
     bridge.hasTextToTranslate = !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    bridge.validateUndoContext(contextBefore: before)
   }
 
   private func configureBridgeCallbacks() {
