@@ -7,7 +7,13 @@ import {
   setActiveLedgerCurrency,
 } from '../ledgerCurrency';
 import type { ModelUsageDeltaEntry } from '../modelUsageDelta';
-import { buildClaudeTurnUsageDetails, hasNonStandardObservedSegment, resolveClaudeTurnCostSinks } from '../turnCostCalculator';
+import {
+  buildClaudeTurnUsageDetails,
+  claudeModelBilling,
+  estimateClaudeSubscriptionTurnValue,
+  hasNonStandardObservedSegment,
+  resolveClaudeTurnCostSinks,
+} from '../turnCostCalculator';
 import type {
   ModelPriceQuote,
   ModelPricingCatalog,
@@ -595,6 +601,69 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
       outputTokens: 20,
       cacheReadTokens: 0,
       cacheCreateTokens: 0,
+    });
+  });
+  it('uses retained pricingModel for subscription value estimates and direct subscription routing', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta({ model: 'auto', inputTokensDelta: 100_000 })],
+      null,
+      {
+        providerId: 'anthropic',
+        billingRoute: 'subscription',
+        region: 'global',
+        selectedModel: 'auto',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'claude-opus-5-5',
+        inputTokens: 100_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+    const estimate = estimateClaudeSubscriptionTurnValue(result.perModel, {
+      anthropic: {
+        'claude-opus-5-5': {
+          ...quote('claude-opus-5-5', 4, 20),
+          providerId: 'anthropic',
+          source: 'subscription-reference',
+          approximate: true,
+        },
+      },
+    });
+    const directBridgeResult = resolveClaudeTurnCostSinks(
+      [delta({ model: 'auto', inputTokensDelta: 100_000 })],
+      null,
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'chatgpt/gpt-5',
+        inputTokens: 100_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(estimate).toMatchObject({ amount: 0.4, currency: 'USD', kind: 'value-estimate' });
+    expect(directBridgeResult.perModel[0]).toMatchObject({
+      model: 'auto',
+      pricingModel: 'chatgpt/gpt-5',
+      source: 'subscription',
+    });
+    expect(claudeModelBilling(directBridgeResult.perModel[0]!)).toEqual({
+      providerId: 'openai',
+      billingSource: 'subscription',
     });
   });
 });

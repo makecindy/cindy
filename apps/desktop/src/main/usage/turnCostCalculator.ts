@@ -607,7 +607,8 @@ export function resolveTurnCost(args: {
 
   if (
     context.billingRoute === 'subscription' ||
-    (context.billingRoute !== 'provider-api' && isSubscriptionDirectRoute(model))
+    (context.billingRoute !== 'provider-api' &&
+      (isSubscriptionDirectRoute(model) || isSubscriptionDirectRoute(pricingModel)))
   ) {
     return { model, money: null, source: 'subscription' };
   }
@@ -1023,8 +1024,9 @@ export function estimateClaudeSubscriptionTurnValue(
 ): RegionalMoney | null {
   const values: RegionalMoney[] = [];
   for (const item of perModel) {
-    if (!isAnthropicModel(item.model) || item.money?.amount) continue;
-    const quote = getModelPriceQuote(pricing, 'anthropic', item.model, 'claude-code');
+    const pricingModel = item.pricingModel ?? item.model;
+    if (!isAnthropicModel(pricingModel) || item.money?.amount) continue;
+    const quote = getModelPriceQuote(pricing, 'anthropic', pricingModel, 'claude-code');
     if (!quote) continue;
     const segments = item.segments ?? [];
     const observed = sumTurnUsageSegments(segments);
@@ -1049,7 +1051,8 @@ export function claudeModelBilling(item: ResolvedModelCost, billing?: UsageBilli
   const billingSource = item.source === 'gateway' ? 'cindy-ai' : item.source === 'subscription'
     ? 'subscription' : billing?.billingSource;
   if (billingSource === 'subscription') {
-    const bridge = item.model.startsWith('chatgpt/') ? 'openai' : isExclusiveXaiModelId(item.model) ? 'xai' : undefined;
+    const effectiveModel = item.pricingModel ?? item.model;
+    const bridge = effectiveModel.startsWith('chatgpt/') ? 'openai' : isExclusiveXaiModelId(effectiveModel) ? 'xai' : undefined;
     if (bridge && billing?.providerId !== bridge && item.source === 'subscription') {
       return { providerId: bridge, billingSource };
     }

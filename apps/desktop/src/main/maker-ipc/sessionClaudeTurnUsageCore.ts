@@ -357,10 +357,11 @@ export function recordSessionClaudeTurnUsage(
         }
         for (const m of perModel) {
           const isSubscriptionValueRow = m.source === 'subscription';
+          const pricingModel = m.pricingModel ?? m.model;
           const subscriptionQuote = isSubscriptionValueRow
             ? ((sessionProviderForBilling
-                ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, m.model, pricing, undefined, undefined, 'claude-code')
-                : undefined) ?? getSubscriptionValuePriceFor('claude-code', m.model, pricing))
+                ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, pricingModel, pricing, undefined, undefined, 'claude-code')
+                : undefined) ?? getSubscriptionValuePriceFor('claude-code', pricingModel, pricing))
             : undefined;
           const hasNonStandardObservedSegmentForTurn = hasNonStandardObservedSegment(
             claudeUsageSegments,
@@ -422,12 +423,12 @@ export function recordSessionClaudeTurnUsage(
             m.source !== 'gateway' &&
             (isSubscriptionValueRow || (billingRoute === 'provider-api' && sessionProviderForBilling && sessionProviderForBilling !== 'xd'))
           ) {
-            const directBridge = isSubscriptionValueRow && !turnContext.isUserProviderRoute && isSubscriptionDirectRoute(m.model);
+            const directBridge = isSubscriptionValueRow && !turnContext.isUserProviderRoute && isSubscriptionDirectRoute(pricingModel);
             recordSubscriptionCapacityTurn({
               sessionId: session.id,
               agentKind: 'claude-code',
               providerId: directBridge ? null : (sessionProviderForBilling ?? 'anthropic'),
-              model: m.model,
+              model: pricingModel,
               billingRoute: isSubscriptionValueRow ? 'subscription' : 'provider-api',
               money: m.money,
               tokens: m.deltas,
