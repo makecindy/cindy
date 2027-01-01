@@ -18,6 +18,7 @@ import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
+import { recordManagedCutoverRestart } from './agent/cutoverRestartDiagnosticCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
 import { createCloudGuestBinding } from './cloud-guest-binding.js';
@@ -900,7 +901,14 @@ const isHostProfileHeldSync = (): boolean =>
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
   process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release, unattended ? serviceLease : undefined).catch((error: unknown) => {
     const exitCode = managedCutoverExitCode(managedPhase, error);
-    if (exitCode !== undefined) process.exit(exitCode);
+    if (exitCode !== undefined) {
+      if (exitCode === 75) {
+        try {
+          recordManagedCutoverRestart(resolveHostAppDataDir(), resolveHostRegion(), profileDir, managedPhase, error);
+        } catch {}
+      }
+      process.exit(exitCode);
+    }
     throw error;
   });
 const runtimeAdmission = profileOccupancy.runtimeAdmission;
