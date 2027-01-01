@@ -26,6 +26,7 @@ import {
 import { loggedOutAccountKeySet } from '../authAccountLogoutPolicy';
 import { reconcileSavedAccountMetadata } from '../authAccountMetadata';
 import { isDefinitiveRefreshError } from '../authRefreshError';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import {
   awaitWithStartupTimeout,
   resolveColdStartTimeoutRecovery,
@@ -357,6 +358,7 @@ function setup(random = 0, useRealSnapshots = false) {
       saved.session = { version: 1, realm, refreshToken };
     },
     accessTokenRefreshDelayMs,
+    scheduleUnrefTimeout,
     AuthRefreshBackoff: class extends AuthRefreshBackoff {
       constructor() {
         super(

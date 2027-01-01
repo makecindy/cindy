@@ -14,7 +14,7 @@ import {
 } from '@cindy/device-link';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import { CLAUDE_QUOTA_STATE_READ } from '../../desktop/src/shared/claudeQuotaState.ts';
-import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../desktop/src/shared/controlledModelCatalog.ts';
+import { CONTROLLED_MODEL_CATALOG_CHANGED, CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../desktop/src/shared/controlledModelCatalog.ts';
 import {
   GHOST_COMPOSER_LIST_CHANNEL,
   projectGhostComposerEntries,
@@ -155,9 +155,14 @@ const answerCalls = [];
 const consumedResets = [];
 const catalogInvokes = [];
 let modelSourceRevoked = false;
+const sharedReads = [];
+const sharedRetries = [];
+let sharedListStatus = 'complete';
+let announceSharedChange;
 let relay;
 let host;
 let controller;
+let peerMac;
 const pushes = [];
 
 const sampleGhost = {
@@ -179,7 +184,7 @@ const sampleGhost = {
 const sampleProjectDir = path.join(root, 'project-alpha');
 
 before(async () => {
-  relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
+  relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop', 'peer-mac'] });
   const hub = createEventHub();
   host = createHostDeviceLink({
     profileDir: root,
@@ -284,13 +289,20 @@ before(async () => {
           : runPluginEngineAccountCommand(command),
     },
     modelCatalog: {
-      assertReceivedShareNotRemoved(shareId) {
-        if (shareId === 'removed') throw new Error('[REMOTE_AGENT_SHARE_REMOVED] this share was removed');
+      sharedLocations: async () => ({
+        status: sharedListStatus, locations: [{ agentDeviceId: 'share:team', name: 'Anthropic · Teammate' }],
+      }),
+      onSharedLocationsChanged(listener) {
+        announceSharedChange = listener;
+        return () => { announceSharedChange = undefined; };
       },
-      invoke: async (deviceId, channel, invokeArgs) => {
-        catalogInvokes.push({ deviceId, channel, invokeArgs });
-        if (modelSourceRevoked) return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
-        return { ok: true, result: [{ id: 'xd', name: 'Cindy AI', models: {} }] };
+      readShared: async (agentDeviceId, channel, invokeArgs) => {
+        sharedReads.push({ agentDeviceId, channel, invokeArgs });
+        return { ok: true, result: { providers: [{ id: 'anthropic', name: 'Anthropic', connected: true }] } };
+      },
+      retryShared: async agentDeviceId => { sharedRetries.push(agentDeviceId); },
+      assertSharedNotRemoved(shareId) {
+        if (shareId === 'removed') throw new Error('[REMOTE_AGENT_SHARE_REMOVED] this share was removed');
       },
     },
     composerPlugins: {
@@ -311,6 +323,23 @@ before(async () => {
   });
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
+
+  peerMac = new DeviceLinkClient({
+    getWsUrl: () => relay.url,
+    getToken: async () => 'synthetic-peer-mac',
+    getHello: () => ({ deviceName: 'Peer Mac', platform: 'darwin', appVersion: 'test', remoteControlEnabled: true }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  peerMac.onFrame(frame => {
+    if (frame.kind === 'link-open') peerMac.sendLinkAccept('host', frame.id, { appVersion: 'test', allowlistHash: 'test', capabilities: [] });
+    if (frame.kind !== 'invoke') return;
+    catalogInvokes.push({ deviceId: 'peer-mac', channel: frame.payload.channel, invokeArgs: frame.payload.args });
+    peerMac.sendInvokeResult('host', frame.id, modelSourceRevoked
+      ? { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } }
+      : { ok: true, result: [{ id: 'xd', name: 'Cindy AI', models: {} }] });
+  });
+  peerMac.start();
+  await waitFor(() => peerMac.getStatus() === 'online');
 
   controller = new DeviceLinkClient({
     getWsUrl: () => relay.url,
@@ -339,6 +368,7 @@ after(async () => {
   unbindNativeProviderAuth('anthropic');
   await resetHostModelFavoritesForTest().catch(() => {});
   controller?.stop();
+  peerMac?.stop();
   await host?.stop();
   await relay?.close();
   clearCurrentDbClient(dbClient);
@@ -690,7 +720,7 @@ test('the owner\'s phone changes accounts through the same commands as the windo
     const guests = registerHostUsageAndPluginChannels({
       registry: { register: (channel, handler) => { handlers.set(channel, handler); } },
       current: () => true, assertCurrent() {}, refuseWhileHeld() {}, isProfileHeld: () => false, isControllerAuthorized: () => true,
-      emitScoped() {}, setRemoteSubscriptionUsageReaders() {}, defaultCatalogLocations: async () => ({ status: 'complete', locations: [] }), defaultCatalogInvoke: async () => ({}),
+      emitScoped() {}, setRemoteSubscriptionUsageReaders() {}, computerLocations: async () => ({ status: 'complete', locations: [] }), readComputer: async () => ({}),
     });
     try {
       for (const caller of [{ controllerDeviceId: 'guest', sharedTask: {} }, { controllerDeviceId: providerShareGuestPeer('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'peer') }]) {
@@ -707,16 +737,47 @@ test('the owner\'s phone changes accounts through the same commands as the windo
   }
 });
 
+test('the picker is offered this account\'s computers together with received shares, and each is read from its own side', async () => {
+  const catalog = request => controller.invoke('host', { channel: CONTROLLED_MODEL_CATALOG_CHANNEL, args: [request] });
+  const offered = [{ agentDeviceId: 'peer-mac', name: 'Peer Mac' }, { agentDeviceId: 'share:team', name: 'Anthropic · Teammate' }];
+  assert.deepEqual(await catalog({ op: 'locations' }), { ok: true, result: { status: 'complete', locations: offered } });
+  sharedListStatus = 'degraded';
+  assert.deepEqual(await catalog({ op: 'locations' }), { ok: true, result: { status: 'degraded', locations: offered } });
+  sharedListStatus = 'complete';
+
+  const asked = catalogInvokes.length;
+  const shared = await catalog({ op: 'read', agentDeviceId: 'share:team', channel: 'maker:provider:list', args: [] });
+  assert.equal(shared.ok, true, JSON.stringify(shared));
+  assert.equal(shared.result.providers[0].id, 'anthropic');
+  assert.deepEqual(sharedReads, [{ agentDeviceId: 'share:team', channel: 'maker:provider:list', invokeArgs: [] }]);
+  assert.equal(catalogInvokes.length, asked);
+
+  assert.deepEqual(await catalog({ op: 'retry-share-directory', agentDeviceId: 'share:team' }), { ok: true, result: { ok: true } });
+  assert.deepEqual(sharedRetries, ['share:team']);
+
+  pushes.length = 0;
+  announceSharedChange();
+  await waitFor(() => pushes.some(push => push.channel === CONTROLLED_MODEL_CATALOG_CHANGED));
+});
+
+test('a connection that ends stops listening for share changes', () => {
+  const listening = new Set();
+  const unused = async () => assert.fail('nothing is read');
+  const channels = registerHostUsageAndPluginChannels({
+    registry: { register() {} }, current: () => true, assertCurrent() {}, refuseWhileHeld() {}, isProfileHeld: () => false,
+    isControllerAuthorized: () => true, emitScoped() {}, setRemoteSubscriptionUsageReaders() {}, computerLocations: unused, readComputer: unused,
+    modelCatalog: {
+      sharedLocations: unused, readShared: unused, retryShared: unused, assertSharedNotRemoved() {},
+      onSharedLocationsChanged(listener) { listening.add(listener); return () => { listening.delete(listener); }; },
+    },
+  });
+  assert.equal(listening.size, 1);
+  channels.dispose();
+  assert.equal(listening.size, 0);
+});
+
 test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end', async () => {
-  const locations = await controller.invoke('host', {
-    channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
-    args: [{ op: 'locations' }],
-  });
-  assert.equal(locations.ok, true, JSON.stringify(locations));
-  assert.deepEqual(locations.result, {
-    status: 'complete',
-    locations: [{ agentDeviceId: 'peer-mac', name: 'Peer Mac' }],
-  });
+  catalogInvokes.length = 0;
 
   const catalog = await controller.invoke('host', {
     channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
@@ -724,7 +785,7 @@ test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end'
   });
   assert.equal(catalog.ok, true, JSON.stringify(catalog));
   assert.equal(catalog.result[0].id, 'xd');
-  assert.equal(catalogInvokes.length, 1);
+  assert.deepEqual(catalogInvokes, [{ deviceId: 'peer-mac', channel: 'maker:provider:list', invokeArgs: [] }]);
   const removedShare = await controller.invoke('host', {
     channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
     args: [{ op: 'read', agentDeviceId: 'share:removed', channel: 'maker:provider:list', args: [] }],

@@ -346,8 +346,10 @@ describe('Host main.ts wiring', () => {
     assert.ok(prepare.includes("errors.push(...settled.filter(result=>result.status==='rejected').map(result=>result.reason));"));
     const dispose = call(stopBoundary, 'dispose:async()=>{');
     const reap = dispose.indexOf('reapCodexToolTreesSync();');
-    const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerGroupCutover.close]){try{awaitclose();}');
+    const writers = dispose.indexOf('constexitWritesFinished=hostExitWrites.close(remoteDesktopCloseLimitMsForStop(owner));');
+    const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerGroupCutover.close,exitWritesFinished]){try{awaitclose();}');
     assert.ok(reap > 0 && closing > reap, 'the account runtime stops first, then the process-wide owners, all before the sign-out is committed');
+    assert.ok(writers > reap && writers < closing, 'a clean exit waits for everything that still writes to the profile');
     assert.equal(stopBoundary.split('disposeOwnerRuntime').length - 1, 1);
     const shutdownBoundary = call(shutdown, 'runOwnerBoundary(');
     assert.ok(shutdownBoundary.startsWith('runOwnerBoundary(boundary,{beforeDispose:async()=>{'));
@@ -462,6 +464,11 @@ describe('Host main.ts wiring', () => {
     const tailer = "setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');";
     assert.ok(bootstrap.includes(tailer));
     assert.ok(main.indexOf(tailer) > main.indexOf("initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });"));
+  });
+
+  it('hands the received shares to the device link, which offers them in the model picker', () => {
+    const link = call(read(path.join(hostSrc, 'main.ts')), 'createHostDeviceLink(');
+    assert.match(link, /,modelCatalog:sharedModelSource\.modelCatalog,/);
   });
 
   it('gives the input queue the gateway key rejection entry', () => {

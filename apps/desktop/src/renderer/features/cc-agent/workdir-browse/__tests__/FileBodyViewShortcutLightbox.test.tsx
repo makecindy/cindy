@@ -830,4 +830,19 @@ describe('markdown table pending edits in FileBodyView', () => {
     await act(async () => {});
     expect(handleRef.current?.isDirty()).toBe(false);
   });
+
+  it('keeps doc search bar on composing Escape, then closes after composition ends', async () => {
+    await i18n.changeLanguage('en');
+    const { view } = setupMarkdownFileBody('# Doc\n\napple banana\n');
+    await act(async () => { expect(dispatchForwardedAppShortcut('find-in-page')).toBe(true); await Promise.resolve(); });
+    const input = view.container.querySelector<HTMLInputElement>('[data-doc-search-bar] input')!;
+    const onWindowKeyDown = vi.fn(); window.addEventListener('keydown', onWindowKeyDown);
+    fireEvent.change(input, { target: { value: 'apple' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    window.removeEventListener('keydown', onWindowKeyDown);
+    expect(onWindowKeyDown).not.toHaveBeenCalled();
+    expect.soft(view.container.querySelector('[data-doc-search-bar] input')).toBe(input); expect.soft(input.value).toBe('apple');
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(view.container.querySelector('[data-doc-search-bar]')).toBeNull();
+  });
 });

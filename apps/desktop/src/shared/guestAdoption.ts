@@ -14,6 +14,7 @@ export type GuestAdoptionCounts = Record<GuestAdoptionItem, number>;
 
 export interface GuestAdoptionOffer {
   counts: GuestAdoptionCounts;
+  reselection?: { reason: 'unmigrated-checkout'; selection: GuestAdoptionSelection };
 }
 
 export type GuestAdoptionDecision =
@@ -92,6 +93,11 @@ export function parseGuestAdoptionOffer(value: unknown): GuestAdoptionOffer | nu
     const count = value.counts[item];
     if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) return null;
     counts[item] = count;
+  }
+  const reselection = value.reselection;
+  if (isRecord(reselection) && reselection.reason === 'unmigrated-checkout') {
+    const selection = parseGuestAdoptionSelection(reselection.selection);
+    if (selection) return { counts, reselection: { reason: reselection.reason, selection } };
   }
   return { counts };
 }

@@ -29,6 +29,7 @@ import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE } from '../../shared/inputError.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
+import { isWorkingDirectoryNotReadyError } from './workingDirectoryPreflight.js';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from '@cindy/maker-core';
 import {
   projectAutoReviewUserReferences,
@@ -1549,6 +1550,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           } : undefined,
         );
       } catch (error) {
+        if (isWorkingDirectoryNotReadyError(error)) {
+          return toCompatibleMakerSendResult(
+            createHostSendFailure(
+              'WORKDIR_MISSING',
+              `working directory is missing for session ${sessionId}`,
+            ),
+          );
+        }
         if (!isCredentialModeSwitchBusyError(error)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('CREDENTIAL_SWITCH_BUSY', error.message, {
           busySessionIds: error.sessionIds,

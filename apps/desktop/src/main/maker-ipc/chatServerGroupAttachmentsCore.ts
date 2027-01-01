@@ -13,7 +13,9 @@ import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { isPathWithin } from '../cindy-media/taskImageMarkdown.js';
 import { toolResultImageUrls } from '../companion-cloud/replyArtifacts.js';
 import { getCurrentDbClientSnapshot, type getDbClient } from '../localDb/client/current.js';
-import { messages, sessions } from '../localDb/schema.js';
+import type { GroupToolOutcome } from '@cindy/mcps';
+import type { GroupChatToolCallbackDeps } from '../mcp-integrations/groupChatToolCallbacks.js';
+import { botSessionLinks, messages, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
 import { fileRefusedHere } from './chatServerErrors.js';
 import { CHAT_MEDIA_MAX_BYTES, type ChatUploadAttachment } from './chatServerMediaCore.js';
 import {
@@ -939,12 +941,49 @@ export async function prepareExplicitGroupAttachments(
   };
 }
 
+export function directAttachmentTargetResolver(deps: GroupChatToolCallbackDeps) {
+  return (sessionId: string, groupId?: string, targetMessageId?: string) =>
+    deps.withAccountDataAccess(sessionId, async assertCurrent => {
+      const service = deps.getService();
+      if (!service?.resolveDirectAttachmentTarget) return undefined;
+      const db = getCurrentDbClientSnapshot()?.client;
+      const guards: Array<() => void> = [];
+      const sessionGroup = async (id: string) => {
+        const [link] = db ? await db.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
+          .from(botSessionLinks).where(eq(botSessionLinks.sessionId, id)).limit(1) : [];
+        if (link?.role === 'group') {
+          const grant = await deps.authorizeGroupLane?.(id, link.botId);
+          if (!grant) throw new GroupAttachmentError('PERMISSION_DENIED', '群聊访问校验未通过。');
+          grant.assertCurrent();
+          guards.push(() => grant.assertCurrent());
+          if (grant.sourceGroup?.groupId) return grant.sourceGroup.groupId;
+        }
+        return deps.readLiveGroupSource?.(id)?.groupId ?? service.defaultGroupForSession(id);
+      };
+      let defaultGroupId = await sessionGroup(sessionId);
+      if (db) {
+        const [lead] = await db.drizzle.select({ leadSessionId: orcaTeams.leadSessionId })
+          .from(orcaWorkers).innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+          .where(and(eq(orcaWorkers.sessionId, sessionId), eq(orcaTeams.status, 'active'))).limit(1);
+        if (lead?.leadSessionId) {
+          const leadGroup = await sessionGroup(lead.leadSessionId);
+          defaultGroupId ??= leadGroup;
+        }
+      }
+      await assertCurrent();
+      const result = await service.resolveDirectAttachmentTarget({ groupId, defaultGroupId, targetMessageId });
+      await assertCurrent();
+      for (const check of guards) check();
+      return result;
+    });
+}
+
 export async function summarizeDirectGroupAttachments(
   sessionId: string,
   thread: boolean,
   args: Record<string, unknown>,
   deps: GroupAttachmentResolverDeps & {
-    resolveGroupName?: (sessionId: string, groupSelector?: string) => Promise<string | undefined>;
+    resolveTarget?: (sessionId: string, groupSelector?: string, targetMessageId?: string) => Promise<GroupToolOutcome | undefined>;
   },
 ): Promise<{ ok: true; summary: AttachmentSummary } | { ok: false; errorCode: string; message?: string }> {
   const raw = args.attachments;
@@ -958,17 +997,25 @@ export async function summarizeDirectGroupAttachments(
       deps,
     );
     const selector = typeof args.group_id === 'string' && args.group_id.trim() ? args.group_id.trim() : undefined;
-    const resolvedName = await deps.resolveGroupName?.(sessionId, selector).catch(() => undefined);
-    const groupName = resolvedName || selector || 'current';
     const targetMessageId = thread && typeof args.target_message_id === 'string' && args.target_message_id.trim()
       ? args.target_message_id.trim()
       : undefined;
+    const result = await deps.resolveTarget?.(sessionId, selector, targetMessageId).catch(error => {
+      if (error instanceof GroupAttachmentError) throw error;
+      return undefined;
+    });
+    if (result && !result.ok && !['SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'CHAT_ERROR', 'REQUEST_TIMEOUT', 'RATE_LIMITED', 'HOST_NOT_READY'].includes(result.errorCode)) {
+      return result;
+    }
+    const target = result?.ok ? result : undefined;
+    const groupName = typeof target?.groupName === 'string' && target.groupName.trim() || selector || 'current';
+    const title = typeof target?.threadTitle === 'string' ? target.threadTitle.trim() : '';
     return {
       ok: true,
       summary: {
         groupName,
-        isExternal: false,
-        ...(targetMessageId ? { threadTitle: targetMessageId } : {}),
+        isExternal: target?.isExternal !== false,
+        ...(targetMessageId && title && title !== targetMessageId ? { threadTitle: title } : {}),
         files: prepared.summary.files,
         totalBytes: prepared.summary.totalBytes,
       },
