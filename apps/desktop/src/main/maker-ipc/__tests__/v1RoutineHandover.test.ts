@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   withdrawn: vi.fn(() => false),
   managed: vi.fn(() => true),
   unsent: vi.fn(async () => [] as string[]),
+  sharing: vi.fn(async () => 'none' as import('../../device-link/providerShareActivityCore.js').ProviderShareActivity),
+  opened: vi.fn(() => false),
   buddies: vi.fn(async () => [] as Array<{ id: string; name: string }>),
 }));
 vi.mock('electron', () => ({ app: mocks.app, Notification: { isSupported: () => false } }));
@@ -27,9 +29,13 @@ vi.mock('../../profileHandoverLauncher.js', () => ({
   checkManagedRetirement: mocks.check, postponeManagedSwitch: mocks.postpone,
 }));
 vi.mock('../../hostHandoverSwitchCore.js', () => ({ installedHandoverSwitch: () => ({ withdrawn: mocks.withdrawn }) }));
+vi.mock('../../device-link/providerShareActivity.js', () => ({
+  readProviderShareActivity: mocks.sharing, providerShareOpenedSinceCheck: mocks.opened,
+}));
 vi.mock('../../unsentWorkQuery.js', () => ({ readUnsentWork: mocks.unsent }));
 vi.mock('../localBuddies.js', () => ({ localBuddies: mocks.buddies }));
 
+import { HOST_SWITCH_POSTPONED_TEXT } from '../../../shared/windowSlashCommands.js';
 import type { RelaunchBusyActivitySources } from '../../relaunchBusyActivity.js';
 import { duringPluginSignIn } from '../../pluginSignInActivity.js';
 import { createDesktopRoutineHandover } from '../v1RoutineHandover.js';
@@ -44,6 +50,8 @@ beforeEach(() => {
   mocks.withdrawn.mockReturnValue(false);
   mocks.managed.mockReturnValue(true);
   mocks.unsent.mockResolvedValue([]);
+  mocks.sharing.mockResolvedValue('none');
+  mocks.opened.mockReturnValue(false);
 });
 
 it.each(['signedIn', 'upgraded'] as const)('a switch turned off while Cindy is open no longer begins after %s', async event => {
@@ -99,17 +107,13 @@ it('postpones with the busy hint when a task is already running after upgrade', 
 
 async function expectPostponed(
   gate: ReturnType<typeof createDesktopRoutineHandover>,
-  reason: 'check' | 'busy' | 'unsent' = 'check',
+  reason: keyof typeof HOST_SWITCH_POSTPONED_TEXT = 'check',
 ) {
   await gate.signedIn();
   expect(mocks.postpone).toHaveBeenCalledExactlyOnceWith(reason);
   expect(mocks.notice).toHaveBeenCalledExactlyOnceWith(
     null,
-    reason === 'busy'
-      ? 'profileHandover.SWITCH_POSTPONED_BUSY'
-      : reason === 'unsent'
-        ? 'profileHandover.SWITCH_POSTPONED_UNSENT'
-        : 'profileHandover.SWITCH_POSTPONED',
+    HOST_SWITCH_POSTPONED_TEXT[reason],
   );
   expect(mocks.retire).not.toHaveBeenCalled();
   expect(mocks.app.quit).not.toHaveBeenCalled();
@@ -141,12 +145,30 @@ it('stays open during a plugin sign-in and switches once it has ended', async ()
   expect(mocks.app.quit).toHaveBeenCalledOnce();
 });
 
+it.each([['sharing', 'sharing'], ['unknown', 'check']] as const)('stays open and explains why when sharing is %s', async (sharing, reason) => {
+  mocks.sharing.mockResolvedValue(sharing);
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), reason);
+});
+
+it('stays open when sharing starts while the windows are answering', async () => {
+  mocks.unsent.mockImplementation(async () => { mocks.opened.mockReturnValue(true); return []; });
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'sharing');
+});
+
+it('says nothing about sharing once the switch was turned off meanwhile', async () => {
+  mocks.sharing.mockImplementation(async () => { mocks.withdrawn.mockReturnValue(true); return 'sharing'; });
+  await createDesktopRoutineHandover(() => null, () => idle, () => false).signedIn();
+  expect(mocks.postpone).not.toHaveBeenCalled();
+  expect(mocks.app.quit).not.toHaveBeenCalled();
+});
+
 it('leaves windows alone when no switch is about to happen', async () => {
   mocks.managed.mockReturnValue(false);
   mocks.check.mockResolvedValueOnce(undefined as never);
   mocks.retire.mockReturnValueOnce(false);
   await createDesktopRoutineHandover(() => null, () => idle, () => true).signedIn();
   expect(mocks.unsent).not.toHaveBeenCalled();
+  expect(mocks.sharing).not.toHaveBeenCalled();
   expect(mocks.postpone).not.toHaveBeenCalled();
   expect(mocks.notice).not.toHaveBeenCalled();
   expect(mocks.app.quit).not.toHaveBeenCalled();

@@ -1500,8 +1500,9 @@ export function createHostServer(input) {
       }
 
       if (request.method === 'GET' && url.pathname === '/health') {
+        const relay = deps.ownsRelayConnection?.() ? { relay: true } : {};
         if (!isWebAuthorized(request, deps)) {
-          send(response, 200, { status: 'ok', service: 'cindy-host' });
+          send(response, 200, { status: 'ok', service: 'cindy-host', ...relay });
           return;
         }
         const health = await deps.probe();
@@ -1512,7 +1513,7 @@ export function createHostServer(input) {
           : undefined;
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
-        send(response, 200, { ...health,
+        send(response, 200, { ...health, ...relay,
           ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
           ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
           ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),

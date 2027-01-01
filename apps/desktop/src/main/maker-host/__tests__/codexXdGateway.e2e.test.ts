@@ -466,7 +466,13 @@ describe('Codex Responses through a loopback XD gateway', () => {
           },
           { type: 'function_call_output', call_id: 'call_read', output: 'synthetic file contents' },
         ]);
-        const replay = requests[1]?.input as Array<Record<string, unknown>>;
+        const [instructions, ...replay] = requests[1]?.input as Array<Record<string, unknown>>;
+        expect(instructions).toEqual({
+          type: 'message',
+          role: model.startsWith('x-ai-grok/') ? 'system' : 'developer',
+          content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }],
+        });
+        expect(replay).toHaveLength(4);
         expect(replay[0]).toMatchObject({
           type: 'function_call',
           id: 'fc_exec',

@@ -316,8 +316,8 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   delegatedProviderShareLeases: 'unbound',
   invalidateProviderShareDelegation: 'unbound',
   app: 'read',
-  remoteDesktop: 'unbound',
-  requestRemoteDesktop: 'unbound',
+  remoteDesktop: 'read',
+  requestRemoteDesktop: 'refused-at-entry',
   requestAiVirtualDisplay: 'unbound',
   remoteCredentialHost: 'unbound',
   readDeviceLinkSettings: 'read',
@@ -377,6 +377,7 @@ function assertDispatchPortsClassified(ports: object): void {
 }
 import { normalizeDeviceLinkSetModelWireArgs } from '../../desktop/src/main/maker-ipc/setModelWireArgs.js';
 import { createHostShareRevocation } from './device-link/hostShareRevocationCore.js';
+import type { HostRemoteDesktop } from './device-link/remoteDesktopCore.js';
 import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
 
 type ServiceResult = { status: number; body: any };
@@ -384,6 +385,7 @@ const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
   deviceShare?: { services: DeviceShareServices; endpointDir: string };
   unattended?: boolean;
+  remoteDesktop?: Pick<HostRemoteDesktop, 'bind' | 'claimsConnection' | 'mayConnect' | 'request' | 'settingsChanged' | 'signalingLost' | 'stop'>;
   sharePeerPush?: () => SharePeerPushSource | null | undefined;
   providerDirectory?: {
     services: ProviderDirectoryServices;
@@ -2319,6 +2321,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       void work.then(() => pending.delete(work), () => pending.delete(work));
       return work;
     },
+    remoteDesktop: {
+      stop: async (peer, lockScreen, reason) => { await deps.remoteDesktop?.stop(peer, lockScreen, reason); },
+      signalingLost: () => deps.remoteDesktop?.signalingLost(),
+    },
+    requestRemoteDesktop: async (peer, value) => {
+      if (!deps.remoteDesktop) throw new Error('[NOT_SUPPORTED] requestRemoteDesktop is not available on this Host');
+      refuseWhileHeld();
+      return deps.remoteDesktop.request(peer, value);
+    },
     stopFilePeers: peer => {
       packagePeer?.stop(peer);
       taskCopyPeerAttachments?.stop(peer);
@@ -2872,6 +2883,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await prepareDeviceInfo();
     return current() && deps.canRegister() ? deps.getToken() : null;
   };
+  let announcedDesktop = false;
+  const desktopIdentityRefused = () => issue === 'device-removed' || agentNet?.identityRefused() === true;
+  const desktopOffered = () => deps.remoteDesktop !== undefined && current() && !desktopIdentityRefused()
+    && settings.readDeviceLinkSettings().remoteDesktopEnabled;
+  const announceDesktop = () => announcedDesktop = desktopOffered();
   let sharedTaskCapabilityActive = false;
   let sharedTaskHandlerToken: symbol | null = null;
   let routedClient: RoutedDeviceLinkClient | undefined;
@@ -2880,7 +2896,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     getToken: () => readRelayToken(issue),
     getHello: () => ({ platform: process.platform, deviceName: normalizeAgentNetReportedName(deviceName()),
       appVersion: deps.version, remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled,
-      remoteDesktopEnabled: false,
+      remoteDesktopEnabled: announceDesktop(),
       busy: pending.size > 0, capabilities: sharedTaskCapabilityActive ? [SHARED_TASK_CAPABILITY] : [], deviceInfo }),
     transferCodec: desktopTransferCodec,
     peerResetReadRetry: true,
@@ -3841,6 +3857,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (--window.pending === 0 && !window.peers.size) window.release();
     };
   }
+  let desktopSettings: string | undefined;
+  const syncRemoteDesktop = (value: ReturnType<typeof settings.readDeviceLinkSettings>) => {
+    if (!deps.remoteDesktop) return;
+    if (client.getStatus() === 'online' && announcedDesktop !== desktopOffered()) {
+      client.sendPresence({ remoteDesktopEnabled: announceDesktop() });
+    }
+    const next = JSON.stringify([value.remoteControlEnabled, value.remoteDesktopEnabled, value.revokedControllers,
+      value.agentNetEnabled, value.agentNetOnlyEncrypted, deps.canRegister(), desktopIdentityRefused()]);
+    if (next === desktopSettings) return;
+    desktopSettings = next;
+    deps.remoteDesktop.settingsChanged();
+  };
   let activatingControlAccount = false;
   const sync = () => {
     if (!current()) {
@@ -3888,6 +3916,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!value.remotePowerControlEnabled || !value.remoteControlEnabled || !deps.canRegister()) {
       hostWolService.cancelPendingPowerActions();
     }
+    syncRemoteDesktop(value);
     onDaemonSettingsSync?.({
       remoteControlEnabled: value.remoteControlEnabled && deps.canRegister(),
       remoteDesktopEnabled: value.remoteControlEnabled && value.remoteDesktopEnabled && deps.canRegister(),
@@ -3909,7 +3938,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         agentNet?.close();
       }
       releaseAppsInBackground();
-    } else {
+    } else if (deps.remoteDesktop?.mayConnect() !== false) {
       client.start();
       const agentNetActive = agentNet?.active() ?? false;
       if (agentNetActive !== agentNetWasActive) {
@@ -3922,6 +3951,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
   const poll = setInterval(sync, 2_000); poll.unref();
+  deps.remoteDesktop?.bind({
+    settings: () => settings.readDeviceLinkSettings(),
+    identityRefused: desktopIdentityRefused,
+    edgeConfig: () => runtime.buildRemoteDaemonEdgeConfig(true),
+    agentNetClient: () => agentNet?.currentMember() ?? null,
+    turnOff: async () => {
+      if (!settings.readDeviceLinkSettings().remoteDesktopEnabled) return;
+      refuseHostSettingWrite();
+      await settings.writeDeviceLinkSetting('remoteDesktopEnabled', false);
+      sync();
+    },
+    connect: sync,
+  });
   sync();
   function bindSharedTaskHandler(
     handler: ((peer: string, raw: unknown, assertAuthorized: () => void) => Promise<unknown>) | null,
@@ -4601,6 +4643,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       controllers: dispatch.getActiveControllers(),
       ...(agentNet ? { agentNet: { enabled: settings.readDeviceLinkSettings().agentNetEnabled === true, active: agentNet.active(),
         ...(agentNet.active() && compatibilityIssue ? { compatibilityIssue } : {}) } } : {}) }),
+    ownsRelayConnection: () => deps.canRegister()
+      && (delegatedToDaemon || client.getStatus() !== 'stopped' || deps.remoteDesktop?.claimsConnection() === true),
     dispatchDaemonBusinessInvoke: (src: string, channel: string, args: unknown[]) => {
       deps.maintenance?.assertAccepting();
       return deviceFiles.admit(src, channel, () => dispatch.dispatchDaemonBusinessInvoke(src, channel, args));
@@ -4725,14 +4769,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         }
       }
     },
-    async buildRemoteDaemonEdgeConfig() {
+    async buildRemoteDaemonEdgeConfig(desktopOnly = false) {
       const renew = daemonEdgeStatus?.issue !== 'device-removed';
       const canSync = () => current() && deps.canRegister() && (!renew || daemonEdgeStatus?.issue !== 'device-removed');
       if (!canSync()) return null;
       const reportedName = normalizeAgentNetReportedName(deviceName());
       const enrolled = await agentNet?.exportEnrolledIdentity(renew).catch(() => null);
       if (enrolled && canSync()) {
-        const fallbackToken = await deps.getToken().catch(() => null);
+        const fallbackToken = desktopOnly ? null : await deps.getToken().catch(() => null);
         if (!canSync()) return null;
         return {
           mode: 'agent-net' as const,
@@ -4752,7 +4796,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
             : {}),
         };
       }
-      const accessToken = await deps.getToken();
+      const accessToken = desktopOnly ? null : await deps.getToken();
       if (!accessToken || !canSync()) return null;
       return {
         mode: 'delegated-relay' as const,

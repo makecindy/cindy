@@ -48,6 +48,15 @@ describe('attached client data isolation source contracts', () => {
     ].join('\n'));
   });
 
+  it('leaves the remote desktop service to Host while the window is attached', () => {
+    const starts = bootstrapSrc.split('startDesktopStandby({').length - 1;
+    expect(starts).toBe(1);
+    expect(bootstrapSrc).toContain('if (!hostClientMode && app.isPackaged && !getInstanceConfig()) {\n    await consumeDesktopStop(');
+    const guardIdx = bootstrapSrc.indexOf('} else if (!hostClientMode && app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&');
+    expect(guardIdx).toBeGreaterThan(-1);
+    expect(bootstrapSrc.indexOf('startDesktopStandby({')).toBeGreaterThan(guardIdx);
+  });
+
   it('wires scoped single-instance lock, business profile reads, and hostClientMode subagent quit guards', () => {
     expect(bootstrapSrc).toContain('acquireScopedSingleInstanceLock({');
     expect(bootstrapSrc).toContain("resolveBusinessUserDataDir(app.getPath('userData'))");

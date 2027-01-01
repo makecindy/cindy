@@ -157,25 +157,35 @@ export function SettingsView() {
   return <SettingsViewContent key={`${mode}:${dataOwnerId ?? 'none'}`} />;
 }
 
-const HIDDEN_ORG_IM_CARDS = { wecom: false, dingtalk: false } as const;
-
-function orgImCardsVisible(hook: SlackHookView | undefined): { wecom: boolean; dingtalk: boolean } {
-  return { wecom: isProviderCardVisible(hook?.wecom), dingtalk: isProviderCardVisible(hook?.dingtalk) };
+interface OfficialImCardsVisible {
+  wecom: boolean;
+  dingtalk: boolean;
+  taptap: boolean;
 }
 
-function useOfficialOrgImVisible(mode: SettingsSearchContext['mode']) {
+const HIDDEN_OFFICIAL_IM_CARDS: OfficialImCardsVisible = { wecom: false, dingtalk: false, taptap: false };
+
+function officialImCardsVisible(hook: SlackHookView | undefined): OfficialImCardsVisible {
+  return {
+    wecom: isProviderCardVisible(hook?.wecom),
+    dingtalk: isProviderCardVisible(hook?.dingtalk),
+    taptap: isProviderCardVisible(hook?.taptap),
+  };
+}
+
+function useOfficialImVisible(mode: SettingsSearchContext['mode']) {
   const { api } = useSettingsTarget();
-  const [visible, setVisible] = useState<{ wecom: boolean; dingtalk: boolean }>(HIDDEN_ORG_IM_CARDS);
+  const [visible, setVisible] = useState(HIDDEN_OFFICIAL_IM_CARDS);
   useEffect(() => {
     const { hookControl } = api;
     if (mode !== 'cloud' || !hookControl) return;
     let acceptSnapshot = true;
     const unsubscribe = hookControl.onStatusChanged((hook) => {
       acceptSnapshot = false;
-      setVisible(orgImCardsVisible(hook));
+      setVisible(officialImCardsVisible(hook));
     });
     void hookControl.get().catch(() => null).then((snapshot) => {
-      if (acceptSnapshot) setVisible(orgImCardsVisible(snapshot?.hook));
+      if (acceptSnapshot) setVisible(officialImCardsVisible(snapshot?.hook));
     });
     return () => {
       acceptSnapshot = false;
@@ -240,9 +250,10 @@ function SettingsViewContent() {
   const { t } = useTranslation();
   const [searchActivation, setSearchActivation] = useState(0);
   const { mode, dataOwnerId, user } = useAuth();
-  const officialOrgImVisible = useOfficialOrgImVisible(mode);
-  const officialWecomVisible = officialOrgImVisible.wecom;
-  const officialDingtalkVisible = officialOrgImVisible.dingtalk;
+  const officialImVisible = useOfficialImVisible(mode);
+  const officialWecomVisible = officialImVisible.wecom;
+  const officialDingtalkVisible = officialImVisible.dingtalk;
+  const officialTaptapVisible = officialImVisible.taptap;
   const canAccessCloudInstances = useCloudInstanceAccess() === 'allowed';
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
@@ -563,6 +574,7 @@ function SettingsViewContent() {
     linuxTrayCardAvailable: linuxTrayCard.available,
     officialWecomVisible,
     officialDingtalkVisible,
+    officialTaptapVisible,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
     waylandGlobalShortcuts: {
@@ -591,7 +603,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, officialWecomVisible, officialDingtalkVisible, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, officialWecomVisible, officialDingtalkVisible, officialTaptapVisible, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
