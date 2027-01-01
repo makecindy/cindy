@@ -92,10 +92,10 @@ interface UsageReadFeedback {
 export const PLUGIN_USAGE_WORKER_FAILURE = Symbol('plugin usage worker failure');
 
 export interface PluginHarnessRegistry {
+  engineGeneration?(key: string): number;
   list(): PluginHarness[];
   onChange(listener: (list: PluginHarness[]) => void): () => void;
   spawn(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
-  engineGeneration?(key: string): number;
 }
 
 export interface PluginHarnessRegistryDeps {
@@ -118,7 +118,7 @@ export interface PluginHarnessRegistryDeps {
   ownerScopeKey?(): string;
   usagePersistence?: {
     read(cacheKey: string): Promise<{ value: GhostHarnessUsage; savedAt: number } | null>;
-    write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<void>;
+    write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<boolean | void>;
   };
   now?(): number;
   usageTiming?: Partial<AdaptiveQuotaRefreshTiming>;
@@ -281,23 +281,9 @@ function usageFromFlight(outcome: UsageFlightOutcome, startedAtMs: number, optio
 
 interface UsageFlightRecord {
   startedAtMs: number;
-  generation: number;
+  op: { invalidated: boolean };
   promise: Promise<UsageFlightOutcome>;
   preview: Promise<GhostHarnessUsage>;
-}
-
-function usageCacheKey(key: string, accountDir?: string, hasAccounts = false): string {
-  if (accountDir) return `${key}\0${path.resolve(accountDir)}`;
-  return hasAccounts ? `${key}\0accounts` : `${key}\0`;
-}
-
-function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
-  map.delete(key);
-  map.set(key, value);
-  if (map.size > max) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
 }
 
 function createEngineGenerationCounter(max: number) {
@@ -328,6 +314,27 @@ function createEngineGenerationCounter(max: number) {
   };
 }
 
+function usageCacheKey(key: string, accountDir?: string): string {
+  return `${key}\0${accountDir ? path.resolve(accountDir) : ''}`;
+}
+
+function ghostPluginRevision(ghost: InstalledGhost | undefined): string | undefined {
+  if (!ghost) return undefined;
+  const manifestVersion = ghost.manifest.version?.trim();
+  const packageHash = ghost.installedPackageSha256?.trim();
+  if (!manifestVersion && !packageHash) return undefined;
+  return packageHash ? `${manifestVersion ?? ''}@${packageHash}` : manifestVersion;
+}
+
+function usagePersistenceVersionToken(pluginRevision?: string, agentVersion?: string): string | undefined {
+  if (!pluginRevision && !agentVersion) return undefined;
+  return `${pluginRevision ?? ''}\u001f${agentVersion ?? ''}`;
+}
+
+function usagePersistenceCacheKey(cacheKey: string, versionToken?: string): string {
+  return versionToken ? `${cacheKey}\0v:${versionToken}` : cacheKey;
+}
+
 function harnessUsageResetTimesMs(usage: GhostHarnessUsage | null | undefined): number[] {
   if (!usage?.windows?.length) return [];
   const out: number[] = [];
@@ -343,6 +350,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   const listeners = new Set<(list: PluginHarness[]) => void>();
   let current: PluginHarness[] | null = null;
   let currentOwnerScope = '';
+  let currentPluginRevisions = new Map<string, string | undefined>();
   let fingerprint = '[]';
   const nowFn = () => (deps.now ? deps.now() : Date.now());
   const timing: AdaptiveQuotaRefreshTiming = {
@@ -352,76 +360,151 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   const manualCooldownMs = Math.min(MANUAL_QUOTA_REFRESH_COOLDOWN_MS, timing.activeThrottleMs);
   const usageCache = new Map<string, UsageCacheEntry>();
   const usageInFlight = new Map<string, UsageFlightRecord>();
-  const usageGenerations = new Map<string, number>();
-  const invalidatedUsageKeys = new Set<string>();
   const engineGenerations = createEngineGenerationCounter(MAX_USAGE_CACHE_ENTRIES);
-  const usageEngineGenerations = createEngineGenerationCounter(MAX_USAGE_CACHE_ENTRIES);
-  const evictedEngineGenerations = new Map<string, number>();
-  let evictedEngineFloor = 0;
-  const freshCacheKeyGenerations = new Map<string, number>();
+  const activeUsageOps = new Map<string, Set<{ invalidated: boolean }>>();
+  const ownerUsageKeys = new Set<string>();
+  const persistedKeysByCacheKey = new Map<string, string>();
+  const skippedHydrationKeys = new Map<string, 'pending' | 'cleared' | 'failed'>();
+  const evictedEngines = new Set<string>();
+  const freshAfterEvictKeys = new Set<string>();
+  const pendingPersistenceClears = new Map<string, Promise<void>>();
   let usageOwnerScope = deps.ownerScopeKey?.() ?? '';
 
-  const recordEvictedEngineGeneration = (key: string, generation: number): void => {
-    evictedEngineGenerations.delete(key);
-    evictedEngineGenerations.set(key, generation);
-    if (evictedEngineGenerations.size > MAX_USAGE_CACHE_ENTRIES) {
-      const oldest = evictedEngineGenerations.entries().next().value;
-      if (oldest) {
-        evictedEngineFloor = Math.max(evictedEngineFloor, oldest[1]);
-        evictedEngineGenerations.delete(oldest[0]);
+  const registerUsageOp = (cacheKey: string): { invalidated: boolean } => {
+    const op = { invalidated: false };
+    let ops = activeUsageOps.get(cacheKey);
+    if (!ops) {
+      ops = new Set();
+      activeUsageOps.set(cacheKey, ops);
+    }
+    ops.add(op);
+    return op;
+  };
+  const unregisterUsageOp = (cacheKey: string, op: { invalidated: boolean }): void => {
+    const ops = activeUsageOps.get(cacheKey);
+    if (!ops) return;
+    ops.delete(op);
+    if (ops.size === 0) activeUsageOps.delete(cacheKey);
+  };
+  const cancelActiveUsageOps = (cacheKey: string): void => {
+    const ops = activeUsageOps.get(cacheKey);
+    if (!ops) return;
+    for (const op of ops) op.invalidated = true;
+    activeUsageOps.delete(cacheKey);
+  };
+  const cancelAllActiveUsageOps = (): void => {
+    for (const ops of activeUsageOps.values()) {
+      for (const op of ops) op.invalidated = true;
+    }
+    activeUsageOps.clear();
+  };
+  const trackOwnerUsageKey = (cacheKey: string): void => {
+    ownerUsageKeys.delete(cacheKey);
+    ownerUsageKeys.add(cacheKey);
+    if (ownerUsageKeys.size > MAX_USAGE_CACHE_ENTRIES) {
+      const oldest = ownerUsageKeys.values().next().value;
+      if (oldest !== undefined) ownerUsageKeys.delete(oldest);
+    }
+  };
+  const trackPersistedUsageKey = (cacheKey: string, persistKey: string): void => {
+    persistedKeysByCacheKey.delete(cacheKey);
+    persistedKeysByCacheKey.set(cacheKey, persistKey);
+    if (persistedKeysByCacheKey.size > MAX_USAGE_CACHE_ENTRIES) {
+      const oldest = persistedKeysByCacheKey.keys().next().value;
+      if (oldest !== undefined) persistedKeysByCacheKey.delete(oldest);
+    }
+  };
+  const trackFreshAfterEvictKey = (cacheKey: string): void => {
+    freshAfterEvictKeys.delete(cacheKey);
+    freshAfterEvictKeys.add(cacheKey);
+    if (freshAfterEvictKeys.size > MAX_USAGE_CACHE_ENTRIES) {
+      const oldest = freshAfterEvictKeys.values().next().value;
+      if (oldest !== undefined) freshAfterEvictKeys.delete(oldest);
+    }
+  };
+  const resolveHarnessVersionToken = (cacheKey: string, scope: string): string | undefined => {
+    const separator = cacheKey.indexOf('\0');
+    const engineKey = separator >= 0 ? cacheKey.slice(0, separator) : cacheKey;
+    if (currentOwnerScope === scope && current !== null) {
+      const fromCurrent = current.find((item) => item.key === engineKey);
+      if (fromCurrent) {
+        return usagePersistenceVersionToken(currentPluginRevisions.get(engineKey), fromCurrent.availability.version);
       }
     }
+    const live = findLiveWithGhost(engineKey, () => true);
+    return live ? usagePersistenceVersionToken(ghostPluginRevision(live.ghost), live.harness.availability.version) : undefined;
   };
-  const canHydratePersistence = (key: string, cacheKey: string): boolean => {
-    if (invalidatedUsageKeys.has(cacheKey)) return false;
-    const evictedAt = evictedEngineGenerations.get(key) ?? evictedEngineFloor;
-    if (evictedAt > 0 && (freshCacheKeyGenerations.get(cacheKey) ?? 0) < evictedAt) return false;
-    return true;
-  };
-
-  const bumpUsageGeneration = (cacheKey: string): void => {
-    const next = (usageGenerations.get(cacheKey) ?? 0) + 1;
-    usageGenerations.delete(cacheKey);
-    usageGenerations.set(cacheKey, next);
-    if (usageGenerations.size > MAX_USAGE_CACHE_ENTRIES) {
-      const oldest = usageGenerations.keys().next().value;
-      if (oldest !== undefined) usageGenerations.delete(oldest);
+  const trimSkippedHydrationKeys = (): void => {
+    for (const [candidate, status] of skippedHydrationKeys) {
+      if (skippedHydrationKeys.size <= MAX_USAGE_CACHE_ENTRIES) break;
+      if (status === 'cleared') skippedHydrationKeys.delete(candidate);
+    }
+    const maxProtected = MAX_USAGE_CACHE_ENTRIES * 8;
+    while (skippedHydrationKeys.size > maxProtected) {
+      const oldest = skippedHydrationKeys.keys().next().value;
+      if (oldest === undefined) break;
+      skippedHydrationKeys.delete(oldest);
     }
   };
-  const invalidateUsageCacheKey = (cacheKey: string): void => {
-    bumpUsageGeneration(cacheKey);
+  const invalidateUsageCacheKey = (cacheKey: string, scope = usageOwnerScope, versionToken?: string): void => {
+    cancelActiveUsageOps(cacheKey);
     usageCache.delete(cacheKey);
     usageInFlight.delete(cacheKey);
-    invalidatedUsageKeys.delete(cacheKey);
-    invalidatedUsageKeys.add(cacheKey);
-    if (invalidatedUsageKeys.size > MAX_USAGE_CACHE_ENTRIES) {
-      const oldest = invalidatedUsageKeys.keys().next().value;
-      if (oldest !== undefined) invalidatedUsageKeys.delete(oldest);
+    ownerUsageKeys.delete(cacheKey);
+    freshAfterEvictKeys.delete(cacheKey);
+    skippedHydrationKeys.delete(cacheKey);
+    skippedHydrationKeys.set(cacheKey, deps.usagePersistence ? 'pending' : 'cleared');
+    trimSkippedHydrationKeys();
+    const knownPersistKey = persistedKeysByCacheKey.get(cacheKey);
+    persistedKeysByCacheKey.delete(cacheKey);
+    if (deps.usagePersistence) {
+      const persistence = deps.usagePersistence;
+      const resolvedToken = versionToken ?? resolveHarnessVersionToken(cacheKey, scope);
+      const keysToDelete = new Set<string>([usagePersistenceCacheKey(cacheKey, resolvedToken)]);
+      if (knownPersistKey) keysToDelete.add(knownPersistKey);
+      const isScopeCurrent = () => (deps.ownerScopeKey?.() ?? '') === scope;
+      let allCleared = true;
+      const clearPromise = Promise.all(
+        [...keysToDelete].map(async (pKey) => {
+          try {
+            if (!isScopeCurrent()) {
+              allCleared = false;
+              return;
+            }
+            const outcome = await persistence.write(pKey, null, isScopeCurrent);
+            if (outcome === false || !isScopeCurrent()) allCleared = false;
+          } catch {
+            allCleared = false;
+          }
+        }),
+      ).then(() => {
+        if (pendingPersistenceClears.get(cacheKey) === clearPromise && skippedHydrationKeys.has(cacheKey)) {
+          skippedHydrationKeys.set(cacheKey, allCleared ? 'cleared' : 'failed');
+          trimSkippedHydrationKeys();
+        }
+      });
+      pendingPersistenceClears.set(cacheKey, clearPromise);
+      void clearPromise.finally(() => {
+        if (pendingPersistenceClears.get(cacheKey) === clearPromise) {
+          pendingPersistenceClears.delete(cacheKey);
+        }
+      });
     }
-  };
-  const invalidateUsageTarget = (key: string, accountDir?: string): void => {
-    if (accountDir === undefined) {
-      invalidateUsageCacheKey(usageCacheKey(key, undefined, false));
-      invalidateUsageCacheKey(usageCacheKey(key, undefined, true));
-      return;
-    }
-    invalidateUsageCacheKey(usageCacheKey(key, accountDir));
   };
   const syncUsageOwnerScope = (): string => {
     const scope = deps.ownerScopeKey?.() ?? '';
     if (scope !== usageOwnerScope) {
+      engineGenerations.bumpAll();
       usageOwnerScope = scope;
-      for (const cacheKey of new Set([...usageCache.keys(), ...usageInFlight.keys()])) {
-        bumpUsageGeneration(cacheKey);
-      }
+      cancelAllActiveUsageOps();
       usageCache.clear();
       usageInFlight.clear();
-      invalidatedUsageKeys.clear();
-      evictedEngineGenerations.clear();
-      evictedEngineFloor = 0;
-      freshCacheKeyGenerations.clear();
-      engineGenerations.bumpAll();
-      usageEngineGenerations.bumpAll();
+      ownerUsageKeys.clear();
+      persistedKeysByCacheKey.clear();
+      skippedHydrationKeys.clear();
+      evictedEngines.clear();
+      freshAfterEvictKeys.clear();
+      pendingPersistenceClears.clear();
     }
     return scope;
   };
@@ -450,14 +533,17 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     }
     return created;
   };
-  const evictUsageByEngineKey = (key: string): void => {
-    const nextGen = usageEngineGenerations.bump(key);
-    recordEvictedEngineGeneration(key, nextGen);
+  const evictUsageByEngineKey = (key: string, scope: string, includeDefault = false, versionToken?: string): void => {
     const prefix = `${key}\0`;
-    invalidateUsageTarget(key);
-    for (const cacheKey of new Set([...usageCache.keys(), ...usageInFlight.keys()])) {
-      if (cacheKey.startsWith(prefix)) invalidateUsageCacheKey(cacheKey);
+    evictedEngines.add(key);
+    for (const cacheKey of [...freshAfterEvictKeys]) {
+      if (cacheKey.startsWith(prefix)) freshAfterEvictKeys.delete(cacheKey);
     }
+    const keys = new Set<string>(includeDefault ? [usageCacheKey(key)] : []);
+    for (const cacheKey of [...usageCache.keys(), ...usageInFlight.keys(), ...ownerUsageKeys, ...activeUsageOps.keys()]) {
+      if (cacheKey.startsWith(prefix)) keys.add(cacheKey);
+    }
+    for (const cacheKey of keys) invalidateUsageCacheKey(cacheKey, scope, versionToken);
   };
   const compute = (ghosts?: InstalledGhost[]): PluginHarness[] => projectHarnesses(deps, ghosts ?? deps.listGhosts());
   const snapshot = (list: PluginHarness[]) => list.map((item) => ({ ...item, availability: { ...item.availability } }));
@@ -468,9 +554,13 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   );
   const reconcile = (ghosts?: InstalledGhost[]): PluginHarness[] => {
     const previous = current;
+    const previousPluginRevisions = currentPluginRevisions;
     const scope = syncUsageOwnerScope();
-    const next = compute(ghosts);
-    if (previous) {
+    const resolvedGhosts = ghosts ?? deps.listGhosts();
+    const next = compute(resolvedGhosts);
+    const revisionByGhostId = new Map(resolvedGhosts.map((item) => [installedGhostStoragePart(item), ghostPluginRevision(item)]));
+    const nextPluginRevisions = new Map(next.map((item) => [item.key, revisionByGhostId.get(item.ghostId)]));
+    if (previous && currentOwnerScope === scope) {
       const prevByKey = new Map(previous.map((item) => [item.key, item]));
       const nextByKey = new Map(next.map((item) => [item.key, item]));
       for (const prev of previous) {
@@ -494,15 +584,25 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             || Boolean(prev.hostToolsOnly) !== Boolean(after.hostToolsOnly)
           ),
         );
-        const lifecycleChanged = !after
-          || availabilityLost
+        const prevPluginRevision = previousPluginRevisions.get(prev.key);
+        const nextPluginRevision = nextPluginRevisions.get(prev.key);
+        const pluginRevisionChanged = prevPluginRevision !== undefined && nextPluginRevision !== prevPluginRevision;
+        const invalidateUsage = !after
           || versionChanged
-          || reportsUsageChanged
+          || (reportsUsageChanged && prev.availability.state !== 'unknown')
           || accountsCapabilityChanged
-          || workspaceCapabilityChanged;
-        if (lifecycleChanged) {
-          evictUsageByEngineKey(prev.key);
-          engineGenerations.bump(prev.key);
+          || workspaceCapabilityChanged
+          || availabilityLost
+          || pluginRevisionChanged
+          || (prev.reportsUsage === true && after.availability.version !== prev.availability.version);
+        if (invalidateUsage || reportsUsageChanged) engineGenerations.bump(prev.key);
+        if (invalidateUsage) {
+          evictUsageByEngineKey(
+            prev.key,
+            scope,
+            prev.reportsUsage === true,
+            usagePersistenceVersionToken(prevPluginRevision, prev.availability.version),
+          );
         }
       }
       for (const after of next) {
@@ -513,6 +613,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     const changed = nextFingerprint !== fingerprint;
     current = next;
     currentOwnerScope = scope;
+    currentPluginRevisions = nextPluginRevisions;
     fingerprint = nextFingerprint;
     if (!changed) return next;
     for (const listener of [...listeners]) {
@@ -524,14 +625,19 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     }
     return next;
   };
-  const findLive = (key: string, accept: (harness: PluginHarness) => boolean): PluginHarness | undefined => {
+  const findLiveWithGhost = (
+    key: string,
+    accept: (harness: PluginHarness) => boolean,
+  ): { harness: PluginHarness; ghost: InstalledGhost } | undefined => {
     const separator = key.lastIndexOf(':');
     if (separator < 1 || key.length > 256) return undefined;
     const ghostId = key.slice(0, separator);
     const ghost = deps.listGhosts().find((item) => installedGhostStoragePart(item) === ghostId);
     const harness = ghost && projectHarnesses(deps, [ghost]).find((item) => item.key === key);
-    return harness && accept(harness) ? harness : undefined;
+    return ghost && harness && accept(harness) ? { harness, ghost } : undefined;
   };
+  const findLive = (key: string, accept: (harness: PluginHarness) => boolean): PluginHarness | undefined =>
+    findLiveWithGhost(key, accept)?.harness;
   const isAccountDir = (harness: PluginHarness, dir: string): boolean => {
     if (!harness.accounts?.methods.length || !path.isAbsolute(dir)) return false;
     const root = deps.accountRoot?.(harness.ghostId, harness.harnessId);
@@ -558,190 +664,250 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     recordActivity(key, accountDir) {
       if (!key) return;
       syncUsageOwnerScope();
-      const hasAccounts = accountDir === undefined && Boolean(findLive(key, (item) => !!item.accounts?.methods.length));
-      const entry = getOrCreateUsageEntry(usageCacheKey(key, accountDir, hasAccounts));
+      const cacheKey = usageCacheKey(key, accountDir);
+      trackOwnerUsageKey(cacheKey);
+      const entry = getOrCreateUsageEntry(cacheKey);
       entry.activitySeq += 1;
     },
     invalidateUsage(key, accountDir) {
-      syncUsageOwnerScope();
-      invalidateUsageTarget(key, accountDir);
+      const scope = syncUsageOwnerScope();
+      invalidateUsageCacheKey(usageCacheKey(key, accountDir), scope);
     },
     async readUsage(key, accountDir, options) {
       const read = deps.readUsage;
       if (!read) return null;
       const scope = syncUsageOwnerScope();
-      const find = () => findLive(key, (item) => !!item.reportsUsage
+      const find = () => findLiveWithGhost(key, (item) => !!item.reportsUsage
         && (accountDir === undefined || (!!item.accounts?.methods.length && isAccountDir(item, accountDir))));
-      const harness = find();
-      if (!harness) {
-        invalidateUsageTarget(key, accountDir);
+      const initial = find();
+      const cacheKey = usageCacheKey(key, accountDir);
+      if (!initial) {
+        if (usageCache.has(cacheKey) || usageInFlight.has(cacheKey) || ownerUsageKeys.has(cacheKey) || activeUsageOps.has(cacheKey)) {
+          invalidateUsageCacheKey(cacheKey, scope);
+        }
         return null;
       }
-      const hasAccounts = Boolean(harness.accounts?.methods.length);
-      const cacheKey = usageCacheKey(key, accountDir, hasAccounts);
-      const startEngineGen = engineGenerations.get(key);
-      const startUsageEngineGen = usageEngineGenerations.get(key);
-      const matchesLive = () => {
-        const latest = find();
-        return Boolean(latest && Boolean(latest.accounts?.methods.length) === hasAccounts);
-      };
-      const engineUnchanged = () => engineGenerations.get(key) === startEngineGen
-        && usageEngineGenerations.get(key) === startUsageEngineGen;
+      const { harness, ghost } = initial;
 
-      const currentGen = usageGenerations.get(cacheKey) ?? 0;
-      const isCurrent = () => (deps.ownerScopeKey?.() ?? '') === scope
-        && (usageGenerations.get(cacheKey) ?? 0) === currentGen && engineUnchanged() && matchesLive();
+      const harnessVersionToken = usagePersistenceVersionToken(
+        ghostPluginRevision(ghost),
+        harness.availability.version,
+      );
+      const hasAccounts = Boolean(harness.accounts);
       const cacheOnly = options?.cacheOnly === true;
       const swr = options?.staleWhileRevalidate === true && options?.force !== true;
-      let entry = usageCache.get(cacheKey);
-      const existingFlight = usageInFlight.get(cacheKey);
-      if (!cacheOnly && existingFlight && existingFlight.generation === currentGen) {
-        if (swr && entry?.hasValue && !entry.workerFailure) {
+      trackOwnerUsageKey(cacheKey);
+      const op = registerUsageOp(cacheKey);
+      let keepOpAlive = false;
+      try {
+        const isCurrent = () => {
+          if (op.invalidated || (deps.ownerScopeKey?.() ?? '') !== scope) return false;
+          const live = find();
+          if (!live || Boolean(live.harness.accounts) !== hasAccounts) return false;
+          return usagePersistenceVersionToken(ghostPluginRevision(live.ghost), live.harness.availability.version) === harnessVersionToken;
+        };
+        const joinFlight = async (existingFlight: UsageFlightRecord): Promise<GhostHarnessUsage | null> => {
+          const cachedForSwr = usageCache.get(cacheKey);
+          if (swr && cachedForSwr?.hasValue && !cachedForSwr.workerFailure) {
+            return cachedForSwr.value;
+          }
+          if (options?.onPreview) void existingFlight.preview.then(value => {
+            if (isCurrent() && !existingFlight.op.invalidated) options.onPreview?.(value);
+          });
+          const outcome = await existingFlight.promise;
+          if (!isCurrent() || existingFlight.op.invalidated) return null;
+          return usageFromFlight(outcome, existingFlight.startedAtMs, options);
+        };
+        const existingFlight = usageInFlight.get(cacheKey);
+        if (!cacheOnly && existingFlight && !existingFlight.op.invalidated) {
+          return await joinFlight(existingFlight);
+        }
+
+        const allowPersistence = Boolean(deps.usagePersistence) && !harness.accounts;
+        const persistKey = usagePersistenceCacheKey(cacheKey, harnessVersionToken);
+        if (allowPersistence) {
+          trackPersistedUsageKey(cacheKey, persistKey);
+        }
+
+        let entry = usageCache.get(cacheKey);
+        const engineEvictedCold = evictedEngines.has(key) && !freshAfterEvictKeys.has(cacheKey);
+        if (!entry && allowPersistence && deps.usagePersistence && engineEvictedCold) {
+          const clearOp = registerUsageOp(cacheKey);
+          const isClearCurrent = () => !op.invalidated && !clearOp.invalidated && (deps.ownerScopeKey?.() ?? '') === scope;
+          const clearPromise = deps.usagePersistence.write(persistKey, null, isClearCurrent)
+            .then(() => undefined, () => undefined)
+            .finally(() => { unregisterUsageOp(cacheKey, clearOp); });
+          pendingPersistenceClears.set(cacheKey, clearPromise);
+          void clearPromise.finally(() => {
+            if (pendingPersistenceClears.get(cacheKey) === clearPromise) {
+              pendingPersistenceClears.delete(cacheKey);
+            }
+          });
+        } else if (!entry && allowPersistence && deps.usagePersistence && !skippedHydrationKeys.has(cacheKey)) {
+          const pendingClear = pendingPersistenceClears.get(cacheKey);
+          if (pendingClear) {
+            await pendingClear.catch(() => undefined);
+            if (!isCurrent()) return null;
+            if (!cacheOnly) {
+              const joinedAfterClear = usageInFlight.get(cacheKey);
+              if (joinedAfterClear && !joinedAfterClear.op.invalidated) {
+                return await joinFlight(joinedAfterClear);
+              }
+            }
+          }
+          if (!skippedHydrationKeys.has(cacheKey) && !(evictedEngines.has(key) && !freshAfterEvictKeys.has(cacheKey))) {
+            const persisted = await deps.usagePersistence.read(persistKey).catch(() => null);
+            if (!isCurrent()) return null;
+            if (!cacheOnly) {
+              const joinedAfterRead = usageInFlight.get(cacheKey);
+              if (joinedAfterRead && !joinedAfterRead.op.invalidated) {
+                return await joinFlight(joinedAfterRead);
+              }
+            }
+            entry = usageCache.get(cacheKey);
+            if (
+              !entry
+              && !skippedHydrationKeys.has(cacheKey)
+              && !(evictedEngines.has(key) && !freshAfterEvictKeys.has(cacheKey))
+              && persisted
+            ) {
+              const parsed = parseGhostHarnessUsage(persisted.value);
+              if (parsed) {
+                const hydrated = getOrCreateUsageEntry(cacheKey);
+                hydrated.hasValue = true;
+                hydrated.value = parsed;
+                hydrated.lastRefreshAt = persisted.savedAt;
+                hydrated.lastAttemptAt = persisted.savedAt;
+                entry = hydrated;
+              }
+            }
+          }
+        }
+        if (cacheOnly) {
+          if (!entry || entry.workerFailure) return null;
           return entry.value;
         }
-        if (options?.onPreview) void existingFlight.preview.then(value => {
-          if (isCurrent()) options.onPreview?.(value);
-        });
-        const outcome = await existingFlight.promise;
-        if (!isCurrent()) return null;
-        return usageFromFlight(outcome, existingFlight.startedAtMs, options);
-      }
+        const now = nowFn();
+        const shouldRefresh = options?.force === true
+          ? entry?.workerFailure === 'timeout' || shouldAllowManualQuotaRefresh({ now, lastAttemptAt: entry?.lastAttemptAt ?? 0, cooldownMs: manualCooldownMs })
+          : shouldRefreshAdaptiveQuota({
+              now,
+              lastRefreshAt: entry?.lastRefreshAt ?? 0,
+              hasActivitySinceRefresh: (entry?.activitySeq ?? 0) > (entry?.refreshedActivitySeq ?? 0),
+              resetsAtMs: harnessUsageResetTimesMs(entry?.value),
+              backoffUntil: entry?.backoffUntil,
+              timing,
+              treatAsActive: options?.treatAsActive,
+            });
+        if (!shouldRefresh && entry) {
+          if (entry.workerFailure) options?.onWorkerFailure?.();
+          if (entry.workerFailure === 'timeout') options?.onTimeout?.();
+          if (entry.workerFailure && options?.reportWorkerFailure) {
+            throw new Error('Plugin usage worker unavailable');
+          }
+          return entry.value;
+        }
 
-      if (!entry && deps.usagePersistence && canHydratePersistence(key, cacheKey)) {
-        const persisted = await deps.usagePersistence.read(cacheKey).catch(() => null);
-        if (!isCurrent()) return null;
-        entry = usageCache.get(cacheKey);
-        if (!entry && persisted) {
-          const parsed = parseGhostHarnessUsage(persisted.value);
-          if (parsed) {
-            const hydrated = getOrCreateUsageEntry(cacheKey);
-            hydrated.hasValue = true;
-            hydrated.value = parsed;
-            hydrated.lastRefreshAt = persisted.savedAt;
-            hydrated.lastAttemptAt = persisted.savedAt;
-            entry = hydrated;
+        const staleValue = swr && entry?.hasValue && !entry.workerFailure ? entry.value : undefined;
+        const canReturnStale = swr && entry?.hasValue === true && !entry.workerFailure;
+        const target = getOrCreateUsageEntry(cacheKey);
+        const attemptSeq = target.activitySeq;
+        const firstReading = Promise.withResolvers<GhostHarnessUsage>();
+        const flight: Promise<UsageFlightOutcome> = (async () => {
+          let previewSent = false;
+          const feedback: UsageReadFeedback = {
+            onPreview: raw => {
+              if (previewSent || !isCurrent()) return;
+              const parsed = parseGhostHarnessUsage(raw);
+              if (!parsed) return;
+              previewSent = true;
+              firstReading.resolve(parsed);
+              options?.onPreview?.(parsed);
+            },
+            retryTimedOutUsage: options?.force === true && entry?.workerFailure === 'timeout',
+          };
+          const raw = await read(harness.ghostId, harness.harnessId, accountDir, feedback);
+          const settledAt = nowFn();
+          if (!isCurrent()) {
+            if (!op.invalidated && usageCache.get(cacheKey) === target) usageCache.delete(cacheKey);
+            return { kind: 'value', value: null };
           }
-        }
-      }
-      if (cacheOnly) {
-        if (!entry || entry.workerFailure) return null;
-        return entry.value;
-      }
-      const now = nowFn();
-      const shouldRefresh = options?.force === true
-        ? entry?.workerFailure === 'timeout' || shouldAllowManualQuotaRefresh({ now, lastAttemptAt: entry?.lastAttemptAt ?? 0, cooldownMs: manualCooldownMs })
-        : shouldRefreshAdaptiveQuota({
-            now,
-            lastRefreshAt: entry?.lastRefreshAt ?? 0,
-            hasActivitySinceRefresh: (entry?.activitySeq ?? 0) > (entry?.refreshedActivitySeq ?? 0),
-            resetsAtMs: harnessUsageResetTimesMs(entry?.value),
-            backoffUntil: entry?.backoffUntil,
-            timing,
-            treatAsActive: options?.treatAsActive,
-          });
-      if (!shouldRefresh && entry) {
-        if (entry.workerFailure) options?.onWorkerFailure?.();
-        if (entry.workerFailure === 'timeout') options?.onTimeout?.();
-        if (entry.workerFailure && options?.reportWorkerFailure) {
-          throw new Error('Plugin usage worker unavailable');
-        }
-        return entry.value;
-      }
-
-      const staleValue = swr && entry?.hasValue && !entry.workerFailure ? entry.value : undefined;
-      const canReturnStale = swr && entry?.hasValue === true && !entry.workerFailure;
-      const target = getOrCreateUsageEntry(cacheKey);
-      const attemptSeq = target.activitySeq;
-      const startGen = usageGenerations.get(cacheKey) ?? 0;
-      const firstReading = Promise.withResolvers<GhostHarnessUsage>();
-      const flight: Promise<UsageFlightOutcome> = (async () => {
-        let previewSent = false;
-        const feedback: UsageReadFeedback = {
-          onPreview: raw => {
-            if (previewSent || !isCurrent()) return;
-            const parsed = parseGhostHarnessUsage(raw);
-            if (!parsed) return;
-            previewSent = true;
-            firstReading.resolve(parsed);
-            options?.onPreview?.(parsed);
-          },
-          retryTimedOutUsage: options?.force === true && entry?.workerFailure === 'timeout',
-        };
-        const raw = await read(harness.ghostId, harness.harnessId, accountDir, feedback);
-        const settledAt = nowFn();
-        if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !engineUnchanged() || !matchesLive()) {
-          if ((usageGenerations.get(cacheKey) ?? 0) === startGen) usageCache.delete(cacheKey);
-          return { kind: 'value', value: null };
-        }
-        if (raw === PLUGIN_USAGE_WORKER_FAILURE || raw === PLUGIN_USAGE_TIMEOUT) {
-          target.lastAttemptAt = settledAt;
-          target.workerFailure = raw === PLUGIN_USAGE_TIMEOUT ? 'timeout' : true;
-          target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
-          target.backoffUntil = settledAt + target.backoffMs;
-          if (target.backoffMs === 0) target.lastRefreshAt = settledAt;
-          return { kind: 'worker-failure', timedOut: target.workerFailure === 'timeout', fallbackValue: target.value };
-        }
-        const parsed = parseGhostHarnessUsage(raw);
-        if (!parsed) {
-          target.lastAttemptAt = settledAt;
-          target.workerFailure = false;
-          target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
-          target.backoffUntil = settledAt + target.backoffMs;
-          if (target.backoffMs === 0) {
-            target.hasValue = true;
-            target.value = null;
-            target.lastRefreshAt = settledAt;
-            target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
-            invalidatedUsageKeys.delete(cacheKey);
-            setBoundedMap(freshCacheKeyGenerations, cacheKey, startUsageEngineGen, MAX_USAGE_CACHE_ENTRIES);
-            return { kind: 'value', value: null, probeResult: null };
-          }
-          return { kind: 'value', value: target.value, probeResult: null };
-        }
-        target.hasValue = true;
-        target.value = parsed;
-        target.workerFailure = false;
-        target.lastRefreshAt = settledAt;
-        target.lastAttemptAt = settledAt;
-        target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
-        target.backoffMs = 0;
-        target.backoffUntil = 0;
-        invalidatedUsageKeys.delete(cacheKey);
-        setBoundedMap(freshCacheKeyGenerations, cacheKey, startUsageEngineGen, MAX_USAGE_CACHE_ENTRIES);
-        if (deps.usagePersistence) {
-          void deps.usagePersistence.write(cacheKey, parsed, isCurrent);
-        }
-        return { kind: 'value', value: parsed, probeResult: parsed };
-      })();
-      const flightRecord: UsageFlightRecord = { startedAtMs: now, generation: startGen, promise: flight, preview: firstReading.promise };
-      usageInFlight.set(cacheKey, flightRecord);
-      const settleFlight = (async () => {
-        try {
-          const outcome = await flight;
-          if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !engineUnchanged() || !matchesLive()) {
-            return null;
-          }
-          return usageFromFlight(outcome, now, options);
-        } catch (err) {
-          if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
-          const failedAt = nowFn();
-          if ((deps.ownerScopeKey?.() ?? '') === scope && (usageGenerations.get(cacheKey) ?? 0) === startGen && engineUnchanged()) {
-            target.lastAttemptAt = failedAt;
-            target.workerFailure = true;
+          if (raw === PLUGIN_USAGE_WORKER_FAILURE || raw === PLUGIN_USAGE_TIMEOUT) {
+            target.lastAttemptAt = settledAt;
+            target.workerFailure = raw === PLUGIN_USAGE_TIMEOUT ? 'timeout' : true;
             target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
-            target.backoffUntil = failedAt + target.backoffMs;
-            if (target.backoffMs === 0) target.lastRefreshAt = failedAt;
+            target.backoffUntil = settledAt + target.backoffMs;
+            if (target.backoffMs === 0) target.lastRefreshAt = settledAt;
+            return { kind: 'worker-failure', timedOut: target.workerFailure === 'timeout', fallbackValue: target.value };
           }
-          throw err;
-        } finally {
-          if (usageInFlight.get(cacheKey) === flightRecord) usageInFlight.delete(cacheKey);
+          const parsed = parseGhostHarnessUsage(raw);
+          if (!parsed) {
+            target.lastAttemptAt = settledAt;
+            target.workerFailure = false;
+            target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
+            target.backoffUntil = settledAt + target.backoffMs;
+            if (target.backoffMs === 0) {
+              target.hasValue = true;
+              target.value = null;
+              target.lastRefreshAt = settledAt;
+              target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
+              return { kind: 'value', value: null, probeResult: null };
+            }
+            return { kind: 'value', value: target.value, probeResult: null };
+          }
+          target.hasValue = true;
+          target.value = parsed;
+          target.workerFailure = false;
+          target.lastRefreshAt = settledAt;
+          target.lastAttemptAt = settledAt;
+          target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
+          target.backoffMs = 0;
+          target.backoffUntil = 0;
+          skippedHydrationKeys.delete(cacheKey);
+          trackFreshAfterEvictKey(cacheKey);
+          if (allowPersistence && deps.usagePersistence) {
+            const writeOp = registerUsageOp(cacheKey);
+            const isWriteCurrent = () => !writeOp.invalidated && isCurrent();
+            void deps.usagePersistence.write(persistKey, parsed, isWriteCurrent)
+              .catch(() => undefined)
+              .finally(() => { unregisterUsageOp(cacheKey, writeOp); });
+          }
+          return { kind: 'value', value: parsed, probeResult: parsed };
+        })();
+        const flightRecord: UsageFlightRecord = { startedAtMs: now, op, promise: flight, preview: firstReading.promise };
+        usageInFlight.set(cacheKey, flightRecord);
+        keepOpAlive = true;
+        const settleFlight = (async () => {
+          try {
+            const outcome = await flight;
+            if (!isCurrent()) {
+              return null;
+            }
+            return usageFromFlight(outcome, now, options);
+          } catch (err) {
+            if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
+            const failedAt = nowFn();
+            if (isCurrent() && usageCache.get(cacheKey) === target) {
+              target.lastAttemptAt = failedAt;
+              target.workerFailure = true;
+              target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
+              target.backoffUntil = failedAt + target.backoffMs;
+              if (target.backoffMs === 0) target.lastRefreshAt = failedAt;
+            }
+            throw err;
+          } finally {
+            if (usageInFlight.get(cacheKey) === flightRecord) usageInFlight.delete(cacheKey);
+            unregisterUsageOp(cacheKey, op);
+          }
+        })();
+        if (canReturnStale) {
+          void settleFlight.catch(() => undefined);
+          return staleValue ?? null;
         }
-      })();
-      if (canReturnStale) {
-        void settleFlight.catch(() => undefined);
-        return staleValue ?? null;
+        return await settleFlight;
+      } finally {
+        if (!keepOpAlive) unregisterUsageOp(cacheKey, op);
       }
-      return settleFlight;
     },
     async readAccountStatus(key, accountDir) {
       const call = deps.callAccount;
@@ -757,21 +923,33 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     },
     async loginAccount(key, accountDir, methodId, secret) {
       const call = deps.callAccount;
-      const harness = call && findLive(key, (item) => !!item.accounts?.methods.length
-        && (accountDir === undefined || isAccountDir(item, accountDir)));
+      const found = call ? findLiveWithGhost(key, (item) => !!item.accounts?.methods.length
+        && (accountDir === undefined || isAccountDir(item, accountDir))) : undefined;
+      const harness = found?.harness;
       const method = harness?.accounts?.methods.find((item) => item.id === methodId);
-      if (!call || !harness || !method) return { ok: false, error: 'unsupported' };
+      if (!call || !found || !harness || !method) return { ok: false, error: 'unsupported' };
       if ((method.kind === 'secret') !== (typeof secret === 'string')
         || (secret !== undefined && (!secret.trim() || secret.length > GHOST_HARNESS_ACCOUNT_SECRET_MAX))) {
         return { ok: false, error: 'invalid-secret' };
       }
-      invalidateUsageTarget(key, accountDir);
-      const raw = await call(harness.ghostId, 'accountLogin', {
-        harnessId: harness.harnessId, ...(accountDir !== undefined ? { accountDir } : {}), methodId,
-        ...(secret !== undefined ? { secret } : {}),
-      }, PLUGIN_HARNESS_ACCOUNT_LOGIN_TIMING);
-      invalidateUsageTarget(key, accountDir);
-      return parseGhostHarnessAccountLoginResult(raw);
+      const loginScope = syncUsageOwnerScope();
+      const cacheKey = usageCacheKey(key, accountDir);
+      const loginVersionToken = usagePersistenceVersionToken(
+        ghostPluginRevision(found.ghost),
+        harness.availability.version,
+      );
+      invalidateUsageCacheKey(cacheKey, loginScope, loginVersionToken);
+      try {
+        const raw = await call(harness.ghostId, 'accountLogin', {
+          harnessId: harness.harnessId, ...(accountDir !== undefined ? { accountDir } : {}), methodId,
+          ...(secret !== undefined ? { secret } : {}),
+        }, PLUGIN_HARNESS_ACCOUNT_LOGIN_TIMING);
+        return parseGhostHarnessAccountLoginResult(raw);
+      } finally {
+        if ((deps.ownerScopeKey?.() ?? '') === loginScope) {
+          invalidateUsageCacheKey(cacheKey, loginScope, loginVersionToken);
+        }
+      }
     },
     async cancelAccountLogin(key, accountDir) {
       const call = deps.callAccount;
@@ -840,19 +1018,19 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       reconcile(ghosts);
     },
     invalidate() {
+      engineGenerations.bumpAll();
       current = null;
       currentOwnerScope = '';
-      for (const cacheKey of new Set([...usageCache.keys(), ...usageInFlight.keys()])) {
-        bumpUsageGeneration(cacheKey);
-      }
+      currentPluginRevisions = new Map();
+      cancelAllActiveUsageOps();
       usageCache.clear();
       usageInFlight.clear();
-      invalidatedUsageKeys.clear();
-      evictedEngineGenerations.clear();
-      evictedEngineFloor = 0;
-      freshCacheKeyGenerations.clear();
-      engineGenerations.bumpAll();
-      usageEngineGenerations.bumpAll();
+      ownerUsageKeys.clear();
+      persistedKeysByCacheKey.clear();
+      skippedHydrationKeys.clear();
+      evictedEngines.clear();
+      freshAfterEvictKeys.clear();
+      pendingPersistenceClears.clear();
     },
   };
 }
@@ -878,6 +1056,9 @@ const registry = createPluginHarnessRegistry({
   callAccount: async (ghostId, method, params, timing) => registryDeps.callAccount?.(ghostId, method, params, timing),
   accountRoot: (ghostId, harnessId) => registryDeps.accountRoot?.(ghostId, harnessId) ?? null,
   ownerScopeKey: () => registryDeps.ownerScopeKey?.() ?? '',
+  get usagePersistence() {
+    return registryDeps.usagePersistence;
+  },
   now: () => (registryDeps.now ? registryDeps.now() : Date.now()),
   log: { warn: (message, meta) => registryDeps.log?.warn(message, meta) },
 });

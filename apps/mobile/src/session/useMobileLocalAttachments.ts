@@ -41,6 +41,7 @@ import {
   getSentAttachmentThumbUri,
 } from '@/session/sentAttachmentThumbStore';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 
 export interface UseMobileLocalAttachmentsOptions {
@@ -77,6 +78,21 @@ async function deletePickerCacheCopies(uris: readonly string[], directory: 'Docu
     const file = uri.slice(prefix.length);
     return file !== '.' && file !== '..' && /^[^/\\%?#]+$/.test(file);
   }));
+}
+
+async function readPickedFileSize(uri: string, reported: number | null | undefined): Promise<number | null> {
+  const fallback = typeof reported === 'number' && Number.isFinite(reported) && reported > 0 ? reported : 0;
+  try {
+    const info = await FileSystem.getInfoAsync(uri);
+    if (!info.exists || info.isDirectory) return null;
+    return typeof info.size === 'number' && Number.isFinite(info.size) && info.size > 0 ? info.size : fallback;
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    mobileDebugLog('warn', 'files', 'picked file size unavailable', {
+      stage: 'stat', code: typeof code === 'string' && /^ERR_[A-Z0-9_]{1,60}$/.test(code) ? code : 'UNKNOWN',
+    });
+    return fallback;
+  }
 }
 
 export interface UseMobileLocalAttachmentsResult {
@@ -551,13 +567,17 @@ export function useMobileLocalAttachments(
       if (limit <= 0) return;
       const candidates: MobileLocalAttachmentUploadCandidate[] = picked.assets
         .slice(0, limit)
-        .map((asset, index) => {
+        .map((asset, index): MobileLocalAttachmentUploadCandidate => {
           if (asset.type !== 'video') return { kind: 'image', ...buildMobileImageAttachmentCandidate(asset, index) };
           const uri = asset.uri.trim();
           if (!uri) throw new Error(t('composer.upload.noFileRead'));
           return { kind: 'file', uri,
             name: asset.fileName?.trim() || uri.split('/').pop()?.split(/[?#]/)[0] || `video-${index + 1}`,
             size: asset.fileSize ?? 0, mimeType: asset.mimeType || undefined };
+        })
+        .map((candidate) => candidate.resolve ? candidate : {
+          ...candidate,
+          resolve: async () => ({ size: await readPickedFileSize(candidate.uri, candidate.size) ?? candidate.size }),
         });
       if (candidates.length === 0 || !isAttachmentScopeActive()) return;
       enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() });
@@ -605,20 +625,10 @@ export function useMobileLocalAttachments(
         optionsRef.current.onError(t('composer.upload.noFileRead'));
         return;
       }
-      let size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
-        ? asset.size
-        : 0;
-      try {
-        const FileSystem = await import('expo-file-system/legacy');
-        const info = await FileSystem.getInfoAsync(uri);
-        if (!info.exists || info.isDirectory) {
-          optionsRef.current.onError(t('composer.upload.noFileRead'));
-          return;
-        }
-        if (typeof info.size === 'number' && Number.isFinite(info.size) && info.size > 0) {
-          size = info.size;
-        }
-      } catch {
+      const size = await readPickedFileSize(uri, asset.size);
+      if (size === null) {
+        optionsRef.current.onError(t('composer.upload.noFileRead'));
+        return;
       }
       if (!isAttachmentScopeActive()) return;
       if (getRemainingSlots() <= 0) {

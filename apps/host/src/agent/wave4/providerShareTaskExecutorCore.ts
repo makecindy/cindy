@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   REMOTE_AGENT_KINDS, parseRemoteAgentCaps, providerShareHostPeer, type RemoteAgentKind,
 } from '@cindy/device-link';
@@ -108,6 +109,7 @@ interface Lease {
   readonly agentKind: RemoteAgentKind;
   readonly model: string;
   readonly historyChecked?: true;
+  readonly runsOnOwner?: true;
   readonly hostDeviceId: string;
   readonly ownerPeer: string;
   readonly executorDeviceId: string;
@@ -132,6 +134,8 @@ interface Grant {
   readonly renewAt: number;
   readonly view: ShareExecutorGrant;
 }
+
+type LeaseBase = Omit<Lease, 'current' | 'ended' | 'renewing' | 'renewal' | 'latest' | 'retries' | 'timers'>;
 
 interface Allocation {
   readonly generation: string;
@@ -317,7 +321,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     lease.renewing = null;
     renewing?.abort(revoked(reason));
     if (leases.get(lease.key) === lease) leases.delete(lease.key);
-    const releasing = release
+    const releasing = release && !lease.runsOnOwner
       ? releaseQuiet(lease.shareId, lease.hostDeviceId, lease.region, lease.sessionId, lease.latest ?? lease.current.generation)
       : Promise.resolve();
     notify(lease, reason);
@@ -326,6 +330,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
 
   const arm = (lease: Lease) => {
     clearTimers(lease);
+    if (lease.runsOnOwner) return;
     const grant = lease.current;
     lease.timers.push(setTimer(grant.leaseDeadline - monotonic(), () => {
       if (!lease.ended && lease.current === grant) void endLease(lease, 'expired', lease.latest !== null);
@@ -353,9 +358,8 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
 
   const offInvalidated = ports.onInvalidated?.(sweep);
 
-  const makeView = (lease: Omit<Lease, 'current' | 'ended' | 'renewing' | 'renewal' | 'latest' | 'retries' | 'timers'>,
-    allocation: Allocation,
-    phase: ShareExecutorGrant['phase'], assertCurrent: () => void): ShareExecutorGrant => Object.freeze({
+  const makeView = (lease: LeaseBase, allocation: Allocation, phase: ShareExecutorGrant['phase'],
+    assertCurrent: () => void): ShareExecutorGrant => Object.freeze({
     shareId: lease.shareId,
     sessionId: lease.sessionId,
     memberKey: lease.memberKey,
@@ -366,6 +370,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     expiresAt: allocation.wallDeadline,
     phase,
     ...(lease.historyChecked ? { historyChecked: true as const } : {}),
+    ...(lease.runsOnOwner ? { runsOnOwner: true as const } : {}),
     assertCurrent,
   });
 
@@ -412,7 +417,8 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     return stamp;
   };
 
-  const locateHistory = async (owner: ShareOwnerLinkTarget, sessionId: string, signal: AbortSignal, current: () => void): Promise<string> => {
+  const locateHistory = async (owner: ShareOwnerLinkTarget, sessionId: string, signal: AbortSignal,
+    current: () => void): Promise<string | null> => {
     if (!ports.locate) throw recoveryError('allocation', 'unsupported');
     let found: unknown;
     try {
@@ -422,7 +428,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       throw locateFailure(error);
     }
     current();
-    if (found === null) throw recoveryError('allocation', 'history');
+    if (found === null) return null;
     const deviceId = record(found)?.deviceId;
     if (typeof deviceId !== 'string' || !deviceId) throw recoveryError('allocation', 'unknown');
     return deviceId;
@@ -528,24 +534,39 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       await endLease(existing, 'replaced', true);
       current();
     }
+    if (reuse?.runsOnOwner) return;
     const ownerLink = regionLink(region);
     if (!ownerLink) throw linkChanged('owner');
-    ownerStamp = await connectPinned('owner', signal, ownerLink, owner);
+    const connected = await connectPinned('owner', signal, ownerLink, owner);
+    ownerStamp = connected;
     current();
     if (!reuse && ports.restarting?.(ownerPeer)) {
       await probeSharedTask('owner', () => ports.caps(owner, signal), current, signal, {
         isRestarting: () => ports.restarting?.(ownerPeer) === true,
       });
     }
+    const leaseBase = (executorDeviceId: string, peer: string): LeaseBase => ({
+      key, sessionId, memberKey: target.memberKey, shareId, region, agentKind: task.agentKind, model: task.model,
+      ...(task.nativeSessionId === undefined ? {} : { historyChecked: true as const }),
+      hostDeviceId: access.hostDeviceId, ownerPeer, executorDeviceId, executorPeer: peer,
+    });
+    const runOnOwner = () => {
+      current();
+      return remember(leaseOf({ ...leaseBase(access.hostDeviceId, ownerPeer), runsOnOwner: true }, access, connected, connected, {
+        generation: randomUUID(), executorDeviceId: access.hostDeviceId,
+        leaseDeadline: Infinity, wallDeadline: Infinity, renewAt: Infinity,
+      }));
+    };
     const required = reuse?.executorDeviceId
       ?? (task.nativeSessionId ? await locateHistory(owner, sessionId, signal, current) : undefined);
+    if (required === null) return runOnOwner();
     const request: ShareTaskAllocateRequest = {
       op: 'allocate', sessionId, agentKind: task.agentKind, model: task.model,
       ...(required ? { preferredExecutorDeviceId: required } : {}),
     };
     const requestedAt = monotonic();
     const wallAt = now();
-    let row: Record<string, unknown> | null;
+    let answer: unknown;
     let refused = false;
     const beforeWrite = () => {
       refused = true;
@@ -553,11 +574,13 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       refused = false;
     };
     try {
-      row = record(await ports.allocate(owner, request, signal, beforeWrite));
+      answer = await ports.allocate(owner, request, signal, beforeWrite);
     } catch (error) {
       if (reuse && !refused) await endLease(reuse, 'replaced', false);
       throw error;
     }
+    if (answer === null && !required) return runOnOwner();
+    const row = record(answer);
     const generation = generationOf(row);
     let pending: { done: boolean } | undefined;
     try {
@@ -567,11 +590,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       const peer = providerShareHostPeer(shareId, allocation.executorDeviceId);
       const link = regionLink(region);
       if (!link) throw linkChanged('executor');
-      const base = {
-        key, sessionId, memberKey: target.memberKey, shareId, region, agentKind: task.agentKind, model: task.model,
-        ...(task.nativeSessionId === undefined ? {} : { historyChecked: true as const }),
-        hostDeviceId: access.hostDeviceId, ownerPeer, executorDeviceId: allocation.executorDeviceId, executorPeer: peer,
-      };
+      const base = leaseBase(allocation.executorDeviceId, peer);
       const marker = { done: false };
       pending = marker;
       const pendingView = makeView(base, allocation, 'pending', () => {
@@ -588,11 +607,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
         throw recoveryError('capability', 'unsupported');
       }
       if (monotonic() >= allocation.leaseDeadline) throw revoked('expired');
-      const lease: Lease = {
-        ...base, current: undefined as unknown as Grant, ended: null, renewing: null, renewal: null, latest: null,
-        retries: 0, timers: [],
-      };
-      lease.current = grantOf(lease, access, ownerStamp, executorStamp, allocation);
+      const lease = leaseOf(base, access, connected, executorStamp, allocation);
       marker.done = true;
       await remember(lease);
       current();
@@ -607,6 +622,16 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       }
       throw error;
     }
+  }
+
+  function leaseOf(base: LeaseBase, access: ShareTaskAccess, ownerStamp: string, executorStamp: string,
+    allocation: Allocation): Lease {
+    const lease: Lease = {
+      ...base, current: undefined as unknown as Grant, ended: null, renewing: null, renewal: null, latest: null,
+      retries: 0, timers: [],
+    };
+    lease.current = grantOf(lease, access, ownerStamp, executorStamp, allocation);
+    return lease;
   }
 
   function grantOf(lease: Lease, access: ShareTaskAccess, ownerStamp: string, executorStamp: string,

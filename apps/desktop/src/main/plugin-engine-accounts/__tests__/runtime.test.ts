@@ -43,6 +43,8 @@ const h = vi.hoisted(() => ({
   invalidateUsage: vi.fn(),
   clearCooling: vi.fn(async () => undefined),
   harnesses: [] as Array<Record<string, unknown>>,
+  persistedUsageEnabled: false,
+  persistedUsage: new Map<string, { data: unknown; savedAt: number }>(),
   onUsageRead: undefined as (() => Promise<void> | void) | undefined,
 }));
 
@@ -205,6 +207,9 @@ beforeEach(async () => {
   h.login.mockReset();
   h.invalidateUsage.mockReset();
   h.clearCooling.mockReset();
+  h.persistedUsageEnabled = false;
+  h.persistedUsage.clear();
+  vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockReset();
   h.harnesses = [{ key: ENGINE, ghostId: 'dsh-plugin', harnessId: 'dsh', name: 'DSH', protocol: 'acp',
     availability: { state: 'available' }, accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] } }];
   resetPluginEngineAccountsRuntimeForTests();
@@ -8452,5 +8457,310 @@ describe('plugin engine account wrapped native compaction', () => {
       await handle.close();
       await pump;
     }
+  });
+});
+
+describe('plugin pool persisted usage invalidation', () => {
+  beforeEach(async () => {
+    const persistence = await import('../../usage/usageSnapshotPersistenceCore.js');
+    vi.spyOn(persistence, 'canReadPersistedUsageSnapshots').mockImplementation(() => h.persistedUsageEnabled);
+    vi.spyOn(persistence, 'usagePersistenceKey').mockImplementation((namespace, parts) => `${namespace}:${JSON.stringify(parts)}`);
+    vi.spyOn(persistence, 'readPersistedUsageSnapshot').mockImplementation(async <T,>(key: string) => {
+      const entry = h.persistedUsageEnabled && h.persistedUsage.get(key);
+      return entry ? { data: entry.data as T, savedAt: entry.savedAt } : null;
+    });
+    vi.spyOn(persistence, 'writePersistedUsageSnapshot').mockImplementation(async (key, data, options) => {
+      if (!h.persistedUsageEnabled || options?.isCurrent?.() === false || options?.canWrite?.() === false) return;
+      if (data === null || data === undefined) h.persistedUsage.delete(key);
+      else h.persistedUsage.set(key, { data, savedAt: Date.now() });
+    });
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('clears persisted plugin-pool-usage on relogin, sign-out, and account removal', async () => {
+    h.persistedUsageEnabled = true;
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    const now = Date.now();
+    const usageA: GhostHarnessUsage = {
+      updatedAt: now,
+      windows: [{ label: 'Old A', remainingPercent: 25 }],
+    };
+    h.usage.set(A, usageA);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    const identity = JSON.stringify(['', 'email', 'a@example.com', '', '']);
+    const digest = createHash('sha256').update(identity).digest('hex').slice(0, 24);
+    const persistKeyA = `plugin-pool-usage:${JSON.stringify([ENGINE, A, digest])}`;
+    expect(h.persistedUsage.get(persistKeyA)?.data).toEqual(usageA);
+
+    h.login.mockResolvedValue({ ok: true });
+    h.usage.delete(A);
+    await runPluginEngineAccountCommand({
+      action: 'login',
+      providerId: PROVIDER,
+      accountId: A,
+      loginKey: 'relogin-a',
+      methodId: 'api-key',
+      secret: 'new-key',
+    });
+    await Promise.resolve();
+    expect(h.persistedUsage.has(persistKeyA)).toBe(false);
+
+    const usageA2: GhostHarnessUsage = {
+      updatedAt: now + 5_000,
+      windows: [{ label: 'Fresh A', remainingPercent: 90 }],
+    };
+    h.usage.set(A, usageA2);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.persistedUsage.get(persistKeyA)?.data).toEqual(usageA2);
+
+    h.status.set(A, { state: 'signed-out' });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.persistedUsage.has(persistKeyA)).toBe(false);
+
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.usage.set(A, usageA2);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.persistedUsage.get(persistKeyA)?.data).toEqual(usageA2);
+
+    await runPluginEngineAccountCommand({
+      action: 'remove',
+      providerId: PROVIDER,
+      accountId: A,
+    });
+    expect(h.persistedUsage.has(persistKeyA)).toBe(false);
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(A));
+  });
+
+  it('invalidates persisted harness and pool usage on cold-start identity mismatch and first signed-out status', async () => {
+    h.persistedUsageEnabled = true;
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    const now = Date.now();
+    const staleUsage: GhostHarnessUsage = {
+      updatedAt: now - 1_000,
+      windows: [{ label: 'Stale', remainingPercent: 10 }],
+    };
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry => (entry.id === A ? { ...entry, lastConfirmedIdentity: 'alice@example.com' } : entry)),
+    }));
+    const persistKeyA = `plugin-pool-usage:${JSON.stringify([ENGINE, A])}`;
+    const persistKeyDefault = `plugin-pool-usage:${JSON.stringify([ENGINE, 'default'])}`;
+    h.persistedUsage.set(persistKeyA, { data: staleUsage, savedAt: now - 1_000 });
+    h.persistedUsage.set(persistKeyDefault, { data: staleUsage, savedAt: now - 1_000 });
+    h.status.set(A, { state: 'signed-in', identity: { email: 'bob@example.com' } });
+    h.status.set('default', { state: 'signed-out' });
+
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, undefined);
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(A));
+    expect(h.persistedUsage.has(persistKeyA)).toBe(false);
+    expect(h.persistedUsage.has(persistKeyDefault)).toBe(false);
+
+    h.invalidateUsage.mockClear();
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.invalidateUsage).not.toHaveBeenCalledWith(ENGINE, undefined);
+  });
+
+  it('removes accounts and separate providers cleanly even when an account directory belongs to another owner prefix', async () => {
+    h.persistedUsageEnabled = true;
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    const foreignPrefix = createHash('sha256').update('other-owner').digest('hex').slice(0, 12);
+    const foreignAccount = `cindy-${foreignPrefix}-00000000-0000-4000-8000-00000000000c`;
+    const foreignPoolAccount = `cindy-${foreignPrefix}-00000000-0000-4000-8000-00000000000d`;
+    const now = Date.now();
+    const sampleUsage: GhostHarnessUsage = {
+      updatedAt: now,
+      windows: [{ label: 'Sample', remainingPercent: 50 }],
+    };
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        ...pool.accounts,
+        { id: foreignAccount, paused: false, limit: 4, weight: 1 },
+        { id: foreignPoolAccount, paused: false, limit: 4, weight: 1 },
+      ],
+      providers: { sep00001: { strategy: 'order' } },
+      placement: { [foreignPoolAccount]: 'sep00001', [B]: 'sep00001' },
+    }));
+    const keyForeign = `plugin-pool-usage:${JSON.stringify([ENGINE, foreignAccount])}`;
+    const keyForeignPool = `plugin-pool-usage:${JSON.stringify([ENGINE, foreignPoolAccount])}`;
+    const keyB = `plugin-pool-usage:${JSON.stringify([ENGINE, B])}`;
+    h.persistedUsage.set(keyForeign, { data: sampleUsage, savedAt: now });
+    h.persistedUsage.set(keyForeignPool, { data: sampleUsage, savedAt: now });
+    h.persistedUsage.set(keyB, { data: sampleUsage, savedAt: now });
+
+    await runPluginEngineAccountCommand({
+      action: 'remove',
+      providerId: PROVIDER,
+      accountId: foreignAccount,
+    });
+    expect(h.persistedUsage.has(keyForeign)).toBe(false);
+    expect(readPluginEnginePool(ENGINE)?.accounts.some(entry => entry.id === foreignAccount)).toBe(false);
+
+    h.invalidateUsage.mockClear();
+    await runPluginEngineAccountCommand({
+      action: 'remove-provider',
+      providerId: `${PROVIDER}~sep00001`,
+    });
+    expect(h.persistedUsage.has(keyForeignPool)).toBe(false);
+    expect(h.persistedUsage.has(keyB)).toBe(false);
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(B));
+    expect(h.invalidateUsage).not.toHaveBeenCalledWith(ENGINE, undefined);
+  });
+
+  it('invalidates and refreshes usage when identity change is discovered after an initial failed status read or concurrent persisted usage read', async () => {
+    h.persistedUsageEnabled = true;
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    const now = Date.now();
+    const staleUsage: GhostHarnessUsage = {
+      updatedAt: now - 1_000,
+      windows: [{ label: 'Alice Stale', remainingPercent: 5 }],
+    };
+    const bobUsage: GhostHarnessUsage = {
+      updatedAt: now + 2_000,
+      windows: [{ label: 'Bob Fresh', remainingPercent: 95 }],
+    };
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry => (entry.id === A ? { ...entry, lastConfirmedIdentity: 'alice@example.com' } : entry)),
+    }));
+    const persistKeyA = `plugin-pool-usage:${JSON.stringify([ENGINE, A])}`;
+    h.persistedUsage.set(persistKeyA, { data: staleUsage, savedAt: now - 1_000 });
+    h.status.delete(A);
+    h.usage.set(A, bobUsage);
+
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    h.invalidateUsage.mockClear();
+
+    h.status.set(A, { state: 'signed-in', identity: { email: 'bob@example.com' } });
+    const afterRetry = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(A));
+    expect(afterRetry.accounts.find(entry => entry.id === A)?.usage).toEqual({ plugin: bobUsage });
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry => (entry.id === A ? { ...entry, lastConfirmedIdentity: 'alice@example.com' } : entry)),
+    }));
+    h.invalidateUsage.mockClear();
+    const statusSpy = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    statusSpy.mockImplementation(async (_key: string, dir?: string) => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      return h.status.get(dir ? path.basename(dir) : 'default') ?? null;
+    });
+    try {
+      h.persistedUsage.set(persistKeyA, { data: staleUsage, savedAt: now - 1_000 });
+      resetPluginEngineAccountsRuntimeForTests();
+      const usages = await readPluginEnginePoolAccountUsages(PROVIDER);
+      expect(Array.isArray(usages)).toBe(true);
+      const entryA = Array.isArray(usages) ? usages.find(item => item.usage?.windows?.[0]?.label === 'Bob Fresh') : undefined;
+      expect(entryA?.usage).toEqual(bobUsage);
+      expect(Array.isArray(usages) && usages.some(item => item.usage?.windows?.[0]?.label === 'Alice Stale')).toBe(false);
+      expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(A));
+
+      const exhaustedBob: GhostHarnessUsage = {
+        updatedAt: now + 3_000,
+        windows: [{ label: 'Bob Exhausted', remainingPercent: 0, resetsAt: now + 3_600_000, models: ['gpt-5'] }],
+      };
+      const healthyB: GhostHarnessUsage = {
+        updatedAt: now + 3_000,
+        windows: [{ label: 'B Healthy', remainingPercent: 80, resetsAt: now + 3_600_000, models: ['gpt-5'] }],
+      };
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool,
+        accounts: pool.accounts.map(entry => (entry.id === A ? { ...entry, lastConfirmedIdentity: 'alice@example.com' } : entry)),
+      }));
+      h.persistedUsage.set(persistKeyA, { data: staleUsage, savedAt: now - 1_000 });
+      h.usage.set(A, exhaustedBob);
+      h.usage.set(B, healthyB);
+      resetPluginEngineAccountsRuntimeForTests();
+      const lease = await acquirePluginEngineAccount(PROVIDER, 'gpt-5', ['task:selection-recheck']);
+      expect(lease?.accountId).toBe(B);
+      lease?.release();
+
+      h.invalidateUsage.mockClear();
+      h.status.set(A, { state: 'signed-in', fingerprint: 'fp-new-only' });
+      h.persistedUsage.set(persistKeyA, { data: staleUsage, savedAt: now - 1_000 });
+      h.usage.set(A, bobUsage);
+      resetPluginEngineAccountsRuntimeForTests();
+      const fpUsages = await readPluginEnginePoolAccountUsages(PROVIDER);
+      expect(Array.isArray(fpUsages) && fpUsages.some(item => item.usage?.windows?.[0]?.label === 'Bob Fresh')).toBe(true);
+      expect(Array.isArray(fpUsages) && fpUsages.some(item => item.usage?.windows?.[0]?.label === 'Alice Stale')).toBe(false);
+      expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(A));
+
+      await writePluginEngineBindings(ENGINE, ['task:bound-usage-check'], A, PROVIDER);
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool,
+        accounts: pool.accounts.map(entry => (entry.id === A ? { ...entry, lastConfirmedIdentity: undefined } : entry)),
+      }));
+      h.invalidateUsage.mockClear();
+      h.status.set(A, { state: 'signed-in', identity: { email: 'carol@example.com' } });
+      const carolUsage: GhostHarnessUsage = {
+        updatedAt: now + 4_000,
+        windows: [{ label: 'Carol Fresh', remainingPercent: 77 }],
+      };
+      h.persistedUsage.set(persistKeyA, { data: staleUsage, savedAt: now - 1_000 });
+      h.usage.set(A, carolUsage);
+      resetPluginEngineAccountsRuntimeForTests();
+      expect(await readPluginEngineTaskUsage(ENGINE, 'bound-usage-check')).toEqual(carolUsage);
+      expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(A));
+
+      await runPluginEngineAccountCommand({ action: 'remove', providerId: PROVIDER, accountId: A });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'bound-usage-check')).toBeNull();
+      expect(h.persistedUsage.has(persistKeyA)).toBe(false);
+
+      const persistKeyB = `plugin-pool-usage:${JSON.stringify([ENGINE, B])}`;
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool,
+        accounts: pool.accounts.map(entry => (entry.id === B ? { ...entry, lastConfirmedIdentity: 'b@example.com', reloginIdentity: 'b@example.com' } : entry)),
+      }));
+      h.persistedUsage.delete(persistKeyB);
+      h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' } });
+      h.usage.set(B, carolUsage);
+      resetPluginEngineAccountsRuntimeForTests();
+      const mismatchView = await readPluginEnginePoolView(PROVIDER, undefined, true);
+      expect(mismatchView.accounts.find(entry => entry.id === B)?.usage).toBeUndefined();
+      expect(h.persistedUsage.has(persistKeyB)).toBe(false);
+    } finally {
+      statusSpy.mockReset();
+    }
+  });
+
+  it('records usageSkipHydration when cold unverified status arrives before persistence is readable', async () => {
+    const now = Date.now();
+    const staleUsage: GhostHarnessUsage = {
+      updatedAt: now - 1_000,
+      windows: [{ label: 'Pre-Mount Stale', remainingPercent: 12 }],
+    };
+    const freshUsage: GhostHarnessUsage = {
+      updatedAt: now + 2_000,
+      windows: [{ label: 'Post-Mount Live', remainingPercent: 94 }],
+    };
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry => (entry.id === A ? { ...entry, lastConfirmedIdentity: undefined } : entry)),
+    }));
+    const persistKeyA = `plugin-pool-usage:${JSON.stringify([ENGINE, A])}`;
+    h.persistedUsage.set(persistKeyA, { data: staleUsage, savedAt: now - 1_000 });
+    h.status.set(A, { state: 'signed-in', fingerprint: 'fp-early' });
+    h.usage.set(A, freshUsage);
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: false }];
+    h.persistedUsageEnabled = false;
+    resetPluginEngineAccountsRuntimeForTests();
+
+    const preMountView = await readPluginEnginePoolView(PROVIDER, undefined, { retryStatus: true });
+    expect(preMountView.accounts.find(entry => entry.id === A)?.usage).toBeUndefined();
+    expect(h.persistedUsage.has(persistKeyA)).toBe(true);
+
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.persistedUsageEnabled = true;
+    const cachedUsages = await readPluginEnginePoolAccountUsages(PROVIDER, { cacheOnly: true });
+    expect(Array.isArray(cachedUsages) && cachedUsages.some(item => item.usage?.windows?.[0]?.label === 'Pre-Mount Stale')).toBe(false);
+
+    const liveUsages = await readPluginEnginePoolAccountUsages(PROVIDER);
+    expect(Array.isArray(liveUsages) && liveUsages.some(item => item.usage?.windows?.[0]?.label === 'Pre-Mount Stale')).toBe(false);
+    expect(Array.isArray(liveUsages) && liveUsages.some(item => item.usage?.windows?.[0]?.label === 'Post-Mount Live')).toBe(true);
   });
 });
