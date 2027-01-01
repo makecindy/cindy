@@ -165,6 +165,7 @@ type AutoUsageModelAlias = {
   to: string;
   delta: ModelUsageDeltaEntry;
   sdkComplete: boolean;
+  costOnlySettlement?: ModelUsageDeltaEntry;
 };
 
 function usageDeltaTokens(delta: ModelUsageDeltaEntry): TurnTokenDeltas {
@@ -240,6 +241,9 @@ function autoUsageModelAlias(
     : selectedDelta.costUsdDelta + observedDelta.costUsdDelta;
   return {
     ...alias,
+    costOnlySettlement: duplicate ? undefined : [selectedDelta, observedDelta].find(
+      delta => modelUsageTokenCount(delta) === 0 && delta.costUsdDelta > 0,
+    ),
     sdkComplete: duplicate ? costUsdDelta > 0 : [selectedDelta, observedDelta].every(
       delta => modelUsageTokenCount(delta) === 0 || delta.costUsdDelta > 0,
     ),
@@ -1024,6 +1028,22 @@ export function resolveClaudeTurnCostSinks(
     const sdkRow = aliasRows.find(item => item.source === 'sdk');
     if (sdkRow && !autoModelAlias.sdkComplete) (residual ?? sdkRow).unpriced = true;
     if (!sdkRow && residual) residual.unpriced = true;
+    if (!sdkRow && autoModelAlias.costOnlySettlement) {
+      const settlement = autoModelAlias.costOnlySettlement;
+      const tokens = usageDeltaTokens(settlement);
+      const resolved = resolveTurnCost({
+        rawModel: autoModelAlias.to,
+        pricingModel: autoModelAlias.from,
+        tokens,
+        sdkCostDelta: settlement.costUsdDelta,
+        pricing,
+        context,
+      });
+      if (resolved.source === 'sdk' && resolved.money) {
+        perModel.push({ ...resolved, pricingModel: autoModelAlias.from, deltas: tokens, segments: [] });
+        actualMoney.push(resolved.money);
+      }
+    }
   }
   const actualByCurrency = sumMoneyByCurrency(actualMoney);
   return {

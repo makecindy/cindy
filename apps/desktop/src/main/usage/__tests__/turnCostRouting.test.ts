@@ -424,6 +424,56 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
     expect(Boolean(details?.hasUnpricedUsage)).toBe(unpriced);
   });
 
+  it.each([
+    { request: 'auto', settlement: 'gpt-5.5', opaqueModelIds: [] },
+    { request: 'gpt-5.5', settlement: 'auto', opaqueModelIds: [] },
+    { request: 'auto', settlement: 'gpt-5.5', opaqueModelIds: ['gpt-5.5'] },
+    { request: 'gpt-5.5', settlement: 'auto', opaqueModelIds: ['auto'] },
+  ])('keeps a cost-only $settlement settlement separate from the $request token quote %#', ({ request, settlement, opaqueModelIds }) => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: request, inputTokensDelta: 1_000_000, costUsdDelta: 1 }),
+        delta({ model: settlement, costUsdDelta: 2 }),
+      ],
+      {
+        anthropic: {
+          auto: { ...quote('auto', 1, 5), providerId: 'anthropic', source: 'user-override' },
+        },
+      },
+      {
+        providerId: 'anthropic',
+        billingRoute: 'provider-api',
+        accessKind: 'api',
+        region: 'global',
+        selectedModel: 'auto',
+        opaqueModelIds,
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'gpt-5.5',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.estimatedTurnMoney).toMatchObject({ amount: 1, kind: 'value-estimate' });
+    if (opaqueModelIds.length > 0) {
+      expect(result.turnMoney).toBeNull();
+      expect(result.perModel).toHaveLength(1);
+      return;
+    }
+    expect(result.turnMoney).toMatchObject({ amount: 2, currency: 'USD', kind: 'actual-cost' });
+    expect(result.perModel).toMatchObject([
+      { source: 'reference', deltas: { inputTokens: 1_000_000 }, money: { amount: 1 } },
+      { source: 'sdk', deltas: { inputTokens: 0 }, money: { amount: 2 } },
+    ]);
+    expect(result.perModel.some(item => item.unpriced)).toBe(false);
+  });
+
   it('does not mark a residual unpriced when SDK cost covers the cumulative target', () => {
     const result = resolveClaudeTurnCostSinks(
       [
