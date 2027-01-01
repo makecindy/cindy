@@ -3648,6 +3648,7 @@
       "openLogsDirTooltip": "Buka direktori log di pengelola berkas sistem",
       "logUpload": {
         "crashAutoLabel": "Kirim diagnostik crash dan error otomatis",
+        "crashAutoReadFailed": "Tidak dapat membaca pengaturan diagnostik otomatis. Buka kembali halaman ini.",
         "crashAutoDescription": "Jika diaktifkan, Cindy otomatis mengirim catatan operasi sebelum dan sesudah crash serta ringkasan error yang disamarkan (kode error, jenis error, dan bagian aplikasi tempat terjadinya) ke backend kami, jadi kamu tidak perlu mengunggah apa pun secara manual. Percakapan, isi file, prompt, dan path tidak pernah disertakan. Nonaktif secara default di versi stabil dan bisa dimatikan kapan saja; diagnostik yang masih antre langsung dihapus saat dimatikan atau saat kamu keluar.",
         "crashAutoPrereleaseDefault": "Aktif secara default karena kamu memakai versi pra-rilis: saat Cindy crash atau mengalami error, catatan operasi di sekitarnya dan ringkasan error yang disamarkan otomatis dikirim ke backend kami agar bisa diperbaiki lebih cepat. Percakapan, isi file, prompt, dan path tidak pernah disertakan. Bisa dimatikan kapan saja; diagnostik yang masih antre langsung dihapus saat dimatikan atau saat kamu keluar.",
         "crashAutoEnabledToast": "Pengiriman otomatis diagnostik crash dan error diaktifkan",

@@ -395,12 +395,13 @@ async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
   const manualConsent = privacyConsent === false ? await readManualConsent() : null;
   const channelDefault = readAutoDiagnosticsDefaultForDisplay();
   const settings = inspectLogUploadSettings(channelDefault);
-  if (settings.status !== 'ready') throw new Error('log-upload settings record is unreadable');
+  const crashSettingsReadable = settings.status === 'ready';
   return {
     targetConfigured,
     privacyConsentAccepted,
-    crashAutoUploadEnabled: settings.value.crashAutoUploadEnabled,
-    crashAutoUploadCustomized: settings.sources.crashAutoUploadEnabled === 'override',
+    crashSettingsReadable,
+    crashAutoUploadEnabled: settings.status === 'ready' && settings.value.crashAutoUploadEnabled,
+    crashAutoUploadCustomized: settings.status === 'ready' && settings.sources.crashAutoUploadEnabled === 'override',
     autoDiagnosticsDefaultEnabled: channelDefault.enabled,
     autoDiagnosticsDefaultSource: channelDefault.source,
     manualUploadAvailable: targetConfigured &&

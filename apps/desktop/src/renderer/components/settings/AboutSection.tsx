@@ -1641,18 +1641,19 @@ function CrashAutoUploadToggleRow() {
   };
 
   const blocked = !state.targetConfigured || !state.privacyConsentAccepted;
-  const disabled = state.loading || saving || blocked;
-  const statusVisible = !state.loading && !blocked && state.crashAutoUploadEnabled;
+  const disabled = state.loading || saving || blocked || !state.crashSettingsReadable;
+  const statusVisible = !state.loading && !blocked && state.crashSettingsReadable && state.crashAutoUploadEnabled;
 
   return (
     <CrashAutoUploadToggleView
       customized={state.crashAutoUploadCustomized}
+      readable={state.crashSettingsReadable || state.loading}
       enabled={state.crashAutoUploadEnabled}
       disabled={disabled}
-      resetting={state.loading || saving}
+      resetting={state.loading || saving || !state.crashSettingsReadable}
       handleReset={handleReset}
       handleToggle={handleToggle}
-      defaultSource={state.autoDiagnosticsDefaultSource}
+      defaultSource={state.crashSettingsReadable ? state.autoDiagnosticsDefaultSource : undefined}
       footer={statusVisible ? <StructuredDiagnosticsStatusBar refreshKey={state.crashAutoUploadEnabled} /> : null}
     />
   );
@@ -1660,6 +1661,7 @@ function CrashAutoUploadToggleRow() {
 
 export function CrashAutoUploadToggleView({
   customized,
+  readable = true,
   enabled,
   disabled,
   resetting,
@@ -1669,6 +1671,7 @@ export function CrashAutoUploadToggleView({
   footer,
 }: {
   customized: boolean;
+  readable?: boolean;
   enabled: boolean;
   disabled: boolean;
   resetting: boolean;
@@ -1682,10 +1685,12 @@ export function CrashAutoUploadToggleView({
   const title = (
     <span id={aboutSettings.logUploadCrashAutoLabel.targetId}>{t(aboutSettings.logUploadCrashAutoLabel.titleKey)}</span>
   );
-  const hint = followsPrereleaseDefault
-    ? t('settings.about.logUpload.crashAutoPrereleaseDefault')
-    : t('settings.about.logUpload.crashAutoDescription');
-  const trailing = (
+  const hint = !readable
+    ? t('settings.about.logUpload.crashAutoReadFailed')
+    : followsPrereleaseDefault
+      ? t('settings.about.logUpload.crashAutoPrereleaseDefault')
+      : t('settings.about.logUpload.crashAutoDescription');
+  const trailing = !readable ? null : (
     <div className="flex shrink-0 items-center gap-2">
       <DefaultOverrideControls
         isCustomized={customized}

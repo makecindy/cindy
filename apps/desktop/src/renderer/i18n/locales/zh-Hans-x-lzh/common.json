@@ -3613,6 +3613,7 @@
       "openLogsDirTooltip": "于系统文件管理器中启日志目录",
       "logUpload": {
         "crashAutoLabel": "崩溃与异常则自送诊断",
+        "crashAutoReadFailed": "未能读取自动诊断之设置，请重开此页再试。",
         "crashAutoDescription": "启之，则 Cindy 崩溃或遇异常时，自将崩溃前后之运行记录与脱敏之错误摘要（错误码、错误类型、出错之界面所在）送至吾等后台，君不必亲为上呈。不含对话、文件内容、提示词与路径。正式版预设为阖，随时可阖；阖之或登出，则列队之诊断即时清除。",
         "crashAutoPrereleaseDefault": "君所用乃测试版，故预设为启：Cindy 崩溃或遇异常时，自将崩溃前后之运行记录与脱敏之错误摘要送至吾等后台，以助速修。不含对话、文件内容、提示词与路径。随时可阖；阖之或登出，则列队之诊断即时清除。",
         "crashAutoEnabledToast": "已启崩溃与异常自送诊断",

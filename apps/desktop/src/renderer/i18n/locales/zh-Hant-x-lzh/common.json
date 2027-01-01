@@ -3613,6 +3613,7 @@
       "openLogsDirTooltip": "於系統檔案管理器中啟日誌目錄",
       "logUpload": {
         "crashAutoLabel": "崩潰與異常則自送診斷",
+        "crashAutoReadFailed": "未能讀取自動診斷之設定，請重開此頁再試。",
         "crashAutoDescription": "啟之，則 Cindy 崩潰或遇異常時，自將崩潰前後之執行記錄與脫敏之錯誤摘要（錯誤碼、錯誤類型、出錯之介面所在）送至吾等後臺，君不必親為上呈。不含對話、檔案內容、提示詞與路徑。正式版預設為闔，隨時可闔；闔之或登出，則列隊之診斷即時清除。",
         "crashAutoPrereleaseDefault": "君所用乃測試版，故預設為啟：Cindy 崩潰或遇異常時，自將崩潰前後之執行記錄與脫敏之錯誤摘要送至吾等後臺，以助速修。不含對話、檔案內容、提示詞與路徑。隨時可闔；闔之或登出，則列隊之診斷即時清除。",
         "crashAutoEnabledToast": "已啟崩潰與異常自送診斷",

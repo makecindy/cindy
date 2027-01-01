@@ -3651,6 +3651,7 @@
       "openLogsDirTooltip": "Protokollverzeichnis im Dateimanager des Systems öffnen",
       "logUpload": {
         "crashAutoLabel": "Absturz- und Fehlerdiagnosen automatisch senden",
+        "crashAutoReadFailed": "Die Einstellungen für automatische Diagnosen konnten nicht gelesen werden. Öffne diese Seite erneut.",
         "crashAutoDescription": "Wenn aktiviert, sendet Cindy die Ausführungsprotokolle rund um einen Absturz sowie eine geschwärzte Fehlerzusammenfassung (Fehlercode, Fehlertyp, betroffene Stelle in der App) automatisch an unser Backend, damit du nichts selbst hochladen musst. Unterhaltungen, Dateiinhalte, Prompts und Pfade werden nie übertragen. In stabilen Versionen standardmäßig deaktiviert und jederzeit abschaltbar; beim Abschalten oder Abmelden werden wartende Diagnosen sofort gelöscht.",
         "crashAutoPrereleaseDefault": "Standardmäßig aktiviert, weil du eine Vorabversion verwendest: Stürzt Cindy ab oder tritt ein Fehler auf, werden die Ausführungsprotokolle rund um das Ereignis und eine geschwärzte Fehlerzusammenfassung automatisch an unser Backend gesendet, damit wir schneller beheben können. Unterhaltungen, Dateiinhalte, Prompts und Pfade werden nie übertragen. Jederzeit abschaltbar; beim Abschalten oder Abmelden werden wartende Diagnosen sofort gelöscht.",
         "crashAutoEnabledToast": "Automatische Absturz- und Fehlerdiagnosen aktiviert",

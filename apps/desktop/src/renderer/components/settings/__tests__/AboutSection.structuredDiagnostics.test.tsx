@@ -78,6 +78,13 @@ describe('CrashAutoUploadToggleView', () => {
     expect(screen.getByText('settings.about.logUpload.crashAutoPrereleaseDefault')).toBeTruthy();
   });
 
+  it('does not present an unknown setting as enabled or disabled', () => {
+    render(<CrashAutoUploadToggleView {...baseProps} customized={false} readable={false} defaultSource="beta" />);
+    expect(screen.getByText('settings.about.logUpload.crashAutoReadFailed')).toBeTruthy();
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByText('settings.about.logUpload.crashAutoPrereleaseDefault')).toBeNull();
+  });
+
   it('uses the regular description on stable or after a choice and renders the status footer', () => {
     render(
       <CrashAutoUploadToggleView

@@ -14,6 +14,7 @@ export const AUTO_DIAGNOSTICS_DEFAULT_SOURCES: readonly AutoDiagnosticsDefaultSo
 export interface LogUploadSettingsPayload {
   targetConfigured: boolean;
   privacyConsentAccepted: boolean;
+  crashSettingsReadable?: boolean;
   crashAutoUploadEnabled: boolean;
   crashAutoUploadCustomized: boolean;
   autoDiagnosticsDefaultEnabled: boolean;

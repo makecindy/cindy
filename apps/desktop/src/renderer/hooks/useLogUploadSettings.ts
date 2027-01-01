@@ -8,6 +8,7 @@ import {
 export interface LogUploadSettingsState {
   targetConfigured: boolean;
   privacyConsentAccepted: boolean;
+  crashSettingsReadable: boolean;
   crashAutoUploadEnabled: boolean;
   crashAutoUploadCustomized: boolean;
   autoDiagnosticsDefaultEnabled: boolean;
@@ -20,6 +21,7 @@ export interface LogUploadSettingsState {
 const INITIAL: LogUploadSettingsState = {
   targetConfigured: false,
   privacyConsentAccepted: false,
+  crashSettingsReadable: false,
   crashAutoUploadEnabled: false,
   crashAutoUploadCustomized: false,
   autoDiagnosticsDefaultEnabled: false,
@@ -39,6 +41,7 @@ function normalize(payload: LogUploadSettingsPayload): LogUploadSettingsState {
   return {
     targetConfigured: payload.targetConfigured === true,
     privacyConsentAccepted: payload.privacyConsentAccepted === true,
+    crashSettingsReadable: payload.crashSettingsReadable !== false,
     crashAutoUploadEnabled: payload.crashAutoUploadEnabled === true,
     crashAutoUploadCustomized: payload.crashAutoUploadCustomized === true,
     autoDiagnosticsDefaultEnabled: payload.autoDiagnosticsDefaultEnabled === true,

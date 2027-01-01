@@ -3700,6 +3700,7 @@
       "openLogsDirTooltip": "Abrir el directorio de registros en el administrador de archivos del sistema",
       "logUpload": {
         "crashAutoLabel": "Enviar diagnósticos de fallos y errores automáticamente",
+        "crashAutoReadFailed": "No se pudo leer la configuración de diagnóstico automático. Vuelve a abrir esta página.",
         "crashAutoDescription": "Cuando está activado, Cindy envía automáticamente a nuestro backend los registros de ejecución de alrededor de un fallo y un resumen anonimizado del error (código, tipo de error y en qué parte de la app ocurrió), así no tienes que subir nada tú. Nunca se incluyen conversaciones, contenido de archivos, prompts ni rutas. Desactivado de forma predeterminada en las versiones estables y puedes desactivarlo en cualquier momento; al desactivarlo o cerrar sesión, los diagnósticos en cola se borran de inmediato.",
         "crashAutoPrereleaseDefault": "Activado de forma predeterminada porque usas una versión preliminar: cuando Cindy falla o encuentra un error, envía automáticamente a nuestro backend los registros de ejecución de alrededor del fallo y un resumen anonimizado del error para que podamos solucionarlo antes. Nunca se incluyen conversaciones, contenido de archivos, prompts ni rutas. Puedes desactivarlo en cualquier momento; al desactivarlo o cerrar sesión, los diagnósticos en cola se borran de inmediato.",
         "crashAutoEnabledToast": "Envío automático de diagnósticos de fallos y errores activado",

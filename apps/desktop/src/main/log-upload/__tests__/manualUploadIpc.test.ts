@@ -163,6 +163,29 @@ describe('manual log upload IPC', () => {
     expect(mocks.readAnalyticsConsent).toHaveBeenCalledOnce();
   });
 
+  it('preserves manual consent and upload when crash settings are unreadable', async () => {
+    writeFileSync(settingsFile(), '{corrupt');
+    await expect(settings()).resolves.toMatchObject({
+      targetConfigured: true, crashSettingsReadable: false,
+      crashAutoUploadEnabled: false, manualUploadAvailable: false,
+      manualUploadConsentRequired: true,
+    });
+    mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: true });
+    expect(logUploadTesting.evaluateAutoDiagnosticsPolicy()).toBe('unknown');
+    mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: false });
+    await expect(accept()).resolves.toMatchObject({
+      crashSettingsReadable: false, manualUploadAvailable: true,
+      manualUploadConsentRequired: false,
+    });
+    await expect(upload()).resolves.toMatchObject({ recordCount: 1 });
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    writeFileSync(settingsFile(), JSON.stringify({ crashAutoUploadEnabled: false }));
+    await expect(settings()).resolves.toMatchObject({
+      crashSettingsReadable: true, crashAutoUploadEnabled: false,
+      crashAutoUploadCustomized: true, manualUploadAvailable: true,
+    });
+  });
+
   it('saves manual consent without sending logs or changing crash settings', async () => {
     writeFileSync(settingsFile(), JSON.stringify({ crashAutoUploadEnabled: true }));
     await expect(upload(LEGAL_TERMS_VERSION)).rejects.toThrow('[PRIVACY_CONSENT_REQUIRED]');

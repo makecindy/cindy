@@ -3651,6 +3651,7 @@
       "openLogsDirTooltip": "Open the logs directory in the system file manager",
       "logUpload": {
         "crashAutoLabel": "Send crash and error diagnostics automatically",
+        "crashAutoReadFailed": "Could not read automatic diagnostics settings. Reopen this page to try again.",
         "crashAutoDescription": "When on, Cindy automatically sends the run records from around a crash, plus a redacted error summary (error code, error type, and where in the app it happened), to our backend so you don't have to upload anything yourself. Conversations, file contents, prompts, and paths are never included. Off by default in stable releases and can be turned off at any time; queued diagnostics are cleared immediately when you turn it off or sign out.",
         "crashAutoPrereleaseDefault": "On by default because you're using a pre-release build: when Cindy crashes or hits an error, it automatically sends the run records from around it and a redacted error summary to our backend so we can fix it sooner. Conversations, file contents, prompts, and paths are never included. You can turn it off at any time; queued diagnostics are cleared immediately when you turn it off or sign out.",
         "crashAutoEnabledToast": "Automatic crash and error diagnostics turned on",
