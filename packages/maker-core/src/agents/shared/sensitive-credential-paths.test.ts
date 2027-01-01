@@ -101,6 +101,9 @@ describe("credential path policy", () => {
       "/tmp/copied/antigravity-oauth-token",
       "/Users/me/.claude-cindy-0123456789ab-11111111-1111-4111-8111-111111111111/.credentials.json",
       "/Users/me/.codex-cindy-0123456789ab-11111111-1111-4111-8111-111111111111/auth.json",
+      "/Users/me/Library/Application Support/Cindy/owners/owner1/model-request-retention-key.v1.json",
+      "C:\\Users\\me\\AppData\\Roaming\\Cindy\\owners\\owner1\\model-request-retention-key.v1.json",
+      "/Users/me/Library/Application Support/Cindy/owners/owner1/model-request-retention-key.v1.json.lock",
     ]) {
       expect(isSensitiveCredentialPath(sensitive), sensitive).toBe(true);
       expect(isReviewSensitiveCredentialPath(sensitive), sensitive).toBe(true);
@@ -109,6 +112,7 @@ describe("credential path policy", () => {
     for (const ordinary of [
       "/repo/apps/desktop/src/main/plugin-engine-accounts/paths.ts",
       "/repo/apps/desktop/src/main/plugin-engine-accounts/__tests__/runtime.test.ts",
+      "/repo/apps/desktop/src/main/maker-ipc/retentionTokenSecretCore.ts",
       "/repo/.gemini/settings.json",
     ]) {
       expect(isSensitiveCredentialPath(ordinary), ordinary).toBe(false);

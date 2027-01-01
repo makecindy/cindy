@@ -5424,13 +5424,14 @@ it('loads and scrubs the session retention secret in bridge source for stable to
   expect(retainStart).toBeGreaterThan(-1);
   expect(retainEnd).toBeGreaterThan(retainStart);
   const retainCompiled = ts.transpileModule(
-    source.slice(retainStart, retainEnd)
-      + '\n(globalThis as any).runtimeModelControl = runtimeModelControl;',
+    '(() => {\n'
+      + source.slice(retainStart, retainEnd)
+      + '\n(globalThis as any).runtimeModelControl = runtimeModelControl;\n})();',
     { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
   ).outputText;
 
   const { createHmac, randomBytes } = await import('node:crypto');
-  const runBridge = async (secretEnv?: string) => {
+  const makeSandbox = (secretEnv?: string) => {
     const env: Record<string, string | undefined> = {
       CINDY_PI_SESSION_ID: 'session-pi-1',
       ...(secretEnv !== undefined ? { CINDY_PI_MODEL_REQUEST_RETENTION_SECRET: secretEnv } : {}),
@@ -5448,6 +5449,9 @@ it('loads and scrubs the session retention secret in bridge source for stable to
       rmSync: () => {},
       writeFileSync: () => {},
     };
+    return { env, sandbox };
+  };
+  const invokeBridge = async (sandbox: Record<string, any>, env: Record<string, string | undefined>) => {
     runInNewContext(retainCompiled, sandbox);
     expect(env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET).toBeUndefined();
     let captured: any;
@@ -5476,11 +5480,18 @@ it('loads and scrubs the session retention secret in bridge source for stable to
     );
     return (captured.retained as Array<{ token: string }>).map((item) => item.token);
   };
+  const runBridge = async (secretEnv?: string) => {
+    const { env, sandbox } = makeSandbox(secretEnv);
+    return invokeBridge(sandbox, env);
+  };
 
   const sessionSecretHex = '0123456789abcdef'.repeat(4);
-  const first = await runBridge(sessionSecretHex);
+  const { env: reloadEnv, sandbox: reloadSandbox } = makeSandbox(sessionSecretHex);
+  const first = await invokeBridge(reloadSandbox, reloadEnv);
+  const reloadedInSameProcess = await invokeBridge(reloadSandbox, reloadEnv);
   const second = await runBridge(sessionSecretHex);
   expect(first).toHaveLength(2);
+  expect(reloadedInSameProcess).toEqual(first);
   expect(second).toEqual(first);
   const expectedFirst = createHmac('sha256', Buffer.from(sessionSecretHex, 'hex'))
     .update('session-pi-1')
