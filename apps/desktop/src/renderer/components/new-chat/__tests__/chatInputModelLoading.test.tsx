@@ -811,6 +811,54 @@ describe('ordinary composer model picker recovery selection forwarding', () => {
     }
   });
 
+  it('reports a same-engine reselect as applied only when setModel is not deferred', async () => {
+    const onModelPickerSelectionApplied = vi.fn();
+    const sessionId = 'ordinary-same-engine-reselect';
+    h.localProviders = [sshNativeCodexProvider([sshModel('gpt-5.4'), sshModel('gpt-5.5')])];
+    const renderWith = (modelPickerRequest: number) => (
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="gpt-5.4"
+        initialProviderId="openai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={modelPickerRequest}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        onSend={vi.fn()}
+      />
+    );
+    const view = render(renderWith(1));
+    try {
+      await waitFor(() => expect(h.selectModel).toBeTypeOf('function'));
+      view.rerender(renderWith(2));
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: false, agentKind: 'codex', model: 'gpt-5.5', engineReady: true, sameEngineRevision: 7,
+      });
+      h.setModel.mockResolvedValueOnce({ deferred: true, superseded: false });
+      await act(async () => {
+        expect(await h.selectModel!('gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({ requestNonce: 2 });
+
+      view.rerender(renderWith(3));
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: false, agentKind: 'codex', model: 'gpt-5.5', engineReady: true, sameEngineRevision: 8,
+      });
+      h.setModel.mockResolvedValueOnce({ deferred: false, superseded: false });
+      await act(async () => {
+        expect(await h.selectModel!('gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 3,
+        directSelectionApplied: true,
+      });
+    } finally {
+      makerChatStore.clearAgentSwitchIntent(sessionId);
+    }
+  });
+
   it('does not trigger recovery on configure actions, manual switches, idle close, or session change', async () => {
     const onModelPickerSelectionApplied = vi.fn();
     const onModelPickerIdleClose = vi.fn();

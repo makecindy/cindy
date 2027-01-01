@@ -7354,10 +7354,12 @@ export function ChatInput({
       expectedRevision?: number,
       effort?: Effort,
       fastMode?: boolean | 'ultrafast',
+      onSelectionApplied?: () => void,
     ) => void | boolean | Promise<void | boolean>;
     byModel: (
       modelId: string,
       expectedRevision?: number,
+      onSelectionApplied?: () => void,
     ) => void | boolean | Promise<void | boolean>;
   }>({ byProvider: () => {}, byModel: () => {} });
   const performAgentSwitch = useCallback(
@@ -7608,11 +7610,15 @@ export function ChatInput({
                 result.sameEngineRevision,
                 newEffort,
                 targetFast,
+                overrides?.onSelectionApplied,
               )
-            : await sameEngineReselectRef.current.byModel(newModelId, result.sameEngineRevision);
+            : await sameEngineReselectRef.current.byModel(
+                newModelId,
+                result.sameEngineRevision,
+                overrides?.onSelectionApplied,
+              );
           if (applied === false) return false;
           makerChatStore.clearAgentSwitchIntent(sourceSessionId);
-          overrides?.onSelectionApplied?.();
           return true;
         }
         makerChatStore.noteAgentSwitched(sourceSessionId, targetAgentKind);
@@ -8873,9 +8879,18 @@ export function ChatInput({
   );
 
   sameEngineReselectRef.current = {
-    byProvider: (providerId, modelId, expectedRevision, effort, fastMode) =>
-      performProviderChange(providerId, modelId, effort, expectedRevision, fastMode),
-    byModel: (modelId, expectedRevision) => performModelChange(modelId, expectedRevision),
+    byProvider: (providerId, modelId, expectedRevision, effort, fastMode, onSelectionApplied) =>
+      performProviderChange(
+        providerId,
+        modelId,
+        effort,
+        expectedRevision,
+        fastMode,
+        undefined,
+        onSelectionApplied,
+      ),
+    byModel: (modelId, expectedRevision, onSelectionApplied) =>
+      performModelChange(modelId, expectedRevision, undefined, onSelectionApplied),
   };
 
   useEffect(() => {
