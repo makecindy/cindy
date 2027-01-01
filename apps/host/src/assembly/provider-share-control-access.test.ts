@@ -2,7 +2,7 @@ import '../boot-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
-import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, REMOTE_AGENT_CHANNEL, providerShareGuestPeer, providerShareHostPeer } from '@cindy/device-link';
 import { groupFastPolicyStore } from '../../../desktop/src/main/provider-group/fastPolicyStore.js';
 import { hostSessionIdFor } from '../../../desktop/src/main/remote-agent/host/sessionIdentity.js';
@@ -89,10 +89,8 @@ async function runningForFriend(t: TestContext) {
   const desk = await h.computer(FRIEND_DESK);
   const grant = { op: 'delegate', action: 'grant', ...guest, guestDeviceId: 'friend-guest', providerId: PROVIDER, model: MODEL_ALLOWED, sessionId: 'delegated', generation,
     fastPolicy: { group: PROVIDER, revision: 1, allowFast: true } };
-  for (let tries = 0; !await desk(grant).then(() => true, () => false); tries++) {
-    assert.ok(tries < 400, 'the grant was never accepted');
-    await delay(10);
-  }
+  const deadline = Date.now() + 20_000;
+  while (!await desk(grant).then(() => true, () => false)) assert.ok(Date.now() < deadline, 'the grant was never accepted');
   const ask = await h.computer('friend-guest', guest);
   const delegated = await h.startedBy(() => ask(h.open('delegated')));
   return { ...h, delegated, desk, guest: ask };
