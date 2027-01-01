@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   catalog: vi.fn<() => Promise<string[]>>(),
   error: false,
   errorMessage: 'fixture-secret-must-not-leak',
+  usageReply: undefined as 'close' | { error?: { message: string }; result?: object } | undefined,
   hold: false,
   accountResult: undefined as unknown,
   oldAuthenticated: false,
@@ -63,7 +64,7 @@ import {
   readLegacyCodexProviderAccount,
   loginLegacyCodexProviderAccount,
 } from '../nativeCli.js';
-import { CodexAccountReadClosedError, isAccountServiceUnreachable } from '../accountServiceError.js';
+import { CodexAccountReadClosedError, CodexAccountReadRefusedError, isAccountServiceUnreachable } from '../accountServiceError.js';
 import { readClaudeCliPlanUsage, refreshClaudeCliLoginStatus, runClaudeCliLogin } from '../../maker-host/claude-native-cli.desktop.js';
 import { desktopMakerLogger } from '../../maker-host/logger-adapter.js';
 import { getUserDataDir } from '../../userDataPath.js';
@@ -209,6 +210,10 @@ const bridgeEnv = {
   NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'localhost,127.0.0.1,::1',
 };
 
+const usageNotSent = 'failed to fetch codex rate limits: error sending request for url (https://chatgpt.com/backend-api/wham/usage)';
+const usageRefused = (status: string) =>
+  `failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: ${status}; content-type=text/html; body=network connect timeout error sending request`;
+
 beforeEach(() => {
   for (const key of h.proxyKeys) vi.stubEnv(key, undefined);
   vi.stubEnv('BROWSER', undefined);
@@ -218,6 +223,7 @@ beforeEach(() => {
   h.binary = '/fixture/codex';
   h.error = false;
   h.errorMessage = 'fixture-secret-must-not-leak';
+  h.usageReply = undefined;
   h.hold = false;
   h.accountResult = undefined;
   h.oldAuthenticated = false;
@@ -252,6 +258,11 @@ beforeEach(() => {
     child.stdin.write.mockImplementation((line: string) => {
       const request = JSON.parse(line);
       if (!request.id || h.hold) return;
+      if (request.method === 'account/rateLimits/read' && h.usageReply) {
+        if (h.usageReply === 'close') queueMicrotask(() => child.emit('close', 1, null));
+        else child.stdout.emit('data', Buffer.from(JSON.stringify({ id: request.id, ...h.usageReply }) + '\n'));
+        return;
+      }
       queueMicrotask(() =>
         child.stdout.emit(
           'data',
@@ -896,14 +907,79 @@ describe('official Codex profiles', () => {
   ])('classifies a CLI account error as unreachable=$unreachable', async ({ message, unreachable }) => {
     h.error = true;
     h.errorMessage = message;
+    h.usageReply = { error: { message: usageNotSent } };
     const error = await codexAccountRpc('/fixture/second', 'account/read', {}).catch((e: unknown) => e);
     expect(isAccountServiceUnreachable(error)).toBe(unreachable);
     expect((error as Error).message).toBe(unreachable ? 'Codex account request failed' : 'codex_rpc_error');
   });
 
+  describe('when Codex does not say why workspace routing failed', () => {
+    beforeEach(() => {
+      h.error = true;
+      h.errorMessage = 'workspace routing discovery failed';
+    });
+    const readError = (params: object = { refreshToken: false }, canDispatch?: () => boolean) =>
+      codexAccountRpc('/fixture/second', 'account/read', params, canDispatch)
+        .then(() => { throw new Error('the account read succeeded'); }, (e: unknown) => e as Error);
+    const methods = () => children.flatMap(child => child.stdin.write.mock.calls.map(([line]) => JSON.parse(line).method));
+
+    it.each([{ refreshToken: false }, { refreshToken: true }])('is unreachable when the usage request in the same process was not sent either: %j', async params => {
+      h.usageReply = { error: { message: usageNotSent } };
+      expect(isAccountServiceUnreachable(await readError(params))).toBe(true);
+      expect(children).toHaveLength(1);
+      expect(methods()).toEqual(['initialize', 'initialized', 'account/read', 'account/rateLimits/read']);
+      expectImmediateCleanup(children[0]);
+    });
+
+    it.each(['401 Unauthorized', '403 Forbidden', '404 Not Found', '429 Too Many Requests', '500 Internal Server Error', '502 Bad Gateway', '503 Service Unavailable'])(
+      'is not unreachable when the service answered %s', async status => {
+        h.usageReply = { error: { message: usageRefused(status) } };
+        const error = await readError();
+        expect(error).toBeInstanceOf(CodexAccountReadRefusedError);
+        expect(error.message).toBe('codex_rpc_error');
+        expect(isAccountServiceUnreachable(error)).toBe(false);
+        expect(children).toHaveLength(1);
+      });
+
+    it.each([
+      ['an unreadable page', { error: { message: 'failed to fetch codex rate limits: Decode error for https://chatgpt.com/backend-api/wham/usage: network' } }],
+      ['a successful read', { result: {} }],
+      ['a closed process', 'close' as const],
+    ])('is not unreachable after %s', async (_name, reply) => {
+      h.usageReply = reply;
+      expect((await readError()).message).toBe('codex_rpc_error');
+      expect(children).toHaveLength(1);
+    });
+
+    it.each([[0, 3_000], [13_000, 15_000]])('gives up on a silent usage request (asked after %i ms) at %i ms', async (askedAt, endsAt) => {
+      vi.useFakeTimers();
+      h.hold = true;
+      const settled = vi.fn();
+      const pending = readError().finally(settled);
+      const reply = (body: object) => children[0].stdout.emit('data', Buffer.from(JSON.stringify(body) + '\n'));
+      await vi.advanceTimersByTimeAsync(0);
+      reply({ id: 1, result: {} });
+      await vi.advanceTimersByTimeAsync(askedAt);
+      reply({ id: 2, error: { message: h.errorMessage } });
+      await vi.advanceTimersByTimeAsync(endsAt - askedAt - 1);
+      expect(methods()).toContain('account/rateLimits/read');
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toBeInstanceOf(CodexAccountReadRefusedError);
+      expectImmediateCleanup(children[0]);
+    });
+
+    it('does not send the usage request after the account changed', async () => {
+      const canDispatch = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+      expect((await readError(undefined, canDispatch)).message).toBe('Codex account changed before dispatch');
+      expect(methods()).not.toContain('account/rateLimits/read');
+    });
+  });
+
   it.each(['timed out', 'failed'])('does not fail a finished browser login when only the confirming read is unreachable: %s', async ending => {
     h.error = true;
     h.errorMessage = `workspace routing discovery ${ending}`;
+    h.usageReply = { error: { message: usageNotSent } };
     await expect(loginNativeAccount('openai', '/fixture/second', new AbortController().signal)).resolves.toBeUndefined();
     h.errorMessage = 'fixture-secret-must-not-leak';
     await expect(loginNativeAccount('openai', '/fixture/second', new AbortController().signal))
