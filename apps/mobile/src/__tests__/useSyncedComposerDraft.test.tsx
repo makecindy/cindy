@@ -1904,6 +1904,224 @@ describe('useSyncedComposerDraft', () => {
     }
   });
 
+  it('replays offline-cached images when text is edited while reconnect GET is in flight', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'reconnect-text-edit-image';
+    const photo = {
+      id: 'photo-offline', name: 'photo.png', ext: '.png', mimeType: 'image/png', category: 'image', size: 2048,
+      path: buildAttachmentOssRef({
+        ossKey: 'uploads/photo-offline.png', mimeType: 'image/png', originalName: 'photo.png', size: 2048, sha256: 'f'.repeat(64),
+      }),
+    } satisfies RemoteSerializedAttachment;
+    let text = '';
+    let visible: RemoteSerializedAttachment[] = [];
+    let hostText = '';
+    let hostAttachments: ComposerDraftAttachment[] = [];
+    let revision = 0;
+    const reconnectGet = Promise.withResolvers<{ sessionKey: string; draft: null; revision: number }>();
+    const mutations: Array<{ op: string; text?: string; attachmentId?: string }> = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return reconnectGet.promise;
+      }
+      const mutation = args[0] as { op: string; text?: string; attachment?: ComposerDraftAttachment };
+      mutations.push({ op: mutation.op, text: mutation.text, attachmentId: mutation.attachment?.id });
+      revision += 1;
+      if (mutation.op === 'setText') {
+        hostText = mutation.text ?? '';
+      }
+      if (mutation.op === 'addAttachment' && mutation.attachment) {
+        hostAttachments = [...hostAttachments, {
+          ...mutation.attachment, mediaUrl: `cindy-media://blobs/${'d'.repeat(64)}.png`, addedAt: revision,
+        }];
+      }
+      return {
+        applied: true,
+        revision,
+        draft: { sessionKey, text: hostText, attachments: hostAttachments, revision, updatedAt: revision },
+      };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: false, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => visible,
+      onApplyRemoteText: next => { text = next; }, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { text = ''; visible = []; },
+    });
+    await act(async () => {});
+    visible = [photo];
+    act(() => { hook.current.syncUploadedAttachment(photo); });
+    hook.rerender({ connected: true });
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledWith(deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+
+    text = 'typed during reconnect';
+    act(() => { hook.current.syncText(text); });
+    await act(async () => {
+      reconnectGet.resolve({ sessionKey, draft: null, revision: 0 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mutations).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mutations).toEqual([
+      { op: 'setText', text: 'typed during reconnect', attachmentId: undefined },
+      { op: 'addAttachment', text: undefined, attachmentId: photo.id },
+    ]);
+    expect(hostText).toBe('typed during reconnect');
+    expect(hostAttachments.map(attachment => attachment.id)).toEqual([photo.id]);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.localAttachments).toEqual([]);
+  });
+
+  it('replays offline-cached images when reconnect clear is rejected by a newer host draft', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'rejected-clear-newer-draft';
+    const photo = {
+      id: 'photo-after-clear', name: 'after.png', ext: '.png', mimeType: 'image/png', category: 'image', size: 2048,
+      path: buildAttachmentOssRef({
+        ossKey: 'uploads/after.png', mimeType: 'image/png', originalName: 'after.png', size: 2048, sha256: 'c'.repeat(64),
+      }),
+    } satisfies RemoteSerializedAttachment;
+    let text = '';
+    let visible: RemoteSerializedAttachment[] = [];
+    let hostText = 'initial desktop draft';
+    let hostAttachments: ComposerDraftAttachment[] = [];
+    let revision = 1;
+    const mutations: Array<{ op: string; attachmentId?: string }> = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return {
+          sessionKey,
+          revision,
+          draft: { sessionKey, text: hostText, attachments: hostAttachments, revision, updatedAt: revision },
+        };
+      }
+      const mutation = args[0] as { op: string; attachment?: ComposerDraftAttachment };
+      mutations.push({ op: mutation.op, attachmentId: mutation.attachment?.id });
+      if (mutation.op === 'clear') {
+        revision = 3;
+        hostText = 'newer desktop draft';
+        return {
+          applied: false,
+          revision,
+          draft: { sessionKey, text: hostText, attachments: hostAttachments, revision, updatedAt: revision },
+        };
+      }
+      if (mutation.op === 'addAttachment' && mutation.attachment) {
+        revision += 1;
+        hostAttachments = [...hostAttachments, {
+          ...mutation.attachment, mediaUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`, addedAt: revision,
+        }];
+        return {
+          applied: true,
+          revision,
+          draft: { sessionKey, text: hostText, attachments: hostAttachments, revision, updatedAt: revision },
+        };
+      }
+      return { applied: true, revision, draft: null };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => visible,
+      onApplyRemoteText: next => { text = next; }, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { text = ''; visible = []; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(text).toBe('initial desktop draft');
+
+    hook.rerender({ connected: false });
+    act(() => { hook.current.clearSyncedDraft(); });
+    text = '';
+    visible = [photo];
+    act(() => { hook.current.syncUploadedAttachment(photo); });
+
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mutations).toEqual([
+      { op: 'clear', attachmentId: undefined },
+      { op: 'addAttachment', attachmentId: photo.id },
+    ]);
+    expect(text).toBe('newer desktop draft');
+    expect(hostAttachments.map(attachment => attachment.id)).toEqual([photo.id]);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.localAttachments).toEqual([]);
+  });
+
+  it('replays offline-cached images when a matching live push settles pending text during debounce', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'live-push-settles-text-replay';
+    const photo = {
+      id: 'photo-debounce', name: 'debounce.png', ext: '.png', mimeType: 'image/png', category: 'image', size: 2048,
+      path: buildAttachmentOssRef({
+        ossKey: 'uploads/debounce.png', mimeType: 'image/png', originalName: 'debounce.png', size: 2048, sha256: 'e'.repeat(64),
+      }),
+    } satisfies RemoteSerializedAttachment;
+    let text = '';
+    let visible: RemoteSerializedAttachment[] = [];
+    const reconnectGet = Promise.withResolvers<{ sessionKey: string; draft: null; revision: number }>();
+    const mutations: Array<{ op: string; attachmentId?: string }> = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return reconnectGet.promise;
+      }
+      const mutation = args[0] as { op: string; attachment?: ComposerDraftAttachment };
+      mutations.push({ op: mutation.op, attachmentId: mutation.attachment?.id });
+      return {
+        applied: true,
+        revision: 3,
+        draft: {
+          sessionKey,
+          text: 'matched text',
+          attachments: mutation.attachment ? [{
+            ...mutation.attachment, mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 3,
+          }] : [],
+          revision: 3,
+          updatedAt: 3,
+        },
+      };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: false, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => visible,
+      onApplyRemoteText: next => { text = next; }, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { text = ''; visible = []; },
+    });
+    await act(async () => {});
+    visible = [photo];
+    act(() => { hook.current.syncUploadedAttachment(photo); });
+    hook.rerender({ connected: true });
+    await act(async () => {});
+
+    text = 'matched text';
+    act(() => { hook.current.syncText(text); });
+    await act(async () => {
+      reconnectGet.resolve({ sessionKey, draft: null, revision: 0 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mutations).toEqual([]);
+
+    await act(async () => {
+      emitPush(deviceId, {
+        sessionKey,
+        op: 'setText',
+        revision: 2,
+        updatedAt: 2,
+        draft: { sessionKey, text: 'matched text', attachments: [], revision: 2, updatedAt: 2 },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mutations).toEqual([{ op: 'addAttachment', attachmentId: photo.id }]);
+  });
+
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {
     const text = 'check attachments';
     const attachments: RemoteSerializedAttachment[] = [];

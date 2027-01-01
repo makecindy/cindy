@@ -1837,6 +1837,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     waitForPendingUploads,
     beginOutboxAttachmentHandoff,
     getUploadedSource: getActiveUploadedSource,
+    getUploadedIncomingShareOrder,
     takeUploadedSource,
     deliverCompletedUploads,
     insertUploadedAttachment,
@@ -1899,6 +1900,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const getDraftAttachmentSource = (id: string) => readSyncedComposerDraftSync(deviceId, sessionId)
     ?.localAttachments?.find(item => item.attachment.id === id)?.source;
   const getUploadedSource = (id: string) => getActiveUploadedSource(id) ?? getDraftAttachmentSource(id)?.candidate;
+  const getAttachmentIncomingShareOrder = (id: string) =>
+    getUploadedIncomingShareOrder(id) ?? getDraftAttachmentSource(id)?.candidate.incomingShareOrder;
   const attachmentError = attachmentNotice?.uploadLocalId && !pendingUploads.some(
     upload => upload.localId === attachmentNotice.uploadLocalId && upload.failed,
   ) ? null : attachmentNotice?.message ?? null;
@@ -8884,7 +8887,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(voiceDictationAtSend ? { voiceDictation: true } : {}),
             attachmentOrder: incomingShareSlotOrder([
               ...readyAttachments.map(
-                  (attachment) => getUploadedSource(attachment.id)?.incomingShareOrder),
+                  (attachment) => getAttachmentIncomingShareOrder(attachment.id)),
               ...pendingSources.map(({ source }) => source.incomingShareOrder),
             ]),
             claimedUploads: pendingSources.map(({ localId, source }) => ({ localId, failed: false, kind: source.kind, previewUri: source.uri })),

@@ -103,6 +103,7 @@ export interface UseMobileLocalAttachmentsResult {
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
+  getUploadedIncomingShareOrder: (id: string) => MobileLocalAttachmentUploadCandidate['incomingShareOrder'];
   takeUploadedSource: (id: string) => StagedComposerAttachment | undefined;
   deliverCompletedUploads: () => void;
   getUploadedAttachmentId: (localId: string) => string | undefined;
@@ -737,6 +738,7 @@ export function useMobileLocalAttachments(
       const source = uploadedSources.get(id);
       return source && stagingUris.has(source.uri) ? source : undefined;
     },
+    getUploadedIncomingShareOrder: (id) => uploadedSources.get(id)?.incomingShareOrder,
     takeUploadedSource: (id) => {
       watchCompletedUploadScopes();
       const candidate = uploadedSources.get(id);

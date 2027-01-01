@@ -9,7 +9,10 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 import { i18n } from '@/i18n';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
-import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
+import {
+  incomingShareSlotOrder,
+  type MobileLocalAttachmentUploadCandidate,
+} from '@/session/mobileLocalAttachmentUpload';
 import { useBotGroupComposerAttachments } from '@/session/useBotGroupComposerAttachments';
 import { useComposerImageExpansion } from '@/session/useComposerImageExpansion';
 import {
@@ -1054,6 +1057,38 @@ describe('unsent uploads across conversation navigation', () => {
     expect(runtime.deleteFile).not.toHaveBeenCalledWith(staged.candidate.uri, { idempotent: true });
     releaseCopy();
     expect(runtime.deleteFile).toHaveBeenCalledWith(staged.candidate.uri, { idempotent: true });
+  });
+
+  it('retains incomingShareOrder after preupload handoff and staged byte release', async () => {
+    const first = open();
+    const batchId = 'share-batch-1';
+    await act(async () => {
+      first.latest().enqueueUploads([
+        {
+          ...source, kind: 'image', name: 'first.png', uri: 'file:///picker/first.png',
+          mimeType: 'image/png', incomingShareOrder: { batchId, index: 0 },
+        },
+        {
+          ...source, kind: 'image', name: 'second.png', uri: 'file:///picker/second.png',
+          mimeType: 'image/png', incomingShareOrder: { batchId, index: 1 },
+        },
+      ], { token: 'token-1' });
+    });
+    await act(async () => { runtime.uploads[1].resolve(); await flush(); });
+    const laterId = 'att-second.png';
+    const staged = first.latest().takeUploadedSource(laterId)!;
+    expect(staged).toBeDefined();
+    staged.release();
+    expect(first.latest().getUploadedSource(laterId)).toBeUndefined();
+    expect(first.latest().getUploadedIncomingShareOrder(laterId)).toEqual({ batchId, index: 1 });
+    const pendingOrder = first.latest().getUploadPreview()[0]?.incomingShareOrder;
+    expect(pendingOrder).toEqual({ batchId, index: 0 });
+    expect(incomingShareSlotOrder([
+      first.latest().getUploadedIncomingShareOrder(laterId),
+      pendingOrder,
+    ])).toEqual([1, 0]);
+    first.latest().releaseUploadedSources([laterId]);
+    expect(first.latest().getUploadedIncomingShareOrder(laterId)).toBeUndefined();
   });
 
   it.each(['editing', 'logout', 'revoke', 'archived', 'deleted'])('abandons the transfer on %s', async mode => {
