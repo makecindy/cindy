@@ -63,6 +63,7 @@ import { noteLocalSend } from '@/session/localSendMotion';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { outboxCreationRetryIdentity } from '@/session/cancelledCreationDraft';
 import { prepareNewSessionCreation, reserveNewSessionCreation, type NewSessionCreationPreparationInput } from '@/session/prepareNewSessionCreation';
@@ -355,6 +356,7 @@ import {
   normalizeCreateSessionResult,
   isNewSessionDraftMissingPayloadOnly,
   mergeLiveNewSessionDeviceOptions,
+  resolveNewSessionDeviceSelection,
   parseNewSessionDeviceOptions,
   pickAgentDefaultRuntime,
   pickNewSessionDefaultDevice,
@@ -385,6 +387,7 @@ import {
 } from '@/auth/authOwnerGeneration';
 import { useTranslation } from 'react-i18next';
 import {
+  createGoalSessionMaker,
   createNewSessionId,
   drainStashedNewSessionDraft,
   hasLiveNewSessionCreation,
@@ -716,7 +719,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     editSessionId?: string;
     creationError?: string;
   }>();
-  const routeDeviceId = String(params.deviceId ?? '');
+  const routeDeviceId = readRouteString(params.deviceId) ?? '';
   const shortcutVoiceId = readRouteString(params.shortcutVoiceId);
   const routeDeviceName = deviceDisplayName(routeDeviceId, typeof params.deviceName === 'string' ? params.deviceName : undefined);
   const initialWorkingDir = readRouteString(params.workingDir);
@@ -741,7 +744,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getSelfHostedRelayRouteGeneration,
     getSelfHostedRelayRouteGeneration,
   );
-  const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
+  const [requestedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
   const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
   const {
     getConnectionEpoch,
@@ -758,11 +761,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     connectionEpoch,
     deviceConnectionEpoch,
     deviceAvailable,
+    deviceControlDisabled,
     devicePresenceEpoch: worktreePresenceEpoch,
     rosterVersion,
     presenceSnapshots: livePresenceSnapshots,
-  } = useDeviceLinkNewSessionState(selectedDeviceId);
+  } = useDeviceLinkNewSessionState(requestedDeviceId);
   const revokedDevices = useRevokedDevices();
+  const { state: deviceState, selectedDeviceId } = resolveNewSessionDeviceSelection(
+    requestedDeviceId, livePresenceSnapshots, auth.deviceId, revokedDevices, deviceControlDisabled,
+  );
+  const deviceBlock = deviceState === 'revoked' ? t('session.screen.accessRevoked')
+    : deviceState === 'disabled' ? t('devices.presentation.deviceList.status.remoteDisabled')
+    : null;
   const deviceLinkStatusRef = useRef(deviceLinkStatus);
   deviceLinkStatusRef.current = deviceLinkStatus;
   const routeDeviceFallback = useMemo<NewSessionDeviceOption | null>(
@@ -773,25 +783,28 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => parseNewSessionDeviceOptions(params.deviceOptions, routeDeviceFallback),
     [params.deviceOptions, routeDeviceFallback],
   );
-  const routeDeviceExplicit = !!routeDeviceId
-    && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || routeDeviceOptions.length <= 1);
+  const routeDeviceExplicit = !!params.editSessionId || !!params.recoverySessionId
+    || readRouteString(params.deviceExplicit) === '1'
+    || (!!routeDeviceId && (!!initialWorkingDir || routeDeviceOptions.length <= 1));
   const deviceOptions = useMemo(
     () => {
       void rosterVersion;
       return mergeLiveNewSessionDeviceOptions({
-        routeOptions: routeDeviceOptions,
+        routeOptions: deviceControlDisabled
+          ? routeDeviceOptions.filter(option => option.deviceId !== requestedDeviceId) : routeDeviceOptions,
         presenceSnapshots: livePresenceSnapshots,
         revokedDeviceIds: revokedDevices,
         selfDeviceId: auth.deviceId,
-        pinnedDeviceIds: selectedDeviceId ? [selectedDeviceId] : (routeDeviceId ? [routeDeviceId] : []),
+        pinnedDeviceIds: [selectedDeviceId],
       });
     },
     [
       auth.deviceId,
+      deviceControlDisabled,
+      requestedDeviceId,
       livePresenceSnapshots,
       revokedDevices,
       rosterVersion,
-      routeDeviceId,
       routeDeviceOptions,
       selectedDeviceId,
     ],
@@ -834,10 +847,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [defaultDeviceOptions, newSessionPreferences?.device?.deviceId, routeDeviceExplicit, routeDeviceFallback],
   );
   const selectedDeviceOption = useMemo(
-    () => deviceOptions.find((option) => option.deviceId === selectedDeviceId) ?? routeDeviceFallback,
+    () => deviceOptions.find((option) => option.deviceId === selectedDeviceId)
+      ?? (routeDeviceFallback?.deviceId === selectedDeviceId ? routeDeviceFallback : null),
     [deviceOptions, routeDeviceFallback, selectedDeviceId],
   );
-  const selectedDeviceLabel = selectedDeviceId ? deviceDisplayName(selectedDeviceId, selectedDeviceOption?.name || selectedDeviceName, deviceOptions) : t('session.new.selectDevice');
+  const selectedDeviceLabel = deviceBlock
+    ? `${deviceDisplayName(requestedDeviceId, selectedDeviceName)} · ${deviceBlock}`
+    : selectedDeviceId ? deviceDisplayName(selectedDeviceId, selectedDeviceOption?.name || selectedDeviceName, deviceOptions) : t('session.new.selectDevice');
   const maker = useMobileMakerTransport(selectedDeviceId);
   const workspaceSessions = useRemoteDeviceWorkspaceSessions(selectedDeviceId);
   const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
@@ -2339,7 +2355,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS);
   const voiceIsListening = voiceState === 'listening';
   const voiceIsProcessing = voiceState === 'submitting' || voiceState === 'refining';
-  const deviceHasChoices = deviceOptions.length > 1;
+  const deviceHasChoices = deviceOptions.some(option => option.deviceId !== selectedDeviceId);
   const deviceSelectorDisabled = creating || voiceIsProcessing || !deviceHasChoices;
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
@@ -5142,8 +5158,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       || voiceIsProcessing
     ) return;
     if (runtimePendingRef.current) return;
-    if (!selectedDeviceId) {
-      setError(t('session.new.selectDeviceError'));
+    const hasAccess = captureMobileRemoteControlScope(selectedDeviceId);
+    if (!selectedDeviceId || !hasAccess()) {
+      setError(deviceBlock ?? t('session.new.selectDeviceError'));
       return;
     }
     if (boundByokNeedsReselection) {
@@ -5208,7 +5225,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const relayGeneration = getSelfHostedRelayRouteGeneration();
       let isAttemptActive = () => true;
       const ensureDeviceAlive = (): boolean => selectedDeviceRef.current === deviceAtCreate
-        && getSelfHostedRelayRouteGeneration() === relayGeneration && isAttemptActive();
+        && hasAccess() && getSelfHostedRelayRouteGeneration() === relayGeneration && isAttemptActive();
       const createRequest = { written: false, cancelled: false };
       const submissionMaker = createMobileMakerTransport({ deviceId: deviceAtCreate, invoke: (target, channel, args) => {
         const creatingSession = channel === 'maker:create-session';
@@ -5846,7 +5863,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             () => targetAgentHasFast(selectedDeviceId, effectiveDraft.agentKind), t),
           authGateHint: agentAuthGateHint(effectiveDraft.agentKind),
           onUnauthenticated: () => evictDeviceProviders(deviceIdSnapshot),
-          isCurrentOwner: () => isCurrentOwner() && selectedDeviceRef.current === deviceAtCreate
+          isCurrentOwner: () => isCurrentOwner() && hasAccess() && selectedDeviceRef.current === deviceAtCreate
               && getSelfHostedRelayRouteGeneration() === relayGeneration,
           endBackgroundDelivery,
           ...(resolveModelRoute ? { resolveModelRoute } : {}),
@@ -5928,7 +5945,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           draft: effectiveDraft, attachments: sendAttachments, planModeArm: input.planModeDraftOn && input.planModeCapability,
           legacyPlanRestore: null, collabDraft: collabDraft ?? undefined,
           confirmUnauthenticated: async () => ({ unauthenticated: false, fresh: null }), authGateHint: '',
-          onUnauthenticated: () => undefined, isCurrentOwner: () => isCurrentOwner()
+          onUnauthenticated: () => undefined, isCurrentOwner: () => isCurrentOwner() && hasAccess()
             && selectedDeviceRef.current === deviceAtCreate && getSelfHostedRelayRouteGeneration() === relayGeneration,
           transport: { maker: submissionMaker, openLink, subscribe },
           attachmentEntry: {
@@ -6132,6 +6149,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     leaveForeignOutboxRecovery,
     getConnectionEpoch,
     getPresenceAvailability,
+    deviceBlock,
     maker,
     openLink,
     holdBackgroundConnection,
@@ -6166,8 +6184,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setGoalError(t('session.screen.goalCommandAttachments'));
       return;
     }
-    if (!selectedDeviceId) {
-      setGoalError(t('session.new.selectDeviceError'));
+    const hasAccess = captureMobileRemoteControlScope(selectedDeviceId);
+    if (!selectedDeviceId || !hasAccess()) {
+      setGoalError(deviceBlock ?? t('session.new.selectDeviceError'));
       return;
     }
     if (draft.workspaceKind === 'project' && !draft.workingDir.trim()) {
@@ -6217,7 +6236,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const accountIdAtCreate = auth.user?.id?.trim() ?? '';
     const authOwnerAtCreate = getMobileAuthOwner();
     const { isCurrentOwner, worktreeAccountId } = captureNewSessionOwner(authOwnerAtCreate, accountIdAtCreate);
-    const ensureDeviceAlive = (): boolean => selectedDeviceRef.current === deviceAtCreate;
+    const ensureDeviceAlive = (): boolean => selectedDeviceRef.current === deviceAtCreate && hasAccess();
+    const maker = createGoalSessionMaker(deviceAtCreate, invoke,
+      () => isCurrentOwner() && hasAccess(), () => selectedDeviceRef.current === deviceAtCreate);
     const abortIfDeviceSwitched = async (): Promise<boolean> => {
       if (ensureDeviceAlive()) return false;
       if (precreatedWorktree) {
@@ -6676,6 +6697,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ...buildRemoteCreateSessionOptions(finalDraft, precreatedWorktree?.originalWorkingDir),
         id: sessionId,
       };
+      if (!hasAccess()) throw new Error('DEVICE_LINK_ACCESS_REVOKED');
       beginSessionStart(sessionId, goalStartId(sessionId));
       const created = await maker.createSession(createOpts);
       const result = normalizeCreateSessionResult(created);
@@ -6877,10 +6899,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     remoteAgentCatalogs,
     remotePluginEngines.engines,
     deviceOptions,
+    deviceBlock,
     goalBusy,
     hasAttachmentInput,
     leaveForeignOutboxRecovery,
-    maker,
+    invoke,
     navigation,
     openLink,
     patchDraft,

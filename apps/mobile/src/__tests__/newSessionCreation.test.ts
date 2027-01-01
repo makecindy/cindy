@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { captureMobileRemoteControlScope, withAccessRevokedHandling } from '@/device-link/accessRevoked';
+import { buildQueuedTextMessage } from '@/session/inputProjection';
+import { deviceShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { createDurableOutbox, isDurableCreationDraft, isInterruptedCreationDraft, needsHostCreation, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { buildOutboxItem } from '@/session/sessionOutbox';
-import { createOutboxMessageLeases, outboxNeedsReconciliation, outboxSessionIsHidden } from '@/session/mobileOutboxSessionAdapter';
+import { createOutboxMessageLeases, createOutboxSessionAccess, outboxNeedsReconciliation, outboxSessionIsHidden } from '@/session/mobileOutboxSessionAdapter';
 import { newSessionAttachment } from './fixtures/newSession';
 
 const recoveryStorage = vi.hoisted(() => new Map<string, string>());
@@ -45,6 +49,7 @@ import {
   appendNewSessionEditComposer,
   dismissNewSessionCreation,
   dismissRecoveredPrecreatedSession,
+  createGoalSessionMaker,
   drainStashedNewSessionDraft,
   getNewSessionCreationTask,
   cancelPendingAttachmentCreation,
@@ -168,6 +173,106 @@ async function flushPipeline(): Promise<void> {
 }
 
 describe('newSessionCreation pipeline', () => {
+  it.each([' dev-1', 'share:original', deviceShareHostPeer('share', 'dev-1'), 'revoked'])('rejects blocked target %# before publishing a preview or contacting the computer', async deviceId => {
+    const maker = makeMaker();
+    const params = makeParams('invalid-host', maker, { deviceId });
+    if (deviceId === 'revoked') revokedDevicesStore.markRevoked(deviceId);
+    try {
+      startNewSessionCreation(params);
+      await flushPipeline();
+      expect.soft(params.transport.openLink).not.toHaveBeenCalled();
+      expect.soft(maker.createSession).not.toHaveBeenCalled();
+      expect(getNewSessionCreationTask(params.sessionId)).toBeNull();
+    } finally {
+      revokedDevicesStore.clearRevoked(deviceId);
+    }
+  });
+
+  it('does not send a queued goal creation under a replacement grant', async () => {
+    const id = 'goal-pc';
+    const send = vi.fn();
+    const hasAccess = captureMobileRemoteControlScope(id);
+    const maker = createGoalSessionMaker(id, async (target, channel, _args, options) => {
+      revokedDevicesStore.markRevoked(target);
+      revokedDevicesStore.clearRevoked(target);
+      options?.preSend?.();
+      return send(target, channel);
+    }, hasAccess, () => true);
+    await expect(maker.createSession({ agentKind: 'codex', model: 'gpt-5' })).rejects.toThrow('OUTBOX_OWNER_CHANGED');
+    expect(send).not.toHaveBeenCalled();
+    expect(revokedDevicesStore.has(id)).toBe(false);
+  });
+
+  it.each(['queued', 'sending'] as const)('guards the first message after creation in %s without revoking a restored grant', async state => {
+    const saved = recoveryOutboxRecord('first');
+    const record: DurableOutboxRecord = {
+      ...saved, state, creation: { ...saved.creation!, hostCreated: true, collabApplied: true },
+      ...(state === 'sending' && { prepared: buildQueuedTextMessage(
+        sessionFromCreateResult({ sessionId: saved.item.sessionId }, DRAFT), saved.item.text, new Date(), saved.item.clientId,
+      ) }),
+    };
+    const send = vi.fn();
+    let reconnect = true;
+    const access = createOutboxSessionAccess({
+      getSessions: () => [], getRecords: () => [record], isCurrent: () => true, guard: () => {},
+      readSession: vi.fn(), isForeground: () => true, canConnect: id => !revokedDevicesStore.has(id),
+      isCreationHeld: () => false, hasCreationTask: () => false, needsReconciliation: r => outboxNeedsReconciliation(r, false),
+      invoke: (id, _channel, _args, options) => withAccessRevokedHandling(id, async () => {
+        if (reconnect) {
+          revokedDevicesStore.markRevoked(id);
+          revokedDevicesStore.clearRevoked(id);
+          reconnect = false;
+        }
+        options.preSend();
+        return send(id);
+      }),
+    });
+    expect.soft(access.canRun({ ...record, deviceId: 'share:original' })).toBe(false);
+    expect.soft(access.canRun({ ...record, deviceId: ' dev-1' })).toBe(false);
+    const enqueue = () => access.invokeOwned(record)(record.deviceId, 'maker:input:enqueue', []);
+    try {
+      await expect(enqueue()).rejects.toMatchObject({ code: 'NOT_CONNECTED', inFlight: false });
+      expect(send).not.toHaveBeenCalled();
+      expect(revokedDevicesStore.has(record.deviceId)).toBe(false);
+      expect(access.canRun(record)).toBe(true);
+      await enqueue();
+      expect(send.mock.calls).toEqual([[record.deviceId]]);
+    } finally {
+      revokedDevicesStore.clearRevoked(record.deviceId);
+    }
+  });
+
+  it.each(['revoked', 'disabled'])('rechecks queued creation before reconnecting and just before sending (%s)', async reason => {
+    const saved = recoveryOutboxRecord('saved');
+    const record = { ...saved, state: 'queued' as const };
+    const canConnect = vi.fn(() => true);
+    const send = vi.fn();
+    const access = createOutboxSessionAccess({
+      getSessions: () => [], getRecords: () => [record], isCurrent: () => true, guard: () => {},
+      readSession: vi.fn(), isForeground: () => true, canConnect, isCreationHeld: () => false,
+      hasCreationTask: () => false, needsReconciliation: () => true,
+      invoke: async (id, _channel, _args, options) => {
+        if (reason === 'revoked') revokedDevicesStore.markRevoked(id);
+        else canConnect.mockReturnValue(false);
+        options.preSend();
+        return send();
+      },
+    });
+    for (const deviceId of ['share:original', ' dev-1', deviceShareHostPeer('share', 'dev')]) {
+      expect.soft(access.canRun({ ...record, deviceId })).toBe(false);
+    }
+    expect.soft(canConnect).not.toHaveBeenCalled();
+    expect(access.canRun({ ...record, creation: undefined, deviceId: sharedTaskHostPeer('task', 'dev') })).toBe(true);
+    expect(access.canRun(record)).toBe(true);
+    try {
+      await expect(access.invokeOwned(record)(record.deviceId, 'maker:create-session', []))
+        .rejects.toThrow(reason === 'revoked' ? 'DEVICE_LINK_ACCESS_REVOKED' : 'DEVICE_OFFLINE');
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      revokedDevicesStore.clearRevoked(record.deviceId);
+    }
+  });
+
   it.each(['complete', 'retry', 'leave', 'account', 'target'] as const)(
     'owns the visible first attachment through %s', async outcome => {
       const maker = makeMaker();
@@ -420,6 +525,31 @@ describe('newSessionCreation pipeline', () => {
     expect(drainStashedNewSessionDraft('s1', 'dev-1')).toMatchObject({ draft: DRAFT, attachments });
     expect(getNewSessionCreationTask('s1')).toBeNull();
     expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', editSessionId: 's1' });
+  });
+
+  it('reopens a failed draft only for the exact computer and blocks resubmission after revocation', async () => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[MODEL_UNAVAILABLE] unavailable'); }) });
+    const params = makeParams('s1', maker);
+    startNewSessionCreation(params);
+    await flushPipeline();
+    expect(maker.createSession).toHaveBeenCalledOnce();
+    const onReady = vi.fn();
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+    expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', editSessionId: 's1' });
+    expect(drainStashedNewSessionDraft('s1', ' dev-1')).toBeNull();
+    const saved = drainStashedNewSessionDraft('s1', 'dev-1')!;
+    expect(saved.draft).toEqual(DRAFT);
+    revokedDevicesStore.markRevoked(saved.deviceId);
+    try {
+      const retry = makeParams('s2', maker, { deviceId: saved.deviceId, draft: saved.draft });
+      startNewSessionCreation(retry);
+      await flushPipeline();
+      expect(retry.transport.openLink).not.toHaveBeenCalled();
+      expect(maker.createSession).toHaveBeenCalledOnce();
+      expect(getNewSessionCreationTask('s2')).toBeNull();
+    } finally {
+      revokedDevicesStore.clearRevoked(saved.deviceId);
+    }
   });
 
   it.each([false, true])('keeps durable recovery bytes and only leaves after suspension is saved (save fails: %s)', async (fails) => {

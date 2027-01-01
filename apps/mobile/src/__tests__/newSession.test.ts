@@ -3,7 +3,10 @@ import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import { newSessionDraft } from './fixtures/newSession';
 import { modelNeedsReselection } from '../session/modelReselection';
 import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import {
+  deviceShareGuestPeer, deviceShareHostPeer, providerShareGuestPeer, providerShareHostPeer,
+  sharedTaskGuestPeer, sharedTaskHostPeer,
+} from '@cindy/device-link';
 import { parseHostProjectAliases } from '@cindy/maker-shared/mobile-home';
 import { buildMobileModelSections, flattenProviderSections, isFastRestorable } from '../session/providerModelSections';
 import { readFileSync } from 'node:fs';
@@ -38,6 +41,7 @@ import {
   startNewTaskWithDefaultPermission,
   normalizeCreateSessionResult,
   mergeLiveNewSessionDeviceOptions,
+  resolveNewSessionDeviceSelection,
   parseNewSessionDeviceOptions,
   parseExtraDirsInput,
   pickAgentDefaultRuntime,
@@ -1712,7 +1716,8 @@ describe('new session model', () => {
 
   it('serializes device candidates for new-session route params', () => {
     const encoded = serializeNewSessionDeviceOptions([
-      { deviceId: ' pc ', name: ' PC ' },
+      { deviceId: ' pc ', name: 'Wrong PC' },
+      { deviceId: 'pc', name: ' PC ' },
       { deviceId: 'mac', name: '' },
       { deviceId: 'pc', name: 'Duplicate' },
     ]);
@@ -2186,7 +2191,9 @@ describe('new session model', () => {
     const hookBlock = source.slice(hookStart, optionsStart);
     expect(hookBlock).toContain('deviceAvailable,');
     expect(hookBlock).toContain('deviceConnectionEpoch,');
-    expect(source).toContain('useDeviceLinkNewSessionState(selectedDeviceId)');
+    expect(source).toContain('useDeviceLinkNewSessionState(requestedDeviceId)');
+    expect(source).toContain('const { state: deviceState, selectedDeviceId } = resolveNewSessionDeviceSelection(');
+    expect(hookBlock).toContain('selectedDeviceId,');
 
     const optionsBlock = source.slice(optionsStart, source.indexOf('\n  );', optionsStart));
     expect(optionsBlock).toContain('registered: registeredProjects.rows,');
@@ -3304,6 +3311,76 @@ describe('mergeLiveNewSessionDeviceOptions', () => {
     busy: false,
     lastSeenAt: 1000,
     ...overrides,
+  });
+
+  it.each([
+    sharedTaskHostPeer('task', 'dev'), sharedTaskGuestPeer('task', 'member', 'dev'),
+    deviceShareHostPeer('share', 'dev'), deviceShareGuestPeer('share', 'member', 'dev'),
+    providerShareHostPeer('share', 'dev'), providerShareGuestPeer('share', 'member', 'dev'),
+    'share:original', ' studio', 'studio ', 'a'.repeat(129), 'desk\u0000top',
+  ])('rejects an invalid explicit destination %# even when pinned or restored without presence', deviceId => {
+    const routeDevice = { deviceId, name: 'Studio' };
+    const valid = { deviceId: 'studio', name: 'Studio' };
+    expect.soft(pickNewSessionDefaultDevice({
+      deviceOptions: [valid], routeDevice, routeDeviceExplicit: true, preferredDeviceId: valid.deviceId,
+    })).toBeNull();
+    expect.soft(parseNewSessionDeviceOptions(JSON.stringify([routeDevice]), routeDevice)).toEqual([]);
+    expect.soft(serializeNewSessionDeviceOptions([routeDevice])).toBe('[]');
+    for (const presenceSnapshots of [[], [snap({ deviceId })]]) {
+      expect.soft(resolveNewSessionDeviceSelection(deviceId, presenceSnapshots, null, new Set(), false).selectedDeviceId).toBe('');
+      expect.soft(mergeLiveNewSessionDeviceOptions({
+        routeOptions: [routeDevice], pinnedDeviceIds: [deviceId], presenceSnapshots,
+      })).toEqual([]);
+    }
+  });
+
+  it('keeps legal colon IDs and cloud computers as execution targets', () => {
+    for (const deviceId of ['desk:cn', 'cloud-device-0123456789abcdef01234567']) {
+      expect(resolveNewSessionDeviceSelection(deviceId, [snap({ deviceId })], null, new Set(), false))
+        .toEqual({ state: 'ready', selectedDeviceId: deviceId });
+    }
+  });
+
+  it('never merges an invalid snapshot or pin into a same-name offline computer', () => {
+    const offline = snap({ online: false });
+    expect(mergeLiveNewSessionDeviceOptions({
+      routeOptions: [{ deviceId: 'studio', name: offline.deviceName }],
+      presenceSnapshots: [offline, snap({ deviceId: ' studio' })],
+      pinnedDeviceIds: ['studio '],
+    })).toEqual([]);
+  });
+
+  it('retains the selected computer to explain lost access without treating it as ready', () => {
+    const device = { deviceId: 'studio', name: 'Studio' };
+    for (const [snapshot, revoked, state] of [
+      [undefined, false, 'unknown'],
+      [undefined, true, 'revoked'],
+      [snap(), true, 'revoked'],
+      [snap({ online: false }), false, 'offline'],
+      [snap({ remoteControlEnabled: false }), false, 'disabled'],
+      [snap({ busy: true }), false, 'ready'],
+    ] as const) {
+      const revokedDeviceIds = new Set(revoked ? [device.deviceId] : []);
+      const input = { routeOptions: [device], presenceSnapshots: snapshot ? [snapshot] : [], revokedDeviceIds };
+      expect(resolveNewSessionDeviceSelection(device.deviceId, input.presenceSnapshots, null, revokedDeviceIds, false))
+        .toEqual({ state, selectedDeviceId: state === 'revoked' || state === 'disabled' ? '' : device.deviceId });
+      expect(mergeLiveNewSessionDeviceOptions({ ...input, pinnedDeviceIds: [device.deviceId] }))
+        .toEqual([{ ...device, name: snapshot?.deviceName ?? device.name }]);
+      expect(mergeLiveNewSessionDeviceOptions(input)).toHaveLength(state === 'ready' || state === 'unknown' ? 1 : 0);
+    }
+  });
+
+  it('keeps pinned computers distinct from self, mobile and other apps', () => {
+    const cloud = 'cloud-device-0123456789abcdef01234567';
+    const ids = ['self', 'phone', 'other', cloud];
+    expect(mergeLiveNewSessionDeviceOptions({
+      routeOptions: ids.map(deviceId => ({ deviceId, name: 'PC' })),
+      pinnedDeviceIds: ids, selfDeviceId: 'self',
+      presenceSnapshots: [
+        snap({ deviceId: 'phone', platform: 'ios' }), snap({ deviceId: 'other', app: 'other' }),
+        snap({ deviceId: cloud, busy: true, deviceName: 'Cloud' }),
+      ],
+    })).toEqual([{ deviceId: cloud, name: 'Cloud' }]);
   });
 
   it('appends newly online controllable desktops while preserving route order and updating names', () => {

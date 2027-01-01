@@ -145,6 +145,20 @@ describe('newSessionPreferenceStore', () => {
     });
   });
 
+  it('rejects a model sharing alias as a remembered computer', async () => {
+    const { readNewSessionPreferences, __testing } = await import('@/session/newSessionPreferenceStore');
+    store.set(__testing.storageKey, JSON.stringify({ deviceId: 'share:original', deviceName: 'PC' }));
+    expect((await readNewSessionPreferences()).device).toBeNull();
+  });
+
+  it('does not apply workspace preferences from padded keys to an existing computer', async () => {
+    const { readNewSessionPreferences, saveNewSessionPreferences, __testing } = await import('@/session/newSessionPreferenceStore');
+    const key = __testing.workingDirStorageKey(accountVaultKey('global', 'account-a'));
+    store.set(key, JSON.stringify({ pc: '/repo', ' pc': '/other' }));
+    await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'pc ', workingDir: '/wrong' } });
+    expect((await readNewSessionPreferences()).workingDirByDevice).toEqual({ pc: '/repo' });
+  });
+
   it('normalizes invalid or stale persisted data without blocking the page', async () => {
     const {
       __testing,
@@ -160,7 +174,7 @@ describe('newSessionPreferenceStore', () => {
 
     await expect(readNewSessionPreferences()).resolves.toEqual({
       agentKind: null,
-      device: { deviceId: 'devB', name: 'devB' },
+      device: null,
       workspaceKind: null,
       permissionModeByAgent: {},
       workingDirByDevice: {},
@@ -187,6 +201,10 @@ describe('newSessionPreferenceStore', () => {
 
     await saveNewSessionPreferences({
       device: { deviceId: '  devC  ', name: '  ' },
+    });
+    expect((await readNewSessionPreferences()).device).toBeNull();
+    await saveNewSessionPreferences({
+      device: { deviceId: 'devC', name: '  ' },
     });
     await expect(readNewSessionPreferences()).resolves.toEqual({
       agentKind: null,

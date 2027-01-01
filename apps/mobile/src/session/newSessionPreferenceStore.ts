@@ -11,6 +11,7 @@ import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, waitForSel
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import {
+  isNewSessionHostId,
   normalizeNewSessionAgentKind,
   normalizeNewTaskDefaultPermission,
   resolvePermissionModeForNewSessionAgent,
@@ -258,11 +259,11 @@ export function applyNewSessionModelPreferencePatch(
   patch: Pick<NewSessionPreferencePatch, 'remoteAgentForDevice' | 'pluginEngineForDevice' | 'modelGroupForDevice'>,
 ): NewSessionStoredPreferences {
   const remoteAgentPatch = patch.remoteAgentForDevice;
-  const remoteAgentDeviceId = remoteAgentPatch?.deviceId.trim() ?? '';
+  const remoteAgentDeviceId = readHostId(remoteAgentPatch?.deviceId);
   const pluginEnginePatch = patch.pluginEngineForDevice;
-  const pluginEngineDeviceId = pluginEnginePatch?.deviceId.trim() ?? '';
+  const pluginEngineDeviceId = readHostId(pluginEnginePatch?.deviceId);
   const modelGroupPatch = patch.modelGroupForDevice;
-  const modelGroupDeviceId = modelGroupPatch?.deviceId.trim() ?? '';
+  const modelGroupDeviceId = readHostId(modelGroupPatch?.deviceId);
   const nextRemoteAgentByDevice = remoteAgentPatch && remoteAgentDeviceId
     ? withRemoteAgentPick(current.remoteAgentByDevice, remoteAgentDeviceId, remoteAgentPatch.agentKind, remoteAgentPatch.pick)
     : current.remoteAgentByDevice;
@@ -327,23 +328,23 @@ async function writeNewSessionPreferences(
         ? permissionPatch.mode
         : undefined;
   const workingDirPatch = patch.workingDirForDevice;
-  const workingDirDeviceId = workingDirPatch?.deviceId.trim() ?? '';
+  const workingDirDeviceId = readHostId(workingDirPatch?.deviceId);
   const workingDirValue = workingDirPatch && safeWorkspaceDirectory(workingDirPatch.workingDir.trim()) ? workingDirPatch.workingDir : '';
   const workspaceKindPatch = patch.workspaceKindForDevice;
-  const workspaceKindDeviceId = workspaceKindPatch?.deviceId.trim() ?? '';
+  const workspaceKindDeviceId = readHostId(workspaceKindPatch?.deviceId);
   const workspaceKindValue =
     workspaceKindPatch && (workspaceKindPatch.workspaceKind === 'project' || workspaceKindPatch.workspaceKind === 'dialogue')
       ? workspaceKindPatch.workspaceKind
       : null;
   const remoteAgentPatch = patch.remoteAgentForDevice;
-  const remoteAgentDeviceId = remoteAgentPatch?.deviceId.trim() ?? '';
+  const remoteAgentDeviceId = readHostId(remoteAgentPatch?.deviceId);
   const pluginEnginePatch = patch.pluginEngineForDevice;
-  const pluginEngineDeviceId = pluginEnginePatch?.deviceId.trim() ?? '';
+  const pluginEngineDeviceId = readHostId(pluginEnginePatch?.deviceId);
   const runtimePatch = patch.runtimeForDevice;
-  const runtimeDeviceId = runtimePatch?.deviceId.trim() ?? '';
+  const runtimeDeviceId = readHostId(runtimePatch?.deviceId);
   const runtimeModel = runtimePatch?.runtime.model.trim() ?? '';
   const modelGroupPatch = patch.modelGroupForDevice;
-  const modelGroupDeviceId = modelGroupPatch?.deviceId.trim() ?? '';
+  const modelGroupDeviceId = readHostId(modelGroupPatch?.deviceId);
   const nextPermissionModeByAgent: Partial<Record<NewSessionAgentKind, string>> =
     permissionPatch && isRememberablePermissionMode(permissionPatch.mode)
       ? { ...current.permissionModeByAgent, [permissionPatch.agentKind]: permissionPatch.mode }
@@ -531,7 +532,7 @@ function normalizeRuntimeByDevice(
   if (!record) return {};
   const out: Record<string, NewSessionRuntime & { fastMode?: boolean | 'ultrafast' }> = {};
   for (const [deviceId, rawRuntime] of Object.entries(record)) {
-    const id = deviceId.trim();
+    const id = readHostId(deviceId);
     const item = readRecord(rawRuntime);
     if (!id || !item) continue;
     const agentKind = normalizeNewSessionAgentKind(item.agentKind);
@@ -553,7 +554,7 @@ function normalizeModelGroupByDevice(value: unknown): Record<string, NewSessionM
   if (!record) return {};
   const out: Record<string, NewSessionModelGroupSelection> = {};
   for (const [controlledDeviceId, rawSelection] of Object.entries(record)) {
-    const deviceId = controlledDeviceId.trim();
+    const deviceId = readHostId(controlledDeviceId);
     const item = readRecord(rawSelection);
     if (!deviceId || !item) continue;
     const id = sanitizeDraftModelGroupId(item.id);
@@ -572,7 +573,7 @@ function normalizePluginEngineByDevice(value: unknown): Record<string, MobilePlu
   if (!record) return {};
   const out: Record<string, MobilePluginEngineSelection> = {};
   for (const [controlledDeviceId, rawSelection] of Object.entries(record)) {
-    const id = controlledDeviceId.trim();
+    const id = readHostId(controlledDeviceId);
     const item = readRecord(rawSelection);
     if (!id || !item) continue;
     const providerId = typeof item.providerId === 'string' ? item.providerId : '';
@@ -595,7 +596,7 @@ function normalizeWorkingDirByDevice(value: unknown): Record<string, string> {
   if (!record) return {};
   const out: Record<string, string> = {};
   for (const [deviceId, workingDir] of Object.entries(record)) {
-    const id = deviceId.trim();
+    const id = readHostId(deviceId);
     if (id && typeof workingDir === 'string' && safeWorkspaceDirectory(workingDir.trim())) out[id] = workingDir;
   }
   return out;
@@ -606,7 +607,7 @@ function normalizeWorkspaceKindByDevice(value: unknown): Record<string, NewSessi
   if (!record) return {};
   const out: Record<string, NewSessionWorkspaceKind> = {};
   for (const [deviceId, kind] of Object.entries(record)) {
-    const id = deviceId.trim();
+    const id = readHostId(deviceId);
     if (id && (kind === 'project' || kind === 'dialogue')) out[id] = kind;
   }
   return out;
@@ -618,7 +619,7 @@ function normalizeRemoteAgentByDevice(value: unknown): NewSessionStoredPreferenc
   const out: NewSessionStoredPreferences['remoteAgentByDevice'] = {};
   for (const [controlledDeviceId, byAgentValue] of Object.entries(record)) {
     const byAgent = readRecord(byAgentValue);
-    if (!controlledDeviceId.trim() || !byAgent) continue;
+    if (!isNewSessionHostId(controlledDeviceId) || !byAgent) continue;
     const picks: Partial<Record<NewSessionAgentKind, NewSessionRemoteAgentPick>> = {};
     for (const agentKind of ['claude-code', 'codex', 'pi'] as const) {
       const pick = readRecord(byAgent[agentKind]);
@@ -634,7 +635,7 @@ function normalizeRemoteAgentByDevice(value: unknown): NewSessionStoredPreferenc
         fastMode: (pick.fastMode === 'ultrafast' ? 'ultrafast' : pick.fastMode === true),
       };
     }
-    if (Object.keys(picks).length > 0) out[controlledDeviceId.trim()] = picks;
+    if (Object.keys(picks).length > 0) out[controlledDeviceId] = picks;
   }
   return out;
 }
@@ -659,7 +660,7 @@ function normalizePermissionModeByAgent(value: unknown): Partial<Record<NewSessi
 function normalizeStoredPreferences(value: unknown): NewSessionStoredPreferences {
   const record = readRecord(value);
   if (!record) return emptyPreferences();
-  const deviceId = readString(record.deviceId);
+  const deviceId = readHostId(record.deviceId);
   const deviceName = readString(record.deviceName);
   const agentKind = normalizeNewSessionAgentKind(record.agentKind);
   const permissionModeByAgent = normalizePermissionModeByAgent(record.permissionModeByAgent);
@@ -687,8 +688,12 @@ function normalizeStoredPreferences(value: unknown): NewSessionStoredPreferences
   };
 }
 
+function readHostId(value: unknown): string | null {
+  return isNewSessionHostId(value) ? value : null;
+}
+
 function normalizeDeviceOption(option: NewSessionDeviceOption): NewSessionDeviceOption | null {
-  const deviceId = option.deviceId.trim();
+  const deviceId = readHostId(option.deviceId);
   if (!deviceId) return null;
   return {
     deviceId,

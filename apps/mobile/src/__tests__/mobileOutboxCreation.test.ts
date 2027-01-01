@@ -16,8 +16,11 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     getAllKeys: vi.fn(async () => []),
   },
 }));
-import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { createMobileMakerTransport, type MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { enableOrcaTeam } from '@/session/orcaTeam';
 import { OutboxCreationError } from '@/device-link/remoteStatus';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { createOutboxSessionAccess, outboxNeedsReconciliation } from '@/session/mobileOutboxSessionAdapter';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
@@ -88,7 +91,7 @@ function makeMockHarness(initial: DurableOutboxRecord, isCurrent = () => true) {
   const getCachedCapabilities = vi.fn(() => null);
   const resolveModelGroup = vi.fn();
   const applyModelGroupResult = vi.fn(async () => undefined);
-  const enableOrca = vi.fn(async () => ({ workerSessionId: 'worker-1' }));
+  const enableOrca = vi.fn<typeof enableOrcaTeam>(async () => ({ workerSessionId: 'worker-1' }));
   const rememberOrcaFailure = vi.fn();
 
   const host = {
@@ -647,6 +650,80 @@ describe('createMobileOutboxCreationHandlers', () => {
 
     const args = harness.applyModelGroupResult.mock.calls[0] as unknown as [unknown, unknown, unknown, unknown, { modelName?: string }];
     expect(args[4]?.modelName).toBe('Claude Opus · Anthropic · Shared by Alice');
+  });
+
+  it.each([
+    ['revoked', 'DEVICE_LINK_ACCESS_REVOKED'],
+    ['disabled', 'DEVICE_OFFLINE'],
+    ['ACCESS_REVOKED', 'authorization changed'],
+    ['REMOTE_DISABLED', 'remote device is unavailable'],
+  ] as const)('keeps host-owned collaboration pending when access is %s before send', async (reason, message) => {
+    const harness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      needsHostCreation: undefined,
+      collabDraft: {
+        role: 'reviewer', agent: 'codex', permissionMode: 'auto', initialTask: 'Review changes',
+        model: { id: 'gpt-5.4', providerId: 'openai', effort: 'medium', fast: false },
+      },
+    }, { state: 'host-owned', retrySafe: true }));
+    const record = harness.stored;
+    const send = vi.fn((_id: string, _channel: string) => ({ workerSessionId: 'worker-1' }));
+    let connected = true;
+    let interrupt = true;
+    const access = createOutboxSessionAccess({
+      getSessions: () => [], getRecords: () => [harness.stored], isCurrent: () => true, guard: () => {},
+      readSession: vi.fn(), isForeground: () => true, canConnect: id => connected && !revokedDevicesStore.has(id),
+      isCreationHeld: () => false, hasCreationTask: () => false,
+      needsReconciliation: current => outboxNeedsReconciliation(current, false),
+      invoke: async (id, channel, _args, options) => {
+        if (interrupt) {
+          if (reason === 'revoked' || reason === 'ACCESS_REVOKED') revokedDevicesStore.markRevoked(id);
+          else connected = false;
+          if (reason === 'REMOTE_DISABLED' || reason === 'ACCESS_REVOKED') throw new DeviceLinkError(reason, message);
+        }
+        options.preSend();
+        options.onRequestWritten?.();
+        const result = send(id, channel);
+        options.preSend();
+        return result;
+      },
+    });
+    harness.maker.mockImplementation(current => ({
+      ...createMobileMakerTransport({ deviceId: current.deviceId, invoke: access.invokeOwned(current) }),
+      getCapabilities: async () => ({ supportsOrcaWorkerPermissionMode: true }),
+    }));
+    harness.enableOrca.mockImplementation(enableOrcaTeam);
+    const reconcile = () => harness.handlers.afterHostSessionReady(harness.stored, harness.updateRecord);
+    expect(access.canRun(record)).toBe(true);
+    for (const deviceId of ['share:original', ' pc-1']) {
+      harness.stored = { ...record, deviceId };
+      expect(access.canRun(harness.stored)).toBe(false);
+      await expect(access.invokeOwned(harness.stored)(deviceId, 'maker:session:enable-orca', []))
+        .rejects.toThrow('OUTBOX_DEVICE_CHANGED');
+    }
+    harness.stored = record;
+    try {
+      const [attempt] = await Promise.allSettled([reconcile()]);
+      expect(send).not.toHaveBeenCalled();
+      expect(attempt).toMatchObject({
+        status: 'rejected', reason: {
+          message, retryable: true, inFlight: false,
+        },
+      });
+      expect(access.canRun(harness.stored)).toBe(false);
+      expect(harness.stored.creation?.collabApplied).toBeUndefined();
+      expect(harness.rememberOrcaFailure).not.toHaveBeenCalled();
+    } finally {
+      revokedDevicesStore.clearRevoked(record.deviceId);
+    }
+    interrupt = false;
+    connected = true;
+    expect(access.canRun(harness.stored)).toBe(true);
+    await reconcile();
+    expect(send.mock.calls).toEqual([[record.deviceId, 'maker:session:enable-orca']]);
+    expect(harness.stored.creation?.collabApplied).toBe(true);
+    expect(access.canRun(harness.stored)).toBe(false);
+    expect(harness.host.createSession).not.toHaveBeenCalled();
   });
 
   it('propagates transient errors from afterHostSessionReady without marking modelRoute.applied or collabApplied', async () => {

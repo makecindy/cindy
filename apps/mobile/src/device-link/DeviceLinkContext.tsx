@@ -3728,6 +3728,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     subscriptionVersion,
   ]);
 
+  const isRemoteControlDisabled = useCallback((deviceId: string) =>
+    presenceUnavailableVerdictsRef.current.get(deviceId)?.kind === 'disabled', []);
   const [stateStore] = useState<DeviceLinkStateStore>(() => createDeviceLinkStateStore({
     status,
     connectionEpoch,
@@ -3744,6 +3746,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     lastPresenceBatch,
     getConnectionState,
     getPresenceAvailability,
+    isRemoteControlDisabled,
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     getConnectionEpoch: connectionEpochFor,
@@ -3766,6 +3769,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       lastPresenceBatch,
       getConnectionState,
       getPresenceAvailability,
+      isRemoteControlDisabled,
       getPresenceSnapshots,
       getDevicePresenceEpoch,
       getConnectionEpoch: connectionEpochFor,
@@ -3781,6 +3785,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     crossAccountState,
     getConnectionState,
     getPresenceAvailability,
+    isRemoteControlDisabled,
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     connectionEpochFor,

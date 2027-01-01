@@ -1,10 +1,12 @@
+import { DeviceLinkError } from '@cindy/device-link';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import type { DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
 import type { localNetworkStore } from '@/device-link/localNetworkStatus';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { cindyMakeOutboxPolicy } from './cindyMakeOutboxPolicy';
 import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isInterruptedCreationDraft, needsPostHostCreation, type DurableOutboxRecord } from './durableOutbox';
-import { sessionFromCreateResult } from './newSession';
+import { isNewSessionHostId, sessionFromCreateResult } from './newSession';
 import type { remoteSessionStore } from './remoteSessionStore';
 import { outboxItemAttachments } from './sessionOutbox';
 import type { RemoteSession } from './types';
@@ -139,12 +141,20 @@ export interface OutboxSessionAccessDeps {
   needsReconciliation(record: DurableOutboxRecord): boolean;
 }
 
+function needsCreationAccess(record: DurableOutboxRecord): boolean {
+  return !!record.creation && !record.chat && !record.resourceRef && !isDurableOutboxSettled(record);
+}
+
 export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
   const knownSession = (record: DurableOutboxRecord) => findOutboxSession(record, deps.getSessions());
   const hidden = (record: DurableOutboxRecord) => outboxSessionIsHidden(record, deps.getSessions());
   const invokeOwned =
     (record: DurableOutboxRecord, options?: DeviceLinkInvokeOptions): RemoteInvoke =>
     async (deviceId, channel, args) => {
+      const creating = needsCreationAccess(record);
+      const postHost = needsPostHostCreation(record);
+      let written = false;
+      const revocation = creating ? revokedDevicesStore.getRevocationToken(deviceId) : undefined;
       const guardRecord = () => {
         deps.guard();
         options?.preSend?.();
@@ -152,13 +162,39 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
         if (!deps.getRecords().includes(record)) throw new Error('OUTBOX_STALE_WRITE');
         if (hidden(record)) throw new Error('OUTBOX_SESSION_DISABLED');
       };
-      guardRecord();
-      const result = await deps.invoke(deviceId, channel, args, {
-        ...options,
-        preSend: guardRecord,
-      });
-      guardRecord();
-      return result as never;
+      const preSend = () => {
+        guardRecord();
+        if (!creating) return;
+        if (!isNewSessionHostId(deviceId)) throw new Error('OUTBOX_DEVICE_CHANGED');
+        const revoked = revokedDevicesStore.has(deviceId);
+        if (!revoked && revocation !== revokedDevicesStore.getRevocationToken(deviceId)) {
+          throw Object.assign(new DeviceLinkError('NOT_CONNECTED', 'OUTBOX_ACCESS_CHANGED'), { inFlight: written, retryable: true });
+        }
+        if (revoked || !deps.canConnect(deviceId)) {
+          const message = revoked ? 'DEVICE_LINK_ACCESS_REVOKED' : 'DEVICE_OFFLINE';
+          if (!postHost) throw Object.assign(new DeviceLinkError('NOT_CONNECTED', message), { inFlight: written, retryable: true });
+          throw new DeviceLinkError(revoked ? 'ACCESS_REVOKED' : 'DEVICE_OFFLINE', message);
+        }
+      };
+      try {
+        preSend();
+        const result = await deps.invoke(deviceId, channel, args, {
+          ...options,
+          ...(creating && { onRequestWritten: () => {
+            written = true;
+            options?.onRequestWritten?.();
+          } }),
+          preSend,
+        });
+        guardRecord();
+        return result as never;
+      } catch (error) {
+        if (!postHost || !(error instanceof DeviceLinkError)
+          || !['ACCESS_REVOKED', 'REMOTE_DISABLED', 'DEVICE_OFFLINE'].includes(error.code)) throw error;
+        throw Object.assign(new DeviceLinkError(error.code, error.message), error, {
+          cause: error, retryable: true, inFlight: error.inFlight ?? written,
+        });
+      }
     };
   const sessionReads = new Map<string, { at: number; read: Promise<RemoteSession> }>();
   const readSessionOnce = (record: DurableOutboxRecord): Promise<RemoteSession> => {
@@ -189,6 +225,7 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
   };
   const canRun = (record: DurableOutboxRecord) => {
     if (record.chat || !(deps.isForeground() || deps.canContinueInBackground?.(record) === true)) return false;
+    if (needsCreationAccess(record) && !isNewSessionHostId(record.deviceId)) return false;
     const row = knownSession(record);
     return (!CINDY_MAKE_ENABLED && isCindyMakeSource(row?.source)) ||
       isDurableOutboxSettled(record) ||

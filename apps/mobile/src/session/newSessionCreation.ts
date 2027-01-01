@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
@@ -10,7 +11,7 @@ import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { i18n } from '@/i18n';
 import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
-import type { MobileMakerTransport, MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
+import { createMobileMakerTransport, type MobileMakerTransport, type MobileMakerTransportDeps, type MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
 import { describeOrcaError, enableOrcaTeam, rememberOrcaStartFailure, type OrcaWorkerFormValue } from '@/session/orcaTeam';
 import { syncCreationOrcaEnable } from './orcaEnableOptions';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
@@ -19,6 +20,7 @@ import {
   type MobileSessionReference,
 } from '@/session/sessionReferences';
 import {
+  isNewSessionHostId,
   buildRemoteCreateSessionOptions,
   normalizeCreateSessionResult,
   resolveStartedDowngradeOrCommit,
@@ -297,7 +299,27 @@ function synthesizeSession(params: NewSessionCreationParams, draftOverride?: New
   };
 }
 
+export function createGoalSessionMaker(
+  deviceId: string,
+  invoke: MobileMakerTransportDeps['invoke'],
+  hasAccess: () => boolean,
+  isSelected: () => boolean,
+): MobileMakerTransport {
+  return createMobileMakerTransport({ deviceId, isCurrent: hasAccess, invoke: (target, channel, args, options) => {
+    const cleanup = channel === 'worktree:discard-precreated' || channel === 'worktree:cancel-precreated';
+    const guard = () => {
+      options?.preSend?.();
+      if (!isNewSessionHostId(deviceId) || target !== deviceId || !hasAccess() || (!cleanup && !isSelected())) {
+        throw new Error('OUTBOX_OWNER_CHANGED');
+      }
+    };
+    guard();
+    return invoke(target, channel, args, { ...options, preSend: guard });
+  } });
+}
+
 export function startNewSessionCreation(params: NewSessionCreationParams): void {
+  if (!isNewSessionHostId(params.deviceId) || revokedDevicesStore.has(params.deviceId)) return;
   if (params.isCurrentOwner && !params.isCurrentOwner()) return;
   const firstMessageClientId = params.firstMessageClientId ?? createUuid();
   const firstMessageSessionRefs = extractMobileSessionReferences(

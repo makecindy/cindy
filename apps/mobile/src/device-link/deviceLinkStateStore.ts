@@ -28,6 +28,7 @@ export interface DeviceLinkStateSnapshot {
   lastPresenceBatch?: readonly PresenceSnapshot[] | null;
   getConnectionState: (deviceId: string) => DeviceLinkConnectionState;
   getPresenceAvailability: (deviceId: string) => boolean | null;
+  isRemoteControlDisabled?: (deviceId: string) => boolean;
   getPresenceSnapshots?: () => readonly PresenceSnapshot[];
   getDevicePresenceEpoch?: (deviceId: string) => number;
   getConnectionEpoch?: (deviceId: string) => number;
@@ -92,6 +93,7 @@ export interface DeviceLinkNewSessionState {
   connectionEpoch: number;
   deviceConnectionEpoch: number;
   deviceAvailable: boolean | null;
+  deviceControlDisabled: boolean;
   devicePresenceEpoch: number;
   rosterVersion: number;
   presenceSnapshots: readonly PresenceSnapshot[];
@@ -301,6 +303,7 @@ function newSessionStateEqual(a: DeviceLinkNewSessionState, b: DeviceLinkNewSess
     && a.connectionEpoch === b.connectionEpoch
     && a.deviceConnectionEpoch === b.deviceConnectionEpoch
     && a.deviceAvailable === b.deviceAvailable
+    && a.deviceControlDisabled === b.deviceControlDisabled
     && a.devicePresenceEpoch === b.devicePresenceEpoch
     && a.rosterVersion === b.rosterVersion
     && presenceSnapshotsEqual(a.presenceSnapshots, b.presenceSnapshots);
@@ -638,6 +641,7 @@ export function useDeviceLinkNewSessionState(
         ? (snap.getConnectionEpoch?.(selectedDeviceId) ?? snap.connectionEpoch)
         : snap.connectionEpoch,
       deviceAvailable: selectedDeviceId ? snap.getPresenceAvailability(selectedDeviceId) : null,
+      deviceControlDisabled: !!selectedDeviceId && snap.isRemoteControlDisabled?.(selectedDeviceId) === true,
       devicePresenceEpoch: selectedDeviceId
         ? (snap.getDevicePresenceEpoch?.(selectedDeviceId) ?? 0)
         : (snap.availabilityVersion ?? snap.presenceVersion ?? 0),
@@ -659,6 +663,7 @@ export function useDeviceLinkNewSessionState(
       ? (link.getConnectionEpoch?.(selectedDeviceId) ?? link.connectionEpoch)
       : link.connectionEpoch,
     deviceAvailable: selectedDeviceId ? (link.getPresenceAvailability?.(selectedDeviceId) ?? null) : null,
+    deviceControlDisabled: false,
     devicePresenceEpoch: selectedDeviceId
       ? (link.getDevicePresenceEpoch?.(selectedDeviceId) ?? link.presenceVersion)
       : link.presenceVersion,

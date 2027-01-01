@@ -8,6 +8,7 @@ import {
   buildNewSessionProjectOptions,
   buildRecentWorkspaceOptions,
   pickNewSessionDefaultDevice,
+  resolveNewSessionDeviceSelection,
   resolveWorkspaceForDeviceSwitch,
   type NewSessionDraft,
   type NewSessionStoredPreferences,
@@ -19,8 +20,15 @@ import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useStableNewSessi
 import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 import { readNewSessionPreferences, saveNewSessionPreferences } from '@/session/newSessionPreferenceStore';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
+import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { loadSlashPalette } from '@/session/loadSlashPalette';
+import { createDeviceLinkStateStore, DeviceLinkStateStoreContext, useDeviceLinkNewSessionState } from '@/device-link/deviceLinkStateStore';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 import type { OrcaWorkerFormValue } from '@/session/orcaTeam';
+
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  useDeviceLink: () => { throw new Error('Unexpected fallback without a device state store'); },
+}));
 
 vi.mock('@/session/newSessionPreferenceStore', () => ({
   readNewSessionPreferences: vi.fn(),
@@ -43,26 +51,27 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean; cachedPreferences?: NewSessionStoredPreferences; pickedPermission?: string } = {}) {
+function mountWorkspace(options: { routeDeviceId?: string; initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean; cachedPreferences?: NewSessionStoredPreferences; pickedPermission?: string } = {}) {
   let resolveRead!: (value: NewSessionStoredPreferences) => void;
   const pendingRead = new Promise<NewSessionStoredPreferences>((resolve) => { resolveRead = resolve; });
   const deviceOptions = [{ deviceId: 'a', name: 'A' }, { deviceId: 'b', name: 'B' }];
+  const routeDeviceId = options.routeDeviceId ?? 'a';
   const initialWorkingDir = options.initialWorkingDir ?? null;
   const bindings = {
     editRecoveredDraft: vi.fn(), creatingRef: { current: false }, voiceDictionaryLearningTrackerRef: { current: null },
     params: { suggestion: options.suggestion, draft: options.routeDraft, editSessionId: options.restoredKind ? 'failed-task' : undefined }, t: i18n.getFixedT('zh-CN'),
-    routeDeviceId: 'a', routeDeviceName: 'A', routeDeviceFallback: deviceOptions[0],
+    routeDeviceId, routeDeviceName: 'A', routeDeviceFallback: routeDeviceId ? { deviceId: routeDeviceId, name: 'A' } : null,
     routeDeviceExplicit: options.deviceExplicit ?? !!initialWorkingDir, deviceOptions, initialWorkingDir, visualInitialDraft: null,
     sessions: deviceOptions.map(({ deviceId }) => ({
       deviceLinkDeviceId: deviceId, workingDir: `/projects/${deviceId}`, workspaceKind: 'project',
       status: 'active', updatedAt: '2026-09-01T00:00:00Z',
     } as RemoteSession)),
     readNewSessionPreferences, saveNewSessionPreferences,
-    drainStashedNewSessionDraft: vi.fn((sessionId?: string, deviceId?: string) => options.restoredKind && sessionId === 'failed-task' && deviceId === 'a' ? {
+    drainStashedNewSessionDraft: vi.fn((sessionId?: string, deviceId?: string) => options.restoredKind && sessionId === 'failed-task' && deviceId === routeDeviceId ? {
       draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: options.restoredKind,
         workingDir: options.restoredKind === 'project' ? '/restored/project' : '',
         firstMessage: 'restored draft' },
-      attachments: [], deviceId: 'a', deviceName: 'A', notice: null, collabDraft: options.collabDraft ?? null,
+      attachments: [], deviceId: routeDeviceId, deviceName: 'A', notice: null, collabDraft: options.collabDraft ?? null,
     } : null),
     onRestoreCollab: vi.fn(),
     loadBrowsePath: vi.fn(async () => {}), devicePickerOpen: false,
@@ -75,7 +84,8 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
   let current!: WorkspaceState;
   const commits: Array<{ device: string; kind: NewSessionWorkspaceKind; path: string }> = [];
   function Harness() {
-    const [selectedDeviceId, setSelectedDeviceId] = useState(bindings.routeDeviceId);
+    const [requestedDeviceId, setSelectedDeviceId] = useState(bindings.routeDeviceId);
+    const { selectedDeviceId } = resolveNewSessionDeviceSelection(requestedDeviceId, [], null, new Set(), false);
     const [, setSelectedDeviceName] = useState(bindings.routeDeviceName);
     const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(options.cachedPreferences ?? null);
     const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
@@ -117,7 +127,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       newSessionPreferences, setNewSessionPreferences, newSessionPreferencesLoaded, setNewSessionPreferencesLoaded,
       workingDirPreferenceOverridesRef, workspaceKindPreferenceOverridesRef, permissionPreferenceOverrideRef, initialWorkspaceKeyRef, appliedDefaultDeviceKeyRef,
       userTouchedDeviceRef, userTouchedWorkspaceRef, draft, setDraft, preferredDefaultDevice };
-    useNewSessionStashedDraft({ ...common, sessionId: bindings.params.editSessionId, deviceId: 'a',
+    useNewSessionStashedDraft({ ...common, sessionId: bindings.params.editSessionId, deviceId: routeDeviceId,
       restoreCreationDraft });
     useNewSessionWorkspacePreferences(common);
     const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => patchNewSessionDraft({
@@ -171,6 +181,63 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
 }
 
 describe('new session workspace page effects', () => {
+  it('loads plugin skill suggestions from the restored project computer after preferences arrive', async () => {
+    const page = mountWorkspace({ routeDeviceId: 'a', deviceExplicit: true, restoredKind: 'project' });
+    await page.resolvePreferences('project', 'b');
+    const { selectedDeviceId, draft } = page.current;
+    const skill = { kind: 'agent-skill', name: 'review', source: 'skill' };
+    const calls: Parameters<RemoteInvoke>[] = [];
+    const invoke: RemoteInvoke = async <T,>(...args: Parameters<RemoteInvoke>) => {
+      calls.push(args);
+      return { success: true, skills: [skill] } as T;
+    };
+    const maker = createMobileMakerTransport({ deviceId: selectedDeviceId, invoke });
+    const result = await loadSlashPalette({
+      skills: () => maker.listAgentSkills('acp', { workingDir: draft.workingDir, forceReload: false }),
+    });
+    expect(calls).toEqual([['a', 'maker:list-agent-skills', ['acp', { workingDir: '/restored/project', forceReload: false }]]]);
+    expect(result).toEqual({ items: [skill], incomplete: false });
+  });
+
+  it.each([[' a', true], [' a', false], ['share:original', true]] as const)('keeps text without transferring an invalid route %s to another computer (restored=%s)', async (routeDeviceId, restored) => {
+    const page = mountWorkspace({ routeDeviceId, deviceExplicit: true,
+      ...(restored ? { restoredKind: 'dialogue' } : { routeDraft: 'route text' }) });
+    await page.resolvePreferences('dialogue', 'b');
+    expect(page.current.draft.firstMessage).toBe(restored ? 'restored draft' : 'route text');
+    expect(page.current.selectedDeviceId).toBe('');
+    expect(page.commits.every(commit => commit.device === '')).toBe(true);
+  });
+
+  it('allows an unbound new task to use a remembered computer', async () => {
+    const page = mountWorkspace({ routeDeviceId: '' });
+    await page.resolvePreferences('dialogue', 'b');
+    expect(page.current.selectedDeviceId).toBe('b');
+  });
+
+  it('distinguishes an offline projection from a confirmed control shutdown on the same offline snapshot', () => {
+    const offline = { deviceId: 'a', deviceName: 'A', online: false, remoteControlEnabled: false,
+      platform: 'darwin', appVersion: '1', lastSeenAt: 0, busy: false };
+    const snapshot = {
+      status: 'online' as const, connectionEpoch: 1, getPresenceSnapshots: () => [offline],
+      getConnectionState: () => ({ status: 'online' as const, connectionEpoch: 1, connectionIssue: null }),
+      getPresenceAvailability: () => false,
+    };
+    const store = createDeviceLinkStateStore(snapshot);
+    const observed: string[] = [];
+    function Observer() {
+      const state = useDeviceLinkNewSessionState('a');
+      observed.push(resolveNewSessionDeviceSelection('a', state.presenceSnapshots, null, new Set(), state.deviceControlDisabled).selectedDeviceId);
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    act(() => root!.render(createElement(DeviceLinkStateStoreContext.Provider, { value: store }, createElement(Observer))));
+    expect(observed.at(-1)).toBe('a');
+    act(() => store.publish({ ...snapshot, isRemoteControlDisabled: id => id === 'a' }));
+    expect(observed.at(-1)).toBe('');
+    act(() => store.publish({ ...snapshot, getPresenceSnapshots: () => [{ ...offline, online: true, remoteControlEnabled: true }] }));
+    expect(observed.at(-1)).toBe('a');
+  });
+
   it.each([undefined, 'findFile'])('keeps the checked recommendation device over a late remembered device (%s)', async (suggestion) => {
     const page = mountWorkspace({ suggestion, deviceExplicit: true });
     await page.resolvePreferences('project', 'b');

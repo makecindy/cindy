@@ -3,7 +3,9 @@ import { composerSlashInvocationName, leadingSlashInvocation } from '@cindy/make
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { buildComposerPaletteCacheKey } from './composerPaletteCache';
 import { deviceDisplayName } from '@/device-link/deviceName';
-import { isSharedTaskPeer, type PresenceSnapshot } from '@cindy/device-link';
+import type { PresenceSnapshot } from '@cindy/device-link';
+import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
+import { isHostDeviceId } from '@cindy/maker-shared/execution-target';
 import {
   compareDevicesByName,
   isCindyApp,
@@ -296,6 +298,43 @@ export function parseNewSessionDeviceOptions(
   ]);
 }
 
+export function isNewSessionHostId(value: unknown): value is string {
+  return typeof value === 'string' && isHostDeviceId(value) && !isProviderShareAgentDeviceId(value);
+}
+
+function newSessionDeviceState(
+  deviceId: string,
+  snapshot: PresenceSnapshot | undefined,
+  selfDeviceId: string | null | undefined,
+  revokedDeviceIds: ReadonlySet<string>,
+  controlDisabled = false,
+) {
+  if (!isNewSessionHostId(deviceId) || deviceId === selfDeviceId) return 'invalid';
+  if (snapshot && (snapshot.deviceId !== deviceId || !isCindyApp(snapshot.app) || isMobilePlatform(snapshot.platform))) {
+    return 'invalid';
+  }
+  if (revokedDeviceIds.has(deviceId)) return 'revoked';
+  if (controlDisabled) return 'disabled';
+  if (!snapshot) return 'unknown';
+  if (!snapshot.online) return 'offline';
+  return isControllableDevice({
+    ...snapshot, name: snapshot.deviceName, lastSeenAt: null, isSelf: false,
+  }) ? 'ready' : 'disabled';
+}
+
+export function resolveNewSessionDeviceSelection(
+  requestedDeviceId: string,
+  snapshots: readonly PresenceSnapshot[],
+  selfDeviceId: string | null | undefined,
+  revokedDeviceIds: ReadonlySet<string>,
+  controlDisabled: boolean,
+) {
+  const state = newSessionDeviceState(requestedDeviceId, snapshots.find(snap => snap.deviceId === requestedDeviceId),
+    selfDeviceId, revokedDeviceIds, controlDisabled);
+  const selectedDeviceId = state === 'invalid' || state === 'revoked' || state === 'disabled' ? '' : requestedDeviceId;
+  return { state, selectedDeviceId };
+}
+
 export function mergeLiveNewSessionDeviceOptions(input: {
   routeOptions: readonly NewSessionDeviceOption[];
   presenceSnapshots: readonly PresenceSnapshot[];
@@ -303,45 +342,22 @@ export function mergeLiveNewSessionDeviceOptions(input: {
   selfDeviceId?: string | null;
   pinnedDeviceIds?: readonly (string | null | undefined)[];
 }): NewSessionDeviceOption[] {
-  const pinned = new Set<string>();
-  for (const id of input.pinnedDeviceIds ?? []) {
-    const trimmed = id?.trim();
-    if (trimmed) pinned.add(trimmed);
-  }
+  const pinned = new Set(input.pinnedDeviceIds);
   const revoked = input.revokedDeviceIds ?? new Set<string>();
-  const selfId = input.selfDeviceId?.trim() || null;
   const snapshotsById = new Map<string, PresenceSnapshot>();
   for (const snap of input.presenceSnapshots) {
-    const id = snap.deviceId.trim();
-    if (id) snapshotsById.set(id, snap);
+    if (isNewSessionHostId(snap.deviceId)) snapshotsById.set(snap.deviceId, snap);
   }
-  const isControllablePeer = (snap: PresenceSnapshot): boolean => {
-    const id = snap.deviceId.trim();
-    if (!id || id === selfId || isSharedTaskPeer(id)) return false;
-    return isCindyApp(snap.app) && !isMobilePlatform(snap.platform || null);
-  };
-  const isLiveControllable = (snap: PresenceSnapshot): boolean => {
-    const id = snap.deviceId.trim();
-    if (!isControllablePeer(snap) || revoked.has(id)) return false;
-    return isControllableDevice({
-      deviceId: id,
-      name: snap.deviceName,
-      platform: snap.platform || null,
-      app: snap.app,
-      online: snap.online,
-      remoteControlEnabled: snap.remoteControlEnabled,
-      busy: snap.busy,
-      lastSeenAt: null,
-      isSelf: false,
-    });
+  const visible = (id: string, snap?: PresenceSnapshot) => {
+    const state = newSessionDeviceState(id, snap, input.selfDeviceId, revoked);
+    return state === 'ready' || state === 'unknown' || (state !== 'invalid' && pinned.has(id));
   };
   const merged: NewSessionDeviceOption[] = [];
   const seen = new Set<string>();
   for (const option of normalizeNewSessionDeviceOptions(input.routeOptions)) {
     const id = option.deviceId;
     const snap = snapshotsById.get(id);
-    if (revoked.has(id) && !pinned.has(id)) continue;
-    if (snap && !isLiveControllable(snap) && !pinned.has(id)) continue;
+    if (!visible(id, snap)) continue;
     const liveName = snap?.deviceName?.trim();
     const resolvedName = liveName && liveName !== id ? liveName : option.name;
     merged.push({ deviceId: id, name: deviceDisplayName(id, resolvedName) });
@@ -350,7 +366,7 @@ export function mergeLiveNewSessionDeviceOptions(input: {
   const additions: NewSessionDeviceOption[] = [];
   for (const [id, snap] of snapshotsById) {
     if (seen.has(id)) continue;
-    if (!isLiveControllable(snap) && !(pinned.has(id) && isControllablePeer(snap))) continue;
+    if (!visible(id, snap)) continue;
     additions.push({ deviceId: id, name: deviceDisplayName(id, snap.deviceName) });
   }
   additions.sort(compareDevicesByName);
@@ -367,12 +383,14 @@ export function pickNewSessionDefaultDevice(input: {
   routeDevice?: NewSessionDeviceOption | null;
   routeDeviceExplicit: boolean;
 }): NewSessionDeviceOption | null {
+  if (input.routeDeviceExplicit && !input.routeDevice) return null;
+  if (input.routeDevice && !isNewSessionHostId(input.routeDevice.deviceId)) return null;
   const preferred = input.preferredDeviceId
-    ? input.deviceOptions.find((option) => option.deviceId === input.preferredDeviceId) ?? null
+    ? input.deviceOptions.find((option) => option.deviceId === input.preferredDeviceId && isNewSessionHostId(option.deviceId)) ?? null
     : null;
   if (!input.routeDeviceExplicit && preferred) return preferred;
   if (input.routeDevice) return input.routeDevice;
-  return preferred ?? input.deviceOptions[0] ?? null;
+  return preferred ?? input.deviceOptions.find(option => isNewSessionHostId(option.deviceId)) ?? null;
 }
 
 export const DEFAULT_NEW_SESSION_DRAFT: NewSessionDraft = {
@@ -1154,8 +1172,8 @@ export function resolveInitialNewSessionWorkspaceKind(input: {
   preferences: Pick<NewSessionStoredPreferences, 'workspaceKind' | 'workspaceKindByDevice'> | null;
   workspaceKindOverrides?: Record<string, NewSessionWorkspaceKind>;
 }): NewSessionWorkspaceKind | null {
-  const deviceId = input.deviceId.trim();
-  if (deviceId) {
+  const deviceId = input.deviceId;
+  if (isNewSessionHostId(deviceId)) {
     const deviceKind =
       input.workspaceKindOverrides?.[deviceId]
       ?? input.preferences?.workspaceKindByDevice?.[deviceId]
@@ -1320,8 +1338,8 @@ function readNewSessionDeviceOptionsParam(value: unknown): NewSessionDeviceOptio
     return parsed.flatMap((item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
       const record = item as Record<string, unknown>;
-      const deviceId = readString(record.deviceId)?.trim() ?? '';
-      if (!deviceId) return [];
+      const deviceId = readString(record.deviceId);
+      if (!deviceId || !isNewSessionHostId(deviceId)) return [];
       const name = deviceDisplayName(deviceId, readString(record.name));
       return [{ deviceId, name }];
     });
@@ -1336,8 +1354,8 @@ function normalizeNewSessionDeviceOptions(
   const result: NewSessionDeviceOption[] = [];
   const seen = new Set<string>();
   for (const option of options) {
-    const deviceId = option.deviceId.trim();
-    if (!deviceId || seen.has(deviceId)) continue;
+    const deviceId = option.deviceId;
+    if (!isNewSessionHostId(deviceId) || seen.has(deviceId)) continue;
     seen.add(deviceId);
     result.push({ deviceId, name: deviceDisplayName(deviceId, option.name) });
   }
