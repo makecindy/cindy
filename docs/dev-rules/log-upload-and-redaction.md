@@ -177,7 +177,11 @@
 - `SYNC_PEER_APP_SWITCHING`：主程序被新的连接接替、后台服务正在停止，或刚接上还不能处理请求。
 - `SYNC_PEER_APP_TIMEOUT`：后台服务没有按时等到主程序的回复，不能确认主程序是否收到或执行过请求。手机收到它时不会像 `SYNC_INVOKE_TIMEOUT` 那样立即重发订阅。
 
+`SYNC_PEER_APP_DB_NOT_READY` 表示请求已到 Cindy 主程序，但当时没有打开的账号数据库，例如刚启动、正在换账号或已退出登录。`SYNC_IPC_ERROR` 表示收到了电脑返回的错误，但没有更细的分类。
+
 `SYNC_BAD_REQUEST` 表示中转服务或连接层认为请求格式不对。
+
+手机新建任务页的 `project catalog read failed` 用同一组 `reason`，没有 `reason` 的是旧版本。一次读取最多请求 3 次，只在全部失败后记一条：`reason` 是最后一次的原因，`durationMs` 是含重试等待的总时长，`retryCount` 是连续失败的读取次数，不是请求次数。所以约 30 秒的记录可能是先超时、再被立即拒绝，不能只凭 `reason` 排除超时。
 
 ### 排查 Android 进程退出
 
