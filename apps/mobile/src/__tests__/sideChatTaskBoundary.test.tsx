@@ -777,7 +777,7 @@ describe('side chat task lifecycle', () => {
     expect(state.replaceParams).not.toHaveBeenCalled();
   });
 
-  it.each([100, 300])('keeps the responding teammate host through resource verification with cached activity at %i', async timestamp => {
+  it.each([[100, false], [300, false], [300, true]] as const)('keeps the responding host with cached activity %i and a prior roster %s', async (timestamp, priorRoster) => {
     const { remoteSessionStore: store } = await vi.importActual<typeof import('../session/remoteSessionStore')>('../session/remoteSessionStore');
     const { remoteSessionStore: layoutStore } = await import('../session/remoteSessionStore');
     const owner = 'share-owner:1';
@@ -796,15 +796,19 @@ describe('side chat task lifecycle', () => {
     writeRemoteCollectionCache(owner, 'teammates', [old]);
     state.link.invoke.mockReset().mockImplementation(async (id, channel) => {
       if (channel === REMOTE_RESOURCE_LIST_CHANNEL) {
-        if (id === 'old-mac') throw new Error('list unavailable');
+        if (id === 'old-mac') {
+          if (previousList) return { items: [old.item] };
+          throw new Error('list unavailable');
+        }
         return { items: [live.item] };
       }
       if (channel === 'maker:input:enqueue') return EMPTY_INPUT_PROJECTION;
       return { ...live.item, actions: [], blocks: [] };
     });
+    let previousList = priorRoster;
     let list!: ReturnType<typeof useRemoteResourceList>;
     function Roster() {
-      list = useRemoteResourceList('teammates', [old.host, live.host]);
+      list = useRemoteResourceList('teammates', previousList ? [old.host] : [old.host, live.host]);
       return null;
     }
     const lookup = vi.mocked(layoutStore.getCompanionHomeTarget);
@@ -816,12 +820,19 @@ describe('side chat task lifecycle', () => {
       return resource.canCompose ? <span>{deviceId}</span> : null;
     }
     try {
-      await act(async () => root.render(<Roster />));
+      if (previousList) {
+        await act(async () => root.render(<Roster key="device" />));
+        expect(list.isOnline(old.host)).toBe(true);
+        previousList = false;
+      }
+      await act(async () => root.render(<Roster key="home" />));
       expect(list.items).toHaveLength(2);
+      expect(list.isOnline(old.host)).toBe(false);
       const [chosen] = dedupeMigratedTeammateRows(list.items, list.isOnline);
       const route = teammateResourceRoute(chosen, 'en');
       expect(route.params.deviceId).toBe('new-mini');
-      writeRemoteCollectionCache(owner, 'teammates', [chosen, old]);
+      const cached = readRemoteCollectionCache(owner, 'teammates');
+      writeRemoteCollectionCache(owner, 'teammates', [chosen, ...cached.filter(row => row.key !== chosen.key)], list.replyEpochs);
       state.route = route.params as Record<string, string>;
       state.source = 'bot';
       await act(async () => root.render(

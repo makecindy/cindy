@@ -11,13 +11,10 @@ export function isRemoteResourceHostOnline(
   return relayStatus === 'online' && presence !== false && replyEpoch === connectionEpoch;
 }
 
-let cacheOwner = '';
-const collections = new Map<string, HostedRemoteCollectionItem[]>();
-const replyEpochs = new WeakMap<HostedRemoteCollectionItem, number>();
+export type RemoteCollectionReplies = Pick<WeakMap<HostedRemoteCollectionItem, number>, 'get'>;
 
-export function recordRemoteCollectionReply(rows: readonly HostedRemoteCollectionItem[], connectionEpoch: number): void {
-  for (const row of rows) replyEpochs.set(row, connectionEpoch);
-}
+let cacheOwner = '';
+const collections = new Map<string, { items: HostedRemoteCollectionItem[]; replies?: RemoteCollectionReplies }>();
 
 export interface RemoteCollectionConnection {
   status: string;
@@ -25,19 +22,25 @@ export interface RemoteCollectionConnection {
   getPresenceAvailability(deviceId: string): boolean | null;
 }
 
-export function isCurrentRemoteCollectionReply(row: HostedRemoteCollectionItem, connection: RemoteCollectionConnection): boolean {
+export function isCurrentRemoteCollectionReply(
+  row: HostedRemoteCollectionItem, connection: RemoteCollectionConnection, replies: RemoteCollectionReplies,
+): boolean {
   return isRemoteResourceHostOnline(
-    connection.status, connection.getPresenceAvailability(row.host.deviceId), replyEpochs.get(row), connection.connectionEpoch,
+    connection.status, connection.getPresenceAvailability(row.host.deviceId), replies.get(row), connection.connectionEpoch,
   );
 }
 
 export function readRemoteCollectionCache(owner: string, collectionId: string): HostedRemoteCollectionItem[] {
   if (owner !== cacheOwner) { cacheOwner = owner; collections.clear(); }
-  return collections.get(collectionId) ?? [];
+  return collections.get(collectionId)?.items ?? [];
 }
 
 export function peekRemoteCollectionCache(owner: string, collectionId: string): HostedRemoteCollectionItem[] {
-  return owner === cacheOwner ? collections.get(collectionId) ?? [] : [];
+  return owner === cacheOwner ? collections.get(collectionId)?.items ?? [] : [];
+}
+
+export function peekRemoteCollectionReplies(owner: string, collectionId: string): RemoteCollectionReplies | undefined {
+  return owner === cacheOwner ? collections.get(collectionId)?.replies : undefined;
 }
 
 export function peekRemoteCollectionCacheForAccount(
@@ -45,16 +48,18 @@ export function peekRemoteCollectionCacheForAccount(
   collectionId: string,
 ): HostedRemoteCollectionItem[] {
   if (!accountId || !cacheOwner.startsWith(`${accountId}:`)) return [];
-  return collections.get(collectionId) ?? [];
+  return collections.get(collectionId)?.items ?? [];
 }
 
 export function hasRemoteCollectionCache(owner: string, collectionId: string): boolean {
   return owner === cacheOwner && collections.has(collectionId);
 }
 
-export function writeRemoteCollectionCache(owner: string, collectionId: string, items: HostedRemoteCollectionItem[]): void {
+export function writeRemoteCollectionCache(
+  owner: string, collectionId: string, items: HostedRemoteCollectionItem[], replies?: RemoteCollectionReplies,
+): void {
   if (owner !== cacheOwner) return;
-  collections.set(collectionId, items);
+  collections.set(collectionId, { items, replies });
 }
 
 export function remoteResourceConnectionState(relayStatus: string, presence: boolean | null): boolean | null {

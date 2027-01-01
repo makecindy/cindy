@@ -12,7 +12,6 @@ import {
   resolveCompanionHomeTarget,
 } from '@/session/companionHomeResolution';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
-import { recordRemoteCollectionReply } from '@/device-link/remoteResourceAvailability';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const row = (botId: string, deviceId: string, kind = 'bot'): HostedRemoteCollectionItem => ({
@@ -337,10 +336,9 @@ describe('Chat Server client for companions', () => {
     const old = conversation('old', 'same', 300);
     const live = conversation('live', 'same', 200);
     const other = conversation('other', 'different', 400);
-    recordRemoteCollectionReply([old], 3);
-    recordRemoteCollectionReply([live, other], 4);
+    const replyEpochs = new WeakMap([[old, 3], [live, 4], [other, 4]]);
     const input = {
-      sessionId: 'same', cloudSupported: false, cloudActors: [], teammateRows: [old, live, other],
+      sessionId: 'same', cloudSupported: false, cloudActors: [], teammateRows: [old, live, other], replyEpochs,
       isDeviceOnline: () => true, connection: { status: 'online', connectionEpoch: 4, getPresenceAvailability: () => true },
     };
     expect(resolveCompanionHomeTarget(input)?.deviceId).toBe('live');
@@ -351,7 +349,7 @@ describe('Chat Server client for companions', () => {
     input.connection.connectionEpoch++;
     expect(resolveCompanionHomeTarget(input)?.deviceId).toBe('old');
     const next = conversation('live', 'same', 100);
-    recordRemoteCollectionReply([next], 5);
+    replyEpochs.set(next, 5);
     expect(resolveCompanionHomeTarget({ ...input, teammateRows: [old, next] })?.deviceId).toBe('live');
     expect(resolveCompanionHomeTarget({ ...input, teammateRows: [old, { ...next }] })?.deviceId).toBe('old');
   });
