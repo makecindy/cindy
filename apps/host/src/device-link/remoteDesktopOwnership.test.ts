@@ -158,7 +158,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
         return Object.assign(() => { bridge?.disconnect(); bridge = null; }, { settled: async () => {} });
       },
       turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
-      loadIce: async () => ({ kind: 'stun' }), unlockWindow: () => unlockWindow, stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
+      loadIce: async () => ({ kind: 'stun' }), unlockPlatform: 'darwin', unlockWindow: () => unlockWindow, stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
     });
     link = createHostDeviceLink({
       ...idlePorts,
