@@ -15,6 +15,8 @@ import { assertTaskAcceptsInput } from '../task-migration/moveFence.js';
 export interface InstallSessionTurnObserverDeps {
   readonly onLocalTurnTerminal?: (session: Session, generation: number, event: AgentEvent) => void;
   readonly onProviderInitiatedTurn?: (session: Session, generation: number) => void;
+  readonly onTurnDispatching?: (sessionId: string) => boolean;
+  readonly onTurnUndispatchedAfterStop?: (sessionId: string) => void;
   readonly beforeLocalProviderStart?: (session: Session) => Promise<void>;
   readonly healStaleExplicitProviderRoute?: (sessionId: string, model: string, providerId: string) => Promise<boolean>;
   readonly silentStopTurnLeaseGate: Pick<
@@ -32,6 +34,7 @@ export interface InstallSessionTurnObserverDeps {
 export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps, session: Session,
   usage?: { reserve(generation: number): (dispatched: boolean) => void; dispatch(generation: number): void }) {
   let assertPermissionDispatch: (() => void) | undefined;
+  let clearedStop = false;
   const channelTurn = createChannelTurnObserver(session);
   const disposeRouteReconcile = session.onModelRouteReconciled?.((route) => {
     if (session.remoteHostId || session.agentDeviceId) return;
@@ -39,6 +42,7 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
   });
   session.setTurnLifecycleObserver({
     onTurnReserved: (generation) => {
+      clearedStop = false;
       channelTurn.onTurnReserved();
       return usage?.reserve(generation);
     },
@@ -46,6 +50,7 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
       assertPermissionDispatch?.();
       channelTurn.onDispatching();
       usage?.dispatch(session.getTurnGeneration());
+      clearedStop = deps.onTurnDispatching?.(session.id) ?? false;
     },
     beforeProviderStart: async (turnGeneration, signal) => {
       assertPermissionDispatch = undefined;
@@ -129,6 +134,7 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
       await channelTurn.beforeProviderStart();
     },
     onUndispatched: async (turnGeneration) => {
+      if (clearedStop) deps.onTurnUndispatchedAfterStop?.(session.id);
       await channelTurn.onUndispatched();
       if (session.remoteHostId) return;
       await deps.sessionTurnLeaseTracker.markTurnEnded(
