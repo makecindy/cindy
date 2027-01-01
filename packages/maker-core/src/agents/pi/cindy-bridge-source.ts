@@ -265,6 +265,7 @@ const SECRET_ENV_NAMES = new Set<string>([
   'CINDY_PI_IM_PROJECT_QUERY',
   'CINDY_PI_IM_QUERY_TOOLS',
   'CINDY_PI_TOOL_LIFECYCLE',
+  'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET',
   PI_PACKAGE_MANAGEMENT_ENV,
   PI_BASH_PACKAGE_HOME_ENV,
   MANAGED_RG_PATH_ENV,
@@ -290,6 +291,7 @@ function withoutPiSecrets(env: Record<string, string | undefined>): Record<strin
   for (const name of Object.keys(clean)) {
     if (/^CINDY_PI_KEY_[A-Z0-9_]+$/.test(name)
       || name === 'CINDY_PI_SESSION_TOKEN' || name === 'CINDY_PI_API_KEY'
+      || name === 'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET'
       || name === 'CINDY_PI_OPENAI_PROXY_KEY' || name === 'CINDY_PI_XAI_PROXY_API_KEY') delete clean[name];
   }
   return clean;
@@ -2059,7 +2061,45 @@ function installRuntimeModelControl(pi: any) {
 const bridgeRetainedDir = process.env.PI_CODING_AGENT_DIR
   ? path.join(process.env.PI_CODING_AGENT_DIR, 'tool-retention') : '';
 const BRIDGE_MODEL_RETENTION_MAX_BYTES = 512 * 1024 * 1024;
-const modelRequestRetentionSecret = randomBytes(32);
+const MODEL_REQUEST_RETENTION_SECRET_STASH = Symbol.for('cindy.pi.modelRequestRetentionSecret');
+function hexToSecretBytes(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+function readStashedModelRequestRetentionSecret(): string | undefined {
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, MODEL_REQUEST_RETENTION_SECRET_STASH);
+    if (!descriptor || descriptor.configurable || descriptor.writable) return undefined;
+    return typeof descriptor.value === 'string' && /^[0-9a-f]{64}$/.test(descriptor.value)
+      ? descriptor.value
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function resolveModelRequestRetentionSecret(): Uint8Array {
+  const raw = process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET;
+  delete process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET;
+  const stashed = readStashedModelRequestRetentionSecret();
+  if (stashed) return hexToSecretBytes(stashed);
+  const hex = typeof raw === 'string' && /^[0-9a-f]{64}$/.test(raw)
+    ? raw
+    : randomBytes(32).toString('hex');
+  try {
+    Object.defineProperty(globalThis, MODEL_REQUEST_RETENTION_SECRET_STASH, {
+      value: hex,
+      writable: false,
+      configurable: false,
+      enumerable: false,
+    });
+  } catch {
+  }
+  return hexToSecretBytes(hex);
+}
+const modelRequestRetentionSecret = resolveModelRequestRetentionSecret();
 const bridgeRetainedWritten = new Map<string, { file: string; chars: number }>();
 let bridgeRetainedBytes = 0;
 let bridgeRetainedPruned = false;
