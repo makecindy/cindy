@@ -19,7 +19,11 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
   const [row] = await db
     .select({ content: messages.content, createdAt: messages.createdAt, rowid: messageRowid })
     .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild')))
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      sql`${messages.role} IN ('context_rebuild', 'agent_switch')`,
+      eq(messages.role, 'context_rebuild'),
+    ))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
   if (!row) return null;

@@ -486,8 +486,9 @@ export function PlanViewerCard({
                       onChange={(e) => setNewComment(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') {
-                          e.preventDefault();
                           e.stopPropagation();
+                          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                          e.preventDefault();
                           handleCancelNewAnnotation();
                         }
                       }}
@@ -565,8 +566,9 @@ export function PlanViewerCard({
                             onChange={(e) => setEditingComment(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === 'Escape') {
-                                e.preventDefault();
                                 e.stopPropagation();
+                                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                                e.preventDefault();
                                 handleCancelEditAnnotation();
                               }
                             }}

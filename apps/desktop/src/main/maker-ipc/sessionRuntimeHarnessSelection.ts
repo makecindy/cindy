@@ -260,6 +260,10 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
       code === 'UNSUPPORTED_CAPABILITY' ||
       code === 'SSH_HARNESS_SWITCH_UNSUPPORTED' ||
       code === 'CREDENTIAL_SWITCH_BUSY' ||
+      code === 'REMOTE_MODEL_SWITCH_ROUTE_CHANGE' ||
+      code === 'REMOTE_PROVIDER_UPDATING' ||
+      code === 'REMOTE_PROVIDER_UNSUPPORTED' ||
+      code === 'REMOTE_NATIVE_OAUTH_UNAVAILABLE' ||
       code === 'PROVIDER_ROUTE_UNAVAILABLE' ||
       code === 'PROVIDER_GROUP_UNAVAILABLE' ||
       code === 'REMOTE_AGENT_DEVICE_UNREACHABLE' ||

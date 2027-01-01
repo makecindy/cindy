@@ -197,7 +197,7 @@ describe('remote history preserves original folding', () => {
       });
       const summaries = [0, 3].map(index => ({
         id: String(index), anchorClientId: `client-${index}`, fileCount: 1,
-        additions: 1, deletions: 0, fileNames: ['file.ts'], partial: false,
+        additions: 1, deletions: 0, files: [{ name: 'file.ts', additions: 1, deletions: 0 }], partial: false,
       }));
       expect(insertMobileTurnChanges(items, summaries).map(item => item.key)).toEqual([
         'message-client-0', 'message-client-1', 'message-client-2', 'turnchanges-0',
@@ -218,7 +218,7 @@ describe('remote history preserves original folding', () => {
     ]);
     const summaries = [0, 2, 5].map(index => ({
       id: String(index), anchorClientId: `client-${index}`, fileCount: 1,
-      additions: 1, deletions: 0, fileNames: ['file.ts'], partial: false,
+      additions: 1, deletions: 0, files: [{ name: 'file.ts', additions: 1, deletions: 0 }], partial: false,
     }));
     expect(insertMobileTurnChanges(items, summaries).map(item => item.key)).toEqual([
       'message-client-0', 'message-client-1', 'turnchanges-0',
@@ -244,7 +244,7 @@ describe('remote history preserves original folding', () => {
     });
     const summary = (index: number): MobileTurnChanges => ({
       id: String(index), anchorClientId: `client-${index}`, fileCount: 1,
-      additions: 1, deletions: 0, fileNames: [`${index}.txt`], partial: false,
+      additions: 1, deletions: 0, files: [{ name: `${index}.txt`, additions: 1, deletions: 0 }], partial: false,
     });
     const result = insertMobileTurnChanges(items, [summary(0), summary(2), summary(4), summary(99)]);
     expect(result.map((item) => item.key)).toEqual([
@@ -267,7 +267,7 @@ describe('remote history preserves original folding', () => {
       agentMeta: delivery ? { delivery } : null,
     });
     const summary = (id: string, anchorClientId: string): MobileTurnChanges => ({
-      id, anchorClientId, fileCount: 1, additions: 1, deletions: 0, fileNames: [`${id}.ts`], partial: false,
+      id, anchorClientId, fileCount: 1, additions: 1, deletions: 0, files: [{ name: `${id}.ts`, additions: 1, deletions: 0 }], partial: false,
     });
     const render = async (rows: RemoteMessage[], summaries: MobileTurnChanges[]) => {
       const { view } = harness(rows);
@@ -323,7 +323,7 @@ describe('remote history preserves original folding', () => {
       agentMeta: delivery ? { delivery } : null,
     });
     const summary = (id: string, anchorClientId: string): MobileTurnChanges => ({
-      id, anchorClientId, fileCount: 1, additions: 1, deletions: 0, fileNames: [`${id}.ts`], partial: false,
+      id, anchorClientId, fileCount: 1, additions: 1, deletions: 0, files: [{ name: `${id}.ts`, additions: 1, deletions: 0 }], partial: false,
     });
     const render = async (rows: RemoteMessage[], summaries: MobileTurnChanges[]) => {
       const { view } = harness(rows);

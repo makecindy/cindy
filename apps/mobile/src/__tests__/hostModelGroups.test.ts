@@ -11,9 +11,9 @@ import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { MODEL_SELECTION_RETRY_DELAY_MS, modelSelectionCapabilityReader } from '@/session/modelSelectionCapabilities';
-import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
+import { createLatestWriteGuard, createPendingWriteTracker, createSessionWriteQueue } from '@/session/swipeRowRegistry';
 import { isSamePluginEngineChoice } from '@/session/pluginEngines';
-import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { remoteSessionStore, SESSION_CONTROL_WRITES, sessionMetaWriteGuard, sessionMetaWriteQueue, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { isAgentSwitchSuperseded, isModelSetSuperseded, recoverOptimisticControlPatch } from '@/session/sessionModelSwitchControl';
 import type { RemoteSession } from '@/session/types';
 import {
@@ -1404,13 +1404,13 @@ function existingTaskPicker(scenario: {
     hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String, ModelSwitchFailure,
     noteSafetyRefusalModelSwitched: vi.fn(),
     parseHostModelGroupSessionBinding,
-    sessionMetaWriteGuard: createLatestWriteGuard(), sessionPendingWrites: createPendingWriteTracker(),
+    sessionMetaWriteGuard: createLatestWriteGuard(), sessionPendingWrites: createPendingWriteTracker(), sessionMetaWriteQueue: createSessionWriteQueue(), SESSION_CONTROL_WRITES,
     SESSION_MODEL_SELECTION_FIELDS,
     remoteSessionStore: {
       noteLocalSessionMutation: vi.fn(), applySessionPatch: vi.fn(),
       getSessionDeviceId: () => 'desk', getSessions: vi.fn<() => unknown[]>(() => []),
     },
-    safetySwitchInFlightCountRef: { current: 0 },
+    safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
   };
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
@@ -1544,10 +1544,10 @@ it.each([
       getMobileAuthOwner,
       isMobileAuthOwnerCurrent,
       sessionMetaWriteGuard,
-      sessionPendingWrites,
+      sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
       SESSION_MODEL_SELECTION_FIELDS,
       remoteSessionStore,
-      safetySwitchInFlightCountRef: { current: 0 },
+      safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 },
       setSafetySwitchSettledSeq: vi.fn(),
     };
     const snippet = names.map(name => `const ${name} = ${extracted.get(name)};`).join('\n') + '\nreturn switchSessionByModelGroup;';
@@ -1970,11 +1970,11 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     noteSafetyRefusalModelSwitched,
     clearStagedSafetyRefusalModelSwitch,
     refreshSessionGroupBinding: vi.fn(),
-    safetySwitchInFlightCountRef: { current: 0 },
+    safetySwitchInFlightCountRef: { current: 0 }, modelPickSeqRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
     requestPostSettleModelSync: vi.fn(),
     sessionMetaWriteGuard: createLatestWriteGuard(),
-    sessionPendingWrites: createPendingWriteTracker(),
+    sessionPendingWrites: createPendingWriteTracker(), sessionMetaWriteQueue: createSessionWriteQueue(), SESSION_CONTROL_WRITES,
     remoteSessionStore: {
       applySessionPatch: vi.fn(),
       noteLocalSessionMutation: vi.fn(),

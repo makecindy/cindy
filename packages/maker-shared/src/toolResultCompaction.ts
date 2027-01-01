@@ -36,6 +36,8 @@ export interface ToolResultDiagnostics {
   afterSnapshotOk?: boolean;
   afterSnapshotErrorCode?: string;
   browserError?: string;
+  browserCause?: string;
+  browserReason?: string;
   failedStep?: number;
   completed?: number;
   total?: number;
@@ -108,12 +110,24 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
       'ACT_INVALID_REQUEST', 'BROWSER_UNAVAILABLE', 'BROWSER_NOT_CONNECTED',
       'BROWSER_RUNTIME_ACTION_FAILED', 'BROWSER_RUNTIME_INVALID_REQUEST', 'TIMEOUT',
       'BROWSER_RUNTIME_NOT_CONFIGURED', 'BROWSER_RUNTIME_UNAVAILABLE', 'BROWSER_SCREENSHOT_INVALID',
+      'BROWSER_SCREENSHOT_TOO_LARGE', 'BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE',
+      'BROWSER_RENDER_UNAVAILABLE', 'BROWSER_RENDER_FAILED', 'BROWSER_RENDER_TIMEOUT',
+      'INVALID_EXTENSION', 'NO_SESSION_CONTEXT', 'FILE_TOO_LARGE', 'FILE_EXISTS', 'NOT_A_FILE',
+      'REMOTE_SESSION_UNSUPPORTED', 'ATOMIC_PUBLISH_UNSUPPORTED', 'UNSUPPORTED_ENCODING', 'READ_TIMEOUT',
     ],
     browserError: [
       'STALE_REF', 'WAIT_TIMEOUT', 'EVAL_BLOCKED_BY_PAGE', 'CONTENT_NOT_READY', 'ACT_TARGET_ID_MISMATCH',
       'CHROME_OPERATION_FAILED', 'ADDRESS_UNVERIFIED', 'PAGE_CHANGED', 'TAB_NOT_VISIBLE', 'SCREENSHOT_TIMEOUT',
-      'TAB_CLOSED', 'TAB_ACCESS_FAILED',
+      'TAB_CLOSED', 'TAB_ACCESS_FAILED', 'SCREENSHOT_FRAME_UNVERIFIED', 'EVAL_FAILED',
+      'EXTENSION_TIMEOUT', 'EXTENSION_DISCONNECTED', 'BRIDGE_PORTS_BUSY', 'BROWSER_EXTENSION_FAILED',
+      'DEBUGGER_NOT_ALLOWED', 'DEBUGGER_UNAVAILABLE', 'UPLOAD_EXPIRED', 'UPLOAD_PATH_NOT_ALLOWED',
+      'UPLOAD_TARGET_UNSUPPORTED',
     ],
+    browserCause: [
+      'FRAME_NOT_READY', 'PERMISSION_DENIED', 'TAB_OR_WINDOW_GONE', 'PAGE_UNAVAILABLE',
+      'CAPTURE_RATE_LIMITED', 'BROWSER_BUSY', 'SCRIPT_CONNECTION_LOST', 'UNKNOWN',
+    ],
+    browserReason: ['DOCUMENT_UNAVAILABLE'],
   };
   enums.observationErrorCode = enums.errorCode;
   enums.afterSnapshotErrorCode = enums.errorCode;
@@ -219,6 +233,9 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
     return reservedMediaUrls ? sanitizeToolResultDiagnostics({ reservedMediaUrls }) : undefined;
   }
   const root = value as Record<string, unknown>;
+  if (root.type === 'tool_result_redacted' && root.ok === false && root.isError === true) {
+    return sanitizeToolResultDiagnostics(root);
+  }
   const object = (v: unknown): Record<string, unknown> =>
     v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
   const isFailureObject = (obj: Record<string, unknown>): boolean =>
@@ -277,7 +294,11 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
   const failedStep = root.action === 'batch' && root.ok === false && typeof root.failedStep === 'number'
     && Number.isSafeInteger(root.failedStep) && root.failedStep >= 0 && root.failedStep < steps.length
     ? object(steps[root.failedStep]) : undefined;
-  const failure = failedStep ?? (root.ok === false && (root.action === 'act' || root.action === 'read') ? root : {});
+  const browserFailure = root.ok === false && root.tool === undefined && typeof root.action === 'string'
+    && (root.action === 'act' || root.action === 'read'
+      || (root.action !== 'batch' && typeof root.errorCode === 'string' && root.errorCode.startsWith('BROWSER_')));
+  const failure = failedStep ?? (browserFailure ? root : {});
+  const failureData = object(failure.data);
   const failedPage = failure.action === 'read' && Array.isArray(failure.pages)
     ? object(failure.pages.find(page => object(page).ok === false)) : {};
   const reservedMediaUrls = !isFailureObject(root) ? collectReservedMediaUrls(root) : undefined;
@@ -287,7 +308,9 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       ? object(root.data).previousFailure : undefined,
     isError: isError ? true : root.isError,
     errorCode: root.errorCode ?? root.code ?? object(root.refusal).code ?? failure.errorCode ?? failedPage.errorCode,
-    browserError: object(failure.data).error ?? failedPage.error,
+    browserError: failureData.error ?? failedPage.error,
+    browserCause: failureData.cause ?? failedPage.cause,
+    browserReason: failureData.reason ?? failedPage.reason,
     ...(failedStep ? { failedStep: root.failedStep, completed: root.completed, total: root.total } : {}),
     outcome: object(root.outcome).status,
     outcomeUnknown: data.outcome_unknown,

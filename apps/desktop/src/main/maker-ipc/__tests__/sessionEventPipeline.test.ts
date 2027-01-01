@@ -17,7 +17,9 @@ import { getPluginHarnessRegistry } from '../../cindy-brain/pluginHarnesses.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
 import { beginScheduledGroupOutput, beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
 import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
+import { rememberDeviceProviders, resetDeviceProviderFactsForTests } from '../../maker-host/device-provider-facts.js';
 import type { TurnUsageContext } from '../turnUsageContext.js';
+import { bindTurnUsagePorts } from '../turnUsagePorts.js';
 import { Session, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { XdtHelperToolRegistry } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperToolRegistry.js';
@@ -4540,6 +4542,226 @@ describe('usage through the production event pipeline', () => {
     },
   );
 
+  const borrowedView = (id: string, extra: Record<string, unknown>) => ({
+    id, name: `Borrowed ${id}`, source: 'builtin', agents: ['claude-code', 'pi'], connected: true, routing: {}, models: {}, ...extra,
+  }) as unknown as ProviderView;
+  const claudeDone = (id: number) => event('done', {
+    total_cost_usd: id, modelUsageCumulativeStartsAtZero: true,
+    modelUsage: { 'claude-opus-5-5': { inputTokens: 100 * id, outputTokens: 20 * id, costUSD: id } },
+    usageSegmentsComplete: true,
+    usageSegments: [{ id: `request-${id}`, model: 'claude-opus-5-5', inputTokens: 100 * id, outputTokens: 20 * id,
+      cacheReadTokens: 0, cacheCreateTokens: 0, complete: true }],
+  }, { source: 'claude-code' });
+  function borrow(h: ReturnType<typeof harness>, providerId: string, quote: 'subscription' | 'api') {
+    pricing(false);
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getActiveCatalog').mockReturnValue({ providers: [] });
+    effects.fn('isUserProviderSession').mockReturnValue(false);
+    if (quote === 'api') {
+      for (const name of ['getModelPriceQuote', 'getCodexProviderSubscriptionValuePrice']) effects.fn(name).mockReturnValue(undefined);
+    }
+    Object.defineProperty(h.session, 'agentDeviceId', { value: 'lender' });
+  }
+  const loaded = vi.fn<(deviceId: string) => Promise<unknown>>(async () => undefined);
+  beforeEach(() => {
+    resetDeviceProviderFactsForTests();
+    loaded.mockReset().mockResolvedValue(undefined);
+    bindTurnUsagePorts({ loadDeviceProviders: loaded });
+  });
+
+  it.each([
+    ['claude-code', 'anthropic-sub-a1b2c3d4', { auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } }],
+    ['claude-code', 'anthropic-sub-a1b2c3d4', undefined],
+    ['claude-code', 'second-grok', { auth: { method: 'oauth', native: 'xai' }, access: { kind: 'subscription' } }],
+    ['pi', 'openai-sub-a1b2c3d4', undefined],
+    ['pi', 'second-codex', { source: 'user', auth: { method: 'oauth', native: 'codex' }, access: { kind: 'subscription' } }],
+    ['pi', 'second-grok', { source: 'user', auth: { method: 'oauth', native: 'xai' }, access: { kind: 'subscription' } }],
+  ] as const)('bills %s turns on a borrowed %s subscription as an estimate', async (source, providerId, view) => {
+    const h = harness(undefined, source);
+    borrow(h, providerId, 'subscription');
+    if (view) rememberDeviceProviders('lender', [borrowedView(providerId, view)]);
+    h.emit(event('status', { isRunning: true }, { source }));
+    h.emit(source === 'pi' ? event('done', { usage: usage('pi') }, { source }) : claudeDone(1));
+    await microtasks();
+    expect(loaded).toHaveBeenCalledTimes(view ? 0 : 1);
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      money: expect.objectContaining({ kind: 'value-estimate' }),
+      turnUsageDetails: expect.objectContaining({ providerId, billingSource: 'subscription',
+        ...(view ? { providerName: `Borrowed ${providerId}` } : {}) }),
+    }));
+    for (const name of ['recordTurnSpend', 'recordSessionTurnSpend', 'recordSubscriptionCapacityTurn'])
+      expect(effects.fn(name), name).not.toHaveBeenCalled();
+    await h.dispose();
+  });
+
+  it('keeps a borrowed API provider as actual cost even when a local subscription shares its id', async () => {
+    const h = harness(undefined, 'claude-code');
+    borrow(h, 'team-api', 'api');
+    effects.fn('getActiveCatalog').mockReturnValue({ providers: [
+      { id: 'team-api', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } },
+    ] });
+    rememberDeviceProviders('lender', [borrowedView('team-api', { source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' } })]);
+    h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+    h.emit(claudeDone(1));
+    await microtasks();
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      money: expect.objectContaining({ kind: 'actual-cost', amount: 1 }),
+      turnUsageDetails: expect.objectContaining({ providerId: 'team-api', billingSource: 'provider' }),
+    }));
+    expect(effects.fn('recordTurnSpend')).toHaveBeenCalledOnce();
+    await h.dispose();
+  });
+
+  it.each([
+    ['claude-code', undefined], ['pi', undefined],
+    ['claude-code', { auth: { method: 'apiKey' }, access: { kind: 'api' } }],
+    ['pi', { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } }],
+  ] as const)('never charges a %s turn whose lending computer did not say how it is billed (local provider with the same id: %o)', async (source, local) => {
+    const h = harness(undefined, source);
+    borrow(h, 'team-source', 'api');
+    if (local) effects.fn('getActiveCatalog').mockReturnValue({ providers: [{ id: 'team-source', name: 'Local', ...local }] });
+    loaded.mockRejectedValue(new Error('offline'));
+    h.emit(event('status', { isRunning: true }, { source }));
+    h.emit(source === 'pi' ? event('done', { usage: usage('pi') }, { source }) : claudeDone(1));
+    await microtasks();
+    expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
+      turnUsageDetails: expect.objectContaining({ providerId: 'team-source', billingSource: 'unknown' }),
+    }));
+    for (const name of ['recordTurnSpend', 'recordSessionTurnSpend', 'recordSchedulerTurnCost'])
+      expect(effects.fn(name), name).not.toHaveBeenCalled();
+    await h.dispose();
+  });
+
+  it.each(['arrives', 'fails'] as const)('files borrowed Pi receipts once the lending computer catalog %s', async outcome => {
+    const h = harness(undefined, 'pi');
+    borrow(h, 'second-claude', 'subscription');
+    const writes = vi.fn<(name: string, rows: PiUsageWrite[]) => Promise<{ changed: boolean }>>(async () => ({ changed: true }));
+    effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+    let settle!: () => void;
+    loaded.mockImplementation(deviceId => new Promise<void>((resolve, reject) => {
+      settle = () => {
+        if (outcome === 'fails') return reject(new Error('offline'));
+        rememberDeviceProviders(deviceId, [borrowedView('second-claude',
+          { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } })]);
+        resolve();
+      };
+    }));
+    const receiptUsage = { ...usage('pi'), settlementId: 'borrowed', receipts: [{ ...segment, recordedAt: Date.now(), id: 'pi:1' }] };
+    h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+    h.emit(event('account_usage', { type: 'pi/request_usage', usage: receiptUsage }, { source: 'pi' }));
+    await microtasks();
+    expect(writes).not.toHaveBeenCalled();
+    settle();
+    await flushSessionPiTurnUsage();
+    h.emit(event('done', { usage: receiptUsage }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    expect(loaded).toHaveBeenCalledOnce();
+    const rows = writes.mock.calls.flatMap(call => call[1]);
+    expect(rows.every(row => row.actualCost === false)).toBe(true);
+    if (outcome === 'arrives') {
+      expect(new Set(rows.map(row => row.model))).toEqual(new Set([expect.stringContaining('#billing=subscription')]));
+      expect(rows.some(row => (row.amount ?? 0) > 0)).toBe(true);
+    } else {
+      expect(rows.every(row => row.amount === 0 && !row.pricingPayload && !row.model.includes('#billing='))).toBe(true);
+    }
+    await h.dispose();
+  });
+
+  it.each([
+    ['claude-code', 'arrives'], ['pi', 'arrives'], ['claude-code', 'never answers'], ['pi', 'never answers'],
+  ] as const)('settles every record of a %s turn from one decision when the catalog %s after the turn ended', async (source, outcome) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const h = harness(undefined, source);
+      borrow(h, 'second-claude', 'subscription');
+      const writes = vi.fn<(name: string, rows: PiUsageWrite[]) => Promise<{ changed: boolean }>>(async () => ({ changed: true }));
+      effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+      const answer = (deviceId: string) => rememberDeviceProviders(deviceId, [borrowedView('second-claude',
+        { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } })]);
+      let arrive!: () => void;
+      loaded.mockImplementation(deviceId => new Promise<void>(resolve => { arrive = () => { answer(deviceId); resolve(); }; }));
+      const receipts = (id: string) => ({ ...usage('pi'), settlementId: 'late', receipts: [{ ...segment, recordedAt: Date.now(), id }] });
+      h.emit(event('status', { isRunning: true }, { source }));
+      h.emit(source === 'pi' ? event('done', { usage: receipts('pi:1') }, { source }) : claudeDone(1));
+      await microtasks();
+      for (const name of ['recordSchedulerTurnCost', 'recordTurnUsageOnMessage', 'recordModelTurnUsage'])
+        expect(effects.fn(name), name).not.toHaveBeenCalled();
+      expect(writes).not.toHaveBeenCalled();
+      if (outcome === 'arrives') arrive();
+      else {
+        await vi.advanceTimersByTimeAsync(30_000);
+        arrive();
+      }
+      await microtasks();
+      await flushSessionPiTurnUsage();
+      if (source === 'pi') {
+        h.emit(event('account_usage', { type: 'pi/request_usage', usage: receipts('pi:2') }, { source }));
+        await flushSessionPiTurnUsage();
+      }
+      const subscription = outcome === 'arrives';
+      const details = expect.objectContaining({ providerId: 'second-claude', billingSource: subscription ? 'subscription' : 'unknown' });
+      expect(effects.fn(subscription ? 'recordSchedulerTurnCost' : 'recordTurnUsageOnMessage'))
+        .toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ turnUsageDetails: details }));
+      expect(effects.fn(subscription ? 'recordTurnUsageOnMessage' : 'recordSchedulerTurnCost')).not.toHaveBeenCalled();
+      const rows = writes.mock.calls.flatMap(call => call[1]);
+      expect(rows.length > 0).toBe(source === 'pi');
+      expect(rows.every(row => row.model.includes('#billing=subscription') === subscription && !row.actualCost)).toBe(true);
+      expect(effects.fn('recordTurnSpend')).not.toHaveBeenCalled();
+      expect(loaded).toHaveBeenCalledOnce();
+      await h.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the turn decision for a Pi receipt that arrives after the turn ended', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const h = harness(undefined, 'pi');
+      borrow(h, 'second-claude', 'api');
+      const writes = vi.fn<(name: string, rows: PiUsageWrite[]) => Promise<{ changed: boolean }>>(async () => ({ changed: true }));
+      effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+      loaded.mockImplementationOnce(() => new Promise<void>(() => undefined));
+      loaded.mockImplementation(async deviceId => rememberDeviceProviders(deviceId, [borrowedView('second-claude',
+        { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } })]));
+      const receipts = (id: string) => ({ ...usage('pi'), settlementId: 'after-done', receipts: [{ ...segment, recordedAt: Date.now(), id }] });
+      h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+      h.emit(event('done', { usage: receipts('pi:1') }, { source: 'pi' }));
+      h.emit(event('account_usage', { type: 'pi/request_usage', usage: receipts('pi:2') }, { source: 'pi' }));
+      await microtasks();
+      rememberDeviceProviders(loaded.mock.calls[0][0], [borrowedView('second-claude',
+        { source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' } })]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flushSessionPiTurnUsage();
+      const rows = writes.mock.calls.flatMap(call => call[1]);
+      expect([...new Set(rows.map(row => row.receiptId))].sort()).toEqual(['pi:1', 'pi:2']);
+      expect(rows.some(row => row.model.includes('#billing=subscription'))).toBe(false);
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ turnUsageDetails: expect.objectContaining({ billingSource: 'provider' }) }));
+      await h.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the lending computer catalog that arrives while the turn is running', async () => {
+    const h = harness(undefined, 'claude-code');
+    borrow(h, 'team-api', 'api');
+    loaded.mockImplementation(async deviceId => rememberDeviceProviders(deviceId, [
+      borrowedView('team-api', { source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' } }),
+    ]));
+    h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+    await microtasks();
+    h.emit(claudeDone(1));
+    await microtasks();
+    expect(loaded).toHaveBeenCalledExactlyOnceWith('lender');
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      money: expect.objectContaining({ kind: 'actual-cost' }),
+      turnUsageDetails: expect.objectContaining({ billingSource: 'provider', providerName: 'Borrowed team-api' }),
+    }));
+    await h.dispose();
+  });
+
   it.each(['remoteHostId', 'agentDeviceId'] as const)('counts only SSH Claude per-model deltas in product usage (%s)', async location => {
     const h = harness();
     pricing(false);
@@ -7498,6 +7720,7 @@ describe('auto-resume turn-ended marker hold', () => {
         getCoordinator: () => coordinator,
         hasPendingProviderGroupContinuation: () => false,
         markTurnEndedAfterPersistDrain: endAfterDrain,
+        recordClosedTurnEnd: vi.fn(),
       });
       const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
         closeSessionForRebuild: async () => {},

@@ -10,6 +10,7 @@ import {
   MAX_CLIPBOARD_PNG_EDGE,
   MAX_CLIPBOARD_PNG_PIXELS,
 } from '../../../shared/pngClipboard';
+import { toRequestedRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -38,7 +39,7 @@ export function useImageClipboard(src: string, resolveSrc?: () => Promise<string
         if (!result.success) throw new Error(result.error || 'Image copy failed');
       } else {
         stage = 'read';
-        const source = await loadImageSourceBase64(actionSrc);
+        const source = await loadImageSourceBase64(toRequestedRemoteMediaUrl(actionSrc));
         stage = 'encode';
         const { blob } = await burnInAnnotations(source, strokes, 'image/png');
         stage = 'clipboard';
