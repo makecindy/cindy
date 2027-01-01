@@ -24,7 +24,8 @@ import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy.js';
 import { findErrorTailMessage } from '../../../renderer/lib/errorTailMessage.js';
 import type { ChatMessage } from '../../../renderer/lib/makerChatStore.js';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { remoteInputRefusal, sharedTaskHostPeer } from '@cindy/device-link';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createSharedTaskDelivery } from '../../mcp-integrations/sharedTaskDelivery.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { toRemoteInputInvokeArgs } from '../../../shared/remoteInputWire.js';
@@ -1746,6 +1747,158 @@ describe('INPUT_ENQUEUE remote ACP companion input', () => {
     await expect(enqueue({}, sid, companionInput())).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     expect(getInputSessionRow).toHaveBeenCalledTimes(3);
     expect(accept).not.toHaveBeenCalled();
+  });
+});
+
+describe('INPUT_ENQUEUE from another computer for a buddy that moved to its main computer', () => {
+  const sid = 'moved-companion-chat';
+  const refusal = { code: 'PRECONDITION_FAILED', message: SHADOWED_COMPANION_INPUT_MESSAGE };
+  const row = (patch: Record<string, unknown> = {}) => ({
+    clearedAt: null, source: 'bot', companion: { id: 'bot-1', role: 'canonical' }, ...patch,
+  });
+  const oldComputer = (options: Parameters<typeof createInputEnqueueHarness>[1] = {}) => {
+    const h = createHarness();
+    mocks.touchUserSendInDb.mockClear();
+    const restore = vi.fn(async () => {});
+    const materialize = vi.fn(async (item: AgentInputQueuedMessage) => ({ item }));
+    const noteInput = vi.fn();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      mobile: true,
+      controllerDeviceId: 'phone',
+      getInputSessionRow: async () => row(),
+      isCompanionShadowed: botId => botId === 'bot-1',
+      materializeAttachments: materialize,
+      noteStartupUserInput: noteInput,
+      restoreArchivedSessionForSend: restore,
+      ...options,
+    });
+    return { h, enqueue, restore, materialize, noteInput };
+  };
+  const queuedIds = (h: ReturnType<typeof createHarness>) =>
+    h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId);
+
+  it.each(['canonical', 'routine'])('refuses new %s input before anything is written, every time', async role => {
+    const { h, enqueue, materialize, noteInput } = oldComputer({
+      getInputSessionRow: async () => row({ companion: { id: 'bot-1', role } }),
+    });
+    h.sendToAgent.mockRejectedValue(new Error(SHADOWED_COMPANION_INPUT_MESSAGE));
+    const item = makeItem('phone-input', 'Hello', { durableDelivery: true });
+    const outcomes: string[] = [];
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      outcomes.push(await enqueue({}, sid, item).then(() => 'accepted', (error: Error) => error.message));
+      await flush();
+    }
+    expect({
+      outcomes,
+      queued: queuedIds(h),
+      userSendAtWrites: mocks.touchUserSendInDb.mock.calls.length,
+      dispatches: h.sendToAgent.mock.calls.length,
+      materialized: materialize.mock.calls.length,
+      notedInputs: noteInput.mock.calls.length,
+    }).toEqual({
+      outcomes: [SHADOWED_COMPANION_INPUT_MESSAGE, SHADOWED_COMPANION_INPUT_MESSAGE],
+      queued: [], userSendAtWrites: 0, dispatches: 0, materialized: 0, notedInputs: 0,
+    });
+  });
+
+  it('is recognised by the phone as a refusal only in its exact wire form', () => {
+    const wire = createIpcError('PRECONDITION_FAILED', SHADOWED_COMPANION_INPUT_MESSAGE).message;
+    expect(remoteInputRefusal(wire)).toBe('companionMovedHome');
+    expect(remoteInputRefusal(SHADOWED_COMPANION_INPUT_MESSAGE)).toBeUndefined();
+    expect(remoteInputRefusal(`[INTERNAL] ${SHADOWED_COMPANION_INPUT_MESSAGE}`)).toBeUndefined();
+  });
+
+  it.each([
+    ['a buddy topic', { companion: { id: 'bot-1', role: 'thread' } }],
+    ['a group lane', { companion: { id: 'bot-1', role: 'group' } }],
+    ['an ordinary task linked to the buddy', { source: 'desktop' }],
+    ['a task without a buddy', { companion: null }],
+    ['another buddy', { companion: { id: 'bot-2', role: 'canonical' } }],
+  ])('still queues input for %s', async (_name, patch) => {
+    const { h, enqueue } = oldComputer({ getInputSessionRow: async () => row(patch) });
+    h.setRunning(true);
+    await expect(enqueue({}, sid, makeItem('kept', 'Hello'))).resolves.toMatchObject({ accepted: true });
+    expect(queuedIds(h)).toEqual(['kept']);
+  });
+
+  it('keeps the queue-head behaviour for input typed on this computer', async () => {
+    const { h, enqueue } = oldComputer({ remote: false, observeLocalInputClearBoundary: async () => row() });
+    h.setRunning(true);
+    await enqueue({}, sid, makeItem('local', 'Hello'));
+    expect(queuedIds(h)).toEqual(['local']);
+  });
+
+  it('acknowledges a retry of input that was queued before the move', async () => {
+    let shadowed = false;
+    const { h, enqueue } = oldComputer({ isCompanionShadowed: () => shadowed });
+    h.setRunning(true);
+    const item = makeItem('earlier', 'Hello');
+    await enqueue({}, sid, item);
+    shadowed = true;
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({ accepted: true });
+    expect(queuedIds(h)).toEqual(['earlier']);
+  });
+
+  it.each([
+    ['is already in history', { wasPersisted: () => true }],
+    ['has a pending receipt', { readDeliveryReceiptState: () => 'pending' as const }],
+    ['has an accepted receipt', { readDeliveryReceiptState: () => 'accepted' as const }],
+  ])('acknowledges a retry whose input %s', async (_name, options) => {
+    const { h, enqueue, materialize } = oldComputer(options);
+    await expect(enqueue({}, sid, makeItem('received', 'Hello'))).resolves.toMatchObject({ accepted: true });
+    expect(queuedIds(h)).toEqual([]);
+    expect(materialize).not.toHaveBeenCalled();
+  });
+
+  it('neither re-queues nor refuses input that was removed', async () => {
+    const { h, enqueue } = oldComputer({ readDeliveryReceiptState: () => 'removed' });
+    await expect(enqueue({}, sid, makeItem('removed', 'Hello'))).resolves.not.toHaveProperty('accepted');
+    expect(queuedIds(h)).toEqual([]);
+  });
+
+  it('does not claim the input was refused when its receipt cannot be read', async () => {
+    const { enqueue } = oldComputer({ readDeliveryReceiptState: () => { throw new Error('database unavailable'); } });
+    await expect(enqueue({}, sid, makeItem('unknown', 'Hello'))).rejects.toMatchObject({ code: 'INTERNAL' });
+  });
+
+  it('refuses and releases attachments when the buddy moves while they are prepared', async () => {
+    let shadowed = false;
+    const cleanupBeforeAcceptance = vi.fn(async () => {});
+    const { h, enqueue } = oldComputer({
+      isCompanionShadowed: () => shadowed,
+      materializeAttachments: async item => {
+        shadowed = true;
+        return { item, cleanupBeforeAcceptance };
+      },
+    });
+    await expect(enqueue({}, sid, makeItem('late', 'Hello'))).rejects.toMatchObject(refusal);
+    await flush();
+    expect(queuedIds(h)).toEqual([]);
+    expect(cleanupBeforeAcceptance).toHaveBeenCalledOnce();
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges input that a concurrent request queued just before the move', async () => {
+    let shadowed = false;
+    const harness: { current?: ReturnType<typeof createHarness> } = {};
+    const { h, enqueue } = oldComputer({
+      isCompanionShadowed: () => shadowed,
+      materializeAttachments: async item => {
+        harness.current!.coordinator.enqueue(sid, item);
+        shadowed = true;
+        return { item };
+      },
+    });
+    harness.current = h;
+    h.setRunning(true);
+    await expect(enqueue({}, sid, makeItem('raced', 'Hello'))).resolves.toMatchObject({ accepted: true });
+    expect(queuedIds(h)).toEqual(['raced']);
+  });
+
+  it('does not unarchive the old copy', async () => {
+    const { enqueue, restore } = oldComputer({ getInputSessionRow: async () => row({ status: 'archived' }) });
+    await expect(enqueue({}, sid, makeItem('archived', 'Hello'))).rejects.toMatchObject(refusal);
+    expect(restore).not.toHaveBeenCalled();
   });
 });
 

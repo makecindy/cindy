@@ -1,4 +1,6 @@
 import { compactInputOptions } from '../sessionControlCore.js';
+import { isShadowedCompanionSession, SHADOWED_COMPANION_INPUT_MESSAGE } from '../botSessionInputGuard.js';
+import type { InputDeliveryReceipt } from '@cindy/device-link';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { isScopedPeer } from '@cindy/device-link';
@@ -483,6 +485,11 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   holdStartupImageCheck?: (sid: string) => (() => void) | undefined;
   noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
   wasPersisted?: (sid: string, clientId: string) => boolean;
+  isCompanionShadowed?: (botId: string) => boolean;
+  readDeliveryReceiptState?: (sid: string, clientId: string) => InputDeliveryReceipt['state'];
+  materializeAttachments?: (item: AgentInputQueuedMessage) => Promise<{
+    item: AgentInputQueuedMessage; cleanupBeforeAcceptance?: () => Promise<void>;
+  }>;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
   getInputSessionRow?: () => Promise<Partial<SessionRowSnapshot> & { clearedAt: number | null }>;
   observeLocalInputClearBoundary?: (sid: string) => Promise<(Partial<SessionRowSnapshot> & { clearedAt?: number | null }) | null | undefined>;
@@ -554,7 +561,14 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     remoteInputClientIdWasPersisted: options.wasPersisted ?? (() => false),
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
-    materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
+    materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) =>
+      options.materializeAttachments?.(item) ?? { item },
+    isShadowedCompanionSession,
+    isCompanionShadowed: options.isCompanionShadowed ?? (() => false),
+    SHADOWED_COMPANION_INPUT_MESSAGE,
+    readInputDeliveryReceipts: async (sid: string, clientIds: string[]) => clientIds.map(clientId => ({
+      clientId, state: options.readDeliveryReceiptState?.(sid, clientId) ?? 'unknown',
+    })),
     hydrateQueuedAgentReferences: options.hydrateAgentReferences ?? sameItem,
     readMessageLinkDevice: () => options.messageLinkDevice ?? { own: [] },
     stampTurnUiLanguage: sameItem,

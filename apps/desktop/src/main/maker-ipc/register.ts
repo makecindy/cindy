@@ -28586,6 +28586,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true }
           : inputCoordinator.getProjection(sid);
       }
+      const isShadowedRemoteCopy = (): boolean => deviceLinkInvoke && inputSessionRow?.source === 'bot'
+        && isShadowedCompanionSession(
+          { role: inputSessionRow.companion?.role, botId: inputSessionRow.companion?.id },
+          isCompanionShadowed,
+        );
+      const settleShadowedRemoteInput = async () => {
+        const [receipt] = await readInputDeliveryReceipts(sid, [parsed.clientId]).catch(() => throwIpcError(
+          'INTERNAL',
+          'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input dedupe state unavailable',
+        ));
+        assertCurrentInputGeneration();
+        if (inputCoordinator.hasKnownClientId(sid, parsed.clientId)
+          || receipt.state === 'pending' || receipt.state === 'accepted') {
+          return { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true };
+        }
+        if (receipt.state === 'removed' || hasInputDeliveryCancellation(sid, parsed.clientId)) {
+          return inputCoordinator.getProjection(sid);
+        }
+        throwIpcError('PRECONDITION_FAILED', SHADOWED_COMPANION_INPUT_MESSAGE);
+      };
+      if (isShadowedRemoteCopy()) return settleShadowedRemoteInput();
       const userInput = !isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind);
       const checkImage = !deviceLinkInvoke && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
           Array.isArray(parsed.files) && parsed.files.some(file => file?.category === 'image' &&
@@ -28722,20 +28743,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
-          const doEnqueue = () => inputCoordinator.enqueue(sid, input, {
-            ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
-            resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
-            manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
-            ...(deviceLinkInvoke && parsed.durableDelivery === true ? { deferDrain: true } : {}),
-            onDuplicate: () => {
-              duplicate = true;
-            },
-          });
+          const doEnqueue = () => {
+            if (isShadowedRemoteCopy()) {
+              return settleShadowedRemoteInput().then((projection) => {
+                duplicate = true;
+                return projection;
+              });
+            }
+            return inputCoordinator.enqueue(sid, input, {
+              ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
+              resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
+              manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
+              ...(deviceLinkInvoke && parsed.durableDelivery === true ? { deferDrain: true } : {}),
+              onDuplicate: () => {
+                duplicate = true;
+              },
+            });
+          };
           if (userInput && inputSessionRow?.status === 'archived') {
             return withSendToSessionLock(sid, async () => {
               assertCurrentInputGeneration();
               if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
               assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+              if (isShadowedRemoteCopy()) return doEnqueue();
               await restoreArchivedSessionForSend(sid, { routeLockHeld: true });
               assertCurrentInputGeneration();
               if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');

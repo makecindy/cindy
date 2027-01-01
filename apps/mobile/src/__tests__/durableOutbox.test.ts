@@ -619,6 +619,37 @@ it('keeps an earlier uncertain write even when the next attempt is refused', asy
   expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed', enqueueStarted: true });
 });
 
+const movedCompanionRefusal = () => new Error(
+  '[PRECONDITION_FAILED] This buddy now runs on its main computer; continue it there or take it over on this computer',
+);
+
+it('keeps input the old computer refused for a moved buddy and does not send it again on its own', async () => {
+  const { store, deps } = await setup();
+  const record = message();
+  await store.add(record);
+  deps.enqueue.mockRejectedValue(movedCompanionRefusal());
+  const runner = createDurableOutboxDelivery({ ...deps,
+    isEnqueueRefusal: error => !!describeOutboxEnqueueRefusal(error) });
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  expect(deps.enqueue).toHaveBeenCalledOnce();
+  expect(store.getSnapshot()).toEqual([
+    expect.objectContaining({ state: 'failed', enqueueStarted: false, item: record.item, deviceId: record.deviceId }),
+  ]);
+  expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
+});
+
+it('does not treat a moved-buddy refusal as proof that an earlier uncertain write never arrived', async () => {
+  const { store, deps } = await setup();
+  await store.add({ ...message(), state: 'confirming', enqueueStarted: true, retrySafe: true,
+    prepared: { clientId: 'id-1', durableDelivery: true } as QueuedRemoteMessage });
+  deps.enqueue.mockRejectedValueOnce(movedCompanionRefusal());
+  await createDurableOutboxDelivery({ ...deps,
+    isEnqueueRefusal: error => !!describeOutboxEnqueueRefusal(error) }).run();
+  expect(store.getSnapshot()[0]).toMatchObject({ historyConfirmation: 'unconfirmed', enqueueStarted: true });
+});
+
 it('restores a waiting confirmation without replaying an interrupted recheck', async () => {
   const { store, storage, deps } = await setup();
   const record = message();

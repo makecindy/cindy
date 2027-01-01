@@ -67,10 +67,13 @@ export function projectionContainsInput(projection: InputDeliveryProjection & {
 
 const PLUGIN_ENGINE_LEAD_ONLY_REFUSAL = '[PERMISSION_DENIED] Plugin engine input requires the Worker Lead computer';
 
+const SHADOWED_COMPANION_REFUSAL = '[PRECONDITION_FAILED] This buddy now runs on its main computer; continue it there or take it over on this computer';
+
 export function remoteInputRefusal(message: string):
-  'taskInactive' | 'maintenanceRetry' | 'profileInUseByDesktop' | 'inputNotSupported' | 'invalidInput' | 'taskClearedBeforeSend' | 'pluginEngineLeadOnly' | 'other' | undefined {
+  'companionMovedHome' | 'taskInactive' | 'maintenanceRetry' | 'profileInUseByDesktop' | 'inputNotSupported' | 'invalidInput' | 'taskClearedBeforeSend' | 'pluginEngineLeadOnly' | 'other' | undefined {
   if (message.startsWith('[PRECONDITION_FAILED] MAINTENANCE_RETRY:')) return 'maintenanceRetry';
   if (message === PLUGIN_ENGINE_LEAD_ONLY_REFUSAL) return 'pluginEngineLeadOnly';
+  if (message === SHADOWED_COMPANION_REFUSAL) return 'companionMovedHome';
   if (message === 'session is not active' || message === '[PRECONDITION_FAILED] Session is not active') return 'taskInactive';
   if (message.startsWith('[PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP:')) return 'profileInUseByDesktop';
   if (message.startsWith('[UNSUPPORTED_CAPABILITY] ')) return 'inputNotSupported';

@@ -37,4 +37,12 @@ describe("refusals the other computer returns before accepting input", () => {
       expect(remoteInputRefusal(message)).toBeUndefined();
     }
   });
+
+  it("recognises the moved-buddy refusal only under PRECONDITION_FAILED", () => {
+    const text = "This buddy now runs on its main computer; continue it there or take it over on this computer";
+    expect(remoteInputRefusal(`[PRECONDITION_FAILED] ${text}`)).toBe("companionMovedHome");
+    for (const message of [text, `[INTERNAL] ${text}`, `[PRECONDITION_FAILED] ${text}.`]) {
+      expect(remoteInputRefusal(message)).toBeUndefined();
+    }
+  });
 });
