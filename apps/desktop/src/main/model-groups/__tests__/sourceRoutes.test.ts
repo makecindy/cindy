@@ -85,7 +85,11 @@ describe('provider routes', () => {
     expect(places(through, 'both')).toEqual([['openai', 'studio', 2, undefined]]);
     expect(through.sourceRoutes?.find((route) => route.id === 'mine')?.sources).toEqual(stored.sourceRoutes![0].sources);
 
-    expect(places(expand(SUBSCRIPTION, 'studio'), 'mine')?.[0]).toEqual(['openai', undefined, 3, true]);
+    expect(places(expand(SUBSCRIPTION, 'studio'), 'mine')?.[0]).toEqual(['openai', 'studio', 3, undefined]);
+    expect(places(expand(SUBSCRIPTION, null), 'mine')?.[0]).toEqual(['openai', undefined, 3, true]);
+    const studioModels = view('openai', 'OpenAI', 'codex', ['gpt-6-studio']);
+    const studioRoute = childrenOf(expand(SUBSCRIPTION, 'studio', studioModels), 'mine').find((route) => route.parent?.model?.includes('studio'));
+    expect(studioRoute?.candidates.map((item) => [item.providerId, item.agentDeviceId])).toEqual([['openai', 'studio']]);
     for (const config of [expand(away, null), expand(away, 'laptop'), expand(away, 'studio', away)]) {
       expect(places(config, 'mine')).toEqual([['xd', undefined, undefined, undefined]]);
     }

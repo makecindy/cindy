@@ -551,8 +551,9 @@ function sourcesWhereUsed(sources: readonly ModelGroupSource[], catalog: SourceC
   if (!catalog.usedThrough) return sources;
   const taken = new Set(sources.map(modelGroupSourceKey));
   return sources.flatMap((source) => {
-    if (source.agentDeviceId || sourceUsableAt(catalog, source.providerId, undefined)) return [source];
+    if (source.agentDeviceId) return [source];
     const via = catalog.usedThrough!(source.providerId);
+    if (!via && sourceUsableAt(catalog, source.providerId, undefined)) return [source];
     if (!via || !sourceUsableAt(catalog, source.providerId, via)) return [source];
     const { accountId: _accountId, allowCredits: _allowCredits, ...rest } = source;
     const there: ModelGroupSource = { ...rest, agentDeviceId: via };
