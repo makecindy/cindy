@@ -388,6 +388,7 @@ describe('composer draft and remote outbox boot-eager IPC registration', () => {
         registerAgentPowerNotice: () => order.push('agent-power-notice'),
         onQuit: () => {},
         registerProjectOrderIpc: () => order.push('project-order'),
+        registerSettingsRecoveryRefresh: () => order.push('settings-recovery'),
         registerRemotePrecreatedWorktreeLedgerIpc: () => order.push('remote-precreated-worktree-ledger'),
       })();
       return order;
