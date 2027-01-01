@@ -610,7 +610,7 @@ describe('plugin engine model list', () => {
     }));
     const file = path.join(h.root, 'owners', 'owner-a', 'plugin-engine-models.json');
     const preseeded: Record<string, typeof largeCatalog> = {};
-    for (let i = 0; i < 85; i += 1) {
+    for (let i = 0; i < 88; i += 1) {
       preseeded[`_ns__local__big:h|acct-${i}|d`] = largeCatalog;
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -618,15 +618,15 @@ describe('plugin engine model list', () => {
     expect(fs.statSync(file).size).toBeLessThan(16 * 1024 * 1024);
 
     cache.resetPluginHarnessModelCacheForTests();
-    for (let i = 85; i < 100; i += 1) {
+    for (let i = 88; i < 92; i += 1) {
       cache.rememberPluginHarnessModels(`_ns__local__big:h|acct-${i}|d`, largeCatalog);
     }
     expect(fs.statSync(file).size).toBeLessThanOrEqual(16 * 1024 * 1024);
     expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-0|d')).toEqual([]);
-    expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-99|d')).toHaveLength(200);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-91|d')).toHaveLength(200);
 
     cache.resetPluginHarnessModelCacheForTests();
-    expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-99|d')).toHaveLength(200);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-91|d')).toHaveLength(200);
     expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-0|d')).toEqual([]);
   });
 

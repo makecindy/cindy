@@ -195,36 +195,28 @@ function serializePayload(
   resume: ReadonlyMap<string, boolean>,
 ): { payload: string; droppedKeys: string[] } {
   const resumeSupport = Object.fromEntries([...resume].slice(-MAX_HARNESSES));
-  const resumePart = Object.keys(resumeSupport).length ? { resumeSupport } : {};
+  const resumeSuffix = Object.keys(resumeSupport).length
+    ? `},"resumeSupport":${JSON.stringify(resumeSupport)}}`
+    : '}}';
+  const prefix = '{"version":1,"harnesses":{';
+  const baseBytes = Buffer.byteLength(prefix, 'utf8') + Buffer.byteLength(resumeSuffix, 'utf8');
   const entries = [...models].slice(-MAX_MODEL_CATALOGS);
   const droppedKeys = [...models.keys()].slice(0, Math.max(0, models.size - entries.length));
-  const encode = (slice: Array<[string, CachedPluginEngineModel[]]>) => JSON.stringify({
-    version: 1,
-    harnesses: Object.fromEntries(slice),
-    ...resumePart,
-  });
-  const full = encode(entries);
-  if (Buffer.byteLength(full, 'utf8') <= MAX_MODELS_FILE_BYTES) {
-    return { payload: full, droppedKeys };
-  }
-  let low = 0;
-  let high = entries.length - 1;
-  let best = encode([]);
-  let bestCount = 0;
-  while (low <= high) {
-    const mid = (low + high) >>> 1;
-    const candidate = encode(entries.slice(entries.length - mid));
-    if (Buffer.byteLength(candidate, 'utf8') <= MAX_MODELS_FILE_BYTES) {
-      best = candidate;
-      bestCount = mid;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
+  const keptReversed: string[] = [];
+  let totalBytes = baseBytes;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const [key, value] = entries[i]!;
+    const encoded = `${JSON.stringify(key)}:${JSON.stringify(value)}`;
+    const nextBytes = totalBytes + Buffer.byteLength(encoded, 'utf8') + (keptReversed.length > 0 ? 1 : 0);
+    if (nextBytes > MAX_MODELS_FILE_BYTES) {
+      for (let j = 0; j <= i; j += 1) droppedKeys.push(entries[j]![0]);
+      break;
     }
+    totalBytes = nextBytes;
+    keptReversed.push(encoded);
   }
-  const evictCount = entries.length - bestCount;
-  for (let i = 0; i < evictCount; i += 1) droppedKeys.push(entries[i]![0]);
-  return { payload: best, droppedKeys };
+  keptReversed.reverse();
+  return { payload: `${prefix}${keptReversed.join(',')}${resumeSuffix}`, droppedKeys };
 }
 
 function writePayloadSync(
