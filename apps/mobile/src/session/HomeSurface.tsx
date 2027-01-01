@@ -6997,7 +6997,7 @@ function HomeSessionRowInner({
   const preview = group
     ? null
     : buildRemoteSessionCardPreview(
-        loadedMessagePreview === undefined || loadedMessagePreview === item.messagePreview
+        loadedMessagePreview === undefined || loadedMessagePreview === item.messagePreview || 'searchFocusClientId' in item
           ? item
           : { ...item, messagePreview: loadedMessagePreview },
         { running, pinnedCard: pinnedView === 'card', runningStep },
