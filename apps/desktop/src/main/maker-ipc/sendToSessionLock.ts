@@ -81,6 +81,8 @@ export async function withSessionRestartLock<T>(
 
 const SEND_LOCK_WARN_MS = 30_000;
 const SEND_LOCK_BAIL_MS = 5 * 60_000;
+export const COMPACT_SESSION_LOCK_STAGE = 'compact-session';
+export const COMPACT_SESSION_LOCK_BAIL_MS = 11 * 60_000;
 
 export function hasSendToSessionLock(sessionId: string): boolean {
   return sendToSessionLocks.has(sessionId);
@@ -111,19 +113,30 @@ function installSendToSessionLockEntry(
         });
       }, SEND_LOCK_WARN_MS);
       warnTimer.unref?.();
-      bailTimer = setTimeout(() => {
-        if (restarts.get(sessionId)?.acquired) return;
-        log.warn(
-          'sendToSession lock bailed out; later senders proceed while the stuck holder finishes',
-          {
-            sessionId,
-            heldMs: SEND_LOCK_BAIL_MS,
-            stage: getStage?.() ?? 'unknown',
-          },
-        );
-        bail();
-      }, SEND_LOCK_BAIL_MS);
-      bailTimer.unref?.();
+      const scheduleBailTimer = (delayMs: number, elapsedMs: number): void => {
+        bailTimer = setTimeout(() => {
+          if (settled || restarts.get(sessionId)?.acquired) return;
+          const stage = getStage?.() ?? 'unknown';
+          const bailBudgetMs = stage === COMPACT_SESSION_LOCK_STAGE
+            ? COMPACT_SESSION_LOCK_BAIL_MS
+            : SEND_LOCK_BAIL_MS;
+          if (elapsedMs < bailBudgetMs) {
+            scheduleBailTimer(bailBudgetMs - elapsedMs, bailBudgetMs);
+            return;
+          }
+          log.warn(
+            'sendToSession lock bailed out; later senders proceed while the stuck holder finishes',
+            {
+              sessionId,
+              heldMs: elapsedMs,
+              stage,
+            },
+          );
+          bail();
+        }, delayMs);
+        bailTimer.unref?.();
+      };
+      scheduleBailTimer(SEND_LOCK_BAIL_MS, SEND_LOCK_BAIL_MS);
     });
   const entry = Promise.race([
     Promise.all([Promise.resolve(previous).catch(() => undefined), run.catch(() => undefined)]),

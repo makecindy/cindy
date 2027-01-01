@@ -889,7 +889,7 @@ export function createTurnExecutor(deps) {
           listActivityInTurn.add(sessionId);
         }
         if (event.type === 'status' && event.data?.isRunning === true
-          && !(event.source === 'codex' && event.data?.manualCompact === true)) {
+          && !((event.source === 'codex' || event.source === 'pi') && event.data?.manualCompact === true)) {
           deps.memoryReceipts?.observeTurn(session, event.sessionTurnGeneration, history);
           deps.turnNotificationRegistry?.bindProjectKey?.(
             sessionId,

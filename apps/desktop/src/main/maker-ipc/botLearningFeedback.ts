@@ -131,7 +131,7 @@ export function observeBotLearningEvent(session: Session, event: AgentEvent) {
     || (event.sessionTurnGeneration !== undefined && event.sessionTurnGeneration !== session.getTurnGeneration())) return;
   if (event.type === 'status') {
     const data = event.data as { isRunning?: unknown; manualCompact?: unknown } | null | undefined;
-    if (data?.isRunning === true && !(event.source === 'codex' && data.manualCompact === true)) {
+    if (data?.isRunning === true && !((event.source === 'codex' || event.source === 'pi') && data.manualCompact === true)) {
       observeBotLearningTurn(session, event.sessionTurnGeneration);
     }
     return;

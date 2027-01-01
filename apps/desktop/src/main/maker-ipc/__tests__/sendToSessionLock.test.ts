@@ -502,4 +502,59 @@ describe('sendToSessionLock', () => {
     releaseNext();
     await nextRun;
   });
+
+  it('extends bailout budget to 11 minutes for compact-session stage without prematurely releasing waiters at 5 minutes', async () => {
+    const id = 's-compact-budget';
+    let releaseCompact!: () => void;
+    const compactGate = new Promise<void>((resolve) => { releaseCompact = resolve; });
+    let waiterRan = false;
+    const holder = withSendToSessionLock(id, async () => {
+      setSendToSessionLockStage(id, 'bootstrap-create-session');
+      setSendToSessionLockStage(id, 'compact-session');
+      await compactGate;
+      return 'compacted';
+    }, () => 'compact-session');
+    const waiter = withSendToSessionLock(id, async () => {
+      waiterRan = true;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(warnMock).toHaveBeenLastCalledWith(
+        'sendToSession lock still held after expected budget',
+        { sessionId: id, heldMs: 30_000, stage: 'compact-session' },
+      );
+      await vi.advanceTimersByTimeAsync(370_000);
+      expect(waiterRan).toBe(false);
+      expect(hasSendToSessionLock(id)).toBe(true);
+      expect(warnMock.mock.calls.some(([m]) => String(m).includes('bailed out'))).toBe(false);
+    } finally {
+      releaseCompact();
+    }
+    await expect(holder).resolves.toBe('compacted');
+    await waiter;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(waiterRan).toBe(true);
+    expect(hasSendToSessionLock(id)).toBe(false);
+  });
+
+  it('bails out a genuinely hung compact-session holder after 11 minutes', async () => {
+    const id = 's-compact-hung';
+    let releaseCompact!: () => void;
+    const compactGate = new Promise<void>((resolve) => { releaseCompact = resolve; });
+    const holder = withSendToSessionLock(id, () => compactGate, () => 'compact-session');
+    try {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(hasSendToSessionLock(id)).toBe(true);
+      expect(warnMock.mock.calls.some(([m]) => String(m).includes('bailed out'))).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(warnMock).toHaveBeenLastCalledWith(
+        'sendToSession lock bailed out; later senders proceed while the stuck holder finishes',
+        { sessionId: id, heldMs: 11 * 60_000, stage: 'compact-session' },
+      );
+      expect(hasSendToSessionLock(id)).toBe(false);
+    } finally {
+      releaseCompact();
+    }
+    await holder;
+  });
 });

@@ -180,6 +180,13 @@ it('arms receipt tracking on foreground running status so ACP HTTP MCP calls bef
     sessionTurnGeneration: 3,
     data: { isRunning: true, manualCompact: true },
   });
+  observeBotLearningEvent(fakeSession, {
+    type: 'status',
+    source: 'pi',
+    sessionInstanceId: 'acp-inst',
+    sessionTurnGeneration: 3,
+    data: { isRunning: true, manualCompact: true },
+  });
   const droppedRead = botLearningTracker.captureRead(fakeSession.id);
   droppedRead({ key: 'ignored.md', title: 'Ignored', scope: 'user' });
 

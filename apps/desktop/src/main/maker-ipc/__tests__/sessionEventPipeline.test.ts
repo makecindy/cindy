@@ -2595,11 +2595,11 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  it('keeps manual compact busy status out of the Worker turn lifecycle', async () => {
+  it.each(['codex', 'pi'] as const)('keeps %s manual compact busy status out of the Worker turn lifecycle', async (source) => {
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
     try {
-      const compact = event('status', { isRunning: true, manualCompact: true }, { source: 'codex' });
+      const compact = event('status', { isRunning: true, manualCompact: true }, { source });
       h.emit(compact);
       await microtasks();
       expect(h.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
@@ -2607,7 +2607,7 @@ describe('production Session event pipeline', () => {
       }));
       expect(h.activity.isSessionInTurn('task')).toBe(false);
       expect(h.deps.orcaTeamServiceForEvents.handleWorkerTurnStarted).not.toHaveBeenCalled();
-      h.emit(event('status', { isRunning: true }, { source: 'codex' }));
+      h.emit(event('status', { isRunning: true }, { source }));
       await microtasks();
       expect(h.deps.orcaTeamServiceForEvents.handleWorkerTurnStarted).toHaveBeenCalledExactlyOnceWith('task');
     } finally { await h.dispose(); }

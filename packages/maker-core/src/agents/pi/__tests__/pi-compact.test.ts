@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const knobs = vi.hoisted(() => ({
   compactResponse: null as null | { success: boolean; data?: unknown; error?: string },
+  waitForCompact: undefined as (() => Promise<void>) | undefined,
   waitForThinking: undefined as (() => Promise<void>) | undefined,
   lastCompactCommand: null as null | Record<string, unknown>,
   deliveries: [] as Array<{ type: string; message: string }>,
   onEvent: undefined as ((event: unknown) => void) | undefined,
+  onExit: undefined as ((code: number | null, signal: string | null) => void) | undefined,
   onDelivery: vi.fn<() => Promise<{ success: boolean; error?: string }>>(),
   switchedTo: undefined as string | undefined,
 }));
@@ -34,8 +36,12 @@ vi.mock('../transport.js', () => ({
 vi.mock('../rpc-client.js', () => ({
   PiRpcProcess: class {
     isClosed = false;
-    constructor(opts: { onEvent: (event: unknown) => void }) {
+    constructor(opts: {
+      onEvent: (event: unknown) => void;
+      onExit?: (code: number | null, signal: string | null) => void;
+    }) {
       knobs.onEvent = opts.onEvent;
+      knobs.onExit = opts.onExit;
     }
     async request(cmd: { type: string; message?: string; sessionPath?: string }): Promise<{ success: boolean; data?: unknown; error?: string }> {
       if (cmd.type === 'switch_session') knobs.switchedTo = cmd.sessionPath;
@@ -52,6 +58,7 @@ vi.mock('../rpc-client.js', () => ({
       if (cmd.type === 'set_thinking_level') await knobs.waitForThinking?.();
       if (cmd.type === 'compact') {
         knobs.lastCompactCommand = cmd as Record<string, unknown>;
+        await knobs.waitForCompact?.();
         return knobs.compactResponse ?? { success: true, data: {} };
       }
       return { success: true, data: { entries: [] } };
@@ -59,6 +66,7 @@ vi.mock('../rpc-client.js', () => ({
     send(): void {}
     async close(): Promise<void> {
       this.isClosed = true;
+      knobs.onExit?.(0, null);
     }
   },
 }));
@@ -78,9 +86,11 @@ describe('PiAgent.compactSession (mocked pi process)', () => {
 
   beforeEach(() => {
     knobs.compactResponse = null;
+    knobs.waitForCompact = undefined;
     knobs.waitForThinking = undefined;
     knobs.lastCompactCommand = null;
     knobs.deliveries.length = 0;
+    knobs.onExit = undefined;
     knobs.onDelivery.mockReset().mockResolvedValue({ success: true });
     knobs.switchedTo = undefined;
     agentHome = mkdtempSync(path.join(tmpdir(), 'pi-compact-unit-home-'));
@@ -351,5 +361,105 @@ describe('PiAgent.compactSession (mocked pi process)', () => {
       cause: expect.objectContaining({ message: 'pi compact failed: gateway 500' }),
     });
     await handle.close();
+  });
+
+  it('reports busy and emits foreground manualCompact status while compactSession is in flight', async () => {
+    knobs.compactResponse = {
+      success: true,
+      data: { tokensBefore: 150000, estimatedTokensAfter: 32000 },
+    };
+    const handle = await start();
+    const statuses: Array<{ turnScope?: string; data: Record<string, unknown> }> = [];
+    const iter = handle.events()[Symbol.asyncIterator]();
+    let stopDraining = false;
+    const draining = (async () => {
+      while (!stopDraining) {
+        const next = await iter.next();
+        if (next.done) break;
+        if (next.value.type === 'status') {
+          statuses.push({ turnScope: next.value.turnScope, data: next.value.data as Record<string, unknown> });
+        }
+      }
+    })();
+    let releaseCompact!: () => void;
+    const compactGate = new Promise<void>((resolve) => { releaseCompact = resolve; });
+    let compactDispatched!: () => void;
+    const dispatched = new Promise<void>((resolve) => { compactDispatched = resolve; });
+    knobs.waitForCompact = async () => {
+      compactDispatched();
+      await compactGate;
+    };
+    try {
+      expect(handle.isTurnRunning?.()).toBe(false);
+      const compact = handle.compactSession!();
+      await dispatched;
+      expect(handle.isTurnRunning?.()).toBe(true);
+      await vi.waitFor(() => {
+        expect(statuses).toContainEqual({
+          turnScope: undefined,
+          data: expect.objectContaining({
+            status: 'Compacting...',
+            isRunning: true,
+            manualCompact: true,
+          }),
+        });
+      });
+      releaseCompact();
+      await expect(compact).resolves.toEqual({ tokensBefore: 150000, estimatedTokensAfter: 32000 });
+      expect(handle.isTurnRunning?.()).toBe(false);
+      await vi.waitFor(() => {
+        expect(statuses.at(-1)).toEqual({
+          turnScope: undefined,
+          data: expect.objectContaining({
+            status: 'Done',
+            isRunning: false,
+            contextTokens: 32000,
+            contextWindow: 200000,
+          }),
+        });
+      });
+    } finally {
+      releaseCompact();
+      stopDraining = true;
+      await handle.close();
+      await draining;
+    }
+  });
+
+  it('clears busy state and emits Done without zeroing contextTokens when compactSession fails or beforeDispatch rejects', async () => {
+    const handle = await start();
+    const statuses: Array<{ turnScope?: string; data: Record<string, unknown> }> = [];
+    const iter = handle.events()[Symbol.asyncIterator]();
+    let stopDraining = false;
+    const draining = (async () => {
+      while (!stopDraining) {
+        const next = await iter.next();
+        if (next.done) break;
+        if (next.value.type === 'status') {
+          statuses.push({ turnScope: next.value.turnScope, data: next.value.data as Record<string, unknown> });
+        }
+      }
+    })();
+    try {
+      await expect(handle.compactSession!(undefined, async () => {
+        throw new Error('DENIED');
+      })).rejects.toThrow('DENIED');
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(statuses.some((entry) => entry.data.manualCompact === true)).toBe(false);
+
+      knobs.compactResponse = { success: false, error: 'pi process exited (code=null, signal=SIGTERM)' };
+      await expect(handle.compactSession!()).rejects.toThrow(/SIGTERM/);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      await vi.waitFor(() => {
+        expect(statuses.at(-1)).toEqual({
+          turnScope: undefined,
+          data: { status: 'Done', isRunning: false },
+        });
+      });
+    } finally {
+      stopDraining = true;
+      await handle.close();
+      await draining;
+    }
   });
 });

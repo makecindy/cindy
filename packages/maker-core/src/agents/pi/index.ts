@@ -5171,6 +5171,7 @@ export class PiAgent extends BaseAgent {
       await sessionRpcChain.catch(() => undefined);
     };
     let hostOperationsInFlight = 0;
+    let manualCompactInFlight = false;
     const runExclusivePiRpc = <T>(fn: () => Promise<T>): Promise<T> => {
       hostOperationsInFlight += 1;
       const run = sessionRpcChain.then(fn);
@@ -5453,12 +5454,57 @@ export class PiAgent extends BaseAgent {
       if (typeof data.estimatedTokensAfter === 'number') result.estimatedTokensAfter = data.estimatedTokensAfter;
       return result;
     };
+    const runManualPiCompact = async (instructions?: string): Promise<ManualCompactResult> => {
+      manualCompactInFlight = true;
+      let compacted = false;
+      let estimatedTokensAfter: number | undefined;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Compacting...',
+          isRunning: true,
+          manualCompact: true,
+          ...(ctx.contextWindow > 0 && ctx.contextTokens > 0
+            ? { contextTokens: ctx.contextTokens, contextWindow: ctx.contextWindow }
+            : {}),
+        },
+        source: 'pi',
+      });
+      try {
+        const result = await requestPiCompact(instructions);
+        compacted = !result.noop;
+        estimatedTokensAfter = result.estimatedTokensAfter;
+        return result;
+      } finally {
+        manualCompactInFlight = false;
+        if (!closed) {
+          const finalTokens = typeof estimatedTokensAfter === 'number'
+            && Number.isFinite(estimatedTokensAfter)
+            && estimatedTokensAfter >= 0
+            ? estimatedTokensAfter
+            : ctx.contextTokens;
+          const hasFinalTokens = ctx.contextWindow > 0
+            && (finalTokens > 0 || (compacted && typeof estimatedTokensAfter === 'number'));
+          queue.push({
+            type: 'status',
+            data: {
+              status: 'Done',
+              isRunning: false,
+              ...(hasFinalTokens
+                ? { contextTokens: finalTokens, contextWindow: ctx.contextWindow }
+                : {}),
+            },
+            source: 'pi',
+          });
+        }
+      }
+    };
     const runPiCompact = (instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> =>
       runExclusivePiRpc(async () => {
-        if (!beforeDispatch) return requestPiCompact(instructions);
+        if (!beforeDispatch) return runManualPiCompact(instructions);
         await beforeDispatch();
         try {
-          return await requestPiCompact(instructions);
+          return await runManualPiCompact(instructions);
         } catch (cause) {
           throw Object.assign(new Error('Pi native context compaction failed', { cause }), { code: 'COMPACT_FAILED' });
         }
@@ -9134,7 +9180,7 @@ export class PiAgent extends BaseAgent {
       },
 
       isTurnRunning(): boolean {
-        return ctx.isStreaming || (!closed && !piProcessExited && proc.isClosed);
+        return manualCompactInFlight || ctx.isStreaming || (!closed && !piProcessExited && proc.isClosed);
       },
 
       async setPlanMode(enabled: boolean): Promise<void> {
@@ -9191,7 +9237,7 @@ export class PiAgent extends BaseAgent {
       async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts, beforeDispatch) {
         const tailTurnsToDrop = normalizeTailTurnsToDrop(rewindOpts?.tailTurnsToDrop);
         if (tailTurnsToDrop <= 0) return { sdkSessionId };
-        if (ctx.isStreaming) throw new Error('SESSION_RUNNING: 会话进行中，无法 rewind');
+        if (ctx.isStreaming || manualCompactInFlight) throw new Error('SESSION_RUNNING: 会话进行中，无法 rewind');
 
         let userEntryIds = await readCompactActiveBranchUserEntryIds();
         if (userEntryIds === null) {
@@ -9264,7 +9310,7 @@ export class PiAgent extends BaseAgent {
         beforeDispatch?: () => void,
       ): Promise<NavigateSessionTreeResult> {
         if (!entryId || entryId.length > 128) throw new Error('pi session tree: invalid entry id');
-        if (ctx.isStreaming) throw new Error('SESSION_RUNNING: 会话进行中，无法切换分支');
+        if (ctx.isStreaming || manualCompactInFlight) throw new Error('SESSION_RUNNING: 会话进行中，无法切换分支');
         const customInstructions = options.customInstructions?.trim();
         if (customInstructions && customInstructions.length > 4_000) {
           throw new Error('pi session tree: summary instructions too long');

@@ -6578,6 +6578,7 @@ const turnUsageContextBySession = new Map<string, TurnUsageContext>();
 const pendingFailedTurnAssistantPersistId = new Map<string, string>();
 
 import {
+  COMPACT_SESSION_LOCK_STAGE,
   acquireSendToSessionLock,
   hasSendToSessionLock,
   sendToSessionLocks,
@@ -30622,7 +30623,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       maker,
       retryFailedClose: closeOptions?.retryFailedClose,
       hasPendingHandoff: async (id) => (await agentHandoffPending.peek(id)) !== null,
-      restore: (id) => getOrResumeSessionForHistory(id, 'compact'),
+      restore: async (id) => {
+        const restored = await getOrResumeSessionForHistory(id, 'compact');
+        setSendToSessionLockStage(id, COMPACT_SESSION_LOCK_STAGE);
+        return restored;
+      },
       release: (id) => getOrResumeSessionForHistory.release(id),
       log,
     });
@@ -30775,6 +30780,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (companionRecovery.handled) return companionRecovery.result;
       try {
         const sess = await getOrResumeSessionForHistory(sessionId, 'compact');
+        setSendToSessionLockStage(sessionId, COMPACT_SESSION_LOCK_STAGE);
         if (!sess?.capabilities.manualCompact?.supported) {
           throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
         }
@@ -30783,7 +30789,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       } finally {
         await getOrResumeSessionForHistory.release(sessionId);
       }
-    });
+    }, () => COMPACT_SESSION_LOCK_STAGE);
   }
 
   const getOrResumeSessionForHistory = createSessionActionRuntime({

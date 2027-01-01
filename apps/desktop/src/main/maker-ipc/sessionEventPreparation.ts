@@ -253,7 +253,7 @@ export function prepareSessionEvent(
     event.type === 'status' &&
     event.turnScope !== 'background' &&
     (event.data as { isRunning?: unknown } | null)?.isRunning === true &&
-    !(event.source === 'codex' && (event.data as { manualCompact?: boolean } | null)?.manualCompact === true)
+    !((event.source === 'codex' || event.source === 'pi') && (event.data as { manualCompact?: boolean } | null)?.manualCompact === true)
   ) {
     deps.turnNotificationRegistry?.bindProjectKey?.(
       session.id,
@@ -345,7 +345,7 @@ export function prepareSessionEvent(
       contextSnapshotAuthoritative?: boolean;
       manualCompact?: boolean;
     };
-    const isManualCompact = event.source === 'codex' && data.manualCompact === true;
+    const isManualCompact = (event.source === 'codex' || event.source === 'pi') && data.manualCompact === true;
     if (!isManualCompact && isForegroundRunningStatus(data, event)) {
       noteForegroundTurnStarted(deps, session, event, { noteTurnStarted, noteSubagentObservationTurnStarted });
       const wasInTurn = deps.sessionTurnActivityTracker.isSessionInTurn(session.id);
