@@ -60,6 +60,13 @@ export function isHomeDeviceSyncFailed(state: HomeDeviceConnectionState | undefi
   return state === 'failed' || state === 'appNotRunning';
 }
 
+export function withdrawHomeAppNotRunning(
+  states: Record<string, HomeDeviceConnectionState>,
+  deviceId: string,
+): Record<string, HomeDeviceConnectionState> {
+  return states[deviceId] === 'appNotRunning' ? { ...states, [deviceId]: 'failed' } : states;
+}
+
 export function resolveHomeDeviceSyncIds(
   devices: readonly HomeDeviceSyncCandidate[],
   selectedDeviceId: string | null,

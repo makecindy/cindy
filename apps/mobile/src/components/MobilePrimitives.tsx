@@ -559,7 +559,7 @@ export function MainWindowEmptyState({
   title,
 }: {
   children?: ReactNode;
-  copy: string;
+  copy?: string;
   centered?: boolean;
   dashed?: boolean;
   style?: StyleProp<ViewStyle>;
@@ -578,7 +578,7 @@ export function MainWindowEmptyState({
       testID={testID}
     >
       <Text style={[styles.mainEmptyTitle, centered && styles.mainEmptyTextCentered]}>{title}</Text>
-      <Text style={[styles.mainEmptyCopy, centered && styles.mainEmptyTextCentered]}>{copy}</Text>
+      {copy ? <Text style={[styles.mainEmptyCopy, centered && styles.mainEmptyTextCentered]}>{copy}</Text> : null}
       {children}
     </View>
   );

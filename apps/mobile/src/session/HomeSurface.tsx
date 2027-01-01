@@ -416,8 +416,10 @@ import {
   readHomeSessionList,
   resolveHomeDeviceSyncIds,
   runHomeDeviceSyncBatch,
+  withdrawHomeAppNotRunning,
   type HomeDeviceConnectionState,
 } from '@/session/homeDeviceSync';
+import { onSessionsSubscriptionAcknowledged } from '@/device-link/sessionsSubscriptionAcks';
 import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
 import { releaseYieldingHome, useYieldToOpeningBody } from '@/session/homeYield';
 import { createHomeListFreshness, planHomeListFocusReturn } from '@/session/homeListFreshness';
@@ -1236,6 +1238,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const updateDeviceConnectionState = useCallback((deviceId: string, state: HomeDeviceConnectionState) => {
     setDeviceConnectionStates((current) => updateHomeDeviceConnectionState(current, deviceId, state));
   }, []);
+
+  useEffect(() => onSessionsSubscriptionAcknowledged((deviceId) => {
+    setDeviceConnectionStates((current) => withdrawHomeAppNotRunning(current, deviceId));
+  }), []);
 
   const isCurrentHomeSyncTarget = useCallback((deviceId: string, generation?: number) => {
     const selected = selectedDeviceIdRef.current;
@@ -3622,7 +3628,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const homeDeviceRecovery = homeErrorRecovery && appNotRunningDeviceId === null;
   const appNotRunningName = appNotRunningDeviceId && !selectedDeviceId ? homeDeviceNameMap.get(appNotRunningDeviceId) : null;
   const appNotRunningCopy = appNotRunningDeviceId
-    ? `${appNotRunningName ? `${appNotRunningName}: ` : ''}${t('deviceLink.remoteError.appNotRunning')}` : null;
+    ? `${t('deviceLink.remoteError.appNotRunning')}${appNotRunningName ? ` · ${appNotRunningName}` : ''}` : null;
   const connectionError = homeError ?? appNotRunningCopy;
   const initialHomeSettled = deviceIdentityCacheReady && lastSyncedAt !== null;
   const restoreListPosition = useCallback(() => {
@@ -3719,7 +3725,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const connectionCopy = healthCopy?.hint ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncingHint') : connectionError);
   const connectionAppNotRunning = appNotRunningCopy !== null && connectionCopy === appNotRunningCopy;
   const emptyStateTitle = initialHomeError ? t('devices.list.syncFailed') : home.emptyTitle;
-  const emptyStateCopy = initialHomeError ? (connectionError ?? t('devices.list.requestFailed')) : home.emptyCopy;
+  const emptyStateCopy = initialHomeError
+    ? (connectionAppNotRunning ? undefined : connectionError ?? t('devices.list.requestFailed')) : home.emptyCopy;
   const homeListItemCount = sharedRows.length + sections.reduce((count, section) => count + section.data.length, 0);
   const hasDeviceSections = sections.some(section => section.key.startsWith('device:'));
   const showRemoteGuide = homeListItemCount === 0 && !hasDeviceSections
@@ -5181,7 +5188,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           ) : showRemoteGuide && home.emptyNoDevice ? (
             <RemoteAccessGuide
               context={home.emptyNoDevice}
-              copy={emptyStateCopy}
+              copy={emptyStateCopy ?? home.emptyCopy}
               onRecheck={() => void loadHome({ visible: true })}
               onRetryAccess={retryRevokedGuideDevices}
               rechecking={refreshing}

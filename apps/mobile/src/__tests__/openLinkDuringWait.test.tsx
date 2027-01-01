@@ -114,6 +114,7 @@ import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '
 import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
 import { isSharedTaskHostSessionLost, onSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
 import { withTransientRemoteRetry } from '../device-link/remoteRetry';
+import { onSessionsSubscriptionAcknowledged } from '../device-link/sessionsSubscriptionAcks';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { getActiveSelfHostedRelay, setActiveSelfHostedRelay } from '../device-link/selfHostedRelayRouting';
 import { presignMobileAttachmentUpload } from '../session/mobileAttachmentUpload';
@@ -1126,5 +1127,43 @@ describe('checking whether a silent computer answers again', () => {
     await finishDial('relay');
     expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
     expect(opens()).toBe(1);
+  });
+});
+
+describe('a sessions subscription on a computer whose Cindy was closed', () => {
+  it('is announced only once the computer confirms it, even if the task content then times out', async () => {
+    const acknowledged = vi.fn();
+    const off = onSessionsSubscriptionAcknowledged(acknowledged);
+    const channelOf = (env: Envelope) => (env.payload as { channel?: string } | undefined)?.channel;
+    let closed = true;
+    const reads: string[] = [];
+    wire.answer = env => acceptFor(env, { capabilities: [] });
+    wire.answerInvoke = env => {
+      const channel = channelOf(env) ?? '';
+      if (!channel.startsWith('device-link:')) { reads.push(channel); return null; }
+      const payload = closed
+        ? { ok: false, error: { code: 'IPC_ERROR', message: 'CINDY_UPSTREAM_DISCONNECTED' } }
+        : { ok: true, result: { ok: true, result: null } };
+      return { v: 1, kind: 'invoke-result', id: env.id, src: env.dst, dst: 'mobile', payload };
+    };
+    try {
+      await mount();
+      await start();
+      await finishDial('relay');
+      const failed = await start(() => context.subscribe('home', 'host', ['sessions']));
+      await finishDial('relay');
+      expect(String(failed.result()?.error)).toContain('CINDY_UPSTREAM_DISCONNECTED');
+      expect(acknowledged).not.toHaveBeenCalled();
+      await start(() => context.subscribe('task', 'host', ['session:task']));
+      closed = false;
+      for (let i = 0; i < 40 && reads.length === 0; i += 1) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        await finishDial('relay');
+      }
+      expect(reads.length).toBeGreaterThan(0);
+      expect(acknowledged).toHaveBeenCalledWith('host');
+    } finally {
+      off();
+    }
   });
 });
