@@ -51,6 +51,7 @@ import { clearSessionProvider, setSessionProvider } from '../session-provider-st
 import { buildPiNativeProvidersFromConfigs } from '../pi-native-catalog';
 import { registerPiProxySession } from '../pi-proxy-session-auth';
 import { withCopilotAutoModel } from '../copilot-account-url.js';
+import { bindPoolExecutionRoute } from '../../subscription-accounts/session.js';
 import {
   readClaudeSessionRoute,
   resetClaudeSessionRouteRegistryForTest,
@@ -105,7 +106,7 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     resetClaudeSessionRouteRegistryForTest();
   });
 
-  it('uses the Copilot Auto handler for a saved Pi model and keeps fixed models on their direct route', async () => {
+  it.each([false, true])('routes saved Pi Copilot Auto and fixed models (pooled = %s)', async pooled => {
     const session = 'fixture-copilot-auto';
     const upstream = 'https://api.business.githubcopilot.com';
     const catalog = { data: [{ id: 'fixture-copilot-fixed', auto: true,
@@ -119,8 +120,13 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     const provider = buildUserProvider(config);
     setCustomProviders([provider]);
     setOAuthTokenReader(() => 'fixture-account');
-    setSessionProvider(session, provider.id);
+    const selected = pooled ? 'fixture-pool' : provider.id;
+    setSessionProvider(session, selected);
     const unregister = registerPiProxySession(session, 'fixture-secret', () => provider.id);
+    const unbind = pooled ? bindPoolExecutionRoute(session, {
+      providerId: selected, connectionId: provider.id, assertCurrent() {},
+      logicalModel: wireModel => wireModel, captureTurnRejection: () => undefined,
+    }) : undefined;
     try {
       const loopback = 'http://127.0.0.1:12345';
       const { providers } = buildPiNativeProvidersFromConfigs([config], () => null, undefined, undefined,
@@ -134,7 +140,13 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
       expect(fixed?.localHandler).toBeUndefined();
       expect(fixed?.upstreamOverride).toBe(upstream);
       expect(outbound).not.toHaveBeenCalled();
+      expect(decision?.dispatchGenerationValid?.()).toBe(true);
+      const finish = providerRoute.beginProviderRouteMutation(provider.id);
+      finish.commit();
+      finish();
+      expect(decision?.dispatchGenerationValid?.()).toBe(false);
     } finally {
+      unbind?.();
       unregister();
       clearSessionProvider(session);
     }

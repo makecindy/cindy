@@ -760,6 +760,8 @@ function createModelRoutingTransform(): RoutingTransform {
       return refuseGuestProviderRoute(403, 'shared_provider_only', SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE);
     }
     const pooledPiModel = pooledPiRoute && isPlainObject(body) && typeof body.model === 'string' ? body.model : undefined;
+    const pooledCopilotCredentialRevision = pooledPiModel === 'auto' && piProviderId
+      ? getProviderRouteCredentialRevision(piProviderId) : undefined;
     const pooledPiDecision = pooledPiRoute && piProviderId && pooledPiModel
       ? await resolveProviderRouteDecision(piProviderId, 'pi', _readGatewayKey(), pooledPiModel, piSessionId ?? undefined).catch(() => null)
       : null;
@@ -805,7 +807,10 @@ function createModelRoutingTransform(): RoutingTransform {
       if (!poolIsCurrent()) return unavailablePiProviderRoute(piProviderId);
       return piModelForward({
         ...decision,
-        dispatchGenerationValid: () => poolIsCurrent() && decision.dispatchGenerationValid?.() !== false,
+        dispatchGenerationValid: () => poolIsCurrent() && decision.dispatchGenerationValid?.() !== false
+          && (pooledPiDecision?.routing.catalogPresetId !== 'github-copilot' || pooledCopilotCredentialRevision === undefined
+            || (!isProviderRouteMutationInProgress(piProviderId)
+              && getProviderRouteCredentialRevision(piProviderId) === pooledCopilotCredentialRevision)),
       }, pooledPiDecision?.routing, ctx, pooledPiModel);
     }
     if (piSessionId && piProviderId && (isOpenAiSubscriptionProviderId(piProviderId) || isXaiSubscriptionProviderId(piProviderId))) {

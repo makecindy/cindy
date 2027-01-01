@@ -17,6 +17,7 @@ const models = {
 };
 
 const testToken = 'fixture-session-secret';
+type OutboundFetch = Parameters<typeof copilotAutoDecision>[1];
 const pick = () => ({
   selected_model: { id: 'fixture-chat' }, session_token: testToken, expires_at: Math.ceil(Date.now() / 1000) + 60,
 });
@@ -26,7 +27,7 @@ const stream = [
   { id: 'fixture-reply', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 2, completion_tokens: 1 } },
 ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n';
 
-async function runDecision(fetchImpl: typeof fetch, options: { host?: string; active?: () => boolean } = {}) {
+async function runDecision(fetchImpl: OutboundFetch, options: { host?: string; active?: () => boolean } = {}) {
   const res = Object.assign(new EventEmitter(), {
     destroyed: false, headersSent: false, writeHead: vi.fn(), end: vi.fn(),
   });
@@ -98,6 +99,19 @@ describe('Copilot Auto', () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const res = await runDecision(fetchImpl, { host: 'https://api.business.githubcopilot.com.example.org' });
     expect(fetchImpl).not.toHaveBeenCalled();
+    expect(res.writeHead.mock.calls[0]?.[0]).toBe(502);
+  });
+
+  it('rechecks the account when the outbound transport is ready to dispatch', async () => {
+    let active = true;
+    const outbound = vi.fn<typeof fetch>();
+    const res = await runDecision(async (_input, _init, admit) => {
+      await Promise.resolve();
+      active = false;
+      admit?.();
+      return outbound(_input, _init);
+    }, { active: () => active });
+    expect(outbound).not.toHaveBeenCalled();
     expect(res.writeHead.mock.calls[0]?.[0]).toBe(502);
   });
 });
