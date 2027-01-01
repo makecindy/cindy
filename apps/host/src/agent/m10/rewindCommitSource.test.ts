@@ -271,7 +271,7 @@ test('codex rewind remaps retained native fork anchors when replacing the thread
 
 async function restartPoint(resumeSessionId: string) {
   const hooks = createHostMakerLifecycleHooks(
-    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0], {});
+    { prepareStartOptions: async () => {}, preparePersonalization: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0], {});
   const options = { agentKind: 'claude-code', resumeSessionId } as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1];
   await hooks.prepareStartOptions!('source', options);
   const point = options.vendorOptions?._cindyNativeRewindPoint as { sdkSessionId: string; uuid: string } | undefined;
