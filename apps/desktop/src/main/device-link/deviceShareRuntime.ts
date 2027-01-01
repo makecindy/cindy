@@ -40,7 +40,7 @@ class DeviceShareRuntime {
     const session = getActiveAppSession();
     if (session.mode !== 'cloud' || !session.dataOwnerId || isAppSessionBoundaryPending()) unavailable();
     this.host = new DeviceShareHost(path.join(userDataPath('device-shares'), this.key ?? 'offline', 'host'),
-      deviceShareWorkspace, () => !!this.key && this.valid());
+      deviceShareWorkspace, () => !!this.key && this.valid(), () => executionHolds === 0);
   }
   valid() { return !this.closed && this.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && this.key === providerKey(); }
   private assert() { if (!this.valid()) unavailable(); }
@@ -133,6 +133,16 @@ class DeviceShareRuntime {
   }
 }
 let runtime: DeviceShareRuntime | undefined;
+let executionHolds = 0;
+
+export function hasSharedExecution() {
+  return runtime?.host.hasSharedExecution() ?? false;
+}
+
+export function holdSharedExecution() {
+  executionHolds++;
+  return () => { executionHolds--; };
+}
 onAppSessionInvalidated(() => {
   runtime?.close();
   runtime = undefined;
@@ -141,6 +151,7 @@ function activeRuntime() {
   if (!runtime?.valid()) {
     runtime?.close();
     runtime = new DeviceShareRuntime();
+    void runtime.host.resumeRevokedCleanup().catch(() => undefined);
   }
   return runtime;
 }
