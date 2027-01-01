@@ -191,8 +191,9 @@ The selection carries `x-kde-passwordManagerHint=secret` so clipboard history
 skips it, and the previous clipboard and primary selection (up to 8 MiB and 16
 types each) return after 800 ms. If their owner does not answer, the paste is
 refused instead of losing them; content above the limit does not block typing
-and is not restored. Content the user copies in the meantime is kept, and one
-entry always finishes inside the heartbeat. Text nobody pasted is reported as
+and is not restored. Content the user copies in the meantime is kept and never
+pasted; a clipboard manager's copy of the same text is taken back. One entry
+always finishes inside the heartbeat. Text nobody pasted is reported as
 failed. The helper offers the restored content only while the session lives;
 once it exits, Plasma's own clipboard puts back the newest entry of its history.
 

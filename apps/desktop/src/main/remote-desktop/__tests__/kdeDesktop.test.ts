@@ -175,6 +175,31 @@ describe('KDE remote control approval', () => {
     expect(h.warn.mock.calls).toEqual([[expect.any(String), { stage: 'read', code: 'EISDIR' }]]);
   });
 
+  it('keeps trying to store an approval that could not be written', async () => {
+    const kde = await startCindy();
+    h.spawn.mockImplementation(() => approving());
+    const blocked = path.dirname(approvalFile());
+    fs.writeFileSync(blocked, '');
+    expect(await kde.authorizeKdeDesktop()).toBe(true);
+    expect(h.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ stage: 'write' }),
+    );
+    fs.rmSync(blocked);
+    (await kde.openKdeStream('kde:DP-1')).release();
+    expect(JSON.parse(fs.readFileSync(approvalFile(), 'utf8')).token).toBe('token-1');
+
+    fs.rmSync(blocked, { recursive: true });
+    fs.writeFileSync(blocked, '');
+    const again = await startCindy();
+    expect(await again.authorizeKdeDesktop()).toBe(true);
+    fs.rmSync(blocked);
+    h.spawn.mockClear();
+    expect(await again.authorizeKdeDesktop()).toBe(true);
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(fs.existsSync(approvalFile())).toBe(true);
+  });
+
   it('never opens a dialog for a remote viewer without an approval', async () => {
     const kde = await startCindy();
     await expect(kde.openKdeStream('kde:DP-1')).rejects.toThrow(

@@ -140,6 +140,7 @@ export async function kdeMonitor(displayId: string): Promise<KdeMonitor> {
 
 const approvalFile = () => path.join(app.getPath('userData'), 'remote-desktop', 'kde-portal.json');
 let approval: string | null | undefined;
+let unsaved = false;
 function approvedToken(): string | null {
   if (approval !== undefined) return approval;
   approval = null;
@@ -162,12 +163,14 @@ function approvedToken(): string | null {
   return approval;
 }
 function saveToken(token: string | null): void {
-  if (token === approvedToken()) return;
+  if (token === approvedToken() && !unsaved) return;
   approval = token;
+  unsaved = true;
   try {
     fs.mkdirSync(path.dirname(approvalFile()), { recursive: true });
     const saved = JSON.stringify({ app: resolveLinuxPortalAppId(), token });
     renameSyncWithRetry(stageExclusiveFileSync(approvalFile(), saved, 0o600), approvalFile());
+    unsaved = false;
   } catch (error) {
     log.warn('KDE approval could not be saved', { stage: 'write', code: errorCode(error) });
   }
@@ -376,7 +379,10 @@ export function resetKdeSession(): void {
 }
 
 export async function authorizeKdeDesktop(signal?: AbortSignal): Promise<boolean> {
-  if (kdeDesktopAuthorized()) return true;
+  if (kdeDesktopAuthorized()) {
+    saveToken(approvedToken());
+    return true;
+  }
   try {
     (await launch(null, signal)).close();
   } catch {

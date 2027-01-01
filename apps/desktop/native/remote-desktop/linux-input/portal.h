@@ -619,6 +619,21 @@ static bool portal_save_selections(void) {
   }
   return false;
 }
+static bool portal_reclaim(int index, gint64 until) {
+  struct portal_selection *selection = &portal_selections[index];
+  if (selection->holds_text)
+    return true;
+  unsigned char *data;
+  size_t size, length = strlen(portal_text_data);
+  if (!selection->offer ||
+      !portal_receive(selection->offer, portal_text_types[0], length, until, &data, &size))
+    return false;
+  bool same = size == length && !memcmp(data, portal_text_data, length);
+  free(data);
+  if (same)
+    portal_own(index, true);
+  return same;
+}
 static bool portal_paste(const char *text) {
   if (!portal_save_selections())
     return false;
@@ -640,6 +655,11 @@ static bool portal_paste(const char *text) {
     if (!portal_pump(20))
       return false;
   }
+  gint64 until = portal_ms() + PORTAL_SEND_MS;
+  if (wl_display_roundtrip(display) < 0 || !portal_reclaim(0, until) ||
+      !portal_reclaim(1, until) || wl_display_roundtrip(display) < 0 || !portal_selections[0].holds_text ||
+      !portal_selections[1].holds_text)
+    return false;
   unsigned before = portal_text_reads;
   bool pressed = portal_key(KEY_LEFTSHIFT, true) && portal_tap(KEY_INSERT);
   if (!portal_key(KEY_LEFTSHIFT, false) || !pressed)
