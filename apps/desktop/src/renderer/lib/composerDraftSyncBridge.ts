@@ -1809,13 +1809,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     key: string,
     ownerId: string,
     generation: number,
+    isFirstSend = false,
   ): Promise<boolean> {
     const pending = pendingRemoteClearsByKey.get(key);
     if (!pending) return true;
     if (pending.ownerId !== ownerId || !isOwnerGenerationCurrent(ownerId, generation)) {
       return false;
     }
-    pending.request ??= sendPendingRemoteClear(key, pending, ownerId, generation).finally(() => {
+    pending.request ??= sendPendingRemoteClear(key, pending, ownerId, generation, isFirstSend).finally(() => {
       pending.request = undefined;
     });
     return pending.request;
@@ -1826,6 +1827,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     pending: PendingRemoteClearEntry,
     ownerId: string,
     generation: number,
+    isFirstSend: boolean,
   ): Promise<boolean> {
     if (isRemoteDeviceRefusedOnCurrentLink(pending.deviceId)) {
       pendingRemoteClearsByKey.delete(key);
@@ -1833,6 +1835,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return true;
     }
     const revKey = hostRevisionKey(key, pending.deviceId);
+    const baseRevision = pending.baseRevision ?? (isFirstSend ? undefined : 0);
     inFlightLocalClearsByKey.set(revKey, (inFlightLocalClearsByKey.get(revKey) ?? 0) + 1);
     try {
       const res = await invokeMutate(
@@ -1841,7 +1844,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           op: 'clear',
           sessionKey: pending.sessionKey,
           reason: pending.reason,
-          ...(pending.baseRevision !== undefined ? { baseRevision: pending.baseRevision } : {}),
+          ...(baseRevision !== undefined ? { baseRevision } : {}),
           updatedAt: pending.clearedAt,
         },
       );
@@ -3215,7 +3218,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         clearedAt,
       });
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, null, clearedAt);
-      await flushPendingClearForKey(key, ownerAtStart, generation);
+      await flushPendingClearForKey(key, ownerAtStart, generation, true);
       return;
     }
 
