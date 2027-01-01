@@ -21,6 +21,7 @@ import {
   createOSSClient,
   uploadToOSS,
 } from '../../../../scripts/shared/oss.mjs';
+import { packWithManagedHost } from './managed-host-digest.mjs';
 import { LINUX_STARTUP_PACKAGES } from './package-lib.mjs';
 
 export {
@@ -1174,7 +1175,13 @@ export function verifyMacAppArch(appPath, arch) {
  * 或签名机解开的同一份内容。只在 Team ID 已烘焙进包且给了描述文件时才开 WebAuthn。
  * @returns {Array<{ role: string, name: string, sha256: string, size: number }>}
  */
-export function signAndPackMacApp({
+export function signAndPackMacApp({ managedHost, ...options }) {
+  const appPath = path.join(options.packagedDir, `${options.appName}.app`);
+  if (!fs.existsSync(appPath)) throw new Error(`${appPath} not found`);
+  return packWithManagedHost({ appPath, arch: options.arch, managedHost }, () => signAndPack(appPath, options));
+}
+
+function signAndPack(appPath, {
   packagedDir,
   appName,
   arch,
@@ -1183,8 +1190,6 @@ export function signAndPackMacApp({
   identity,
   webAuthnProvisioningProfile,
 }) {
-  const appPath = path.join(packagedDir, `${appName}.app`);
-  if (!fs.existsSync(appPath)) throw new Error(`${appPath} not found`);
   fs.mkdirSync(RELEASE_DIR, { recursive: true });
   const helperEntitlementsPath = path.join(RELEASE_DIR, 'build-helper.entitlements');
   const mainEntitlementsPath = path.join(RELEASE_DIR, 'build-main.entitlements');
