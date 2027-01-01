@@ -2560,6 +2560,7 @@ export interface AgentHandoffPendingRegistry {
   clear(sessionId: string): void;
   invalidate(sessionId: string): void;
   reload(sessionId: string): void;
+  captureReload(sessionId: string): () => void;
   sealClearBoundary(sessionId: string): void;
 }
 
@@ -2582,9 +2583,16 @@ export function createAgentHandoffPendingRegistry(
   const genOf = (sessionId: string): number => clearEpoch.get(sessionId) ?? 0;
   const loadEpoch = new Map<string, number>();
   const loadOf = (sessionId: string): number => loadEpoch.get(sessionId) ?? 0;
+  const setCount = new Map<string, number>();
+  const setsOf = (sessionId: string): number => setCount.get(sessionId) ?? 0;
+  const reload = (sessionId: string): void => {
+    pending.delete(sessionId);
+    loadEpoch.set(sessionId, loadOf(sessionId) + 1);
+  };
   return {
     set(sessionId, handoff, expectedGeneration, replay, opts) {
       if (expectedGeneration !== undefined && genOf(sessionId) !== expectedGeneration) return;
+      setCount.set(sessionId, setsOf(sessionId) + 1);
       pending.set(sessionId, {
         text: handoff || null,
         replay,
@@ -2655,9 +2663,12 @@ export function createAgentHandoffPendingRegistry(
     invalidate(sessionId) {
       pending.set(sessionId, { text: null });
     },
-    reload(sessionId) {
-      pending.delete(sessionId);
-      loadEpoch.set(sessionId, loadOf(sessionId) + 1);
+    reload,
+    captureReload(sessionId) {
+      const observed = setsOf(sessionId);
+      return () => {
+        if (setsOf(sessionId) === observed) reload(sessionId);
+      };
     },
     sealClearBoundary(sessionId) {
       pending.set(sessionId, { text: null });

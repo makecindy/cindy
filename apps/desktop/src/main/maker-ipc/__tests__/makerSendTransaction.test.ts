@@ -22,6 +22,12 @@ import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import { commitContextRebuildWithPorts } from '../../localDb/contextRebuildPersistence.js';
+import { tx as runLocalDbTx } from '../../localDb/worker/opHandlers/tx.js';
+import { markLatestAgentHandoffConsumedWithPorts } from '../../localDb/agentHandoffPendingQueries.js';
+import { createBroadcastTap } from '../../device-link/broadcastTapCore.js';
+import { createAgentHandoffPending } from '../agentHandoffPending.js';
+import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { messages, sessions } from '../../localDb/schema.js';
 import { readAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
@@ -11953,6 +11959,183 @@ describe('shared ownership rejection during lazy send', () => {
     expect(deps.createDbMessage).toHaveBeenCalledWith('session-1', expect.objectContaining({ content: 'Continue now' }), undefined);
     expect(await pending.peek('session-1')).toBeNull();
   });
+});
+
+describe('shared rebuild interrupted after its durable commit', () => {
+  const refusal = '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
+
+  it.each(['none', 'account', 'abandoned-switch', 'unconsumed-old', 'stop', 'commit-failed', 'cleared', 'newer'] as const)(
+    'carries the history at most once into the next explicit send (%s)', async interruption => {
+      const sqlite = new Database(':memory:');
+      sqlite.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, sdk_session_id TEXT, cleared_at INTEGER, created_at INTEGER NOT NULL,
+          updated_at INTEGER, context_tokens INTEGER, list_message_count INTEGER, parent_session_id TEXT, total_token_usage INTEGER, status TEXT NOT NULL DEFAULT 'active');
+        CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, client_id TEXT NOT NULL, role TEXT NOT NULL,
+          content TEXT NOT NULL, created_at INTEGER NOT NULL, agent_meta TEXT, tool_use_id TEXT, rewind_at INTEGER);
+        INSERT INTO sessions (id, sdk_session_id, created_at) VALUES ('session-1', 'old-native', 1);
+        INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+          VALUES ('m1', 'session-1', 'earlier', 'user', 'Remember the word pelican', 2);
+      `);
+      if (interruption === 'commit-failed') {
+        sqlite.exec(`CREATE TRIGGER fail_marker BEFORE INSERT ON messages WHEN NEW.role = 'context_rebuild'
+          BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`);
+      }
+      const client = { drizzle: drizzle(sqlite, { schema: { sessions, messages } }) } as unknown as DbClient;
+      setCurrentDbClient(client, 'interrupted-rebuild-fixture');
+      const previous = getActiveAppSession();
+      try {
+        const createPending = () => createAgentHandoffPending({
+          markLatestAgentHandoffConsumed: id => markLatestAgentHandoffConsumedWithPorts({
+            captureOwnerBroadcastScope: () => null, updateAgentSwitchBoundaryContent: vi.fn(),
+          }, id),
+          log: { warn: vi.fn() },
+        });
+        const pending = createPending();
+        const setPending = vi.spyOn(pending, 'set');
+        const coldStart = async () => await createPending().peek('session-1');
+        commitVolatileAppSession('cloud', 'owner-a');
+        const tap = createBroadcastTap({ activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending });
+        const switches = interruption === 'account' || interruption === 'cleared' || interruption === 'newer';
+        const abandoned = interruption === 'abandoned-switch' || interruption === 'unconsumed-old';
+        if (interruption === 'unconsumed-old') pending.set('session-1', 'Older handoff');
+        setPending.mockClear();
+        const abort = new AbortController();
+        const readRow = () => sqlite.prepare('SELECT sdk_session_id AS sdkSessionId, cleared_at AS clearedAt FROM sessions')
+          .get() as { sdkSessionId: string | null; clearedAt: number | null };
+        let markers = 0;
+        let releaseBoundary: (() => void) | undefined;
+        const commit: SharedSessionResumeRecoveryDeps['commit'] = async (id, handoff, meta) => {
+          const result = await commitContextRebuildWithPorts({
+            now: () => 10, createId: () => `marker-${++markers}`,
+            tx: async (name, args) => runLocalDbTx(sqlite, { name, args }),
+          }, id, handoff, meta);
+          if (switches || abandoned) releaseBoundary ??= beginAppSessionBoundary();
+          if (interruption === 'stop') abort.abort();
+          if (interruption === 'cleared') {
+            sqlite.prepare('UPDATE sessions SET cleared_at = 20').run();
+            pending.sealClearBoundary('session-1');
+          }
+          if (interruption === 'newer') {
+            sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+              VALUES ('m-newer', 'session-1', 'newer', 'context_rebuild', ?, 30)`)
+              .run(JSON.stringify({ handoff: 'Newer handoff', consumed: false }));
+            pending.set('session-1', 'Newer handoff', undefined, undefined, { cleanSafetyRebuild: true });
+          }
+          return result;
+        };
+        const refusingSend = vi.fn(async (_message: UserMessage | string, opts?: SessionSendOptions) => {
+          await opts?.beforeProviderStart?.();
+          await opts?.onAccepted?.();
+          opts?.onDispatching?.();
+          opts?.onProviderDispatch?.();
+          const error = new Error(refusal);
+          markUndeliveredSend(error);
+          throw error;
+        });
+        const released = createSession({ agentDeviceId: 'share:provider', send: refusingSend });
+        const fresh = createSession({ agentDeviceId: 'share:provider' });
+        let live: MakerSendTransactionSession | undefined = released;
+        const { deps } = createDeps({
+          closeSessionIfCurrent: vi.fn(async () => { live = undefined; }),
+          reconcileCreateOptsWithDb: async (_id, opts) => { opts.resumeSessionId = readRow().sdkSessionId ?? undefined; },
+          bootstrapSession: async opts => {
+            const scope = tap.captureDataOwnerBroadcastScope();
+            const session = await withSharedSessionResumeRecovery(opts, async () => {
+              if (opts.resumeSessionId) throw new Error(refusal);
+              live = fresh;
+              return fresh;
+            }, {
+              assertCurrent: () => {
+                if (!tap.isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
+              },
+              readGeneration: id => pending.readGeneration(id),
+              getSessionRow: async () => ({
+                ...readRow(), status: 'active', agentKind: 'codex', agentDeviceId: 'share:provider',
+                providerId: 'provider', model: 'shared-model',
+              }),
+              listMessages: async () => ({
+                messages: [{ role: 'user', clientId: 'earlier', content: 'Remember the word pelican', createdAt: 2 }],
+                complete: true,
+              }),
+              commit,
+              setPending: (id, handoff, generation) => pending.set(id, handoff, generation),
+              captureReload: id => pending.captureReload(id),
+              publish: vi.fn(),
+            });
+            return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+          },
+          peekPendingHandoff: (id, retryClientId) => pending.peek(id, retryClientId),
+          consumePendingHandoff: id => pending.consume(id),
+        }, released);
+        deps.getSession = () => live;
+        const send = (clientId: string, signal?: AbortSignal) => createMakerSendTransaction(deps).sendToAgentAccepted(
+          'session-1', clientId, {
+            agentKind: 'codex', workingDir: 'C:\\repo', model: 'shared-model', providerId: 'provider',
+            agentDeviceId: 'share:provider', resumeSessionId: readRow().sdkSessionId ?? undefined,
+          }, { ...(signal ? { signal } : {}), persistUserMessage: { clientId, content: clientId, delivery: 'turn' } },
+        );
+        const delivered = () => vi.mocked(fresh.send).mock.calls.map(call => {
+          const message = call[0];
+          const body = JSON.stringify(typeof message === 'string' ? message : message.content);
+          return { pelican: body.includes('pelican'), newer: body.includes('Newer handoff') };
+        });
+
+        const first = await send('first-input', abort.signal);
+        expect(first.accepted).toBe(interruption === 'none');
+        expect(refusingSend).toHaveBeenCalledOnce();
+        expect(fresh.send).toHaveBeenCalledTimes(interruption === 'none' ? 1 : 0);
+        expect(readRow().sdkSessionId).toBe(interruption === 'commit-failed' ? 'old-native' : null);
+        if (interruption === 'account' || abandoned) {
+          expect(setPending).not.toHaveBeenCalled();
+          expect(first).toMatchObject({ outcome: { message: 'REMOTE_AGENT_ACCOUNT_CHANGED' } });
+        }
+        if (interruption === 'newer') expect(pending.hasCleanSafetyRebuild('session-1')).toBe(true);
+        if (switches) {
+          commitVolatileAppSession('cloud', 'owner-b');
+          releaseBoundary?.();
+          const other = new Database(':memory:');
+          other.exec(`
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, created_at INTEGER, parent_session_id TEXT,
+              total_token_usage INTEGER);
+            CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+              created_at INTEGER, rewind_at INTEGER);
+          `);
+          const otherClient = { drizzle: drizzle(other, { schema: { sessions, messages } }) } as unknown as DbClient;
+          clearCurrentDbClient(client);
+          setCurrentDbClient(otherClient, 'other-owner-fixture');
+          try {
+            expect(await createPending().peek('session-1')).toBeNull();
+          } finally {
+            clearCurrentDbClient(otherClient);
+            other.close();
+            setCurrentDbClient(client, 'interrupted-rebuild-fixture');
+          }
+          commitVolatileAppSession('cloud', 'owner-a');
+        } else {
+          releaseBoundary?.();
+        }
+        if (interruption === 'account' || abandoned || interruption === 'stop') {
+          expect((await coldStart())?.includes('pelican')).toBe(true);
+        }
+
+        sqlite.exec('DROP TRIGGER IF EXISTS fail_marker');
+        expect((await send('explicit-retry')).accepted).toBe(true);
+        expect((await send('later-input')).accepted).toBe(true);
+
+        const carried = delivered();
+        expect(carried.filter(item => item.pelican)).toHaveLength(
+          interruption === 'cleared' || interruption === 'newer' ? 0 : 1);
+        expect(carried.filter(item => item.newer)).toHaveLength(interruption === 'newer' ? 1 : 0);
+        if (interruption !== 'none') {
+          expect(carried[0]?.pelican || carried[0]?.newer).toBe(interruption !== 'cleared');
+        }
+        await vi.waitFor(async () => expect(await coldStart()).toBeNull());
+      } finally {
+        clearCurrentDbClient(client);
+        sqlite.close();
+        commitVolatileAppSession(previous.mode, previous.dataOwnerId);
+      }
+    });
 });
 
 describe('shared ownership rejection while reconnecting a released run', () => {

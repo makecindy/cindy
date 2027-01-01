@@ -12116,8 +12116,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               resolveHandoffWindow: resolveDesktopHandoffWindow,
               commit: commitContextRebuild,
               setPending: (id, handoff, generation) => agentHandoffPending.set(id, handoff, generation),
+              captureReload: id => agentHandoffPending.captureReload(id),
               publish: id => broadcastSessionPatched(id, { sdkSessionId: null, contextTokens: 0 }),
-            });
+            } satisfies Required<Parameters<typeof withSharedSessionResumeRecovery>[2]>);
         const handoff = reconnectHandoff;
         session = await runOutsideSharedTaskInvokeContext(() => handoff && o.id ? withSharedReconnectHandoff(o.id, {
           commands: reconnectCommands,

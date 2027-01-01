@@ -23,6 +23,7 @@ export interface SharedSessionResumeRecoveryDeps {
   }): Promise<number | null>;
   commit: typeof commitContextRebuild;
   setPending(sessionId: string, handoff: string, generation: number): void;
+  captureReload?(sessionId: string): () => void;
   publish(sessionId: string): void;
 }
 
@@ -82,13 +83,19 @@ export async function withSharedSessionResumeRecovery<T>(
       targetContextWindow,
       fromLabel: options.agentKind, toLabel: options.agentKind, sessionId, reason: 'native-session-recovery',
     });
+    const reloadStaleHandoff = deps.captureReload?.(sessionId);
     await deps.commit(sessionId, handoff, {
       reason: 'native-session-recovery', handoffCoverage, sourceUserClientId: null,
       sourceAgentKind: kind, sourceModel: row.model, sourceProviderId: row.providerId,
       expectedClearedAt: row.clearedAt,
       expectedSdkSessionId: resumeId,
     });
-    assertCurrent();
+    try {
+      assertCurrent();
+    } catch (interrupted) {
+      if (deps.readGeneration(sessionId) === generation) reloadStaleHandoff?.();
+      throw interrupted;
+    }
     deps.setPending(sessionId, handoff, generation!);
     options.resumeSessionId = undefined;
     const vendorOptions = { ...options.vendorOptions };
