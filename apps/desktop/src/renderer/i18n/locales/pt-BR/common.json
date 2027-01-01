@@ -7422,7 +7422,7 @@
         "custom": "Combinação personalizada. Ajuste os campos abaixo diretamente."
       },
       "maxConcurrent": "Limite de comandos simultâneos",
-      "maxConcurrentHint": "Compartilhado por todas as tarefas neste computador. Comandos pesados, como testes e builds, inclusive em segundo plano, aguardam em uma fila ao atingir o limite. Fora do “Automático”, inclusive com ajustes personalizados, comandos pequenos que o Claude executa em primeiro plano, como ver arquivos, também contam para o limite e entram na fila. 0 significa ilimitado. O Pi e os mecanismos de plugins não entram na fila e seguem os limites de prioridade e de threads.",
+      "maxConcurrentHint": "Compartilhado por todas as tarefas neste computador. Comandos pesados, como testes e builds, inclusive em segundo plano, aguardam em uma fila ao atingir o limite. Fora do “Automático”, inclusive com ajustes personalizados, comandos pequenos que o Claude executa em primeiro plano, como ver arquivos, também contam para o limite e entram na fila. 0 significa ilimitado. O Pi e os mecanismos de plugins deste computador não entram na fila e seguem os limites de prioridade e de threads. Quando uma tarefa usa o Pi ou um mecanismo de plugins de outro computador, os comandos que ela executa neste computador entram na fila conforme as regras acima.",
       "priority": "Prioridade do processo",
       "priorityHint": "Reduza para que os Agents e os comandos deles cedam recursos aos aplicativos em primeiro plano. Os comandos em execução se ajustam em cerca de 15 segundos. No Mac, Baixa só atua quando o computador está lento e a velocidade volta na hora; em outros sistemas, alguns Agents só se recuperam totalmente depois de reiniciar.",
       "priorityOptions": {

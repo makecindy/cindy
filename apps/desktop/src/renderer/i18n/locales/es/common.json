@@ -7422,7 +7422,7 @@
         "custom": "Combinación personalizada. Ajusta directamente los campos de abajo."
       },
       "maxConcurrent": "Límite de comandos simultáneos",
-      "maxConcurrentHint": "Lo comparten todas las tareas de este ordenador. Los comandos pesados, como pruebas y compilaciones, también en segundo plano, esperan en cola al llegar al límite. Fuera de «Automático», también con ajustes personalizados, los comandos pequeños que Claude ejecuta en primer plano, como ver archivos, también cuentan para el límite y hacen cola. 0 significa ilimitado. Pi y los motores de plugins no hacen cola; se les aplican los límites de prioridad y de subprocesos.",
+      "maxConcurrentHint": "Lo comparten todas las tareas de este ordenador. Los comandos pesados, como pruebas y compilaciones, también en segundo plano, esperan en cola al llegar al límite. Fuera de «Automático», también con ajustes personalizados, los comandos pequeños que Claude ejecuta en primer plano, como ver archivos, también cuentan para el límite y hacen cola. 0 significa ilimitado. Pi y los motores de plugins de este ordenador no hacen cola; se les aplican los límites de prioridad y de subprocesos. Si una tarea usa Pi o un motor de plugins de otro ordenador, los comandos que ejecuta en este ordenador hacen cola según las reglas anteriores.",
       "priority": "Prioridad del proceso",
       "priorityHint": "Bájala para que los Agents y sus comandos cedan recursos a las aplicaciones en primer plano. Los comandos en ejecución se ajustan en unos 15 segundos. En Mac, Baja solo actúa cuando el ordenador va lento y la velocidad se recupera enseguida; en otros sistemas, algunos Agents solo se recuperan del todo al reiniciarse.",
       "priorityOptions": {
