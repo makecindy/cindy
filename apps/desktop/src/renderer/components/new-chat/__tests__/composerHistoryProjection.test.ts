@@ -69,4 +69,28 @@ describe('deriveStableComposerHistory', () => {
     expect(next).not.toBe(previous);
     expect(next).toEqual([{ content: 'second', quotesEncoded: true }, { content: 'first' }]);
   });
+
+  it('preserves literalText metadata and refreshes when literalText changes on identical content', () => {
+    const previous = deriveStableComposerHistory(
+      [{ role: 'user', content: '/compact explain this command' }],
+      [],
+    );
+    expect(previous).toEqual([{ content: '/compact explain this command' }]);
+
+    const literal = deriveStableComposerHistory(
+      [{ role: 'user', content: '/compact explain this command', literalText: true }],
+      previous,
+    );
+    expect(literal).not.toBe(previous);
+    expect(literal).toEqual([{ content: '/compact explain this command', literalText: true }]);
+
+    const stable = deriveStableComposerHistory(
+      [
+        { role: 'user', content: '/compact explain this command', literalText: true },
+        { role: 'assistant', content: 'done' },
+      ],
+      literal,
+    );
+    expect(stable).toBe(literal);
+  });
 });

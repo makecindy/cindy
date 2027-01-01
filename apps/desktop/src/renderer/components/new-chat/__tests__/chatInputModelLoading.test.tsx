@@ -3140,6 +3140,78 @@ it.each(['hosted-prop', 'pending-runtime', 'acp-intent', 'plain-relocated'] as c
   }
 });
 
+it.each(['unchanged', 'older-non-literal', 'edited', 'arrow-down'] as const)(
+  'restores and clears literalText on ArrowUp history recall: %s',
+  async (mode) => {
+    const key = `side-history-recall-${mode}`;
+    const text = '/compact explain this command';
+    const onSend = vi.fn().mockResolvedValue(true);
+    h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+    const messages = [
+      { role: 'user', content: text },
+      { role: 'assistant', content: 'first reply' },
+      { role: 'user', content: text, literalText: true },
+      { role: 'assistant', content: 'second reply' },
+    ];
+    const view = render(
+      <ChatInput
+        {...props}
+        deviceLinkDeviceId={null}
+        sessionId={key}
+        draftKey={key}
+        messages={messages}
+        onSend={onSend}
+        initialModel="gpt-6-astra"
+        initialProviderId="openai"
+        initialEffort="medium"
+      />,
+    );
+    try {
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      h.editor!.view.setProps({ handleScrollToSelection: () => true });
+      act(() => {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'ArrowUp', code: 'ArrowUp' });
+      });
+      expect(h.editor!.getText()).toBe(text);
+      expect(getComposerDraft(key)?.literalText).toBe(true);
+      if (mode === 'arrow-down') {
+        act(() => {
+          fireEvent.keyDown(h.editor!.view.dom, { key: 'ArrowDown', code: 'ArrowDown' });
+        });
+        expect(h.editor!.getText()).toBe('');
+        expect(getComposerDraft(key)?.literalText).toBeUndefined();
+        return;
+      }
+      if (mode === 'older-non-literal') {
+        act(() => {
+          fireEvent.keyDown(h.editor!.view.dom, { key: 'ArrowUp', code: 'ArrowUp' });
+        });
+        expect(h.editor!.getText()).toBe(text);
+        expect(getComposerDraft(key)?.literalText).toBeUndefined();
+      } else if (mode === 'edited') {
+        act(() => {
+          h.editor!.commands.setContent('/compact');
+        });
+      }
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+      });
+      await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+      expect(onSend.mock.calls[0][0]).toBe(mode === 'edited' ? '/compact' : text);
+      if (mode === 'unchanged') {
+        expect(onSend.mock.calls[0][6]).toEqual(
+          expect.objectContaining({ literalText: true, slashCommandRanges: [] }),
+        );
+      } else {
+        expect(onSend.mock.calls[0][6]).not.toHaveProperty('literalText');
+      }
+    } finally {
+      view.unmount();
+      clearDraft(key);
+    }
+  },
+);
+
 it.each(['metadata', 'disabled'] as const)('retains screenshot submission until %s is ready', async gate => {
   const key = `screenshot-wait-${gate}`;
   const onSend = vi.fn().mockResolvedValue(true);

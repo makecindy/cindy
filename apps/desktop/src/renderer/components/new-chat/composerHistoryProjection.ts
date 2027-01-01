@@ -4,6 +4,7 @@ export type ComposerHistoryMessage = {
   role: string;
   content: string;
   quotesEncoded?: boolean;
+  literalText?: boolean;
 };
 
 export type ComposerHistoryProjection = {
@@ -28,6 +29,7 @@ export function deriveStableComposerHistory(
     .map((message): ComposerHistoryEntry => ({
       content: message.content,
       ...(message.quotesEncoded === true ? { quotesEncoded: true } : {}),
+      ...(message.literalText === true ? { literalText: true } : {}),
     }))
     .reverse();
 
@@ -36,7 +38,8 @@ export function deriveStableComposerHistory(
     next.every(
       (entry, index) =>
         entry.content === previous[index]?.content &&
-        entry.quotesEncoded === previous[index]?.quotesEncoded,
+        entry.quotesEncoded === previous[index]?.quotesEncoded &&
+        entry.literalText === previous[index]?.literalText,
     )
   ) {
     return previous;

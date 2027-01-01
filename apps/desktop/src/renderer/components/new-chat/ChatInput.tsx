@@ -776,7 +776,7 @@ interface ChatInputProps {
   onEditLatestQueuedMessage?: () => boolean;
   onQueueSteer?: (clientId: string) => Promise<boolean>;
   steeringQueueClientIds?: string[];
-  messages?: Array<{ role: string; content: string; quotesEncoded?: boolean }>;
+  messages?: Array<{ role: string; content: string; quotesEncoded?: boolean; literalText?: boolean }>;
   completedReplyRevision?: number | null;
   placeholder?: string;
   previewPrompt?: string | null;
@@ -2628,6 +2628,25 @@ export function ChatInput({
           const isUnmodifiedHydratedHistory =
             idx >= 0 && hydratedHistoryDocumentRef.current?.eq(editorInstance) === true;
           if (!isUnmodifiedHydratedHistory && !isEmpty) return false;
+          const syncHistoryRecallDraft = (doc: ProseMirrorNode, recalledLiteralText: boolean) => {
+            const sk = storageKeyForDraftRef.current;
+            if (!sk || !hasHydratedRef.current || !isDataOwnerIdCurrent(editorDataOwnerRef.current)) return;
+            draftSaveSchedulerRef.current?.cancel();
+            const existing = getComposerDraft(sk);
+            saveComposerDraft(
+              sk,
+              {
+                text: doc.toJSON(),
+                attachments: existing?.attachments ?? [],
+                quotes: existing?.quotes ?? [],
+                browserComments: existing?.browserComments ?? [],
+                ...(existing?.pendingGhostId ? { pendingGhostId: existing.pendingGhostId } : {}),
+                ...(existing?.focusAtEnd ? { focusAtEnd: true } : {}),
+                literalText: recalledLiteralText,
+              },
+              { silent: true },
+            );
+          };
           const replaceWithHistoryEntry = (entry: ComposerHistoryEntry) => {
             const historyDocument = view.state.schema.nodeFromJSON(
               composerHistoryEntryToDocument(entry),
@@ -2639,6 +2658,7 @@ export function ChatInput({
             );
             view.dispatch(tr);
             hydratedHistoryDocumentRef.current = tr.doc;
+            syncHistoryRecallDraft(tr.doc, entry.literalText === true);
           };
 
           if (event.key === 'ArrowUp') {
@@ -2669,6 +2689,7 @@ export function ChatInput({
               view.dispatch(tr);
               hydratedHistoryDocumentRef.current = null;
               draftRef.current = null;
+              syncHistoryRecallDraft(tr.doc, false);
             } else {
               replaceWithHistoryEntry(history[next]);
             }
