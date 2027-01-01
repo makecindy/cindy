@@ -11906,6 +11906,84 @@ describe('shared ownership rejection while reconnecting a released run', () => {
     expect(await f.pending.peek('session-1')).toBeNull();
   });
 
+  it('resends a rerouted failed input once without replaying it in the switch handoff', async ({ onTestFinished }) => {
+    const row = { agentKind: 'codex', model: 'shared-model', providerId: 'provider' as string | null,
+      agentDeviceId: 'share:provider' as string | null, sdkSessionId: 'old-native' as string | null,
+      status: 'active' as const, remoteHostId: null, orcaRole: null };
+    const history = [
+      { role: 'user' as const, clientId: 'earlier', content: 'Remember the word pelican', createdAt: 1 },
+    ];
+    const handoffs = createAgentHandoffPendingRegistry(async () => null, async () => {});
+    const switches = createPendingAgentSwitchRegistry(testModelChoiceStore(() => 'isolated-owner'));
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches: switches, getLiveSession: () => undefined, getSessionRow: async () => ({ id: 'session-1', ...row }),
+      closeSession: vi.fn(), listMessagesForHandoff: async () => history,
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => { Object.assign(row, patch); }),
+      setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(async () => 'boundary'),
+      applyResumeFallbackAtomically: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      readPendingHandoffGeneration: id => handoffs.readGeneration(id),
+      setPendingHandoff: (id, handoff, generation, retry) => handoffs.set(id, handoff, generation, retry),
+      withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const released = createSession({ agentDeviceId: row.agentDeviceId, send: vi.fn(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      opts?.onDispatching?.();
+      const error = new Error(refusal);
+      markUndeliveredSend(error);
+      throw error;
+    }) });
+    const own = createSession({ agentDeviceId: undefined });
+    let live: MakerSendTransactionSession | undefined = released;
+    const { deps } = createDeps({
+      closeSessionIfCurrent: vi.fn(async () => { live = undefined; }),
+      bootstrapSession: vi.fn(async opts => {
+        if (opts.agentDeviceId) throw new Error(refusal);
+        live = own;
+        return { session: own, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      createDbMessage: vi.fn(async (_id, message) => {
+        history.push({ role: 'user', clientId: String(message.clientId), content: text, createdAt: history.length + 1 });
+      }),
+      applyPendingAgentSwitch: async (id, options) => { await applyPendingAgentSwitchIfIdle(switchDeps, id, options); },
+      reconcileCreateOptsWithDb: createSessionOptionsReconciler({ log: { warn: vi.fn() },
+        readSession: async () => ({ ...row, permissionMode: 'default', planModeEnabled: false, effort: null,
+          fastMode: false }) as never }),
+      peekPendingHandoff: (id, retryClientId) => handoffs.peek(id, retryClientId),
+      consumePendingHandoff: id => handoffs.consume(id),
+    }, released);
+    deps.getSession = () => live;
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    onTestFinished(() => { coordinator.clearSession('session-1'); });
+    coordinator.enqueue('session-1', {
+      clientId: 'one-input', text, persistedContent: text, model: row.model, effort: 'medium',
+      permissionMode: 'default', workingDir: 'C:\\repo',
+      files: [{ id: 'img', name: 'red.png', path: '', ext: 'png', size: 4, category: 'image',
+        mimeType: 'image/png', base64: 'cmVkIQ==' }],
+      chatMessage: { clientId: 'one-input', content: text, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', workingDir: 'C:\\repo', model: row.model, providerId: row.providerId,
+        agentDeviceId: 'share:provider' },
+    });
+    await vi.waitFor(() => expect(coordinator.getProjection('session-1').recovery?.kind).toBe('active-turn'));
+    await switches.set('session-1', { targetAgentKind: 'codex', model: 'own-model', providerId: 'own-provider',
+      targetAgentDeviceId: null });
+    expect(own.send).not.toHaveBeenCalled();
+    await Promise.all([coordinator.retryLastError('session-1'), coordinator.retryLastError('session-1')]);
+    await vi.waitFor(() => expect(own.send).toHaveBeenCalled());
+    await vi.waitFor(() => expect(coordinator.getProjection('session-1').error).toBeNull());
+    expect(own.send).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify((vi.mocked(own.send).mock.calls[0][0] as UserMessage).content);
+    expect(serialized).toContain('Remember the word pelican');
+    expect(serialized.split(text)).toHaveLength(2);
+    expect(serialized.split('cmVkIQ==')).toHaveLength(2);
+  });
+
   it.each(['unproven', 'other-error', 'own-device', 'cancelled', 'close-failed'] as const)(
     'keeps the input without reopening or resending (%s)', async scenario => {
       const f = setup(scenario);

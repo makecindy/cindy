@@ -11,6 +11,7 @@ import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
+import { isTabGroupId } from '../../../shared/layoutTree';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
 import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -2224,11 +2225,13 @@ function MainLayoutContent() {
 
   const rightSidebarActiveTabRef = useRef<DisplayedSidebarTab | null>(null);
   const lastInteractionInRsbRef = useRef(false);
+  const lastInteractionGroupRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const handler = (e: Event) => {
       if (e.type === 'pointerdown') terminalFocusGenerationRef.current += 1;
       const target = e.target instanceof Element ? e.target : null;
       lastInteractionInRsbRef.current = Boolean(target?.closest(RSB_TERRITORY_SELECTOR));
+      lastInteractionGroupRef.current = target?.closest<HTMLElement>('[data-tab-group]') ?? null;
     };
     window.addEventListener('pointerdown', handler, true);
     window.addEventListener('wheel', handler, { capture: true, passive: true });
@@ -2241,8 +2244,22 @@ function MainLayoutContent() {
   useAppShortcut('close-tab-or-window', () => {
     const sessionId = rightSidebarSessionId;
     const activeEl = document.activeElement;
+    const focusIsOnElement = activeEl && activeEl !== document.body;
+    const group = focusIsOnElement
+      ? activeEl.closest<HTMLElement>('[data-tab-group]')
+      : lastInteractionGroupRef.current;
+    const focusedGroup = group?.isConnected && !group.closest('[inert]') ? group : null;
+    const groupId = focusedGroup?.dataset.tabGroup;
+    const onCloseError = (err: unknown) => {
+      applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
+    };
+    if (focusedGroup && isTabGroupId(groupId)) {
+      const tabId = focusedGroup.querySelector<HTMLElement>('[data-displayed-sidebar-tab]')
+        ?.dataset.displayedSidebarTab ?? null;
+      if (closeDisplayedSidebarTab({ sessionId, tabId }, sessionId, onCloseError, groupId)) return true;
+    }
     const userInRsb =
-      activeEl && activeEl !== document.body
+      focusIsOnElement
         ? Boolean(activeEl.closest(RSB_TERRITORY_SELECTOR))
         : lastInteractionInRsbRef.current;
     if (
@@ -2251,9 +2268,7 @@ function MainLayoutContent() {
       !isRightSidebarCollapsed &&
       !rightSidebarForceCollapsed &&
       userInRsb &&
-      closeDisplayedSidebarTab(rightSidebarActiveTabRef.current, sessionId, (err) => {
-        applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
-      })
+      closeDisplayedSidebarTab(rightSidebarActiveTabRef.current, sessionId, onCloseError)
     ) {
       return true;
     }

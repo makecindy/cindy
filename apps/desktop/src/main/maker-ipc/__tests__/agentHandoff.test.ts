@@ -75,6 +75,8 @@ describe('mixed-source companion replay budget', () => {
       delivery: 'turn', autoReviewUserText: decision(cancel) }],
     ['authenticated WeCom hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'wecom' },
       delivery: 'turn', autoReviewUserText: decision(cancel) }],
+    ['authenticated TapTap hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'taptap' },
+      delivery: 'turn', autoReviewUserText: decision(cancel) }],
     ['verified relay', { origin: session('relay', 'Relay'), autoReviewUserText: { kind: 'agent-request',
       request: { sessionId: 'S', clientId: 'input', plainBody: true, delegatedText: decision(cancel) } } }],
   ])('protects the latest %s body without dropping the last report', (_, meta) => {

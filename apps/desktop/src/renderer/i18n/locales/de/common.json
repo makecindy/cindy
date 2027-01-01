@@ -65,6 +65,7 @@
       "shareCrossRegion": "Im Hintergrunddienst-Modus noch nicht verfügbar: geteilte Modelle aus einer anderen Region",
       "ssh": "Im Hintergrunddienst-Modus noch nicht verfügbar: SSH-Remoteprojekte"
     },
+    "shareOut": "Im Hintergrunddienst-Modus noch nicht verfügbar: Modelle mit anderen teilen. Bestehende Freigaben sind pausiert, bis eine spätere Version dies unterstützt.",
     "providerGroup": "Im Hintergrunddienst-Modus noch nicht verfügbar: Computergruppen"
   },
   "profileHandover": {
@@ -84,6 +85,8 @@
     "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support.",
     "SWITCH_POSTPONED": "Der Wechsel zum Hintergrunddienst hat diesmal nicht geklappt. Du kannst Cindy wie gewohnt verwenden. Beim nächsten Öffnen wird es erneut versucht.",
     "SWITCH_POSTPONED_UNSENT": "Es gibt noch ungesendete Inhalte, daher wurde diesmal nicht zum Hintergrunddienst gewechselt. Öffne Cindy danach erneut, um es noch einmal zu versuchen.",
+    "SWITCH_POSTPONED_BUSY": "Derzeit werden Aufgaben ausgeführt, daher wurde diesmal nicht zum Hintergrunddienst gewechselt. Öffne Cindy erneut, sobald sie abgeschlossen sind, um es noch einmal zu versuchen.",
+    "SWITCH_POSTPONED_SHARING": "Dieser Computer teilt gerade Modelle mit anderen, und der Hintergrunddienst kann das Teilen noch nicht übernehmen. Deshalb wurde diesmal nicht gewechselt. Widerrufe die Freigaben und öffne Cindy erneut, oder warte auf eine spätere Version.",
     "ENTRY_REFUSED": "Cindy kennt diese Datei im Datenordner nicht. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
     "ENTRY_REFUSED_HELP": "Beende Programme, die die Datei verwenden könnten, verschiebe sie an einen anderen Ort, ohne sie zu löschen, und öffne Cindy erneut. Wenn sich Cindy immer noch nicht öffnet, starte den Computer neu und versuche es noch einmal.",
     "ENTRY_LINKED": "Diese Datei im Datenordner ist mit einer Datei an einem anderen Ort verknüpft. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
@@ -8696,6 +8699,45 @@
             "copied": "Verknüpfungscode kopiert",
             "hint": "Sende diesen Code per Direktnachricht in DingTalk an den {{appName}}-Bot deiner Organisation oder sende /bind gefolgt vom Code."
           }
+        },
+        "taptap": {
+          "description": "Verknüpfe dein TapTap-Konto und erwähne @Cindy in der TapTap-Community, um Aufgaben auf deinem Computer auszuführen.",
+          "disabledHint": "Aktiviere den Schalter und wähle „TapTap verknüpfen“: Poste den Verknüpfungscode mit einer @Cindy-Erwähnung über dein TapTap-Konto und bestätige das Konto danach hier.",
+          "toggleAria": "TapTap-Verbindung umschalten",
+          "connect": "TapTap verknüpfen",
+          "cancel": "Verknüpfung abbrechen",
+          "retry": "Verknüpfung erneut versuchen",
+          "unlink": "TapTap-Verknüpfung aufheben",
+          "unlinkConfirmTitle": "TapTap-Verknüpfung aufheben?",
+          "unlinkConfirmDescription": "TapTap leitet keine Aufgaben mehr an dieses Gerät weiter. Deine lokalen Projekte und andere Kanäle sind nicht betroffen.",
+          "linkedHint": "Erwähne @Cindy in der Community und schreibe dazu, was erledigt werden soll. Die Aufgabe läuft auf diesem Computer. In der Community erscheint nur ein kurzer Hinweis; Ergebnisse und Rückfragen findest du in Cindy.",
+          "status": {
+            "checking": "Serverunterstützung wird geprüft…",
+            "unavailable": "Auf diesem Server nicht verfügbar",
+            "disabled": "Deaktiviert",
+            "none": "Nicht verknüpft",
+            "pending": "@Cindy in der TapTap-Community mit dem Code erwähnen",
+            "awaiting_confirmation": "Code eingegangen. Prüfe, ob es dein Konto ist.",
+            "confirmed": "Verknüpft als {{user}}",
+            "denied": "Verknüpfung wurde abgelehnt",
+            "expired": "Verknüpfungscode abgelaufen",
+            "failed": "Verknüpfung fehlgeschlagen",
+            "revoked": "Verknüpfung entfernt",
+            "superseded": "Mit einem anderen Gerät verknüpft",
+            "codeContested": "Mehr als ein TapTap-Konto hat diesen Code gepostet, daher ist er ungültig. Starte die Verknüpfung erneut."
+          },
+          "bindCode": {
+            "label": "Verknüpfungscode",
+            "copy": "Code kopieren",
+            "copied": "Verknüpfungscode kopiert",
+            "hint": "Erwähne @Cindy in einem TapTap-Beitrag oder -Kommentar, füge diesen Code hinzu und bestätige das Konto danach hier. Der Code ist öffentlich, gilt aber erst, wenn du ihn auf diesem Computer bestätigst. Poste keinen Code, den dir jemand anderes gegeben hat."
+          },
+          "account": {
+            "label": "TapTap-Konto, das den Code gepostet hat",
+            "id": "TapTap-ID",
+            "hint": "Nach der Verknüpfung laufen @Cindy-Erwähnungen dieses Kontos auf diesem Computer; ein zuvor verknüpfter Computer wird getrennt. Nicht dein Konto? Wähle „Verknüpfung abbrechen“.",
+            "confirm": "Dieses Konto verknüpfen"
+          }
         }
       },
       "summary": {
@@ -9200,6 +9242,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (Organisation)",
         "providerDingtalk": "DingTalk (Organisation)",
+        "providerTaptap": "TapTap",
         "requireConnected": "Bearbeitbar, sobald {{provider}} verbunden ist (aktiviere den Schalter oben und warte auf die Verbindung).",
         "offlineLocal": "{{provider}} ist offline. Änderungen werden auf diesem Computer gespeichert und bei erneuter Verbindung mit der Chat-Modellkarte synchronisiert.",
         "requireBinding": "Schließe zuerst die Kontoverknüpfung mit {{provider}} ab.",
@@ -9550,6 +9593,7 @@
           "both": "Offizieller Bot oder ein eigener Bot",
           "slack": "Mit dem offiziellen Cindy-Bot. Bei Slack anmelden, fertig",
           "x": "Mit dem offiziellen Cindy-Konto. Nach der Freigabe antwortet es dir auf X",
+          "taptap": "Mit dem offiziellen Cindy-Bot. @Cindy in der TapTap-Community erwähnen, um Aufgaben zu starten",
           "wechat": "Persönliches WeChat per QR-Code verbinden",
           "personal": "Mit einem eigenen Bot"
         },
@@ -9564,7 +9608,8 @@
         "wechat": "WeChat",
         "feishu": "Feishu / Lark",
         "wecom": "WeCom",
-        "dingtalk": "DingTalk"
+        "dingtalk": "DingTalk",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Offizieller Cindy-Bot",
