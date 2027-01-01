@@ -422,6 +422,7 @@ export interface AgentInputSendOpts {
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  retryReplacedClientIds?: readonly string[];
   userInitiatedRecovery?: boolean;
   deviceLinkRecovery?: true;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
@@ -10187,7 +10188,10 @@ export class AgentInputCoordinator {
             }
           }
         } } : {}),
-        ...(head.supersedesUserClientId ? { retryUserClientId: head.supersedesUserClientId } : {}),
+        ...(head.supersedesUserClientId ? {
+          retryUserClientId: head.supersedesUserClientId,
+          retryReplacedClientIds: accountReplayTarget(items, 'sending')?.sourceClientIds,
+        } : {}),
         ...(this.manualUiInputs.has(head) && !head.autoResume ? { userInitiatedRecovery: true } : {}),
         ...(this.manualUiInputs.get(head) === 'device-link' ? { deviceLinkRecovery: true as const } : {}),
         ...(safetyRebuildMeta ? { cleanSafetyRebuild: safetyRebuildMeta } : {}),
@@ -10332,6 +10336,14 @@ export class AgentInputCoordinator {
         }
         const rewound = await this.rewindSchedulerPreparationFailure(sessionId, active, head, result);
         if (this.discardOnStaleActiveTurn(sessionId, active, false, { cancelledBeforeDispatch: stoppedBeforePersist })) return;
+        const rejectedRetry = active.persisted && !rewound && !active.stoppedByUser && !state.queueAbortPending
+          && !queuedBatchDeliveryUncertain(batchAttempt, result)
+          && (result.kind === 'session-dispatch' ? result.reason === 'provider-rejected-before-dispatch'
+            : result.code !== 'PLUGIN_TURN_SKIPPED' && !result[HOST_STARTUP_ERROR_REASON]);
+        if (rejectedRetry) {
+          await this.supersedeRetriedUserTurns(sessionId, items);
+          if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+        }
         this.handleSendNotDispatched(
           sessionId, active, head, result, rewound, schedulerRunSignal?.aborted,
           routeAtSend === state.queuedRoute, localCodexProviderId, sendDiagnostic.rejection,

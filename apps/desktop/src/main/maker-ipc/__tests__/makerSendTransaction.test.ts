@@ -46,6 +46,9 @@ import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, capture
 import { recoverCloudModelBeforeStart } from '../cloudModelResumeCore.js';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { markUndeliveredSend } from '../../remote-agent/undeliveredSend.js';
+import { createAgentSwitchBoundaryInsert } from '../agentSwitchDepsCore.js';
+import { readAgentHandoffHistoryPage, readReplayHistoryPage } from '../../localDb/agentHandoffHistory.js';
+import { supersedeRetriedUserTurnWithPorts } from '../../localDb/retriedUserTurnSupersede.js';
 import { buildHandoff, buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
@@ -96,7 +99,7 @@ import {
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearOrcaMcpHydrated, isOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import {
@@ -12355,5 +12358,243 @@ describe('task receipt review intent at the send transaction', () => {
     expect(opts?.[AUTO_REVIEW_USER_INTENT]).toBe(ownerText);
     expect(opts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
     expect(appendAutoReviewUserIntent(ownerText, receiptText, opts)).toBe(ownerText);
+  });
+});
+
+describe('manual retry keeps one copy of the input in rebuilt history', () => {
+  const sessionId = 'session-1';
+  const marker = 'Name the colour';
+  const earlierText = 'Remember the word pelican';
+  const imageBytes = 'cmVkIQ==';
+  const refusal = '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
+  type Attempt = 'rejected' | 'thrown' | 'cancelled' | 'refused' | 'unconfirmed' | 'stopped' | 'accepted';
+  type Step = Attempt | 'to-claude' | 'to-pi' | 'to-own-computer' | 'release';
+  type Input = 'text' | 'image-and-text' | 'image';
+
+  async function run(steps: Step[], options: { shared?: boolean; input?: Input; earlierSameText?: boolean }) {
+    const client = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+    onTestFinished(async () => {
+      clearCurrentDbClient();
+      await client.dispose();
+    });
+    for (const table of [sessions, messages]) {
+      const { name, columns } = getTableConfig(table);
+      await client.exec(`CREATE TABLE "${name}" (${columns.map(column => `"${column.name}" ${column.getSQLType()}`).join(', ')})`);
+    }
+    await client.exec('CREATE UNIQUE INDEX retry_history_identity ON messages (session_id, client_id)');
+    setCurrentDbClient(client, 'retry-history-fixture');
+    const device = options.shared ? 'share:provider' : null;
+    const row = { id: sessionId, agentKind: 'codex', model: 'source-model', providerId: 'source-provider' as string | null,
+      agentDeviceId: device as string | null, sdkSessionId: (options.shared ? 'old-native' : null) as string | null,
+      status: 'active' as const, remoteHostId: null, orcaRole: null, clearedAt: null };
+    await client.drizzle.insert(sessions).values({ id: sessionId, title: 'Retry history', workingDir: 'C:\\repo',
+      model: row.model, agentKind: 'codex', providerId: row.providerId, agentDeviceId: device,
+      sdkSessionId: row.sdkSessionId, createdAt: 1, updatedAt: 1 });
+    await writeMessageRow(client, sessionId, { clientId: 'earlier', role: 'user', content: earlierText, createdAt: 1000 });
+    if (options.earlierSameText) {
+      await writeMessageRow(client, sessionId, { clientId: 'earlier-same', role: 'user', content: marker, createdAt: 1001 });
+    }
+    await writeMessageRow(client, sessionId, { clientId: 'earlier-answer', role: 'assistant', content: 'Noted', createdAt: 1002 });
+
+    const attempts = steps.filter((step): step is Attempt => ['rejected', 'thrown', 'cancelled', 'refused',
+      'unconfirmed', 'stopped', 'accepted'].includes(step));
+    const received: string[] = [];
+    let accepted = 0;
+    let stopped = false;
+    let live: MakerSendTransactionSession | undefined;
+    const runtime = (agentKind: AgentKind, agentDeviceId: string | undefined) => createSession({
+      agentKind, agentDeviceId,
+      send: vi.fn(async (message: UserMessage | string, sendOptions?: SessionSendOptions): Promise<SessionSendResult> => {
+        await sendOptions?.beforeProviderStart?.();
+        await sendOptions?.onAccepted?.();
+        sendOptions?.onDispatching?.();
+        received.push(JSON.stringify(typeof message === 'string' ? message : message.content));
+        const attempt = attempts.shift();
+        if (attempt === 'stopped') {
+          coordinator?.stop(sessionId, { keepQueue: true });
+          stopped = true;
+        }
+        if (attempt === 'rejected' || attempt === 'stopped') {
+          return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+        }
+        if (attempt === 'cancelled') return { accepted: false, reason: 'cancelled-before-dispatch' };
+        if (attempt === 'thrown') throw new Error('Provider failed before dispatch');
+        if (attempt === 'unconfirmed') throw new TurnDispatchUnconfirmedError('The provider may have received this message.');
+        if (attempt === 'refused') {
+          sendOptions?.onProviderDispatch?.();
+          const error = new Error(refusal);
+          markUndeliveredSend(error);
+          throw error;
+        }
+        accepted += 1;
+        return { accepted: true };
+      }),
+    });
+    live = runtime('codex', device ?? undefined);
+
+    const handoffs = createAgentHandoffPendingRegistry(async () => null, async () => {});
+    const switches = createPendingAgentSwitchRegistry(testModelChoiceStore(() => 'isolated-owner'));
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches: switches, getLiveSession: () => undefined, getSessionRow: async () => ({ ...row }),
+      closeSession: vi.fn(async () => { live = undefined; }),
+      listMessagesForHandoff: async id => {
+        const page = await readAgentHandoffHistoryPage(id, { limit: 2000, role: 'replay', detectTruncation: true });
+        return { messages: page.messages, truncated: !page.complete, overflowCursor: page.overflowCursor };
+      },
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => { Object.assign(row, patch); live = undefined; }),
+      setSessionProvider: vi.fn(),
+      insertBoundaryMessage: createAgentSwitchBoundaryInsert((id, body) => writeMessageRow(client, id, body)),
+      applyResumeFallbackAtomically: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      readPendingHandoffGeneration: id => handoffs.readGeneration(id),
+      setPendingHandoff: (id, handoff, generation, replay) => handoffs.set(id, handoff, generation, replay),
+      withCloseSuppressed: (_id, task) => task(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const recovery: SharedSessionResumeRecoveryDeps = {
+      assertCurrent: () => {},
+      readGeneration: id => handoffs.readGeneration(id),
+      getSessionRow: async () => ({ ...row, agentKind: 'codex' as const, agentDeviceId: row.agentDeviceId }),
+      listMessages: id => readReplayHistoryPage(id),
+      commit: async () => { row.sdkSessionId = null; return { updatedAt: 2 }; },
+      setPending: (id, handoff, generation) => handoffs.set(id, handoff, generation),
+      publish: vi.fn(),
+    };
+    let coordinator: AgentInputCoordinator | undefined;
+    const { deps } = createDeps({
+      closeSessionIfCurrent: vi.fn(async () => { live = undefined; }),
+      bootstrapSession: vi.fn(async opts => {
+        const open = async () => {
+          if (opts.resumeSessionId) throw new Error(refusal);
+          live = runtime(opts.agentKind as AgentKind, opts.agentDeviceId ?? undefined);
+          return live;
+        };
+        return { session: await withSharedSessionResumeRecovery(opts, open, recovery),
+          didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      createDbMessage: vi.fn(async (id, body, writeOptions) => {
+        await writeMessageRow(client, id, body as Parameters<typeof writeMessageRow>[2], writeOptions);
+      }),
+      applyPendingAgentSwitch: async (id, switchOptions) => {
+        await applyPendingAgentSwitchIfIdle(switchDeps, id, { ...switchOptions,
+          accountReplay: coordinator?.accountSelectionReplay(id, switchOptions?.clientId) });
+      },
+      reconcileCreateOptsWithDb: createSessionOptionsReconciler({ log: { warn: vi.fn() },
+        readSession: async () => ({ ...row, permissionMode: 'default', planModeEnabled: false, effort: null,
+          fastMode: false }) as never }),
+      peekPendingHandoff: (id, retryClientId) => handoffs.peek(id, retryClientId),
+      consumePendingHandoff: id => handoffs.consume(id),
+    }, live);
+    deps.getSession = () => live;
+    const transaction = createMakerSendTransaction(deps);
+    const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+      supersedeRetriedUserTurn: async (id, args) => {
+        await supersedeRetriedUserTurnWithPorts(id, args, { captureOwnerBroadcastScope: () => 'owner',
+          isOwnerBroadcastScopeCurrent: () => true, broadcastMessageDeleted: () => {} });
+      },
+    });
+    coordinator = queue;
+    onTestFinished(() => { queue.clearSession(sessionId); });
+
+    const input = options.input ?? 'text';
+    const text = input === 'image' ? '' : marker;
+    const files = input === 'text' ? undefined : [{ id: 'img', name: 'red.png', path: '', ext: 'png', size: 4,
+      category: 'image' as const, mimeType: 'image/png', base64: imageBytes }];
+    const persistedContent = files ? JSON.stringify({ text,
+      images: [{ name: 'red.png', mimeType: 'image/png', url: 'xdt-image://synthetic/red.png' }] }) : text;
+    let started = false;
+    for (const step of steps) {
+      if (accepted > 0) break;
+      if (step === 'release') { live = undefined; continue; }
+      if (step === 'to-claude' || step === 'to-pi' || step === 'to-own-computer') {
+        const targetAgentKind = step === 'to-claude' ? 'claude-code' : step === 'to-pi' ? 'pi' : 'codex';
+        await switches.set(sessionId, { targetAgentKind, model: `${step}-model`, providerId: `${step}-provider`,
+          targetAgentDeviceId: null });
+        continue;
+      }
+      const before = received.length;
+      if (!started) {
+        started = true;
+        queue.enqueue(sessionId, { clientId: 'original', text, persistedContent, model: row.model, effort: 'medium',
+          permissionMode: 'default', workingDir: 'C:\\repo', files,
+          chatMessage: { clientId: 'original', content: text, role: 'user', createdAt: new Date(0).toISOString() },
+          createOpts: { agentKind: 'codex', workingDir: 'C:\\repo', model: row.model, providerId: row.providerId!,
+            ...(device ? { agentDeviceId: device } : {}) } });
+      } else {
+        await queue.retryLastError(sessionId);
+      }
+      await vi.waitFor(() => {
+        expect(received.length).toBeGreaterThan(before);
+        expect(stopped || accepted === 1 || queue.getProjection(sessionId).error !== null).toBe(true);
+      });
+    }
+    await vi.waitFor(() => expect(queue.getActiveInputClientIds(sessionId).length === 0 || accepted === 1).toBe(true));
+    const visibleInputs = async () => (await client.drizzle.select().from(messages))
+      .filter(message => message.role === 'user' && message.rewindAt === null && !message.clientId.startsWith('earlier'));
+    const last = received.at(-1) ?? '';
+    return {
+      accepted: () => accepted,
+      providerSends: () => received.length,
+      copies: (value: string) => last.split(value).length - 1,
+      visibleInputs,
+    };
+  }
+
+  it.each([
+    ['returned failure, then another engine', ['rejected', 'rejected', 'to-claude', 'accepted'], 'text'],
+    ['returned failure around two engine changes', ['rejected', 'to-claude', 'rejected', 'to-pi', 'accepted'], 'image-and-text'],
+    ['returned failure around two engine changes (image only)', ['rejected', 'to-claude', 'rejected', 'to-pi', 'accepted'], 'image'],
+    ['thrown failure, then another engine', ['thrown', 'thrown', 'to-claude', 'accepted'], 'text'],
+    ['returned failure without a change', ['rejected', 'rejected', 'accepted'], 'text'],
+  ] as const)('sends the input once after %s', async (_name, steps, input) => {
+    const result = await run([...steps], { input });
+    expect(result.accepted()).toBe(1);
+    expect(result.providerSends()).toBe(3);
+    expect(result.copies(marker)).toBe(input === 'image' ? 0 : 1);
+    expect(result.copies(imageBytes)).toBe(input === 'text' ? 0 : 1);
+    expect(result.copies('red.png')).toBe(0);
+    await vi.waitFor(async () => expect(await result.visibleInputs()).toHaveLength(1));
+  });
+
+  it('keeps an earlier legitimate message with the same text', async () => {
+    const result = await run(['rejected', 'to-claude', 'rejected', 'to-pi', 'accepted'], { earlierSameText: true });
+    expect(result.accepted()).toBe(1);
+    expect(result.copies(marker)).toBe(2);
+    expect(result.copies(earlierText)).toBe(1);
+  });
+
+  it('keeps rows cancelled before dispatch but leaves them out of the resent input', async () => {
+    const result = await run(['rejected', 'cancelled', 'to-claude', 'accepted'], {});
+    expect(result.accepted()).toBe(1);
+    expect(result.copies(marker)).toBe(1);
+    await vi.waitFor(async () => expect((await result.visibleInputs()).length).toBeGreaterThan(1));
+  });
+
+  it.each([
+    ['a computer and then an engine change', ['rejected', 'to-own-computer', 'rejected', 'to-claude', 'accepted']],
+    ['a refused cold resume', ['rejected', 'release', 'accepted']],
+    ['a refused reconnect', ['rejected', 'refused', 'accepted']],
+  ] as const)('sends a shared task input once through %s', async (_name, steps) => {
+    const result = await run([...steps], { shared: true });
+    expect(result.accepted()).toBe(1);
+    expect(result.copies(marker)).toBe(1);
+    expect(result.copies(earlierText)).toBe(1);
+  });
+
+  it('neither resends nor hides an earlier copy when the user stops the retry', async () => {
+    const result = await run(['rejected', 'stopped'], {});
+    expect(result.providerSends()).toBe(2);
+    expect(result.accepted()).toBe(0);
+    await vi.waitFor(async () => expect(await result.visibleInputs()).toHaveLength(2));
+  });
+
+  it('neither resends nor hides an input whose delivery is unknown', async () => {
+    const result = await run(['unconfirmed'], {});
+    expect(result.providerSends()).toBe(1);
+    expect(result.accepted()).toBe(0);
+    expect(await result.visibleInputs()).toHaveLength(1);
   });
 });

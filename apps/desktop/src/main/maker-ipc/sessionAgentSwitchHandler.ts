@@ -1706,7 +1706,10 @@ export async function performSessionAgentSwitch(
   const fullSourceMessages = fullHistoryPage.messages;
   throwIfAgentSwitchAborted(signal);
   const effectiveReplayClientId = params.retryClientId ?? findTrailingRefusedUserClientId(fullSourceMessages);
-  const replayTarget = (subscriptionAccountChanges && params.accountReplay) || effectiveReplayClientId;
+  const retriesReplayedInput = !!params.retryClientId &&
+    params.accountReplay?.sourceClientIds.includes(params.retryClientId);
+  const replayTarget = ((subscriptionAccountChanges || retriesReplayedInput) && params.accountReplay)
+    || effectiveReplayClientId;
   const fromEngineName = fromDbKind === 'acp'
     ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
     : null;

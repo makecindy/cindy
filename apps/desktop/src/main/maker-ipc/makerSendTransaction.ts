@@ -265,6 +265,7 @@ type MakerSendOptions = {
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  retryReplacedClientIds?: readonly string[];
   userInitiatedRecovery?: boolean;
   deviceLinkRecovery?: true;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
@@ -1416,7 +1417,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     });
   }
 
-  return {
+  const transaction: MakerSendTransaction = {
     async preparePiSkillRuntime(sessionId, workingDir, preferences, assertStartupCurrent) {
       const opts = await deps.readWorkingDirectoryRecoveryCreateOpts(sessionId);
       assertStartupCurrent?.();
@@ -1842,6 +1843,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
 
       return dispatch(sess, message, requestedSendOpts, sessionId, createOpts, dispatchProductTurn, undefined, retryHandoff);
+    },
+  };
+
+  return {
+    ...transaction,
+    sendToAgentAccepted(sessionId, message, createOpts, sendOpts) {
+      const replaced = (sendOpts as MakerSendOptions | undefined)?.retryReplacedClientIds;
+      const send = () => transaction.sendToAgentAccepted(sessionId, message, createOpts, sendOpts);
+      return replaced?.length ? withUndispatchedInput(replaced, send) : send();
     },
   };
 

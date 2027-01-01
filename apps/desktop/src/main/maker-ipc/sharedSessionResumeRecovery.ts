@@ -35,7 +35,7 @@ export function isUndeliveredResumeRefusal(error: unknown): boolean {
 }
 
 export async function withUndispatchedInput<T>(clientIds: Iterable<string>, run: () => Promise<T>): Promise<T> {
-  const excluded = new Set(clientIds);
+  const excluded = new Set([...undispatchedInput.getStore() ?? [], ...clientIds]);
   try {
     return await undispatchedInput.run(excluded, run);
   } finally {
