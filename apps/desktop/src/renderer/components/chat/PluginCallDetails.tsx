@@ -24,7 +24,9 @@ export function candidates(rows: PluginCallRow[], { toolUseId, input }: Props) {
     );
   });
   const exact = toolUseId ? compatible.filter((row) => row.toolUseId === toolUseId) : [];
-  return exact.length ? exact : compatible.filter((row) => !toolUseId || !row.toolUseId);
+  if (exact.length) return exact;
+  if (!id || !input.tool) return [];
+  return compatible.filter((row) => !toolUseId || !row.toolUseId);
 }
 
 export function PluginCallDetails(props: Props) {

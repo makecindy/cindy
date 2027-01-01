@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { candidates, PluginCallDetails, PluginCardCallDetails } from '../PluginCallDetails';
@@ -96,4 +97,28 @@ it.each(['event', null])('matches a physical id only to its own namespace (event
   const props = { sessionId: 'task', toolUseId, input };
   expect(candidates([makeRow('other'), match], props)).toEqual([match]);
   expect(candidates([match], { ...props, input: { ...input, namespace: 'other' } })).toEqual([]);
+});
+
+it.each(['mcp:cindy:call_tool', 'mcp__cindy__call_tool'])('preserves normalized %s identity and device', wrapper => {
+  const read = (device: string) => {
+    const args = { ghost_id: 'art', namespace: 'acme', tool: 'draw', device,
+      args: { ghost_id: 'other', tool: 'run', device: 'local' } };
+    const content = { toolName: wrapper, mcpToolName: wrapper, input: { name: 'ghost_call', args } };
+    const event = parseMessageToolUse({ role: 'tool_use', content });
+    expect(event.toolName).toBe('mcp:cindy:ghost_call');
+    return localCallInput(event.toolName, event.input, event.mcpToolName);
+  };
+  expect(read('peer')).toBeNull();
+  const local = read('local');
+  expect(local).toEqual({ ghost_id: 'art', namespace: 'acme', tool: 'draw' });
+  const receipt = { ...row, callId: 'original', logicalGhostId: '_ns__acme__art',
+    errorCode: null, executionId: null, updatedAt: 0, cancelledAt: null, settledAt: null };
+  const other = { ...receipt, callId: 'unrelated', logicalGhostId: '_ns__other__art' };
+  expect(candidates([other, receipt], { sessionId: 'task', input: local! })).toEqual([receipt]);
+  expect(localCallInput(wrapper, { name: 'ghost_call', args: local })).toEqual(local);
+  expect(localCallInput(wrapper, { args: local })).toBeNull();
+  const missing = localCallInput('mcp:cindy:ghost_call', {})!;
+  expect(candidates([other, receipt], { sessionId: 'task', input: missing })).toEqual([]);
+  expect(localCallInput('cindy_mcp_call_tool', { server: 'cindy', tool: 'ghost_call', args: local })).toEqual(local);
+  expect(localCallInput('mcp:cindy:ghost_info', { ghost_id: 'art' }, wrapper)).toBeNull();
 });

@@ -1,4 +1,4 @@
-import { unwrapCindyCallToolEnvelope } from '@cindy/maker-shared/cindy-call-tool';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -7,24 +7,15 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 export function localCallInput(tool: unknown, raw: unknown, mcp?: unknown) {
-  let name = typeof mcp === 'string' && mcp ? mcp : tool;
-  let input = object(raw);
-  if (name === 'cindy_mcp_call_tool') {
-    if (input.server !== 'cindy') return null;
-    name = input.tool;
-    input = object(input.args);
-  }
-  if (name === 'mcp__cindy__call_tool' || name === 'mcp:cindy:call_tool' || name === 'call_tool') {
-    const envelope = unwrapCindyCallToolEnvelope(input);
-    if (envelope && envelope.name !== 'ghost_call') return null;
-    if (!envelope && input.name && input.name !== 'ghost_call') return null;
-    input = envelope?.args ?? object(input.args);
-  } else if (
-    typeof name !== 'string' ||
-    !/^(?:mcp__cindy(?:_ghosts)?__|mcp:cindy(?:_ghosts)?:)?ghost_call$/.test(name)
-  )
-    return null;
-  if (typeof input.device === 'string' && input.device.trim() && input.device.trim() !== 'local') return null;
+  const qualified = typeof tool === 'string' && /^(?:mcp:|mcp__|cindy_mcp_call_tool$)/.test(tool);
+  const name = qualified || typeof mcp !== 'string' || !mcp ? tool : mcp;
+  const normalized = parseMessageToolUse({
+    role: 'tool_use',
+    content: { toolName: name === 'call_tool' ? 'mcp:cindy:call_tool' : name, input: raw },
+  });
+  if (!/^(?:mcp__cindy(?:_ghosts)?__|mcp:cindy(?:_ghosts)?:)?ghost_call$/.test(normalized.toolName)) return null;
+  const input = object(normalized.input);
+  if (input.device != null && (typeof input.device !== 'string' || !['', 'local'].includes(input.device.trim()))) return null;
   const identifier = (v: unknown) =>
     typeof v === 'string' && /^[A-Za-z0-9_./:@-]{1,128}$/.test(v) ? v : undefined;
   return {
