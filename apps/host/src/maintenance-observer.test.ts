@@ -669,7 +669,11 @@ test('a live unrelated process reusing a dead claim pid does not block the succe
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port.toString();
-  const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' });
+  const unrelated = spawn(
+    process.execPath,
+    ['-e', 'process.stdin.resume(); process.stdin.once("end", () => process.exit(0)); setTimeout(() => process.exit(0), 60_000);'],
+    { stdio: ['pipe', 'ignore', 'ignore'] },
+  );
   const launchers: ChildProcess[] = [];
   t.after(async () => {
     if (unrelated.exitCode === null && !unrelated.signalCode) unrelated.kill('SIGKILL');

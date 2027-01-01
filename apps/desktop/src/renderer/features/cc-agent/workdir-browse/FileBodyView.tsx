@@ -58,6 +58,7 @@ import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 import { DocSearchBar } from './DocSearchBar';
 import { isProjectSearchEscape } from './search/projectSearchEscape';
 import { getActiveFileBodyHandle, setActiveFileBodyHandle } from './lib/activeFileBodyHandle';
+import { fileContentScope, invalidateCachedFile } from './lib/fileContentCache';
 import { loadFileScroll, saveFileScroll } from './lib/fileScrollStore';
 import { isVideoPath } from './lib/videoExt';
 import { basename, formatBytes, formatMtime, toOsAbsolutePath } from './lib/fileMeta';
@@ -239,7 +240,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const initialResolvedPathRef = useRef<string | undefined>(undefined);
   const initialContentNormalizedRef = useRef('');
   const latestDiskRef = useRef<Extract<FileContent, { kind: 'text' }> | null>(null);
-  const confirmedExternalContentRef = useRef<string | null>(null);
+  const confirmedExternalContentRef = useRef<{ content: string; fromPreSaveRead: boolean } | null>(null);
   const externalWarningActiveRef = useRef(false);
   const inFlightWriteContentRef = useRef<string | null>(null);
 
@@ -271,8 +272,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }, []);
   useEffect(() => registerUnsentWork('file-edit', () => savingRef.current || hasUnsavedEdits()), [hasUnsavedEdits]);
 
-  const writeToDiskRef = useRef<((opts?: { silent?: boolean; guardExternalChange?: boolean; skipHiddenRead?: boolean }) => Promise<boolean>) | null>(null);
-  const hiddenReadRef = useRef<{ target: object; promise: Promise<boolean> } | null>(null);
+  const writeToDiskRef = useRef<((opts?: { silent?: boolean; guardExternalChange?: boolean; skipSaveRead?: boolean }) => Promise<boolean>) | null>(null);
+  const saveReadRef = useRef<{ target: object; promise: Promise<boolean> } | null>(null);
   const autosaveRef = useRef<MarkdownAutosaveHandle | null>(null);
   if (autosaveRef.current === null) {
     autosaveRef.current = createMarkdownAutosave({
@@ -497,13 +498,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }, [alwaysEdit, content, relPath, setBaseline]);
 
   useEffect(() => {
-    if (content.kind !== 'text' || !relPath || content.relPath !== relPath) return;
+    const disk = latestDiskRef.current;
+    if (content.kind !== 'text' || !disk || !relPath || disk.relPath !== relPath) return;
     if (lastInitRelPathRef.current !== relPath) return;
-    const diskNormalized = normalizeBaseline(content.content);
+    const diskNormalized = normalizeBaseline(disk.content);
     const targetChanged =
       initialResolvedPathRef.current !== undefined &&
-      content.resolvedPath !== undefined &&
-      initialResolvedPathRef.current !== content.resolvedPath;
+      disk.resolvedPath !== undefined &&
+      initialResolvedPathRef.current !== disk.resolvedPath;
     if (
       !targetChanged &&
       inFlightWriteContentRef.current !== null &&
@@ -513,7 +515,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     }
     if (
       confirmedExternalContentRef.current !== null &&
-      confirmedExternalContentRef.current !== diskNormalized
+      confirmedExternalContentRef.current.content !== diskNormalized
     ) {
       confirmedExternalContentRef.current = null;
     }
@@ -551,7 +553,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const writeToDisk = useCallback(async (opts?: {
     silent?: boolean;
     guardExternalChange?: boolean;
-    skipHiddenRead?: boolean;
+    skipSaveRead?: boolean;
   }): Promise<boolean> => {
     if (!allowEdit) return true;
     if (!relPath) return true;
@@ -561,7 +563,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       const afterWrite = async () => {
         await pending.promise.catch(() => false);
         if (saveTargetRef.current !== target) return false;
-        const retryOpts = opts?.skipHiddenRead ? { ...opts, skipHiddenRead: false } : opts;
+        const retryOpts = opts?.skipSaveRead ? { ...opts, skipSaveRead: false } : opts;
         return writeToDiskRef.current?.(retryOpts) ?? false;
       };
       if (opts?.silent) return afterWrite();
@@ -578,11 +580,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       setDirty(stillDirty);
       return !stillDirty;
     }
-    if (!opts?.silent && !visible && !opts?.skipHiddenRead) {
-      if (hiddenReadRef.current?.target === target) return hiddenReadRef.current.promise;
+    const needsFreshConfirmation = visible && !autosaveReady && confirmedExternalContentRef.current?.fromPreSaveRead;
+    if (!opts?.silent && !opts?.skipSaveRead && (!visible || needsFreshConfirmation)) {
+      if (saveReadRef.current?.target === target) return saveReadRef.current.promise;
       const entry = { target } as { target: object; promise: Promise<boolean> };
       const clear = () => {
-        if (hiddenReadRef.current === entry) hiddenReadRef.current = null;
+        if (saveReadRef.current === entry) saveReadRef.current = null;
       };
       entry.promise = (async () => {
         const diskBeforeRead = latestDiskRef.current;
@@ -597,12 +600,16 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         }
         if (res?.ok && res.data.relPath === relPath && !res.data.truncated && !res.data.notUtf8) {
           latestDiskRef.current = { ...res.data, kind: 'text' };
+          invalidateCachedFile(fileContentScope(workdir, remoteHostId, deviceId), relPath);
+        } else if (confirmedExternalContentRef.current !== null) {
+          clear();
+          return false;
         }
-        const writePromise = writeToDiskRef.current?.({ ...opts, skipHiddenRead: true }) ?? Promise.resolve(false);
+        const writePromise = writeToDiskRef.current?.({ ...opts, skipSaveRead: true }) ?? Promise.resolve(false);
         clear();
         return await writePromise;
       })();
-      hiddenReadRef.current = entry;
+      saveReadRef.current = entry;
       void entry.promise.then(clear, clear);
       return entry.promise;
     }
@@ -633,9 +640,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       !opts?.guardExternalChange &&
       !targetChanged &&
       externalChanged &&
-      confirmedExternalContentRef.current !== externalDiskNormalized
+      confirmedExternalContentRef.current?.content !== externalDiskNormalized
     ) {
-      confirmedExternalContentRef.current = externalDiskNormalized;
+      confirmedExternalContentRef.current = {
+        content: externalDiskNormalized,
+        fromPreSaveRead: opts?.skipSaveRead === true,
+      };
       const msg = t('ccAgent.workdirBrowse.fileBody.externalChangeManualBlocked');
       externalWarningActiveRef.current = true;
       setSaveError(msg);
@@ -725,7 +735,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     } finally {
       if (saveInFlightRef.current?.promise === run) saveInFlightRef.current = null;
     }
-  }, [allowEdit, isNotUtf8, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits, visible]);
+  }, [allowEdit, autosaveReady, isNotUtf8, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits, visible]);
 
   useLayoutEffect(() => {
     writeToDiskRef.current = writeToDisk;

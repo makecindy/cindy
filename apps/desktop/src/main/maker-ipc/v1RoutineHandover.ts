@@ -1,6 +1,10 @@
 import { app, Notification, type BrowserWindow } from 'electron';
 
+import { HOST_SWITCH_POSTPONED_TEXT } from '../../shared/windowSlashCommands.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
+import { providerShareOpenedSinceCheck, readProviderShareActivity } from '../device-link/providerShareActivity.js';
+import { readSelfHostedRelayActivity } from '../device-link/selfHostedRelayActivityCore.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { t } from '../i18n.desktop.js';
 import { installedHandoverSwitch } from '../hostHandoverSwitchCore.js';
 import { createLogger } from '../logger.js';
@@ -26,6 +30,16 @@ export function createDesktopRoutineHandover(
   inVoiceCall: () => boolean,
 ) {
   const withdrawn = () => installedHandoverSwitch()?.withdrawn() === true;
+  const switching = () => hasManagedRetirement() && !withdrawn();
+  const selfHostedRelay = () => {
+    if (!switching()) return 'none' as const;
+    try { return readSelfHostedRelayActivity(getUserDataDir()); }
+    catch { return 'unknown' as const; }
+  };
+  const stayForRelayNow = () => {
+    const relay = selfHostedRelay();
+    return relay === 'none' ? null : relay === 'active' ? 'self-hosted-relay' as const : 'check' as const;
+  };
   return createRoutineHandoverGate({
     handingOver: () => (hasManagedRetirement() && !withdrawn()) || (app.isPackaged && process.argv.includes('--handover-to-host')),
     working: async () => (await evaluateRelaunchBusyActivity(activity())).reasons,
@@ -38,17 +52,20 @@ export function createDesktopRoutineHandover(
         ...(pluginSignInActive() ? ['plugin-sign-in'] : []),
       ];
     },
+    sharing: async () => {
+      if (!switching()) return 'none';
+      const sharing = await readProviderShareActivity();
+      return switching() ? sharing : 'none';
+    },
+    selfHostedRelay,
+    stayNow: () => !switching() ? null : providerShareOpenedSinceCheck() ? 'sharing' : stayForRelayNow(),
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
     check: async () => withdrawn() ? undefined : checkManagedRetirement(),
     postpone: postponeManagedSwitch,
     hint: (reason) => withdrawn() || showNoticeInWindow(
       getMainWindow(),
-      t(reason === 'busy'
-        ? 'profileHandover.SWITCH_POSTPONED_BUSY'
-        : reason === 'unsent'
-          ? 'profileHandover.SWITCH_POSTPONED_UNSENT'
-          : 'profileHandover.SWITCH_POSTPONED'),
+      t(HOST_SWITCH_POSTPONED_TEXT[reason]),
     ),
     retire() {
       if (withdrawn() || !app.hasSingleInstanceLock() || isAppSessionBoundaryPending()) return false;
