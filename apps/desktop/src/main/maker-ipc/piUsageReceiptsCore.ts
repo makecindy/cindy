@@ -85,8 +85,7 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     changed: (hasCost: boolean) => void }): Promise<void> {
   const { db, scope, contexts } = owner;
   const tokenCurrency = confirmedOwnerCurrency(owner) ?? LEDGER_CURRENCY_FALLBACK;
-  const earlier = contexts.get(usage.settlementId);
-  if (earlier && !earlier.deviceProviderPending) context = earlier;
+  context = contexts.get(usage.settlementId) ?? context;
   contexts.set(usage.settlementId, context);
   if (contexts.size > 64) contexts.delete(contexts.keys().next().value!);
   let initialReferencePricing: ReturnType<typeof getReferenceModelPricing> | null | undefined;

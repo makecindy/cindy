@@ -74,8 +74,12 @@ export function captureTurnUsageContext(
 }
 export type TurnUsageContext = ReturnType<typeof captureTurnUsageContext>;
 
-const DEVICE_PROVIDER_WAIT_MS = 10_000;
+type UsageSession = { id: string; model?: string; agentDeviceId?: string | null };
+type UsageAgent = 'codex' | 'claude-code' | 'pi';
+
+const DEVICE_PROVIDER_WAIT_MS = 30_000;
 const deviceProviderLoads = new WeakMap<TurnUsageContext, Promise<unknown>>();
+const turnDecisions = new WeakMap<TurnUsageContext, Promise<TurnUsageContext>>();
 
 function loadDeviceProvidersWithin(deviceId: string): Promise<unknown> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -87,12 +91,7 @@ function loadDeviceProvidersWithin(deviceId: string): Promise<unknown> {
     .finally(() => clearTimeout(timer));
 }
 
-type UsageSession = { id: string; model?: string; agentDeviceId?: string | null };
-
-export function captureSessionTurnUsageContext(
-  session: UsageSession,
-  agent: 'codex' | 'claude-code' | 'pi',
-): TurnUsageContext {
+export function captureSessionTurnUsageContext(session: UsageSession, agent: UsageAgent): TurnUsageContext {
   const context = captureTurnUsageContext(session.id, undefined, agent, session.model, session.agentDeviceId);
   if (context.deviceProviderPending && session.agentDeviceId) {
     deviceProviderLoads.set(context, loadDeviceProvidersWithin(session.agentDeviceId));
@@ -100,29 +99,20 @@ export function captureSessionTurnUsageContext(
   return context;
 }
 
-export function settleSessionTurnUsageContext(
+export function decideSessionTurnUsageContext(
   session: UsageSession,
-  agent: 'codex' | 'claude-code' | 'pi',
-  captured: TurnUsageContext | undefined,
-): TurnUsageContext {
-  if (!captured) return captureTurnUsageContext(session.id, undefined, agent, session.model, session.agentDeviceId);
-  if (!captured.deviceProviderPending) return captured;
-  const settled = captureTurnUsageContext(
-    session.id, captured.providerId, agent, captured.selectedModel, session.agentDeviceId,
-  );
-  return { ...settled, piFastMode: captured.piFastMode };
-}
-
-export function awaitSessionTurnUsageContext(
-  session: UsageSession,
-  agent: 'codex' | 'claude-code' | 'pi',
+  agent: UsageAgent,
   captured: TurnUsageContext | undefined,
 ): TurnUsageContext | Promise<TurnUsageContext> {
-  const settled = settleSessionTurnUsageContext(session, agent, captured);
-  if (!settled.deviceProviderPending || !session.agentDeviceId) return settled;
-  const load = (captured && deviceProviderLoads.get(captured)) ?? loadDeviceProvidersWithin(session.agentDeviceId);
-  if (captured) deviceProviderLoads.set(captured, load);
-  return load.then(() => settleSessionTurnUsageContext(session, agent, settled));
+  const context = captured ?? captureSessionTurnUsageContext(session, agent);
+  const load = deviceProviderLoads.get(context);
+  if (!load) return context;
+  const decided = turnDecisions.get(context) ?? load.then(() => ({
+    ...captureTurnUsageContext(session.id, context.providerId, agent, context.selectedModel, session.agentDeviceId),
+    piFastMode: context.piFastMode,
+  }));
+  turnDecisions.set(context, decided);
+  return decided;
 }
 
 export function turnBillingSource(context: TurnUsageContext, route: string): UsageBillingSource {

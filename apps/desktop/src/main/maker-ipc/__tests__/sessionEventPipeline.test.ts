@@ -4667,6 +4667,53 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
+  it.each([
+    ['claude-code', 'arrives'], ['pi', 'arrives'], ['claude-code', 'never answers'], ['pi', 'never answers'],
+  ] as const)('settles every record of a %s turn from one decision when the catalog %s after the turn ended', async (source, outcome) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const h = harness(undefined, source);
+      borrow(h, 'second-claude', 'subscription');
+      const writes = vi.fn<(name: string, rows: PiUsageWrite[]) => Promise<{ changed: boolean }>>(async () => ({ changed: true }));
+      effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+      const answer = (deviceId: string) => rememberDeviceProviders(deviceId, [borrowedView('second-claude',
+        { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } })]);
+      let arrive!: () => void;
+      loaded.mockImplementation(deviceId => new Promise<void>(resolve => { arrive = () => { answer(deviceId); resolve(); }; }));
+      const receipts = (id: string) => ({ ...usage('pi'), settlementId: 'late', receipts: [{ ...segment, recordedAt: Date.now(), id }] });
+      h.emit(event('status', { isRunning: true }, { source }));
+      h.emit(source === 'pi' ? event('done', { usage: receipts('pi:1') }, { source }) : claudeDone(1));
+      await microtasks();
+      for (const name of ['recordSchedulerTurnCost', 'recordTurnUsageOnMessage', 'recordModelTurnUsage'])
+        expect(effects.fn(name), name).not.toHaveBeenCalled();
+      expect(writes).not.toHaveBeenCalled();
+      if (outcome === 'arrives') arrive();
+      else {
+        await vi.advanceTimersByTimeAsync(30_000);
+        arrive();
+      }
+      await microtasks();
+      await flushSessionPiTurnUsage();
+      if (source === 'pi') {
+        h.emit(event('account_usage', { type: 'pi/request_usage', usage: receipts('pi:2') }, { source }));
+        await flushSessionPiTurnUsage();
+      }
+      const subscription = outcome === 'arrives';
+      const details = expect.objectContaining({ providerId: 'second-claude', billingSource: subscription ? 'subscription' : 'unknown' });
+      expect(effects.fn(subscription ? 'recordSchedulerTurnCost' : 'recordTurnUsageOnMessage'))
+        .toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ turnUsageDetails: details }));
+      expect(effects.fn(subscription ? 'recordTurnUsageOnMessage' : 'recordSchedulerTurnCost')).not.toHaveBeenCalled();
+      const rows = writes.mock.calls.flatMap(call => call[1]);
+      expect(rows.length > 0).toBe(source === 'pi');
+      expect(rows.every(row => row.model.includes('#billing=subscription') === subscription && !row.actualCost)).toBe(true);
+      expect(effects.fn('recordTurnSpend')).not.toHaveBeenCalled();
+      expect(loaded).toHaveBeenCalledOnce();
+      await h.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses the lending computer catalog that arrives while the turn is running', async () => {
     const h = harness(undefined, 'claude-code');
     borrow(h, 'team-api', 'api');
