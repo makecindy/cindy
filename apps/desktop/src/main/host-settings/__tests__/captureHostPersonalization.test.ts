@@ -14,7 +14,7 @@ type Start = Pick<CreateSessionOptions,
   'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning' | 'startupUserPromptRevision'>;
 
 function start(overrides: Partial<Start> = {}): Start {
-  return { makerMemoryEnabled: false, displayReasoning: 'hidden', ...overrides };
+  return { makerMemoryEnabled: false, displayReasoning: 'off', ...overrides };
 }
 
 afterEach(() => vi.clearAllMocks());
