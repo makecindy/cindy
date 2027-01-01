@@ -610,7 +610,7 @@ import {
   type QuietTurnArchiveInput,
 } from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
-import { normalizeWorkingDirForProjectSettings } from '../../shared/workingDir.js';
+import { normalizeWorkingDirForProjectSettings, workingDirEquals } from '../../shared/workingDir.js';
 
 import { applyWithVerifiedModelWindow } from '../../shared/runtimeModelSwitchGate.js';
 import type { DesktopCommandContext } from '../commands/index.js';
@@ -1528,6 +1528,7 @@ import {
   collectQueuedAttachmentRefs,
   restoreQueuedAttachmentParts,
 } from './normalizeAttachments.desktop.js';
+import { resolveRestoredAttachmentRefs } from './attachmentReplay.js';
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService, registerAgentIslandOrcaWorkerSource } from '../agent-island/service.js';
@@ -12392,7 +12393,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     try {
       assertAccess?.();
       const wtMeta = worktreeStore.get(session.id);
-      if (wtMeta?.path) {
+      if (wtMeta?.path && workingDirEquals(wtMeta.path, session.workDir)) {
         const db = getDbClient().drizzle;
         await db
           .update(sessions)
@@ -29537,7 +29538,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, row);
       }
       if (!isCurrentInputGeneration()) return inputCoordinator.getProjection(sid);
-      const parsed = requireQueuedMessage(item);
+      let parsed = requireQueuedMessage(item);
       if (parsed.clientId !== cid) {
         throwIpcError('INVALID_PARAMS', 'queued.clientId must match clientId');
       }
@@ -29545,6 +29546,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return inputCoordinator.getProjection(sid);
       }
       const row = inputCoordinator.getProjection(sid).pendingQueue.find((queued) => queued.clientId === cid);
+      if (row) parsed = resolveRestoredAttachmentRefs(row, parsed);
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
         parsed,
