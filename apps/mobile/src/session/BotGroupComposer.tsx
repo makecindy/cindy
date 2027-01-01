@@ -587,9 +587,9 @@ export function BotGroupComposer({
     if (online && !hidden) return;
     setSheetOpen(false);
     setChoosingPlugin(false);
-    setPreviewId(null);
-    closePendingImagePreview();
     if (hidden) {
+      setPreviewId(null);
+      closePendingImagePreview();
       const ownedFocus = focusedRef.current || Boolean(inputRef.current?.isFocused?.());
       inputRef.current?.blur();
       focusedRef.current = false;
@@ -1451,7 +1451,7 @@ export function BotGroupComposer({
           onPreviewPending={pendingImagePreview.open}
           pendingUploads={tray.pendingUploads} pastePlaceholderCount={tray.pastePlaceholderCount}
           onPreview={setPreviewId} onRemove={tray.removeAttachment} onRemovePending={tray.removePendingUpload}
-          onRetryPending={tray.retryPendingUpload} removeDisabled={sending || !online || hidden} testIDPrefix="botGroup" /> : null}
+          onRetryPending={tray.retryPendingUpload} removeDisabled={sending || hidden} testIDPrefix="botGroup" /> : null}
       </View> : null}
       toolbar={cardActive ? <>
         <ComposerToolbarLeftGroup>{plus}{topic && allowAlsoSend ? <Pressable accessibilityRole="checkbox"
@@ -1506,8 +1506,8 @@ export function BotGroupComposer({
       </ContextSheetGroup> : null}
       </>}
     </ContextSheet>
-    {online && !hidden ? pendingImagePreview.host : null}
-    {online && !hidden && previewId ? <ComposerAttachmentPreview attachments={tray.attachments} images={tray.galleryImages} temporary={pendingImagePreview.temporary} selectedId={previewId}
+    {!hidden ? pendingImagePreview.host : null}
+    {!hidden && previewId ? <ComposerAttachmentPreview attachments={tray.attachments} images={tray.galleryImages} temporary={pendingImagePreview.temporary} selectedId={previewId}
       resolveRemoteMedia={resolveRemoteMedia} resolveServerMedia={resolveServerMedia} onClose={() => setPreviewId(null)} /> : null}
   </View>;
 }

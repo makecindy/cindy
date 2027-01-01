@@ -574,9 +574,11 @@ export function createChatOutboxDelivery(deps: {
             if (error === ACCOUNT_COOLDOWN || error === DELIVERY_PAUSED || !authority.current() || (chatAccessLost(error) && !refused)) throw error;
             if (!current(row)) continue;
             const code = chatErrorCode(error);
-            const unavailable = !!refused || code === 'SHARE_UNAVAILABLE' || code === 'TOPIC_ROOT_DELETED' || code === 'MESSAGE_NOT_FOUND';
+            const retryableShareRefusal = code === 'TOPIC_LOCKED' || code === 'SLOWMODE_LIMITED';
+            const unavailable = (!retryableShareRefusal && !!refused) || code === 'SHARE_UNAVAILABLE' || code === 'TOPIC_ROOT_DELETED' || code === 'MESSAGE_NOT_FOUND';
             await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!,
-              state: unavailable ? 'unavailable' : 'failed', error: unavailable ? 'SHARE_UNAVAILABLE' : 'THREAD_SHARE_FAILED' } } });
+              state: unavailable ? 'unavailable' : 'failed',
+              error: unavailable ? 'SHARE_UNAVAILABLE' : retryableShareRefusal ? code : 'THREAD_SHARE_FAILED' } } });
             continue;
           }
           continue;

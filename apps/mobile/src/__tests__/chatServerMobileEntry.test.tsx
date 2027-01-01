@@ -3172,6 +3172,16 @@ describe('two-stage topic delivery boundaries', () => {
     expect(client.send.mock.calls.map((call: unknown[]) => (call[1] as { clientId: string }).clientId)).toEqual(['both', 'next']);
   });
 
+  it('keeps a TOPIC_LOCKED share to the main chat failed and retryable without losing room access', async () => {
+    const { store, client, runner, accessLost } = await setup();
+    client.shareToMain.mockRejectedValueOnce(new ApiError('TOPIC_LOCKED', 403, 'locked'));
+    await runner.run(); await runner.run();
+    expect(client.shareToMain).toHaveBeenCalledOnce();
+    expect(accessLost).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0].chat?.shareToMain).toMatchObject({ state: 'failed', error: 'TOPIC_LOCKED' });
+    expect(store.getSnapshot()[0].suspended).toBeFalsy();
+  });
+
   it('does not adopt a late share receipt into another account', async () => {
     const { store, client, runner } = await setup(); await runner.run();
     client.shareToMain.mockImplementationOnce(async (_room: string, _reply: string, _root: string, durable: any) => {
