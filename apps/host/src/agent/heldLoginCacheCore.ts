@@ -117,6 +117,16 @@ export function createHeldLoginCache(ports: {
       drop(id);
       ports.forget(id);
     },
+    syncWritten(id: string, previous: string | null, value: string): 'skipped' | 'matched' | 'reset' {
+      if (!loaded.has(id)) return 'skipped';
+      if (pending.has(id) || loaded.get(id) !== previous) {
+        drop(id);
+        ports.forget(id);
+        return 'reset';
+      }
+      note(id, value);
+      return 'matched';
+    },
     drop,
     clear(): void { for (const id of [...loaded.keys()]) drop(id); },
     current: (id: string): StoredLogin | null => parsed(pending.get(id) ?? loaded.get(id)),

@@ -103,7 +103,14 @@ export interface GenericOAuthLoginOptions {
 
 export { parseModelsListResponse } from "@cindy/model-providers";
 
-export function createGenericOAuthService(ports: { fetchImpl: typeof fetch }) {
+export type GenericOAuthRefreshes = Map<string, Promise<string | void>>;
+
+export function createGenericOAuthService(ports: {
+  fetchImpl: typeof fetch;
+  sharedRefreshes?: GenericOAuthRefreshes;
+  acceptSharedWrite?(providerId: string, raw: string): void;
+  canRetryRefresh?(providerId: string): boolean;
+}) {
 
 
 const log = desktopMakerLogger.child('generic-oauth');
@@ -240,6 +247,13 @@ function removeGenericOAuthCredentialsReversibly(
   };
 }
 
+function syncGenericOAuthMemoryCache(providerId: string, raw: string): boolean {
+  const blob = parseBlob(raw);
+  if (!blob) return false;
+  blobCache.set(providerId, blob);
+  return true;
+}
+
 function resetGenericOAuthMemoryCache(providerId?: string): void {
   if (providerId !== undefined) {
     blobCache.delete(providerId);
@@ -295,7 +309,7 @@ async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor,
   return { access_token: body.token, refresh_token: githubToken, expires_at: body.expires_at * 1000 - 300_000 };
 }
 
-async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Promise<void> {
+async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Promise<string | void> {
   const fresh = readBlob(providerId);
   if (fresh === null || !isExpiringSoon(fresh) || !fresh.refresh_token) return;
   const refreshToken = fresh.refresh_token;
@@ -305,8 +319,9 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
       const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
       if (readBlob(providerId) === fresh) {
         const updated = blobFromTokenResponse(tok, fresh);
-        writeBlob(providerId, updated);
+        const saved = writeBlob(providerId, updated);
         log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
+        if (saved) return JSON.stringify(updated);
       }
       return;
     }
@@ -341,10 +356,38 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   if (!tok.access_token) return;
   if (readBlob(providerId) !== fresh) return;
   const updated = blobFromTokenResponse(tok, fresh);
-  if (!writeBlob(providerId, updated)) {
+  const saved = writeBlob(providerId, updated);
+  if (!saved) {
     log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
   }
   log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
+  if (saved) return JSON.stringify(updated);
+}
+
+async function coordinatedRefresh(providerId: string, oauth: OAuthProviderDescriptor, blob: OAuthTokenBlob | null): Promise<void> {
+  const shared = ports.sharedRefreshes;
+  if (!shared || !blob?.refresh_token || !isExpiringSoon(blob)) {
+    await doRefresh(providerId, oauth);
+    return;
+  }
+  const key = JSON.stringify([providerId, oauth.tokenUrl, oauth.clientId, blob]);
+  let pending = shared.get(key);
+  while (pending) {
+    const raw = await pending.catch(() => undefined);
+    if (raw) {
+      if (ports.acceptSharedWrite && readBlob(providerId) === blob) {
+        ports.acceptSharedWrite(providerId, raw);
+        syncGenericOAuthMemoryCache(providerId, raw);
+      }
+      return;
+    }
+    if (ports.canRetryRefresh?.(providerId) === false || readBlob(providerId) !== blob) return;
+    pending = shared.get(key);
+  }
+  const refresh = doRefresh(providerId, oauth);
+  shared.set(key, refresh);
+  try { await refresh; }
+  finally { shared.delete(key); }
 }
 
 function refreshGenericOAuthIfNeeded(
@@ -353,8 +396,8 @@ function refreshGenericOAuthIfNeeded(
 ): Promise<void> {
   const blob = readBlob(providerId);
   const inFlight = refreshInFlight.get(providerId);
-  if (inFlight?.blob === blob) return inFlight.promise;
-  const promise = doRefresh(providerId, oauth).catch(() => {
+  if (inFlight && inFlight.blob === blob) return inFlight.promise;
+  const promise = coordinatedRefresh(providerId, oauth, blob).catch(() => {
     log.warn('generic oauth 刷新异常', { providerId });
   });
   const flight = { blob, promise };
@@ -903,5 +946,5 @@ async function discoverGenericOAuthModels(
     ? issueModelSourceSnapshot(models, agent ?? 'claude-code', modelSourceRequestSignature(url, { headers }))
     : null;
 }
-return { readCopilotUsageCredential, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };
+return { readCopilotUsageCredential, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, syncGenericOAuthMemoryCache, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };
 }

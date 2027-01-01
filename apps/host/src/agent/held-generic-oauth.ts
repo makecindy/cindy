@@ -1,6 +1,6 @@
 import { heldCredentialError, holdCredentialFetch } from './held-credentials.js';
 import { createHeldLoginCache } from './heldLoginCacheCore.js';
-import { createGenericOAuthService, type GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
+import { createGenericOAuthService, type GenericOAuthRefreshes, type GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 
 type GenericOAuth = ReturnType<typeof createGenericOAuthService>;
 
@@ -10,9 +10,15 @@ export function createHeldGenericOAuth(ports: {
   holdGeneration(): number;
   outboundFetch: typeof fetch;
   openExternal(url: string): Promise<void>;
-}): GenericOAuth {
+}): GenericOAuth & {
+  sharedRefreshes: GenericOAuthRefreshes;
+  syncRefreshedGenericOAuthToken(providerId: string, value: string, previous: string | null): void;
+} {
   const cache = createHeldLoginCache({ ...ports, forget: id => service.resetGenericOAuthMemoryCache(id) });
+  const sharedRefreshes: GenericOAuthRefreshes = new Map();
   const service = createGenericOAuthService({
+    sharedRefreshes,
+    canRetryRefresh: cache.confirm,
     fetchImpl: holdCredentialFetch(ports.outboundFetch, () => ports.isProfileHeld(), 'this provider sign-in is not renewed'),
   });
   service.configureGenericOAuth({ storage: cache.storage, openExternal: ports.openExternal });
@@ -22,6 +28,7 @@ export function createHeldGenericOAuth(ports: {
   };
   return {
     ...service,
+    sharedRefreshes,
     hasGenericOAuthLogin: settled(service.hasGenericOAuthLogin),
     getGenericOAuthLoginGeneration: settled(service.getGenericOAuthLoginGeneration),
     readCachedGenericOAuthAccessToken: settled(service.readCachedGenericOAuthAccessToken),
@@ -52,6 +59,18 @@ export function createHeldGenericOAuth(ports: {
         ...window ? { window: { ...window, check() { assertCurrent(); window.check(); } } } : {} });
     },
     removeGenericOAuthCredentialsReversibly: settled(service.removeGenericOAuthCredentialsReversibly),
+    syncGenericOAuthMemoryCache(providerId) {
+      cache.drop(providerId);
+      service.resetGenericOAuthMemoryCache(providerId);
+      return false;
+    },
+    syncRefreshedGenericOAuthToken(providerId, value, previous) {
+      if (cache.syncWritten(providerId, previous, value) !== 'matched') return;
+      if (!service.syncGenericOAuthMemoryCache(providerId, value)) {
+        cache.drop(providerId);
+        service.resetGenericOAuthMemoryCache(providerId);
+      }
+    },
     resetGenericOAuthMemoryCache(providerId) {
       if (providerId) cache.drop(providerId);
       else cache.clear();

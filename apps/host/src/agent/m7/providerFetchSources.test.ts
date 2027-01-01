@@ -20,8 +20,14 @@ import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.
 import { UNRECOVERABLE_PROVIDER_CREDENTIAL } from '../../../../desktop/src/main/secrets/providerCredentialState.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { createHostIpcRoute } from '../../ipc-route.mjs';
+import { randomBytes } from 'node:crypto';
+import { createPreparedLinuxCredentialStore } from '../../credentials/store.mjs';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import { hostOutbound } from '../../outbound.mjs';
+import { createHostProviderConfig } from '../provider-config.js';
+import { wireWave4ModelProviders } from '../../assembly/wiring/wave4-model-providers.js';
+import { configureHostOwner } from '../claude-auth.mjs';
 import { createProviderFetchSources } from './providerFetchSources.js';
 import { providerCustomFamily } from '../../assembly/provider-custom.js';
 import { createProviderSettingsQueues } from '../../ipc-bindings/provider-custom.js';
@@ -754,3 +760,518 @@ test('switching a saved Pi protocol with fresh discovery keeps the model source 
   assert.equal(saved.runtimes.pi?.models[0]?.discoveredSource?.providerId, 'A');
   assert.equal(saved.runtimes.pi?.models[0]?.discoveredSource?.label, 'GPT · Supplier A');
 });
+
+test('modelsFetch and testConnection refresh keep providerConfig.oauth cache in sync for rotating refresh tokens', async t => {
+  const realNow = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: realNow });
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'provider-oauth-sync-')));
+  configureUserDataDir(root);
+  const occupancy = await acquireHostAdmission(root, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
+  const lease = Object.assign(occupancy.admission!, { assertDeliveryCurrent: () => occupancy.admission!.assertCurrent() });
+  const db = new Database(join(root, 'providers.db'));
+  db.exec("CREATE TABLE custom_providers (id TEXT PRIMARY KEY, name TEXT); INSERT INTO custom_providers VALUES ('fixture','original')");
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  setCurrentDbClient(client, 'owner');
+  const prevOwner = getActiveDataOwnerPushStamp();
+  configureHostOwner({ userDataDir: root, ownerId: 'owner' });
+  const owner = getActiveDataOwnerPushStamp();
+  const credentials = await createPreparedLinuxCredentialStore({ userDataDir: root, keyPromise: Promise.resolve(randomBytes(16)) });
+  const config = createHostProviderConfig({
+    profileDir: root, ownerId: 'owner', credentials,
+    openExternal: async () => assert.fail('unexpected openExternal'),
+    isProfileHeld: () => false, profileHoldGeneration: () => 0,
+  });
+
+  const tokenAttempts: string[] = [];
+  let validRefresh = 'refresh-1';
+  let refreshCount = 0;
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/token') {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        const sent = new URLSearchParams(Buffer.concat(chunks).toString('utf8')).get('refresh_token') ?? '';
+        tokenAttempts.push(sent);
+        if (sent !== validRefresh) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'invalid_grant' }));
+          return;
+        }
+        refreshCount += 1;
+        validRefresh = `refresh-${refreshCount + 1}`;
+        res.end(JSON.stringify({ access_token: `renewed-${refreshCount}`, refresh_token: validRefresh, expires_in: 180 }));
+      });
+      return;
+    }
+    if (req.url?.endsWith('/models')) {
+      assert.equal(req.headers.authorization, `Bearer renewed-${refreshCount}`);
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'model' }] }));
+      return;
+    }
+    assert.equal(req.headers.authorization, `Bearer renewed-${refreshCount}`);
+    res.end(JSON.stringify({ id: 'resp_1', output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }], status: 'completed' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port;
+  const oauthDescriptor = { authorizeUrl: url + '/authorize', tokenUrl: url + '/token', clientId: 'test', scopes: 'models' };
+  setCustomProviders([buildUserProvider({
+    id: 'fixture', name: 'Fixture', auth: { method: 'oauth', oauth: oauthDescriptor },
+    runtimes: { codex: { baseUrl: url, models: [{ id: 'model', name: 'Model' }] } },
+  })]);
+
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await config.close();
+    setCustomProviders([]);
+    clearCurrentDbClient(client);
+    db.close();
+    occupancy.release();
+    if (prevOwner.dataOwnerId) configureHostOwner({ userDataDir: root, ownerId: prevOwner.dataOwnerId });
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const authority = {
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => lease.assertCurrent(),
+  };
+  const wired = wireWave4ModelProviders({
+    account: { authenticated: true, realm: 'global' },
+    admission: lease,
+    captureWave4: () => null,
+    eventHub: { publish() {} },
+    sessionControlAdmission: { current: () => lease },
+    taskWriteAdmission: authority,
+    hostWriteRefusal: () => null,
+    providerConfig: config,
+    hostLog: { warn() {} },
+    hostProviderSettings: { broadcastProviderChanged() {} },
+  } as unknown as Parameters<typeof wireWave4ModelProviders>[0]);
+
+  const doc = new AbortController();
+  t.after(() => doc.abort());
+  const now = Date.now();
+  config.recipeSecretIo.write('fixture', JSON.stringify({ access_token: 'initial', refresh_token: 'refresh-1', expires_at: now + 300_000 }));
+  assert.equal(await config.oauth.readGenericOAuthAccessToken('fixture', oauthDescriptor), 'initial');
+  assert.deepEqual(tokenAttempts, []);
+
+  t.mock.timers.tick(240_000);
+
+  const fetchEntry = findHostIpcEntry('maker:provider:models-fetch')!;
+  const testEntry = findHostIpcEntry('maker:provider:test-connection')!;
+  const route = createHostIpcRoute({
+    instanceId: 'fixture-host', entries: [fetchEntry, testEntry], readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: () => lease.assertCurrent(),
+    bindings: {
+      [fetchEntry.channel]: ([input], req) => wired.providerDocument(req).diagnostics.modelsFetch(req, input as Parameters<ReturnType<typeof wired.providerDocument>['diagnostics']['modelsFetch']>[1]),
+      [testEntry.channel]: ([input], req) => wired.providerDocument(req).diagnostics.testConnection(req, input as Parameters<ReturnType<typeof wired.providerDocument>['diagnostics']['testConnection']>[1]),
+    },
+  });
+  const stream = { id: 'fixture-stream', signal: doc.signal, registerDocument: () => ({ retire() {}, bindAuthenticatedRequest: () => true }) };
+  const call = (channel: string, body: object) => route.handle({
+    channel, caller: 'local-api:fixture-host', trustedNativeClient: true, documentStream: stream,
+    assertCallerAuthorized: () => doc.signal.throwIfAborted(),
+    headers: {
+      'x-cindy-host-instance': 'fixture-host', 'x-cindy-ipc-document': 'provider-settings',
+      'x-cindy-model-connection': stream.id,
+      'x-cindy-ipc-contract': channel === DOCUMENT_LIFETIME_CONTROL ? '' : hostIpcFingerprint(findHostIpcEntry(channel)!),
+    },
+    body: { ...body, owner },
+  });
+  const opened = await call(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+  assert.equal(opened.status, 200);
+  const ticket = opened.body.result;
+
+  const fetched = await call(fetchEntry.channel, {
+    args: [{ baseUrl: url, agent: 'codex', savedProviderId: 'fixture', authMethod: 'oauth' }],
+    documentTicket: ticket,
+  });
+  assert.equal(fetched.status, 200);
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+  assert.deepEqual(tokenAttempts, ['refresh-1']);
+
+  assert.equal(await config.oauth.readGenericOAuthAccessToken('fixture', oauthDescriptor), 'renewed-1');
+  assert.deepEqual(tokenAttempts, ['refresh-1']);
+
+  t.mock.timers.tick(90_000);
+  const tested = await call(testEntry.channel, {
+    args: [{ kind: 'saved', providerId: 'fixture', agent: 'codex' }],
+    documentTicket: ticket,
+  });
+  assert.equal(tested.status, 200);
+  assert.equal((tested.body.result as { ok: boolean }).ok, true);
+  assert.deepEqual(tokenAttempts, ['refresh-1', 'refresh-2']);
+
+  assert.equal(await config.oauth.readGenericOAuthAccessToken('fixture', oauthDescriptor), 'renewed-2');
+  assert.deepEqual(tokenAttempts, ['refresh-1', 'refresh-2']);
+});
+
+async function oauthSyncHarness(t: TestContext, options: {
+  onToken(req: IncomingMessage, res: ServerResponse, sent: string, count: number): void;
+}) {
+  const realNow = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: realNow });
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'provider-oauth-concurrent-')));
+  configureUserDataDir(root);
+  const occupancy = await acquireHostAdmission(root, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
+  const lease = Object.assign(occupancy.admission!, { assertDeliveryCurrent: () => occupancy.admission!.assertCurrent() });
+  const db = new Database(join(root, 'providers.db'));
+  db.exec("CREATE TABLE custom_providers (id TEXT PRIMARY KEY, name TEXT); INSERT INTO custom_providers VALUES ('fixture','original')");
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  setCurrentDbClient(client, 'owner');
+  const prevOwner = getActiveDataOwnerPushStamp();
+  configureHostOwner({ userDataDir: root, ownerId: 'owner' });
+  const owner = getActiveDataOwnerPushStamp();
+  const credentials = await createPreparedLinuxCredentialStore({ userDataDir: root, keyPromise: Promise.resolve(randomBytes(16)) });
+  const hold = { held: false, generation: 0 };
+  const config = createHostProviderConfig({
+    profileDir: root, ownerId: 'owner', credentials,
+    openExternal: async () => assert.fail('unexpected openExternal'),
+    isProfileHeld: () => hold.held, profileHoldGeneration: () => hold.generation,
+  });
+
+  const tokenAttempts: string[] = [];
+  let tokenCount = 0;
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/token') {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        const sent = new URLSearchParams(Buffer.concat(chunks).toString('utf8')).get('refresh_token') ?? '';
+        tokenAttempts.push(sent);
+        tokenCount += 1;
+        options.onToken(req, res, sent, tokenCount);
+      });
+      return;
+    }
+    if (req.url?.endsWith('/models')) {
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'model' }] }));
+      return;
+    }
+    res.end(JSON.stringify({ id: 'resp_1', output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }], status: 'completed' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port;
+  const oauthDescriptor = { authorizeUrl: url + '/authorize', tokenUrl: url + '/token', clientId: 'test', scopes: 'models' };
+  setCustomProviders([buildUserProvider({
+    id: 'fixture', name: 'Fixture', auth: { method: 'oauth', oauth: oauthDescriptor },
+    runtimes: { codex: { baseUrl: url, models: [{ id: 'model', name: 'Model' }] } },
+  })]);
+
+  const doc = new AbortController();
+  t.after(async () => {
+    doc.abort();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await config.close();
+    setCustomProviders([]);
+    clearCurrentDbClient(client);
+    db.close();
+    occupancy.release();
+    if (prevOwner.dataOwnerId) configureHostOwner({ userDataDir: root, ownerId: prevOwner.dataOwnerId });
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const authority = {
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => hold.generation,
+    assertWritable: () => { if (hold.held) throw Error('profile held'); lease.assertCurrent(); },
+  };
+  const wired = wireWave4ModelProviders({
+    account: { authenticated: true, realm: 'global' },
+    admission: lease,
+    captureWave4: () => null,
+    eventHub: { publish() {} },
+    sessionControlAdmission: { current: () => lease },
+    taskWriteAdmission: authority,
+    hostWriteRefusal: () => null,
+    providerConfig: config,
+    hostLog: { warn() {} },
+    hostProviderSettings: { broadcastProviderChanged() {} },
+  } as unknown as Parameters<typeof wireWave4ModelProviders>[0]);
+
+  const fetchEntry = findHostIpcEntry('maker:provider:models-fetch')!;
+  const route = createHostIpcRoute({
+    instanceId: 'fixture-host', entries: [fetchEntry], readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: () => lease.assertCurrent(),
+    bindings: {
+      [fetchEntry.channel]: ([input], req) => wired.providerDocument(req).diagnostics.modelsFetch(req, input as Parameters<ReturnType<typeof wired.providerDocument>['diagnostics']['modelsFetch']>[1]),
+    },
+  });
+  const stream = { id: 'fixture-stream', signal: doc.signal, registerDocument: () => ({ retire() {}, bindAuthenticatedRequest: () => true }) };
+  const call = (channel: string, body: object) => route.handle({
+    channel, caller: 'local-api:fixture-host', trustedNativeClient: true, documentStream: stream,
+    assertCallerAuthorized: () => doc.signal.throwIfAborted(),
+    headers: {
+      'x-cindy-host-instance': 'fixture-host', 'x-cindy-ipc-document': 'provider-settings',
+      'x-cindy-model-connection': stream.id,
+      'x-cindy-ipc-contract': channel === DOCUMENT_LIFETIME_CONTROL ? '' : hostIpcFingerprint(findHostIpcEntry(channel)!),
+    },
+    body: { ...body, owner },
+  });
+  const opened = await call(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+  assert.equal(opened.status, 200);
+  const ticket = opened.body.result;
+  const modelsFetch = () => call(fetchEntry.channel, {
+    args: [{ baseUrl: url, agent: 'codex', savedProviderId: 'fixture', authMethod: 'oauth' }],
+    documentTicket: ticket,
+  });
+
+  const now = Date.now();
+  config.recipeSecretIo.write('fixture', JSON.stringify({
+    access_token: 'initial', refresh_token: 'refresh-1', expires_at: now + 60_000,
+  }));
+  return { config, oauthDescriptor, hold, tokenAttempts, modelsFetch };
+}
+
+function observeModelRead(t: TestContext, h: Awaited<ReturnType<typeof oauthSyncHarness>>) {
+  const read = Promise.withResolvers<void>();
+  const storage = h.config.recipeSecretIo;
+  const original = storage.readStrict;
+  t.mock.method(storage, 'readStrict', (id: string) => {
+    const value = original(id);
+    if (id === 'fixture') read.resolve();
+    return value;
+  });
+  return read.promise;
+}
+
+test('modelsFetch joins a pending chat renewal when refresh tokens do not rotate', async t => {
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res) {
+      arrived.resolve();
+      void release.promise.then(() => {
+        res.end(JSON.stringify({ access_token: 'renewed', refresh_token: 'refresh-1', expires_in: 180 }));
+      });
+    },
+  });
+  const chat = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  await arrived.promise;
+  const started = observeModelRead(t, h);
+  const models = h.modelsFetch();
+  await started;
+  release.resolve();
+  const fetched = await models;
+  assert.equal(fetched.status, 200);
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+  assert.equal(await chat, 'renewed');
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'renewed');
+  assert.deepEqual(h.tokenAttempts, ['refresh-1']);
+});
+
+test('chat joins a pending modelsFetch renewal without replaying a consumed refresh token', async t => {
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, _sent, count) {
+      if (count > 1) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: 'invalid_grant' }));
+        return;
+      }
+      arrived.resolve();
+      void release.promise.then(() => {
+        res.end(JSON.stringify({ access_token: 'renewed-1', refresh_token: 'refresh-2', expires_in: 180 }));
+      });
+    },
+  });
+  const models = h.modelsFetch();
+  await arrived.promise;
+  const chat = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  release.resolve();
+  const fetched = await models;
+  assert.equal(fetched.status, 200);
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+  assert.equal(await chat, 'renewed-1');
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'renewed-1');
+  assert.deepEqual(h.tokenAttempts, ['refresh-1']);
+});
+
+for (const withChat of [false, true]) {
+  test(`replacing modelsFetch retries a cancelled renewal once (waiting chat: ${withChat})`, async t => {
+    const arrived = Promise.withResolvers<void>();
+    const h = await oauthSyncHarness(t, {
+      onToken(_req, res, _sent, count) {
+        if (count === 1) return arrived.resolve();
+        res.end(JSON.stringify({ access_token: `renewed-${count}`, expires_in: 180 }));
+      },
+    });
+    t.mock.timers.tick(61_000);
+    const first = h.modelsFetch();
+    await arrived.promise;
+    const chat = withChat ? h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor) : null;
+    const [cancelled, fetched, token] = await Promise.all([first, h.modelsFetch(), chat]);
+    assert.notEqual(cancelled.status, 200);
+    assert.equal(fetched.status, 200);
+    assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+    if (withChat) assert.equal(token, 'renewed-2');
+    assert.deepEqual(h.tokenAttempts, ['refresh-1', 'refresh-1']);
+  });
+}
+
+test('chat can renew after a shared modelsFetch renewal fails', async t => {
+  const arrived = Promise.withResolvers<ServerResponse>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, _sent, count) {
+      if (count === 1) return arrived.resolve(res);
+      res.end(JSON.stringify({ access_token: 'renewed-2', expires_in: 180 }));
+    },
+  });
+  t.mock.timers.tick(61_000);
+  const models = h.modelsFetch();
+  const response = await arrived.promise;
+  const chat = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  response.writeHead(503).end();
+  assert.equal(await chat, 'renewed-2');
+  assert.equal(((await models).body.result as { ok: boolean }).ok, false);
+  assert.deepEqual(h.tokenAttempts, ['refresh-1', 'refresh-1']);
+});
+
+test('chat does not retry a failed shared renewal after a desktop account switch', async t => {
+  const arrived = Promise.withResolvers<ServerResponse>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, _sent, count) {
+      if (count === 1) return arrived.resolve(res);
+      res.writeHead(503).end();
+    },
+  });
+  t.mock.timers.tick(61_000);
+  const models = h.modelsFetch();
+  const response = await arrived.promise;
+  const chat = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  h.hold.held = true;
+  h.hold.generation += 1;
+  h.config.recipeSecretIo.write('fixture', JSON.stringify({
+    access_token: 'account-b', refresh_token: 'refresh-b', expires_at: Date.now() + 300_000,
+  }));
+  h.hold.held = false;
+  response.writeHead(503).end();
+  await assert.rejects(chat, /provider_oauth_login_changed/);
+  assert.notEqual((await models).status, 200);
+  assert.deepEqual(h.tokenAttempts, ['refresh-1']);
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'account-b');
+});
+
+test('modelsFetch renewing a replacement account after a hold still advances login generation', async t => {
+  const chatTokenArrived = Promise.withResolvers<void>();
+  const releaseChatToken = Promise.withResolvers<void>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, sent) {
+      if (sent === 'refresh-1') {
+        chatTokenArrived.resolve();
+        void releaseChatToken.promise.then(() => {
+          res.end(JSON.stringify({ access_token: 'renewed-a', refresh_token: 'refresh-1', expires_in: 180 }));
+        });
+        return;
+      }
+      assert.equal(sent, 'refresh-b');
+      res.end(JSON.stringify({ access_token: 'renewed-b', refresh_token: 'refresh-b', expires_in: 180 }));
+    },
+  });
+
+  const chatRead = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  await chatTokenArrived.promise;
+
+  h.hold.held = true;
+  h.hold.generation += 1;
+  h.config.recipeSecretIo.write('fixture', JSON.stringify({
+    access_token: 'account-b', refresh_token: 'refresh-b', expires_at: Date.now() + 60_000,
+  }));
+  h.hold.held = false;
+
+  const fetched = await h.modelsFetch();
+  assert.equal(fetched.status, 200);
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+
+  releaseChatToken.resolve();
+  await assert.rejects(chatRead, /provider_oauth_login_changed/);
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'renewed-b');
+});
+
+test('modelsFetch renewal followed by a desktop account switch during a hold still rejects the stale chat read', async t => {
+  const modelsTokenArrived = Promise.withResolvers<void>();
+  const releaseModelsToken = Promise.withResolvers<void>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res) {
+      modelsTokenArrived.resolve();
+      void releaseModelsToken.promise.then(() => {
+        res.end(JSON.stringify({ access_token: 'renewed-a-models', refresh_token: 'refresh-1', expires_in: 180 }));
+      });
+    },
+  });
+
+  const models = h.modelsFetch();
+  await modelsTokenArrived.promise;
+  const chatRead = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  const rejected = assert.rejects(chatRead, /provider_oauth_login_changed/);
+  const sync = h.config.oauth.syncRefreshedGenericOAuthToken;
+  t.mock.method(h.config.oauth, 'syncRefreshedGenericOAuthToken', (...args: Parameters<typeof sync>) => {
+    sync(...args);
+    h.hold.held = true;
+    h.hold.generation += 1;
+    h.config.recipeSecretIo.write('fixture', JSON.stringify({
+      access_token: 'account-b', refresh_token: 'refresh-b', expires_at: Date.now() + 300_000,
+    }));
+    h.hold.held = false;
+  });
+  releaseModelsToken.resolve();
+  assert.notEqual((await models).status, 200);
+  assert.deepEqual(h.tokenAttempts, ['refresh-1']);
+  await rejected;
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'account-b');
+});
+
+for (const ttl of [60, 180]) {
+  test(`grace-window rotation with a delayed chat response keeps the latest refresh token (ttl ${ttl})`, async t => {
+    const arrived = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let latest = 1;
+    const h = await oauthSyncHarness(t, {
+      onToken(_req, res, sent, count) {
+        if (sent !== 'refresh-1' && sent !== `refresh-${latest}`) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'invalid_grant' }));
+          return;
+        }
+        const issue = () => {
+          latest++;
+          return JSON.stringify({ access_token: `access-${latest}`, refresh_token: `refresh-${latest}`, expires_in: ttl });
+        };
+        if (count === 1) {
+          const early = ttl === 180 ? issue() : null;
+          arrived.resolve();
+          void release.promise.then(() => { res.end(early ?? issue()); });
+        } else res.end(issue());
+      },
+    });
+    const read = () => h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+    const chat = read();
+    await arrived.promise;
+    const started = observeModelRead(t, h);
+    const models = h.modelsFetch();
+    await started;
+    release.resolve();
+    assert.equal(((await models).body.result as { ok: boolean }).ok, true);
+    assert.equal(await chat, 'access-2');
+    assert.deepEqual(h.tokenAttempts, ['refresh-1']);
+    assert.equal(((await h.modelsFetch()).body.result as { ok: boolean }).ok, true);
+    const expected = ttl === 60 ? 3 : 2;
+    assert.equal(JSON.parse(h.config.recipeSecretIo.readStrict('fixture')!).refresh_token, `refresh-${expected}`);
+    t.mock.timers.tick((ttl + 1) * 1000);
+    assert.equal(await read(), `access-${expected + 1}`);
+    assert.equal(h.tokenAttempts.at(-1), `refresh-${expected}`);
+  });
+}
