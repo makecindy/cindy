@@ -1189,7 +1189,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     try {
       const h = setupSession(async () => ({ accepted: true }));
       Object.assign(h.session, { agentKind: 'acp' });
-      const args = { botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: '30|8', text: 'first', attachments: [], queueMode: 'external' as const };
+      const args = { botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: '30|8', text: 'first', attachments: [], queueMode: 'external' as const, beforeProviderStart: async () => undefined };
       const first = await getRunner().dispatchAgentTurn(args);
       if (first.kind !== 'accepted') throw new Error('first turn was not accepted');
       h.emit({ type: 'error', data: {
