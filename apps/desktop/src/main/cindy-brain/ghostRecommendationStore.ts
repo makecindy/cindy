@@ -10,6 +10,7 @@ interface Entry {
   items?: GhostRecommendation[];
   installedAt?: number;
   addedAt?: number;
+  updatedAt?: number;
 }
 interface Shape {
   entries: Entry[];
@@ -34,6 +35,9 @@ function normalizeEntries(raw: unknown): Entry[] {
           : {}),
         ...(typeof (entry.addedAt ?? entry.installedAt) === 'number' && Number.isFinite(entry.addedAt ?? entry.installedAt)
           ? { addedAt: entry.addedAt ?? entry.installedAt }
+          : {}),
+        ...(typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
+          ? { updatedAt: entry.updatedAt }
           : {}),
       },
     ];
@@ -66,6 +70,7 @@ function update(id: string, patch: Partial<Entry>): void {
   const merged: Entry = { ...previous, ...patch, id };
   if (merged.installedAt === undefined) delete merged.installedAt;
   if (merged.addedAt === undefined) delete merged.addedAt;
+  if (merged.updatedAt === undefined) delete merged.updatedAt;
   if (merged.items === undefined) delete merged.items;
   store.writePatch({ entries: [...entries.filter((e) => e.id !== id), merged] }, { preserveDefaults: true });
 }
@@ -93,6 +98,10 @@ export function markGhostRecommendationInstalled(id: string): void {
 export function recordGhostAdded(id: string): void {
   const existing = readGhostRecommendationEntries().find(entry => entry.id === id);
   if (existing?.addedAt === undefined) update(id, { addedAt: Date.now() });
+}
+
+export function recordGhostUpdated(id: string): void {
+  update(id, { updatedAt: Date.now() });
 }
 
 export function consumeGhostRecommendationPriority(id: string): void {

@@ -14,6 +14,7 @@ export type NativeWatchVoice = {
   getStatus(): Promise<WatchReachabilityStatus>;
   sendEvent(payload: Record<string, unknown>): Promise<boolean>;
   updateApplicationContext(payload: Record<string, unknown>): Promise<boolean>;
+  transferUserInfo?(payload: Record<string, unknown>): Promise<boolean>;
   sendAudioFrame(base64Frame: string): Promise<boolean>;
   addListener(
     event: 'reachability',

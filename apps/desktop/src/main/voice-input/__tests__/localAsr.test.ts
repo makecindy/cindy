@@ -187,6 +187,46 @@ describe('LocalAsrModelStore', () => {
     expect(store.getModelSpec()).toBeNull();
   });
 
+  it('reuses complete verified models from a read-only fallback directory without copying and writes new downloads to primary dir', async () => {
+    const legacyDir = path.join(dir, 'legacy-asr');
+    const clientDir = path.join(dir, 'client-asr');
+    const seedStore = new LocalAsrModelStore({
+      dir: () => legacyDir,
+      cdnBaseUrl: () => 'https://cdn.example.com/',
+      download: fakeDownload([]) as never,
+    });
+    await seedStore.ensureDownloaded();
+
+    const calls: DownloadCall[] = [];
+    const attachedStore = new LocalAsrModelStore({
+      dir: () => clientDir,
+      fallbackDirs: () => [legacyDir],
+      cdnBaseUrl: () => 'https://cdn.example.com/',
+      download: fakeDownload(calls) as never,
+    });
+    expect(attachedStore.getState().modelState).toBe('ready');
+    expect(attachedStore.getModelSpec()).toEqual({
+      model: path.join(legacyDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0])),
+      tokens: path.join(legacyDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[1])),
+    });
+    await attachedStore.ensureDownloaded();
+    expect(calls).toEqual([]);
+    expect(fs.existsSync(clientDir)).toBe(false);
+
+    fs.rmSync(path.join(legacyDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0])));
+    const legacyStale = path.join(legacyDir, '0123456789abcdef-old.onnx');
+    fs.writeFileSync(legacyStale, 'keep-legacy');
+    expect(attachedStore.getState().modelState).toBe('missing');
+    await attachedStore.ensureDownloaded();
+    expect(calls.length).toBe(1);
+    expect(attachedStore.getState().modelState).toBe('ready');
+    expect(attachedStore.getModelSpec()).toEqual({
+      model: path.join(clientDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0])),
+      tokens: path.join(legacyDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[1])),
+    });
+    expect(fs.existsSync(legacyStale)).toBe(true);
+  });
+
   it.each([
     ['a CDN that is not https', 'http://cdn.example.com', undefined, 'unavailable'],
     ['a checksum mismatch', 'https://cdn.example.com', new DownloadError('CHECKSUM', 'bad hash'), 'checksum'],
@@ -298,7 +338,45 @@ describe('LocalSherpaAsrProvider', () => {
     }
   });
 
-  it('still returns what was said when a recording passes the memory bound', async () => {
+  it('transcribes every second of a two-hour recording', async () => {
+    vi.useFakeTimers();
+    try {
+      const provider = new LocalSherpaAsrProvider({
+        engine: {
+          warm: vi.fn(async () => undefined),
+          transcribe: vi.fn(async (samples: Float32Array) =>
+            `${Math.round(samples[0]! * 32_768)}+${samples.length}`),
+        },
+        sampleRate: 1,
+        minPartialAudioMs: 0,
+        partialIntervalMs: 700,
+      });
+      const events: AsrEvent[] = [];
+      provider.onEvent((event) => events.push(event));
+      await provider.start();
+      const total = 2 * 60 * 60;
+      for (let second = 0; second < total; second += 5) {
+        provider.appendAudio(Int16Array.from({ length: 5 }, (_, index) => second + index).buffer);
+        await vi.advanceTimersByTimeAsync(700);
+      }
+      await provider.flushAudio();
+
+      const stable = events.find((event) => event.type === 'stable');
+      const pieces = (stable && 'text' in stable ? stable.text : '').match(/\d+\+\d+/g) ?? [];
+      let next = 0;
+      for (const piece of pieces) {
+        const [from, length] = piece.split('+').map(Number);
+        expect(from).toBe(next);
+        next += length!;
+      }
+      expect(next).toBe(total);
+      await provider.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still returns what was said when undecoded audio passes the memory bound', async () => {
     const provider = new LocalSherpaAsrProvider({
       engine: { warm: vi.fn(async () => undefined), transcribe: vi.fn(async () => '前三十分钟') },
       sampleRate: 1,

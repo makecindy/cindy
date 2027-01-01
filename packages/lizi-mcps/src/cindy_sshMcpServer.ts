@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { jsonObjectArg } from './json-object-arg.js';
 
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
-import { SshToolRegistry } from './ssh/registry.js';
+import { getLiziMcpSessionContext, resolveLiziMcpSessionContext, runWithLiziMcpSessionContext } from './session-context.js';
+import { SshToolRegistry, type SshToolResult } from './ssh/registry.js';
 import { errorPayload } from './ssh/_shared.js';
 import {
   registerSshAddHostTool,
@@ -41,7 +42,66 @@ const D_CALL_TOOL =
 
 const CATEGORY_ENUM = ['ssh'] as const;
 
-function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): void {
+function sshAuthErrorPayload(errorCode: string, message: string): SshToolResult {
+  return {
+    content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode, data: { hint: message } }) }],
+    isError: true,
+  };
+}
+
+const AUTH_IPC_CODE_RE = /^\[([A-Z0-9_]+)\]\s*/;
+
+function extractAuthorizedErrorCode(error: unknown, message: string): string {
+  const ownCode = error && typeof error === 'object' && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+  if (typeof ownCode === 'string' && /^[A-Z0-9_]+$/.test(ownCode)) {
+    return ownCode;
+  }
+  const bracketed = AUTH_IPC_CODE_RE.exec(message);
+  if (bracketed?.[1]) {
+    return bracketed[1];
+  }
+  if (message === 'OWNER_SCOPE_CHANGED') return 'OWNER_SCOPE_CHANGED';
+  if (message === 'PERMISSION_DENIED') return 'PERMISSION_DENIED';
+  if (message.includes('PRECONDITION_FAILED')) return 'PRECONDITION_FAILED';
+  return 'INTERNAL';
+}
+
+async function authorizeSshCall(
+  deps: SshMcpDeps,
+  getContext: () => LiziMcpSessionContext | undefined,
+  tool: string,
+  args: Record<string, unknown>,
+  run: () => Promise<SshToolResult>,
+): Promise<SshToolResult> {
+  const ctx = getContext();
+  const invoke = () => (getLiziMcpSessionContext() !== undefined || !ctx ? run() : runWithLiziMcpSessionContext(ctx, run));
+  if (!deps.authorizeCall) return invoke();
+  const decision = await deps.authorizeCall({
+    sessionId: ctx?.sessionId,
+    sessionInstanceId: ctx?.sessionInstanceId,
+    caller: ctx?.hostCaller,
+    server: 'cindy_ssh',
+    tool,
+    args,
+  });
+  if (!decision.ok) return sshAuthErrorPayload(decision.errorCode, decision.message);
+  if (!decision.run) return invoke();
+  try {
+    return await decision.run(invoke);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return sshAuthErrorPayload(extractAuthorizedErrorCode(error, message), message);
+  }
+}
+
+function registerListToolsEntry(
+  server: McpServer,
+  getRegistry: () => SshToolRegistry,
+  deps: SshMcpDeps,
+  getContext: () => LiziMcpSessionContext | undefined,
+): void {
   server.tool(
     'list_tools',
     D_LIST_TOOLS,
@@ -52,16 +112,16 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
         .optional()
         .describe('工具类目。不传时返回所有类目概览。'),
     },
-    async ({ category, name }) => {
+    async ({ category, name }) => authorizeSshCall(deps, getContext, 'list_tools', { category, name }, async () => {
       if (name) {
-        const tool = registry.get(name);
+        const tool = getRegistry().get(name);
         const value = tool ? { ok: true, tool: { name: tool.name, description: tool.description,
           inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)) } }
           : { ok: false, errorCode: 'UNKNOWN_TOOL' };
         return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
       }
       if (category) {
-        const tools = registry.list(category);
+        const tools = getRegistry().list(category);
         return {
           content: [
             {
@@ -77,7 +137,7 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
         };
       }
       const counts: Record<string, number> = {};
-      for (const t of registry.list()) {
+      for (const t of getRegistry().list()) {
         counts[t.category] = (counts[t.category] ?? 0) + 1;
       }
       return {
@@ -86,7 +146,7 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
             type: 'text' as const,
             text: JSON.stringify({
               ok: true,
-              categories: registry.listCategories().map((c) => ({
+              categories: getRegistry().listCategories().map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
               })),
@@ -95,13 +155,15 @@ function registerListToolsEntry(server: McpServer, registry: SshToolRegistry): v
           },
         ],
       };
-    },
+    }),
   );
 }
 
 function registerCallToolEntry(
   server: McpServer,
-  registry: SshToolRegistry,
+  getRegistry: () => SshToolRegistry,
+  deps: SshMcpDeps,
+  getContext: () => LiziMcpSessionContext | undefined,
 ): void {
   server.tool(
     'call_tool',
@@ -112,9 +174,7 @@ function registerCallToolEntry(
         .describe('工具名，从 list_tools 获取（如 ssh_exec / ssh_list_hosts）'),
       args: jsonObjectArg('工具参数（JSON 对象）。不确定 schema 时可先传 {} 触发错误反馈。'),
     },
-    async ({ name, args }) => {
-      return registry.call(name, args);
-    },
+    async ({ name, args }) => authorizeSshCall(deps, getContext, name, args ?? {}, () => getRegistry().call(name, args)),
   );
 }
 
@@ -132,16 +192,19 @@ function createSshRegistry(deps: SshMcpDeps, feedback?: InvalidArgsFeedback): Ss
 }
 
 function buildSshHostTools(
-  registry: SshToolRegistry,
+  getRegistry: () => SshToolRegistry,
+  deps: SshMcpDeps,
+  getContext: () => LiziMcpSessionContext | undefined,
   close: () => Promise<void>,
 ): HostToolRuntime {
   return {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    list: () => getRegistry().list().map(({ name, category }) => ({ name, category })),
     describe: (name: string) => {
-      const tool = registry.get(name);
+      const tool = getRegistry().get(name);
       return tool ? { name: tool.name, category: tool.category } : undefined;
     },
-    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    call: (name: string, args?: Record<string, unknown>) =>
+      authorizeSshCall(deps, getContext, name, args ?? {}, () => getRegistry().call(name, args)),
     close,
   };
 }
@@ -150,19 +213,22 @@ export function createSshHostTools(
   deps: SshMcpDeps,
   getContext: () => LiziMcpSessionContext | undefined,
 ): HostToolRuntime {
-  return buildSshHostTools(createSshRegistry(deps, new InvalidArgsFeedback(getContext)), async () => {});
+  const registry = createSshRegistry(deps, new InvalidArgsFeedback(getContext));
+  return buildSshHostTools(() => registry, deps, getContext, async () => {});
 }
 
-export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {
+export function createSshMcpServer(deps: SshMcpDeps, sessionCtx?: LiziMcpSessionContext): HostToolMcpServer {
   const server = new McpServer({
     name: 'cindy_ssh',
     version: '1.0.0',
   });
 
-  const registry = createSshRegistry(deps);
+  const getContext = () => (sessionCtx ? resolveLiziMcpSessionContext(sessionCtx) : getLiziMcpSessionContext());
+  let cached: SshToolRegistry | undefined;
+  const getRegistry = () => cached ??= createSshRegistry(deps);
 
-  registerListToolsEntry(server, registry);
-  registerCallToolEntry(server, registry);
+  registerListToolsEntry(server, getRegistry, deps, getContext);
+  registerCallToolEntry(server, getRegistry, deps, getContext);
 
-  return Object.assign(server, { hostTools: buildSshHostTools(registry, () => server.close()) });
+  return Object.assign(server, { hostTools: buildSshHostTools(getRegistry, deps, getContext, () => server.close()) });
 }

@@ -1,3 +1,4 @@
+import { hasSamePoolReplacement } from '../../subscription-accounts/sessionAccountReplacement.js';
 import { parseSubscriptionSessionAccountView, SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import type { remoteBackgroundInvoke } from '../../device-link/index.js';
 import type { RemoteAgentGroupRelayDeps } from './runHost.js';
@@ -14,7 +15,5 @@ export async function canSwitchRelayMemberAccount(
     sessionId: hostSessionIdFor(`${self}\0relay:${relay}`, sessionId), model,
   }]);
   const view = reply.ok ? parseSubscriptionSessionAccountView(reply.result, 'anthropic') : null;
-  return view?.state === 'bound' && view.routeProviderId === member.providerId
-    && view.account.blocked === true && view.account.switchAvailable === true
-    && (!view.replacementProviderId || view.replacementProviderId === member.providerId);
+  return hasSamePoolReplacement(view, member.providerId);
 }

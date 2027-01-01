@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef } from 'react';
 import { Linking, type StyleProp, type TextStyle } from 'react-native';
 import { Text } from '@/components/AppText';
 import { useRouter } from 'expo-router';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getRemoteResource } from '@/device-link/remoteResources';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { ChatFilePathContext, MarkdownLinkActivationContext } from './chatFilePathContext';
@@ -33,7 +33,7 @@ export function MailLinkSpan({ url, children, style, SpanText }: {
 export function useOpenMailLink(url: string): () => void {
   const context = useContext(ChatFilePathContext);
   const activation = useContext(MarkdownLinkActivationContext);
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const router = useRouter();
   const busy = useRef(false);
   const current = useRef(context); current.current = context;

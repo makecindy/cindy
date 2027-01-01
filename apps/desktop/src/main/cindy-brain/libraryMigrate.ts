@@ -7,6 +7,7 @@ import { validateLibraryCandidateLocation, type LibraryBindingDeps } from './lib
 export interface LibraryMigrateDeps extends LibraryBindingDeps {
   getDiskFreeBytes?(root: string): Promise<number | null>;
   checkSqliteHealthy(absPath: string): Promise<boolean>;
+  destinationCreated?(): void;
   copySqlite(from: string, to: string): Promise<void>;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -53,9 +54,10 @@ async function collectManifest(root: string): Promise<Map<string, { bytes: numbe
   return manifest;
 }
 
-async function copyPlain(from: string, to: string): Promise<void> {
+async function copyPlain(from: string, to: string, assertCurrent?: () => void): Promise<void> {
   await fs.promises.mkdir(path.dirname(to), { recursive: true });
-  await fs.promises.copyFile(from, to);
+  assertCurrent?.();
+  await fs.promises.copyFile(from, to, fs.constants.COPYFILE_EXCL);
 }
 
 export async function migrateGhostLibrary(req: {
@@ -73,14 +75,13 @@ export async function migrateGhostLibrary(req: {
     deps,
     getDiskFreeBytes: deps.getDiskFreeBytes,
     allowInsideManagedRoot: req.allowInsideManagedRoot,
+    currentLibraryRoot: fromRoot,
   });
   if (!validation.ok) return { ok: false, phase: 'precheck', message: validation.message };
   const toRoot = path.join(candidate, ghostId);
   try {
     await fs.promises.stat(toRoot);
-    if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
-      return { ok: false, phase: 'precheck', message: '目标位置已存在同名目录;请换一个位置或先清理' };
-    }
+    return { ok: false, phase: 'precheck', message: '目标位置已存在同名目录;请换一个位置或先清理' };
   } catch {
   }
   const manifest = await collectManifest(fromRoot);
@@ -103,7 +104,13 @@ export async function migrateGhostLibrary(req: {
     }
   }
   try {
+    if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
+      deps.assertCurrent?.();
+      await fs.promises.mkdir(toRoot);
+      deps.destinationCreated?.();
+    }
     for (const [rel, info] of manifest) {
+      deps.assertCurrent?.();
       if (rel.endsWith('/')) {
         await fs.promises.mkdir(path.join(toRoot, rel), { recursive: true });
         continue;
@@ -112,9 +119,10 @@ export async function migrateGhostLibrary(req: {
       const to = path.join(toRoot, ...rel.split('/'));
       if (info.sqlite) {
         await fs.promises.mkdir(path.dirname(to), { recursive: true });
+        deps.assertCurrent?.();
         await deps.copySqlite(from, to);
       } else {
-        await copyPlain(from, to);
+        await copyPlain(from, to, deps.assertCurrent);
       }
       const stTo = await fs.promises.stat(to);
       if (stTo.size !== info.bytes) {
@@ -127,6 +135,7 @@ export async function migrateGhostLibrary(req: {
   } catch (err) {
     return { ok: false, phase: 'copying', message: `复制失败:${err instanceof Error ? err.message : String(err)}` };
   }
+  deps.assertCurrent?.();
   const binding = await req.applyBinding(candidate);
   if (!binding.ok) {
     return { ok: false, phase: 'switching', message: binding.message ?? '位置记录更新失败' };
@@ -134,6 +143,7 @@ export async function migrateGhostLibrary(req: {
   const stamp = deps.now?.() ?? Date.now();
   if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
     try {
+      deps.assertCurrent?.();
       await fs.promises.rename(fromRoot, `${fromRoot}.migrated-${stamp}`);
     } catch (err) {
       deps.log?.warn('library migrate: grace rename failed (old copy kept in place)', {

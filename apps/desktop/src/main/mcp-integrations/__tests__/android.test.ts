@@ -1,5 +1,17 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { app } from 'electron';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const tempRoot = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-android-test-'));
+});
+
+afterAll(() => rmSync(tempRoot, { recursive: true, force: true }));
 
 const { existsSyncMock, outboundFetchMock, spawnMock, execFileMock } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
@@ -38,7 +50,7 @@ vi.mock('node:net', () => {
 
 vi.mock('electron', () => ({
   app: {
-    getPath: vi.fn((name: string) => (name === 'temp' ? '/tmp' : '/Users/tester')),
+    getPath: (name: string) => (name === 'temp' ? tempRoot : '/Users/tester'),
     getAppPath: vi.fn(() => '/repo/apps/desktop'),
   },
 }));
@@ -702,6 +714,8 @@ emulator-5554 device product:sdk_gphone64_arm64 model:Pixel_8 device:emu transpo
   });
 
   it('times out stalled platform-tools downloads during adb preparation', async () => {
+    const preparationRoot = mkdtempSync(path.join(tmpdir(), 'cindy-android-preparation-'));
+    const appPathSpy = vi.spyOn(app, 'getPath').mockReturnValue(preparationRoot);
     const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     const archSpy = vi.spyOn(process, 'arch', 'get').mockReturnValue('x64');
     setAndroidPlatformToolsDownloadTimeoutForTest(1);
@@ -722,7 +736,7 @@ emulator-5554 device product:sdk_gphone64_arm64 model:Pixel_8 device:emu transpo
         platform: 'linux-x64',
         source: 'prepared',
       });
-      expect(slashPath(result.path)).toBe('/Users/tester/android-platform-tools/linux-x64/platform-tools/adb');
+      expect(result.path).toBe(path.join(preparationRoot, 'android-platform-tools', 'linux-x64', 'platform-tools', 'adb'));
       expect(result.error).toContain('Android platform-tools download timed out after 1ms');
       expect(outboundFetchMock).toHaveBeenCalledWith(
         'https://dl.google.com/android/repository/platform-tools-latest-linux.zip',
@@ -731,6 +745,8 @@ emulator-5554 device product:sdk_gphone64_arm64 model:Pixel_8 device:emu transpo
     } finally {
       platformSpy.mockRestore();
       archSpy.mockRestore();
+      appPathSpy.mockRestore();
+      rmSync(preparationRoot, { recursive: true, force: true });
     }
   });
 

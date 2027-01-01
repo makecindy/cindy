@@ -14,6 +14,7 @@ import {
   type TextModelClient,
   type VoiceInputErrorCode,
 } from '@cindy/voice-input-core';
+import { insertVoiceTranscriptDraftWithRange } from '@/session/voiceDraftText';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import type { MobileVoiceCredentialSyncDictionaryEntry as MobileVoiceDictionaryEntry } from '@cindy/maker-shared/device-link-contract';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
@@ -48,6 +49,12 @@ export function mobileVoiceRealtimeAudioUnavailableError(): string {
 export function isMobileVoiceRateLimited(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'RATE_LIMITED' && error.status === 429;
 }
+export function isMobileVoiceAsrRateLimitOrConcurrencyError(error: unknown): boolean {
+  if (isMobileVoiceRateLimited(error)) return true;
+  if (error instanceof ApiError) return false;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /(?:\bhttp(?:\/\d(?:\.\d)?)?\s+429\b|\b(?:status|response)(?:\s+code)?[^0-9]{0,24}429\b|\bcode\s*[:=]?\s*429\b|\berror\s*[:=]?\s*429\b|too many requests|rate.?limit|concurrency|concurrent)/i.test(message);
+}
 export function mobileVoiceRateLimitMessage(error: unknown): string | undefined {
   return isMobileVoiceRateLimited(error) ? i18n.t('composer.voice.rateLimited') : undefined;
 }
@@ -80,18 +87,22 @@ export interface MobileVoiceSelection {
   end: number;
 }
 
-export function insertVoiceTranscriptDraftWithRange(
+export function resolveVoiceDraftAtFinish(
+  snapshot: { initialDraft: string; initialSelection: MobileVoiceSelection },
   current: string,
-  transcript: string,
-  selection: MobileVoiceSelection,
-): { draft: string; insertion: MobileVoiceDraftInsertion | null } {
-  const text = transcript.trim();
-  if (!text) return { draft: current, insertion: null };
-  const start = Math.max(0, Math.min(current.length, selection.start));
-  const end = Math.max(start, Math.min(current.length, selection.end));
+  action: { type: 'send' | 'edit' | 'restore'; text: string },
+  contextChanged: boolean,
+) {
+  const changed = contextChanged || current !== snapshot.initialDraft;
+  const selection = changed ? { start: current.length, end: current.length } : snapshot.initialSelection;
+  const merged = changed && current.trim()
+    ? appendVoiceTranscriptDraftWithRange(current, action.text)
+    : insertVoiceTranscriptDraftWithRange(current, action.text, selection);
   return {
-    draft: current.slice(0, start) + text + current.slice(end),
-    insertion: { start, end: start + text.length, text },
+    ...merged,
+    selection,
+    replacement: merged.insertion ? merged.draft.slice(selection.start, merged.insertion.end) : '',
+    shouldSend: action.type === 'send' && !changed && Boolean(merged.draft.trim()),
   };
 }
 

@@ -25,6 +25,7 @@ export function onHostSettingsChanged(listener: () => void): () => void {
 export interface HostSettingsCaller {
   id: string;
   assertCurrent: () => void;
+  readDesktopModel?: (domain: 'subagentModel' | 'auxiliaryModel') => ReturnType<typeof import('./additionalModels.js').readModelSettings>;
 }
 interface Application {
   models?: {
@@ -57,7 +58,9 @@ export async function getHostSettings(caller: HostSettingsCaller, domain: HostSe
   const owner = currentSettingsOwner();
   if (!owner) throw new HostSettingsError('OWNER_CHANGED');
   const assertCurrent = () => { assertSettingsOwner(owner); caller.assertCurrent(); };
-  const snapshot = await inspectDomain(domain, workspaceId);
+  const snapshot = caller.readDesktopModel && (domain === 'subagentModel' || domain === 'auxiliaryModel')
+    ? await caller.readDesktopModel(domain)
+    : await inspectDomain(domain, workspaceId);
   assertCurrent();
   if (snapshot.status !== 'ready') return snapshot;
   const value = domain === 'telegramPersona' ? { ...snapshot.value, soul: '' } : snapshot.value;

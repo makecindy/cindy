@@ -1,4 +1,5 @@
-export type SubagentProvider = 'claude-code' | 'codex' | 'pi' | 'acp';
+export const SUBAGENT_PROVIDERS = ['claude-code', 'codex', 'pi', 'acp'] as const;
+export type SubagentProvider = (typeof SUBAGENT_PROVIDERS)[number];
 
 export type SubagentRunStatus = 'running' | 'completed' | 'failed' | 'stopped';
 
@@ -99,6 +100,7 @@ export interface SubagentTranscriptEntry {
   toolCallId?: string;
   toolPhase?: SubagentToolPhase;
   toolInputJson?: string;
+  mcpInvocationId?: string;
   isError?: boolean;
   controlAction?: SubagentControlAction;
   systemEvent?: { kind: string; params?: Record<string, string> };

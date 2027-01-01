@@ -26,6 +26,7 @@ import { usePrStatuses } from '@/contexts/PrRefsContext';
 import { prStatusColor, PR_STATUS_ICON, prFailureCopyKey } from '../gitContextPrVisuals';
 import { formatSidebarFutureTime } from '../lib/formatSidebarTime';
 import { useAutomationScheduleSessionInfo } from '../hooks/useAutomationScheduleSessionIndex';
+import type { UnmergedMarker } from './sessionUnmergedStore';
 
 const META_TOOLTIP_DELAY_MS = 450;
 
@@ -45,6 +46,7 @@ export interface SessionTooltipMeta {
   sourceLabel?: string;
   hasAutomation?: boolean;
   followerNames?: readonly string[];
+  unmerged?: UnmergedMarker | null;
 }
 
 export interface SessionTooltipProps {
@@ -55,6 +57,7 @@ export interface SessionTooltipProps {
   isAutomationSession?: boolean;
   meta?: SessionTooltipMeta;
   controlledOpen?: boolean;
+  suppressContent?: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }
@@ -66,13 +69,15 @@ export function SessionTooltip({
   hoverText,
   isAutomationSession,
   meta,
-  controlledOpen,
+  controlledOpen: requestedOpen,
+  suppressContent = false,
   onOpenChange,
   children,
 }: SessionTooltipProps) {
+  const controlledOpen = suppressContent ? false : requestedOpen;
   if (hoverText) {
     return (
-      <SourceTooltip sourceLabel={hoverText} controlledOpen={controlledOpen} onOpenChange={onOpenChange}>
+      <SourceTooltip sourceLabel={hoverText} controlledOpen={controlledOpen} suppressContent={suppressContent} onOpenChange={onOpenChange}>
         {children}
       </SourceTooltip>
     );
@@ -104,9 +109,10 @@ export function SessionTooltip({
   }
   if (sourceLabel) {
     return (
-      <SourceTooltip
+        <SourceTooltip
         sourceLabel={sourceLabel}
         controlledOpen={controlledOpen}
+          suppressContent={suppressContent}
         onOpenChange={onOpenChange}
       >
         {children}
@@ -115,7 +121,7 @@ export function SessionTooltip({
   }
   if (meta) {
     return (
-      <MetaTooltip meta={meta} controlledOpen={controlledOpen} onOpenChange={onOpenChange}>
+      <MetaTooltip meta={meta} controlledOpen={controlledOpen} suppressContent={suppressContent} onOpenChange={onOpenChange}>
         {children}
       </MetaTooltip>
     );
@@ -264,11 +270,13 @@ function AutomationTooltip({
 function MetaTooltip({
   meta,
   controlledOpen,
+  suppressContent,
   onOpenChange,
   children,
 }: {
   meta: SessionTooltipMeta;
   controlledOpen?: boolean;
+  suppressContent: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
@@ -284,7 +292,7 @@ function MetaTooltip({
     return () => clearTimeout(timer);
   }, [controlledOpen]);
 
-  const open = controlledOpen === undefined ? undefined : delayedOpen;
+  const open = controlledOpen === undefined ? undefined : controlledOpen && delayedOpen;
 
   return (
     <Tooltip.Provider delayDuration={META_TOOLTIP_DELAY_MS} skipDelayDuration={150}>
@@ -304,9 +312,11 @@ function MetaTooltip({
         >
           {children}
         </Tooltip.Trigger>
-        <Tooltip.Content side="right" sideOffset={8} className={CONTENT_SURFACE_CLASS}>
-          <SessionMetaTooltipBody meta={meta} />
-        </Tooltip.Content>
+        {!suppressContent && (
+          <Tooltip.Content side="right" sideOffset={8} className={CONTENT_SURFACE_CLASS}>
+            <SessionMetaTooltipBody meta={meta} />
+          </Tooltip.Content>
+        )}
       </Tooltip.Root>
     </Tooltip.Provider>
   );
@@ -373,7 +383,7 @@ function SessionMetaTooltipBody({
   subtle?: boolean;
 }) {
   const { t } = useTranslation();
-  const { session, sourceLabel, hasAutomation, followerNames } = meta;
+  const { session, sourceLabel, hasAutomation, followerNames, unmerged } = meta;
   const vendor = engineIconKindOf(session.agentKind);
   const agentDeviceId =
     session.agentDeviceId && !session.remoteHostId ? session.agentDeviceId : null;
@@ -431,6 +441,9 @@ function SessionMetaTooltipBody({
   if (followerNames && followerNames.length > 0) {
     segments.push(<span key="teammates">{followerNames.join(', ')}</span>);
   }
+  if (unmerged) {
+    segments.push(<span key="unmerged">{t(`ccAgent.sidebar.unmergedChanges.${unmerged}`)}</span>);
+  }
 
   return (
     <div
@@ -452,11 +465,13 @@ function SessionMetaTooltipBody({
 function SourceTooltip({
   sourceLabel,
   controlledOpen,
+  suppressContent,
   onOpenChange,
   children,
 }: {
   sourceLabel: string;
   controlledOpen?: boolean;
+  suppressContent: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
@@ -486,7 +501,7 @@ function SourceTooltip({
         >
           {children}
         </Tooltip.Trigger>
-        {contentMounted || isOpen ? (
+        {!suppressContent && (contentMounted || isOpen) ? (
           <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
             {sourceLabel}
           </Tooltip.Content>

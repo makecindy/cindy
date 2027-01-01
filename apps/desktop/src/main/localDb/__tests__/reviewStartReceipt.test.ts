@@ -44,10 +44,16 @@ describe.skipIf(!vecLibrary)('review startup on a shared database', () => {
 
   function open(filePath: string) {
     const connection = createBetterSqliteDatabase(filePath);
-    connection.pragma('foreign_keys = ON');
-    connection.loadExtension(path.join(desktop, 'native/sqlite-vec', process.platform + '-' + process.arch,
-      vecLibrary!));
-    return connection;
+    let ok = false;
+    try {
+      connection.pragma('foreign_keys = ON');
+      connection.loadExtension(path.join(desktop, 'native/sqlite-vec', process.platform + '-' + process.arch,
+        vecLibrary!));
+      ok = true;
+      return connection;
+    } finally {
+      if (!ok) connection.close();
+    }
   }
   function start(connection: typeof db, dir: string, readOnly = false) {
     return runSchemaStartupPolicy({
@@ -243,6 +249,28 @@ describe.skipIf(!vecLibrary)('review startup on a shared database', () => {
     db.exec("UPDATE sessions SET cleared_at=101 WHERE id='source'");
     expect(await receiptTx(client, { ...key, action: 'read' })).toBeNull();
     expect(await releaseReviewSourceLease(client, lease)).toBe(true);
+  });
+
+  it('keeps the source list count exact when a review lease is reserved, released or interrupted', async () => {
+    await start(db, resources);
+    const counts = () => db.prepare(`SELECT list_message_count AS cached,
+      (SELECT count(*) FROM messages WHERE session_id = 'source') AS actual FROM sessions WHERE id = 'source'`).get();
+    const settle = () => db.exec("UPDATE sessions SET list_message_count = (SELECT count(*) FROM messages WHERE session_id = 'source') WHERE id = 'source'");
+    settle();
+    const recovered = await receiptTx(client, reserve);
+    expect(counts()).toEqual({ cached: 1, actual: 1 });
+    const transition = { ...key, action: 'transition' as const, token: recovered!.originalToken };
+    expect(await receiptTx(client, { ...transition, revision: 0, command: { step: 'recover', completedAt: 110 } }))
+      .toMatchObject({ phase: 'interrupted', holderToken: recovered!.originalToken });
+    expect(await receiptTx(client, { ...transition, revision: 1, command: { step: 'release' } })).toMatchObject({ holderToken: null });
+    expect(counts()).toEqual({ cached: null, actual: 0 });
+
+    settle();
+    const interrupted = await receiptTx(client, { ...reserve, operationId: 'next', childId: 'next-child', messageId: 'next-lease' });
+    expect(counts()).toEqual({ cached: 1, actual: 1 });
+    expect(await receiptTx(client, { ...key, operationId: 'next', action: 'transition', token: interrupted!.originalToken,
+      revision: 0, command: { step: 'interrupt', completedAt: 120 } })).toMatchObject({ phase: 'failed', holderToken: null });
+    expect(counts()).toEqual({ cached: null, actual: 0 });
   });
 
   it('abandons only a still-reserved operation and releases its exact token', async () => {

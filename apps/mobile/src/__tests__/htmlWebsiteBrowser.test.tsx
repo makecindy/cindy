@@ -4,17 +4,20 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HtmlWebsiteBrowser } from '@/session/HtmlWebsiteBrowser';
 
-const state = vi.hoisted(() => ({ chrome: {} as any, web: null as any, inject: vi.fn(), back: vi.fn(), reload: vi.fn(), alert: vi.fn() }));
+const state = vi.hoisted(() => ({ chrome: {} as any, web: null as any, inject: vi.fn(), back: vi.fn(), forward: vi.fn(), reload: vi.fn(), alert: vi.fn() }));
 vi.mock('react-native', () => ({
   View: ({ children }: any) => children, ActivityIndicator: () => null,
   Platform: { OS: 'ios' }, Alert: { alert: state.alert }, Share: { share: vi.fn(async () => {}) },
   StyleSheet: { create: (value: unknown) => value, absoluteFill: {} },
 }));
 vi.mock('react-native-webview', async () => {
-  const { forwardRef, useImperativeHandle } = await import('react');
+  const { forwardRef, useImperativeHandle, useLayoutEffect } = await import('react');
   return { WebView: forwardRef((props: any, ref) => {
-    state.web = props;
-    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, goBack: state.back, reload: state.reload }));
+    useLayoutEffect(() => {
+      state.web = props;
+      return () => { state.web = null; };
+    }, [props]);
+    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, goBack: state.back, goForward: state.forward, reload: state.reload }));
     return null;
   }) };
 });
@@ -31,7 +34,7 @@ function mount(snapshotClosed: Promise<void>) {
   root = createRoot(document.createElement('div'));
   act(() => root!.render(createElement(HtmlWebsiteBrowser, {
     visit: { url: 'https://example.com/', snapshotClosed }, insets: { top: 110, bottom: 82, left: 0, right: 0 },
-    chrome: { top: 62, bottom: 34, left: 12, right: 12, onClose() {} }, onReturn,
+    chrome: { top: 62, bottom: 34, left: 12, right: 150, bottomRight: 12, onClose() {} }, onReturn,
   })));
 }
 afterEach(() => { act(() => root?.unmount()); root = undefined; state.web = null; vi.clearAllMocks(); });
@@ -52,6 +55,8 @@ it('edits the current website and preserves native back/reload semantics', async
   act(() => state.web.onNavigationStateChange({ url: 'https://example.com/next', canGoBack: true, loading: false }));
   expect(state.chrome.address).toBe('https://example.com/next');
   expect(state.chrome.website).toBe(true);
+  expect(state.chrome.right).toBe(150);
+  expect(state.chrome.bottomRight).toBe(12);
   state.chrome.onBack(); expect(state.back).toHaveBeenCalledOnce();
   state.chrome.onReload(); expect(state.reload).toHaveBeenCalledOnce();
   expect(state.chrome.onNavigate('javascript:alert(1)')).toBe(false);
@@ -100,4 +105,72 @@ it('hides each renderer over the themed backing until its first document loads',
   expect(hidden()).toBe(true);
   act(() => state.web.onLoadEnd());
   expect(hidden()).toBe(false);
+});
+
+it.each([true, false])('drops the lost website before manual reload (didCrash=%s)', async didCrash => {
+  mount(Promise.resolve()); await act(async () => {});
+  const old = state.web;
+  act(() => old.onRenderProcessGone({ nativeEvent: { didCrash } }));
+  expect(state.web).toBeNull();
+  expect(state.chrome.loading).toBe(false);
+  act(() => state.chrome.onReload());
+  expect(state.web.source.uri).toBe('https://example.com/');
+  expect(state.reload).not.toHaveBeenCalled();
+  act(() => {
+    old.onRenderProcessGone();
+    old.onNavigationStateChange({ url: 'https://example.org/' });
+    old.onLoadEnd();
+  });
+  expect(state.chrome.address).toBe('https://example.com/');
+  expect(hidden()).toBe(true);
+});
+
+it('preserves native history while reloading the current address from the address bar', async () => {
+  mount(Promise.resolve()); await act(async () => {});
+  const url = 'https://example.com/middle';
+  act(() => state.web.onNavigationStateChange({ url, canGoBack: true, canGoForward: true, loading: false }));
+  act(() => { expect(state.chrome.onNavigate(url)).toBe(true); });
+  expect(state.reload).toHaveBeenCalledOnce();
+  expect(state.chrome.address).toBe(url);
+  expect(state.chrome.loading).toBe(true);
+  state.chrome.onBack();
+  expect(state.back).toHaveBeenCalledOnce();
+  expect(onReturn).not.toHaveBeenCalled();
+  expect(state.chrome.canGoForward).toBe(true);
+  state.chrome.onForward();
+  expect(state.forward).toHaveBeenCalledOnce();
+  act(() => state.web.onNavigationStateChange({ url, canGoBack: true, canGoForward: false, loading: false }));
+  expect(state.chrome.loading).toBe(false);
+  expect(state.chrome.canGoForward).toBe(false);
+});
+
+it('still returns to the caller when the first page is reloaded without native history', async () => {
+  mount(Promise.resolve()); await act(async () => {});
+  const url = 'https://example.com/';
+  act(() => state.web.onNavigationStateChange({ url, canGoBack: false, canGoForward: false, loading: false }));
+  act(() => { expect(state.chrome.onNavigate('example.com')).toBe(true); });
+  state.chrome.onBack();
+  expect(onReturn).toHaveBeenCalledOnce();
+  expect(state.back).not.toHaveBeenCalled();
+  expect(state.chrome.canGoForward).toBe(false);
+});
+
+it('keeps a rejected handoff visible after the user enters another website, and still returns to the file', async () => {
+  let reject!: (err: Error) => void;
+  mount(new Promise<void>((_, fail) => { reject = fail; }));
+  await act(async () => reject(new Error('stop failed')));
+  expect(state.chrome.loading).toBe(false);
+  act(() => { state.chrome.onNavigate('elsewhere.example/next'); });
+  expect(state.chrome.loading).toBe(false);
+  expect(state.web).toBeNull();
+  state.chrome.onBack();
+  expect(onReturn).toHaveBeenCalledOnce();
+});
+
+it('allows a new address after the Android renderer is lost', async () => {
+  mount(Promise.resolve()); await act(async () => {});
+  act(() => state.web.onRenderProcessGone({ nativeEvent: { didCrash: false } }));
+  expect(state.web).toBeNull();
+  act(() => { expect(state.chrome.onNavigate('elsewhere.example/recovered')).toBe(true); });
+  expect(state.web.source.uri).toBe('https://elsewhere.example/recovered');
 });

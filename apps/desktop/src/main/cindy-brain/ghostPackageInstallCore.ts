@@ -8,7 +8,7 @@ type ManagerInstallOptions = NonNullable<Parameters<GhostManager['install']>[1]>
 
 export type GhostPackageInstallOptions = Pick<ManagerInstallOptions,
   'trustOverride' | 'installOrigin' | 'registrySource' | 'pluginId' |
-  'reclaimLegacyBareInstance' | 'manifestSource' | 'beforePackagePlacement' | 'notify'> & {
+  'marketRouteChange' | 'reclaimLegacyBareInstance' | 'manifestSource' | 'assertMutationCurrent' | 'beforePackagePlacement' | 'notify'> & {
   ghostId: string;
   expectedPackageSha256: string;
   consent: { decision: GhostInstallConsentDecision; manifest: GhostManifest };
@@ -26,6 +26,7 @@ export function installApprovedGhostPackage(
   },
 ): Promise<InstalledGhost> {
   return withGhostInstallLock(options.ghostId, async () => {
+    options.assertMutationCurrent?.();
     const installedBefore = findInstalledGhostForDeliveryTarget(manager.list(), {
       ghostId: options.ghostId, namespace: options.namespace,
     });
@@ -42,7 +43,9 @@ export function installApprovedGhostPackage(
       ...(options.registrySource ? { registrySource: options.registrySource } : {}),
       ...(options.pluginId ? { pluginId: options.pluginId } : {}),
       ...(options.reclaimLegacyBareInstance ? { reclaimLegacyBareInstance: true } : {}),
+      ...(options.marketRouteChange ? { marketRouteChange: options.marketRouteChange } : {}),
       ...(options.notify === false ? { notify: false } : {}),
+      ...(options.assertMutationCurrent ? { assertMutationCurrent: options.assertMutationCurrent } : {}),
       ...(options.beforePackagePlacement ? { beforePackagePlacement: options.beforePackagePlacement } : {}),
     });
     if ('rejection' in result) return ports.reject(result.rejection);

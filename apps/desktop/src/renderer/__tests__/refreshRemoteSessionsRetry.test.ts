@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 
 vi.mock('@/lib/logger', () => ({
@@ -1708,4 +1709,179 @@ it('publishes ordinary tasks before legacy teammate discovery finishes', async (
   pending.resolve({ ok: true, sessions: [], hasMore: false });
   await expect(refresh).resolves.toBe('ok');
   expect(earlyIds).toContain('ready');
+});
+
+describe('steady peer upstream disconnect stops inner burst retries', () => {
+  it.each(['CINDY_UPSTREAM_DISCONNECTED', 'REMOTE_DAEMON_STOPPED'] as const)(
+    'attempts %s once in sessions refresh without sleeping while preserving isTransientRemoteError',
+    async (marker) => {
+      const device = did();
+      const sleep = vi.fn(noSleep);
+      invoke.mockRejectedValue(
+        new Error(`Error invoking remote method 'device-link:invoke': Error: ${marker}`),
+      );
+
+      expect(isTransientRemoteError(marker)).toBe(true);
+      await expect(refreshRemoteDeviceSessions(device, 'Mac B', { sleep })).resolves.toBe('gave-up');
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(sleep).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['CINDY_APP_UPGRADING', 'CINDY_UPSTREAM_SUPERSEDED', 'CINDY_DAEMON_UPGRADING'] as const)(
+    'keeps transient inner retries for short peer restart marker %s',
+    async (marker) => {
+      const device = did();
+      const sleep = vi.fn(noSleep);
+      invoke
+        .mockRejectedValueOnce(new Error(`Error invoking remote method 'device-link:invoke': Error: ${marker}`))
+        .mockRejectedValueOnce(new Error(marker))
+        .mockResolvedValueOnce([session('after-upgrade')]);
+
+      await expect(refreshRemoteDeviceSessions(device, 'Mac B', { sleep })).resolves.toBe('ok');
+      expect(invoke).toHaveBeenCalledTimes(3);
+      expect(sleep).toHaveBeenCalledTimes(2);
+      expect(remoteProjectsStore.getDeviceSessions(device).map((s) => s.id)).toEqual(['after-upgrade']);
+    },
+  );
+
+  it.each([
+    { scope: 'schedule', marker: 'CINDY_UPSTREAM_DISCONNECTED', failingChannel: 'maker:schedule:list-sidebar-index-runs' },
+    { scope: 'schedule', marker: 'REMOTE_DAEMON_STOPPED', failingChannel: 'maker:schedule:list-sidebar-index-runs' },
+    { scope: 'both', marker: 'CINDY_UPSTREAM_DISCONNECTED', failingChannel: 'maker:schedule:list-sidebar-index-runs' },
+    { scope: 'both', marker: 'CINDY_UPSTREAM_DISCONNECTED', failingChannel: 'maker:schedule:list' },
+    { scope: 'schedule', marker: 'CINDY_UPSTREAM_DISCONNECTED', failingChannel: 'maker:schedule:list' },
+  ] as const)(
+    'short-circuits schedule fan-out and inner retries for $marker on $failingChannel ($scope)',
+    async ({ scope, marker, failingChannel }) => {
+      const device = did();
+      const sleep = vi.fn(noSleep);
+      invoke.mockImplementation(async (_peer, channel) => {
+        if (channel === failingChannel) {
+          throw new Error(`Error invoking remote method 'device-link:invoke': Error: ${marker}`);
+        }
+        if (channel === 'local-db:sessions:list') return [session('s-sched')];
+        return { runs: [] };
+      });
+
+      await expect(refreshRemoteDeviceSessions(device, 'Mac B', { scope, sleep })).resolves.toBe('gave-up');
+      expect(sleep).not.toHaveBeenCalled();
+      const expectedChannels: string[] = scope === 'both' ? ['local-db:sessions:list'] : [];
+      expectedChannels.push('maker:schedule:list-sidebar-index-runs');
+      if (failingChannel === 'maker:schedule:list') expectedChannels.push('maker:schedule:list');
+      expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(expectedChannels);
+    },
+  );
+
+  it('fails fast on CINDY_UPSTREAM_DISCONNECTED in readAndSyncRemoteScheduleIndex while keeping CINDY_APP_UPGRADING retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      invoke.mockRejectedValue(
+        new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_UPSTREAM_DISCONNECTED"),
+      );
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('CINDY_UPSTREAM_DISCONNECTED');
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      invoke.mockReset();
+      invoke
+        .mockRejectedValueOnce(new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_APP_UPGRADING"))
+        .mockResolvedValueOnce({ runs: [] });
+      const upgrading = readAndSyncRemoteScheduleIndex(device);
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(upgrading).resolves.toMatchObject({ status: 'ok' });
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves the schedule-index upstream fence when bindings overwrite it after recovery', async () => {
+    const { clearPeerUpstreamDisconnected, isPeerUpstreamDisconnected } = await import(
+      '@/features/device-link/remoteChannelBackoff'
+    );
+    const device = did();
+    const sleep = vi.fn(noSleep);
+    invoke.mockImplementation(async (_peer, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        clearPeerUpstreamDisconnected(device);
+        throw new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_APP_UPGRADING");
+      }
+      if (channel === 'maker:schedule:list') {
+        throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported');
+      }
+      return [];
+    });
+
+    await expect(
+      refreshRemoteDeviceSessions(device, 'Mac B', { scope: 'schedule', maxAttempts: 1, sleep }),
+    ).resolves.toBe('gave-up');
+    expect(isPeerUpstreamDisconnected(device)).toBe(false);
+  });
+});
+
+describe('peer listed online but not reachable', () => {
+  const NOT_REACHED =
+    "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_NOT_CONNECTED] peer is listed online but could not be reached yet";
+
+  it.each(['sessions', 'schedule'] as const)('reads %s once and leaves the next try to the recovery loop', async (scope) => {
+    const device = did();
+    const sleep = vi.fn(noSleep);
+    invoke.mockRejectedValue(new Error(NOT_REACHED));
+
+    expect(isTransientRemoteError(NOT_REACHED)).toBe(true);
+    await expect(refreshRemoteDeviceSessions(device, 'Mac B', { scope, sleep })).resolves.toBe('gave-up');
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('keeps the retries of a read the user is waiting for', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      invoke.mockRejectedValueOnce(new Error(NOT_REACHED)).mockResolvedValueOnce({ runs: [] });
+      const outcome = readAndSyncRemoteScheduleIndex(device).then((value) => value.status, String);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await outcome).toBe('ok');
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps those retries when the read joins a background refresh already in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      invoke
+        .mockRejectedValueOnce(new Error(NOT_REACHED))
+        .mockRejectedValueOnce(new Error(NOT_REACHED))
+        .mockResolvedValue({ runs: [] });
+      const background = refreshRemoteDeviceSessions(device, 'Mac B', { scope: 'schedule', background: true });
+      const outcome = readAndSyncRemoteScheduleIndex(device).then((value) => value.status, String);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await outcome).toBe('ok');
+      expect(await background).toBe('ok');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not mistake another error that quotes the same text', async () => {
+    const device = did();
+    const sleep = vi.fn(noSleep);
+    invoke.mockRejectedValue(new Error(NOT_REACHED.replace('DEVICE_LINK_NOT_CONNECTED', 'DEVICE_LINK_BUSY')));
+
+    await expect(refreshRemoteDeviceSessions(device, 'Mac B', { scope: 'sessions', sleep })).resolves.toBe('gave-up');
+    expect(invoke.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('keeps retrying a shared task peer, which has no recovery loop of its own', async () => {
+    const peer = sharedTaskHostPeer('11111111-1111-4111-8111-111111111111', 'shared-host');
+    const sleep = vi.fn(noSleep);
+    invoke.mockRejectedValue(new Error(NOT_REACHED));
+
+    await expect(refreshRemoteDeviceSessions(peer, 'Shared', { scope: 'sessions', sleep })).resolves.toBe('gave-up');
+    expect(invoke.mock.calls.length).toBeGreaterThan(1);
+  });
 });

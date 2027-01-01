@@ -64,7 +64,8 @@ it.each(['catalog', 'harness-read', 'native-preview', 'valid-harness', 'valid-mo
         const mutationDeps = {
           applyRuntimeSetModelChange, maker, internalOptions: options, sessionId: 'route-child', model,
           effectiveProviderId: providerId, assertRuntimeOwnerCurrent: vi.fn(), assertSharedTaskCurrent: { admit: vi.fn() },
-          piConfigurationRefresh: false, canTransferThread: false, atomicSelection: { effort: null, fastMode: false },
+          piConfigurationRefresh: false, canTransferThread: false, codexReselection: undefined, deferForAccountHandoff: false,
+          atomicSelection: { effort: null, fastMode: false },
           rebuildLiveOrcaWorker: false, runtimeAgentKind: 'pi', runtimeRouteChanged: true,
           configuredCredentialSelection: false, deferredSelection: undefined,
           isSessionInTurn: () => false, registerPendingCredentialSwitchForSession: vi.fn(),
@@ -109,6 +110,7 @@ it.each([true, false])('refreshes after the final deferred-route read (revoked=%
   let prepared = false;
   const accept = vi.fn(() => 2);
   const deps = {
+    stageExplicitAgentSelection: false,
     sessionId: 'route-child', model: 'next', effectiveProviderId: 'provider', routeExplicit: true, atomicSelection: undefined, currentEffort: null,
     internalOptions: { source: 'agent', beforeMutation: async () => {
       if (prepared && revoked) throw new GroupToolAuthorizationError();

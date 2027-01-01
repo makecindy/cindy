@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 
 import { messages, sessions } from '../../schema';
 import * as trustedRenderer from '../../../security/trustedAppRenderer.js';
+import * as previews from '../../../../shared/markdownPreviewText.js';
+import { readRecentMainLoopOperations } from '../../../diagnostics/eventLoopLagMonitorCore.js';
 import type { SessionRouteLock } from '../../sessionRouteLock';
 
 type SessionRouteLockMock = SessionRouteLock &
@@ -161,6 +163,7 @@ function createDb(): void {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER
@@ -316,17 +319,33 @@ describe('local-db:sessions:restore-if-archived', () => {
     await expect(canRecycle).resolves.toBe(false);
   });
 
-  it('restores when archived status and the full project identity still match', async () => {
-    h.sqlite!.prepare("UPDATE sessions SET agent_kind = 'cc', sdk_session_id = 'native-history' WHERE id = 'target'").run();
-    const updated = (await restore()) as { id: string; status: string };
+  it.each([
+    { agentKind: 'cc', providerId: null },
+    { agentKind: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
+  ])('restores when archived status and the full project identity still match ($agentKind)', async ({ agentKind, providerId }) => {
+    h.sqlite!.prepare("UPDATE sessions SET agent_kind = ?, sdk_session_id = 'native-history', provider_id = ?, last_turn_inbox_policy = 'silent' WHERE id = 'target'")
+      .run(agentKind, providerId);
+    const updated = (await restore()) as {
+      id: string;
+      status: string;
+      agentKind: string;
+      sdkSessionId: string;
+      providerId: string | null;
+    };
 
-    expect(updated).toMatchObject({ id: 'target', status: 'active' });
+    expect(updated).toMatchObject({
+      id: 'target',
+      status: 'active',
+      agentKind,
+      sdkSessionId: 'native-history',
+      providerId,
+    });
     expect(readStatus()).toBe('active');
-    expect(h.sqlite!.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'target'").get())
-      .toEqual({ sdk_session_id: 'native-history' });
+    expect(h.sqlite!.prepare("SELECT sdk_session_id, provider_id, last_turn_inbox_policy FROM sessions WHERE id = 'target'").get())
+      .toEqual({ sdk_session_id: 'native-history', provider_id: providerId, last_turn_inbox_policy: null });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'target',
-      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
     });
   });
 
@@ -494,6 +513,191 @@ describe('bounded reconciliation read', () => {
     await expect(batch({}, ['target'])).rejects.toThrow();
     await expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, Array.from({ length: 33 }, () => 'target')))).rejects.toThrow('INVALID_PARAMS');
+  });
+});
+
+describe('large session list recovery', () => {
+  it('lets pending callbacks run while formatting cold previews after the list query', async () => {
+    const insert = h.sqlite!.prepare(`INSERT INTO sessions
+      (id, status, source, created_at, updated_at, list_preview, list_preview_role, list_message_count, im_channel)
+      VALUES (?, ?, 'desktop', 1, ?, ?, 'assistant', 1, '')`);
+    for (let i = 0; i < 1037; i++) {
+      insert.run(`restore-${i}`, i < 1000 ? 'active' : 'archived', i + 2,
+        `**Task ${i}**\n\n| File | Status |\n| --- | --- |\n` + '| src/main.ts | **Ready** |\n'.repeat(15));
+    }
+    const list = h.handlers.get('local-db:sessions:list')!;
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let atCallback = 0;
+    let operations: string[] = [];
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 1) setImmediate(() => {
+        atCallback = formatted;
+        operations = readRecentMainLoopOperations();
+      });
+      return render(text, options);
+    });
+    try {
+      const active = await list({}, 1000, 'active') as Array<{ preview: string }>;
+      expect(active).toHaveLength(1000);
+      expect(active[0].preview).toContain('Task 999');
+      expect(active[999].preview).toContain('Task 0');
+      expect(formatted).toBe(1000);
+      expect(atCallback).toBeGreaterThan(0);
+      expect(atCallback).toBeLessThan(formatted);
+      expect(operations).toContain('sessions:list:preview');
+      expect(await list({}, 1000, 'archived')).toHaveLength(38);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['refresh', 'shared', 'cached', 'page'])('keeps a mute written during preview preparation (%s)', async mode => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const insert = h.sqlite!.prepare(`INSERT INTO sessions
+      (id, created_at, updated_at, list_preview, list_preview_role, list_message_count, im_channel)
+      VALUES (?, 1, ?, ?, 'assistant', 1, '')`);
+    for (let i = 0; i < 200; i++) insert.run(`task-${i}`, i, `**${mode} ${i}**`);
+    const channel = 'local-db:sessions:list';
+    const list = h.handlers.get(channel)!;
+    const update = h.handlers.get('local-db:sessions:update')!;
+    type Row = { id: string; notificationsMuted: boolean };
+    const read = async (): Promise<Row[]> => {
+      if (mode !== 'page') return await list({}, 200, 'active', { fresh: mode === 'refresh' }) as Row[];
+      const result = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () =>
+        list({}, 200, 'active', { taskPage: true })) as { sessions: Row[] };
+      return result.sessions;
+    };
+    const mute = async () => {
+      await update({}, 'task-100', { notificationsMuted: true });
+      return read();
+    };
+    let afterWrite: Promise<Row[]> | undefined;
+    const scheduleWrite = () => setImmediate(() => { afterWrite = mute(); });
+    if (mode === 'cached') {
+      await read();
+      scheduleWrite();
+    }
+    const render = previews.markdownPreviewText;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementationOnce((text, options) => {
+      if (mode !== 'cached') scheduleWrite();
+      return render(text, options);
+    });
+    try {
+      const initial = await read();
+      expect(afterWrite).toBeDefined();
+      const next = await afterWrite!;
+      expect([initial, next].map(rows => rows.find(row => row.id === 'task-100')?.notificationsMuted))
+        .toEqual([true, true]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('rejects a stale owner during cold preview backfill on a remote page', async () => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    h.captureOwner = true;
+    const insert = h.sqlite!.prepare("INSERT INTO sessions (id, created_at, updated_at) VALUES (?, 1, ?)");
+    const message = h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'assistant', ?, 2)");
+    for (let i = 0; i < 200; i++) {
+      const id = `remote-${i}`;
+      insert.run(id, i);
+      message.run(id, id, id, JSON.stringify(`**Remote task ${i}**`));
+    }
+    const render = previews.markdownPreviewText;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementationOnce((text, options) => {
+      setImmediate(() => { h.ownerCurrent = false; });
+      return render(text, options);
+    });
+    try {
+      const channel = 'local-db:sessions:list';
+      await expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () =>
+        h.handlers.get(channel)!({}, 200, 'active', { taskPage: true }))).rejects.toThrow('PRECONDITION_FAILED');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('account device task pages', () => {
+  async function page(options: Record<string, unknown>, controllerDeviceId = 'phone', limit = 200) {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const channel = 'local-db:sessions:list';
+    return runDeviceLinkInvokeContext({ controllerDeviceId, channel }, () =>
+      h.handlers.get(channel)!({}, limit, 'active', { fresh: true, taskPage: true, ...options })) as Promise<{
+        sessions: Array<{ id: string; updatedAt: string }>;
+        nextCursor: { id: string; updatedAt: number } | null;
+      }>;
+  }
+
+  it('continues across tied timestamps without skipping rows or using an appended pin as the cursor', async () => {
+    const insert = h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at,list_preview,list_message_count,pinned_at) VALUES (?,'active','desktop',1,?,'cached',0,?)");
+    const ids = Array.from({ length: 1001 }, (_, n) => `task-${String(n).padStart(4, '0')}`);
+    for (const [index, id] of ids.entries()) insert.run(id, Math.floor(index / 11), null);
+    insert.run('pin-old', 0, 50);
+    insert.run('pin-new', 1000, 51);
+    h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at) VALUES ('hidden','active','bot',1,2000)").run();
+    let result = await page({ includePinned: true });
+    expect(result.sessions.map(row => row.id)).toEqual([...ids.slice(-200).reverse(), 'pin-new', 'pin-old']);
+    expect(result.nextCursor).toEqual({ id: 'task-0801', updatedAt: Math.floor(801 / 11) });
+    const rest: string[] = [];
+    for (let index = 0; index < 5; index++) {
+      expect(result.nextCursor).not.toBeNull();
+      result = await page({ before: result.nextCursor });
+      rest.push(...result.sessions.map(row => row.id));
+    }
+    expect(rest).toEqual(ids.slice(0, -200).reverse());
+    expect(result.nextCursor).toBeNull();
+    const legacy = await page({ taskPage: false, includePinned: true });
+    expect(Array.isArray(legacy)).toBe(true);
+    expect(legacy).toHaveLength(201);
+  });
+
+  it('uses visible rows to decide whether a full page is the last one', async () => {
+    const { setRemoteBotSessionLookup } = await import('../../../device-link/remoteBotSessionBoundary.js');
+    const insert = h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at) VALUES (?,'active','desktop',1,?)");
+    for (let n = 0; n < 7; n++) insert.run('row-' + n, n);
+    setRemoteBotSessionLookup(async id => ['row-4', 'row-5', 'row-6'].includes(id) ? 'hidden' : 'ordinary');
+    try {
+      const first = await page({ includePinned: true }, 'phone', 2);
+      expect(first.sessions.map(row => row.id)).toEqual(['row-3', 'row-2']);
+      expect(first.nextCursor).toEqual({ id: 'row-2', updatedAt: 2 });
+      const last = await page({ before: first.nextCursor }, 'phone', 2);
+      expect(last.sessions.map(row => row.id)).toEqual(['row-1', 'row-0']);
+      expect(last.nextCursor).toBeNull();
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('does not return a page after a change of account while checking visibility', async () => {
+    const { setRemoteBotSessionLookup } = await import('../../../device-link/remoteBotSessionBoundary.js');
+    h.captureOwner = true;
+    h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at) VALUES ('visible','active','desktop',1,2)").run();
+    setRemoteBotSessionLookup(async () => {
+      h.ownerCurrent = false;
+      return 'ordinary';
+    });
+    try {
+      await expect(page({ includePinned: true })).rejects.toThrow('PRECONDITION_FAILED');
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('does not enable scoped peers, untrusted callers, ID lookups, or malformed cursors', async ({ onTestFinished }) => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', '');
+    vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const before = { updatedAt: 1, id: 'target' };
+    await expect(page({ before }, providerShareGuestPeer('share', 'member', 'desktop'))).rejects.toThrow('PERMISSION_DENIED');
+    await expect(page({ before, taskPage: false })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(page({ ids: ['target'] })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(page({ usageHistory: true })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(h.handlers.get('local-db:sessions:list')!({}, 200, 'active', { taskPage: true, before })).rejects.toThrow('PERMISSION_DENIED');
+    for (const options of [{ before, includePinned: true }, { before: {} }, { before: { id: '', updatedAt: 1 } }, { before: { id: 'target', updatedAt: -1 } }]) {
+      await expect(page(options)).rejects.toThrow('INVALID_PARAMS');
+    }
   });
 });
 

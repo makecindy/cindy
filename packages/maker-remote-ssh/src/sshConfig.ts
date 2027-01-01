@@ -465,6 +465,7 @@ async function walkFile(
       || name === 'identitiesonly'
       || name === 'identityagent'
       || name === 'hostkeyalias'
+      || name === 'userknownhostsfile'
       || name === 'stricthostkeychecking'
       || name === 'proxyjump'
       || name === 'proxycommand'
@@ -545,6 +546,7 @@ async function buildHosts(
       && introducing.some((declaration) => !pathsEqual(declaration.physicalPath, managedComparable));
     const ownManagedBlock = (scope: Scope): boolean =>
       managedOwnership && scope.kind === 'host' && scope.declaration === firstIntroducing;
+    const userKnownHostsFile = firstMatchingDirective(state.directives, alias, 'userknownhostsfile', ownManagedBlock);
     const pinnedHostKeyAlias = firstMatchingDirective(state.directives, alias, 'hostkeyalias', ownManagedBlock);
     const strictHostKeyChecking = firstMatchingDirective(
       state.directives,
@@ -680,6 +682,7 @@ async function buildHosts(
       source: 'ssh-config' as const,
       managedByCindy: managedOwnership,
       ...(managedAliasConflict ? { managedAliasConflict: true } : {}),
+      ...(userKnownHostsFile ? { userKnownHostsFile } : {}),
       ...(pinnedHostKeyAlias ? { hostKeyAlias: pinnedHostKeyAlias } : {}),
       ...(strictHostKeyChecking ? { strictHostKeyChecking: true } : {}),
     });
@@ -1034,6 +1037,7 @@ function hasGlob(value: string): boolean {
 export async function ensureManagedConfigInclude(
   mainConfigPath: string,
   managedConfigPath: string,
+  assertCurrent?: () => void,
 ): Promise<void> {
   const managedExisting = await readRawConfig(managedConfigPath);
   if (managedExisting) assertManagedConfigOwnership(managedExisting);
@@ -1086,7 +1090,7 @@ export async function ensureManagedConfigInclude(
   }
   const next = kept.join('');
   if (next !== existing) {
-    await writeAtomicPreservingTarget(mainConfigPath, next, existing);
+    await writeAtomicPreservingTarget(mainConfigPath, next, existing, assertCurrent);
   }
 }
 
@@ -1100,16 +1104,19 @@ export async function addManagedHostWithInclude(
   host: HostConfig,
   mainConfigPath: string,
   managedConfigPath: string,
+  assertCurrent?: () => void,
+  assertRollbackCurrent: (() => void) | undefined = assertCurrent,
+  preparePublication?: (staged: string, content: string) => () => void,
 ): Promise<ManagedHostAddReceipt> {
   const existing = await readRawConfig(managedConfigPath);
   assertManagedConfigOwnership(existing);
   const next = prepareManagedHostAdd(host, existing);
-  await writeAtomicPreservingTarget(managedConfigPath, next, existing);
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent, preparePublication);
   try {
-    await ensureManagedConfigInclude(mainConfigPath, managedConfigPath);
+    await ensureManagedConfigInclude(mainConfigPath, managedConfigPath, assertCurrent);
   } catch (includeError) {
     try {
-      await restoreManagedConfigIfUnchanged(managedConfigPath, next, existing);
+      await restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertRollbackCurrent);
     } catch (rollbackError) {
       throw new AggregateError(
         [includeError, rollbackError],
@@ -1119,7 +1126,7 @@ export async function addManagedHostWithInclude(
     throw includeError;
   }
   return {
-    rollback: () => restoreManagedConfigIfUnchanged(managedConfigPath, next, existing),
+    rollback: () => restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertRollbackCurrent),
   };
 }
 
@@ -1127,6 +1134,7 @@ export async function updateManagedHostFields(
   host: HostConfig,
   managedConfigPath: string,
   expectedToken: ManagedConfigWriteToken,
+  assertCurrent?: () => void,
 ): Promise<void> {
   assertManagedWriteToken(expectedToken);
   const existingBytes = await readRawConfigBytes(managedConfigPath);
@@ -1134,15 +1142,14 @@ export async function updateManagedHostFields(
   const existing = existingBytes.toString('utf8');
   assertManagedConfigOwnership(existing);
   if (!existing) throw new Error(`managed SSH host not found: ${host.id}`);
-  const parsed = SSHConfig.parse(existing) as SshConfigSection[];
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const parsed = SSHConfig.parse(ensureTrailingNewline(existing, eol)) as SshConfigSection[];
   const section = findSingleHostSection(parsed, host.id);
   if (!section?.config) throw new Error(`managed SSH host not found or ambiguous: ${host.id}`);
-  projectManagedFields(section, host, existing.includes('\r\n') ? '\r\n' : '\n');
-  await writeAtomicPreservingTarget(
-    managedConfigPath,
-    (parsed as unknown as { toString(): string }).toString(),
-    existing,
-  );
+  projectManagedFields(section, host, eol);
+  const next = (parsed as unknown as { toString(): string }).toString();
+  assertManagedHostRoundTrip(next, host);
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent);
 }
 
 export async function renameManagedHost(
@@ -1150,6 +1157,7 @@ export async function renameManagedHost(
   host: HostConfig,
   managedConfigPath: string,
   expectedToken: ManagedConfigWriteToken,
+  assertCurrent?: () => void,
 ): Promise<void> {
   assertManagedWriteToken(expectedToken);
   assertManagedAlias(host.id);
@@ -1158,25 +1166,24 @@ export async function renameManagedHost(
   const existing = existingBytes.toString('utf8');
   assertManagedConfigOwnership(existing);
   if (!existing) throw new Error(`managed SSH host not found: ${fromAlias}`);
-  const parsed = SSHConfig.parse(existing) as SshConfigSection[];
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const parsed = SSHConfig.parse(ensureTrailingNewline(existing, eol)) as SshConfigSection[];
   const section = findSingleHostSection(parsed, fromAlias);
   if (!section?.config) throw new Error(`managed SSH host not found or ambiguous: ${fromAlias}`);
   if (findAnyHostSection(parsed, host.id)) throw new Error(`host already exists in managed SSH config: ${host.id}`);
   section.value = host.id;
   section.quoted = false;
-  projectManagedFields(section, host, existing.includes('\r\n') ? '\r\n' : '\n');
+  projectManagedFields(section, host, eol);
   const next = (parsed as unknown as { toString(): string }).toString();
-  const reparsed = SSHConfig.parse(next) as SshConfigSection[];
-  if (!findSingleHostSection(reparsed, host.id) || findAnyHostSection(reparsed, fromAlias)) {
-    throw new Error(`managed SSH host rename did not round-trip: ${fromAlias}`);
-  }
-  await writeAtomicPreservingTarget(managedConfigPath, next, existing);
+  assertManagedHostRoundTrip(next, host, fromAlias);
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent);
 }
 
 export async function removeManagedHost(
   alias: string,
   managedConfigPath: string,
   expectedToken: ManagedConfigWriteToken,
+  assertCurrent?: () => void,
 ): Promise<void> {
   assertManagedWriteToken(expectedToken);
   const existingBytes = await readRawConfigBytes(managedConfigPath);
@@ -1192,6 +1199,7 @@ export async function removeManagedHost(
     managedConfigPath,
     (parsed as unknown as { toString(): string }).toString(),
     existing,
+    assertCurrent,
   );
 }
 
@@ -1211,10 +1219,11 @@ export async function upsertHost(host: HostConfig, filePath: string): Promise<vo
 export async function updateHostFields(host: HostConfig, filePath: string): Promise<void> {
   const existing = await readRawConfig(filePath);
   if (!existing) return upsertHost(host, filePath);
-  const parsed = SSHConfig.parse(existing) as SshConfigSection[];
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const parsed = SSHConfig.parse(ensureTrailingNewline(existing, eol)) as SshConfigSection[];
   const section = findHostSection(parsed, host.id);
   if (!section?.config) return upsertHost(host, filePath);
-  projectManagedFields(section, host, existing.includes('\r\n') ? '\r\n' : '\n');
+  projectManagedFields(section, host, eol);
   await writeAtomicPreservingTarget(
     filePath,
     (parsed as unknown as { toString(): string }).toString(),
@@ -1234,7 +1243,26 @@ export async function removeHost(alias: string, filePath: string): Promise<void>
   );
 }
 
-function projectManagedFields(section: SshConfigSection, host: HostConfig, eol: string): void {
+function ensureTrailingNewline(content: string, eol: string): string {
+  if (!content || content.endsWith('\n')) return content;
+  return content.endsWith('\r') ? `${content}\n` : `${content}${eol}`;
+}
+
+function ensureLineBreakBeforeInsert(
+  section: SshConfigSection,
+  children: SshConfigSection[],
+  insertIndex: number,
+  eol: string,
+): void {
+  const previous = insertIndex > 0 ? children[insertIndex - 1] : section;
+  if (!previous) return;
+  const after = previous.after ?? '';
+  if (!after.endsWith('\n')) {
+    previous.after = after.endsWith('\r') ? `${after}\n` : `${after}${eol}`;
+  }
+}
+
+function desiredManagedDirectives(host: HostConfig): Array<[string, string | null]> {
   const hasIdentity = !!host.identityFile;
   const pinned = host.hostKeyAlias !== undefined;
   const desired: Array<[string, string | null]> = [
@@ -1253,8 +1281,76 @@ function projectManagedFields(section: SshConfigSection, host: HostConfig, eol: 
       ['CheckHostIP', host.strictHostKeyChecking ? 'no' : null],
     );
   }
-  for (const [name, value] of desired) applyDirective(section, name, value, eol);
+  return desired;
+}
+
+function projectManagedFields(section: SshConfigSection, host: HostConfig, eol: string): void {
+  for (const [name, value] of desiredManagedDirectives(host)) applyDirective(section, name, value, eol);
   applyAuthMarker(section, host.authMethod, eol);
+}
+
+function assertManagedHostRoundTrip(
+  next: string,
+  host: HostConfig,
+  removedAlias?: string,
+): void {
+  const fail = (): never => {
+    if (removedAlias !== undefined) {
+      throw new Error(`managed SSH host rename did not round-trip: ${removedAlias}`);
+    }
+    throw new Error(`managed SSH host update did not round-trip: ${host.id}`);
+  };
+  if (!hasManagedConfigMarker(next)) fail();
+  const reparsed = SSHConfig.parse(next) as SshConfigSection[];
+  if (!findSingleHostSection(reparsed, host.id)) fail();
+  if (removedAlias !== undefined && findAnyHostSection(reparsed, removedAlias)) fail();
+
+  let inTargetHost = false;
+  let targetHostCount = 0;
+  const markers: AuthMarker[] = [];
+  const directives = new Map<string, Array<{ raw: string; words: string[] }>>();
+
+  for (const line of next.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#')) {
+      if (inTargetHost) {
+        const marker = parseAuthMarker(trimmed);
+        if (marker) markers.push(marker);
+      }
+      continue;
+    }
+    const directive = parseDirectiveLine(trimmed);
+    if (!directive) continue;
+    if (directive.keyword === 'host') {
+      const patterns = splitWords(directive.value);
+      if (removedAlias !== undefined && patterns.includes(removedAlias)) fail();
+      inTargetHost = patterns.length === 1 && patterns[0] === host.id;
+      if (inTargetHost) targetHostCount += 1;
+      continue;
+    }
+    if (directive.keyword === 'match') {
+      inTargetHost = false;
+      continue;
+    }
+    if (!inTargetHost) continue;
+    const entries = directives.get(directive.keyword) ?? [];
+    entries.push({ raw: directive.value, words: splitWords(directive.value) });
+    directives.set(directive.keyword, entries);
+  }
+
+  if (targetHostCount !== 1) fail();
+  if (markers.length !== 1 || markers[0] !== host.authMethod) fail();
+  for (const [name, expected] of desiredManagedDirectives(host)) {
+    const entries = directives.get(name.toLowerCase()) ?? [];
+    if (expected === null) {
+      if (entries.length !== 0) fail();
+      continue;
+    }
+    if (entries.length !== 1) fail();
+    const entry = entries[0]!;
+    if (entry.words.length > 1 || firstWordOrRaw(entry.raw) !== expected) fail();
+  }
 }
 
 function findAnyHostSection(parsed: SshConfigSection[], alias: string): SshConfigSection | null {
@@ -1323,6 +1419,7 @@ function applyDirective(
     next.push(child);
   }
   if (!found) {
+    ensureLineBreakBeforeInsert(section, next, next.length, eol);
     next.push({
       type: SSH_CONFIG_DIRECTIVE_TYPE,
       before: '  ',
@@ -1342,16 +1439,28 @@ function applyAuthMarker(
   eol: string,
 ): void {
   const children = section.config ?? [];
-  const next = children.filter((child) => !(child.type === SSH_CONFIG_COMMENT_TYPE
-    && (child.content ?? '').trim().startsWith(AUTH_MARKER_PREFIX)));
+  const next: SshConfigSection[] = [];
+  for (const child of children) {
+    if (child.type === SSH_CONFIG_COMMENT_TYPE
+      && (child.content ?? '').trim().startsWith(AUTH_MARKER_PREFIX)) {
+      const previous = next[next.length - 1] ?? section;
+      if ((child.after ?? '').endsWith('\n') && !(previous.after ?? '').endsWith('\n')) {
+        previous.after = `${previous.after ?? ''}${child.after}`;
+      }
+      continue;
+    }
+    next.push(child);
+  }
   const identityIndex = next.findIndex((child) => child.param?.toLowerCase() === 'identityfile');
+  const insertIndex = identityIndex >= 0 ? identityIndex : next.length;
+  ensureLineBreakBeforeInsert(section, next, insertIndex, eol);
   const marker: SshConfigSection = {
     type: SSH_CONFIG_COMMENT_TYPE,
     before: '  ',
     after: eol,
     content: `${AUTH_MARKER_PREFIX}${method}`,
   };
-  next.splice(identityIndex >= 0 ? identityIndex : next.length, 0, marker);
+  next.splice(insertIndex, 0, marker);
   section.config = next;
 }
 
@@ -1522,10 +1631,45 @@ function assertManagedConfigUnchanged(
   throw conflict;
 }
 
+const WINDOWS_TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
+
+function preparedUpdateConflict(): Error {
+  const conflict = new Error(
+    'SSH config changed while Cindy was preparing an update; retry the operation.',
+  ) as Error & { code?: string };
+  conflict.code = MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE;
+  return conflict;
+}
+
+async function renameOverConfig(
+  tempPath: string,
+  target: string,
+  expectedContent: string,
+  assertCurrent?: () => void,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.rename(tempPath, target);
+      return;
+    } catch (error) {
+      const delay = WINDOWS_RENAME_RETRY_DELAYS_MS[attempt];
+      if (process.platform !== 'win32' || delay === undefined
+        || !WINDOWS_TRANSIENT_RENAME_CODES.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      assertCurrent?.();
+      if (await readRawConfig(target) !== expectedContent) throw preparedUpdateConflict();
+      assertCurrent?.();
+    }
+  }
+}
+
 async function writeAtomicPreservingTarget(
   filePath: string,
   content: string,
   expectedContent: string,
+  assertCurrent?: () => void,
+  preparePublication?: (staged: string, content: string) => () => void,
 ): Promise<void> {
   const requested = path.resolve(filePath);
   let target = requested;
@@ -1547,24 +1691,29 @@ async function writeAtomicPreservingTarget(
     if (requestedIsSymlink) throw error;
   }
 
+  assertCurrent?.();
   await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
   const tempPath = path.join(
     path.dirname(target),
     `.${path.basename(target)}.cindy-${process.pid}-${randomBytes(6).toString('hex')}`,
   );
+  let created = false;
   try {
+    assertCurrent?.();
     await fs.writeFile(tempPath, content, { flag: 'wx', mode: existingMode ?? 0o600 });
-    if (existingMode !== undefined) await fs.chmod(tempPath, existingMode);
-    if (await readRawConfig(target) !== expectedContent) {
-      const conflict = new Error(
-        'SSH config changed while Cindy was preparing an update; retry the operation.',
-      ) as Error & { code?: string };
-      conflict.code = MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE;
-      throw conflict;
+    created = true;
+    if (existingMode !== undefined) {
+      assertCurrent?.();
+      await fs.chmod(tempPath, existingMode);
     }
-    await fs.rename(tempPath, target);
+    if (await readRawConfig(target) !== expectedContent) throw preparedUpdateConflict();
+    const acceptPublication = preparePublication?.(tempPath, content);
+    assertCurrent?.();
+    await renameOverConfig(tempPath, target, expectedContent, assertCurrent);
+    created = false;
+    acceptPublication?.();
   } catch (error) {
-    await fs.unlink(tempPath).catch(() => undefined);
+    if (created) await fs.unlink(tempPath).catch(() => undefined);
     throw error;
   }
 }
@@ -1573,10 +1722,11 @@ async function restoreManagedConfigIfUnchanged(
   managedConfigPath: string,
   publishedContent: string,
   previousContent: string,
+  assertCurrent?: () => void,
 ): Promise<boolean> {
   if (await readRawConfig(managedConfigPath) !== publishedContent) return false;
   try {
-    await writeAtomicPreservingTarget(managedConfigPath, previousContent, publishedContent);
+    await writeAtomicPreservingTarget(managedConfigPath, previousContent, publishedContent, assertCurrent);
     return true;
   } catch (error) {
     if ((error as { code?: string }).code === MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE) return false;

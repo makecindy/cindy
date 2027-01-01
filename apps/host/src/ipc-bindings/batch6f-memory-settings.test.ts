@@ -271,8 +271,8 @@ function memoryGraph(t: TestContext, f: Awaited<ReturnType<typeof fixture>>) {
   const mcpRuntime = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcpRuntime.close());
   return createHostAgentGraph({
-    userDataDir: f.profileDir, gateway: null, binaryPath: path.join(f.profileDir, 'fixture-claude'),
-    codexBinaryPath: path.join(f.profileDir, 'fixture-codex'),
+    userDataDir: f.profileDir, gateway: null, binaryPath: () => path.join(f.profileDir, 'fixture-claude'),
+    codexBinaryPath: () => path.join(f.profileDir, 'fixture-codex'),
     isProfileHeld: f.isHeld, profileHoldGeneration: f.holdGeneration,
     mcpRuntime, mcpProviders: [], storage: {} as NonNullable<Parameters<typeof createHostAgentGraph>[0]['storage']>,
     providerConfig: {
@@ -539,14 +539,17 @@ test('a normal local task uses the Host setting even when its window mirror was 
     { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
     { makerMemory: f.manager, readSessionForRun: undefined },
   );
+  type StartOptions = Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1];
+  const ungrantedReview = { makerMemoryEnabled: false, reviewMode: true };
+  await assert.rejects(async () => hooks.prepareStartOptions!('normal-task', ungrantedReview as StartOptions), /Reviewer startup requires its private local creation/);
+  assert.equal(ungrantedReview.makerMemoryEnabled, false);
   for (const [flags, expected] of [
     [{ makerMemoryEnabled: false }, true],
-    [{ makerMemoryEnabled: false, reviewMode: true }, false],
     [{ makerMemoryEnabled: false, makerMemorySwitchOwned: true }, false],
     [{ makerMemoryEnabled: false, remoteHostId: 'other-host' }, false],
   ] as const) {
     const opts = { ...flags };
-    await hooks.prepareStartOptions!('normal-task', opts as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
+    await hooks.prepareStartOptions!('normal-task', opts as StartOptions);
     assert.equal(opts.makerMemoryEnabled, expected);
   }
 });

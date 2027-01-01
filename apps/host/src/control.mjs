@@ -1,12 +1,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { hostPackagedReleaseIdentity } from './runtime-layout.mjs';
 
 const ENDPOINT_FILE = 'host-endpoint.json';
 
-export function publishHostEndpoint(profile, baseUrl, instanceId, pid = process.pid) {
+export function publishHostEndpoint(
+  profile, baseUrl, instanceId, pid = process.pid, release = hostPackagedReleaseIdentity(), loginSession = '',
+) {
   const file = path.join(profile, ENDPOINT_FILE);
-  const record = { pid, baseUrl, instanceId };
+  const record = {
+    pid,
+    baseUrl,
+    instanceId,
+    ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
+    ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
+    ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
+    ...(typeof loginSession === 'string' && loginSession ? { loginSession } : {}),
+  };
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
@@ -33,11 +44,11 @@ export function readHostEndpoint(profile) {
   return record;
 }
 
-async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_000) {
+export async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_000, headers = {}) {
   const token = fs.readFileSync(path.join(profile, 'host-api-token'), 'utf8').trim();
   const response = await fetch(`${endpoint.baseUrl}${pathname}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { authorization: `Bearer ${token}`,
+    headers: { ...headers, authorization: `Bearer ${token}`,
       ...(endpoint.instanceId ? { 'x-cindy-host-instance': endpoint.instanceId } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -45,10 +56,17 @@ async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_0
   });
   if (!response.ok) {
     const failure = await response.json().catch(() => null);
-    const code = failure && typeof failure.error === 'string' ? failure.error : null;
-    throw new Error(code
+    const reported = failure?.error;
+    const code = typeof reported === 'string' ? reported
+      : reported && typeof reported.code === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(reported.code) ? reported.code : null;
+    const error = new Error(code
       ? `Host control request failed (${response.status}): ${code}`
       : `Host control request failed (${response.status})`);
+    if (pathname === '/api/providers' && response.status === 409 && code === 'owner_runtime_unavailable'
+      && failure.reason === 'HOST_PROFILE_IN_USE_BY_DESKTOP') {
+      Object.assign(error, { reason: failure.reason });
+    }
+    throw error;
   }
   return response.json();
 }
@@ -61,7 +79,10 @@ export async function readHostProcessStatus(profile) {
     if (endpoint.instanceId && health.instanceId !== endpoint.instanceId) throw new Error('Host endpoint belongs to another instance');
     if (health.clientProtocol === 1 && health.pid !== endpoint.pid) throw new Error('Host process identity changed');
     return { running: true, pid: endpoint.pid, baseUrl: endpoint.baseUrl, runtime: health.runtime, instanceId: health.instanceId,
+      ...(typeof health.version === 'string' ? { version: health.version } : {}),
+      ...(typeof health.commit === 'string' ? { commit: health.commit } : {}),
       ...(typeof health.region === 'string' ? { region: health.region } : {}),
+      ...(typeof health.loginSession === 'string' ? { loginSession: health.loginSession } : {}),
       ...(health.outboundProxy && typeof health.outboundProxy === 'object' ? { outboundProxy: health.outboundProxy } : {}),
       ...(health.legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals: health.legacyPluginApprovals }),
       ...(health.pluginChromium === undefined ? {} : { pluginChromium: health.pluginChromium }),
@@ -71,10 +92,19 @@ export async function readHostProcessStatus(profile) {
   }
 }
 
-export function pinMaintenanceControl(profile, expectedInstance) {
+export const MAINTENANCE_PREPARE_TIMEOUT_MS = 20_000;
+
+export function pinMaintenanceControl(profile, expectedInstance, options = {}) {
   const endpoint = readHostEndpoint(profile);
   if (!expectedInstance || endpoint?.instanceId !== expectedInstance) throw new Error('Maintenance Host changed');
-  return body => controlRequest(profile, endpoint, '/control/maintenance-restart', body);
+  const defaultTimeoutMs = options.timeoutMs ?? 5_000;
+  const prepareTimeoutMs = options.prepareTimeoutMs ?? MAINTENANCE_PREPARE_TIMEOUT_MS;
+  return body => {
+    const timeoutMs = body && typeof body === 'object' && body.action === 'prepare'
+      ? prepareTimeoutMs
+      : defaultTimeoutMs;
+    return controlRequest(profile, endpoint, '/control/maintenance-restart', body, timeoutMs);
+  };
 }
 
 export async function requestHostStop(profile) {
@@ -101,6 +131,12 @@ export async function requestHostFeishu(profile, action, input) {
   const endpoint = readHostEndpoint(profile);
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
   return controlRequest(profile, endpoint, '/control/feishu', { action, ...input }, 45_000);
+}
+
+export async function requestHostProviders(profile) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/api/providers', {}, 30_000);
 }
 
 export async function requestHostDiscord(profile, action, input) {

@@ -30,9 +30,10 @@ import {
   setBotSkillEnabled,
 } from './botSkillStore.js';
 import type { BotSkillFile, LocalBotSkillFile } from './botSkillFiles.js';
-import { botSkillSettingsSummary } from './botSkillSettingsCore.js';
+import { botSkillSettingsList } from './botSkillSettingsCore.js';
 import type {
   BotSkillDetail,
+  BotSkillListItem,
   BotSkillSummary as SharedBotSkillSummary,
 } from '../../shared/botSkill.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -92,6 +93,7 @@ async function skillHomeOf(
   deps: BotSkillServiceDeps,
   botId: string,
   boundary: BotSkillOwnerBoundary,
+  requireComplete = false,
 ): Promise<string> {
   assertOwnerBoundary(deps, boundary);
   const dir = boundary.userDataDir;
@@ -104,10 +106,15 @@ async function skillHomeOf(
     assertOwnerBoundary(deps, boundary);
     if (error instanceof BotSkillMigrationAdmissionError
       || (error instanceof Error && /^MIGRATION_(BUSY|LOCK_UNAVAILABLE)$/.test(error.message))) throw error;
+    if (requireComplete) throw new BotSkillStoreError('READ_FAILED', 'Could not resolve personal skill storage');
   });
   const readProjectMode = deps.readProjectMode ?? (deps.userDataDir ? undefined : readTeammateProjectMode);
   if (readProjectMode) {
-    const projectMode = await readProjectMode(botId).catch(() => null);
+    const projectMode = await readProjectMode(botId).catch(() => {
+      assertOwnerBoundary(deps, boundary);
+      if (requireComplete) throw new BotSkillStoreError('READ_FAILED', 'Could not resolve personal skill storage');
+      return null;
+    });
     assertOwnerBoundary(deps, boundary);
     if (projectMode !== null) setBotProjectSkillsDir(dir, botId, projectMode);
   }
@@ -241,10 +248,12 @@ export async function listBotSkillsForSession(
 
 export async function listBotSkillsForBot(
   botId: string,
-  deps: BotSkillServiceDeps = {},
-): Promise<BotSkillWireSummary[]> {
+  deps: BotSkillServiceDeps & { forConfigSync?: boolean } = {},
+): Promise<BotSkillListItem[]> {
   const boundary = captureOwnerBoundary(deps);
-  const result = (await listBotSkills(await skillHomeOf(deps, botId, boundary), botId)).map(botSkillSettingsSummary);
+  const home = await skillHomeOf(deps, botId, boundary, deps.forConfigSync);
+  const unreadable = deps.forConfigSync ? new Set<string>() : undefined;
+  const result = botSkillSettingsList(await listBotSkills(home, botId, true, true, undefined, unreadable), unreadable);
   assertOwnerBoundary(deps, boundary);
   return result;
 }

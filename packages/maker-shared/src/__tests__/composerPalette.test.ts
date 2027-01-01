@@ -45,6 +45,18 @@ describe('shared composer palette model', () => {
     ]);
   });
 
+  it('returns every prefix match for a scrollable palette and respects suggestion limits', () => {
+    const commands = Array.from({ length: 32 }, (_, index) => ({
+      kind: 'agent-skill' as const,
+      name: `review-${index}`,
+      source: 'skill' as const,
+      runtimeCommandName: `skill:review-${index}`,
+    }));
+    expect(filterSlashCommands(commands, '', 'all')).toEqual(commands);
+    expect(filterSlashCommands(commands, 'SKILL:review-', 'all')).toEqual(commands);
+    expect(filterSlashCommands(commands, 'review-')).toEqual(commands.slice(0, 8));
+  });
+
   it('merges desktop commands between skills and builtins (skill > desktop > builtin)', () => {
     const commands = mergeSlashCommands([
       { kind: 'agent-builtin', name: 'learn', description: 'builtin shadow' },
@@ -94,6 +106,22 @@ describe('shared composer palette model', () => {
       '.claude/agents/reviewer.md',
       'apps/server/src/routes/sessions.ts',
     ]);
+  });
+
+  it('finds names stored in decomposed form and inserts the path as stored', () => {
+    const items = ['résumé.txt', '보고서.txt', 'プロジェクト.txt', '项目说明.txt'].map((name) => ({
+      type: 'file' as const,
+      name: name.normalize('NFD'),
+      relPath: `docs/${name.normalize('NFD')}`,
+    }));
+    for (const [index, query] of ['résumé', '보고서', 'プロジェクト', '项目说明'].entries()) {
+      expect(filterAtResources(items, query)).toEqual([items[index]]);
+      const draft = `@${query}`;
+      expect(insertAtResource(draft, detectComposerTrigger(draft), items[index])).toBe(
+        `@${items[index].relPath} `,
+      );
+    }
+    expect(filterAtResources(items, 'resume')).toEqual([items[0]]);
   });
 
   it('serializes directory and quoted @ references like the desktop composer expects', () => {

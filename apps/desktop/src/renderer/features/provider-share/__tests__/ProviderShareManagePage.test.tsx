@@ -12,6 +12,7 @@ import { __testing as localGroupsTesting } from '../../provider-group/useLocalPr
 import { ProviderShareVisibilitySection } from '../ProviderShareVisibilitySection';
 import { ProviderShareManagePage } from '../ProviderShareManagePage';
 import { SubscriptionFastSetting } from '../SubscriptionFastSetting';
+import { ShareAccountStrategySection } from '../ShareAccountStrategySection';
 import {
   getProviderSharePendingRequests,
   getProviderSharePendingReshares,
@@ -27,6 +28,7 @@ vi.mock('react-i18next', () => ({
     i18n: { language: 'en' },
   }),
 }));
+vi.mock('../ShareAccountStrategySection', () => ({ ShareAccountStrategySection: vi.fn(() => null) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [
@@ -301,6 +303,26 @@ function renderPage(
 }
 
 describe('ProviderShareManagePage', () => {
+  it.each([
+    ['an existing account pool', { subscriptionAccountPool: 'openai' }, 'openai'],
+    ['a newly created account pool', { subscriptionPool: 'anthropic' }, 'anthropic'],
+    ['a connection merged into another pool', { subscriptionPool: 'openai', subscriptionPoolAlias: true }, undefined],
+    ['a connection without accounts', {}, undefined],
+  ])('offers the account choice for %s', async (_name, pool, poolKind) => {
+    const section = vi.mocked(ShareAccountStrategySection);
+    section.mockClear();
+    const previous = localCatalog.providers;
+    localCatalog.providers = [{ id: 'xd', source: 'builtin', auth: { method: 'oauth' }, ...pool }];
+    try {
+      renderPage();
+      await findMemberRow();
+      if (poolKind) expect(section.mock.lastCall?.[0]).toMatchObject({ providerId: 'xd', poolKind });
+      else expect(section).not.toHaveBeenCalled();
+    } finally {
+      localCatalog.providers = previous;
+    }
+  });
+
   it('requests a local roster save and reports a native save failure', async () => {
     const save = vi.mocked(window.electronAPI.providerShare.exportRoster);
     save.mockRejectedValueOnce(new Error('fixture write failure'));
@@ -325,6 +347,108 @@ describe('ProviderShareManagePage', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.custom.save' }));
     await waitFor(() => expect(command).toHaveBeenCalledWith({
       action: 'set-model-access', providerId: 'xd', memberId: 'mem-1', models: ['small'],
+    }));
+  });
+
+  it.each([undefined, 'studio'])('sets and clears a member 30d token limit from their row menu (%s)', async (deviceId) => {
+    let storedLimit: { basis: 'member-input-output-30d'; enabled: boolean; maxTokens: number } | null = null;
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const next = owned();
+        next.shares[0]!.members[0]!.tokenLimit = storedLimit
+          ? {
+              state: 'recorded',
+              enabled: true,
+              windowStart: '2026-09-29',
+              windowEnd: '2026-10-28',
+              nextWindowAt: 1,
+              usedTokens: 120_000_000,
+              limitTokens: storedLimit.maxTokens,
+              wouldBlock: 120_000_000 >= storedLimit.maxTokens,
+              blocked: 120_000_000 >= storedLimit.maxTokens,
+            }
+          : null;
+        return next;
+      }
+      if (cmd.action === 'get-member-token-limit') {
+        return {
+          version: 1,
+          providerName: 'Cindy AI',
+          tokenLimit: storedLimit,
+          status: {
+            state: 'recorded',
+            enabled: storedLimit !== null,
+            windowStart: '2026-09-29',
+            windowEnd: '2026-10-28',
+            nextWindowAt: 1,
+            usedTokens: 120_000_000,
+            limitTokens: storedLimit?.maxTokens ?? null,
+            wouldBlock: storedLimit !== null && 120_000_000 >= storedLimit.maxTokens,
+            blocked: storedLimit !== null && 120_000_000 >= storedLimit.maxTokens,
+          },
+        };
+      }
+      if (cmd.action === 'set-member-token-limit') {
+        storedLimit = cmd.tokenLimit;
+        return {
+          version: 1,
+          providerName: 'Cindy AI',
+          tokenLimit: storedLimit,
+          status: {
+            state: 'recorded',
+            enabled: storedLimit !== null,
+            windowStart: '2026-09-29',
+            windowEnd: '2026-10-28',
+            nextWindowAt: 1,
+            usedTokens: 120_000_000,
+            limitTokens: storedLimit?.maxTokens ?? null,
+            wouldBlock: storedLimit !== null && 120_000_000 >= storedLimit.maxTokens,
+            blocked: storedLimit !== null && 120_000_000 >= storedLimit.maxTokens,
+          },
+        };
+      }
+      return defaultCommand(cmd);
+    });
+    const remoteCommand = vi.spyOn(window.electronAPI.providerGroup, 'command');
+    if (deviceId) remoteCommand.mockImplementation(async (cmd) => {
+      if (cmd.action === 'remote-manage' && cmd.request.action === 'manage-share') return command(cmd.request.command);
+      return { providerId: 'xd', config: null, members: [] };
+    });
+
+    renderPage('on', { deviceId });
+    fireEvent.click(within(await findMemberRow()).getByRole('button', { name: 'providerShare.memberTokenLimit.menuItem' }));
+    const dialog = await screen.findByRole('dialog');
+    const toggle = await within(dialog).findByRole('checkbox', { name: 'providerShare.memberTokenLimit.enable' }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    const input = within(dialog).getByLabelText('providerShare.memberTokenLimit.maxTokens');
+    fireEvent.change(input, { target: { value: '100' } });
+    expect(within(dialog).getByText('providerShare.memberTokenLimit.pausedOnSave')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'set-member-token-limit',
+      providerId: 'xd',
+      memberId: 'mem-1',
+      tokenLimit: { basis: 'member-input-output-30d', enabled: true, maxTokens: 100_000_000 },
+    }));
+    await waitFor(async () => {
+      const row = await findMemberRow();
+      expect(within(row).getByText('providerShare.memberTokenLimit.statusBlocked')).toBeTruthy();
+    });
+
+    fireEvent.click(within(await findMemberRow()).getByRole('button', { name: 'providerShare.memberTokenLimit.menuItem' }));
+    const reopened = await screen.findByRole('dialog');
+    const reopenedToggle = await within(reopened).findByRole('checkbox', { name: 'providerShare.memberTokenLimit.enable' }) as HTMLInputElement;
+    expect(reopenedToggle.checked).toBe(true);
+    expect((within(reopened).getByLabelText('providerShare.memberTokenLimit.maxTokens') as HTMLInputElement).value).toBe('100');
+    fireEvent.click(reopenedToggle);
+    fireEvent.click(within(reopened).getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'set-member-token-limit',
+      providerId: 'xd',
+      memberId: 'mem-1',
+      tokenLimit: null,
     }));
   });
 
@@ -445,12 +569,17 @@ describe('ProviderShareManagePage', () => {
     expect(getProviderSharePendingRequests().map((item) => [item.request.requestId, item.hostDeviceId])).toEqual([['req-1', 'studio']]);
   });
 
-  it('puts link creation in the title row and pending requests above the usage list', async () => {
+  it('keeps back, title and link creation outside the scroll area, with pending requests above the usage list', async () => {
     renderPage();
     const usageRow = (await screen.findAllByTestId('provider-usage-row'))[0]!;
-    const heading = screen.getByRole('heading', { name: 'providerGroup.page.title:{"provider":"Cindy AI"}' });
-    const create = screen.getByRole('button', { name: 'providerShare.manage.createLink' });
-    expect(create.parentElement).toBe(heading.parentElement);
+    const page = screen.getByRole('region', { name: 'providerGroup.page.title:{"provider":"Cindy AI"}' });
+    const scroll = within(page).getByTestId('provider-share-scroll');
+    for (const fixed of [
+      within(page).getByRole('heading', { level: 2, name: 'Cindy AI' }),
+      within(page).getByRole('button', { name: 'settings.imBot.nav.backTo:{"page":"Cindy AI"}' }),
+      within(page).getByRole('button', { name: 'providerShare.manage.createLink' }),
+    ]) expect(scroll.contains(fixed)).toBe(false);
+    expect(scroll.contains(usageRow)).toBe(true);
     const pending = screen.getAllByTestId('provider-share-pending-row')[0]!;
     expect(pending.compareDocumentPosition(usageRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText(/providerShare\.manage\.description/)).toBeNull();
@@ -467,7 +596,7 @@ describe('ProviderShareManagePage', () => {
     expect(within(member).getByRole('button', { name: 'providerShare.manage.members.pause' })).toBeTruthy();
     expect(within(member).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
     const self = screen.getAllByTestId('provider-usage-row')[0]!;
-    expect(within(self).queryByRole('button', { name: /members\.moreAria/ })).toBeNull();
+    expect(within(self).getByRole('button', { name: /members\.moreAria/ })).toBeTruthy();
     expect(self.textContent).not.toMatch(/members\.(statusActive|joined)/);
     expect(screen.queryByTestId('provider-share-member-row')).toBeNull();
     expect(screen.queryByText('providerShare.manage.members.title')).toBeNull();
@@ -507,6 +636,92 @@ describe('ProviderShareManagePage', () => {
     expect(usageRowText(0)).toContain('$3.75');
     expect(usageRowText(1)).toContain('1.5M');
     expect(usageRowText(1)).toMatch(/members\.statusRunning/);
+  });
+
+  it('searches names, notes and account identifiers while keeping the original share and member actions', async () => {
+    const snapshot = owned();
+    const member = snapshot.shares[0]!.members[0]!;
+    member.note = 'Support Desk';
+    snapshot.shares[0]!.members.unshift({ ...member, memberId: 'mem-2', displayName: 'other@example.org', note: null });
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') return snapshot;
+      if (cmd.action === 'set-member') member.status = 'paused';
+      return defaultCommand(cmd);
+    });
+    renderPage();
+    await findMemberRow();
+    const search = screen.getByRole('searchbox', { name: 'providerGroup.usage.search.party' }) as HTMLInputElement;
+    await waitFor(() => expect(usageRowText(2)).toContain('96.6%'));
+    const summary = screen.getByTestId('provider-usage-summary').textContent;
+    const original = usageRowText(2);
+    const reads = command.mock.calls.length;
+    fireEvent.change(search, { target: { value: '   ' } });
+    expect(screen.getAllByTestId('provider-usage-row')).toHaveLength(3);
+    fireEvent.change(search, { target: { value: '@EXAMPLE.ORG' } });
+    expect(screen.getByTestId('provider-usage-row').dataset.usageParty).toBe('member:mem-2');
+    for (const value of ['MEM-1', '  liZI ', '  dEsK  ']) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByTestId('provider-usage-row').textContent).toBe(original);
+    }
+    expect(screen.getByTestId('provider-usage-summary').textContent).toBe(summary);
+    expect(command).toHaveBeenCalledTimes(reads);
+    const row = screen.getByTestId('provider-usage-row');
+    fireEvent.click(within(row).getByRole('button', { name: 'Support Desk' }));
+    expect(row.dataset.selected).toBe('true');
+    fireEvent.click(within(row).getByRole('button', { name: 'providerShare.manage.members.pause' }));
+    await waitFor(() => expect(screen.getByTestId('provider-usage-row').textContent).toContain('providerShare.manage.members.statusPaused'));
+    expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-1', status: 'pause' });
+    expect(search.value).toBe('  dEsK  ');
+    fireEvent.click(within(screen.getByTestId('provider-usage-row')).getByText('providerShare.manage.memberNote.edit'));
+    expect((await screen.findByLabelText('providerShare.manage.memberNote.label') as HTMLInputElement).value).toBe('Support Desk');
+  });
+
+  it('keeps headers on no match and restores rows and focus when clearing the search', async () => {
+    renderPage();
+    await findMemberRow();
+    const search = screen.getByRole('searchbox') as HTMLInputElement;
+    const panel = within(screen.getByRole('tabpanel'));
+    fireEvent.change(search, { target: { value: 'no-match' } });
+    expect(panel.queryByTestId('provider-usage-row')).toBeNull();
+    expect(panel.getByRole('columnheader', { name: 'usageHistory.byAgent.col.share' })).toBeTruthy();
+    expect(panel.getByRole('status').textContent).toBe('providerGroup.usage.search.empty');
+    fireEvent.click(panel.getByRole('button', { name: 'commonUi.clearSearch' }));
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe('');
+    expect(panel.getAllByTestId('provider-usage-row')).toHaveLength(2);
+    fireEvent.change(search, { target: { value: 'lizi' } });
+    fireEvent.click(screen.getByRole('button', { name: 'commonUi.clearSearch' }));
+    expect(search.value).toBe('');
+    fireEvent.change(search, { target: { value: 'lizi' } });
+    fireEvent.keyDown(search, { key: 'Escape', isComposing: true });
+    expect(search.value).toBe('lizi');
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(search.value).toBe('');
+    expect(panel.getAllByTestId('provider-usage-row')).toHaveLength(2);
+  });
+
+  it('keeps independent queries for people, computer aliases and model names or IDs', async () => {
+    localGroups = { xd: { ...xdGroup, members: [xdGroup.members[0]!, { ...xdGroup.members[1]!, label: 'Office' }] } };
+    renderPage();
+    await findMemberRow();
+    const search = (dimension: string) => screen.getByRole('searchbox', { name: `providerGroup.usage.search.${dimension}` }) as HTMLInputElement;
+    fireEvent.change(search('party'), { target: { value: 'Lizi' } });
+    pickUsageBreakdown('computer');
+    expect(search('computer').value).toBe('');
+    for (const value of ['studio', ' OFFICE ']) {
+      fireEvent.change(search('computer'), { target: { value } });
+      expect(screen.getByTestId('provider-usage-computer').dataset.computerKey).toBe('device:studio');
+    }
+    pickUsageBreakdown('model');
+    expect(search('model').value).toBe('');
+    for (const value of ['OPUS 5.5', 'claude-opus-5-5']) {
+      fireEvent.change(search('model'), { target: { value } });
+      expect(screen.getByTestId('provider-usage-model').textContent).toContain('96.6%');
+    }
+    pickUsageBreakdown('party');
+    expect(search('party').value).toBe('Lizi');
+    expect(screen.getByTestId('provider-usage-row').dataset.usageParty).toBe('member:mem-1');
   });
 
   it('switches one breakdown card between people, current computers and models without losing historical totals', async () => {
@@ -730,6 +945,17 @@ describe('ProviderShareManagePage', () => {
     expect(screen.getByText('providerShare.manage.members.estimateNote')).toBeTruthy();
   });
 
+  it.each(['on', 'remote-off'] as const)('says that the background service cannot share out yet instead of asking to wait (gate: %s)', async gate => {
+    const respond = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd: { action: string }) =>
+      cmd.action === 'owned' ? { ready: false, unsupported: true, shares: [] } : respond(cmd));
+    renderPage(gate);
+    expect((await screen.findByText('hostClient.shareOut')).getAttribute('role')).toBe('status');
+    expect(screen.queryByText('providerShare.manage.notReady')).toBeNull();
+    expect(screen.queryByText('providerShare.manage.gateRemoteControl')).toBeNull();
+    expect((screen.getByRole('button', { name: 'providerShare.manage.createLink' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('does not show zero when usage could not be read', async () => {
     const respond = command.getMockImplementation()!;
     command.mockImplementation(async (cmd: { action: string }) => {
@@ -788,7 +1014,7 @@ describe('ProviderShareManagePage', () => {
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-1', status: 'remove' }),
     );
-    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }), expect.any(AbortSignal));
   });
 
   it.each([
@@ -960,6 +1186,118 @@ describe('ProviderShareManagePage', () => {
     );
     expect(screen.getByTestId('provider-share-claude-email-callout')).toBeTruthy();
   });
+
+  it('lists unused share links and revokes them from both the manage page and link dialog', async () => {
+    const linkA = 'a'.repeat(64);
+    const linkB = 'b'.repeat(64);
+    const createdAt = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    let links = [{ linkId: linkA, createdAt, expiresAt }];
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const snapshot = owned();
+        snapshot.shares[0].requests = [];
+        snapshot.shares[0].links = [...links];
+        return snapshot;
+      }
+      if (cmd.action === 'create-link') {
+        links = [{ linkId: linkB, createdAt, expiresAt }, ...links];
+        return { link: 'https://cindy.app/provider-share/join#secret', linkId: linkB, expiresAt };
+      }
+      if (cmd.action === 'revoke-link') {
+        links = links.filter((item) => item.linkId !== cmd.linkId);
+        return { ok: true };
+      }
+      return defaultCommand(cmd);
+    });
+
+    renderPage();
+    const row = await screen.findByTestId('provider-share-unused-link-row');
+    expect(within(row).getByText(/providerShare\.link\.expiresInHours/)).toBeTruthy();
+
+    fireEvent.click(within(row).getByRole('button', { name: 'providerShare.manage.unusedLinks.revoke' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'revoke-link', linkId: linkA }));
+    expect(toast.success).toHaveBeenCalledWith('providerShare.toast.linkRevoked');
+    await waitFor(() => expect(screen.queryByTestId('provider-share-unused-link-row')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.createLink' }));
+    const dialog = await screen.findByTestId('provider-share-link-dialog');
+    await waitFor(() => expect(within(dialog).getByTestId('provider-share-link-countdown').textContent).toContain('providerShare.link.expiresInHours'));
+    const dialogRow = await within(dialog).findByTestId('provider-share-dialog-unused-link-row');
+    fireEvent.click(within(dialogRow).getByRole('button', { name: 'providerShare.manage.unusedLinks.revoke' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'revoke-link', linkId: linkB }));
+    await waitFor(() => expect(within(dialog).getByTestId('provider-share-link-countdown').textContent).toBe('providerShare.link.revokedStatus'));
+  });
+
+  it('omits the unused-links section when a legacy server does not include links', async () => {
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const snapshot = owned();
+        snapshot.shares[0].requests = [];
+        return snapshot;
+      }
+      return defaultCommand(cmd);
+    });
+
+    renderPage();
+    await findMemberRow();
+    expect(screen.queryByTestId('provider-share-unused-link-row')).toBeNull();
+    expect(screen.queryByText('providerShare.manage.unusedLinks.title')).toBeNull();
+  });
+
+  it('shows pending badge and toggles pause or resume by ownerPaused for pendingAcceptance members', async () => {
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const snapshot = owned();
+        snapshot.shares[0]!.members = [
+          {
+            ...snapshot.shares[0]!.members[0]!,
+            memberId: 'mem-pending',
+            displayName: 'PendingColleague',
+            status: 'paused',
+            pendingAcceptance: true,
+            ownerPaused: false,
+          },
+          {
+            ...snapshot.shares[0]!.members[0]!,
+            memberId: 'mem-pending-paused',
+            displayName: 'PausedPending',
+            status: 'paused',
+            pendingAcceptance: true,
+            ownerPaused: true,
+          },
+        ];
+        return snapshot;
+      }
+      if (cmd.action === 'set-member') return { ok: true };
+      return defaultCommand(cmd);
+    });
+
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId('provider-share-member-pending')).toHaveLength(2));
+    const rows = screen.getAllByTestId('provider-usage-row');
+    const pendingRow = rows.find((row) => row.textContent?.includes('PendingColleague'))!;
+    const pausedPendingRow = rows.find((row) => row.textContent?.includes('PausedPending'))!;
+
+    expect(within(pendingRow).queryByRole('button', { name: 'providerShare.manage.members.resume' })).toBeNull();
+    expect(within(pendingRow).getByRole('button', { name: 'providerShare.manage.members.pause' })).toBeTruthy();
+    expect(within(pendingRow).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
+    fireEvent.click(within(pendingRow).getByRole('button', { name: 'providerShare.manage.members.pause' }));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-pending', status: 'pause' }),
+    );
+
+    expect(within(pausedPendingRow).queryByRole('button', { name: 'providerShare.manage.members.pause' })).toBeNull();
+    expect(within(pausedPendingRow).getByRole('button', { name: 'providerShare.manage.members.resume' })).toBeTruthy();
+    expect(within(pausedPendingRow).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
+    fireEvent.click(within(pausedPendingRow).getByRole('button', { name: 'providerShare.manage.members.resume' }));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-pending-paused', status: 'resume' }),
+    );
+  });
 });
 
 describe('share visibility switches', () => {
@@ -969,6 +1307,8 @@ describe('share visibility switches', () => {
       return raw.request.command.action === 'set-visibility' ? { quota: true, usage: false } : { quota: false, usage: false };
     });
     await act(async () => { render(<ProviderShareVisibilitySection providerId="xd" deviceId="studio" />); });
+    expect(screen.getByRole('switch', { name: 'providerShare.insights.allowQuota' }).getAttribute('aria-describedby'))
+      .toBe(screen.getByText('providerShare.insights.allowQuotaDescription').id);
     await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'providerShare.insights.allowQuota' })); });
     expect(remote).toHaveBeenCalledWith({ action: 'remote-manage', deviceId: 'studio', request: { action: 'manage-share', command: { action: 'set-visibility', providerId: 'xd', visibility: { quota: true } } } });
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'set-visibility' }));

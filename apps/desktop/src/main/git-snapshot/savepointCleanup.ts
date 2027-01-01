@@ -9,8 +9,13 @@ import { createLogger } from '../logger';
 import { isExistingDirectory } from '../worktree/existingDirectory';
 import { createGitUnavailableCheck } from '../worktree/gitAvailability';
 import { gitExec } from '../worktree/gitExec';
+import { createConsecutiveTimeoutBreaker, isGitTimeoutError } from '../worktree/gitProbeBreaker';
 import { gitPathOutput } from '../worktree/gitPathOutput';
-import { deleteSavepointRef, listSavepointRefs } from './savepointRefs';
+import {
+  deleteSavepointRef,
+  listSavepointRefs,
+  SAVEPOINT_ABORT_KILL_GRACE_MS,
+} from './savepointRefs';
 
 const log = createLogger('git-snapshot');
 
@@ -18,12 +23,15 @@ const RECONCILE_MAX_WORKDIRS = 200;
 const RECONCILE_MAX_DISTINCT_SCAN = 1_000;
 const RECONCILE_GIT_OPTS = {
   timeoutMs: 5_000,
+  lowPriority: true,
   repairSafeDirectory: false,
+  avoidMacGitInstallPrompt: true,
   extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
 };
 
 export interface SavepointCleanupDeps {
   isDirectory?: (dirPath: string) => Promise<boolean>;
+  signal?: AbortSignal;
 }
 
 type ResolveRepoRootResult =
@@ -34,8 +42,12 @@ type ResolveRepoRootResult =
 async function resolveSavepointRepoRoot(
   workingDir: string,
   isGitUnavailable: (err: unknown) => Promise<boolean>,
+  signal?: AbortSignal,
 ): Promise<ResolveRepoRootResult> {
-  const probeOpts = RECONCILE_GIT_OPTS;
+  if (signal?.aborted) return { kind: 'skip' };
+  const probeOpts = signal
+    ? { ...RECONCILE_GIT_OPTS, signal, abortKillGraceMs: SAVEPOINT_ABORT_KILL_GRACE_MS }
+    : RECONCILE_GIT_OPTS;
   try {
     let repoRoot = '';
     let gitDirRaw = '';
@@ -45,13 +57,14 @@ async function resolveSavepointRepoRoot(
       workingDir,
       probeOpts,
     );
+    if (signal?.aborted) return { kind: 'skip' };
     const recordSeparator = process.platform === 'win32' ? /\r?\n/ : '\n';
     const lines = gitPathOutput(combined.stdout).split(recordSeparator);
     if (lines.length === 3) {
       [repoRoot, gitDirRaw, commonDirRaw] = lines;
     } else {
       repoRoot = gitPathOutput((await gitExec(['rev-parse', '--show-toplevel'], workingDir, probeOpts)).stdout);
-      if (!repoRoot) return { kind: 'skip' };
+      if (!repoRoot || signal?.aborted) return { kind: 'skip' };
       const [gitDir, commonDir] = await Promise.all([
         gitExec(['rev-parse', '--git-dir'], workingDir, probeOpts),
         gitExec(['rev-parse', '--git-common-dir'], workingDir, probeOpts),
@@ -66,6 +79,8 @@ async function resolveSavepointRepoRoot(
     if (isInsideWorktree) return { kind: 'skip' };
     return { kind: 'repo', repoRoot };
   } catch (err) {
+    if (signal?.aborted) return { kind: 'skip' };
+    if (isGitTimeoutError(err)) throw err;
     if (await isGitUnavailable(err)) return { kind: 'git-missing' };
     return { kind: 'skip' };
   }
@@ -74,6 +89,8 @@ async function resolveSavepointRepoRoot(
 export async function reconcileSavepointRefsForDeletedSessions(
   deps?: SavepointCleanupDeps,
 ): Promise<void> {
+  const signal = deps?.signal;
+  if (signal?.aborted) return;
   const isDirectory = deps?.isDirectory ?? isExistingDirectory;
   let rows: Array<{ id: string; status: string | null; workingDir: string | null }>;
   try {
@@ -99,23 +116,46 @@ export async function reconcileSavepointRefsForDeletedSessions(
   }
 
   const seenRepoRoots = new Set<string>();
-  const isGitUnavailable = createGitUnavailableCheck(gitExec, RECONCILE_GIT_OPTS);
+  const isGitUnavailable = createGitUnavailableCheck(
+    gitExec,
+    signal
+      ? { ...RECONCILE_GIT_OPTS, signal, abortKillGraceMs: SAVEPOINT_ABORT_KILL_GRACE_MS }
+      : RECONCILE_GIT_OPTS,
+  );
+  const refOpts = signal
+    ? {
+        signal,
+        timeoutMs: RECONCILE_GIT_OPTS.timeoutMs,
+        abortKillGraceMs: SAVEPOINT_ABORT_KILL_GRACE_MS,
+      }
+    : { timeoutMs: RECONCILE_GIT_OPTS.timeoutMs };
+  const probes = createConsecutiveTimeoutBreaker();
   let probedExistingDirs = 0;
   let checkedDirs = 0;
   for (const workingDir of workDirs) {
+    if (signal?.aborted) break;
+    if (probes.tripped) {
+      log.info('[savepoint-cleanup] stopping background scan after repeated Git timeouts', { probedExistingDirs });
+      break;
+    }
     if (probedExistingDirs >= RECONCILE_MAX_WORKDIRS) break;
     if (++checkedDirs % 128 === 0) await setImmediate();
+    if (signal?.aborted) break;
     try {
       if (!(await isDirectory(workingDir))) continue;
+      if (signal?.aborted) break;
       probedExistingDirs += 1;
-      const resolved = await resolveSavepointRepoRoot(workingDir, isGitUnavailable);
+      const probe = await probes.run(() => resolveSavepointRepoRoot(workingDir, isGitUnavailable, signal));
+      if (signal?.aborted || probe.skipped) break;
+      const resolved = probe.value;
       if (resolved.kind === 'git-missing') break;
       if (resolved.kind !== 'repo') continue;
       const { repoRoot } = resolved;
       if (seenRepoRoots.has(repoRoot)) continue;
       seenRepoRoots.add(repoRoot);
 
-      const refs = await listSavepointRefs(repoRoot);
+      const refs = await listSavepointRefs(repoRoot, refOpts);
+      if (signal?.aborted) break;
       if (refs.length === 0) continue;
 
       const db = getDbClient().drizzle;
@@ -123,19 +163,22 @@ export async function reconcileSavepointRefsForDeletedSessions(
         .select({ id: sessions.id, status: sessions.status })
         .from(sessions)
         .where(inArray(sessions.id, refs.map((ref) => ref.sessionId)));
+      if (signal?.aborted) break;
       const deletableIds = new Set(
         owners.filter((owner) => owner.status === 'deleted').map((owner) => owner.id),
       );
 
       for (const ref of refs) {
+        if (signal?.aborted) break;
         if (!deletableIds.has(ref.sessionId)) continue;
-        await deleteSavepointRef(repoRoot, ref.sessionId);
+        await deleteSavepointRef(repoRoot, ref.sessionId, refOpts);
         log.info('[savepoint-cleanup] orphan savepoint chain removed', {
           sessionId: ref.sessionId,
           repoRoot,
         });
       }
     } catch (err) {
+      if (signal?.aborted) break;
       log.debug('[savepoint-cleanup] reconcile for workdir failed (continuing)', {
         workingDir,
         error: err instanceof Error ? err.message : String(err),

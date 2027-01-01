@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -185,28 +186,94 @@ export function isDocumentSymbol(symbol: DocumentSymbol | SymbolInformation): sy
   return 'selectionRange' in symbol;
 }
 
+const MAX_IGNORE_BYTES = 4 * 1024 * 1024;
+
+function gitRoot(workdir: string): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
+    execFile('git', ['rev-parse', '--show-toplevel'], { cwd: workdir, timeout: 5_000, windowsHide: true },
+      (error, stdout) => resolve(error ? null : stdout.replace(/\n$/, '')));
+  }).catch(() => null);
+}
+
+function outside(relative: string): boolean {
+  return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+}
+
+async function checkoutAlias(workdir: string, root: string): Promise<string | null> {
+  if (!outside(path.relative(root, workdir))) return null;
+  let dir = path.resolve(workdir);
+  while (true) {
+    const resolved = await realpath(dir).catch(() => null);
+    if (!resolved) return null;
+    const relative = path.relative(root, resolved);
+    if (!relative) return dir;
+    if (outside(relative)) return null;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
 export async function filterGitIgnoredUris(workdir: string, uris: string[]): Promise<Set<string>> {
-  if (uris.length === 0) return new Set();
   const uriToAbs = new Map<string, string>();
+  let root: string | null | undefined;
+  let alias: string | null = null;
+  async function checkoutRoot() {
+    if (root === undefined) {
+      root = await gitRoot(workdir);
+      if (root) alias = await checkoutAlias(workdir, root);
+    }
+    return root;
+  }
+
+  async function submodulePrefix(rejected: string, modulePath: string): Promise<string | null> {
+    if (!modulePath) return null;
+    const segment = path.sep + modulePath.split('/').join(path.sep) + path.sep;
+    const index = rejected.indexOf(segment);
+    if (index < 0) return null;
+    if (index === rejected.lastIndexOf(segment)) return rejected.slice(0, index + segment.length);
+    const repo = await checkoutRoot();
+    for (const base of [repo, alias]) {
+      if (!base) continue;
+      const prefix = path.join(base, modulePath) + path.sep;
+      if (rejected.startsWith(prefix)) return prefix;
+    }
+    return null;
+  }
+
   for (const uri of uris) {
     if (!uri || uriToAbs.has(uri)) continue;
-    const abs = uriToPath(uri);
-    if (abs) uriToAbs.set(uri, abs);
-  }
-  if (uriToAbs.size === 0) return new Set();
-
-  const files = Array.from(uriToAbs.values());
-  const batchSize = 50;
-  const batches: string[][] = [];
-  for (let i = 0; i < files.length; i += batchSize) {
-    batches.push(files.slice(i, i + batchSize));
+    let abs = uriToPath(uri);
+    if (!abs || abs.includes('\0')) continue;
+    const relative = path.relative(workdir, abs);
+    if (!relative || path.isAbsolute(relative)) continue;
+    if (outside(relative)) {
+      const repo = root === undefined ? await checkoutRoot() : root;
+      if (!repo) continue;
+      if (alias) {
+        const fromAlias = path.relative(alias, abs);
+        if (!outside(fromAlias)) abs = path.join(repo, fromAlias);
+      }
+      if (outside(path.relative(repo, abs))) continue;
+    }
+    uriToAbs.set(uri, abs);
   }
 
   const ignoredAbs = new Set<string>();
-  const results = await Promise.all(batches.map((batch) => runGitCheckIgnore(workdir, batch)));
-  for (const lines of results) {
-    for (const line of lines) ignoredAbs.add(line);
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const file of new Set(uriToAbs.values())) {
+    const size = Buffer.byteLength(file) + 1;
+    if (size > MAX_IGNORE_BYTES) continue;
+    if (bytes + size > MAX_IGNORE_BYTES) {
+      await runGitCheckIgnore(workdir, batch, ignoredAbs, submodulePrefix);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(file);
+    bytes += size;
   }
+  if (batch.length) await runGitCheckIgnore(workdir, batch, ignoredAbs, submodulePrefix);
 
   const ignoredUris = new Set<string>();
   for (const [uri, abs] of uriToAbs) {
@@ -215,22 +282,58 @@ export async function filterGitIgnoredUris(workdir: string, uris: string[]): Pro
   return ignoredUris;
 }
 
-function runGitCheckIgnore(workdir: string, batch: string[]): Promise<string[]> {
-  return new Promise((resolve) => {
-    execFile(
+function runGitCheckIgnore(
+  workdir: string,
+  batch: string[],
+  ignored: Set<string>,
+  submodulePrefix: (rejected: string, modulePath: string) => Promise<string | null>,
+  retry = true,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let failed = false;
+    let stdinClosedEarly = false;
+    const child = execFile(
       'git',
-      ['check-ignore', ...batch],
-      { cwd: workdir, timeout: 5_000, windowsHide: true },
-      (_err, stdout) => {
-        const out: string[] = [];
-        for (const line of stdout.split(/\r?\n/)) {
-          const trimmed = line.trim();
-          if (trimmed) out.push(trimmed);
+      ['check-ignore', '--stdin', '-z'],
+      {
+        cwd: workdir, timeout: 5_000, windowsHide: true, encoding: 'buffer', maxBuffer: MAX_IGNORE_BYTES,
+        env: { ...process.env, LC_ALL: 'C' },
+      },
+      (error, stdout, stderr) => {
+        if (!failed && retry && error?.code === 128 && batch.length > 1) {
+          const message = stderr.toString('utf8');
+          const rejected = batch.find((file) => message.includes(`'${file}'`));
+          if (rejected) {
+            const marker = `'${rejected}' is in submodule '`;
+            const start = message.indexOf(marker);
+            const modulePath = start < 0 ? '' : message.slice(start + marker.length, message.lastIndexOf("'"));
+            resolve(submodulePrefix(rejected, modulePath).then((prefix) => {
+              const remaining = batch.filter((file) => prefix ? !file.startsWith(prefix) : file !== rejected);
+              if (remaining.length) return runGitCheckIgnore(workdir, remaining, ignored, submodulePrefix, prefix !== null);
+            }));
+            return;
+          }
         }
-        resolve(out);
+        if (!error && !failed && !stdinClosedEarly) {
+          for (const file of stdout.toString('utf8').split('\0')) {
+            if (file) ignored.add(file);
+          }
+        }
+        resolve();
       },
     );
-  });
+    const abort = () => {
+      failed = true;
+      child.kill();
+    };
+    child.stdout?.on('error', abort);
+    child.stderr?.on('error', abort);
+    child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'EPIPE' || error.code === 'EOF') stdinClosedEarly = true;
+      else abort();
+    });
+    child.stdin?.end(batch.join('\0') + '\0');
+  }).catch(() => undefined);
 }
 
 export function fileToUri(workdir: string, file: string): string {

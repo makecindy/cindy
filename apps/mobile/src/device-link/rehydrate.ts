@@ -16,6 +16,9 @@ export interface PresenceTrackedRehydrateStep {
 
 export interface DeviceLinkRehydrateDeps {
   isCancelled?(): boolean;
+  isRoundCurrent?(): boolean;
+  waitForEarlierReads?(): Promise<boolean>;
+  hasTopic?(deviceId: string, topic: Topic): boolean;
   createDeviceSendCohort(deviceId: string): number;
   capturePresenceEpoch(deviceId: string): number;
   captureResponseEvidenceEpoch(deviceId: string): number;
@@ -64,6 +67,7 @@ export async function rehydrateDeviceLinkPeer(
 ): Promise<DeviceLinkPeerRehydrateResult> {
   let transientFailures = 0;
   let linkOpened = false;
+  const roundCurrent = () => deps.isRoundCurrent?.() !== false;
   const track = async (
     deviceId: string,
     capturedPresenceEpoch: number,
@@ -72,11 +76,12 @@ export async function rehydrateDeviceLinkPeer(
   ): Promise<'succeeded' | 'failed' | 'retry' | 'unavailable'> => {
     try {
       await step;
-      if (deps.isPresenceEpochCurrent(deviceId, capturedPresenceEpoch)) {
+      if (roundCurrent() && deps.isPresenceEpochCurrent(deviceId, capturedPresenceEpoch)) {
         deps.onDeviceReachable?.(deviceId);
       }
       return 'succeeded';
     } catch (err) {
+      if (!roundCurrent()) return 'failed';
       const epochCurrent = deps.isPresenceEpochCurrent(
         deviceId,
         capturedPresenceEpoch,
@@ -143,10 +148,13 @@ export async function rehydrateDeviceLinkPeer(
     return { linkOpened, transientFailures };
   }
 
+  if (deps.waitForEarlierReads && !await deps.waitForEarlierReads()) return { linkOpened, transientFailures };
+
   for (const topic of plan.topics.filter((topic) => topic !== 'sessions')) {
     if (deps.isCancelled?.()) return { linkOpened, transientFailures };
     const sessionId = readSessionTopic(topic);
     if (sessionId) {
+      if (deps.hasTopic && !deps.hasTopic(plan.deviceId, topic)) continue;
       const snapshotResult = await track(
         plan.deviceId,
         deps.capturePresenceEpoch(plan.deviceId),

@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import {
   getEffectiveAppShortcuts,
+  voiceInputShortcutToAppShortcutCombo,
   type AppShortcutCombo,
   type AppShortcutId,
   type AppShortcutOverrides,
@@ -22,6 +23,7 @@ afterAll(() => {
 const storeState = vi.hoisted(() => ({
   platform: 'darwin',
   overrides: {} as AppShortcutOverrides,
+  globalFailures: [] as AppShortcutId[],
   voiceShortcut: null as import('@/voice-input/shortcut').VoiceInputShortcut | null,
   listeners: new Set<() => void>(),
 }));
@@ -50,10 +52,19 @@ vi.mock('@/lib/logger', () => ({
 vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutCombos: (id: AppShortcutId) =>
     getEffectiveAppShortcuts(storeState.overrides, storeState.platform).get(id) ?? [],
-  getAppShortcutGlobalFailures: () => [],
+  getAppShortcutGlobalFailures: () => storeState.globalFailures,
+  getVoiceShortcutCombos: () => {
+    const combo = storeState.voiceShortcut && voiceInputShortcutToAppShortcutCombo(storeState.voiceShortcut);
+    return combo ? [combo] : [];
+  },
   getAppShortcutOverrides: () => storeState.overrides,
   getAppShortcutPlatform: () => storeState.platform,
   getAppShortcutLinuxX11: () => false,
+  getWaylandGlobalShortcutsStatus: () => ({
+    isWayland: false,
+    portalAvailable: false,
+    triggers: {},
+  }),
   subscribeAppShortcuts: (cb: () => void) => {
     storeState.listeners.add(cb);
     return () => storeState.listeners.delete(cb);
@@ -147,6 +158,7 @@ describe('KeyboardShortcutsSection redesign', () => {
   beforeEach(() => {
     storeState.platform = 'darwin';
     storeState.overrides = {};
+    storeState.globalFailures = [];
     storeState.voiceShortcut = null;
     storeState.listeners.clear();
     localStorage.clear();
@@ -378,7 +390,7 @@ describe('KeyboardShortcutsSection redesign', () => {
   });
 
   describe('privacy screen shortcut', () => {
-    const awayGuardState = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
+    const awayGuardState = { available: true, enabled: false, delaySeconds: null, appearance: 'default', permission: 'granted' };
 
     function installAwayGuard(state: Partial<typeof awayGuardState>) {
       Object.assign(window.electronAPI, {
@@ -414,26 +426,42 @@ describe('KeyboardShortcutsSection redesign', () => {
       expect(document.getElementById('settings-shortcut-away-guard')?.querySelector('[role="status"]')).toBeNull();
     });
 
-    it('says the shortcut waits for the privacy screen switch and links to it while off', async () => {
+    it('replaces the second line with an inline switch link while off', async () => {
       installAwayGuard({});
       renderAt(appShortcutSettings['toggle-sidebar']);
-      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.inactive')).toBeTruthy();
+      const statusText = await screen.findByText('settings.windowBehavior.awayGuard.shortcut.inactive');
+      expect(statusText.getAttribute('title')).toBe('settings.windowBehavior.awayGuard.shortcut.inactive');
+      expect(screen.queryByText('settings.shortcuts.items.away-guard.description')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'settings.awayFromComputer.title' }));
       expect(screen.getByTestId('location').textContent).toBe('/settings?section=settings.windowBehavior.awayGuard.label');
     });
 
-    it('notes the Touch ID and ⌃⌘Q takeover while on', async () => {
+    it('shows only the standard description on the second line while enabled with permission granted', async () => {
       installAwayGuard({ enabled: true });
       renderAt(appShortcutSettings['toggle-sidebar']);
-      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.hint')).toBeTruthy();
-      expect(document.querySelectorAll('[data-away-guard-note]')).toHaveLength(1);
-      expect(document.querySelector('[data-away-guard-note] button')).toBeNull();
+      await waitFor(() => {
+        expect(window.electronAPI.windowBehavior.getAwayGuardState).toHaveBeenCalled();
+      });
+      expect(screen.getByText('settings.shortcuts.items.away-guard.description')).toBeTruthy();
+      expect(document.querySelectorAll('[data-away-guard-note]')).toHaveLength(0);
+      expect(screen.queryByText('settings.windowBehavior.awayGuard.shortcut.hint')).toBeNull();
     });
 
-    it('asks for permission while on and lands on the switch in When You\'re Away', async () => {
+    it('falls back to the standard description when the shortcut row already shows a global occupation error', async () => {
+      storeState.globalFailures = ['away-guard'];
       installAwayGuard({ enabled: true, permission: 'missing' });
       renderAt(appShortcutSettings['toggle-sidebar']);
-      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.permissionMissing')).toBeTruthy();
+      expect(await screen.findByText('settings.shortcuts.errors.globalOccupied')).toBeTruthy();
+      expect(screen.getByText('settings.shortcuts.items.away-guard.description')).toBeTruthy();
+      expect(document.querySelectorAll('[data-away-guard-note]')).toHaveLength(0);
+    });
+
+    it('replaces the second line with an inline permission link while on without permission', async () => {
+      installAwayGuard({ enabled: true, permission: 'missing' });
+      renderAt(appShortcutSettings['toggle-sidebar']);
+      const statusText = await screen.findByText('settings.windowBehavior.awayGuard.shortcut.permissionMissing');
+      expect(statusText.getAttribute('title')).toBe('settings.windowBehavior.awayGuard.shortcut.permissionMissing');
+      expect(screen.queryByText('settings.shortcuts.items.away-guard.description')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.shortcut.grant' }));
       expect(screen.getByTestId('location').textContent).toBe('/settings?section=settings.windowBehavior.awayGuard.label');
     });

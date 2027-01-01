@@ -3,10 +3,12 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { buffer as readBody } from 'node:stream/consumers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { ghostInstallApprovalToken } from '../../../shared/ghost';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { contributionHandoffMessage } from '../contributionHandoffProofCore';
 import type {
   ContributionOperation,
   SubmissionView,
@@ -14,6 +16,12 @@ import type {
 import { releasePreparedContribution, type PreparedEntry } from '../prepared';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { PluginMarketLedger } from '../../plugin-market/ledger';
+import {
+  createPutLocalFile,
+  PluginPublisherPutError,
+  type PutLocalFileOptions,
+  type PutRequestInit,
+} from '../../plugin-publisher/putObjectCore';
 
 const harness = vi.hoisted(() => ({
   owner: 'A:1',
@@ -40,19 +48,30 @@ const harness = vi.hoisted(() => ({
   releases: vi.fn(),
   history: vi.fn(),
   put: vi.fn(),
-  orgOwner: null as string | null,
+  warn: vi.fn(),
+  orgId: null as string | null,
   orgChanges: vi.fn(),
   orgList: vi.fn(),
   orgReviewReads: vi.fn(),
   orgMarkReviewReads: vi.fn(),
 }));
-vi.mock('electron', () => ({ app: { getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
+vi.mock('../../i18n.desktop', () => ({ getResolvedMainLocale: () => 'en' }));
+vi.mock('electron', () => ({
+  net: { fetch: async (url: string) => Response.json({ subject, ...await (new URL(url).pathname.endsWith('/plugins') ? harness.list() : harness.detail()) }) },
+  app: { getVersion: () => 'test', getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
 vi.mock('../../clientEndpointsService', () => ({ getClientEndpoint: () => harness.pluginEndpoint }));
 vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => harness.owner,
+  isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(harness.root, ...parts),
 }));
 vi.mock('../../authManager', () => ({
   onAuthStateChange: vi.fn(),
+  getActiveAuthRealm: () => 'test-realm',
+  getAuthState: () => ({
+    isAuthenticated: true,
+    user: { id: harness.owner.split(':')[0], membershipKind: harness.orgId ? 'org' : 'personal', orgId: harness.orgId },
+  }),
   isPassiveSharedUserDataInstance: () => harness.passive,
 }));
 vi.mock('../../serverApiClient.desktop', () => ({
@@ -62,8 +81,8 @@ vi.mock('../../serverApiClient.desktop', () => ({
   },
 }));
 vi.mock('../../lifecycle', () => ({ onQuit: vi.fn() }));
-vi.mock('../../plugin-author/host', () => ({
-  pluginAuthorOwnerKey: () => harness.orgOwner,
+vi.mock('../../plugin-author/host', async importOriginal => ({
+  ...await importOriginal<typeof import('../../plugin-author/host')>(),
   createPluginAuthorApi: () => ({
     changes: harness.orgChanges,
     listPages: harness.orgList,
@@ -71,7 +90,9 @@ vi.mock('../../plugin-author/host', () => ({
     markReviewReads: harness.orgMarkReviewReads,
   }),
 }));
-vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+vi.mock('../../logger', () => ({
+  createLogger: (scope: string) => ({ warn: (...args: unknown[]) => harness.warn(scope, ...args) }),
+}));
 vi.mock('../../cindy-brain/index', () => ({
   getGhostManager: () => ({
     list: () => harness.ghosts,
@@ -105,6 +126,8 @@ vi.mock('../api', () => ({
   ContributionApi: class {
     constructor(private readonly guard?: () => Promise<void>) {}
     readonly owner = harness.owner;
+    assertCurrent = () => { if (this.owner !== harness.owner) throw Error('changed'); };
+    authorize = async () => ({ subject, token: 'test', baseUrl: harness.pluginEndpoint });
     preflight = harness.preflight;
     prepare = async (...args: unknown[]) => { await this.guard?.(); return harness.prepare(...args); };
     operation = harness.operation;
@@ -177,6 +200,16 @@ function uploadResponse() {
     },
   };
 }
+function uploadDiagnostic() {
+  expect(harness.warn).toHaveBeenCalledTimes(1);
+  const [scope, message, ...extra] = harness.warn.mock.calls[0];
+  expect(scope).toBe('plugin-contributions:upload');
+  expect(extra).toEqual([]);
+  const prefix = 'Plugin contribution upload did not complete ';
+  expect(message.startsWith(prefix)).toBe(true);
+  expect(message).not.toContain('\n');
+  return JSON.parse(message.slice(prefix.length));
+}
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
@@ -187,8 +220,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function ownPlugin() {
-  return { pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
-    updatedAt: at, market: { available: false, unavailableReason: 'not_listed', currentRelease: null },
+  return { scope: 'public', description: null, pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
+    updatedAt: at, market: { pluginStatus: 'active', available: false, unavailableReason: 'not_listed', currentRelease: null },
     latestSubmission: null, actions: { canSubmit: true, canViewMarket: false } };
 }
 function ownDetail() {
@@ -372,10 +405,14 @@ describe('community submission', () => {
     expect(host.contributionTransferStatus('prepared-1').stage).toBe('complete');
   });
 
-  function pendingRows(): unknown[] {
+  function pendingFile() {
     const dir = path.join(harness.root, 'plugin-contributions');
     const file = fs.existsSync(dir) && fs.readdirSync(dir).find(name => name.startsWith('pending-'));
-    return file ? JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) : [];
+    return file ? path.join(dir, file) : undefined;
+  }
+  function pendingRows(): unknown[] {
+    const file = pendingFile();
+    return file ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
   }
   async function prepareAgain(id = 'prepared-2') {
     harness.entry = { ...harness.entry!, owner: harness.owner, pinned: false,
@@ -397,28 +434,118 @@ describe('community submission', () => {
     expect(harness.commit).not.toHaveBeenCalled();
     expect(releasePreparedContribution).toHaveBeenCalledWith('prepared-1');
   });
-  it.each(['commit_same_upload', 'retry_same_url'] as const)('handles PUT disposition %s without another upload', async disposition => {
-    harness.put.mockRejectedValueOnce(Object.assign(new Error('upload response lost'), { disposition }));
+  it.each(['dispatcher', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT'])('leaves no pending commit after %s and accepts a fresh upload', async failure => {
+    let offline = true;
+    const put = createPutLocalFile(async () => {
+      if (offline && failure === 'dispatcher') throw new Error('dispatcher unavailable');
+      return undefined;
+    });
+    let received: Buffer | undefined;
+    const requestImpl = vi.fn(async (_url: string, { body }: PutRequestInit) => {
+      if (offline) throw Object.assign(new Error('connection failed'), { code: failure });
+      received = await readBody(body);
+      return { statusCode: 200, body: { dump: async () => undefined } };
+    });
+    harness.put.mockImplementation((handle: fsp.FileHandle, options: PutLocalFileOptions) =>
+      put(handle, { ...options, requestImpl }));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+    expect(requestImpl).toHaveBeenCalledTimes(failure === 'dispatcher' ? 0 : 1);
+    expect(harness.commit).not.toHaveBeenCalled();
+    expect(harness.operation).not.toHaveBeenCalled();
+    expect(pendingFile()).toBeUndefined();
+
+    offline = false;
+    await prepareAgain();
+    await host.submitContribution('prepared-2');
+    expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
+    expect(received).toEqual(bytes);
+    expect(harness.commit).toHaveBeenCalledExactlyOnceWith('operation-1');
+  });
+
+  it.each([409, 503, 'lost response'])('does not repeat the PUT after %s and commits only for 409', async outcome => {
+    const put = createPutLocalFile(async () => undefined);
+    let received: Buffer | undefined;
+    const requestImpl = async (_url: string, { body }: PutRequestInit) => {
+      received = await readBody(body);
+      if (typeof outcome === 'string') throw Object.assign(new Error('response lost'), { code: 'ECONNRESET' });
+      return { statusCode: outcome, body: { dump: async () => undefined } };
+    };
+    harness.put.mockImplementation((handle: fsp.FileHandle, options: PutLocalFileOptions) =>
+      put(handle, { ...options, requestImpl }));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    const result = await finished();
+    expect(received).toEqual(bytes);
+    expect(harness.put).toHaveBeenCalledTimes(1);
+    if (outcome === 409) {
+      expect(result.operation?.status).toBe('succeeded');
+      expect(result.errorCode).toBeNull();
+      expect(harness.commit).toHaveBeenCalledExactlyOnceWith('operation-1');
+      expect(pendingRows()).toEqual([]);
+    } else {
+      expect(result.errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+      expect(result.operation?.status).toBe('awaiting_upload');
+      expect(harness.commit).not.toHaveBeenCalled();
+      expect(harness.operation).not.toHaveBeenCalled();
+      expect(pendingFile()).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ['connect timeout', 'commit_same_upload', 0],
+    ['connection interrupted', 'commit_same_upload', 0],
+    ['upload service unavailable', 'commit_same_upload', 503],
+    ['upload rejected', 'retry_same_url', 403],
+  ] as const)('stops before confirming after %s', async (message, disposition, status) => {
+    harness.put.mockRejectedValueOnce(new PluginPublisherPutError(message, disposition, status));
     await host.prepareContribution('hello', 'manual');
     await host.submitContribution('prepared-1');
     const result = await finished();
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(harness.put).toHaveBeenCalledTimes(1);
-    if (disposition === 'commit_same_upload') {
-      expect(result.operation?.status).toBe('succeeded');
-      expect(result.errorCode).toBeNull();
-      expect(harness.commit).toHaveBeenCalledTimes(1);
-    } else {
-      expect(result.errorCode).toBe('INTERNAL');
-      expect(harness.commit).not.toHaveBeenCalled();
-    }
+    expect(result.errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+    expect(result.operation?.status).toBe('awaiting_upload');
+    expect(uploadDiagnostic()).toEqual({
+      operationHash: crypto.createHash('sha256').update('operation-1').digest('hex').slice(0, 12),
+      disposition, status, reason: status ? 'HTTP' : 'OTHER',
+    });
+    expect(harness.commit).not.toHaveBeenCalled();
+    expect(harness.operation).not.toHaveBeenCalled();
     expect(pendingRows()).toEqual([]);
+  });
+  it.each([
+    ['ECONNREFUSED', 'ECONNREFUSED'],
+    ['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT'],
+    ['ECONNRESET?signature=private', 'OTHER'],
+  ])('logs only safe fields for a wrapped upload error with code %s', async (code, reason) => {
+    const response = uploadResponse();
+    response.upload.putUrl += '?signature=private';
+    response.upload.headers = { 'x-test': 'private-header' };
+    harness.prepare.mockResolvedValueOnce(response);
+    const put = createPutLocalFile(async () => undefined);
+    harness.put.mockImplementationOnce((handle, options) => put(handle, {
+      ...options,
+      requestImpl: async (url, init) => {
+        const cause = Object.assign(new Error(url), { code });
+        throw new Error(`${url} ${init.headers['x-test']} ${harness.entry!.filePath}`, { cause });
+      },
+    }));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+    expect(uploadDiagnostic()).toEqual({
+      operationHash: crypto.createHash('sha256').update('operation-1').digest('hex').slice(0, 12),
+      disposition: 'commit_same_upload', status: 0, reason,
+    });
+    expect(harness.commit).not.toHaveBeenCalled();
   });
   it('resolves a lost commit through the normal submit action without re-uploading or saving terminal history', async () => {
     harness.commit.mockRejectedValueOnce(new Error('commit response lost'));
     await host.prepareContribution('hello', 'manual');
     await host.submitContribution('prepared-1');
-    await finished();
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
     expect(pendingRows()).toEqual([expect.objectContaining({ operationId: 'operation-1', contentSha256: sha })]);
     expect(JSON.stringify(pendingRows())).not.toContain('plugin.cindy');
     expect(JSON.stringify(pendingRows())).not.toContain('receipt');
@@ -432,7 +559,7 @@ describe('community submission', () => {
     expect(harness.commit).toHaveBeenCalledTimes(1);
     expect(pendingRows()).toEqual([]);
   });
-  it.each(['validating', 'publishing'] as const)('confirms the same %s commit without a separate resume capability', async status => {
+  it.each(['validating', 'publishing'] as const)('replays the same %s commit without a separate resume capability', async status => {
     harness.commit.mockRejectedValueOnce(new Error('commit response lost'));
     await host.prepareContribution('hello', 'manual');
     await host.submitContribution('prepared-1');
@@ -444,9 +571,139 @@ describe('community submission', () => {
     await host.submitContribution('prepared-2');
     expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
     expect(calls).toEqual(['get', 'commit']);
+    expect(harness.operation.mock.calls).toEqual([['operation-1'], ['operation-1']]);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(harness.put).toHaveBeenCalledTimes(1);
-    expect(harness.commit).toHaveBeenCalledTimes(2);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1']]);
+    expect(pendingRows()).toEqual([]);
+  });
+  it('replays commit for an awaiting_upload operation whose first commit never reached the server', async () => {
+    let serverStatus: ContributionOperation['status'] = 'awaiting_upload';
+    harness.commit.mockImplementationOnce(async () => { throw new Error('network unreachable'); });
+    harness.commit.mockImplementationOnce(async () => {
+      serverStatus = 'succeeded';
+      return { subject, operationId: 'operation-1', status: 'validating' };
+    });
+    harness.operation.mockImplementation(async () => operation(serverStatus));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
+    expect(pendingRows()).toEqual([expect.objectContaining({ operationId: 'operation-1' })]);
+    await prepareAgain();
+    await host.submitContribution('prepared-2');
+    const result = await finished('prepared-2');
+    expect(result.operation?.status).toBe('succeeded');
+    expect(result.errorCode).toBeNull();
+    expect(harness.prepare).toHaveBeenCalledTimes(1);
+    expect(harness.put).toHaveBeenCalledTimes(1);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1']]);
+    expect(pendingRows()).toEqual([]);
+  });
+  it('replays commit to recover a stuck validating operation and unblocks submitting a newer version', async () => {
+    let serverStatus: ContributionOperation['status'] = 'awaiting_upload';
+    harness.commit.mockImplementationOnce(async () => {
+      serverStatus = 'validating';
+      throw new Error('temporary server failure');
+    });
+    harness.commit.mockImplementationOnce(async () => {
+      serverStatus = 'succeeded';
+      return { subject, operationId: 'operation-1', status: 'validating' };
+    });
+    harness.operation.mockImplementation(async () => operation(serverStatus));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
+    expect(pendingRows()).toHaveLength(1);
+    await prepareAgain();
+    await host.submitContribution('prepared-2');
+    expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
+    expect(harness.prepare).toHaveBeenCalledTimes(1);
+    expect(harness.put).toHaveBeenCalledTimes(1);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1']]);
+    expect(pendingRows()).toEqual([]);
+
+    const nextBytes = Buffer.from('updated package version 1.0.1');
+    const nextSha = crypto.createHash('sha256').update(nextBytes).digest('hex');
+    const nextDir = await fsp.mkdtemp(path.join(harness.root, 'cindy-contribution-v2-'));
+    await fsp.writeFile(path.join(nextDir, 'plugin.cindy'), nextBytes);
+    harness.ghosts[0] = { ...harness.ghosts[0], manifest: { ...harness.ghosts[0].manifest, version: '1.0.1' } };
+    harness.entry = {
+      ...harness.entry!,
+      owner: harness.owner,
+      directory: nextDir,
+      filePath: path.join(nextDir, 'plugin.cindy'),
+      pinned: false,
+      contentSha256: nextSha,
+      idempotencyKey: '00000000-0000-4000-8000-000000000004',
+      summary: {
+        ...harness.entry!.summary,
+        preparedId: 'prepared-3',
+        version: '1.0.1',
+        sha256: nextSha,
+        sizeBytes: nextBytes.length,
+      },
+    };
+    harness.preflight.mockResolvedValueOnce({
+      subject, queriedAt: at, policyVersion: 2,
+      target: { pluginId: 'canonical-plugin', ghostId: 'hello', version: '1.0.1', expectedRelease: null },
+      pendingRelease: null, blockers: [], actions: { canSubmit: true },
+    });
+    harness.prepare.mockResolvedValueOnce({
+      ...uploadResponse(),
+      operationId: 'operation-2',
+    });
+    harness.put.mockResolvedValueOnce(undefined);
+    harness.commit.mockResolvedValueOnce({ subject, operationId: 'operation-2', status: 'validating' });
+    harness.operation.mockResolvedValueOnce({
+      ...operation('succeeded'),
+      operationId: 'operation-2',
+      receipt: {
+        ...operation('succeeded').receipt!,
+        operationId: 'operation-2',
+        version: '1.0.1',
+        uploadedPackage: { sha256: nextSha, sizeBytes: nextBytes.length },
+      },
+    });
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-3');
+    const nextResult = await finished('prepared-3');
+    expect(nextResult.operation?.operationId).toBe('operation-2');
+    expect(nextResult.operation?.status).toBe('succeeded');
+    expect(harness.prepare).toHaveBeenCalledTimes(2);
+    expect(harness.put).toHaveBeenCalledTimes(2);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1'], ['operation-2']]);
+    expect(pendingRows()).toEqual([]);
+  });
+  it('keeps pending commit when replay fails transiently and clears it once replay settles to terminal failed', async () => {
+    let serverStatus: ContributionOperation['status'] = 'awaiting_upload';
+    let failure: ContributionOperation['failure'] = null;
+    harness.commit.mockRejectedValueOnce(new Error('first network drop'));
+    harness.commit.mockRejectedValueOnce(new Error('second network drop'));
+    harness.commit.mockImplementationOnce(async () => {
+      serverStatus = 'failed';
+      failure = { code: 'UPLOAD_OBJECT_MISSING', message: 'Upload object missing' };
+      return { subject, operationId: 'operation-1', status: 'validating' };
+    });
+    harness.operation.mockImplementation(async () => ({ ...operation(serverStatus), failure }));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
+    expect(pendingRows()).toHaveLength(1);
+
+    await prepareAgain('prepared-2');
+    await host.submitContribution('prepared-2');
+    expect((await finished('prepared-2')).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
+    expect(pendingRows()).toHaveLength(1);
+
+    await prepareAgain('prepared-3');
+    await host.submitContribution('prepared-3');
+    const result = await finished('prepared-3');
+    expect(result.operation?.status).toBe('failed');
+    expect(result.errorCode).toBe('UPLOAD_OBJECT_MISSING');
+    expect(harness.prepare).toHaveBeenCalledTimes(1);
+    expect(harness.put).toHaveBeenCalledTimes(1);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1'], ['operation-1']]);
+    expect(pendingRows()).toEqual([]);
   });
   it.each(['revoked', 'official'] as const)('refuses another write when the pending target becomes %s', async condition => {
     harness.preflight.mockResolvedValue({ ...(await harness.preflight()), target: {
@@ -475,10 +732,42 @@ describe('community submission', () => {
     harness.entry!.contentSha256 = 'c'.repeat(64);
     harness.operation.mockResolvedValueOnce(operation('publishing'));
     await host.submitContribution('prepared-2');
-    expect((await finished('prepared-2')).errorCode).toBe('INTERNAL');
+    expect((await finished('prepared-2')).errorCode).toBe('CONTRIBUTION_PENDING_OTHER_PACKAGE');
     expect(harness.commit).toHaveBeenCalledTimes(1);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(pendingRows()).toHaveLength(1);
+  });
+  it('hands Desktop writers to the Host only after an accepted submission settles its journal work', async () => {
+    const query = deferred<ContributionOperation>();
+    harness.operation.mockImplementationOnce(() => query.promise);
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    await vi.waitFor(() => expect(harness.operation).toHaveBeenCalledTimes(1));
+    const keys = crypto.generateKeyPairSync('ed25519');
+    const accountDigest = 'b'.repeat(64);
+    const instance = crypto.randomUUID();
+    fs.writeFileSync(path.join(harness.root, 'host-endpoint.json'),
+      JSON.stringify({ pid: process.pid, baseUrl: 'http://127.0.0.1:4321', instanceId: instance }));
+    let sealed = false;
+    const sealing = host.contributionWriterHandoff.seal({
+      assertCurrent() {},
+      binding: () => ({ instance, streamId: 'stream-1', connectionGeneration: 1, documentId: 'doc-1',
+        windowRole: 'main', dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      signContributionHandoff: unsigned => crypto.sign(null, Buffer.from(contributionHandoffMessage(unsigned)), keys.privateKey).toString('base64url'),
+    }, { accountDigest, profile: 'profile-1' }, 'C'.repeat(43)).then(receipt => { sealed = true; return receipt; });
+    await expect(prepareAgain()).rejects.toThrow('Contribution writes moved to the execution Host');
+    await expect(host.discardContribution('prepared-1')).rejects.toThrow('Contribution writes moved to the execution Host');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(sealed).toBe(false);
+    expect(host.contributionWriterHandoff.current().state).toBe('sealing');
+    query.resolve(operation('succeeded'));
+    const receipt = await sealing;
+    expect(host.contributionTransferStatus('prepared-1').stage).toBe('complete');
+    expect(pendingRows()).toEqual([]);
+    expect(harness.commit).toHaveBeenCalledTimes(1);
+    expect(host.contributionWriterHandoff.hostExited(instance)).toBe(false);
+    expect(host.contributionWriterHandoff.handback({ version: 1, handoffId: receipt.handoffId, instance, drained: true })).toBe(true);
+    await prepareAgain();
   });
   it('keeps duplicate clicks on the same active submission instead of starting another upload', async () => {
     const gate = deferred<ReturnType<typeof uploadResponse>>();
@@ -508,6 +797,7 @@ describe('community submission', () => {
     await host.submitContribution('prepared-1');
     expect((await finished()).errorCode).toBe('MUTATION_CANCELLED');
     expect(callbackReturned && uploadAborted).toBe(true);
+    expect(harness.warn).not.toHaveBeenCalled();
     expect(harness.commit).not.toHaveBeenCalled();
   });
   it('rechecks the accepted AI permission before commit after an asynchronous upload', async () => {
@@ -606,7 +896,7 @@ describe('review result reading state', () => {
     expect(harness.list).toHaveBeenCalledTimes(2);
   });
   it('reads team results while the public read is pending and keeps either side independent of the other failing', async () => {
-    harness.orgOwner = 'org-owner';
+    harness.orgId = 'team';
     harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1 });
     harness.orgList.mockResolvedValue({ nextCursor: null, plugins: [{ id: 't1', ghostId: 'g', name: 'G', myRole: 'creator',
       status: 'active', latestRelease: { id: 'r1', version: '1', reviewStatus: 'rejected' },
@@ -624,11 +914,11 @@ describe('review result reading state', () => {
       await expect(service.organizationReviewUpdates()).rejects.toThrow('team offline');
       expect((await service.reviewUpdates()).map(item => item.pluginId)).toEqual(['plugin-1']);
     } finally {
-      harness.orgOwner = null;
+      harness.orgId = null;
     }
   });
   it('reports the team change signal even when the change is not a review result', async () => {
-    harness.orgOwner = 'org-owner';
+    harness.orgId = 'team';
     harness.orgChanges.mockResolvedValueOnce({ changedAt: at, eventCount: 10 }).mockResolvedValueOnce({ changedAt: at, eventCount: 11 });
     harness.orgList.mockResolvedValue({ nextCursor: null, plugins: [{ id: 't2', ghostId: 'g2', name: 'G2', myRole: 'creator',
       status: 'active', latestRelease: { id: 'r1', version: '1', reviewStatus: 'pending' }, latestReviewEvent: null }] });
@@ -641,7 +931,7 @@ describe('review result reading state', () => {
       expect(first.changeToken).not.toBeNull();
       expect(second.changeToken).not.toBe(first.changeToken);
     } finally {
-      harness.orgOwner = null;
+      harness.orgId = null;
     }
   });
   it('retains the token read before a full refresh so an event arriving during it is fetched next time', async () => {
@@ -795,7 +1085,7 @@ describe('review result reading state', () => {
 
   it('syncs organization team review read markers with the org prefix stripped on the wire', async () => {
     const readAt = '2026-10-16T02:00:00.000Z';
-    harness.orgOwner = 'org-owner';
+    harness.orgId = 'team';
     harness.orgList.mockResolvedValue({
       nextCursor: null,
       plugins: [{
@@ -818,13 +1108,44 @@ describe('review result reading state', () => {
 
       harness.root = path.join(testRoot, 'fresh-client');
       harness.owner = `A:${testGeneration}:2`;
-      harness.orgOwner = 'org-owner-fresh-client';
       harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: readAt });
       harness.orgReviewReads.mockResolvedValue({ readUpdatedAt: readAt, reads: { t1: 'e-t1' } });
       const second = await service.organizationReviewUpdates();
       expect(second.updates).toEqual([expect.objectContaining({ pluginId: 'org:t1', key: 'e-t1', unread: false })]);
     } finally {
-      harness.orgOwner = null;
+      harness.orgId = null;
+    }
+  });
+
+  it('keeps a locally read organization review after failed sync and switching accounts away and back', async () => {
+    harness.orgId = 'team';
+    harness.orgList.mockResolvedValue({
+      nextCursor: null,
+      plugins: [{ id: 't1', latestReviewEvent: { id: 'e-t1', kind: 'approved', at } }],
+    });
+    harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: null });
+    harness.orgMarkReviewReads.mockRejectedValue(new Error('offline'));
+    try {
+      const service = await import('../reviewUpdates');
+      const [review] = (await service.organizationReviewUpdates()).updates;
+      expect(review).toMatchObject({ pluginId: 'org:t1', key: 'e-t1', unread: true });
+      await service.markReviewRead(review.pluginId, review.key);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(1);
+
+      harness.owner = `B:${testGeneration}:2`;
+      expect((await service.organizationReviewUpdates()).updates[0]?.unread).toBe(true);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(1);
+
+      harness.owner = `A:${testGeneration}:3`;
+      expect((await service.organizationReviewUpdates()).updates[0]?.unread).toBe(false);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(2);
+      expect(harness.orgMarkReviewReads).toHaveBeenLastCalledWith([{ pluginId: 't1', key: 'e-t1', decidedAt: at }]);
+
+      harness.orgId = 'other-team';
+      expect((await service.organizationReviewUpdates()).updates[0]?.unread).toBe(true);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(2);
+    } finally {
+      harness.orgId = null;
     }
   });
 
@@ -860,7 +1181,7 @@ describe('author installation projection', () => {
   it('shows page permissions in a stored submission with a historical height hint', async () => {
     harness.detail.mockResolvedValue({
       ...ownDetail(), plugin: { ...ownPlugin(), latestSubmission: submission() },
-      latestSubmissionContent: { manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
+      latestSubmissionContent: { icon: null, manifestView: {}, manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
         id: 'hello', name: 'Hello', version: '1.0.0', entry: 'main.js',
         tools: [{ name: 'open', description: 'Open' }],
         mcpApps: { ui: { resources: [{ uri: 'ui://form', file: 'form.html', initialHeight: '240' }],
@@ -882,7 +1203,7 @@ describe('author installation projection', () => {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });
     const [legacy] = (await host.listMyPlugins({ query: '', filter: 'all' })).plugins;
     expect(legacy.market.reason).toBeNull();
-    expect(legacy.description).toBeUndefined();
+    expect(legacy.description).toBeNull();
   });
   async function localView() {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });
@@ -984,5 +1305,35 @@ describe('author installation projection', () => {
       ...ownPlugin(), actions: { canSubmit: false, canViewMarket: false },
     } });
     await expect(host.prepareContribution('hello', 'manual')).rejects.toThrow('PERMISSION_DENIED');
+  });
+  it('rejects revoked callers before cancelPluginReview sends release list requests', async () => {
+    const { net } = await import('electron');
+    const fetchSpy = vi.spyOn(net, 'fetch');
+    const target = { releaseId: 'release-1', sha256: revision.sha256, revision: at };
+    try {
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => { throw createIpcError('PERMISSION_DENIED', 'caller revoked'); },
+      )).rejects.toThrow('caller revoked');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      fetchSpy.mockResolvedValueOnce(Response.json({
+        subject,
+        queriedAt: at,
+        releases: [],
+        nextCursor: 'page-2',
+      }));
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => {
+          if (fetchSpy.mock.calls.length >= 1) throw createIpcError('PERMISSION_DENIED', 'caller revoked mid-pagination');
+        },
+      )).rejects.toThrow('caller revoked mid-pagination');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

@@ -13,6 +13,7 @@ import {
   normalizeVoiceInputShortcut,
   readVoiceGlobalShortcutSupportedFromArgv,
   supportsGlobalVoiceShortcut,
+  voiceInputShortcutNeedsLinuxX11NativeListener,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
 } from '../../../shared/voiceInputData';
@@ -231,6 +232,22 @@ describe('voice input shortcut recording helpers', () => {
     expect(voiceInputShortcutNeedsMacNativeListener(shortcut, 'darwin')).toBe(true);
     expect(voiceInputShortcutNeedsMacNativeListener(shortcut, 'win32')).toBe(false);
     expect(voiceInputShortcutNeedsWindowsNativeListener(shortcut, 'win32')).toBe(true);
+    expect(
+      voiceInputShortcutNeedsLinuxX11NativeListener(shortcut, 'linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'x11',
+      }),
+    ).toBe(true);
+    expect(
+      voiceInputShortcutNeedsLinuxX11NativeListener(shortcut, 'linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'wayland',
+        WAYLAND_DISPLAY: 'wayland-0',
+      }),
+    ).toBe(false);
+    expect(voiceInputShortcutNeedsLinuxX11NativeListener(shortcut, 'win32', { DISPLAY: ':0' })).toBe(
+      false,
+    );
     expect(isVoiceInputMacNativeKeyboardShortcutPressed(['Function:F16'], shortcut!)).toBe(true);
     expect(isVoiceInputMacNativeKeyboardShortcutPressed(['Fn', 'Function:F16'], shortcut!)).toBe(
       false,
@@ -253,6 +270,10 @@ describe('voice input shortcut recording helpers', () => {
     });
     expect(isVoiceInputMacNativeKeyboardShortcutPressed(['Function:F24'], f24!)).toBe(true);
 
+    const ctrlF24 = { ...f24!, modifiers: { ...f24!.modifiers, ctrl: true } };
+    expect(voiceInputShortcutNeedsMacNativeListener(ctrlF24, 'darwin')).toBe(true);
+    expect(isVoiceInputMacNativeKeyboardShortcutPressed(['ControlRight', 'Function:F24'], ctrlF24)).toBe(true);
+
     const modified = normalizeVoiceInputShortcut({
       trigger: 'keyboard',
       code: 'F16',
@@ -261,7 +282,13 @@ describe('voice input shortcut recording helpers', () => {
     });
     expect(isVoiceInputBareFunctionKeyShortcut(modified)).toBe(false);
     expect(voiceInputShortcutNeedsMacNativeListener(modified, 'darwin')).toBe(false);
-    expect(voiceInputShortcutNeedsWindowsNativeListener(modified, 'win32')).toBe(false);
+    expect(voiceInputShortcutNeedsWindowsNativeListener(modified, 'win32')).toBe(true);
+    expect(
+      voiceInputShortcutNeedsLinuxX11NativeListener(modified, 'linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'x11',
+      }),
+    ).toBe(false);
   });
 
   it.each([
@@ -269,6 +296,8 @@ describe('voice input shortcut recording helpers', () => {
     { label: 'Linux X11 without XDG_SESSION_TYPE', platform: 'linux', env: { DISPLAY: ':147' }, x11: true, supported: true },
     { label: 'Linux Wayland session', platform: 'linux', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' }, x11: false, supported: false },
     { label: 'Linux XWayland via WAYLAND_DISPLAY', platform: 'linux', env: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, x11: false, supported: false },
+    { label: 'Linux Wayland via WAYLAND_SOCKET', platform: 'linux', env: { DISPLAY: ':0', WAYLAND_SOCKET: '3' }, x11: false, supported: false },
+    { label: 'Linux XWayland via XWAYLAND_DISPLAY', platform: 'linux', env: { DISPLAY: ':0', XWAYLAND_DISPLAY: ':0' }, x11: false, supported: false },
     { label: 'Linux headless (no DISPLAY)', platform: 'linux', env: {}, x11: false, supported: false },
     { label: 'macOS', platform: 'darwin', env: {}, x11: false, supported: true },
     { label: 'Windows', platform: 'win32', env: {}, x11: false, supported: true },

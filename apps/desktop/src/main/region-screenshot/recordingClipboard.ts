@@ -9,16 +9,16 @@ import {
   copyFileToClipboardWindows,
 } from '../fileClipboard';
 import { createLogger } from '../logger';
-import { validRecordingBytes } from '../../shared/regionCapture';
+import { validRecordingBytes, type RegionRecordingFormat } from '../../shared/regionCapture';
 
 const log = createLogger('region-screenshot:clipboard');
 const REF = 'recording-clipboard:latest';
 
-export async function copyRegionRecording(bytes: Uint8Array, format: 'webm' | 'gif', isCurrent: () => boolean): Promise<void> {
+export async function copyRegionRecording(bytes: Uint8Array, format: RegionRecordingFormat, isCurrent: () => boolean): Promise<void> {
   if (process.platform !== 'win32' && process.platform !== 'darwin' && process.platform !== 'linux')
     throw new Error('Recording clipboard unavailable');
   const mimeType = sniffMediaMime(bytes);
-  if (!validRecordingBytes(bytes, format) || mimeType !== (format === 'gif' ? 'image/gif' : 'video/webm'))
+  if (!validRecordingBytes(bytes, format) || mimeType !== (format === 'gif' ? 'image/gif' : 'video/mp4'))
     throw new Error('Invalid recording');
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot) throw new Error('Recording storage unavailable');

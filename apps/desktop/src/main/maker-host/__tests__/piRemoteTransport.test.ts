@@ -177,6 +177,96 @@ describe('pi remote file ops command hygiene', () => {
     expect(calls[0].cmd).toContain('openssl dgst -sha256');
     expect(calls[0].cmd).not.toContain('head -c');
   });
+
+  it('rm rejects on non-zero exitCode even when stderr is empty and preserves stderr details when present', async () => {
+    const okHost = makeHostExec('', 0, '');
+    await createRemotePiFileOps(okHost.host).rm('/tmp/perm-a.json');
+    expect(okHost.calls[0].cmd).toContain('rm -f');
+
+    const recursiveHost = makeHostExec('', 0, '');
+    await createRemotePiFileOps(recursiveHost.host).rm('/tmp/dir-a', { recursive: true });
+    expect(recursiveHost.calls[0].cmd).toContain('rm -rf');
+
+    const emptyStderrHost = makeHostExec('', 1, '');
+    await expect(createRemotePiFileOps(emptyStderrHost.host).rm('/tmp/perm-b.json'))
+      .rejects.toThrow(/^remote rm failed \(exit 1\)$/);
+
+    const blankStderrHost = makeHostExec('', 2, '   \n');
+    await expect(createRemotePiFileOps(blankStderrHost.host).rm('/tmp/perm-c.json'))
+      .rejects.toThrow(/^remote rm failed \(exit 2\)$/);
+
+    const stderrHost = makeHostExec('', 1, 'Permission denied\n');
+    await expect(createRemotePiFileOps(stderrHost.host).rm('/tmp/perm-d.json'))
+      .rejects.toThrow('remote rm failed (exit 1): Permission denied');
+  });
+
+  it('writeFileAtomic and rmFileIfWriterMatches perform single-exec POSIX locked CAS and surface errors', async () => {
+    const appliedHost = fakeHost('APPLIED\n');
+    await expect(createRemotePiFileOps(appliedHost.host).writeFileAtomic!(
+      '/tmp/perm-cas.json',
+      '{"mode":"ask","_writer":"w1:2"}\n',
+      { expectedWriter: 'w1:1' },
+    )).resolves.toBe(true);
+    expect(appliedHost.calls).toHaveLength(1);
+    expect(appliedHost.calls[0].cmd).toContain('LOCK="${P}.lock.guard"');
+    expect(appliedHost.calls[0].cmd).toContain('mv -f "$TMP" "$P"');
+    expect(appliedHost.calls[0].cmd).toContain("EXPECTED='\\''w1:1'\\''");
+    expect(appliedHost.calls[0].input).toBe('{"mode":"ask","_writer":"w1:2"}\n');
+
+    const skippedWriteHost = makeHostExec('SKIPPED\n', 0, '');
+    await expect(createRemotePiFileOps(skippedWriteHost.host).writeFileAtomic!(
+      '/tmp/perm-cas.json',
+      '{"mode":"ask","_writer":"w1:2"}\n',
+      { expectedWriter: 'w1:1' },
+    )).resolves.toBe(false);
+
+    const badWriteStdoutHost = makeHostExec('UNEXPECTED\n', 0, '');
+    await expect(createRemotePiFileOps(badWriteStdoutHost.host).writeFileAtomic!(
+      '/tmp/perm-cas.json',
+      '{"mode":"ask","_writer":"w1:2"}\n',
+    )).rejects.toThrow('remote atomic write returned an invalid response');
+
+    const failedWriteHost = makeHostExec('', 1, '');
+    await expect(createRemotePiFileOps(failedWriteHost.host).writeFileAtomic!(
+      '/tmp/perm-cas.json',
+      '{"mode":"ask","_writer":"w1:2"}\n',
+    )).rejects.toThrow(/^remote write failed \(exit 1\)$/);
+
+    const invalidWriterHost = makeHostExec('APPLIED\n', 0, '');
+    await expect(createRemotePiFileOps(invalidWriterHost.host).writeFileAtomic!(
+      '/tmp/perm-cas.json',
+      '{}\n',
+      { expectedWriter: 'bad"writer' },
+    )).rejects.toThrow('remote atomic write rejected invalid expectedWriter');
+    expect(invalidWriterHost.calls).toHaveLength(0);
+
+    const removedHost = makeHostExec('REMOVED\n', 0, '');
+    await expect(createRemotePiFileOps(removedHost.host).rmFileIfWriterMatches!(
+      '/tmp/perm-cas.json',
+      'w1:1',
+    )).resolves.toBe(true);
+    expect(removedHost.calls).toHaveLength(1);
+    expect(removedHost.calls[0].cmd).toContain('LOCK="${P}.lock.guard"');
+    expect(removedHost.calls[0].cmd).toContain('rm -f "$P"');
+
+    const skippedRmHost = makeHostExec('SKIPPED\n', 0, '');
+    await expect(createRemotePiFileOps(skippedRmHost.host).rmFileIfWriterMatches!(
+      '/tmp/perm-cas.json',
+      'w1:1',
+    )).resolves.toBe(false);
+
+    const failedRmHost = makeHostExec('', 1, '');
+    await expect(createRemotePiFileOps(failedRmHost.host).rmFileIfWriterMatches!(
+      '/tmp/perm-cas.json',
+      'w1:1',
+    )).rejects.toThrow(/^remote rm failed \(exit 1\)$/);
+
+    await expect(createRemotePiFileOps(invalidWriterHost.host).rmFileIfWriterMatches!(
+      '/tmp/perm-cas.json',
+      'bad writer',
+    )).rejects.toThrow('remote conditional rm rejected invalid expectedWriter');
+    expect(invalidWriterHost.calls).toHaveLength(0);
+  });
 });
 
 describe('killRemotePiManagerSession — pi-manager exclusive path (post python retirement)', () => {
@@ -545,6 +635,207 @@ describe('SSH handshake timeout covers execStream phase', () => {
       await Promise.resolve();
 
       expect(closed).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('SSH write backpressure and drain handling', () => {
+  function makeBackpressureChannel(writeImpl: (data: string) => boolean) {
+    const drainListeners = new Set<() => void>();
+    const handlers: {
+      onClose?: (info: { code: number | null; signal: string | null }) => void;
+      onError?: (err: unknown) => void;
+      onStderr?: (s: string) => void;
+      onStdoutBytes?: (chunk: Buffer) => void;
+    } = {};
+    const payloadWrites: string[] = [];
+    const handle = {
+      write: vi.fn((data: string) => {
+        if (data === '\n\n') return true;
+        payloadWrites.push(data);
+        return writeImpl(data);
+      }),
+      kill: vi.fn(),
+      onDrain: vi.fn((cb: () => void) => {
+        drainListeners.add(cb);
+        return () => {
+          drainListeners.delete(cb);
+        };
+      }),
+      onStderr: vi.fn((cb: (s: string) => void) => {
+        handlers.onStderr = cb;
+        return () => {};
+      }),
+      onClose: vi.fn((cb: (info: { code: number | null; signal: string | null }) => void) => {
+        handlers.onClose = cb;
+        return () => {};
+      }),
+      onError: vi.fn((cb: (err: unknown) => void) => {
+        handlers.onError = cb;
+        return () => {};
+      }),
+      onStdoutBytes: vi.fn((cb: (chunk: Buffer) => void) => {
+        handlers.onStdoutBytes = cb;
+        return () => {};
+      }),
+    };
+    const emitDrain = (maxInvocations = 10): number => {
+      let count = 0;
+      for (const cb of [...drainListeners]) {
+        count += 1;
+        if (count > maxInvocations) break;
+        cb();
+      }
+      return count;
+    };
+    const emitDrainUnsafeSet = (maxInvocations = 10): number => {
+      let count = 0;
+      for (const cb of drainListeners) {
+        count += 1;
+        if (count > maxInvocations) break;
+        cb();
+      }
+      return count;
+    };
+    return { drainListeners, emitDrain, emitDrainUnsafeSet, handlers, handle, payloadWrites };
+  }
+
+  it('writes a backpressured large line once, cleans up onDrain, and does not re-enter on drain', async () => {
+    const { drainListeners, emitDrainUnsafeSet, handlers, handle, payloadWrites } = makeBackpressureChannel(() => false);
+    const transport = createSshPiTransport({
+      remoteHost: { id: 'test-host', execStream: vi.fn().mockResolvedValue(handle) } as unknown as RemoteHost,
+      binaryPath: '/remote/pi',
+      args: ['--mode', 'rpc'],
+      cwd: '/remote/workdir',
+      env: {},
+      logger: fakeLogger() as never,
+    });
+    await vi.waitFor(() => expect(handlers.onStdoutBytes).toBeDefined());
+
+    const largeLine = JSON.stringify({ type: 'prompt', payload: 'x'.repeat(64) });
+    let settled = false;
+    const writePromise = transport.writeLine(largeLine).then(() => {
+      settled = true;
+    });
+
+    expect(payloadWrites).toEqual([`${largeLine}\n`]);
+    expect(drainListeners.size).toBe(1);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    const invocations = emitDrainUnsafeSet();
+    await expect(writePromise).resolves.toBeUndefined();
+    expect(invocations).toBe(1);
+    expect(payloadWrites).toEqual([`${largeLine}\n`]);
+    expect(drainListeners.size).toBe(0);
+    expect(emitDrainUnsafeSet()).toBe(0);
+    expect(payloadWrites).toHaveLength(1);
+  });
+
+  it('queues subsequent writes while waiting for drain and flushes each line once in FIFO order', async () => {
+    const writeResults = [false, false, true];
+    const { drainListeners, emitDrain, handlers, handle, payloadWrites } = makeBackpressureChannel(
+      () => writeResults.shift() ?? true,
+    );
+    const transport = createSshPiTransport({
+      remoteHost: { id: 'test-host', execStream: vi.fn().mockResolvedValue(handle) } as unknown as RemoteHost,
+      binaryPath: '/remote/pi',
+      args: ['--mode', 'rpc'],
+      cwd: '/remote/workdir',
+      env: {},
+      logger: fakeLogger() as never,
+    });
+    await vi.waitFor(() => expect(handlers.onStdoutBytes).toBeDefined());
+
+    const order: number[] = [];
+    const p1 = transport.writeLine('{"id":1}').then(() => order.push(1));
+    const p2 = transport.writeLine('{"id":2}').then(() => order.push(2));
+    const p3 = transport.writeLine('{"id":3}').then(() => order.push(3));
+
+    expect(payloadWrites).toEqual(['{"id":1}\n']);
+    expect(drainListeners.size).toBe(1);
+
+    const firstRound = emitDrain();
+    await p1;
+    expect(firstRound).toBe(1);
+    expect(payloadWrites).toEqual(['{"id":1}\n', '{"id":2}\n']);
+    expect(drainListeners.size).toBe(1);
+    expect(order).toEqual([1]);
+
+    const secondRound = emitDrain();
+    await Promise.all([p2, p3]);
+    expect(secondRound).toBe(1);
+    expect(payloadWrites).toEqual(['{"id":1}\n', '{"id":2}\n', '{"id":3}\n']);
+    expect(drainListeners.size).toBe(0);
+    expect(order).toEqual([1, 2, 3]);
+  });
+
+  it('unsubscribes onDrain, clears timers, and rejects draining and queued writes on channel close', async () => {
+    vi.useFakeTimers();
+    try {
+      const { drainListeners, handlers, handle } = makeBackpressureChannel(() => false);
+      const transport = createSshPiTransport({
+        remoteHost: { id: 'test-host', execStream: vi.fn().mockResolvedValue(handle) } as unknown as RemoteHost,
+        binaryPath: '/remote/pi',
+        args: ['--mode', 'rpc'],
+        cwd: '/remote/workdir',
+        env: {},
+        logger: fakeLogger() as never,
+      });
+      const closed: PiTransportCloseInfo[] = [];
+      transport.onClose((info) => closed.push(info));
+      await vi.waitFor(() => expect(handlers.onClose).toBeDefined());
+
+      const p1 = transport.writeLine('{"id":1}');
+      const p2 = transport.writeLine('{"id":2}');
+      expect(drainListeners.size).toBe(1);
+
+      handlers.onClose!({ code: 1, signal: null });
+      await expect(p1).rejects.toThrow(/pi ssh transport closed/);
+      await expect(p2).rejects.toThrow(/pi ssh transport closed/);
+      expect(drainListeners.size).toBe(0);
+      expect(closed).toHaveLength(1);
+
+      vi.advanceTimersByTime(35_000);
+      expect(closed).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the transport, unsubscribes onDrain, and rejects writes when backpressure times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { drainListeners, handlers, handle } = makeBackpressureChannel(() => false);
+      const transport = createSshPiTransport({
+        remoteHost: { id: 'test-host', execStream: vi.fn().mockResolvedValue(handle) } as unknown as RemoteHost,
+        binaryPath: '/remote/pi',
+        args: ['--mode', 'rpc'],
+        cwd: '/remote/workdir',
+        env: {},
+        logger: fakeLogger() as never,
+      });
+      const closed: PiTransportCloseInfo[] = [];
+      transport.onClose((info) => closed.push(info));
+      await vi.waitFor(() => expect(handlers.onStdoutBytes).toBeDefined());
+      handlers.onStdoutBytes!(Buffer.from('{"type":"ready"}\n'));
+
+      const p1 = transport.writeLine('{"id":1}');
+      const p2 = transport.writeLine('{"id":2}');
+      expect(drainListeners.size).toBe(1);
+
+      vi.advanceTimersByTime(29_999);
+      expect(closed).toHaveLength(0);
+
+      vi.advanceTimersByTime(1);
+      await expect(p1).rejects.toThrow(/backpressure timeout/);
+      await expect(p2).rejects.toThrow(/backpressure timeout/);
+      expect(closed).toHaveLength(1);
+      expect(closed[0].reason).toMatch(/backpressure timeout/);
+      expect(drainListeners.size).toBe(0);
+      expect(handle.kill).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

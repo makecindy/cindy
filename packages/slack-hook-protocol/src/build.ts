@@ -27,6 +27,7 @@ import {
   type HookPrefsSetMessage,
   type HookPrefsStateMessage,
   type HookProviderBindCancelMessage,
+  type HookProviderBindConfirmMessage,
   type HookProviderBindRevokeMessage,
   type HookProviderBindSelectMessage,
   type HookProviderBindSelectionMessage,
@@ -70,6 +71,7 @@ import {
   type ProviderBehaviorSetPayload,
   type ProviderBehaviorStatePayload,
   type ProviderBindCancelPayload,
+  type ProviderBindConfirmPayload,
   type ProviderBindRevokePayload,
   type ProviderBindSelectPayload,
   type ProviderBindSelectionPayload,
@@ -224,6 +226,12 @@ export function makeProviderBindCancel(
   payload: ProviderBindCancelPayload,
 ): HookProviderBindCancelMessage {
   return envelope('provider.bind.cancel', payload);
+}
+
+export function makeProviderBindConfirm(
+  payload: ProviderBindConfirmPayload,
+): HookProviderBindConfirmMessage {
+  return envelope('provider.bind.confirm', payload);
 }
 
 export function makeProviderBindRevoke(

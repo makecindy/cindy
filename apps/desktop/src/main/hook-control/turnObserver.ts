@@ -5,6 +5,7 @@ import {
   createTurnPresenter,
   type ProgressBodyMode,
   type TurnPresenter,
+  type TurnProgressMeta,
 } from '../im/shared/turnPresenter.js';
 import {
   EXTERNAL_IM_RENDER_CAPABILITIES,
@@ -28,7 +29,7 @@ export interface ObservableSession {
 
 export interface HookTurnObserverDeps {
   presenter?: TurnPresenter;
-  onProgress?: (text: string) => void;
+  onProgress?: (text: string, meta?: TurnProgressMeta) => void;
   progressBodyMode?: ProgressBodyMode;
   renderCapabilities?: ClientRenderCapabilities;
   flushProgressOnDone?: boolean;
@@ -174,6 +175,10 @@ export function observeHookTurn(
       }
       if (ev.type === 'tool_result_full') {
         hasOutput = true;
+        if (presenter.applyToolResultFull(ev)) {
+          presenter.ensureProgressTicker();
+          presenter.scheduleProgress();
+        }
         const data = ev.data as { fullText?: unknown } | null;
         if (data && typeof data.fullText === 'string') onToolResult?.(data.fullText);
         return;
@@ -192,6 +197,7 @@ export function observeHookTurn(
           });
           return;
         }
+        presenter.applyDone(ev);
         presenter.seal();
         if (flushProgressOnDone) presenter.flushProgress();
         const continuationId = ev.turnContinuationId;

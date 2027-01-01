@@ -6,7 +6,7 @@ import { ConfirmDialog } from '../../../src/renderer/components/ui/confirm-dialo
 import {
   PluginModelPickerDialog,
   PluginModelPickerPopover,
-} from '../../../src/renderer/cindy-brain/PluginModelPickerHost';
+} from '../../../src/renderer/cindy-brain/PluginModelPickerViews';
 import {
   beginProvidersRefresh,
   commitProvidersSnapshot,

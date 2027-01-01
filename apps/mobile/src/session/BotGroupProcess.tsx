@@ -10,6 +10,7 @@ import { projectWorkActivities, summarizeTeammateWork, teammateWorkSummaryText }
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { Text } from '@/components/AppText';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useAuth } from '@/auth/AuthContext';
 import { useTheme } from '@/theme';
 import { spacing, typeScale, lineHeight } from '@/theme/tokens';
@@ -18,7 +19,8 @@ import { BotGroupMarkdownText } from './BotGroupMessageText';
 import { MessagePayloadModal, WorkToolActivityRow } from './MessageRenderer';
 import { buildTextPayload, type MessagePayload } from './messagePayload';
 import { ImageLightbox } from './ImageLightbox';
-import { isLightboxMediaKind } from './messageGallery';
+import { InlinePreviewCovered } from './messageHistoryActivity';
+import { collectMobileMessageGalleryImages, isLightboxMediaKind, lightboxImagesForPayload } from './messageGallery';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
 import { normalizeRemoteMessages } from './messageNormalize';
 import { buildMessageContentLayout } from './messageContentLayout';
@@ -187,12 +189,10 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
   const contentLayout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
   const closePayload = useCallback(() => setPayload(null), []);
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const loadToolInput = useCallback((ref: MobileToolInputProjection) => fetchMobileToolInputDetail(ref,
     (messageId, options) => invoke<RemoteMessage[]>(deviceId, 'local-db:messages:around', [sessionId, messageId, options])), [invoke, deviceId, sessionId]);
   const resolveMedia = useBotGroupRemoteMedia(deviceId);
-  const lightboxImages = useMemo(() => payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind)
-    ? [{ key: payload.media.url, title: payload.title, url: payload.media.url, payload }] : null, [payload]);
   const actions = useMemo(() => ({ isSessionStreaming: running, onOpenPayload: setPayload, onLoadToolInput: loadToolInput,
     onResolveRemoteMedia: resolveMedia }), [running, loadToolInput, resolveMedia]);
   const tools = useMemo(() => new Map(normalizeRemoteMessages(messages
@@ -202,7 +202,12 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
       toolUseId: message.toolUseId ?? null, agentMeta: message.agentMeta ?? null,
       createdAt: message.createdAt ?? new Date(0).toISOString(),
     })), { preserveSourceOrder: true, includeInteractionTools: true }).map(tool => [tool.source.clientId, tool])), [messages, sessionId]);
-  return <View style={{ gap: spacing.md }}>
+  const lightboxImages = useMemo(() => {
+    if (payload?.kind !== 'media' || !isLightboxMediaKind(payload.media.kind)) return null;
+    const group = { key: id, type: 'tool_media' as const, tools: [...tools.values()] };
+    return lightboxImagesForPayload(collectMobileMessageGalleryImages([group]), payload);
+  }, [id, payload, tools]);
+  return <InlinePreviewCovered.Provider value={!!payload}><View style={{ gap: spacing.md }}>
     {payload && (lightboxImages && payload.kind === 'media'
       ? <ImageLightbox images={lightboxImages} initialUrl={payload.media.url} onClose={closePayload} onResolveRemoteMedia={resolveMedia} />
       : <MessagePayloadModal payload={payload} onClose={closePayload} onResolveRemoteMedia={resolveMedia} />)}
@@ -230,5 +235,5 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
         })}
       </TeammateWorkSegment>;
     })}
-  </View>;
+  </View></InlinePreviewCovered.Provider>;
 }

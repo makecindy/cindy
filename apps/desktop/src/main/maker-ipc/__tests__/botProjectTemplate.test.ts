@@ -28,6 +28,10 @@ describe('applyTeammateTemplate', () => {
     expect(await read('CLAUDE.md')).toContain('<!-- project-memory -->');
     expect((await read('.cindy/memory/README.md')).length).toBeGreaterThan(0);
     await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('name: hand-off');
+    await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('delivery: "steer"');
+    await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('delivery: "queue"');
+    await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('list_session_queue');
+    await expect(read('.agents/skills/hand-off/SKILL.md')).resolves.toContain('other_queued_messages');
     await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(false);
     await expect(read('AGENTS.md')).resolves.toBe(routed);
 
@@ -48,6 +52,36 @@ describe('applyTeammateTemplate', () => {
     expect(JSON.parse(await read(TEAMMATE_TEMPLATE_RECORD))).toMatchObject({
       version: TEAMMATE_TEMPLATE_VERSION + 2, pending: [guide],
     });
+  });
+
+  it.each([
+    ['GBK', Buffer.from('bcbcc4dccbb5c3f70a', 'hex')],
+    ['UTF-16 without a BOM', Buffer.from('my own rules\n', 'utf16le')],
+  ])('leaves %s rules files untouched on every start and still sets up the project', async (_encoding, original) => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-template-'));
+    const rules = ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md'];
+    for (const relative of rules) await fs.writeFile(path.join(dir, relative), original);
+    await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(true);
+    await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(false);
+    await expect(applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION + 1)).resolves.toBe(true);
+    for (const relative of rules) {
+      expect((await fs.readFile(path.join(dir, relative))).toString('hex')).toBe(original.toString('hex'));
+    }
+    await expect(fs.readFile(path.join(dir, '.agents/skills/hand-off/SKILL.md'), 'utf8')).resolves.toContain('name: hand-off');
+
+    await fs.writeFile(path.join(dir, 'AGENTS.md'), '技能说明\n');
+    await expect(applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION + 1)).resolves.toBe(true);
+    await expect(fs.readFile(path.join(dir, 'AGENTS.md'), 'utf8')).resolves.toMatch(/^技能说明\n[^]*<!-- project-memory -->/);
+  });
+
+  it('keeps the BOM and text of UTF-8 rules when adding the project routes', async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-template-'));
+    const original = Buffer.from('\uFEFF技能说明\n');
+    await fs.writeFile(path.join(dir, 'AGENTS.md'), original);
+    await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(true);
+    const written = await fs.readFile(path.join(dir, 'AGENTS.md'));
+    expect(written.subarray(0, original.length).equals(original)).toBe(true);
+    expect(written.toString('utf8')).toContain('<!-- project-memory -->');
   });
 
   it('repairs a missing standard at the same version and respects the disabled shelf', async () => {
@@ -216,6 +250,15 @@ describe('applyTeammateTemplate', () => {
       expect(own).toContain('````markdown\n# Hand-off\n\n- Design reviews go straight to the owner.\n````');
     });
 
+    it('removes the old dispatch default from recovered standard text without changing personal model rules', async () => {
+      const v9 = await fs.readFile(new URL('./fixtures/hand-off-v9.md', import.meta.url), 'utf8');
+      await setUp(v9 + '- Keep the engine and model for translations.\n', false);
+      await upgrade(TEAMMATE_TEMPLATE_VERSION, teammateTemplateFiles('Mimi')[skill]!);
+      const text = await read();
+      expect(text).not.toContain('Keep the engine and model unless');
+      expect(text).toContain('Keep the engine and model for translations.');
+    });
+
     it('gives a teammate on template 9 the scheduled-work standard and keeps its own rules', async () => {
       const v9 = await fs.readFile(new URL('./fixtures/hand-off-v9.md', import.meta.url), 'utf8');
       const installed = `${v9}- Always copy Bob on summaries.\n`;
@@ -227,6 +270,7 @@ describe('applyTeammateTemplate', () => {
       await expect(applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION,
         { [skill]: teammateTemplateFiles('Mimi')[skill]! }, async (_relative, hash) => hash === sha(v9) ? v9 : null)).resolves.toBe(true);
       const text = await read();
+      expect(text).not.toContain('Keep the engine and model');
       expect(text).toContain('## Scheduled work');
       expect(text).toContain('`bindToCurrentSession=true`');
       expect(text.match(/Always copy Bob on summaries\./g)).toHaveLength(1);

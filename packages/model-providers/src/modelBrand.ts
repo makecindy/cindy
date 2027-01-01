@@ -1,6 +1,7 @@
 import { isCindyAutoModelId } from './provider-identity.js';
 import type { CatalogModel } from './types.js';
 import type { ProviderLogoKind } from './providerBranding.js';
+import { recognizedModelFamily } from './modelIdentityRules.js';
 
 export interface ModelBrand {
   key: string;
@@ -28,45 +29,25 @@ const brands: Record<string, ModelBrand> = {
   voyage: { key: 'voyage', label: 'Voyage' },
 };
 
-const namespaces: Record<string, string> = {
-  'anthropic-claude': 'anthropic',
-  chatgpt: 'openai',
-  codex: 'openai',
-  moonshotai: 'moonshot',
-  'z-ai': 'zai',
-  'x-ai': 'xai',
-  'x-ai-grok': 'xai',
-  'bytedance-seed': 'bytedance',
-  'meta-llama': 'meta',
-  xiaomimimo: 'xiaomi',
+const familyBrands: Record<string, string> = {
+  kimi: 'moonshot',
+  glm: 'zai',
+  hunyuan: 'tencent',
+  seed: 'bytedance',
+  mimo: 'xiaomi',
 };
 
 export function modelBrand(model: Pick<CatalogModel, 'id'>): ModelBrand | undefined {
   if (isCindyAutoModelId(model.id)) return undefined;
-  const id = model.id.toLowerCase();
-  const slash = id.indexOf('/');
-  if (slash > 0) {
-    const namespace = id.slice(0, slash);
-    const key = Object.hasOwn(namespaces, namespace) ? namespaces[namespace]! : namespace;
-    const known = Object.hasOwn(brands, key) ? brands[key] : undefined;
-    return known ?? { key: `namespace:${namespace}`, label: model.id.slice(0, slash) };
-  }
-  const families: Array<[RegExp, string]> = [
-    [/^claude-/, 'anthropic'],
-    [/^(?:gpt-|o[134](?:-|$))/, 'openai'],
-    [/^gemini-/, 'google'],
-    [/^deepseek-/, 'deepseek'],
-    [/^qwen(?:\d|[-/])/, 'qwen'],
-    [/^glm-/, 'zai'],
-    [/^kimi-/, 'moonshot'],
-    [/^grok-/, 'xai'],
-    [/^hy\d/, 'tencent'],
-    [/^(?:seedream|seedance|doubao-)/, 'bytedance'],
-    [/^mimo-/, 'xiaomi'],
-    [/^llama-/, 'meta'],
-    [/^step-/, 'stepfun'],
-  ];
-  return brands[families.find(([pattern]) => pattern.test(id))?.[1] ?? ''];
+  const family = recognizedModelFamily(model.id);
+  const key = family && Object.hasOwn(familyBrands, family) ? familyBrands[family]! : family;
+  if (key && Object.hasOwn(brands, key)) return brands[key];
+  const slash = model.id.indexOf('/');
+  if (slash <= 0) return undefined;
+  const namespace = model.id.slice(0, slash).toLowerCase();
+  return Object.hasOwn(brands, namespace)
+    ? brands[namespace]
+    : { key: `namespace:${namespace}`, label: model.id.slice(0, slash) };
 }
 
 export function isKnownModelBrand(key: string): boolean {

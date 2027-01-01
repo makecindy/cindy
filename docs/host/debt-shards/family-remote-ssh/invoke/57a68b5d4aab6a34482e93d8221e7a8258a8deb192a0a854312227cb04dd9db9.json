@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:remote-ssh:cc-mgr-list-pending-upgrades",
+  "row": "| `maker:remote-ssh:cc-mgr-list-pending-upgrades` | invoke | contract | — | 1 | `remote-ssh/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

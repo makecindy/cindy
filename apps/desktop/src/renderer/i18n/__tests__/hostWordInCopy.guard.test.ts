@@ -172,7 +172,22 @@ const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<
     entries: {
       'id': [
         'settings.ghosts.forgeOidcInstallConfirm.hostsLabel',
+        'settings.ghosts.forgeOidcInstallConfirm.debugHostsLabel',
       ],
+    },
+  },
+  {
+    meaning: 'the OpenSSH config Host directive keyword in ~/.ssh/config guidance',
+    entries: {
+      'de': ['settings.remote.agentError.defaultUnavailable'],
+      'en': ['settings.remote.agentError.defaultUnavailable'],
+      'es': ['settings.remote.agentError.defaultUnavailable'],
+      'fr': ['settings.remote.agentError.defaultUnavailable'],
+      'id': ['settings.remote.agentError.defaultUnavailable'],
+      'ja': ['settings.remote.agentError.defaultUnavailable'],
+      'ko': ['settings.remote.agentError.defaultUnavailable'],
+      'pt-BR': ['settings.remote.agentError.defaultUnavailable'],
+      'pt-PT': ['settings.remote.agentError.defaultUnavailable'],
     },
   },
 ];

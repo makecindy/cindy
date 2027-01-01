@@ -3,6 +3,7 @@ import {
   compressGzipSync,
   deflateRawBase64Sync,
   gunzipBase64TextBounded,
+  gunzipBase64TextBoundedAsync,
   inflateRawBase64TextBounded,
   type CompressionStats,
 } from '@cindy/device-link/node-compression';
@@ -54,6 +55,52 @@ const recordPushCompression = createCompressionStatsLog(
   (event, fields) => log.debug(event, fields), Date.now, COMPRESSION_STATS_WINDOW_MS, 'push deflate',
 );
 
+const MAX_PUSH_DEFLATE_CACHE_ENTRIES = 8;
+const MAX_PUSH_DEFLATE_CACHE_CHARS = 512 * 1024;
+const pushDeflateMemo = new Map<string, Map<string, string>>();
+let pushDeflateMemoCount = 0;
+
+function lookupPushDeflateMemo(dictionary: string, text: string): string | undefined {
+  const byText = pushDeflateMemo.get(dictionary);
+  if (!byText) return undefined;
+  const cached = byText.get(text);
+  if (cached === undefined) return undefined;
+  byText.delete(text);
+  byText.set(text, cached);
+  pushDeflateMemo.delete(dictionary);
+  pushDeflateMemo.set(dictionary, byText);
+  return cached;
+}
+
+function storePushDeflateMemo(dictionary: string, text: string, encoded: string): void {
+  if (text.length > MAX_PUSH_DEFLATE_CACHE_CHARS) return;
+  let byText = pushDeflateMemo.get(dictionary);
+  if (!byText) {
+    byText = new Map<string, string>();
+    pushDeflateMemo.set(dictionary, byText);
+  } else {
+    pushDeflateMemo.delete(dictionary);
+    pushDeflateMemo.set(dictionary, byText);
+  }
+  if (byText.has(text)) {
+    byText.delete(text);
+    pushDeflateMemoCount -= 1;
+  }
+  byText.set(text, encoded);
+  pushDeflateMemoCount += 1;
+  while (pushDeflateMemoCount > MAX_PUSH_DEFLATE_CACHE_ENTRIES) {
+    const oldestDictEntry = pushDeflateMemo.entries().next().value as [string, Map<string, string>] | undefined;
+    if (!oldestDictEntry) break;
+    const [oldestDict, oldestMap] = oldestDictEntry;
+    const oldestText = oldestMap.keys().next().value as string | undefined;
+    if (oldestText !== undefined) {
+      oldestMap.delete(oldestText);
+      pushDeflateMemoCount -= 1;
+    }
+    if (oldestMap.size === 0) pushDeflateMemo.delete(oldestDict);
+  }
+}
+
 export const desktopTransferCodec: DeviceLinkTransferCodec = {
   gzipBase64: (text) => {
     const { compressed, stats } = compressGzipSync(Buffer.from(text, 'utf8'), 4, true);
@@ -61,11 +108,16 @@ export const desktopTransferCodec: DeviceLinkTransferCodec = {
     return compressed.toString('base64');
   },
   gunzipBase64: gunzipBase64TextBounded,
+  gunzipBase64Async: gunzipBase64TextBoundedAsync,
   contentTag: (text) => createHash('sha256').update(text).digest('base64url'),
   deflateRawBase64: (text, dictionary) => {
+    const cached = lookupPushDeflateMemo(dictionary, text);
+    if (cached !== undefined) return cached;
     const { compressed, stats } = deflateRawBase64Sync(text, 4, dictionary);
     recordPushCompression(stats);
-    return compressed.toString('base64');
+    const encoded = compressed.toString('base64');
+    storePushDeflateMemo(dictionary, text, encoded);
+    return encoded;
   },
   inflateRawBase64: inflateRawBase64TextBounded,
 };

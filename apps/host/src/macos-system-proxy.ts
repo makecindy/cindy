@@ -4,7 +4,7 @@ import { createMakerLogger } from '../../desktop/src/main/maker-host/logger-adap
 
 const log = createMakerLogger('outbound-proxy');
 
-export const CHROMIUM_RULES_ELECTRON_VERSION = '42.11.12';
+export const CHROMIUM_RULES_ELECTRON_VERSION = '42.11.16';
 
 const SCUTIL_PATH = '/usr/sbin/scutil';
 const SCUTIL_TIMEOUT_MS = 1000;
@@ -34,7 +34,18 @@ interface MacSystemProxySettings {
   bypass: BypassRule[];
 }
 
-class SystemProxySettingsError extends Error {}
+class SystemProxySettingsError extends Error {
+  readonly detail: string;
+
+  constructor(detail: string) {
+    super(detail);
+    this.detail = detail;
+  }
+}
+
+export function macSystemProxyFailureDetail(error: unknown): string | undefined {
+  return error instanceof SystemProxySettingsError ? error.detail : undefined;
+}
 
 type ScValue = string | ScValue[] | Map<string, ScValue>;
 
@@ -470,8 +481,9 @@ export const readScutilProxyOutput: ReadSystemProxySettings = () => {
       encoding: 'utf8', env, timeout: SCUTIL_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: SCUTIL_MAX_OUTPUT_BYTES, windowsHide: true,
     }, (error, stdout) => {
       if (error) {
-        const reason = (error as NodeJS.ErrnoException).code ?? error.signal ?? 'error';
-        reject(new SystemProxySettingsError(`scutil --proxy failed (${String(reason)})`));
+        const code = String((error as NodeJS.ErrnoException).code ?? error.signal ?? '');
+        const reason = /^(?:[A-Z][A-Z0-9_]{0,39}|-?\d{1,10})$/.test(code) ? code : 'error';
+        reject(new SystemProxySettingsError(`scutil --proxy failed (${reason})`));
         return;
       }
       resolve(stdout);

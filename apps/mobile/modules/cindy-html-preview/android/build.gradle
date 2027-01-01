@@ -11,8 +11,15 @@ android {
   defaultConfig {
     versionCode 1
     versionName "0.1.0"
+    testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
   }
   lintOptions {
     abortOnError false
   }
+}
+
+dependencies {
+  androidTestImplementation 'androidx.test:runner:1.7.0'
+  androidTestImplementation 'androidx.test:core:1.7.0'
+  androidTestImplementation 'io.mockk:mockk-android:1.14.9'
 }

@@ -1,3 +1,4 @@
+import type { ProjectAliasScope } from '../localDb/ipc/projectAliasesCore.js';
 import { createHash } from 'node:crypto';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { normalizeRecentWorkdirPath } from '../localDb/ipc/recentWorkdirsCore.js';
 import { createLogger } from '../logger.js';
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
+import { UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier.js';
 import { detectCwd } from '../worktree/WorktreeManager.js';
 import { botProfileDir, botProfileMemoryDir, ensureBotWorkspaceDir } from './botProfileFolder.js';
 import {
@@ -19,6 +21,7 @@ import {
 import { BOT_PROJECT_GITIGNORE, ensureTeammateProjectIgnored, isTeammateProjectIgnoreReady } from './botProjectGitignore.js';
 import { setBotProjectSkillsDir } from './botSkillStore.js';
 import { TEAMMATE_TEMPLATE_VERSION, applyTeammateTemplate, type ReadPreviousTemplate } from './botProjectTemplate.js';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 import type { ProjectScheduleConfig } from '../scheduler-host/project-automation-loader.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import type { BotProjectRepositoryStatus } from '../../shared/botProjectMode.js';
@@ -210,7 +213,8 @@ export async function moveTeammateMemoryIntoProject(input: {
   const receipt = path.join(botProfileDir(input.ownerRoot, input.botId), TEAMMATE_MEMORY_MOVE_RECEIPT_FILE);
   if (await fs.lstat(receipt).then(() => true, () => false)) return null;
   const target = unlinkedTeammateProjectMemoryDir(input.workspace);
-  const copied = await copyMemoryRecords(await legacyTeammateProjectMemoryDir(input.ownerRoot, input.workspace), target, input.assertWritable);
+  const copied = await trackManualTeammateWrite({ botId: input.botId, workspace: input.workspace }, async () =>
+    copyMemoryRecords(await legacyTeammateProjectMemoryDir(input.ownerRoot, input.workspace), target, input.assertWritable));
   input.assertWritable?.();
   await fs.mkdir(target, { recursive: true });
   input.assertWritable?.();
@@ -275,7 +279,9 @@ async function inspectWorkspaceRepository(workspace: string, repairSafeDirectory
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (gitEntry) throw new Error('Existing buddy repository could not be read');
+  if (gitEntry) {
+    throw new Error(before.dubiousOwnership ? UNTRUSTED_REPOSITORY_HINT : 'Existing buddy repository could not be read');
+  }
   return 'missing';
 }
 
@@ -394,6 +400,7 @@ export interface BotProjectPreparation {
 }
 
 export interface BotProjectWorkspaceInput {
+  aliasScope?: ProjectAliasScope;
   botId: string;
   displayName: string;
   ownerRoot: string;
@@ -411,7 +418,8 @@ export async function prepareBotProjectWorkspace(
   const ignore = await ensureTeammateProjectIgnored({ botId: input.botId, workspace, assertWritable });
   const moved = await moveTeammateMemoryIntoProject({ botId: input.botId, ownerRoot: input.ownerRoot, workspace, assertWritable });
   const alreadyUpgraded = await hasTeammateUpgraded(input.ownerRoot, input.botId);
-  const v1Copied = alreadyUpgraded ? 0 : await copyMemoryRecords(botProfileMemoryDir(input.ownerRoot, input.botId), teammateProjectMemoryDir(workspace), assertWritable);
+  const v1Copied = alreadyUpgraded ? 0 : await trackManualTeammateWrite({ botId: input.botId, workspace }, () =>
+    copyMemoryRecords(botProfileMemoryDir(input.ownerRoot, input.botId), teammateProjectMemoryDir(workspace), assertWritable));
   const memoriesCopied = (moved ?? 0) + v1Copied;
   const skills = alreadyUpgraded
     ? { copied: 0, targetDir: path.join(workspace, '.agents', 'skills'), skippedLinks: [] }
@@ -441,7 +449,8 @@ export async function prepareBotProjectWorkspace(
   const projectDir = normalizeRecentWorkdirPath(workspace);
   if (projectDir) {
     assertWritable?.();
-    await nameBotProject(input.botId, projectDir, input.displayName);
+    if (input.aliasScope) await nameBotProject(input.botId, projectDir, input.displayName, undefined, input.aliasScope);
+    else await nameBotProject(input.botId, projectDir, input.displayName);
   }
   return { workingDir: workspace, repository, registered: false, memoriesCopied, skillsCopied: skills.copied, skippedSkillLinks: skills.skippedLinks };
 }
@@ -451,18 +460,25 @@ export function botProjectName(displayName: string): string {
 }
 
 export function createBotProjectNamer(aliases: {
-  list(): Promise<readonly { projectKey: string; alias: string }[]>;
-  upsert(projectKey: string, alias: string): Promise<unknown>;
+  list(client?: ProjectAliasScope['client']): Promise<readonly { projectKey: string; alias: string }[]>;
+  upsert(projectKey: string, alias: string, platform?: NodeJS.Platform, scope?: ProjectAliasScope): Promise<unknown>;
 }) {
-  return async function nameBotProject(botId: string, projectDir: string, displayName: string, previousName?: string): Promise<void> {
+  return async function nameBotProject(botId: string, projectDir: string, displayName: string, previousName?: string, scope?: ProjectAliasScope): Promise<void> {
     const name = displayName.trim();
     if (!name) return;
     const projectKey = `local:${projectDir}`;
-    const current = (await aliases.list().catch(() => []))
-      .find((row) => row.projectKey === projectKey)?.alias?.trim() ?? '';
+    scope?.assertCurrent();
+    const entries = scope ? await aliases.list(scope.client) : await aliases.list().catch(() => []);
+    scope?.assertCurrent();
+    const current = entries.find((row) => row.projectKey === projectKey)?.alias?.trim() ?? '';
     const replaceable = new Set(['', name, `Teammate ${name}`,
       ...(previousName?.trim() ? [previousName.trim(), botProjectName(previousName), `Teammate ${previousName.trim()}`] : [])]);
     if (!replaceable.has(current) || current === botProjectName(name)) return;
+    if (scope) {
+      await aliases.upsert(projectKey, botProjectName(name), undefined, scope);
+      scope.assertCurrent();
+      return;
+    }
     await aliases.upsert(projectKey, botProjectName(name)).catch((error) => {
       log.warn('teammate project name failed', { botId, error: String(error) });
     });

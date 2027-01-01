@@ -68,6 +68,8 @@ describe('personal channel project and reply target', () => {
       agentKind: 'codex', model: 'gpt-6.2-sol', providerId: 'openai', permissionMode: 'ask',
       fingerprint: 'telegram-channel-project:fp-resolved',
     });
+    await project!.resolve([], { newTask: true });
+    expect(resolveProject).toHaveBeenLastCalledWith('cindy', [], { newTask: true });
     expect(personalChannelProjectDefaults('telegram', path.join(mocks.root, 'dialogue'))).toBeNull();
   });
 

@@ -3,29 +3,83 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
-  PrDetailsCache, prApprovalState, prCheckElapsedMs, prCommentSummary, prDetailsSignature, prNumberLabel,
-  prStatusKey, sessionPrUrl, type PrDetails,
+  PrDetailsCache, prApprovalState, prCheckElapsedMs, prCommentSummary, prDetailCheckCounts,
+  prDetailsSignature, prNumberLabel, prStatusKey, sessionPrUrl, type PrDetails,
 } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
 import { Text } from '@/components/AppText';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { CompanionSheet } from './CompanionSheet';
 import type { HomeSessionPrInfo } from './homeSessionPrStore';
+import { coldStartRelayKey } from './mobileColdStartCache';
 import { formatLocalizedSeconds } from './sessionDurationFormat';
 import { okStatus, prChecksSegments } from './sessionPrStripModel';
 
-const cache = new PrDetailsCache();
+const MAX_PEEK_ENTRIES = 64;
+let cache = new PrDetailsCache();
+const prDetailsPeekCache = new Map<string, PrDetails>();
 
-export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClosed, onOpen }: {
+export function clearSessionPrDetailsCache(): void {
+  cache = new PrDetailsCache();
+  prDetailsPeekCache.clear();
+}
+
+function setPeekEntry(key: string, details: PrDetails): void {
+  prDetailsPeekCache.delete(key);
+  prDetailsPeekCache.set(key, details);
+  while (prDetailsPeekCache.size > MAX_PEEK_ENTRIES) {
+    const oldest = prDetailsPeekCache.keys().next().value;
+    if (oldest === undefined) return;
+    prDetailsPeekCache.delete(oldest);
+  }
+}
+
+export function peekSessionPrDetails(key: string): PrDetails | null {
+  const entry = prDetailsPeekCache.get(key);
+  if (!entry) return null;
+  prDetailsPeekCache.delete(key);
+  prDetailsPeekCache.set(key, entry);
+  return entry;
+}
+
+subscribeMobileAuthOwner(() => {
+  clearSessionPrDetailsCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearSessionPrDetailsCache();
+});
+
+type DetailsProps = {
   row: HomeSessionPrInfo;
   deviceId?: string;
   visible: boolean;
-  onClose(): void;
-  onClosed(): void;
   onOpen(url: string, failedMessage: string): void;
-}) {
+};
+
+export function SessionPrDetailsSheet({ onClose, onClosed, ...props }: DetailsProps & { onClose(): void; onClosed(): void }) {
+  const { row, visible } = props;
+  const repo = row.ref.owner + '/' + row.ref.repo + ' ' + prNumberLabel(row.ref);
+  return (
+    <CompanionSheet visible={visible} onClose={onClose} onClosed={onClosed} title={repo} contentScrolls>
+      <SessionPrDetailsBody {...props} />
+    </CompanionSheet>
+  );
+}
+
+export function SessionPrDetailsBody({ row, deviceId, visible, onOpen }: DetailsProps) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { accountGeneration } = useAuth();
@@ -34,19 +88,47 @@ export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClose
   const github = row.ref.provider !== 'gitlab';
   const online = !!deviceId && !isSharedTaskPeer(deviceId) && link.status === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
-  const scope = JSON.stringify([accountGeneration, deviceId]);
+  const owner = getMobileAuthOwner();
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const scope = JSON.stringify([
+    owner.accountKey,
+    owner.generation,
+    relayKey,
+    relayGeneration,
+    accountGeneration,
+    deviceId,
+  ]);
   const key = JSON.stringify([scope, prStatusKey(row.ref), prDetailsSignature(status)]);
-  const [loaded, setLoaded] = useState<{ key: string; details: PrDetails }>();
+  const [loaded, setLoaded] = useState<{ key: string; details: PrDetails } | undefined>(() => {
+    const seeded = peekSessionPrDetails(key);
+    return seeded ? { key, details: seeded } : undefined;
+  });
   useEffect(() => {
     if (!visible || !online || !github || !deviceId || !status) return;
     let active = true;
+    const ownerAtStart = getMobileAuthOwner();
+    const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+    const relayGenAtStart = getSelfHostedRelayRouteGeneration();
     void cache.read(scope, row.ref, status, args =>
       link.invoke(deviceId, 'git-context:github-read', [{ method: 'get_pr_details', args }])
-    ).then(details => { if (active) setLoaded({ key, details }); });
+    ).then(details => {
+      if (
+        !isMobileAuthOwnerCurrent(ownerAtStart)
+        || ownerAtStart.switching
+        || coldStartRelayKey(getActiveSelfHostedRelay()) !== relayKeyAtStart
+        || getSelfHostedRelayRouteGeneration() !== relayGenAtStart
+      ) return;
+      setPeekEntry(key, details);
+      if (active) setLoaded({ key, details });
+    });
     return () => { active = false; };
   }, [visible, online, github, deviceId, scope, row.ref, status, link.invoke, key]);
-  const details = online && loaded?.key === key ? loaded.details : null;
+  const details = online
+    ? (loaded?.key === key ? loaded.details : peekSessionPrDetails(key))
+    : null;
   const checks = details?.checks;
+  const counts = github ? prDetailCheckCounts(details, status?.checks) : status?.checks;
   const reviewers = details?.reviewers;
   const decision = status && github ? prApprovalState(status, reviewers ?? null) : null;
   const comments = status && prCommentSummary(status);
@@ -61,9 +143,7 @@ export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClose
     return () => clearInterval(timer);
   }, [running]);
   const open = (url: string) => onOpen(url, t('devices.glance.openFailed'));
-  const repo = row.ref.owner + '/' + row.ref.repo + ' ' + prNumberLabel(row.ref);
   return (
-    <CompanionSheet visible={visible} onClose={onClose} onClosed={onClosed} title={repo} contentScrolls>
       <View style={styles.body}>
         {!!status?.title && <Text style={styles.title}>{status.title}</Text>}
         <Text style={styles.secondary}>{status ? t('session.githubPrs.status.' + status.status) : t('session.githubPrs.statusUnavailable')}
@@ -75,7 +155,12 @@ export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClose
         </Pressable>
         {(status?.checks || !!checks?.length) && (
           <View style={styles.section}>
-            <Text style={styles.heading}>{t('session.githubPrs.details.checks')} · {checks?.length || status?.checks?.total}</Text>
+            <Text style={styles.heading}>
+              {t('session.githubPrs.details.checks')} · {counts?.total ?? checks?.length}
+              {github && !!checks?.length && !!counts?.failed && (
+                <> · {counts.failed} {t('session.githubPrs.details.notPassed')}</>
+              )}
+            </Text>
             {checks?.length ? checks.map(check => {
               const elapsed = prCheckElapsedMs(check, now);
               const label = t('session.githubPrs.details.' + check.state);
@@ -88,7 +173,11 @@ export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClose
                 ? <Pressable key={check.id} accessibilityRole="link" onPress={() => open(url)} style={styles.check}>{body}</Pressable>
                 : <View key={check.id} style={styles.check}>{body}</View>;
             }) : prChecksSegments(status?.checks).map(segment => (
-              <Text key={segment.kind} style={styles.secondary}>{segment.count} {t('plugins.prStatus.checks' + segment.kind[0]!.toUpperCase() + segment.kind.slice(1))}</Text>
+              <Text key={segment.kind} style={styles.secondary}>
+                {segment.count} {github && segment.kind === 'failed'
+                  ? t('session.githubPrs.details.notPassed')
+                  : t('plugins.prStatus.checks' + segment.kind[0]!.toUpperCase() + segment.kind.slice(1))}
+              </Text>
             ))}
           </View>
         )}
@@ -105,7 +194,6 @@ export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClose
           </View>
         )}
       </View>
-    </CompanionSheet>
   );
 }
 

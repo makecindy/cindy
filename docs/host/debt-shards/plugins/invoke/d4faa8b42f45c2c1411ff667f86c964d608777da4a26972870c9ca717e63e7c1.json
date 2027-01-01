@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghosts:usage-summary",
+  "row": "| `ghosts:usage-summary` | invoke | contract | — | 0 | `plugin-usage/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

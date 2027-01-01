@@ -13,7 +13,7 @@ import { nativeShortcutSettings } from './additionalShortcuts.js';
 import { nativePluginSettings } from './additionalPlugins.js';
 import { nativeTelegramGroupSettings } from './additionalTelegram.js';
 import { nativeHookSettings } from './additionalHooks.js';
-import { wecomGroupNotificationService } from '../wecomGroupNotification.js';
+import { wecomNotificationPreferences } from '../wecomGroupNotification.js';
 import { nativeWorkspaceSettings } from './additionalWorkspaces.js';
 
 type Values = Record<string, SettingsEditableValue>;
@@ -26,9 +26,9 @@ export const nativeSettingsOperations = {
   officialHooks: nativeHookSettings,
   imWorkspaces: nativeWorkspaceSettings,
   wecomNotifications: {
-    read: () => wecomGroupNotificationService.inspectEnabledPreference(),
+    read: () => wecomNotificationPreferences.inspectEnabledPreference(),
     commit: (change: { set: Values; clear: string[] }, options: OverrideSettingsCommitOptions) =>
-      wecomGroupNotificationService.commitEnabledPreference(change.clear.includes('enabled') ? null : change.set.enabled === true, options),
+      wecomNotificationPreferences.commitEnabledPreference(change.clear.includes('enabled') ? null : change.set.enabled === true, options),
   },
   themeChoices() {
     const local = loadLocalThemesSync({ passive: true });

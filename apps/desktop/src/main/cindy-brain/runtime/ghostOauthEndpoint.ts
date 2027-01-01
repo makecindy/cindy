@@ -1,4 +1,5 @@
 import { getRemoteOauthContext, type RemoteOauthContext } from '../../plugin-oauth/context.js';
+import { credentialErrorCode } from '../../secrets/ghostSecretStoreCore.js';
 import { GhostKvError } from '../ghostKvStore.js';
 import { assertGhostProtocolTargetCurrent, GhostProtocolTargetChangedError } from './ghostProtocolTargetGuard.js';
 import { GHOST_SECRET_VALUE_MAX_CHARS } from './ghostSecretsEndpoint.js';
@@ -54,7 +55,7 @@ export async function handleGhostOauthRequest(args: {
   manager: GhostOauthEndpointManager;
   ghostId: string;
   isCurrent?: () => boolean;
-  isTokenBrokerAuthorized?: (instanceKey: string) => boolean;
+  isTokenBrokerAuthorized?: (instanceKey: string, brokerSlug?: string) => boolean;
   withMutationLock?: <T>(instanceKey: string, task: () => Promise<T> | T) => Promise<T>;
   onChanged?: (secretKey: string) => void;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -156,7 +157,7 @@ export async function handleGhostOauthRequest(args: {
         return { status: 204 };
       } catch (err) {
         if (err instanceof GhostProtocolTargetChangedError || args.isCurrent?.() === false) return { status: 403 };
-        log?.warn('ghost oauth client 凭证入库意外失败', { instanceKey, secretKey, err: String(err) });
+        log?.warn('ghost oauth client 凭证入库意外失败', { instanceKey, secretKey, stage: 'client-store', code: credentialErrorCode(err) });
         return { status: 500 };
       }
     }
@@ -167,7 +168,7 @@ export async function handleGhostOauthRequest(args: {
         return { status: 204 };
       } catch (err) {
         if (err instanceof GhostProtocolTargetChangedError || args.isCurrent?.() === false) return { status: 403 };
-        log?.warn('ghost oauth client 凭证清除意外失败', { instanceKey, secretKey, err: String(err) });
+        log?.warn('ghost oauth client 凭证清除意外失败', { instanceKey, secretKey, stage: 'client-clear', code: credentialErrorCode(err) });
         return { status: 500 };
       }
     }
@@ -177,7 +178,7 @@ export async function handleGhostOauthRequest(args: {
   if (action === 'connect' && segments.length === 2) {
     if (method !== 'POST') return { status: 405 };
     const brokerAuthorized =
-      args.isTokenBrokerAuthorized?.(instanceKey) === true;
+      args.isTokenBrokerAuthorized?.(instanceKey, decl.tokenBroker) === true;
     if (decl.tokenBroker !== undefined && !brokerAuthorized) {
       return {
         status: 200,
@@ -253,7 +254,7 @@ export async function handleGhostOauthRequest(args: {
       return { status: 200, body: JSON.stringify(result) };
     } catch (err) {
       if (err instanceof GhostProtocolTargetChangedError || args.isCurrent?.() === false) return { status: 403 };
-      log?.warn('ghost oauth 授权流程意外失败', { instanceKey, secretKey, err: String(err) });
+      log?.warn('ghost oauth 授权流程意外失败', { instanceKey, secretKey, stage: 'connect', code: credentialErrorCode(err) });
       return { status: 500 };
     }
   }
@@ -282,7 +283,7 @@ export async function handleGhostOauthRequest(args: {
       return { status: 204 };
     } catch (err) {
       if (err instanceof GhostProtocolTargetChangedError || args.isCurrent?.() === false) return { status: 403 };
-      log?.warn('ghost oauth 缺失 scope 证据入库失败', { instanceKey, secretKey, err: String(err) });
+      log?.warn('ghost oauth 缺失 scope 证据入库失败', { instanceKey, secretKey, stage: 'scope-evidence', code: credentialErrorCode(err) });
       return { status: 500 };
     }
   }
@@ -298,7 +299,7 @@ export async function handleGhostOauthRequest(args: {
       return { status: 204 };
     } catch (err) {
       if (err instanceof GhostProtocolTargetChangedError || args.isCurrent?.() === false) return { status: 403 };
-      log?.warn('ghost oauth 断开账号意外失败', { instanceKey, secretKey, err: String(err) });
+      log?.warn('ghost oauth 断开账号意外失败', { instanceKey, secretKey, stage: 'disconnect', code: credentialErrorCode(err) });
       return { status: 500 };
     }
   }
@@ -318,7 +319,7 @@ export async function handleGhostOauthRequest(args: {
       return { status: 204 };
     } catch (err) {
       if (err instanceof GhostProtocolTargetChangedError || args.isCurrent?.() === false) return { status: 403 };
-      log?.warn('ghost oauth 设默认账号意外失败', { instanceKey, secretKey, err: String(err) });
+      log?.warn('ghost oauth 设默认账号意外失败', { instanceKey, secretKey, stage: 'set-default', code: credentialErrorCode(err) });
       return { status: 500 };
     }
   }

@@ -261,8 +261,23 @@ export function isWallpaperActive(selected: WallpaperId, appearance?: WallpaperA
   return selected !== 'none' && appearance?.visibility !== 0;
 }
 
+const READING_ARTWORK_VISIBILITY = 6;
+
+export function withReadingWallpaper<T extends WallpaperChoice>(choice: T, mode: ThemeMode): T {
+  const visibility = wallpaperVisibility(choice.appearance?.visibility ?? null, mode);
+  if (choice.selected === 'none' || visibility <= READING_ARTWORK_VISIBILITY) return choice;
+  return { ...choice, appearance: { ...defaultWallpaperAppearance, ...choice.appearance, visibility: READING_ARTWORK_VISIBILITY } };
+}
+
 export function wallpaperReadingFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
-  return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 6, 0);
+  return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), READING_ARTWORK_VISIBILITY, 0);
+}
+
+export function wallpaperStatusBarFill(surface: string, mode: ThemeMode, visibility: number) {
+  const maxVisibilityForIconContrast = mode === 'dark' ? 35 : 50;
+  return visibility > maxVisibilityForIconContrast
+    ? textSurfaceFill(surface, visibility, maxVisibilityForIconContrast, 0)
+    : null;
 }
 
 export function wallpaperReadingSurface(selected: WallpaperId, surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {

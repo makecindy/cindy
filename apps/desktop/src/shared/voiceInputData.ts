@@ -301,6 +301,10 @@ export function isLinuxX11GlobalVoiceSupported(
   if (sessionType === 'wayland') return false;
   const waylandDisplay = typeof env.WAYLAND_DISPLAY === 'string' ? env.WAYLAND_DISPLAY.trim() : '';
   if (waylandDisplay) return false;
+  const waylandSocket = typeof env.WAYLAND_SOCKET === 'string' ? env.WAYLAND_SOCKET.trim() : '';
+  if (waylandSocket) return false;
+  const xwaylandDisplay = typeof env.XWAYLAND_DISPLAY === 'string' ? env.XWAYLAND_DISPLAY.trim() : '';
+  if (xwaylandDisplay) return false;
   return true;
 }
 
@@ -459,6 +463,10 @@ export function isVoiceInputModifierShortcutCode(code: string): code is VoiceInp
   return (VOICE_INPUT_MODIFIER_SHORTCUT_CODES as readonly string[]).includes(code);
 }
 
+export function supportsFocusedVoiceInputShortcut(shortcut: VoiceInputShortcut): boolean {
+  return shortcut.trigger !== 'modifier' && !shortcut.modifiers.fn;
+}
+
 export function isVoiceInputModifierShortcut(
   shortcut: VoiceInputShortcut | null | undefined,
 ): shortcut is VoiceInputShortcut & { trigger: 'modifier' } {
@@ -484,7 +492,7 @@ export function isVoiceInputMacNativeKeyboardShortcut(
 ): shortcut is VoiceInputShortcut & { trigger: 'keyboard' } {
   if (!shortcut || shortcut.trigger === 'modifier') return false;
   if (isVoiceInputBareFunctionKeyShortcut(shortcut)) return true;
-  if (!shortcut.modifiers.fn) return false;
+  if (!shortcut.modifiers.fn) return /^F2[1-4]$/.test(shortcut.code);
   return (
     shortcut.code in VOICE_INPUT_CODE_TO_MAC_NATIVE_KEY_CODE ||
     VOICE_INPUT_FUNCTION_KEY_CODE_PATTERN.test(shortcut.code)
@@ -505,7 +513,25 @@ export function voiceInputShortcutNeedsWindowsNativeListener(
   shortcut: VoiceInputShortcut | null | undefined,
   platform: string,
 ): boolean {
-  return platform === 'win32' && isVoiceInputBareFunctionKeyShortcut(shortcut);
+  if (platform !== 'win32' || !shortcut) return false;
+  return windowsVoiceInputNativeAccelerator(shortcut) !== null;
+}
+
+export function windowsVoiceInputNativeAccelerator(shortcut: VoiceInputShortcut): string | null {
+  const { ctrl, alt, shift, meta } = shortcut.modifiers;
+  if (!(ctrl || alt || shift || meta) && !isVoiceInputBareFunctionKeyShortcut(shortcut)) return null;
+  return voiceInputAccelerator(shortcut, 'win32');
+}
+
+export function voiceInputShortcutNeedsLinuxX11NativeListener(
+  shortcut: VoiceInputShortcut | null | undefined,
+  platform: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  return (
+    isLinuxX11GlobalVoiceSupported(platform, env) &&
+    isVoiceInputBareFunctionKeyShortcut(shortcut)
+  );
 }
 
 export function createVoiceInputShortcutFromMacNativeKeys(keys: readonly string[]): VoiceInputShortcut | null {
@@ -1460,3 +1486,41 @@ function createId(prefix: string, timestamp = Date.now(), seed = ''): string {
   const suffix = seed ? `-${seed}` : `-${Math.random().toString(36).slice(2)}`;
   return `${prefix}-${timestamp}${suffix}`;
 }
+
+export function voiceInputAccelerator(shortcut: VoiceInputShortcut, platform: string): string | null {
+  if (shortcut.trigger === 'modifier' || shortcut.modifiers.fn) return null;
+  const key = toAcceleratorKey(shortcut);
+  if (!key) return null;
+
+  const modifiers: string[] = [];
+  if (shortcut.modifiers.ctrl) modifiers.push('Ctrl');
+  if (shortcut.modifiers.alt) modifiers.push('Alt');
+  if (shortcut.modifiers.shift) modifiers.push('Shift');
+  if (shortcut.modifiers.meta) modifiers.push(platform === 'darwin' ? 'Command' : 'Super');
+  return [...modifiers, key].join('+');
+}
+
+function toAcceleratorKey(shortcut: VoiceInputShortcut): string | null {
+  const { code, key } = shortcut;
+  const keyFromCode = code.match(/^Key([A-Z])$/)?.[1] ?? code.match(/^Digit([0-9])$/)?.[1];
+  if (keyFromCode) return keyFromCode;
+  if (/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+
+  const mapped = KEY_CODE_TO_ACCELERATOR[code];
+  if (mapped) return mapped;
+  if (key && key.length === 1 && /^[A-Za-z0-9]$/.test(key)) return key.toUpperCase();
+  return null;
+}
+
+const KEY_CODE_TO_ACCELERATOR: Record<string, string> = {
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Enter: 'Enter',
+  Escape: 'Esc',
+  Space: 'Space',
+  Tab: 'Tab',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+};

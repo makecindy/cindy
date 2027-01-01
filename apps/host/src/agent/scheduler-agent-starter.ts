@@ -13,7 +13,7 @@ import {
   collectPersonalConfig, collectProjectInstructionFiles,
 } from '../../../desktop/src/main/remote-agent/controller/projectFiles.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, remoteAgentInvoker } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
-import { startRemoteAgentSession } from '../../../desktop/src/main/remote-agent/controller/startRemote.js';
+import { startRemoteAgentSession, type StartRemoteAgentDeps } from '../../../desktop/src/main/remote-agent/controller/startRemote.js';
 import { createAttachmentRecoveryService } from '../../../desktop/src/main/maker-host/oversizedAttachmentRecoveryCore.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange } from '../../../desktop/src/main/turn-change-set/store.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -26,8 +26,10 @@ type Link = Pick<ReturnType<typeof createHostDeviceLink>, 'captureRemoteAgentAcc
 
 export function createHostScheduleAgentStarter(deps: {
   link(): Link | null;
+  readProviderGroupBinding: StartRemoteAgentDeps['readProviderGroupBinding'];
+  isGroupAssigned?(sessionId: string): boolean;
   rgPath(): string;
-  codexPath?: string;
+  codexPath?: () => string | undefined;
   mcpProviders: McpProvider[];
   prepareMcpBridge(providers: McpProvider[],
     context: PiExtraSpawnConfigContext): Promise<PiExtraSpawnConfig | null>;
@@ -60,7 +62,11 @@ export function createHostScheduleAgentStarter(deps: {
     const link = deps.link();
     if (!link) throw new Error('[REMOTE_AGENT_UNAVAILABLE] The Host Device Link is unavailable.');
     if (agentKind === 'acp') throw new Error('[REMOTE_AGENT_UNSUPPORTED] Scheduled plugin engines are unavailable.');
-    if (agentKind === 'codex' && !deps.codexPath) {
+    const resolveCodexPath = () => {
+      try { return deps.codexPath?.(); }
+      catch { return undefined; }
+    };
+    if (agentKind === 'codex' && !resolveCodexPath()) {
       throw new Error('[REMOTE_AGENT_UNSUPPORTED] The Host Codex workspace executor is unavailable.');
     }
     let peer = peers.get(deviceId);
@@ -76,8 +82,12 @@ export function createHostScheduleAgentStarter(deps: {
     await prepareRemoteMemorySnapshot(opts, () => deps.makerMemory, assertAccess, log);
     assertAccess();
     opts.ghostRosterSnapshot ??= deps.ghostRoster?.({ workingDir: opts.workingDir }) ?? '';
+    const groupAssigned = !!opts.sessionId && deps.isGroupAssigned?.(opts.sessionId) === true;
     return startRemoteAgentSession(agentKind, opts, {
       runtimeSelectionDeviceId: deviceId,
+      readProviderGroupBinding: deps.readProviderGroupBinding,
+      ...(groupAssigned ? { groupAssigned: true } : {}),
+      startupSignal: options.startupSignal,
       assertStartupCurrent: assertAccess,
       attachmentPreservation: sessionId => attachmentPreservation(sessionId, assertAccess),
       attachmentStorageRoots,
@@ -85,7 +95,7 @@ export function createHostScheduleAgentStarter(deps: {
       poller,
       pool,
       rgPath: deps.rgPath(),
-      codexPath: () => deps.codexPath,
+      codexPath: resolveCodexPath,
       nativeHistoryBackup: true,
       fetchMcp: (url, init) => hostOutbound.outboundFetch(url, init),
       prepareMcp: async ({ kind, opts: startOpts, vendorOptions }) => {

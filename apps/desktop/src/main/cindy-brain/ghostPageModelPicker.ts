@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import type { WebContents } from 'electron';
 import {
   isPluginDecisionModelPickerExtraOptions,
@@ -17,6 +18,7 @@ export function installGhostPageModelPicker(deps: {
   instanceId: string;
   isCurrent(): boolean;
   picker(): GhostModelPicker;
+  issueReply(requestId: string, current: () => boolean): void;
   push(channel: string, payload: unknown): void;
 }): void {
   const { guest, host } = deps;
@@ -94,17 +96,27 @@ export function installGhostPageModelPicker(deps: {
       ) => {
         if (mainFrame && !sameDocument) cancel();
       };
-      for (const contents of [guest, host]) {
-        contents.once('destroyed', cancel);
-        contents.once('render-process-gone', cancel);
-        contents.on('did-start-navigation', navigation);
-      }
+      const subscriptions: Array<() => void> = [];
       const makePageAnchor = () => ({
         guestId: guest.id,
         rect: anchor,
         zoomFactor: guest.getZoomFactor() / host.getZoomFactor(),
       });
+      const present = (presentation: PluginModelPickerPresentation | PluginDecisionModelPickerPresentation) => {
+        if (!current()) return false;
+        deps.issueReply(presentation.requestId, current);
+        deps.push('ghosts:model-picker:request', presentation);
+        presented = true;
+        return true;
+      };
       try {
+        for (const contents of [guest, host]) {
+          subscriptions.push(subscribeWebContentsEvents(contents,
+            ['destroyed', cancel, 'once'],
+            ['render-process-gone', cancel, 'once'],
+            ['did-start-navigation', navigation],
+          ));
+        }
         if (isDecisions) {
           const decorate = (
             presentation: PluginDecisionModelPickerPresentation,
@@ -129,12 +141,7 @@ export function installGhostPageModelPicker(deps: {
               allowClear: Boolean(clearOption),
               isCurrent: current,
               send: () => false,
-              sendDecision: (presentation) => {
-                if (!current()) return false;
-                deps.push('ghosts:model-picker:request', decorate(presentation));
-                presented = true;
-                return true;
-              },
+              sendDecision: (presentation) => current() && present(decorate(presentation)),
               updateDecision: (presentation) => {
                 if (!current()) return;
                 deps.push('ghosts:model-picker:request', decorate(presentation));
@@ -165,9 +172,7 @@ export function installGhostPageModelPicker(deps: {
                 pageAnchor: makePageAnchor(),
                 ...(clearOption ? { clearOption } : {}),
               };
-              deps.push('ghosts:model-picker:request', presentation);
-              presented = true;
-              return true;
+              return present(presentation);
             },
             dismiss: (requestId) => {
               if (!host.isDestroyed()) deps.push('ghosts:model-picker:dismissed', { requestId });
@@ -176,11 +181,7 @@ export function installGhostPageModelPicker(deps: {
         );
       } finally {
         guest.ipc.removeListener('ghost-page:cancel-model-picker', pageCancel);
-        for (const contents of [guest, host]) {
-          contents.removeListener('destroyed', cancel);
-          contents.removeListener('render-process-gone', cancel);
-          contents.removeListener('did-start-navigation', navigation);
-        }
+        for (const dispose of subscriptions) dispose();
         if (presented && current()) guest.focus();
       }
     },

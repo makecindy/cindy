@@ -34,21 +34,30 @@ import {
   markdownLightEditorTheme,
   markdownDarkEditorTheme,
 } from './codemirrorGithubTheme';
-import { getCodeMirrorLanguage } from './codemirrorLanguages';
+import {
+  getLoadedCodeMirrorLanguage,
+  hasCodeMirrorLanguage,
+  loadCodeMirrorLanguage,
+  resolveCodeMirrorLanguageKey,
+} from './codemirrorLanguages';
 import { diffLineHighlight, isDiffLanguage } from './codemirrorDiffLines';
 import {
   clamp,
   findMarkdownTableAtLine,
+  flushPendingMarkdownTableEdits,
+  hasPendingMarkdownTableEdit,
   markdownTableDecorationField,
   collectMarkdownTableBlocks,
   collectMarkdownTableHiddenRanges,
   runHistoryCommandPreservingScroll,
+  tableDraftChangeFacet,
   tableMenuLabelsFacet,
   type MarkdownTableBlock,
   type TableMenuLabels,
 } from './markdownTableLivePreview';
 import {
   markdownMermaidDecorationField,
+  mermaidActiveViewFacet,
   mermaidLocaleFacet,
   findMermaidBlocks,
 } from './markdownMermaidLivePreview';
@@ -86,6 +95,8 @@ export interface PlaintextEditorSelectionLineRange {
 
 export interface PlaintextEditorHandle {
   getValue: () => string;
+  hasPendingChanges: () => boolean;
+  flushPendingChanges: () => void;
   insertMarkdownTableAt: (coords?: { x: number; y: number }) => void;
   setValue: (next: string) => void;
   search: PlaintextEditorSearchHandle;
@@ -98,6 +109,7 @@ export interface PlaintextEditorHandle {
 export interface PlaintextEditorProps {
   initialValue: string;
   onChange?: (value: string) => void;
+  onPendingEditChange?: (pending: boolean) => void;
   readOnly?: boolean;
   wordWrap?: boolean;
   showLineNumbers?: boolean;
@@ -914,6 +926,7 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
     {
       initialValue,
       onChange,
+      onPendingEditChange,
       readOnly = false,
       wordWrap,
       showLineNumbers,
@@ -970,10 +983,18 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
     const wrapCompartment = useRef(new Compartment()).current;
     const lineNumbersCompartment = useRef(new Compartment()).current;
     const editableCompartment = useRef(new Compartment()).current;
+    const languageCompartment = useRef(new Compartment()).current;
     const tableLabelsCompartment = useRef(new Compartment()).current;
     const mermaidLocaleCompartment = useRef(new Compartment()).current;
     const imageBaseDirCompartment = useRef(new Compartment()).current;
     const imageRemoteOriginCompartment = useRef(new Compartment()).current;
+    const languageRef = useRef(language);
+    languageRef.current = language;
+    const appliedLanguageRef = useRef<{
+      view: EditorView;
+      key: string | null;
+      dark: boolean;
+    } | null>(null);
 
     const imageBaseDirRef = useRef(imageBaseDir ?? '');
     imageBaseDirRef.current = imageBaseDir ?? '';
@@ -997,6 +1018,8 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
 
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
+    const onPendingEditChangeRef = useRef(onPendingEditChange);
+    onPendingEditChangeRef.current = onPendingEditChange;
     const onScrollRef = useRef(onScroll);
     onScrollRef.current = onScroll;
 
@@ -1011,7 +1034,9 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
             return 0;
           }
           const doc = view.state.doc;
-          const cursor = new SearchCursor(doc, query, 0, doc.length, (s) => s.toLowerCase());
+          const cursor = new SearchCursor(doc, query, 0, doc.length, (s) =>
+            s.toLowerCase().replace(/\u03c2/g, '\u03c3'),
+          );
           const scanned: DocSearchRange[] = [];
           while (!cursor.next().done) {
             scanned.push({ from: cursor.value.from, to: cursor.value.to, active: false });
@@ -1061,6 +1086,11 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
       ref,
       () => ({
         getValue: () => cmViewRef.current?.state.doc.toString() ?? '',
+        hasPendingChanges: () =>
+          cmViewRef.current ? hasPendingMarkdownTableEdit(cmViewRef.current) : false,
+        flushPendingChanges: () => {
+          if (cmViewRef.current) flushPendingMarkdownTableEdits(cmViewRef.current);
+        },
         insertMarkdownTableAt: (coords) => {
           const view = cmViewRef.current;
           if (!view || !isMarkdown || readOnly) return;
@@ -1101,11 +1131,15 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
       if (!cmContainerRef.current) return;
       const initialConfig = initialConfigRef.current;
       if (!initialConfig) return;
-      const langExtension = getCodeMirrorLanguage(initialConfig.language);
+      const initialLanguage = languageRef.current ?? initialConfig.language;
+      const initialLanguageKey = resolveCodeMirrorLanguageKey(initialLanguage);
+      const cachedLangExtension = initialConfig.skipHighlight
+        ? null
+        : getLoadedCodeMirrorLanguage(initialLanguage);
       const highlightExtensions =
-        !initialConfig.skipHighlight && langExtension !== null
+        !initialConfig.skipHighlight && cachedLangExtension !== null
           ? [
-              langExtension,
+              cachedLangExtension,
               syntaxHighlighting(isDarkMode ? githubDarkHighlight : githubLightHighlight),
             ]
           : [];
@@ -1116,16 +1150,18 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
         ),
         lineNumbersCompartment.of(
           (showLineNumbers ?? initialConfig.useCodeChrome) ? lineNumbers() : []),
-        ...highlightExtensions,
+        languageCompartment.of(highlightExtensions),
         ...(isDiffLanguage(initialConfig.language) ? [diffLineHighlight] : []),
         ...(initialConfig.isMarkdown
           ? [
               docSearchRangesField,
               markdownTableDecorationField,
+              tableDraftChangeFacet.of((pending) => onPendingEditChangeRef.current?.(pending)),
               tableLabelsCompartment.of(tableMenuLabelsFacet.of(tableMenuLabelsRef.current)),
               markdownFormattingKeymap,
               markdownLivePreviewPlugin,
               markdownMermaidDecorationField,
+              mermaidActiveViewFacet.of(() => cmViewRef.current),
               markdownImageDecorationField,
               imageBaseDirCompartment.of(imageBaseDirFacet.of(imageBaseDirRef.current)),
               imageRemoteOriginCompartment.of(
@@ -1161,6 +1197,10 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
       const state = EditorState.create({ doc: docValueRef.current, extensions });
       const view = new EditorView({ state, parent: cmContainerRef.current });
       cmViewRef.current = view;
+      appliedLanguageRef.current =
+        cachedLangExtension !== null
+          ? { view, key: initialLanguageKey, dark: isDarkMode }
+          : null;
       const restoreTargetLine = scrollLineRef.current;
       const restoreTargetOffset = scrollOffsetRef.current;
       const restoreTargetTop = scrollTopRef.current;
@@ -1257,8 +1297,53 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
         view.scrollDOM.removeEventListener('keydown', cancelRestoreForUserInput);
         view.destroy();
         cmViewRef.current = null;
+        appliedLanguageRef.current = null;
       };
-    }, [isDarkMode, editableCompartment, tableLabelsCompartment]);
+    }, [isDarkMode, editableCompartment, tableLabelsCompartment, languageCompartment]);
+
+    useEffect(() => {
+      const view = cmViewRef.current;
+      const initialConfig = initialConfigRef.current;
+      if (!view || !initialConfig || initialConfig.skipHighlight) return;
+      const languageKey = resolveCodeMirrorLanguageKey(language);
+      const applied = appliedLanguageRef.current;
+      if (applied && applied.view === view && applied.key === languageKey && applied.dark === isDarkMode) {
+        return;
+      }
+      if (!hasCodeMirrorLanguage(language)) {
+        view.dispatch({ effects: languageCompartment.reconfigure([]) });
+        appliedLanguageRef.current = { view, key: null, dark: isDarkMode };
+        return;
+      }
+      const highlight = syntaxHighlighting(
+        isDarkMode ? githubDarkHighlight : githubLightHighlight,
+      );
+      const cached = getLoadedCodeMirrorLanguage(language);
+      if (cached !== null) {
+        view.dispatch({ effects: languageCompartment.reconfigure([cached, highlight]) });
+        appliedLanguageRef.current = { view, key: languageKey, dark: isDarkMode };
+        return;
+      }
+      let cancelled = false;
+      view.dispatch({ effects: languageCompartment.reconfigure([]) });
+      appliedLanguageRef.current = null;
+      void loadCodeMirrorLanguage(language)
+        .then((loaded) => {
+          if (cancelled || cmViewRef.current !== view) return;
+          view.dispatch({
+            effects: languageCompartment.reconfigure(loaded ? [loaded, highlight] : []),
+          });
+          appliedLanguageRef.current = {
+            view,
+            key: loaded ? languageKey : null,
+            dark: isDarkMode,
+          };
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [language, isDarkMode, languageCompartment]);
 
     useEffect(() => {
       const view = cmViewRef.current;

@@ -1,3 +1,4 @@
+import { feishuCardSetupLinks, PersonalFeishuCardPermissionError, RepeatedScheduledFeishuPermissionError, ScheduledFeishuGroupPermissionError } from '@cindy/maker-shared/feishu-card-setup';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -159,13 +160,12 @@ it('returns the appropriate next step for failed card operations', async () => {
   const store = '这个机器人暂时还不能发卡片（缺少卡片权限）。';
   try {
     const tools = await readAllDescriptions(client);
-    expect(tools.has('entry:interactive_card')).toBe(true);
+    expect(tools.get('entry:interactive_card')).toContain('绑定了飞书对话的定时计划');
     expect(tools.has('registry:interactive_card')).toBe(false);
     for (const [errorCode, notice] of [
-      ['CARD_PERMISSION_MISSING_STORE_APP', store], ['FEISHU_99991672', store],
+      ['CARD_PERMISSION_MISSING_STORE_APP', store],
       ['CARD_PERMISSION_MISSING_ORG_APP', '这个飞书机器人还没开通“创建与更新卡片”权限，请企业管理员在飞书开发者后台开通，如有提示再发布新版本。'],
-      ['CARD_PERMISSION_MISSING_PERSONAL_APP', '你的飞书机器人还没开通“创建与更新卡片”权限，请在飞书开发者后台开通，如有提示再发布新版本。'],
-      ['CARD_SCOPE_UNAVAILABLE', ''], ['CARD_SCHEDULE_UNSUPPORTED', ''],
+      ['CARD_SCOPE_UNAVAILABLE', ''], ['CARD_SCHEDULE_UNSUPPORTED', ''], ['CARD_SCHEDULE_TOPIC_UNAVAILABLE', ''],
     ] as const) {
       interactiveCard.mockRejectedValueOnce(new Error(errorCode));
       const result = await client.callTool({ name: 'interactive_card', arguments: {
@@ -176,14 +176,25 @@ it('returns the appropriate next step for failed card operations', async () => {
         ok: false, errorCode,
         ...(errorCode === 'CARD_SCOPE_UNAVAILABLE' && { message: '只有正在进行的飞书 / Lark 对话可以新建交互卡片。本轮无法执行这次卡片操作，请直接用文字回复。' }),
         ...(errorCode === 'CARD_SCHEDULE_UNSUPPORTED' && { message: '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。' }),
+        ...(errorCode === 'CARD_SCHEDULE_TOPIC_UNAVAILABLE' && {
+          message: expect.stringMatching(/没有发出.*不要发到群主流.*重新 @ 机器人.*绑定/),
+        }),
         ...(notice && { message: '请改用文字完成这次回复；需要对方选择时可改用普通提问（ask_user_question），并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。' }),
       });
     }
+    interactiveCard.mockRejectedValueOnce(new Error('CARD_SCOPE_UNAVAILABLE', { cause: 'NO_SCHEDULED_FEISHU_TARGET' }));
+    const unbound = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'scheduled' } });
+    expect(JSON.parse((unbound.content as { text: string }[])[0]!.text)).toMatchObject({
+      errorCode: 'CARD_SCOPE_UNAVAILABLE', message: expect.stringMatching(/在目标飞书对话里让机器人创建计划.*绑定已有任务/),
+    });
     const textReply = '请勿重试同一张卡片，直接用文字回复；需要对方选择时用普通提问（ask_user_question）。';
     const textUpdate = '请用文字补充最新结果，不要重试这次卡片操作。';
     for (const [op, errorCode, message] of [
       ['create', 'CARD_OPERATION_REJECTED', textReply], ['create', 'CARD_CONNECTION_UNAVAILABLE', textReply],
-      ['create', 'FEISHU_300301', textReply], ['create', 'INVALID_CARD', textReply], ['create', 'CARD_UNSUPPORTED', textReply],
+      ['create', 'CARD_GROUP_PERMISSION_MISSING_ORG_APP', '卡片没有发出。请用文字完成这次回复，并告诉用户：机器人缺少查询群成员的权限。开通候选权限中的一项即可，建议管理员在 Cindy 企业后台的飞书机器人配置中，按指引开通「获取群组信息」（im:chat:readonly），并按飞书提示发布应用版本。'],
+      ['create', 'CARD_GROUP_PERMISSION_MISSING_STORE_APP', '卡片没有发出。请用文字完成这次回复，并告诉用户：机器人缺少查询群成员的权限，请联系 Cindy。'],
+      ['create', 'CARD_FUTURE_SERVER_ERROR', textReply],
+      ['create', 'FEISHU_300301', textReply], ['create', 'FEISHU_99991672', textReply], ['create', 'INVALID_CARD', textReply], ['create', 'CARD_UNSUPPORTED', textReply],
       ['create', 'CARD_DELIVERY_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
       ['create', 'OUTCOME_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
       ['create', 'CARD_SEND_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
@@ -202,3 +213,77 @@ it('returns the appropriate next step for failed card operations', async () => {
     });
   } finally { await cleanup(); }
 });
+
+it.each([
+  ['feishu', 'cli_0123456789abcdef', 'https://open.feishu.cn'],
+  ['lark', 'cli_0123456789abcdef', 'https://open.larksuite.com'],
+  ['unknown', 'cli_0123456789abcdef', null],
+  ['lark', 'cli_abc/../../invalid', null],
+])('uses only the local permission link for %s / %s', async (service, appId, origin) => {
+  const error = new PersonalFeishuCardPermissionError(service, appId, ['cardkit:card:write']);
+  const interactiveCard = vi.fn().mockRejectedValue(Object.assign(error, { url: 'https://untrusted.example/permission' }));
+  const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
+  try {
+    const result = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'op' } });
+    const { message } = JSON.parse((result.content as { text: string }[])[0]!.text);
+    expect(result.isError).toBe(true);
+    expect(message).not.toContain('untrusted.example');
+    if (origin) {
+      expect(message).toContain(`[权限管理](${origin}/app/${appId}/auth?q=cardkit%3Acard%3Awrite&op_from=openapi&token_type=tenant)`);
+    } else {
+      expect(message).toContain('找到当前绑定的应用');
+      expect(message).not.toContain('https://');
+    }
+  } finally { await cleanup(); }
+});
+
+
+it.each([
+  ['feishu', 'cli_0123456789abcdef', 'https://open.feishu.cn'],
+  ['lark', 'cli_0123456789abcdef', 'https://open.larksuite.com'],
+  [undefined, undefined, undefined],
+])('reports an unsent scheduled group card and uses the current app link for %s', async (service, appId, origin) => {
+  const alternatives = ['im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read', 'im:chat:readonly'];
+  const interactiveCard = vi.fn().mockRejectedValue(new ScheduledFeishuGroupPermissionError(service, appId, alternatives));
+  const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
+  try {
+    const result = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'op' } });
+    const payload = JSON.parse((result.content as { text: string }[])[0]!.text);
+    expect(result.isError).toBe(true);
+    expect(payload).toMatchObject({
+      ok: false, errorCode: 'FEISHU_99991672',
+      message: expect.stringContaining('卡片没有发出。'),
+    });
+    expect(payload.message).toContain('开通其中一项即可');
+    expect(payload.message).toContain('「获取群组信息」（im:chat:readonly）');
+    if (origin) {
+      expect(payload.message).toContain(`[权限管理](${origin}/app/${appId}/auth?q=im%3Achat%3Areadonly&op_from=openapi&token_type=tenant)`);
+    } else {
+      expect(payload.message).toContain('在开发者后台找到当前绑定的应用');
+      expect(payload.message).not.toContain('https://');
+    }
+  } finally { await cleanup(); }
+});
+
+it('encodes multiple setup permissions in the same search query', () => {
+  const permissions = ['im:chat:readonly', 'cardkit:card:write'];
+  const link = feishuCardSetupLinks('feishu', 'cli_0123456789abcdef', permissions)?.app?.permission;
+  expect(new URL(link!).searchParams.get('q')).toBe(permissions.join(','));
+});
+
+
+it.each([PersonalFeishuCardPermissionError, ScheduledFeishuGroupPermissionError])(
+  'preserves %s error code and omits the repeated scheduled setup instruction',
+  async PermissionError => {
+    const error = new PermissionError('feishu', 'cli_0123456789abcdef');
+    const interactiveCard = vi.fn().mockRejectedValue(new RepeatedScheduledFeishuPermissionError(error));
+    const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
+    try {
+      const result = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'op' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({
+        ok: false, errorCode: error.message, message: '卡片没有发出。请用文字完成这次回复。',
+      });
+    } finally { await cleanup(); }
+  },
+);

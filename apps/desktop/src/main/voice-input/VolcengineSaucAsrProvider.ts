@@ -229,7 +229,7 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         if (this.socket === socket) {
           this.socket = undefined;
           this.connected = false;
-          this.started = false;
+          this.stopKeepAlive();
         }
         if (terminateSocket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
           socket.terminate();
@@ -269,9 +269,13 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         const statusMessage = response.statusMessage ? ` ${response.statusMessage}` : '';
         const traceId = describeAsrHandshakeTraceId(response.headers);
         const target = describeAsrWebSocketTarget(connection.websocketUrl);
-        fail(new Error(
+        const handshakeError = new Error(
           `Volcengine SAUC ASR handshake failed: HTTP ${statusCode}${statusMessage} (${target}${traceId ? `, ${traceId}` : ''})`,
-        ), true);
+        );
+        if (statusCode === 429 && this.connectionProvider) {
+          Object.assign(handshakeError, { code: 'RATE_LIMITED', statusCode: 429 });
+        }
+        fail(handshakeError, true);
       };
       this.startResolve = () => {
         if (settled) return;
@@ -583,6 +587,7 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
 
   private resetState(): void {
     this.stopRequested = false;
+    this.started = false;
     this.stopKeepAlive();
     this.sequence = 1;
     this.sentAudioMs = 0;

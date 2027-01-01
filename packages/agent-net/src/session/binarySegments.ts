@@ -17,13 +17,22 @@ function isStrictBase64Chars(text: string): boolean {
   return true;
 }
 
-interface NodeBuffer { from(value: string | Uint8Array, encoding?: string): Uint8Array & { toString(encoding: string): string } }
+interface NodeBuffer {
+  from(value: string, encoding: 'base64'): Uint8Array & { toString(encoding: 'base64'): string };
+  from(value: ArrayBufferLike, byteOffset?: number, length?: number): Uint8Array & { toString(encoding: 'base64'): string };
+}
 export interface Base64Platform { Buffer?: NodeBuffer; atob?: (text: string) => string; btoa?: (text: string) => string }
 
 export function base64Codec(platform: Base64Platform) {
   const { Buffer: NodeBuffer, atob: atobFn, btoa: btoaFn } = platform;
   const canonicalBase64Bytes = (text: string): Uint8Array | null => {
-    if (text.length % 4 !== 0 || !isStrictBase64Chars(text)) return null;
+    if (text.length % 4 !== 0) return null;
+    if (NodeBuffer && text.length >= BINARY_MIN_CHARS && text.length <= 512 * 1024) {
+      const bytes = NodeBuffer.from(text, 'base64');
+      if (bytes.toString('base64') !== text) return null;
+      return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+    if (!isStrictBase64Chars(text)) return null;
     const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
     if (padding) {
       const last = INDEX[text.charCodeAt(text.length - padding - 1)];
@@ -49,7 +58,7 @@ export function base64Codec(platform: Base64Platform) {
     return out;
   };
   const base64Of = (bytes: Uint8Array): string => {
-    if (NodeBuffer) return NodeBuffer.from(bytes).toString('base64');
+    if (NodeBuffer) return NodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
     if (btoaFn) {
       const parts: string[] = [];
       for (let at = 0; at < bytes.length; at += 8192) parts.push(String.fromCharCode.apply(null, bytes.subarray(at, at + 8192) as unknown as number[]));

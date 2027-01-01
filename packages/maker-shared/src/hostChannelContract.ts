@@ -3,9 +3,15 @@ export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
 export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
 
 function tailRecoveryGuardBody(opts: unknown): { expectedTailRecoveryId?: unknown } {
-  return opts && typeof opts === 'object' && Object.hasOwn(opts, 'expectedTailRecoveryId')
-    ? { expectedTailRecoveryId: (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId }
-    : {};
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return {};
+  const expectedTailRecoveryId = (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId;
+  return expectedTailRecoveryId === undefined ? {} : { expectedTailRecoveryId };
+}
+
+function sessionUpdateBody(sessionId: unknown, patch: unknown) {
+  if (!patch || typeof patch !== 'object' || !Object.hasOwn(patch, 'deleteTarget')) return { sessionId, patch: patch ?? {} };
+  const { deleteTarget, ...fields } = patch as { deleteTarget?: unknown };
+  return { sessionId, patch: fields, ...(deleteTarget === undefined ? {} : { deleteTarget }) };
 }
 
 export interface HostChannelDef {
@@ -30,6 +36,14 @@ export const HOST_BROWSER_SETTINGS_ACTIONS = {
   reset: 'reset', 'get-health': 'getHealth', recover: 'recover',
   'probe-source-read': 'probeSourceRead', 'open-extension-store': 'openExtensionStore',
 } as const;
+
+function sharedExecutionOptions(input: unknown) {
+  const options = (input ?? {}) as Record<string, unknown>;
+  return {
+    ...(Object.hasOwn(options, 'sharedExecutionConfirmed') && { sharedExecutionConfirmed: options.sharedExecutionConfirmed }),
+    ...(Object.hasOwn(options, 'sharedExecutionReceipt') && { sharedExecutionReceipt: options.sharedExecutionReceipt }),
+  };
+}
 
 export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   ...Object.entries(HOST_BROWSER_SETTINGS_ACTIONS).map(([action, handler]) => ({
@@ -78,7 +92,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'local-db:sessions:update',
     webPath: 'localDb.sessions.update',
     hostPath: '/api/sessions/update',
-    body: ([sessionId, patch]) => ({ sessionId, patch: patch ?? {} }),
+    body: ([sessionId, patch]) => sessionUpdateBody(sessionId, patch),
   },
   {
     desktopChannel: 'local-db:sessions:create',
@@ -114,7 +128,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'notification:clear-session-attention',
     webPath: 'notification.clearSessionAttention',
     hostPath: '/api/notifications/clear-session-attention',
-    body: ([sessionId, intent]) => ({ sessionId, intent }),
+    body: ([sessionId, intent, expectedCompletionToken]) => ({
+      sessionId,
+      intent,
+      ...(typeof expectedCompletionToken === 'string' && expectedCompletionToken
+        ? { expectedCompletionToken }
+        : {}),
+    }),
+  },
+  {
+    desktopChannel: 'notification:mark-session-unread',
+    webPath: 'notification.markSessionUnread',
+    hostPath: '/api/notifications/mark-session-unread',
+    body: ([sessionId]) => ({ sessionId }),
+  },
+  {
+    desktopChannel: 'notification:list-manual-unread',
+    webPath: 'notification.listManualUnread',
+    hostPath: '/api/notifications/list-manual-unread',
+    body: () => null,
   },
   {
     desktopChannel: 'maker:discard-provisional-session',
@@ -579,7 +611,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'auth:logout',
     webPath: 'auth.logout',
     hostPath: '/api/auth/logout',
-    body: () => ({}),
+    body: ([options]) => sharedExecutionOptions(options),
   },
   {
     desktopChannel: 'auth:refresh',
@@ -601,7 +633,10 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'auth:accounts:list',
     webPath: 'auth.accounts.list',
     hostPath: '/api/auth/accounts/list',
-    body: () => ({}),
+    body: ([input]) => {
+      const { leaveAction, accountKey } = (input ?? {}) as Record<string, unknown>;
+      return leaveAction === undefined ? {} : { leaveAction, ...(accountKey !== undefined && { accountKey }) };
+    },
     trustedRenderer: true,
   },
   {
@@ -617,6 +652,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/auth/accounts/switch',
     body: ([accountKey, options]) => ({
       accountKey,
+      ...sharedExecutionOptions(options),
       ...((options as { interruptConfirmed?: unknown } | null | undefined)?.interruptConfirmed === true
         ? { interruptConfirmed: true }
         : {}),
@@ -628,7 +664,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'auth:accounts:begin-add',
     webPath: 'auth.accounts.beginAdd',
     hostPath: '/api/auth/accounts/add/begin',
-    body: () => ({}),
+    body: ([options]) => sharedExecutionOptions(options),
     trustedRenderer: true,
   },
   {
@@ -714,6 +750,39 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'modelGroups.decisions',
     hostPath: '/api/model-groups/decisions',
     body: () => ({}),
+  },
+
+  {
+    desktopChannel: 'model-groups:alignment-plan',
+    webPath: 'modelGroups.alignmentPlan',
+    hostPath: '/api/model-groups/alignment-plan',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-apply',
+    webPath: 'modelGroups.alignmentApply',
+    hostPath: '/api/model-groups/alignment-apply',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-undo',
+    webPath: 'modelGroups.alignmentUndo',
+    hostPath: '/api/model-groups/alignment-undo',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-pending',
+    webPath: 'modelGroups.alignmentPending',
+    hostPath: '/api/model-groups/alignment-pending',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
   },
 
   {
@@ -827,4 +896,21 @@ export const HOST_MIGRATION_PROGRESS = {
   bind: '/control/startup/migration/bind',
   header: 'x-cindy-migration-binding',
   challenge: 'x-cindy-migration-document',
+} as const;
+
+export const HOST_WORKSPACE_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:bots:workspace-migration:startup-progress',
+  path: '/control/startup/workspace-migration',
+  bind: '/control/startup/workspace-migration/bind',
+  header: 'x-cindy-workspace-migration-binding',
+  challenge: 'x-cindy-workspace-migration-document',
+} as const;
+
+export const HOST_DB_SLIMMING_STARTUP_PROGRESS = {
+  desktopChannel: 'local-db:maintenance:startup-progress',
+  path: '/control/startup/db-slimming',
+  bind: '/control/startup/db-slimming/bind',
+  cancel: '/control/startup/db-slimming/cancel',
+  header: 'x-cindy-db-slimming-binding',
+  challenge: 'x-cindy-db-slimming-document',
 } as const;

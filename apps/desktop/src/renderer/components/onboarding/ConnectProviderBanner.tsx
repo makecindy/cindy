@@ -4,8 +4,10 @@ import { useTranslation } from 'react-i18next';
 import type { CSSProperties } from 'react';
 
 import { cn } from '@/lib/utils';
+import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
+import { isPluginEngineSelectable, isPureHostRoutedPluginEngine } from '../../../shared/pluginEngines';
 
 export function ConnectProviderBanner({
   className,
@@ -20,8 +22,14 @@ export function ConnectProviderBanner({
   const navigate = useNavigate();
   const signInToCindy = useSignInToCindy();
   const onboarding = useProviderOnboarding({ remote });
+  const pluginEngines = usePluginEngines(onboarding.visible);
+  const pluginEnginesSettled = usePluginEnginesSettled(onboarding.visible);
 
-  if (!onboarding.visible) return null;
+  if (!onboarding.visible || !pluginEnginesSettled) return null;
+  if (pluginEngines.some((engine) =>
+    isPluginEngineSelectable(engine) && !isPureHostRoutedPluginEngine(engine)
+      && (engine.models.length > 0 || engine.defaultModelAllowed !== false),
+  )) return null;
 
   const cloudMode = onboarding.authMode === 'cloud';
 

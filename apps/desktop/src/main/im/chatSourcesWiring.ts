@@ -3,17 +3,28 @@ import { isDiscordLaneEnabled } from '@cindy/im';
 import { discordChannelAccessStore } from './discord/channelAccessStore';
 import { cachedFeishuGroupAvatar, feishuBotGroups } from './feishu/groupList';
 import { discordIm, dingtalkIm, feishuIm, telegramIm, wecomIm } from './host';
+import { ownerScopedImSecrets } from './ownerScopedStorage';
+import { buildBotImConnectionChatSource } from './shared/botImChatSourceCore';
+import {
+  listBotImKnownGroups,
+  liveBotImConnection,
+  setBotImConnectionGroupMode,
+} from './shared/botImConnectionRuntime';
+import { readBotImConnection } from './shared/botImConnectionStore';
 import { DINGTALK_PERSONAL_GROUP_WINDOW, WECOM_PERSONAL_GROUP_WINDOW } from './shared/channelGroupWindow';
-import { registerImChatSource, type ImChatEntry } from './shared/chatSources';
+import {
+  imChatEntriesOfWindow as windowEntries,
+  registerBotImChatSourceResolver,
+  registerImChatSource,
+  type ImChatEntry,
+} from './shared/chatSources';
+import { readTelegramBehavior, setTelegramGroupActivation } from './telegram/behaviorStore';
 import { listTelegramKnownGroups } from './telegram/groupWindow';
-
-function windowEntries(rows: Array<{ chatId: string; chatName: string | null }>): ImChatEntry[] {
-  return rows.map((row) => ({ chatId: row.chatId, name: row.chatName?.trim() || null, avatarUrl: null, kind: 'group' }));
-}
 
 export function registerPersonalImChatSources(): void {
   registerImChatSource('feishu', {
     botId: () => feishuIm.getBotAppId() || null,
+    configuredBotId: () => ownerScopedImSecrets.read('feishu_bot_app_id')?.trim() || null,
     connected: () => feishuIm.getStatus().kind === 'connected',
     remote: (refresh) => feishuBotGroups(feishuIm, feishuIm.getBotAppId() ?? '', refresh),
     cachedAvatar: cachedFeishuGroupAvatar,
@@ -25,6 +36,12 @@ export function registerPersonalImChatSources(): void {
     members: {
       get: (chatId) => telegramIm.groupApprovalOf(chatId) === 'approved',
       set: (chatId, on, name) => telegramIm.setGroupApproval(chatId, on, name),
+    },
+    groupActivation: {
+      get: (chatId) => readTelegramBehavior().groupActivation?.[chatId] === 'always' ? 'always' : 'mention',
+      set: (chatId, mode) => {
+        setTelegramGroupActivation(chatId, mode);
+      },
     },
   });
   registerImChatSource('discord', {
@@ -52,4 +69,15 @@ export function registerPersonalImChatSources(): void {
     connected: () => wecomIm.getStatus().kind === 'connected',
     known: async (botId) => windowEntries(await WECOM_PERSONAL_GROUP_WINDOW.listKnownGroups(botId)),
   });
+  registerBotImChatSourceResolver((channel, connectionId) =>
+    buildBotImConnectionChatSource(
+      {
+        readRecord: readBotImConnection,
+        live: liveBotImConnection,
+        listKnownGroups: listBotImKnownGroups,
+        setGroupActivation: setBotImConnectionGroupMode,
+      },
+      channel,
+      connectionId,
+    ));
 }

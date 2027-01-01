@@ -13,6 +13,8 @@ import {
   type GhostOauthFlowResult,
 } from '../ghostOauthFlow.js';
 
+vi.mock('@cindy/maker-shared/branding', () => ({ BRAND_NAME: 'ExampleApp' }));
+
 const BASE_CONFIG: GhostOauthClientConfig = {
   authorizeUrl: 'https://auth.example.com/authorize',
   tokenUrl: 'https://auth.example.com/token',
@@ -96,6 +98,7 @@ describe('startGhostOauthFlow', () => {
 
   it('happy path:PKCE + state 校验 + code 换 token', async () => {
     let capturedAuthorizeUrl = '';
+    let callbackHtml = '';
     const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const form = new URLSearchParams(String(init?.body ?? ''));
       const challenge = new URL(capturedAuthorizeUrl).searchParams.get('code_challenge');
@@ -134,11 +137,18 @@ describe('startGhostOauthFlow', () => {
         return browserRedirect(url, (au) => ({
           code: 'code-abc',
           state: au.searchParams.get('state') ?? '',
-        }));
+        }), async (input, init) => {
+          const response = await fetch(input, init);
+          callbackHtml = await response.clone().text();
+          return response;
+        });
       },
     });
 
     expect(result.ok).toBe(true);
+    expect(callbackHtml).toContain('You can close this page and return to ExampleApp.');
+    expect(callbackHtml).toContain('>Return to ExampleApp</a>');
+    expect(callbackHtml).toContain('<title>Authorization successful · ExampleApp</title>');
     if (result.ok) {
       expect(result.bundle.accessToken).toBe('at-1');
       expect(result.bundle.refreshToken).toBe('rt-1');
@@ -297,6 +307,7 @@ describe('startGhostOauthFlow', () => {
     let bodyText = '';
     const result = await startGhostOauthFlow({
       config: BASE_CONFIG,
+      brandName: 'Custom & <App>',
       fetchImpl: vi.fn() as unknown as typeof fetch,
       openExternal: (url) => {
         const u = new URL(url);
@@ -318,6 +329,8 @@ describe('startGhostOauthFlow', () => {
     expect(bodyText).not.toContain('<b>');
     expect(bodyText).toContain('&lt;b&gt;');
     expect(bodyText).toContain('授权服务器返回错误');
+    expect(bodyText).toContain('<title>授权失败 · Custom &amp; &lt;App&gt;</title>');
+    expect(bodyText).toContain('>返回 Custom &amp; &lt;App&gt;</a>');
   });
 
   it('超时 → TIMEOUT', async () => {
@@ -934,6 +947,46 @@ describe('startGhostOauthFlow', () => {
       },
     });
     expect(result).toMatchObject({ ok: true });
+  });
+
+  it('scopeParam "user_scope" + broker bootstrap 无 transactionId(Slack OAuth v2 形态)', async () => {
+    const exchange = vi.fn(async (_slug: string, _req: Record<string, unknown>) => ({
+      ok: true as const,
+      bundle: { accessToken: 'xoxe.xoxp-1', refreshToken: 'xoxe-1', expiresAt: null, grantedScope: 'search:read,users:read' },
+    }));
+    const bootstrap = vi.fn(async () => ({ ok: true as const, clientId: 'slack-client-id' }));
+    const result = await startGhostOauthFlow({
+      config: {
+        authorizeUrl: 'https://slack.com/oauth/v2/authorize',
+        tokenUrl: 'https://slack.com/api/oauth.v2.access',
+        scopes: ['search:read', 'users:read'],
+        scopeDelimiter: ',',
+        scopeParam: 'user_scope',
+        pkce: false,
+        tokenBroker: 'slack',
+        extraAuthorizeParams: { user_scope: 'should-be-ignored' },
+      },
+      broker: {
+        bootstrap,
+        exchange,
+        refresh: vi.fn(),
+      },
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+      openExternal: (url) => {
+        const parsed = new URL(url);
+        expect(parsed.searchParams.get('client_id')).toBe('slack-client-id');
+        expect(parsed.searchParams.get('user_scope')).toBe('search:read,users:read');
+        expect(parsed.searchParams.get('scope')).toBeNull();
+        return browserRedirect(url, (au) => ({
+          code: 'slack-code-1',
+          state: au.searchParams.get('state') ?? '',
+        }));
+      },
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(bootstrap).toHaveBeenCalledTimes(1);
+    expect(exchange).toHaveBeenCalledWith('slack', expect.objectContaining({ code: 'slack-code-1' }));
+    expect(exchange.mock.calls[0]?.[1]).not.toHaveProperty('transactionId');
   });
 
   it('非 https 端点 / 缺 clientId → INVALID_CONFIG', async () => {

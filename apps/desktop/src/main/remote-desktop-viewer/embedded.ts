@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { BrowserWindow, type WebContents } from 'electron';
 import {
   LIVE_SCREEN_ID,
@@ -10,9 +11,11 @@ import {
   LIVE_SCREEN_EMBED_ID,
   type RemoteViewerState,
   type RemoteViewerTarget,
+  type RemoteViewerOutcome,
 } from '../../shared/remoteDesktopViewer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { RemoteViewerConnection } from './connection.js';
+import { settleViewerFailure } from './requestFailure.js';
 
 const MAX_PER_SENDER = 4;
 
@@ -32,6 +35,7 @@ export class EmbeddedLiveScreens {
       available(): boolean;
       selfDeviceId(): string | null | undefined;
       request(deviceId: string, request: RemoteDesktopRequest, check: () => void): Promise<unknown>;
+      requestFor?(sender: WebContents): (device: string, message: RemoteDesktopRequest, check: () => void, cancel?: AbortSignal) => Promise<unknown>;
       ice(peerDeviceId: string): Promise<DesktopVideoIceConfig>;
     },
   ) {}
@@ -91,7 +95,7 @@ export class EmbeddedLiveScreens {
         embedId: null,
         connection: new RemoteViewerConnection({
           owner: this.deps.owner,
-          request: this.deps.request,
+          request: this.deps.requestFor?.(sender) ?? this.deps.request,
           readClipboard: () => '',
           writeClipboard: () => {},
           focused: () => BrowserWindow.fromWebContents(sender)?.isFocused() === true,
@@ -132,11 +136,11 @@ export class EmbeddedLiveScreens {
     if (this.watched.has(sender)) return;
     this.watched.add(sender);
     const retire = () => this.retireSender(sender);
-    sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    onWebContentsEvent(sender, 'did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) retire();
     });
-    sender.on('render-process-gone', retire);
-    sender.once('destroyed', retire);
+    onWebContentsEvent(sender, 'render-process-gone', retire);
+    onceWebContentsEvent(sender, 'destroyed', retire);
   }
   private retireSender(sender: WebContents): void {
     for (const entry of [...this.entries.values()])
@@ -169,14 +173,11 @@ export class EmbeddedLiveScreens {
     generation: number,
     request: unknown,
     attempt?: string,
-  ): Promise<unknown> {
-    const result = await this.entry(sender, embedId).connection.request(
-      generation,
-      request,
-      attempt,
-    );
-    if (!result.ok) throwIpcError('PRECONDITION_FAILED', result.code);
-    return result.result;
+  ): Promise<RemoteViewerOutcome<unknown>> {
+    const { connection } = this.entry(sender, embedId);
+    const result = await connection.request(generation, request, attempt);
+    if (!result.ok) return settleViewerFailure(connection, generation, result.code);
+    return { result: result.result };
   }
   async ice(
     sender: WebContents,
@@ -209,9 +210,11 @@ export class EmbeddedLiveScreens {
     generation: number,
     id: unknown,
     outcome: unknown,
-  ): void {
+  ): boolean | undefined {
+    const connection = this.owned(sender, embedId)?.connection;
+    if (!connection || connection.hasEnded(generation)) return;
     try {
-      this.entry(sender, embedId).connection.channelReply(generation, id, outcome);
+      return connection.channelReply(generation, id, outcome);
     } catch {
       throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
     }

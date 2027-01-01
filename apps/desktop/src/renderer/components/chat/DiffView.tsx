@@ -141,21 +141,19 @@ export function DiffView({ oldString, newString, analysis, contextLines }: DiffV
   const [resolvedAnalysis, setResolvedAnalysis] = useState<DiffDetails | null>(syncAnalysis);
 
   useEffect(() => {
-    let active = true;
-    if (analysis) {
-      setResolvedAnalysis(analysis);
-      return () => {
-        active = false;
-      };
+    if (syncAnalysis) {
+      setResolvedAnalysis((current) => (current === syncAnalysis ? current : syncAnalysis));
+      return;
     }
-    setResolvedAnalysis(syncAnalysis);
+    let active = true;
+    setResolvedAnalysis(null);
     void requestDiffDetails(oldString, newString).then((details) => {
       if (active) setResolvedAnalysis(details);
     });
     return () => {
       active = false;
     };
-  }, [analysis, newString, oldString, syncAnalysis]);
+  }, [newString, oldString, syncAnalysis]);
 
   const rows = useMemo<RenderRow[]>(() => {
     const all = resolvedAnalysis?.rows ?? [];

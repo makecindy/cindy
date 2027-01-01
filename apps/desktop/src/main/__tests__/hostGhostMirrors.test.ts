@@ -5,8 +5,9 @@ import path from 'node:path';
 
 import type { IpcMainEvent } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
+import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
 
-import type { HostClient } from '../host-delegation.js';
+import { PROXIED_CHANNELS, type HostClient } from '../host-delegation.js';
 import { deliverHostPluginPush } from '../hostPluginPushDelivery.js';
 import {
   HOST_GHOST_MIRROR_CHANNELS,
@@ -225,7 +226,7 @@ describe('host ghost sync mirrors', () => {
     });
 
     mirrors.applyPush('ghosts:recent-usage-changed', { ids: ['newer-plugin'] }, ownerA);
-    mirrors.applyPush('ghosts:badge', { ghostId: 'newer-plugin', unread: true, summary: 'Live', at: 2000 }, ownerA);
+    mirrors.applyPush('ghosts:badge', { ghostId: 'newer-plugin', unread: true, summary: 'Live', needsAction: true, at: 2000 }, ownerA);
     mirrors.applyPush('ghosts:workdir-prefs-changed', { workdirKey: '/proj/', disabled: ['disabled-new'] }, ownerA);
     mirrors.applyPush('ghosts:errand-prefs-changed', {
       ghostId: 'newer-plugin',
@@ -245,7 +246,7 @@ describe('host ghost sync mirrors', () => {
 
     expect(ipc.sendSync('ghosts:recent-usage', true)).toEqual({ ids: ['newer-plugin'] });
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({
-      entries: [{ ghostId: 'newer-plugin', summary: 'Live', at: 2000 }, { ghostId: 'stale-plugin', summary: 'Stale', at: 100 }],
+      entries: [{ ghostId: 'newer-plugin', summary: 'Live', needsAction: true, at: 2000 }, { ghostId: 'stale-plugin', summary: 'Stale', at: 100 }],
     });
     expect(ipc.sendSync('ghosts:workdir-prefs', true, '/proj')).toEqual({
       disabled: ['disabled-new'],
@@ -280,7 +281,7 @@ describe('host ghost sync mirrors', () => {
       isTrusted: () => true, mirrors: ALL_MIRRORS, ipcMain: ipc.ipcMain,
     });
     const newer = mirrors.refresh();
-    mirrors.applyPush('ghosts:unread-snapshot', { entries: [{ ghostId: 'live', at: 5 }] }, ownerA);
+    mirrors.applyPush('ghosts:unread-snapshot', { entries: [{ ghostId: 'live', needsAction: true, at: 5 }] }, ownerA);
     mirrors.applyPush('ghosts:workdir-prefs-changed', { workdirKey: '/deleted', disabled: [] }, ownerA);
     mirrors.applyPush('ghosts:errand-prefs-changed', { ghostId: 'deleted', config: {} }, ownerA);
     second.resolve({ ownerStamp: ownerA, recentUsage: { ids: ['new'] }, unread: { entries: [] },
@@ -291,7 +292,7 @@ describe('host ghost sync mirrors', () => {
       workdirPrefs: { disabledByWorkdir: { '/other': ['old'] } } });
     await mirrors.ready;
     expect(ipc.sendSync('ghosts:recent-usage', true)).toEqual({ ids: ['new'] });
-    expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [{ ghostId: 'live', at: 5 }] });
+    expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [{ ghostId: 'live', needsAction: true, at: 5 }] });
     expect(ipc.sendSync('ghosts:workdir-prefs', true, '/deleted')).toMatchObject({ disabled: [] });
     expect(ipc.sendSync('ghosts:workdir-prefs', true, '/other')).toMatchObject({ disabled: ['fresh'] });
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'deleted')).toMatchObject({ config: {} });
@@ -473,6 +474,22 @@ describe('host ghost sync mirrors', () => {
       .not.toContainEqual({ channel: 'ghosts:unread' });
     expect(selectHostGhostMirrors(everything.filter((channel) => channel !== 'ghosts:list')))
       .not.toContainEqual({ channel: 'ghosts:recommendations' });
+  });
+
+  it('enables unread and builtin-status Host mirrors from the live Host channel registries once GitHub release channels are registered', () => {
+    const routed = HOST_IPC_ENTRIES.map((entry) => entry.channel);
+    expect(routed).toContain('ghosts:install-github-release');
+    expect(routed).toContain('ghosts:github-release');
+    const hostChannels = [...PROXIED_CHANNELS.map((entry) => entry.channel), ...routed];
+    const selected = selectHostGhostMirrors(hostChannels);
+    expect(selected).toContainEqual({ channel: 'ghosts:unread' });
+    expect(selected).toContainEqual({ channel: 'ghosts:builtin-status' });
+    expect(selected).toEqual(ALL_MIRRORS);
+    for (const removed of ['ghosts:install-github-release', 'ghosts:github-release']) {
+      const without = selectHostGhostMirrors(hostChannels.filter((channel) => channel !== removed));
+      expect(without, removed).not.toContainEqual({ channel: 'ghosts:unread' });
+      expect(without, removed).not.toContainEqual({ channel: 'ghosts:builtin-status' });
+    }
   });
 
   it('does not resurrect a locally cleared badge when a renderer boots after an old Host snapshot', async () => {

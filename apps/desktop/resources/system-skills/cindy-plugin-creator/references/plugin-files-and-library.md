@@ -244,10 +244,11 @@ await cindy.library({
 - Host 复用 owner-scoped safeStorage 的设备密钥和首次公钥固定机制，采用 X25519 / AES-GCM。
   Device Link relay 只搬运密文；离线没有云端存储，不承诺两台从不同时在线的电脑能够交换。
 
-**读取或指定自动化主机**。同时声明 `deviceSync: true` 和 `agent.schedule: true`，由宿主从登录账号、设备和已批准的插件身份确定归属。
+**读取或指定自动化主机**。插件需声明 `deviceSync: true`，并满足以下任一条件：`launch: 'resident'`、`node.lifecycle: 'resident'`、`agent.schedule: true`、`agent.tasks: true` 或 `agent.targets: true`。宿主从登录账号、设备和已批准的插件身份确定归属。
 
-- `{ op: 'automationHost' }` 成功返回 `{ ok: true, revision, selected, isPrimary, deviceName, localSchedule }`。`selected` 表示账号是否选过主机，`isPrimary` 表示执行插件的这台电脑是否为主机。`deviceName` 可能为空。`localSchedule` 只描述本机绑定的任务，取值为 `active`、`paused`、`expired` 或 `none`。
-- 用户点击选主后调用 `{ op: 'selectAutomationHost', revision, useThisDevice: true }`，传入最近读取的版本。由当前主机清空归属时传 `false`。宿主会弹窗确认，成功返回同样的状态。`CANCELLED` 表示用户取消。`HOST_CHOICE_CHANGED` 表示选择冲突或仍有整理在运行，重新读取后让用户决定。
+- `{ op: 'automationHost' }` 成功返回 `{ ok: true, revision, selected, isPrimary, deviceId, deviceName, localSchedule }`。`selected` 表示账号当前是否选有主机，`isPrimary` 表示执行插件的这台电脑是否为主机。`deviceId` 和 `deviceName` 可能为空。`localSchedule` 只描述本机绑定的任务，取值为 `active`、`paused`、`expired` 或 `none`。
+- 用户发起变更时调用 `{ op: 'selectAutomationHost', revision, useThisDevice }`，传入最近读取的版本。本机接任时传 `useThisDevice: true`。由本机清空自己的归属时传 `false`。切换到同账号另一台已注册电脑时传 `false` 并追加 `targetDeviceId`。从任一已注册电脑取消账号当前主机时传 `false` 并追加 `clearAnyDevice: true`。两种追加参数互斥。宿主会按操作范围弹窗确认，成功返回同样的状态。
+- `CANCELLED` 表示用户取消。`HOST_CHOICE_CHANGED` 表示选择冲突或主机仍在执行任务，重新读取后让用户决定。`UNSUPPORTED_CAPABILITY` 表示插件、宿主或账号服务不支持请求的能力。`TARGET_UNAVAILABLE` 表示目标电脑不可选。`AUTOMATION_HOST_RESULT_UNKNOWN` 表示无法确认写入结果，先读取当前状态，再让用户决定是否重试。
 - 旧宿主可能不识别操作，旧账号服务可能返回 `AUTOMATION_SERVICE_PENDING`。断网或暂时无法读取时保留本地资料，等待重新确认；不要自行指定主机。并发请求收到 `SYNC_BUSY` 时等待当前操作结束。所有持有旧整理任务的电脑均须更新后才会执行相同的主机校验。
 - 主机选择与建任务是两步。需要创建时从主机调用 [自动化草稿](./plugin-agent-tasks.md#只在用户指定的电脑执行)，由用户在该电脑保存。
 

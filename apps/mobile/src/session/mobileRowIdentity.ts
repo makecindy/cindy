@@ -26,6 +26,7 @@ export function resolveMobileRowIdentity(input: {
   };
   taskInfoFields: readonly HomeTaskInfoField[];
   inboxMode: boolean;
+  pinnedRow?: boolean;
   projectLabel?: string;
   extraSourceLabel?: string;
   hideRemoteIcon?: boolean;
@@ -35,6 +36,7 @@ export function resolveMobileRowIdentity(input: {
     session,
     taskInfoFields,
     inboxMode,
+    pinnedRow = false,
     projectLabel,
     extraSourceLabel,
     hideRemoteIcon = false,
@@ -50,7 +52,7 @@ export function resolveMobileRowIdentity(input: {
 
   const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? null;
   const projectDir = sessionTaskProjectIconDirectory(session);
-  const isUngroupedProjectContext = inboxMode || Boolean(projectLabel) || Boolean(extraSourceLabel);
+  const isUngroupedProjectContext = inboxMode || pinnedRow || Boolean(projectLabel) || Boolean(extraSourceLabel);
   const isArchived = session.status === 'archived';
   const isAttached = session.attached === true || session.deviceLinkAttached === true;
   const leftSlotTakenBySpecial =

@@ -151,9 +151,13 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
     result: { items: 'required' },
     'result.items[]': { taskId: 'required', title: 'required', status: 'required', updatedAt: 'required', running: 'required' } satisfies ResultFields<PluginBackgroundTask>,
   },
+  'ghosts:background-tasks:reveal': {
+    result: { ok: 'required' },
+  },
   'ghosts:usage-history': {
     'result[]': { subjectId: 'required', ghostId: 'required', displayName: 'required', sourceKind: 'required' } satisfies ResultFields<PluginUsageHistoryItem>,
   },
+  'ghosts:task-archive-status': { result: { status: 'required', optedOut: 'optional', hasUnmergedPr: 'optional', humanRevision: 'optional' } },
   'ghosts:usage-history-summary': {
     result: { subjectId: 'required', deviceName: 'required', until: 'required', recordingStartedAt: 'required',
       lastUsedAt: 'required', totalCalls: 'required', callsLast7Days: 'required', recentTasks: 'required' } satisfies ResultFields<PluginUsageSummary>,
@@ -204,7 +208,7 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
     'ghosts:file-opener:get': async ([ghostId]) =>
       service().getFileOpener(ghostId as string),
     'ghosts:file-opener:set': async ([ghostId, enabled], ctx) =>
-      service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner),
+      service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner, ctx.signal),
     'ghosts:mark-used': async ([id], ctx) =>
       service().markUsed(id as string, ctx.owner),
     'ghosts:models:list': async (_args, ctx) =>
@@ -226,6 +230,7 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
     'ghosts:setup-status': async ([id], ctx) =>
       service().getSetupStatus(id as string, ctx.uiLocale),
     'ghosts:background-tasks:list': ([id], ctx) => service().listBackgroundTasks(id, ctx),
+    'ghosts:background-tasks:reveal': ([id, taskId], ctx) => service().revealBackgroundTask(id, taskId, ctx),
     'ghosts:usage-history': (_args, ctx) => readUsageHistory(historyDb(ctx)),
     'ghosts:usage-history-summary': ([id], ctx) => readUsageHistorySummary(historyDb(ctx), usageHistoryId(id), hostname(), Date.now()),
     'ghosts:ui-prompts': async (_args, ctx) =>

@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import type { HostClient } from '../host-delegation.js';
 import { TERMINAL_INVOKE, TERMINAL_PUSH } from '../maker-ipc/channels.js';
@@ -41,9 +42,9 @@ export function registerHostTerminalClient(input: {
         }
       }
     };
-    sender.once('destroyed', invalidate);
-    sender.on('render-process-gone', invalidate);
-    sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    onceWebContentsEvent(sender, 'destroyed', invalidate);
+    onWebContentsEvent(sender, 'render-process-gone', invalidate);
+    onWebContentsEvent(sender, 'did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) invalidate();
     });
   };

@@ -1,6 +1,7 @@
+import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { isPluginEngineSessionKind } from './pluginEngines';
 import { PLUGIN_USAGE_READ_INTERVAL_MS } from '@cindy/plugin-protocol';
-import type { OpenAiAccountProvider } from './sessionControls';
+import { sessionMenuUsageScope, type OpenAiAccountProvider } from './sessionControls';
 import { normalizeUsageCostRows, type UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import { useCallback, useEffect, useState } from "react";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
@@ -42,20 +43,6 @@ const EMPTY: UsageState = {
   estimateFailed: false,
   loading: true,
 };
-
-export function sessionMenuUsageScope(session: RemoteSession): string {
-  return [
-    session.deviceLinkDeviceId,
-    session.id,
-    session.model,
-    session.providerId,
-    session.agentKind,
-    session.remoteHostId,
-    session.agentDeviceId,
-    session.clearedAt,
-    session.runtimeGeneration,
-  ].join("\0");
-}
 
 export function useSessionMenuUsage(
   session: RemoteSession,
@@ -146,11 +133,11 @@ export function useSessionMenuUsage(
       update({ loading: false });
       inFlight = false;
     };
-    void read();
-    const timer = setInterval(() => void read(), isPluginEngineSessionKind(session.agentKind) ? PLUGIN_USAGE_READ_INTERVAL_MS : 30_000);
+    const interval = isPluginEngineSessionKind(session.agentKind) ? PLUGIN_USAGE_READ_INTERVAL_MS : 30_000;
+    const stop = startForegroundInterval(() => { void read(); }, interval);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stop();
     };
   }, [
     scope,

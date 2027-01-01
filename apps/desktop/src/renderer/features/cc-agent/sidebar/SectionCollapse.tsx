@@ -53,6 +53,7 @@ export function SectionCollapse({
     >
       <div
         aria-hidden={collapsed || undefined}
+        data-sidebar-section-clip=""
         data-sidebar-section-collapsed={collapsed ? 'true' : undefined}
         className={cn(
           'min-h-0 overflow-hidden',

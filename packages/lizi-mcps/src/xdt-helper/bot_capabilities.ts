@@ -69,7 +69,6 @@ export interface BotCapabilityCallbacks {
       efforts: string[];
       supportsFastMode?: boolean;
       supportsUltrafastMode?: boolean;
-      teammateOnly?: true;
       engine?: string;
       displayName?: string;
     }[];
@@ -301,7 +300,7 @@ export function registerAppDefaultModelTools(
 ): void {
   if (deps.callbacks.models) registry.register({
     name: 'get_app_default_model', category: deps.category ?? 'bots',
-    description: '读取当前用户在应用中选择的默认模型（若为自定义路由则含 modelGroup / modelGroupName），以及所查询位置可用的自定义路由（kind="custom_route"，排在本机 available 最前，带 name、note、models、id="model-group:<routeId>"）和已连接、已启用且可用的内置模型与插件引擎（ACP）。不传参数默认只查本机并在 locations 中列出同账号其他在线电脑和已授权分享；传入 provider_device_id（兼容 agent_device_id）可查询指定远程电脑或分享上开放的内置模型与插件引擎。修改应用默认模型或伙伴模型链前先读此表；当用户提及路由名或用途（如「把默认模型换成专家」）时优先按 name 与 note 选用排在最前的自定义路由 id。查询不会更改设置。available 中的 id 同时绑定位置、路由或型号、来源账号与引擎；不要猜型号或启用用户关闭的型号。伙伴显式配置的模型链可能与此默认值不同。',
+    description: '读取当前用户在应用中选择的默认模型（若为自定义路由则含 modelGroup / modelGroupName），以及所查询位置可用的自定义路由（kind="custom_route"，排在本机 available 最前，带 name、note、models、id="model-group:<routeId>"）和已连接、已启用且可用的内置模型与插件引擎（ACP）。不传参数默认只查本机并在 locations 中列出同账号其他在线电脑和已授权分享；传入 provider_device_id（兼容 agent_device_id）可查询指定远程电脑或分享上开放的内置模型与插件引擎。修改应用默认模型或伙伴模型链前先读此表。查询不会更改设置。available 中的 id 同时绑定位置、路由或型号、来源账号与引擎；不要猜型号或启用用户关闭的型号。伙伴显式配置的模型链可能与此默认值不同。',
     inputShape: {
       provider_device_id: z.string().trim().min(1).max(128).optional()
         .describe('可选，模型供应商位置：取上次返回的 locations[].provider_device_id（同账号其他在线电脑或已授权分享），或 "local" 表示本机；省略只查本机。'),
@@ -343,7 +342,7 @@ export function registerAppDefaultModelTools(
     inputShape: {
       id: z.string().min(1).max(2048),
       effort: z.string().max(64).optional().describe('仅具体型号可指定。选择自定义路由时省略，沿用路由及来源的推理强度。'),
-      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎不支持 Fast）；省略保留该型号偏好。'),
+      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎按该型号声明的速度档位）；省略保留该型号偏好。'),
     },
     handler: async (input) => {
       const context = deps.getSessionContext();

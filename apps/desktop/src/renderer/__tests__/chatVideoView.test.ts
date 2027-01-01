@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 vi.mock('react-i18next', () => ({
@@ -12,6 +12,8 @@ vi.mock('@/hooks/useRemoteMediaUrl', () => ({ useRemoteMediaUrl: (url: string) =
 import { ChatVideoView } from '../components/chat/ChatVideoView';
 import { Tooltip } from '@/components/ui/tooltip';
 import { __resetMediaBusForTests } from '@/lib/mediaPlaybackBus';
+import { stripMediaReloadMark } from '../../shared/mediaReload';
+import { parseRemoteMediaManualRetry, stripRemoteMediaRetry } from '../../shared/remoteMediaUrl';
 
 describe('ChatVideoView inline keyboard controls', () => {
   beforeEach(() => {
@@ -86,6 +88,40 @@ describe('ChatVideoView 加载失败', () => {
     view.rerender(video('xdt-file://local/?path=%2Ftask%2Ffilm%2Fclip.mp4'));
     expect(screen.queryByText('chat.media.videoUnavailable')).toBeNull();
     expect(view.container.querySelector('video')?.getAttribute('src')).toBe('xdt-file://local/?path=%2Ftask%2Ffilm%2Fclip.mp4');
+  });
+
+  it('远程视频播放失败后按退避自动重载，并保留手动重试入口', () => {
+    vi.useFakeTimers();
+    try {
+      const remoteSrc = 'cindy-remote-media://m/ZGV2LTE/Y2luZHktbWVkaWE6Ly9ibG9icy9hLm1wNA';
+      const view = render(
+        React.createElement(Tooltip.Provider, null,
+          React.createElement(ChatVideoView, { src: remoteSrc, filename: 'demo.mp4', variant: 'tool-output' })),
+      );
+      fireEvent.error(view.container.querySelector('video')!);
+      expect(screen.getByText('chat.media.videoUnavailable')).toBeTruthy();
+
+      act(() => vi.advanceTimersByTime(2000));
+      const autoRetrySrc = view.container.querySelector('video')?.getAttribute('src') ?? '';
+      expect(autoRetrySrc).not.toBe(remoteSrc);
+      expect(stripMediaReloadMark(autoRetrySrc)).toBe(remoteSrc);
+      expect(parseRemoteMediaManualRetry(autoRetrySrc)).toBeUndefined();
+
+      fireEvent.error(view.container.querySelector('video')!);
+      const retryBtn = screen.getByRole('button', { name: 'chat.errorBanner.retry' });
+      fireEvent.click(retryBtn);
+      const manualRetrySrc = view.container.querySelector('video')?.getAttribute('src') ?? '';
+      expect(parseRemoteMediaManualRetry(manualRetrySrc)).toBeTruthy();
+      expect(stripRemoteMediaRetry(manualRetrySrc)).toBe(remoteSrc);
+
+      fireEvent.error(view.container.querySelector('video')!);
+      act(() => vi.advanceTimersByTime(2000));
+      const nextAutoRetrySrc = view.container.querySelector('video')?.getAttribute('src') ?? '';
+      expect(nextAutoRetrySrc).not.toBe(autoRetrySrc);
+      expect(stripMediaReloadMark(nextAutoRetrySrc)).toBe(remoteSrc);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

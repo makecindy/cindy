@@ -86,6 +86,7 @@ export interface ConversationShareSvgLayout {
   avatars: ConversationShareSvgAvatar[];
   images: Array<{
     uri: string;
+    mermaidSource?: string;
     x: number;
     y: number;
     width: number;
@@ -129,11 +130,13 @@ export function buildConversationShareSvgLayout({
   colors,
   messages,
   width,
+  resolveMermaid,
 }: {
   allShareableIds: readonly string[];
   colors: ConversationShareWebViewColors;
   messages: readonly ConversationShareMessage[];
   width: number;
+  resolveMermaid?: (source: string) => ConversationShareImage | undefined;
 }): ConversationShareSvgLayout {
   const canvasWidth = Math.max(280, Math.round(width));
   const contentWidth = canvasWidth - PADDING_X * 2;
@@ -288,9 +291,13 @@ export function buildConversationShareSvgLayout({
       }
     }
     let needsRedaction = false;
-    const bodyParts = conversationShareBodyParts(message, () => {
-      needsRedaction = true;
-    });
+    const bodyParts = conversationShareBodyParts(
+      message,
+      () => {
+        needsRedaction = true;
+      },
+      textWidth,
+    );
     const finishMessage = () => {
       if (showAuthor) {
         cursorY = Math.max(cursorY, messageTopY + AVATAR_SIZE + MESSAGE_GAP);
@@ -307,6 +314,7 @@ export function buildConversationShareSvgLayout({
         bubbleX + horizontalPadding,
         cursorY + paddingY,
         textWidth,
+        resolveMermaid,
       );
       const height = Math.max(minBubbleHeight, body.height + paddingY * 2);
       bubbles.push({
@@ -410,6 +418,7 @@ type ShareBodyPart = { text: string } | { image: ConversationShareImage };
 function conversationShareBodyParts(
   message: ConversationShareMessage,
   onRedaction?: () => void,
+  width?: number,
 ): ShareBodyPart[] {
   const parts: ShareBodyPart[] = [];
   const append = (part: ShareBodyPart) => {
@@ -419,7 +428,7 @@ function conversationShareBodyParts(
   };
   const markdown = (text: string) => {
     for (const block of parseMobileMarkdown(
-      conversationShareReadableBody(message, text),
+      conversationShareReadableBody(message, text, width),
     )) {
       for (const part of markdownBlockParts(block, message.images))
         append(part);
@@ -523,6 +532,7 @@ function markdownBlockParts(
     case "code":
     case "math":
     case "mermaid":
+    case "svg":
       return [{ text: block.text }];
   }
 }

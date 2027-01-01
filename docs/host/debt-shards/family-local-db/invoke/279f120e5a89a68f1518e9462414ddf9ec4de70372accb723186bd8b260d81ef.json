@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:maintenance:last-result",
+  "row": "| `local-db:maintenance:last-result` | invoke | contract | — | 2 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

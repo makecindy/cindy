@@ -54,7 +54,11 @@ function setup(t, ownerId) {
     clearCurrentDbClient(client);
     fs.rmSync(profile, { recursive: true, force: true });
   });
-  const pricing = () => createHostUsagePricing({ profileDir: profile, modelAccessApiBaseUrl: () => 'https://model-access.example.test' });
+  const pricing = () => createHostUsagePricing({
+    profileDir: profile,
+    modelAccessApiBaseUrl: () => 'https://model-access.example.test',
+    onLedgerCurrencyChanged: () => {},
+  });
   const rounds = [];
   const fed = [];
   let generation = 1;
@@ -265,4 +269,73 @@ test('another account signing in after a logout cannot read the previous account
   logIn(env, 'pricing-owner-after-switch');
   assert.equal(await usagePricing.getGatewayModelPricing(), null, 'from memory');
   assert.equal(await env.pricing().getGatewayModelPricing(), null, 'or from the snapshot');
+});
+
+test('notifies Host reference pricing listeners when the active ledger currency changes', async t => {
+  const env = setup(t, 'pricing-owner-currency-change');
+  let currencyChanges = 0;
+  const usagePricing = createHostUsagePricing({
+    profileDir: env.profile,
+    modelAccessApiBaseUrl: () => 'https://model-access.example.test',
+    onLedgerCurrencyChanged: () => { currencyChanges += 1; },
+  });
+  const listProviders = env.catalog(usagePricing);
+  env.rounds.push(PRICED);
+  await env.list(listProviders);
+  assert.equal(currencyChanges, 0);
+
+  env.rounds.push([{ id: 'claude-sonnet-4', currency: 'CNY', inputCostPerToken: 0.00002, outputCostPerToken: 0.0001 }]);
+  await env.list(listProviders, true);
+  assert.equal(currencyChanges, 1);
+
+  env.rounds.push([{ id: 'claude-sonnet-4', currency: 'CNY', inputCostPerToken: 0.00002, outputCostPerToken: 0.0001 }]);
+  await env.list(listProviders, true);
+  assert.equal(currencyChanges, 1);
+});
+
+test('drain finishes in-flight pricing and currency writes and blocks further writes until reopened', async t => {
+  const env = setup(t, 'pricing-owner-shutdown-drain');
+  const usagePricing = env.pricing();
+  const currencyFile = path.join(env.profile, 'cache', 'ledger-currency.json');
+
+  const originalWriteFile = fs.promises.writeFile;
+  let releaseFirstWrite;
+  let firstWriteStarted;
+  const firstWriteEntered = new Promise(resolve => { firstWriteStarted = resolve; });
+  let blockedFirst = false;
+  fs.promises.writeFile = async function (target, ...rest) {
+    if (!blockedFirst && String(target) === env.cacheFile) {
+      blockedFirst = true;
+      firstWriteStarted();
+      await new Promise(resolve => { releaseFirstWrite = resolve; });
+    }
+    return originalWriteFile.call(this, target, ...rest);
+  };
+  t.after(() => { fs.promises.writeFile = originalWriteFile; });
+
+  usagePricing.replaceGatewayModelPricing(PRICED, 'pricing-owner-shutdown-drain');
+  await firstWriteEntered;
+
+  let drained = false;
+  const draining = usagePricing.drain().then(() => { drained = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drained, false, 'drain waits for the in-flight pricing write to finish');
+
+  releaseFirstWrite();
+  await draining;
+  assert.equal(drained, true);
+  assert.ok(fs.existsSync(env.cacheFile), 'the in-flight pricing write completed before drain resolved');
+  assert.ok(fs.existsSync(currencyFile), 'the in-flight currency write completed before drain resolved');
+
+  const pricingSnapshot = fs.readFileSync(env.cacheFile, 'utf8');
+  const currencySnapshot = fs.readFileSync(currencyFile, 'utf8');
+
+  usagePricing.replaceGatewayModelPricing(
+    [{ id: 'claude-sonnet-4', currency: 'CNY', inputCostPerToken: 0.00002, outputCostPerToken: 0.0001 }],
+    'pricing-owner-shutdown-drain',
+  );
+  await usagePricing.prewarmModelPricing();
+  await env.settle();
+  assert.equal(fs.readFileSync(env.cacheFile, 'utf8'), pricingSnapshot);
+  assert.equal(fs.readFileSync(currencyFile, 'utf8'), currencySnapshot);
 });

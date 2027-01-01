@@ -1,11 +1,6 @@
-import { app } from 'electron';
-import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { promisify } from 'node:util';
-import { createHash } from 'node:crypto';
-import fs from 'node:fs/promises';
-import { accessSync, constants } from 'node:fs';
-import path from 'node:path';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { RemoteClipboardContent } from '@cindy/device-link';
+import { createLogger } from '../logger';
 import { isLinuxDesktopUnlocked } from './linuxSessionLock';
 import { isX11Clipboard, readX11ClipboardSnapshot, writeX11Clipboard } from './linuxX11Clipboard';
 import {
@@ -14,17 +9,16 @@ import {
   stopGnomeClipboard,
   writeGnomeClipboard,
 } from './linuxGnomeClipboard';
-import { CLIPBOARD_IMAGE_BYTES, CLIPBOARD_IMAGE_PIXELS } from './clipboardLimits';
+import {
+  hasWlPasteBinary,
+  readWaylandDataControlSnapshot,
+  resolveLinuxClipboardBinary,
+  spawnWaylandDataControlWriter,
+} from './linuxWaylandDataControl';
 
-const exec = promisify(execFile);
 export function supportsHyprlandClipboard(): boolean {
   if (process.platform !== 'linux' || !process.env.HYPRLAND_INSTANCE_SIGNATURE) return false;
-  try {
-    accessSync('/usr/bin/wl-paste', constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
+  return hasWlPasteBinary();
 }
 export function supportsLinuxClipboard(): boolean {
   return isX11Clipboard() || gnomeClipboardReady() || supportsHyprlandClipboard();
@@ -36,35 +30,6 @@ async function assertUnlocked(checkLock: boolean): Promise<void> {
   if (checkLock && !(await isLinuxDesktopUnlocked()))
     throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
 }
-async function read(args: string[], maxBuffer: number, checkLock = true): Promise<Buffer> {
-  await assertUnlocked(checkLock);
-  try {
-    const result = await exec('/usr/bin/wl-paste', args, {
-      timeout: 2000,
-      maxBuffer,
-      encoding: 'buffer',
-    });
-    await assertUnlocked(checkLock);
-    return result.stdout;
-  } catch (error) {
-    if (
-      error &&
-      typeof error === 'object' &&
-      'code' in error &&
-      error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-    )
-      throw new Error('CLIPBOARD_TOO_LONG');
-    if (
-      error &&
-      typeof error === 'object' &&
-      'stderr' in error &&
-      Buffer.isBuffer(error.stderr) &&
-      /^Nothing is copied|^No selection/.test(error.stderr.toString())
-    )
-      return Buffer.alloc(0);
-    throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
-  }
-}
 export async function readLinuxClipboardSnapshot(
   primary = false,
   { checkLock = true }: LockOptions = {},
@@ -72,146 +37,182 @@ export async function readLinuxClipboardSnapshot(
   if (isX11Clipboard()) return readX11ClipboardSnapshot(primary, { checkLock });
   if (gnomeClipboardReady()) return readGnomeClipboardSnapshot(primary);
   if (!supportsHyprlandClipboard()) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
-  const selection = primary ? ['--primary'] : [];
-  const formats = (await read([...selection, '--list-types'], 16384, checkLock))
-    .toString()
-    .trim()
-    .split('\n')
-    .filter(Boolean);
-  if (formats.length > 64 || formats.some((f) => f.length > 256))
-    throw new Error('CLIPBOARD_UNSUPPORTED');
-  const fileBacked = formats.some((f) =>
-    /file-url|filenames|hdrop|filecontents|filegroupdescriptor|uri-list/i.test(f),
-  );
-  const content: RemoteClipboardContent = {};
-  const textTypes = [
-    ['text', ['text/plain;charset=utf-8', 'text/plain', 'UTF8_STRING']],
-    ['html', ['text/html']],
-    ['rtf', ['text/rtf', 'application/rtf']],
-  ] as const;
-  if (!fileBacked) {
-    for (const [key, types] of textTypes) {
-      if (primary && key !== 'text') continue;
-      const mime = types.find((type) => formats.includes(type));
-      if (mime) {
-        const value = (
-          await read([...selection, '--no-newline', '--type', mime], 2 * 1024 * 1024, checkLock)
-        ).toString();
-        if (value.length > 512000) throw new Error('CLIPBOARD_TOO_LONG');
-        if (value) content[key] = value;
-      }
+  return readWaylandDataControlSnapshot({
+    primary,
+    beforeRead: () => assertUnlocked(checkLock),
+    afterRead: () => assertUnlocked(checkLock),
+  });
+}
+const log = createLogger('remote-desktop:linux-clipboard');
+const RELEASE_SIGTERM_TIMEOUT_MS = 1000;
+const RELEASE_SIGKILL_TIMEOUT_MS = 500;
+const RELEASE_WARN_THROTTLE_MS = 60_000;
+
+type ReleaseFailureStage = 'sigterm' | 'sigkill' | 'wait_exit';
+type ReleaseFailureCode = 'EPERM' | 'EACCES' | 'ESRCH' | 'EINVAL' | 'SIGNAL_FAILED' | 'EXIT_TIMEOUT';
+
+const ALLOWED_SIGNAL_ERROR_CODES = new Set<ReleaseFailureCode>([
+  'EPERM',
+  'EACCES',
+  'ESRCH',
+  'EINVAL',
+]);
+
+const releaseWarnAt = new Map<string, number>();
+
+function classifySignalError(error: unknown): ReleaseFailureCode {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && ALLOWED_SIGNAL_ERROR_CODES.has(code as ReleaseFailureCode)) {
+      return code as ReleaseFailureCode;
     }
   }
-  if (!primary && formats.includes('image/png')) {
-    const png = await read(
-      ['--no-newline', '--type', 'image/png'],
-      CLIPBOARD_IMAGE_BYTES,
-      checkLock,
-    );
-    if (
-      png.length < 33 ||
-      !png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-    )
-      throw new Error('CLIPBOARD_UNSUPPORTED');
-    const width = png.readUInt32BE(16),
-      height = png.readUInt32BE(20);
-    if (!width || !height || width > CLIPBOARD_IMAGE_PIXELS / height)
-      throw new Error('CLIPBOARD_TOO_LONG');
-    content.png = png.toString('base64');
+  return 'SIGNAL_FAILED';
+}
+
+function warnReleaseUnconfirmed(stage: ReleaseFailureStage, code: ReleaseFailureCode): void {
+  const key = `${stage}:${code}`;
+  const now = Date.now();
+  const previous = releaseWarnAt.get(key);
+  if (previous !== undefined && now - previous < RELEASE_WARN_THROTTLE_MS) return;
+  releaseWarnAt.set(key, now);
+  try {
+    log.warn('Hyprland clipboard writer release unconfirmed', {
+      operation: 'releaseLinuxClipboard',
+      stage,
+      code,
+    });
+  } catch {
+    return;
   }
-  return { formats, content };
 }
-let building: Promise<string> | undefined;
-async function binary(): Promise<string> {
-  const name = 'cindy-linux-desktop-clipboard';
-  if (app.isPackaged) return path.join(process.resourcesPath, 'tools', 'remote-desktop', name);
-  if (building) return building;
-  building = (async () => {
-    const source = path.join(app.getAppPath(), 'native', 'remote-desktop', 'linux-clipboard');
-    const hash = createHash('sha256').update(process.arch);
-    for (const name of ['main.c', 'build.mjs', 'wlr-data-control-unstable-v1.xml'])
-      hash.update(await fs.readFile(path.join(source, name)));
-    const directory = path.join(
-      app.getPath('userData'),
-      'remote-desktop',
-      'native',
-      hash.digest('hex'),
-    );
-    const target = path.join(directory, name);
-    try {
-      await fs.access(target, constants.X_OK);
-      return target;
-    } catch {
-    }
-    await exec('node', [path.join(source, 'build.mjs'), directory], {
-      timeout: 60000,
-      maxBuffer: 64000,
-    });
-    return target;
-  })()
-    .catch(() => {
-      throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
-    })
-    .finally(() => {
-      building = undefined;
-    });
-  return building;
+
+function hasProcessExited(child: ChildProcessWithoutNullStreams): boolean {
+  return typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
 }
+
+function signalProcess(
+  child: ChildProcessWithoutNullStreams,
+  signal?: NodeJS.Signals,
+): ReleaseFailureCode | null {
+  try {
+    if (signal) child.kill(signal);
+    else child.kill();
+    return null;
+  } catch (error) {
+    return classifySignalError(error);
+  }
+}
+
 let writer: ChildProcessWithoutNullStreams | null = null;
-export function stopLinuxClipboardWriter(): void {
-  writer?.kill();
+let writerExitListener: (() => void) | null = null;
+
+function clearTrackedWriter(target?: ChildProcessWithoutNullStreams): void {
+  if (!writer || (target && writer !== target)) return;
+  if (writerExitListener) {
+    writer.off('exit', writerExitListener);
+    writerExitListener = null;
+  }
   writer = null;
+}
+
+export function stopLinuxClipboardWriter(): void {
+  const owner = writer;
+  clearTrackedWriter();
+  owner?.kill();
   stopGnomeClipboard();
+}
+export async function releaseLinuxClipboard(): Promise<boolean> {
+  const owner = writer;
+  if (!owner || isX11Clipboard()) return false;
+  if (hasProcessExited(owner)) {
+    clearTrackedWriter(owner);
+    return false;
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastFailure: { stage: ReleaseFailureStage; code: ReleaseFailureCode } | null = null;
+    const finish = (exited: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (giveUpTimer) clearTimeout(giveUpTimer);
+      owner.off('exit', onExit);
+      clearTrackedWriter(owner);
+      if (!exited) {
+        warnReleaseUnconfirmed(
+          lastFailure?.stage ?? 'wait_exit',
+          lastFailure?.code ?? 'EXIT_TIMEOUT',
+        );
+      }
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    owner.once('exit', onExit);
+    killTimer = setTimeout(() => {
+      killTimer = null;
+      if (hasProcessExited(owner)) {
+        finish(true);
+        return;
+      }
+      const killError = signalProcess(owner, 'SIGKILL');
+      if (killError) lastFailure = { stage: 'sigkill', code: killError };
+      if (settled) return;
+      if (hasProcessExited(owner)) {
+        finish(true);
+        return;
+      }
+      giveUpTimer = setTimeout(() => {
+        giveUpTimer = null;
+        finish(hasProcessExited(owner));
+      }, RELEASE_SIGKILL_TIMEOUT_MS);
+    }, RELEASE_SIGTERM_TIMEOUT_MS);
+    const termError = signalProcess(owner);
+    if (termError) lastFailure = { stage: 'sigterm', code: termError };
+    if (!settled && hasProcessExited(owner)) {
+      finish(true);
+    }
+  });
+}
+interface WriteLockOptions extends LockOptions {
+  includeSelection?: boolean;
 }
 export async function writeLinuxClipboard(
   content: RemoteClipboardContent,
   current: () => boolean,
-  { checkLock = true }: LockOptions = {},
+  { checkLock = true, includeSelection = false }: WriteLockOptions = {},
 ): Promise<void> {
-  if (isX11Clipboard()) return writeX11Clipboard(content, current, { checkLock });
+  if (isX11Clipboard()) return writeX11Clipboard(content, current, { checkLock, includeSelection });
   if (gnomeClipboardReady()) return writeGnomeClipboard(content, current);
-  const executable = await binary();
+  const executable = await resolveLinuxClipboardBinary();
   await assertUnlocked(checkLock);
   if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
-  const child = spawn(executable, [], { stdio: 'pipe' });
-  child.stderr.resume();
-  child.stdin.on('error', () => {});
+  const child = await spawnWaylandDataControlWriter(executable, content);
+  let childExited = hasProcessExited(child);
+  const onEarlyExit = () => {
+    childExited = true;
+  };
+  if (!childExited) child.once('exit', onEarlyExit);
   try {
-    await new Promise<void>((resolve, reject) => {
-      let response = '';
-      const finish = (ready: boolean) => {
-        clearTimeout(timer);
-        child.stdout.off('data', data);
-        child.off('error', failed);
-        child.off('exit', failed);
-        if (ready) resolve();
-        else reject(new Error('DESKTOP_CLIPBOARD_WRITE_FAILED'));
-      };
-      const failed = () => finish(false);
-      const data = (chunk: Buffer) => {
-        response += chunk.toString();
-        if (response.length > 32) failed();
-        else if (response.includes('\n')) finish(response === 'ready\n');
-      };
-      const timer = setTimeout(failed, 5000);
-      child.once('error', failed);
-      child.once('exit', failed);
-      child.stdout.on('data', data);
-      child.stdin.write(
-        JSON.stringify({
-          ...content,
-          ...(content.url && !content.text ? { text: content.url } : {}),
-        }) + '\n',
-      );
-    });
     await assertUnlocked(checkLock);
     if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
-    writer?.kill();
+    const previous = writer;
+    clearTrackedWriter();
+    previous?.kill();
+    child.off('exit', onEarlyExit);
+    if (childExited || hasProcessExited(child)) {
+      return;
+    }
+    const onExit = () => {
+      clearTrackedWriter(child);
+    };
     writer = child;
-    child.once('exit', () => {
-      if (writer === child) writer = null;
-    });
+    writerExitListener = onExit;
+    child.once('exit', onExit);
   } catch (error) {
+    child.off('exit', onEarlyExit);
     child.kill();
     throw error;
   }

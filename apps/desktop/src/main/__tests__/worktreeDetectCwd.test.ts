@@ -89,7 +89,7 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
     releaseRepair();
     const [repaired, untrusted] = await Promise.all([repairing, readOnly]);
     expect(repaired.isGitRepo).toBe(true);
-    expect(untrusted).toMatchObject({ isGitRepo: false, gitInstalled: true });
+    expect(untrusted).toMatchObject({ isGitRepo: false, gitInstalled: true, dubiousOwnership: true });
   });
 
   it('isolates a cancelled snapshot probe from a pending UI probe of the same directory', async () => {
@@ -172,9 +172,17 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
       expect(errors).toHaveLength(4);
       expect(errors.every((error) => (error as { code?: string }).code === 'WORKDIR_PROBE_TIMEOUT')).toBe(true);
       await Promise.all(failures);
-      await expect(detectCwd('/tmp/physical-hung-0')).rejects.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
-      finishLookups.forEach((finish) => finish());
+      const settled = vi.fn();
+      const retry = detectCwd('/tmp/physical-hung-0').finally(settled);
+      const timedOut = expect(retry).rejects.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+      finishLookups[1]();
       await expect(queued).resolves.toMatchObject({ isGitRepo: true });
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).not.toHaveBeenCalled();
+      expect(realpathMock).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      await timedOut;
+      finishLookups[0]();
       await expect(detectCwd('/tmp/physical-hung-0')).resolves.toMatchObject({ isGitRepo: true });
       expect(gitExecMock).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);

@@ -72,10 +72,12 @@ export function createFakeMaker() {
         },
         async send(text, opts = {}) {
           opts.onTurnReserved?.(++session.generation);
+          if (opts.afterTurnReserved) await opts.afterTurnReserved();
           await opts.beforeProviderStart?.();
           await opts.onAccepted?.(opts.signal);
           await opts.resolveAutoReviewUserIntent?.();
           opts.onDispatching?.();
+          opts.onProviderDispatch?.();
           session.running = true;
           session.sent.push(typeof text === 'string' ? text : text.content);
           session.sendOptions.push(opts);

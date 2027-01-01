@@ -7,8 +7,9 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-import { ClipboardList, Check } from "lucide-react-native";
+import { ClipboardList, ClipboardPaste, Check } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
+import { clipboardSyncErrorCode } from "@cindy/device-link";
 import {
   NativePullDownMenu,
   usesNativePullDownMenu,
@@ -16,17 +17,27 @@ import {
 import { Text } from "@/components/AppText";
 import { MainWindowActionButton } from "@/components/MobilePrimitives";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
-import { useTheme, radius, iconSize, iconStroke, lineHeight, spacing, typeScale } from "@/theme";
+import {
+  useTheme,
+  radius,
+  iconSize,
+  iconStroke,
+  lineHeight,
+  spacing,
+  typeScale,
+} from "@/theme";
 
 export function RemoteDesktopClipboardButton({
   enabled,
   supported,
+  autoSync = false,
   transfer,
   tint,
 }: {
   tint?: string;
   enabled: boolean;
   supported: boolean;
+  autoSync?: boolean;
   transfer(action: "copy" | "paste"): Promise<void>;
 }) {
   const { t } = useTranslation();
@@ -78,20 +89,25 @@ export function RemoteDesktopClipboardButton({
       await transfer(action);
       if (mounted.current) setDone(true);
     } catch (error) {
+      const code = clipboardSyncErrorCode(error);
+      console.warn("[remote-clipboard] transfer failed", { action, code });
       if (mounted.current) {
         const message = t(
-            error instanceof Error && error.message.includes("CLIPBOARD_UPGRADE")
-              ? "remoteDesktop.clipboardUpgrade"
-              : error instanceof Error && error.message.includes("CLIPBOARD_UNSUPPORTED")
+          code === "CLIPBOARD_UPGRADE"
+            ? "remoteDesktop.clipboardUpgrade"
+            : code === "CLIPBOARD_UNSUPPORTED"
               ? "remoteDesktop.clipboardUnsupported"
-              : error instanceof Error && error.message.includes("CLIPBOARD_EMPTY")
-              ? "remoteDesktop.clipboardEmpty"
-              : error instanceof Error && error.message.includes("CLIPBOARD_TOO_LONG")
-                ? "remoteDesktop.clipboardTooLong"
-                : action === "copy"
-                  ? "remoteDesktop.clipboardCopyFailed"
-                  : "remoteDesktop.clipboardPasteFailed",
-          );
+              : code === "CLIPBOARD_EMPTY"
+                ? "remoteDesktop.clipboardEmpty"
+                : code === "CLIPBOARD_TOO_LONG"
+                  ? "remoteDesktop.clipboardTooLong"
+                  : code !== "CLIPBOARD_NOT_ALLOWED" &&
+                      /PERMISSION|DENIED|NOT_ALLOWED/.test(code)
+                    ? "remoteDesktop.clipboardSyncPermission"
+                    : action === "copy"
+                      ? "remoteDesktop.clipboardCopyFailed"
+                      : "remoteDesktop.clipboardPasteFailed",
+        );
         if (loadingVisible.current) setFailure(message);
         else Alert.alert(t("remoteDesktop.clipboard"), message);
       }
@@ -120,85 +136,126 @@ export function RemoteDesktopClipboardButton({
       disabled: !enabled || busy,
     },
   ];
+  const buttonBody = busy ? (
+    <ActivityIndicator size="small" color={iconColor} />
+  ) : done ? (
+    <View accessibilityLabel={t("remoteDesktop.clipboardDone")}>
+      <Check
+        size={iconSize.action}
+        strokeWidth={iconStroke.regular}
+        color={iconColor}
+      />
+    </View>
+  ) : autoSync ? (
+    <ClipboardPaste
+      size={iconSize.action}
+      strokeWidth={iconStroke.regular}
+      color={iconColor}
+    />
+  ) : (
+    <ClipboardList
+      size={iconSize.action}
+      strokeWidth={iconStroke.regular}
+      color={iconColor}
+    />
+  );
   return (
     <>
-    <NativePullDownMenu
-      actions={actions}
-      disabled={!enabled || busy}
-      onAction={(action) => {
-        void run(action);
-      }}
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("remoteDesktop.clipboard")}
-        accessibilityState={{ disabled: !enabled || busy, busy }}
-        disabled={!enabled || busy}
-        onPress={
-          usesNativePullDownMenu()
-            ? undefined
-            : () =>
-                Alert.alert(t("remoteDesktop.clipboard"), undefined, [
-                  ...actions.map((action) => ({
-                    text: action.title,
-                    onPress: () => {
-                      void run(action.id);
-                    },
-                  })),
-                  { text: t("remoteDesktop.close"), style: "cancel" },
-                ])
-        }
-        style={({ pressed }) => [
-          styles.button,
-          !enabled && styles.disabled,
-          pressed && mobileInteractionStyles.pressed,
-        ]}
-      >
-        {busy ? (
-          <ActivityIndicator size="small" color={iconColor} />
-        ) : done ? (
-          <View accessibilityLabel={t("remoteDesktop.clipboardDone")}>
-            <Check size={iconSize.action} strokeWidth={iconStroke.regular} color={iconColor} />
-          </View>
-        ) : (
-          <ClipboardList size={iconSize.action} strokeWidth={iconStroke.regular} color={iconColor} />
-        )}
-      </Pressable>
-    </NativePullDownMenu>
-    <Modal
-      transparent
-      animationType="none"
-      visible={loading || failure !== null}
-      onRequestClose={() => { if (!pending.current) setFailure(null); }}
-      supportedOrientations={["portrait", "landscape"]}
-      statusBarTranslucent
-    >
-      <View style={[styles.backdrop, { backgroundColor: colors.overlay }]}>
-        <View
-          accessibilityViewIsModal
-          accessibilityLiveRegion="polite"
-          accessibilityState={{ busy: loading }}
-          style={[styles.loadingCard, {
-            backgroundColor: colors.surfaceElevated,
-            borderColor: colors.border,
-          }]}
+      {autoSync ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("remoteDesktop.pasteFromPhone")}
+          accessibilityState={{ disabled: !enabled || busy, busy }}
+          disabled={!enabled || busy}
+          onPress={() => {
+            void run("paste");
+          }}
+          style={({ pressed }) => [
+            styles.button,
+            !enabled && styles.disabled,
+            pressed && mobileInteractionStyles.pressed,
+          ]}
         >
-          {loading && <ActivityIndicator size="large" color={colors.textPrimary} />}
-          <Text style={[styles.loadingText, { color: colors.textPrimary }]}>
-            {failure ?? t("remoteDesktop.clipboardTransferring")}
-          </Text>
-          {failure !== null && (
-            <MainWindowActionButton
-              action={{
-                label: t("remoteDesktop.close"),
-                onPress: () => setFailure(null),
-              }}
-              style={styles.dismiss}
-            />
-          )}
+          {buttonBody}
+        </Pressable>
+      ) : (
+        <NativePullDownMenu
+          actions={actions}
+          disabled={!enabled || busy}
+          onAction={(action) => {
+            void run(action);
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("remoteDesktop.clipboard")}
+            accessibilityState={{ disabled: !enabled || busy, busy }}
+            disabled={!enabled || busy}
+            onPress={
+              usesNativePullDownMenu()
+                ? undefined
+                : () =>
+                    Alert.alert(t("remoteDesktop.clipboard"), undefined, [
+                      ...actions.map((action) => ({
+                        text: action.title,
+                        onPress: () => {
+                          void run(action.id);
+                        },
+                      })),
+                      { text: t("remoteDesktop.close"), style: "cancel" },
+                    ])
+            }
+            style={({ pressed }) => [
+              styles.button,
+              !enabled && styles.disabled,
+              pressed && mobileInteractionStyles.pressed,
+            ]}
+          >
+            {buttonBody}
+          </Pressable>
+        </NativePullDownMenu>
+      )}
+      <Modal
+        transparent
+        animationType="none"
+        visible={loading || failure !== null}
+        onRequestClose={() => {
+          if (!pending.current) setFailure(null);
+        }}
+        supportedOrientations={["portrait", "landscape"]}
+        statusBarTranslucent
+      >
+        <View style={[styles.backdrop, { backgroundColor: colors.overlay }]}>
+          <View
+            accessibilityViewIsModal
+            accessibilityLiveRegion="polite"
+            accessibilityState={{ busy: loading }}
+            style={[
+              styles.loadingCard,
+              {
+                backgroundColor: colors.surfaceElevated,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            {loading && (
+              <ActivityIndicator size="large" color={colors.textPrimary} />
+            )}
+            <Text style={[styles.loadingText, { color: colors.textPrimary }]}>
+              {failure ?? t("remoteDesktop.clipboardTransferring")}
+            </Text>
+            {failure !== null && (
+              <MainWindowActionButton
+                action={{
+                  label: t("remoteDesktop.close"),
+                  onPress: () => setFailure(null),
+                }}
+                style={styles.dismiss}
+              />
+            )}
+          </View>
         </View>
-      </View>
-    </Modal>
+      </Modal>
     </>
   );
 }
@@ -218,7 +275,11 @@ const styles = StyleSheet.create({
     borderRadius: radius.container,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  loadingText: { fontSize: typeScale.body, lineHeight: lineHeight.body, textAlign: "center" },
+  loadingText: {
+    fontSize: typeScale.body,
+    lineHeight: lineHeight.body,
+    textAlign: "center",
+  },
   dismiss: { alignSelf: "stretch" },
   button: {
     width: 44,

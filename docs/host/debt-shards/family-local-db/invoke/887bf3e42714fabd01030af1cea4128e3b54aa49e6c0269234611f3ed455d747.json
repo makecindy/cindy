@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:maintenance:cancel-startup",
+  "row": "| `local-db:maintenance:cancel-startup` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

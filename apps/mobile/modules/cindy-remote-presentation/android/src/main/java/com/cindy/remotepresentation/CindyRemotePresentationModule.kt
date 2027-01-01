@@ -25,8 +25,8 @@ import java.util.UUID
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
-private const val IMAGE_BYTES = 8 * 1024 * 1024
-private const val IMAGE_PIXELS = 4_000_000L
+private const val IMAGE_BYTES = 16 * 1024 * 1024
+private const val IMAGE_PIXELS = 24_000_000L
 private fun decodeClipboardPng(encoded: String): ByteArray {
   if (encoded.length > ((IMAGE_BYTES + 2) / 3) * 4) throw Exception("CLIPBOARD_TOO_LONG")
   val bytes = Base64.decode(encoded, Base64.DEFAULT)
@@ -61,13 +61,21 @@ class CindyRemotePresentationModule : Module() {
   private val clipboardGeneration = AtomicLong(0)
   private val clipboardEpoch = UUID.randomUUID().toString()
   private var observedClipboard: ClipboardManager? = null
+  @Volatile private var lastSelfClipTimestamp: Long? = null
   private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+    val stamp = if (Build.VERSION.SDK_INT >= 26) observedClipboard?.primaryClipDescription?.timestamp else null
+    if (stamp != null && stamp == lastSelfClipTimestamp) {
+      lastSelfClipTimestamp = null
+      return@OnPrimaryClipChangedListener
+    }
     clipboardGeneration.incrementAndGet()
   }
 
   override fun definition() = ModuleDefinition {
     Name("CindyRemotePresentation")
-    OnActivityEntersForeground { clipboardGeneration.incrementAndGet() }
+    OnActivityEntersForeground {
+      if (Build.VERSION.SDK_INT < 26) clipboardGeneration.incrementAndGet()
+    }
     OnDestroy {
       Handler(Looper.getMainLooper()).post {
         observedClipboard?.removePrimaryClipChangedListener(clipboardListener)
@@ -202,6 +210,7 @@ class CindyRemotePresentationModule : Module() {
         }
         clipboard.setPrimaryClip(clip)
         committed = true
+        lastSelfClipTimestamp = if (Build.VERSION.SDK_INT >= 26) clipboard.primaryClipDescription?.timestamp else null
         clipboardGeneration.incrementAndGet()
         runCatching {
           val current = clipboard.primaryClip ?: return@runCatching

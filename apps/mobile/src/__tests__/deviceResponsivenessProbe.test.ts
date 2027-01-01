@@ -3,15 +3,25 @@ import {
   DeviceLinkError,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
+  probeSharedTaskHost,
   REMOTE_INVOKE_ALLOWLIST,
+  sharedTaskGuestPeer,
+  sharedTaskHostPeer,
   type DeviceLinkErrorCode,
 } from '@cindy/device-link';
 import {
+  acquireDeviceSendSlot,
   BREAKER_NEUTRAL_INVOKE_CHANNELS,
   buildDeviceResponsivenessProbeArgs,
+  classifyDeviceSendFailure,
   classifyDeviceSendSuccess,
   classifyLinkOpenFailure,
   DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
+  expediteDeviceResponsivenessProbe,
+  isDeviceProbeDue,
+  resetDeviceResponsivenessTracking,
+  settleDeviceSend,
+  unresponsiveDevicesStore,
 } from '@/device-link/unresponsiveDevicesStore';
 
 describe('DEVICE_RESPONSIVENESS_PROBE_CHANNEL 契约', () => {
@@ -29,6 +39,53 @@ describe('DEVICE_RESPONSIVENESS_PROBE_CHANNEL 契约', () => {
     expect(buildDeviceResponsivenessProbeArgs()).toEqual([1, 'all', { includePinned: false }]);
     expect(buildDeviceResponsivenessProbeArgs()).not.toBe(buildDeviceResponsivenessProbeArgs());
   });
+});
+
+it('does not count a pre-delivery rejection as silence or proof of a healthy business handler', () => {
+  const id = 'clock-skew';
+  const expired = new DeviceLinkError('INVOKE_TIMEOUT', 'expired');
+  expired.expiredBeforeDelivery = true;
+  for (let i = 0; i < 3; i++) {
+    settleDeviceSend(id, acquireDeviceSendSlot(id), classifyDeviceSendFailure(expired));
+  }
+  expect(unresponsiveDevicesStore.has(id)).toBe(false);
+  for (let i = 0; i < 3; i++) settleDeviceSend(id, acquireDeviceSendSlot(id), 'timeout');
+  expect(unresponsiveDevicesStore.has(id)).toBe(true);
+  expediteDeviceResponsivenessProbe(id);
+  const probe = acquireDeviceSendSlot(id, undefined, { allowProbe: true });
+  settleDeviceSend(id, probe, classifyDeviceSendFailure(expired));
+  expect(unresponsiveDevicesStore.has(id)).toBe(true);
+  resetDeviceResponsivenessTracking();
+});
+
+it('counts requests held before write by an unacknowledging peer once per shared failure', () => {
+  const id = 'held-by-peer';
+  const held = (sharedFailure?: object) => {
+    const error = new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 10000ms');
+    error.inFlight = false;
+    error.awaitingPeerAckMs = 30_000;
+    if (sharedFailure) error.sharedFailure = sharedFailure;
+    return error;
+  };
+  const settleFailure = (error: DeviceLinkError) => {
+    settleDeviceSend(id, acquireDeviceSendSlot(id), classifyDeviceSendFailure(error), error);
+  };
+  resetDeviceResponsivenessTracking();
+  try {
+    for (let i = 0; i < 4; i++) {
+      settleFailure(new DeviceLinkError('BACKPRESSURE', 'local remote invoke queue is full'));
+    }
+    expect(unresponsiveDevicesStore.has(id)).toBe(false);
+
+    const shared = held();
+    for (let i = 0; i < 4; i++) settleFailure(held(shared));
+    expect(unresponsiveDevicesStore.has(id)).toBe(false);
+
+    for (let i = 0; i < 2; i++) settleFailure(held());
+    expect(unresponsiveDevicesStore.has(id)).toBe(true);
+  } finally {
+    resetDeviceResponsivenessTracking();
+  }
 });
 
 describe('classifyDeviceSendSuccess(成功回包 → 熔断信号分类)', () => {
@@ -60,6 +117,38 @@ describe('classifyDeviceSendSuccess(成功回包 → 熔断信号分类)', () =>
   });
 });
 
+describe('共享任务的探测成功', () => {
+  const shareId = '11111111-1111-4111-8111-111111111111';
+  const host = sharedTaskHostPeer(shareId, 'host-1');
+  const served = (deviceId: string) => ({ deviceId, servedOnOpenLink: true });
+
+  it('共享任务探测实际使用的通道能证明房主已恢复', async () => {
+    const channels: string[] = [];
+    await probeSharedTaskHost(host, {
+      isCurrent: () => true,
+      get: async () => ({ sharedTaskId: shareId, sessionId: 'task', status: 'active' }),
+      openLink: async () => undefined,
+      invoke: async (channel) => { channels.push(channel); return null as never; },
+    });
+    expect(channels.map((channel) => classifyDeviceSendSuccess(channel, true, served(host)))).toEqual(['responded']);
+  });
+
+  it.each([
+    ['房主拒绝了读取，或链接已关闭', 'local-db:sessions:get', { deviceId: host, servedOnOpenLink: false }],
+    ['换成其他读取通道', 'local-db:messages:list', served(host)],
+    ['换成普通电脑的探测通道', DEVICE_RESPONSIVENESS_PROBE_CHANNEL, served(host)],
+    ['换成纯内存通道', 'maker:list-agent-commands', served(host)],
+    ['目标是普通电脑', 'local-db:sessions:get', served('host-1')],
+    ['目标是共享任务的访客', 'local-db:sessions:get', served(sharedTaskGuestPeer(shareId, 'member-1', 'phone'))],
+  ] as const)('%s时不算恢复', (_name, channel, reply) => {
+    expect(classifyDeviceSendSuccess(channel, true, reply)).toBe('inconclusive');
+  });
+
+  it('普通电脑的探测不受新增条件影响', () => {
+    expect(classifyDeviceSendSuccess(DEVICE_RESPONSIVENESS_PROBE_CHANNEL, true, { deviceId: 'host-1', servedOnOpenLink: false })).toBe('responded');
+  });
+});
+
 describe('classifyLinkOpenFailure(openLink 失败 → 熔断信号分类)', () => {
   const err = (code: DeviceLinkErrorCode) => new DeviceLinkError(code, code);
 
@@ -74,5 +163,28 @@ describe('classifyLinkOpenFailure(openLink 失败 → 熔断信号分类)', () =
     expect(classifyLinkOpenFailure(err('LINK_NOT_OPEN'))).toBe('inconclusive');
     expect(classifyLinkOpenFailure(err('INVOKE_TIMEOUT'))).toBe('timeout');
     expect(classifyLinkOpenFailure(new Error('boom'))).toBe('inconclusive');
+  });
+});
+
+describe('expediteDeviceResponsivenessProbe(新传输就绪时立即允许探测但不跳过真实 RPC 验活)', () => {
+  it('开启探测窗口后保持熔断打开，直到指定探测通道收到真实回包才关断', () => {
+    resetDeviceResponsivenessTracking();
+    const deviceId = 'dev-studio-probe';
+    for (let i = 0; i < 3; i++) {
+      const slot = acquireDeviceSendSlot(deviceId);
+      settleDeviceSend(deviceId, slot, 'timeout');
+    }
+    expect(unresponsiveDevicesStore.has(deviceId)).toBe(true);
+    expect(isDeviceProbeDue(deviceId)).toBe(false);
+
+    expect(expediteDeviceResponsivenessProbe(deviceId)).toBe(true);
+    expect(unresponsiveDevicesStore.has(deviceId)).toBe(true);
+    expect(isDeviceProbeDue(deviceId)).toBe(true);
+
+    const probeSlot = acquireDeviceSendSlot(deviceId, undefined, { allowProbe: true });
+    expect(probeSlot.decision).toBe('probe');
+    settleDeviceSend(deviceId, probeSlot, classifyDeviceSendSuccess(DEVICE_RESPONSIVENESS_PROBE_CHANNEL, true));
+    expect(unresponsiveDevicesStore.has(deviceId)).toBe(false);
+    resetDeviceResponsivenessTracking();
   });
 });

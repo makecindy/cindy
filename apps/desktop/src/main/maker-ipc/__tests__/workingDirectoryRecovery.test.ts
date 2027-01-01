@@ -1351,6 +1351,55 @@ describe('working directory conversation recovery', () => {
     await expect(fsp.lstat(aliasDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each(['in-process', 'restart'] as const)('uses a fallback after a parent alias is removed for a worktree subdirectory (%s)', async (mode) => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-parent-alias-'));
+    roots.push(root);
+    const userDataDir = path.join(root, 'user-data');
+    configureUserDataDir(userDataDir);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'parent-alias-owner', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => path.join(userDataDir, 'no-owner'),
+    });
+    const physicalParent = path.join(root, 'physical');
+    const worktree = path.join(physicalParent, 'worktree');
+    const gitDir = path.join(root, 'repo', '.git', 'worktrees', 'external');
+    const alias = path.join(root, 'alias');
+    const workingDir = path.join(alias, 'worktree', 'sub');
+    await fsp.mkdir(path.join(worktree, 'sub'), { recursive: true });
+    await fsp.mkdir(gitDir, { recursive: true });
+    await fsp.writeFile(path.join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+    await fsp.symlink(physicalParent, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const mkdir = vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts));
+    const fallback = path.join(root, 'fallback');
+    const allocate = vi.fn(async () => fallback);
+    const makeRecovery = () => createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir,
+      resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
+      recordExternalWorktreeMarker,
+      probeExternalWorktree: (sid, dir) => probeMissingExternalWorktree(sid, dir, {
+        readSessionMeta: async () => ({ projectDir: path.join(root, 'repo') }),
+        readWorktreeMarker: readExternalWorktreeMarker,
+      }),
+    }, allocate);
+    const observed = makeRecovery();
+    await observed.observe('parent-alias-session', workingDir);
+    expect(await readExternalWorktreeMarker('parent-alias-session')).toEqual({
+      status: 'ok',
+      worktreeRoot: await fsp.realpath(worktree),
+      observedWorkingDir: path.resolve(workingDir),
+      observedIsWorktreeRoot: false,
+    });
+    await fsp.unlink(alias);
+    const recovery = mode === 'restart' ? makeRecovery() : observed;
+    expect(await recovery.recover('parent-alias-session', workingDir)).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(allocate).toHaveBeenCalledWith('parent-alias-session', workingDir, 'missing-directory', expect.any(Function));
+    expect(recovery.resolve('parent-alias-session', workingDir)).toBe(fallback);
+    expect((await fsp.stat(path.join(worktree, 'sub'))).isDirectory()).toBe(true);
+    await expect(fsp.lstat(alias)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('clears stale worktree markers once replaced by an ordinary main repo and preserves markers on unavailable observation', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-marker-clear-ordinary-'));
     roots.push(root);
@@ -1938,5 +1987,139 @@ describe('working directory conversation recovery', () => {
       expect(await withoutAllocator.recover('task', original)).toBe(false);
       expect(mkdirNoAlloc).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    'unrestored-worktree',
+    'saved-fallback',
+    'mount-unavailable',
+    'unavailable-fs-error',
+  ] as const)('blocks %s fallback recovery when canRecreateDirectory rejects the workspace boundary', async (scenario) => {
+    const profileRoot = path.resolve('profile-boundary');
+    const activeOwner = path.join(profileRoot, 'owners', 'active');
+    const oldOwner = path.join(profileRoot, 'owners', 'old');
+    const original = path.join(oldOwner, 'bots', 'buddy', 'workspace');
+    const fallback = path.join(activeOwner, 'dialogues', 'dialogue-recovery', 'task');
+    const mkdir = vi.fn();
+    const allocate = vi.fn(async () => fallback);
+    const recovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(async () => {
+        if (scenario === 'mount-unavailable') throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        if (scenario === 'unavailable-fs-error') throw Object.assign(new Error('io error'), { code: 'EIO' });
+        return { isDirectory: () => true };
+      }),
+      mkdir,
+      requiredRoot: scenario === 'mount-unavailable' ? () => path.join(oldOwner, 'bots') : undefined,
+      findFallback: scenario === 'saved-fallback' ? vi.fn(async () => fallback) : vi.fn(async () => undefined),
+      canRecreateDirectory: () => false,
+    }, allocate);
+
+    const mode = scenario === 'unrestored-worktree' ? 'unrestored-worktree' : 'ordinary';
+    expect(await recovery.recover('task', original, undefined, [], mode)).toBe(false);
+    expect(allocate).not.toHaveBeenCalled();
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(recovery.isFallback('task', original)).toBe(false);
+    expect(recovery.resolve('task', original)).toBe(original);
+    expect(recovery.peek('task')).toBeNull();
+  });
+
+  it('rechecks the workspace boundary across async mount checks and fallback allocation', async () => {
+    const profileRoot = path.resolve('profile-async-boundary');
+    let activeOwner = path.join(profileRoot, 'owners', 'first');
+    let boundaryPending = false;
+    const isAllowed = (dir: string) => {
+      if (boundaryPending) return false;
+      const relOwners = path.relative(path.join(profileRoot, 'owners'), dir);
+      const underOwners = relOwners === '' || (relOwners !== '..' && !relOwners.startsWith(`..${path.sep}`) && !path.isAbsolute(relOwners));
+      if (!underOwners) return true;
+      const relActive = path.relative(activeOwner, dir);
+      return relActive === '' || (relActive !== '..' && !relActive.startsWith(`..${path.sep}`) && !path.isAbsolute(relActive));
+    };
+
+    const mountStarted = Promise.withResolvers<void>();
+    const mountGate = Promise.withResolvers<void>();
+    const mountAllocate = vi.fn(async () => path.join(activeOwner, 'dialogues', 'worktree-recovery', 'task'));
+    const mountRecovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(async () => {
+        mountStarted.resolve();
+        await mountGate.promise;
+        return { isDirectory: () => true };
+      }),
+      mkdir: vi.fn(),
+      requiredRoot: () => path.resolve('/mnt/external'),
+      canRecreateDirectory: isAllowed,
+    }, mountAllocate);
+    const missingOriginal = path.resolve('/mnt/external/project');
+    const pendingMount = mountRecovery.recover('task-mount', missingOriginal, undefined, [], 'missing-directory');
+    await mountStarted.promise;
+    boundaryPending = true;
+    mountGate.resolve();
+    expect(await pendingMount).toBe(false);
+    expect(mountAllocate).not.toHaveBeenCalled();
+    expect(mountRecovery.isFallback('task-mount', missingOriginal)).toBe(false);
+    expect(mountRecovery.peek('task-mount')).toBeNull();
+
+    boundaryPending = false;
+    const allocStarted = Promise.withResolvers<void>();
+    const allocGate = Promise.withResolvers<void>();
+    const diskWrite = vi.fn();
+    const gatedRecovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(),
+      mkdir: vi.fn(),
+      canRecreateDirectory: isAllowed,
+    }, async (_id, _dir, _mode, assertWritable) => {
+      allocStarted.resolve();
+      await allocGate.promise;
+      assertWritable?.();
+      diskWrite();
+      return path.join(activeOwner, 'dialogues', 'worktree-recovery', 'gated');
+    });
+    const externalDir = path.resolve('/projects/shared');
+    const pendingAlloc = gatedRecovery.recover('task-alloc', externalDir, undefined, [], 'unrestored-worktree');
+    await allocStarted.promise;
+    boundaryPending = true;
+    allocGate.resolve();
+    expect(await pendingAlloc).toBe(false);
+    expect(diskWrite).not.toHaveBeenCalled();
+    expect(gatedRecovery.isFallback('task-alloc', externalDir)).toBe(false);
+    expect(gatedRecovery.peek('task-alloc')).toBeNull();
+
+    boundaryPending = false;
+    const ownerSwitchStarted = Promise.withResolvers<void>();
+    const ownerSwitchGate = Promise.withResolvers<void>();
+    const firstOwnerFallback = path.join(profileRoot, 'owners', 'first', 'dialogues', 'worktree-recovery', 'stale-owner');
+    const switchRecovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(),
+      mkdir: vi.fn(),
+      canRecreateDirectory: isAllowed,
+    }, async () => {
+      ownerSwitchStarted.resolve();
+      await ownerSwitchGate.promise;
+      return firstOwnerFallback;
+    });
+    const pendingSwitch = switchRecovery.recover('task-switch', externalDir, undefined, [], 'unrestored-worktree');
+    await ownerSwitchStarted.promise;
+    activeOwner = path.join(profileRoot, 'owners', 'second');
+    ownerSwitchGate.resolve();
+    expect(await pendingSwitch).toBe(false);
+    expect(switchRecovery.isFallback('task-switch', externalDir)).toBe(false);
+    expect(switchRecovery.resolve('task-switch', externalDir)).toBe(externalDir);
+    expect(switchRecovery.peek('task-switch')).toBeNull();
+  });
+
+  it('does not retry fallback allocation as ordinary when allocation fails with an unavailable filesystem error', async () => {
+    const original = path.resolve('/repo/.cindy-worktrees/missing');
+    const allocate = vi.fn(async () => {
+      throw Object.assign(new Error('disk io failure'), { code: 'EIO' });
+    });
+    const recovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(),
+      mkdir: vi.fn(),
+    }, allocate);
+
+    expect(await recovery.recover('task', original, undefined, [], 'unrestored-worktree')).toBe(false);
+    expect(allocate).toHaveBeenCalledExactlyOnceWith('task', original, 'unrestored-worktree', expect.any(Function));
+    expect(recovery.isFallback('task', original)).toBe(false);
+    expect(recovery.peek('task')).toBeNull();
   });
 });

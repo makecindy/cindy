@@ -12,11 +12,16 @@ import {
   SPEAKER_FILTER_NOTICE_MS,
   type AudioGate,
 } from '@cindy/voice-input-core';
+import { recordMobileHealth, type VoiceCallMicrophoneStage } from '@/debug/structuredDiagnosticEvents';
 import type {
   MobileRealtimeAudioChunk,
   MobileVoiceCallAudioHandle,
 } from '@/session/mobileRealtimeAudio';
-import { classifyMobileVoiceFailure, logMobileVoice } from '@/session/mobileVoiceDiagnostics';
+import {
+  classifyVoiceCallAudioFailure,
+  logMobileVoice,
+  type VoiceCallAudioFailure,
+} from '@/session/mobileVoiceDiagnostics';
 
 export type MobileVoiceCallPhase =
   | 'idle'
@@ -55,6 +60,7 @@ export type MobileVoiceCallSnapshot = {
   transcript: string;
   callRecord: RemoteVoiceCallRecord | null;
   modelName: string;
+  serverModel?: string;
   voice: string;
   reconnecting: { attempt: number; maxAttempts: number } | null;
   speakerFiltered: boolean;
@@ -85,7 +91,9 @@ export type MobileVoiceCallControllerDeps = {
   startAudio(options: {
     sampleRate: number;
     playbackSampleRate: number;
+    captureState?: () => { muted: boolean; round: number };
     canStart?: () => boolean;
+    signal?: AbortSignal;
     onChunk: (chunk: MobileRealtimeAudioChunk) => void;
     onError: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
     onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
@@ -108,11 +116,16 @@ const PCM_SAMPLE_RATE = 16_000;
 const PLAYBACK_SAMPLE_RATE = 24_000;
 const UPLINK_TARGET_BYTES = 2_560;
 const UPLINK_MAX_BUFFER_BYTES = 16_000;
+const AUDIO_STARTUP_TIMEOUT_MS = 60_000;
 const MIC_RECOVERY_MAX_ATTEMPTS = 2;
 const MIC_RECOVERY_DEFAULT_DELAY_MS = 350;
 const MIC_HEALTHY_RESET_MS = 10_000;
+const CAPTURE_ALIGN_TIMEOUT_MS = 5_000;
 const FAREWELL_COUNTDOWN_SECONDS = 5;
 const ENTRY_CUE_GREETING_DELAY_MS = 180;
+const LEVEL_UPDATE_INTERVAL_MS = 60;
+const LEVEL_EPSILON = 0.02;
+const LEVEL_SILENCE_FLOOR = 0.01;
 
 const INITIAL_SNAPSHOT: MobileVoiceCallSnapshot = {
   phase: 'idle',
@@ -128,6 +141,12 @@ const INITIAL_SNAPSHOT: MobileVoiceCallSnapshot = {
   exitCountdown: null,
   error: null,
 };
+
+function normalizeServerModel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined;
+}
 
 function encodeBytesBase64(bytes: Uint8Array): string {
   const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -208,6 +227,7 @@ export class MobileVoiceCallController {
   private snapshot: MobileVoiceCallSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   private epoch = 0;
+  private startedAt = 0;
   private muteToggleEpoch = 0;
   private unmutingInFlight = false;
   private allowBackground: boolean | null = null;
@@ -217,6 +237,8 @@ export class MobileVoiceCallController {
   private speakerGate: AudioGate | null = null;
   private unsubPush: (() => void) | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private audioStartup: { controller: AbortController; finish(): void } | null = null;
+  private cancelAudioRestart: (() => void) | null = null;
   private speakerFilteredTimer: ReturnType<typeof setTimeout> | null = null;
   private farewellTimer: ReturnType<typeof setInterval> | null = null;
   private micRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -225,11 +247,18 @@ export class MobileVoiceCallController {
   private hostOpeningGreeting = false;
   private openingGreetingBlocked = false;
   private micRecoveryAttempts = 0;
+  private micRecoveryDeferred = false;
+  private micFailure: { first: VoiceCallAudioFailure; last: VoiceCallAudioFailure } | null = null;
+  private capturedAudioMs = 0;
+  private audioGeneration = 0;
+  private captureRound = 0;
+  private captureAlignment: { audio: MobileVoiceCallAudioHandle; round: number; settled: Promise<void> } | null = null;
   private micHealthySince = 0;
   private activePlaybackItemId: string | null = null;
   private activePlaybackPlayedMs = 0;
   private pendingThinking = false;
   private lastInputLevelAt = 0;
+  private lastPlaybackLevelAt = 0;
   private lastQuestionPending = false;
 
   private uplinkQueue: Uint8Array[] = [];
@@ -246,6 +275,8 @@ export class MobileVoiceCallController {
   getSnapshot = (): MobileVoiceCallSnapshot => this.snapshot;
 
   private patch(next: Partial<MobileVoiceCallSnapshot>): void {
+    const keys = Object.keys(next) as (keyof MobileVoiceCallSnapshot)[];
+    if (!keys.some((key) => !Object.is(this.snapshot[key], next[key]))) return;
     this.snapshot = { ...this.snapshot, ...next };
     for (const listener of this.listeners) {
       try {
@@ -325,12 +356,14 @@ export class MobileVoiceCallController {
     await this.teardownResources(false);
     if (!isCurrent()) return;
 
+    this.startedAt = Date.now();
     this.patch({
       phase: 'connecting',
       callId: null,
       muted: false,
       level: 0,
       transcript: '',
+      serverModel: undefined,
       reconnecting: null,
       speakerFiltered: false,
       exitCountdown: null,
@@ -361,9 +394,15 @@ export class MobileVoiceCallController {
     this.unmutingInFlight = false;
     this.allowBackground = null;
     this.micRecoveryAttempts = 0;
+    this.micFailure = null;
+    this.capturedAudioMs = 0;
+    this.captureRound = 0;
+    this.captureAlignment = null;
     this.micHealthySince = 0;
     this.activePlaybackItemId = null;
     this.activePlaybackPlayedMs = 0;
+    this.lastInputLevelAt = 0;
+    this.lastPlaybackLevelAt = 0;
     this.hostPlayInteractionSound = true;
     this.hostOpeningGreeting = false;
     this.openingGreetingBlocked = false;
@@ -409,13 +448,29 @@ export class MobileVoiceCallController {
     this.inputGeneration = started.inputGeneration ?? 0;
     this.hostPlayInteractionSound = started.playInteractionSound !== false;
     this.hostOpeningGreeting = started.openingGreeting === true;
+    const startupFinished = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        if (isCurrent()) this.fail('microphone', 'startup_timeout');
+      }, AUDIO_STARTUP_TIMEOUT_MS);
+      this.audioStartup = {
+        controller: new AbortController(),
+        finish: () => {
+          clearTimeout(timer);
+          this.audioStartup = null;
+          resolve();
+        },
+      };
+    });
+    this.startKeepalive(epoch);
     this.patch({
       phase: 'microphone',
       callId,
       mode: started.mode ?? 'realtime',
       modelName: started.modelName,
+      serverModel: normalizeServerModel(started.serverModel),
       voice: started.voice,
     });
+    if (!isCurrent()) return;
 
     if (this.lastQuestionPending) {
       void this.deps
@@ -428,6 +483,19 @@ export class MobileVoiceCallController {
         .catch(() => undefined);
     }
 
+    try {
+      await Promise.race([this.prepareAudio(epoch), startupFinished]);
+    } catch (error) {
+      if (!isCurrent()) return;
+      logMobileVoice('warn', 'voice call audio start failed', {
+        reason: this.noteMicFailure(error),
+      });
+      this.fail('microphone', 'start_failed');
+    }
+  }
+
+  private async prepareAudio(epoch: number): Promise<void> {
+    const isCurrent = () => this.epoch === epoch;
     if (this.deps.createSpeakerGate) {
       const gate = await this.deps
         .createSpeakerGate(() => {
@@ -436,7 +504,6 @@ export class MobileVoiceCallController {
         .catch(() => undefined);
       if (!isCurrent()) {
         gate?.abort();
-        void this.sendEndBestEffort(callId);
         return;
       }
       if (gate) {
@@ -447,32 +514,34 @@ export class MobileVoiceCallController {
       }
     }
 
-    try {
-      await this.openNativeAudio(epoch);
-    } catch (error) {
-      if (!isCurrent()) return;
-      logMobileVoice('warn', 'voice call audio start failed', {
-        reason: classifyMobileVoiceFailure(error),
-      });
-      void this.sendEndBestEffort(callId);
-      this.fail('microphone');
-      return;
-    }
+    await this.openNativeAudio(epoch);
   }
 
-  private async openNativeAudio(epoch: number): Promise<void> {
-    const isCurrent = () => this.epoch === epoch;
+  private async openNativeAudio(
+    epoch: number,
+    canStart = () => this.epoch === epoch,
+    signal = this.audioStartup?.controller.signal,
+  ): Promise<void> {
+    const generation = ++this.audioGeneration;
+    const isCurrent = () => this.epoch === epoch && this.audioGeneration === generation && !signal?.aborted;
     let failed = false;
+    let lostWhileMuted = false;
     let playbackFailed = false;
     let receivedAudio = false;
     let handleReady = false;
+    this.capturedAudioMs = 0;
     const handle = await this.deps.startAudio({
       sampleRate: PCM_SAMPLE_RATE,
       playbackSampleRate: PLAYBACK_SAMPLE_RATE,
-      canStart: isCurrent,
+      captureState: () => ({ muted: this.snapshot.muted, round: this.captureRound }),
+      canStart,
+      signal,
       onChunk: (chunk) => {
         receivedAudio = true;
-        if (failed || !isCurrent() || this.snapshot.muted || this.snapshot.reconnecting) return;
+        if (failed || !isCurrent()) return;
+        this.capturedAudioMs += chunk.trace.durationMs;
+        if (this.snapshot.muted || this.snapshot.reconnecting) return;
+        if (chunk.captureRound !== undefined && chunk.captureRound !== this.captureRound) return;
         const now = Date.now();
         if (this.micHealthySince === 0) {
           this.micHealthySince = now;
@@ -481,14 +550,23 @@ export class MobileVoiceCallController {
           now - this.micHealthySince >= MIC_HEALTHY_RESET_MS
         ) {
           this.micRecoveryAttempts = 0;
+          this.micFailure = null;
         }
         if (
           this.snapshot.phase === 'listening' &&
           (this.deps.shouldEmitLevel?.() ?? true) &&
-          now - this.lastInputLevelAt >= 60
+          now - this.lastInputLevelAt >= LEVEL_UPDATE_INTERVAL_MS
         ) {
-          this.lastInputLevelAt = now;
-          this.patch({ level: computePcm16Level(chunk.pcm16) });
+          const rawLevel = computePcm16Level(chunk.pcm16);
+          const nextLevel = rawLevel <= LEVEL_SILENCE_FLOOR ? 0 : rawLevel;
+          if (
+            nextLevel === 0
+              ? this.snapshot.level !== 0
+              : Math.abs(nextLevel - this.snapshot.level) >= LEVEL_EPSILON
+          ) {
+            this.lastInputLevelAt = now;
+            this.patch({ level: nextLevel });
+          }
         }
         if (this.speakerGate) {
           this.speakerGate.push(chunk.pcm16, chunk.trace);
@@ -498,18 +576,21 @@ export class MobileVoiceCallController {
       },
       onError: (error, recovery) => {
         if (failed || !isCurrent()) return;
+        const reason = this.noteMicFailure(error);
         if (recovery?.canRetry === false) {
-          const id = this.callId;
-          if (id) void this.sendEndBestEffort(id);
-          this.fail('microphone');
+          this.fail('microphone', 'not_resumable');
           return;
         }
         playbackFailed = recovery?.playbackFailed === true;
-        if (this.snapshot.muted && !playbackFailed) return;
+        if (this.snapshot.muted && !playbackFailed) {
+          if (handleReady) this.micRecoveryDeferred = true;
+          else lostWhileMuted = true;
+          return;
+        }
         failed = true;
         logMobileVoice('warn', 'voice call audio interrupted', {
           receivedAudio,
-          reason: classifyMobileVoiceFailure(error),
+          reason,
           attempt: this.micRecoveryAttempts + 1,
         });
         if (handleReady) this.scheduleMicRecovery(epoch, playbackFailed);
@@ -519,10 +600,23 @@ export class MobileVoiceCallController {
         this.activePlaybackItemId = itemId;
         this.activePlaybackPlayedMs = playedMs;
         const emitLevel = this.deps.shouldEmitLevel?.() ?? true;
+        const nextLevel =
+          emitLevel && Number.isFinite(level) && level > LEVEL_SILENCE_FLOOR
+            ? Math.min(1, level)
+            : 0;
         if (this.snapshot.phase !== 'speaking') {
-          this.patch({ phase: 'speaking', level: emitLevel ? level : 0 });
+          if (emitLevel) this.lastPlaybackLevelAt = Date.now();
+          this.patch({ phase: 'speaking', level: nextLevel });
         } else if (emitLevel) {
-          this.patch({ level });
+          const now = Date.now();
+          const meaningful =
+            nextLevel === 0
+              ? this.snapshot.level !== 0
+              : Math.abs(nextLevel - this.snapshot.level) >= LEVEL_EPSILON;
+          if (meaningful && (nextLevel === 0 || now - this.lastPlaybackLevelAt >= LEVEL_UPDATE_INTERVAL_MS)) {
+            this.lastPlaybackLevelAt = now;
+            this.patch({ level: nextLevel });
+          }
         }
       },
       onPlaybackFinished: ({ itemId }) => {
@@ -542,6 +636,10 @@ export class MobileVoiceCallController {
     }
     this.audio = handle;
     handleReady = true;
+    if (lostWhileMuted) {
+      if (this.snapshot.muted) this.micRecoveryDeferred = true;
+      else failed = true;
+    }
     if (failed) {
       this.scheduleMicRecovery(epoch, playbackFailed);
       return;
@@ -549,15 +647,39 @@ export class MobileVoiceCallController {
     if (this.allowBackground !== null) {
       await handle.setAllowBackground?.(this.allowBackground)?.catch(() => undefined);
     }
-    if (this.snapshot.muted) {
-      await handle.setCaptureMuted(true).catch(() => undefined);
+    if (handle.captureRound === undefined ? this.snapshot.muted : handle.captureRound !== this.captureRound) {
+      await this.alignCapture(epoch);
     }
-    if (isCurrent() && !failed && this.callId && !this.pingTimer) {
-      this.startKeepalive(epoch);
+    if (isCurrent() && !failed && this.callId && this.audioStartup) {
+      this.audioStartup.finish();
       this.patch({ phase: 'listening', error: null });
       const cuePlayed = this.playCue('connected');
       this.scheduleOpeningGreeting(epoch, this.callId, cuePlayed);
     }
+  }
+
+  private alignCapture(epoch: number): Promise<void> {
+    const audio = this.audio;
+    if (!audio) return Promise.resolve();
+    const round = this.captureRound;
+    const muted = this.snapshot.muted;
+    if (audio.captureRound === undefined) return audio.setCaptureMuted(muted).catch(() => undefined);
+    if (this.captureAlignment?.audio === audio && this.captureAlignment.round === round) {
+      return this.captureAlignment.settled;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const settled = Promise.race([
+      audio.setCaptureMuted(muted, round),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Realtime audio capture mute timed out.')), CAPTURE_ALIGN_TIMEOUT_MS);
+      }),
+    ]).catch((error: unknown) => {
+      if (this.epoch !== epoch || this.audio !== audio || this.captureRound !== round) return;
+      logMobileVoice('warn', 'voice call capture mute failed', { reason: this.noteMicFailure(error), muted });
+      this.scheduleMicRecovery(epoch);
+    }).finally(() => clearTimeout(timer));
+    this.captureAlignment = { audio, round, settled };
+    return settled;
   }
 
   setAllowBackground(allow: boolean): void {
@@ -566,16 +688,27 @@ export class MobileVoiceCallController {
     void this.audio?.setAllowBackground?.(allow)?.catch(() => undefined);
   }
 
+  private noteMicFailure(error: unknown): VoiceCallAudioFailure {
+    const last = classifyVoiceCallAudioFailure(error);
+    this.micFailure = { first: this.micFailure?.first ?? last, last };
+    return last;
+  }
+
   private scheduleMicRecovery(epoch: number, playbackFailed = false): void {
-    if (this.epoch !== epoch || (this.snapshot.muted && !playbackFailed)) return;
+    if (this.epoch !== epoch) return;
+    if (this.snapshot.muted && !playbackFailed) {
+      this.micRecoveryDeferred = true;
+      return;
+    }
+    this.cancelAudioRestart?.();
+    this.micRecoveryDeferred = false;
     if (this.micRecoveryAttempts >= MIC_RECOVERY_MAX_ATTEMPTS) {
-      const id = this.callId;
-      if (id) void this.sendEndBestEffort(id);
-      this.fail('microphone');
+      this.fail('microphone', 'recovery_exhausted');
       return;
     }
     this.micRecoveryAttempts += 1;
     this.micHealthySince = 0;
+    ++this.audioGeneration;
     const prevAudio = this.audio;
     this.audio = null;
     this.activePlaybackItemId = null;
@@ -588,10 +721,46 @@ export class MobileVoiceCallController {
     if (this.micRecoveryTimer) clearTimeout(this.micRecoveryTimer);
     this.micRecoveryTimer = setTimeout(() => {
       this.micRecoveryTimer = null;
-      if (this.epoch !== epoch || (this.snapshot.muted && !playbackFailed)) return;
-      void this.openNativeAudio(epoch).catch(() => {
-        if (this.epoch === epoch) this.scheduleMicRecovery(epoch, playbackFailed);
-      });
+      if (this.epoch !== epoch) return;
+      const blockedByMute = () => this.snapshot.muted && !playbackFailed;
+      if (blockedByMute()) {
+        this.micRecoveryAttempts -= 1;
+        this.micRecoveryDeferred = true;
+        return;
+      }
+      const controller = new AbortController();
+      let startSkipped = false;
+      const canStart = () => {
+        if (this.epoch !== epoch || controller.signal.aborted) return false;
+        startSkipped = blockedByMute();
+        return !startSkipped;
+      };
+      const finish = () => {
+        clearTimeout(timeout);
+        if (this.cancelAudioRestart === cancel) this.cancelAudioRestart = null;
+      };
+      const cancel = () => {
+        finish();
+        controller.abort();
+      };
+      const failed = (error: unknown) => {
+        if (this.epoch !== epoch || this.cancelAudioRestart !== cancel) return;
+        cancel();
+        if (startSkipped) {
+          this.micRecoveryAttempts -= 1;
+        } else {
+          logMobileVoice('warn', 'voice call audio restart failed', {
+            reason: this.noteMicFailure(error),
+            attempt: this.micRecoveryAttempts,
+          });
+        }
+        this.scheduleMicRecovery(epoch, playbackFailed);
+      };
+      const timeout = setTimeout(() => {
+        failed(new Error('Realtime audio capture start timed out.'));
+      }, AUDIO_STARTUP_TIMEOUT_MS);
+      this.cancelAudioRestart = cancel;
+      void this.openNativeAudio(epoch, canStart, controller.signal).then(finish, failed);
     }, delayMs);
   }
 
@@ -821,6 +990,7 @@ export class MobileVoiceCallController {
         if (ev.attempt === 1) this.playCue('disconnect');
         this.patch({
           phase: 'connecting',
+          serverModel: undefined,
           reconnecting: { attempt: ev.attempt, maxAttempts: ev.maxAttempts },
           level: 0,
         });
@@ -836,6 +1006,9 @@ export class MobileVoiceCallController {
         if (wasReconnecting) this.playCue('reconnected');
         return;
       }
+      case 'realtime-model':
+        this.patch({ serverModel: normalizeServerModel(ev.serverModel) });
+        return;
       case 'speaker-filtered':
         this.showSpeakerFiltered();
         return;
@@ -865,9 +1038,10 @@ export class MobileVoiceCallController {
     if (nextMuted) {
       this.blockOpeningGreeting();
       this.unmutingInFlight = false;
+      this.captureRound += 1;
       this.patch({ muted: true, level: 0 });
       this.clearUplink();
-      await this.audio?.setCaptureMuted(true).catch(() => undefined);
+      await this.alignCapture(epoch);
       if (!isCurrentToggle()) return;
       try {
         const result = await this.deps.invoke<RemoteVoiceCallSetMutedResult>(
@@ -896,9 +1070,17 @@ export class MobileVoiceCallController {
       if (typeof result?.inputGeneration === 'number') {
         this.inputGeneration = result.inputGeneration;
       }
-      await this.audio?.setCaptureMuted(false).catch(() => undefined);
-      if (!isCurrentToggle()) return;
+      const audio = this.audio;
+      const resumesFirst = audio !== null && audio.captureRound === undefined;
+      if (resumesFirst && !this.micRecoveryDeferred) {
+        await audio.setCaptureMuted(false).catch(() => undefined);
+        if (!isCurrentToggle()) return;
+      }
+      this.captureRound += 1;
       this.patch({ muted: false });
+      if (!isCurrentToggle()) return;
+      if (this.micRecoveryDeferred) this.scheduleMicRecovery(epoch);
+      else if (!resumesFirst) await this.alignCapture(epoch);
     } catch (error) {
       if (!isCurrentToggle()) return;
       const msg = error instanceof Error ? error.message : String(error ?? '');
@@ -985,6 +1167,7 @@ export class MobileVoiceCallController {
     ++this.epoch;
     this.patch({
       phase: 'paused',
+      serverModel: undefined,
       level: 0,
       reconnecting: null,
       exitCountdown: null,
@@ -1015,6 +1198,7 @@ export class MobileVoiceCallController {
       muted: false,
       level: 0,
       transcript: '',
+      serverModel: undefined,
       reconnecting: null,
       speakerFiltered: false,
       exitCountdown: null,
@@ -1052,7 +1236,7 @@ export class MobileVoiceCallController {
     }, SPEAKER_FILTER_NOTICE_MS);
   }
 
-  private fail(code: MobileVoiceCallErrorCode): void {
+  private fail(code: MobileVoiceCallErrorCode, stage?: VoiceCallMicrophoneStage): void {
     const shouldPlayDisconnect =
       this.snapshot.phase !== 'idle' &&
       this.snapshot.phase !== 'error' &&
@@ -1060,11 +1244,26 @@ export class MobileVoiceCallController {
       code !== 'permission';
     if (shouldPlayDisconnect) {
       this.playCue('disconnect');
+      if (this.snapshot.phase !== 'paused') {
+        recordMobileHealth({
+          code: 'MOBILE_VOICE_CALL_DROPPED',
+          action: code,
+          phase: this.snapshot.reconnecting ? 'reconnecting' : this.snapshot.phase,
+          durationMs: Date.now() - this.startedAt,
+          ...(stage ? {
+            stage,
+            reason: this.micFailure?.last,
+            source: this.micFailure?.first,
+            capturedAudioMs: this.capturedAudioMs,
+          } : {}),
+        });
+      }
     }
     ++this.epoch;
-    void this.teardownResources(false);
+    void this.teardownResources(code === 'microphone');
     this.patch({
       phase: 'error',
+      serverModel: undefined,
       level: 0,
       reconnecting: null,
       exitCountdown: null,
@@ -1095,8 +1294,13 @@ export class MobileVoiceCallController {
   }
 
   private async teardownResources(notifyHost: boolean): Promise<void> {
+    const startup = this.audioStartup;
+    startup?.finish();
+    startup?.controller.abort();
+    this.cancelAudioRestart?.();
     ++this.muteToggleEpoch;
     this.unmutingInFlight = false;
+    this.micRecoveryDeferred = false;
     this.blockOpeningGreeting();
     this.cancelExitCountdown();
     if (this.pingTimer) {
@@ -1123,9 +1327,11 @@ export class MobileVoiceCallController {
     this.pendingThinking = false;
     this.activePlaybackItemId = null;
     this.activePlaybackPlayedMs = 0;
+    this.lastInputLevelAt = 0;
+    this.lastPlaybackLevelAt = 0;
     await Promise.all([
       audio?.stop().catch(() => undefined),
-      notifyHost && callId ? this.sendEndBestEffort(callId) : undefined,
+      (notifyHost || startup) && callId ? this.sendEndBestEffort(callId) : undefined,
     ]);
   }
 }

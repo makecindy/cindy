@@ -1,12 +1,95 @@
+export type ConnectionTokenKind = 'organization' | 'public' | 'debug';
+
 export interface IssuedConnectionToken {
   token: string;
   expiresIn: number;
   audience: string;
+  grantSource?: 'personal' | 'organization' | 'debug';
+}
+
+export interface ConnectionTokenContext {
+  kind: ConnectionTokenKind;
+  hostname?: string;
+  releaseId?: string;
+}
+
+export interface ConnectionTokenRequest {
+  membershipId: string;
+  audience: string;
+  kind?: ConnectionTokenKind;
+  hostname?: string;
+  releaseId?: string;
+  revision?: string;
 }
 
 export interface ConnectionTokenProviderDeps {
-  issue(audience: string): Promise<IssuedConnectionToken>;
+  issue(audience: string, context?: ConnectionTokenContext): Promise<IssuedConnectionToken>;
   now?: () => number;
+}
+
+export type ConnectionTokenFailureKind = 'denied' | 'unavailable' | 'rate-limited' | 'unauthorized';
+
+export class ConnectionTokenError extends Error {
+  constructor(
+    public readonly failure: ConnectionTokenFailureKind,
+    public readonly code: string,
+    public readonly tokenKind: ConnectionTokenKind,
+    public readonly cached = false,
+  ) {
+    super(`Connection token unavailable (${failure}:${code})`);
+    this.name = 'ConnectionTokenError';
+  }
+}
+
+export const PLUGIN_IDENTITY_DENIAL_CODES = Object.freeze([
+  'PLUGIN_NOT_LISTED',
+  'RELEASE_NOT_APPROVED',
+  'AUDIENCE_MISMATCH',
+  'HOST_NOT_DECLARED',
+  'HOST_SHARED_HOSTING',
+  'ORG_NOT_ADOPTED',
+  'MEMBER_NOT_IN_AUDIENCE',
+  'DEBUG_AUDIENCE_FORBIDDEN',
+] as const);
+
+export const PLUGIN_IDENTITY_ERROR_CODES = Object.freeze([
+  ...PLUGIN_IDENTITY_DENIAL_CODES,
+  'PERMISSION_DENIED',
+  'MEMBERSHIP_DISABLED',
+  'INVALID_PARAMS',
+  'RATE_LIMITED',
+  'PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE',
+  'PLUGIN_IDENTITY_KEY_NOT_READY',
+  'PLUGIN_IDENTITY_DISABLED',
+] as const);
+
+function isCachedIdentityDenial(code: string | null): code is string {
+  return code !== null && (PLUGIN_IDENTITY_DENIAL_CODES as readonly string[]).includes(code);
+}
+
+export interface ConnectionTokenHttpRequest {
+  path: string;
+  body: Record<string, string>;
+  allowedErrorCodes: readonly string[];
+}
+
+export function connectionTokenRequestFor(
+  audience: string,
+  context?: ConnectionTokenContext,
+): ConnectionTokenHttpRequest {
+  if (!context || context.kind === 'organization') {
+    return { path: '/api/auth/connections/token', body: { audience }, allowedErrorCodes: [] };
+  }
+  if (!context.hostname) throw new Error('Plugin identity token request needs a target host');
+  return {
+    path: '/api/auth/plugin-identity/token',
+    body: {
+      audience,
+      host: context.hostname,
+      ...(context.kind === 'public' && context.releaseId ? { releaseId: context.releaseId } : {}),
+    },
+    allowedErrorCodes: PLUGIN_IDENTITY_ERROR_CODES,
+  };
 }
 
 interface CachedConnectionToken {
@@ -14,17 +97,45 @@ interface CachedConnectionToken {
   usableUntil: number;
 }
 
+interface DenialEntry {
+  code: string;
+  releaseId: string | undefined;
+  revision: string | undefined;
+  until: number;
+}
+
 const EXPIRY_MARGIN_MS = 60_000;
 const MAX_TOKEN_CHARS = 32 * 1024;
 const MAX_EXPIRES_IN_SECONDS = 1_800;
+export const DENIAL_CACHE_MS = 5 * 60_000;
 
-function cacheKey(membershipId: string, audience: string): string {
-  return `${membershipId}\u0000${audience}`;
+function kindOf(input: { kind?: ConnectionTokenKind }): ConnectionTokenKind {
+  return input.kind ?? 'organization';
+}
+
+function cacheKey(input: ConnectionTokenRequest): string {
+  const kind = kindOf(input);
+  if (kind === 'organization') return `${input.membershipId}\u0000${input.audience}`;
+  return [kind, input.membershipId, input.audience, input.hostname ?? '', input.releaseId ?? ''].join('\u0000');
+}
+
+function denialKey(input: ConnectionTokenRequest): string {
+  return [input.membershipId, input.audience, input.hostname ?? ''].join('\u0000');
+}
+
+function readFailure(error: unknown): { status: number | null; code: string | null } {
+  if (!error || typeof error !== 'object') return { status: null, code: null };
+  const candidate = error as { statusCode?: unknown; code?: unknown };
+  return {
+    status: typeof candidate.statusCode === 'number' ? candidate.statusCode : null,
+    code: typeof candidate.code === 'string' ? candidate.code : null,
+  };
 }
 
 export class ConnectionTokenProvider {
   private readonly cache = new Map<string, CachedConnectionToken>();
   private readonly inflight = new Map<string, { generation: number; promise: Promise<string> }>();
+  private readonly denials = new Map<string, DenialEntry>();
   private readonly now: () => number;
   private generation = 0;
 
@@ -32,16 +143,19 @@ export class ConnectionTokenProvider {
     this.now = deps.now ?? Date.now;
   }
 
-  async getToken(input: { membershipId: string; audience: string }): Promise<string> {
-    const key = cacheKey(input.membershipId, input.audience);
+  async getToken(input: ConnectionTokenRequest): Promise<string> {
+    const key = cacheKey(input);
     const cached = this.cache.get(key);
     if (cached && this.now() < cached.usableUntil) return cached.token;
     if (cached) this.cache.delete(key);
 
+    const kind = kindOf(input);
+    if (kind !== 'organization') this.assertNotDenied(input, kind);
+
     const generation = this.generation;
     let entry = this.inflight.get(key);
     if (!entry || entry.generation !== generation) {
-      const promise = this.issueAndCache(key, input.audience, generation).finally(() => {
+      const promise = this.issueAndCache(key, input, generation).finally(() => {
         if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key);
       });
       entry = { generation, promise };
@@ -50,18 +164,78 @@ export class ConnectionTokenProvider {
     return entry.promise;
   }
 
-  invalidate(input: { membershipId: string; audience: string }): void {
-    this.cache.delete(cacheKey(input.membershipId, input.audience));
+  invalidate(input: ConnectionTokenRequest): void {
+    this.cache.delete(cacheKey(input));
   }
 
   clearAll(): void {
     this.generation += 1;
     this.cache.clear();
     this.inflight.clear();
+    this.denials.clear();
   }
 
-  private async issueAndCache(key: string, audience: string, generation: number): Promise<string> {
-    const issued = await this.deps.issue(audience);
+  private assertNotDenied(input: ConnectionTokenRequest, kind: ConnectionTokenKind): void {
+    const now = this.now();
+    const key = denialKey(input);
+    const denial = this.denials.get(key);
+    if (denial) {
+      if (
+        now >= denial.until ||
+        denial.releaseId !== input.releaseId ||
+        denial.revision !== input.revision
+      ) {
+        this.denials.delete(key);
+      } else {
+        throw new ConnectionTokenError('denied', denial.code, kind, true);
+      }
+    }
+  }
+
+  private classifyFailure(
+    input: ConnectionTokenRequest,
+    kind: ConnectionTokenKind,
+    error: unknown,
+  ): ConnectionTokenError {
+    const { status, code } = readFailure(error);
+    if (status === 403 && isCachedIdentityDenial(code)) {
+      this.denials.set(denialKey(input), {
+        code,
+        releaseId: input.releaseId,
+        revision: input.revision,
+        until: this.now() + DENIAL_CACHE_MS,
+      });
+      return new ConnectionTokenError('denied', code, kind);
+    }
+    if (status === 403) return new ConnectionTokenError('denied', code ?? 'FORBIDDEN', kind);
+    if (status === 401) return new ConnectionTokenError('unauthorized', code ?? 'UNAUTHORIZED', kind);
+    if (status === 429) return new ConnectionTokenError('rate-limited', code ?? 'RATE_LIMITED', kind);
+    const reason = status === 503
+      ? (code ?? 'PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE')
+      : (code ?? 'NETWORK');
+    return new ConnectionTokenError('unavailable', reason, kind);
+  }
+
+  private async issueAndCache(
+    key: string,
+    input: ConnectionTokenRequest,
+    generation: number,
+  ): Promise<string> {
+    const kind = kindOf(input);
+    const audience = input.audience;
+    let issued: IssuedConnectionToken;
+    try {
+      issued = kind === 'organization'
+        ? await this.deps.issue(audience)
+        : await this.deps.issue(audience, {
+            kind,
+            ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
+            ...(input.releaseId !== undefined ? { releaseId: input.releaseId } : {}),
+          });
+    } catch (error) {
+      if (kind === 'organization' || generation !== this.generation) throw error;
+      throw this.classifyFailure(input, kind, error);
+    }
     if (
       typeof issued.token !== 'string' ||
       issued.token.length === 0 ||

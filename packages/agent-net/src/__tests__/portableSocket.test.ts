@@ -197,6 +197,60 @@ it('retires a failed LAN candidate and retries only that peer through the relay'
   } finally { socket.close(); }
 });
 
+it.each(['recovered', 'stuck', 'offline', 'fatal'])('recovers a lost peer after a network change: %s', async mode => {
+  const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+  const { root, bootstrap } = createPrivateNetwork('Redial after drop', local);
+  const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
+  const device: DeviceView = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
+  const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [],
+    probeRelay: vi.fn(), send() {}, presence() {}, onDatagram() {}, close() {} });
+  const remoteId = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const drops: Array<() => void> = [];
+  const connect = vi.fn(async (): Promise<PeerChannel> => ({ remoteId, send() {}, onData() {}, onClose(callback) { drops.push(callback); },
+    close() {}, path: () => 'relay' }));
+  let fatal!: () => void;
+  const close = vi.fn();
+  const socket = await AgentNetSocket.openWithBindings({
+    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+      connect: async () => uplink },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: { verifyCertificate, createTransport: async options => {
+      fatal = options.onFatal!;
+      return { id: 'local', dial: {}, connect, close: async () => undefined };
+    } },
+  });
+  socket.on('close', close);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.pathTo('b-remote')).toBe('relay');
+    if (mode === 'fatal') {
+      fatal();
+      fatal();
+    } else {
+      drops[0]();
+      if (mode !== 'recovered') connect.mockImplementation(() => new Promise<PeerChannel>(() => {}));
+      socket.networkChanged();
+      socket.networkChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connect).toHaveBeenCalledTimes(2);
+      if (mode === 'offline') {
+        device.online = false;
+        uplink.emit('directory');
+      }
+      if (mode === 'recovered') expect(socket.pathTo('b-remote')).toBe('relay');
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(close).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    if (mode === 'stuck' || mode === 'fatal') {
+      expect(close).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledWith(1006, '');
+    } else expect(close).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); socket.close(); }
+});
+
 it.each(['initial failure', 'fresh directory', 'channel close'])('redials an online device after %s', async failure => {
   const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
   const { root, bootstrap } = createPrivateNetwork('Redial after drop', local);
@@ -838,10 +892,11 @@ it('reconnects the relay at once when the network changes during its backoff', a
     .mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
     .mockImplementation(() => new Promise((resolve) => { pending = resolve; }));
   const networkChanged = vi.fn();
+  const refreshLocalCandidates = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
     client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local, connect },
     userId: bootstrap.ownerCertificate.subject,
-    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, networkChanged, close: async () => undefined,
+    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, networkChanged, refreshLocalCandidates, close: async () => undefined,
       connect: async () => { throw new Error('No peer dial needed'); } }) },
   });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -851,6 +906,10 @@ it('reconnects the relay at once when the network changes during its backoff', a
     expect(connect).toHaveBeenCalledOnce();
     first.emit('close', 1006);
     await vi.advanceTimersByTimeAsync(500 + 1000 + 2000);
+    expect(connect).toHaveBeenCalledTimes(4);
+    socket.refreshLocalCandidates();
+    expect(refreshLocalCandidates).toHaveBeenCalledOnce();
+    expect(networkChanged).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalledTimes(4);
     socket.networkChanged();
     expect(connect).toHaveBeenCalledTimes(5);
@@ -975,10 +1034,12 @@ it('replaces only the relay connection when the phone changes networks', async (
     expect(first.close).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalledTimes(2);
     expect(networkChanged).toHaveBeenCalledOnce();
+    expect(networkChanged).toHaveBeenNthCalledWith(1, undefined);
     socket.replaceRelayConnection();
     expect(connect).toHaveBeenCalledTimes(2);
     pending!(second);
     await vi.waitFor(() => expect(networkChanged).toHaveBeenCalledTimes(3));
+    expect(networkChanged).toHaveBeenNthCalledWith(3, { resetWebRtcBackoff: false });
     expect(channelClose).not.toHaveBeenCalled();
     expect(socket.pathTo('b-remote')).toBe('relay');
   } finally { socket.close(); }
@@ -1079,14 +1140,122 @@ it('dials remembered UDP candidates before the relay finishes, suppresses false 
 
     await vi.waitFor(() => expect(failDialRejectors).toHaveLength(2), { timeout: 3_000 });
     expect(connect).toHaveBeenCalledWith({ id: keyOf(failPeer), dial: { relayId: 'e-fail', timeoutMs: 6_000 } });
+    expect(socket.isRetryingPeer('e-fail')).toBe(true);
     failDialRejectors[1]!(new Error('NATIVE_CONNECT_TIMEOUT'));
-    await vi.waitFor(() => expect(offlineEvents).toEqual(['d-offline', 'e-fail']));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(offlineEvents).toEqual(['d-offline']);
+    expect(socket.isRetryingPeer('e-fail')).toBe(true);
+
+    uplink.devices = [makeView(livePeer, true), makeView(stalePeer, true), makeView(offlinePeer, false), makeView(failPeer, false)];
+    uplink.emit('directory');
+    await vi.waitFor(() => expect(offlineEvents).toContain('e-fail'));
+    expect(offlineEvents.filter((id) => id === 'e-fail')).toHaveLength(1);
+    expect(socket.isRetryingPeer('e-fail')).toBe(false);
   } finally {
     socket.close();
   }
 });
 
-it('notifies transport on unexpected 1006 relay reconnect and syncs discovery port after UDP rebind', async () => {
+it.each([
+  ['network moved', 0, 500],
+  ['replica leaving', 0.5, 375],
+  ['service restart', 0.999, 250],
+] as const)('jitters 1012 %s without replacing direct peers or stranding queued frames', async (reason, random, delay) => {
+  const local = generateIdentity('a-local'), direct = generateIdentity('b-direct'), queued = generateIdentity('c-queued');
+  const { root, bootstrap } = createPrivateNetwork('Relay handoff', local);
+  const devices = [direct, queued].map(identity => ({
+    certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity, role: 'member' }),
+    name: identity.deviceId, online: true, remoteControlEnabled: true, capabilities: [],
+  }));
+  const uplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices, delegations: [], send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  const first = uplink();
+  const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(uplink());
+  const onIdentityRefused = vi.fn(), onRelayReplaced = vi.fn(), networkChanged = vi.fn(), close = vi.fn();
+  const writes: string[] = [];
+  let finishDial!: () => void;
+  const dial = async (entry: RosterEntry): Promise<PeerChannel> => {
+    if (entry.id === Buffer.from(queued.transportKey, 'base64url').toString('hex')) {
+      await new Promise<void>(resolve => { finishDial = resolve; });
+    }
+    return {
+      remoteId: entry.id, path: () => 'direct', onData() {}, onClose() {}, close,
+      send(bytes) {
+        const frame = JSON.parse(Buffer.from(bytes).subarray(4).toString());
+        if (frame.kind === 'link-open') writes.push(frame.id);
+      },
+    };
+  };
+  vi.useFakeTimers();
+  const socket = await AgentNetSocket.openWithBindings({
+    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local, connect },
+    userId: bootstrap.ownerCertificate.subject, onIdentityRefused, onRelayReplaced,
+    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, connect: dial, networkChanged, close: async () => undefined }) },
+  });
+  const rng = vi.spyOn(Math, 'random');
+  try {
+    socket.setDuplicateIdentityCooldown(true);
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+    await socket.dial(direct.deviceId);
+    rng.mockReturnValueOnce(random);
+    first.emit('close', 1012, reason);
+    expect(socket.relayConnected()).toBe(false);
+    expect(socket.pathTo(direct.deviceId)).toBe('direct');
+    for (const peer of [direct, queued]) {
+      socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'link-open', id: peer.deviceId, dst: peer.deviceId, payload: {} }));
+    }
+    expect(writes).toEqual([direct.deviceId]);
+    expect(socket.bufferedAmount).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(socket.relayConnected()).toBe(true);
+    finishDial();
+    await socket.dial(queued.deviceId);
+    expect(writes).toEqual([direct.deviceId, queued.deviceId]);
+    expect(socket.bufferedAmount).toBe(0);
+    expect(socket.pathTo(direct.deviceId)).toBe('direct');
+    expect(close).not.toHaveBeenCalled();
+    expect(networkChanged).not.toHaveBeenCalled();
+    expect(onIdentityRefused).not.toHaveBeenCalled();
+    expect(onRelayReplaced).not.toHaveBeenCalled();
+  } finally { rng.mockRestore(); socket.close(); vi.useRealTimers(); }
+});
+
+it('uses the reported jittered delay when 1012 interrupts the directory handshake', async () => {
+  const local = generateIdentity('local');
+  const { bootstrap } = createPrivateNetwork('Relay handshake', local);
+  const device = { certificate: bootstrap.ownerCertificate, name: 'Local', online: true, remoteControlEnabled: false, capabilities: [] };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [device], delegations: [], send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  const connect = vi.fn().mockRejectedValueOnce(new Error('AGENT_NET_CLOSED_1012')).mockResolvedValueOnce(uplink);
+  const onRelayConnectFailed = vi.fn();
+  vi.useFakeTimers();
+  const rng = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  try {
+    const socket = await AgentNetSocket.openWithBindings({
+      client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local, connect },
+      userId: bootstrap.ownerCertificate.subject, cachedDirectory: [device], directoryExpiresAt: Date.now() + 60_000, onRelayConnectFailed,
+      bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined }) },
+    });
+    try {
+      expect(onRelayConnectFailed).toHaveBeenCalledWith('AGENT_NET_CLOSED_1012', 1, 375);
+      await vi.advanceTimersByTimeAsync(374);
+      expect(connect).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(socket.relayConnected()).toBe(true);
+      uplink.emit('close', 1012);
+      socket.close();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(connect).toHaveBeenCalledTimes(2);
+    } finally { socket.close(); }
+  } finally { rng.mockRestore(); vi.useRealTimers(); }
+});
+
+it('refreshes transport after unexpected 1006, avoids renegotiation on 1012, and syncs discovery after UDP rebind', async () => {
   const local = generateIdentity('local');
   const { bootstrap } = createPrivateNetwork('Relay 1006 and rebind', local);
   const makeUplink = () => Object.assign(new EventEmitter(), {
@@ -1094,7 +1263,7 @@ it('notifies transport on unexpected 1006 relay reconnect and syncs discovery po
     send() {}, presence() {}, onDatagram() {}, close() {},
   });
   const first = makeUplink(), second = makeUplink(), third = makeUplink();
-  const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(third);
+  const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(third).mockResolvedValueOnce(makeUplink());
   const networkChanged = vi.fn();
   const updatePort = vi.fn();
   const onUdpRebound = vi.fn();
@@ -1119,10 +1288,17 @@ it('notifies transport on unexpected 1006 relay reconnect and syncs discovery po
     await vi.advanceTimersByTimeAsync(500);
     expect(connect).toHaveBeenCalledTimes(2);
     expect(networkChanged).toHaveBeenCalledTimes(1);
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
 
     second.emit('close', 1006, undefined, 'INVALID_CONTROL');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(connect).toHaveBeenCalledTimes(3);
+    expect(networkChanged).toHaveBeenCalledTimes(1);
+
+    third.emit('close', 1012, 'network moved');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(connect).toHaveBeenCalledTimes(4);
+    expect(socket.relayConnected()).toBe(true);
     expect(networkChanged).toHaveBeenCalledTimes(1);
 
     emitPortChanged!(54321, 'udp-blackhole');
@@ -1677,7 +1853,7 @@ it.each(['recover-on-second-dial', 'reject-after-exhausted-dials'] as const)(
             expect.objectContaining({
               kind: 'relay-error',
               id: reqId,
-              payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+              payload: expect.objectContaining({ code: 'PEER_UNREACHABLE' }),
             }),
           );
         }
@@ -1957,7 +2133,7 @@ it.each(['active-drop-redial-fails', 'replaced-draining-drop'] as const)(
           expect.objectContaining({
             kind: 'relay-error',
             id: 'req-handoff-pres',
-            payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+            payload: expect.objectContaining({ code: 'PEER_UNREACHABLE' }),
           }),
         );
       } else {
@@ -2158,7 +2334,7 @@ it('widens initial relay dial timeout after a slow WebSocket relay connect and t
 });
 
 it.each(['retry-succeeds', 'retry-fails'] as const)(
-  'preserves pending requests and defers offline presence on first initial dial timeout for a directory-online peer (%s)',
+  'keeps a directory-online peer out of offline presence while its initial dials time out (%s)',
   async (mode) => {
     vi.useFakeTimers();
     const local = generateIdentity(`m-phone-init-${mode}`);
@@ -2272,15 +2448,20 @@ it.each(['retry-succeeds', 'retry-fails'] as const)(
         pendingConnects[1]!.reject(new Error('NATIVE_CONNECT_TIMEOUT'));
         await vi.advanceTimersByTimeAsync(0);
 
-        expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toHaveLength(1);
-        expect(delivered.filter((m) => m.kind === 'relay-error' && m.payload?.code === 'DEVICE_OFFLINE').map((m) => m.id)).toEqual([
-          'req-initial-1',
-          'req-initial-2',
+        expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toEqual([]);
+        expect(delivered.filter((m) => m.kind === 'relay-error').map((m) => [m.id, m.payload?.code])).toEqual([
+          ['req-initial-1', 'PEER_UNREACHABLE'],
+          ['req-initial-2', 'PEER_UNREACHABLE'],
         ]);
 
         await vi.advanceTimersByTimeAsync(3_000);
         expect(pendingConnects.length).toBeGreaterThanOrEqual(3);
         pendingConnects[2]!.reject(new Error('NATIVE_CONNECT_TIMEOUT'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toEqual([]);
+
+        remoteView.online = false;
+        uplink.emit('directory');
         await vi.advanceTimersByTimeAsync(0);
         expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toHaveLength(1);
       }
@@ -2290,3 +2471,548 @@ it.each(['retry-succeeds', 'retry-fails'] as const)(
     }
   },
 );
+
+it('suppresses duplicate hello-ack frames when the relay uplink drops and reconnects with unchanged capabilities', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('ios-phone');
+  const { bootstrap } = createPrivateNetwork('Hello ack dedup', local);
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [] as DeviceView[],
+    delegations: [] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  const uplinks = [makeUplink(), makeUplink()];
+  let connectIndex = 0;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplinks[Math.min(connectIndex++, uplinks.length - 1)]!,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: async () => { throw new Error('unused'); },
+        relayRoute: () => ({ via: 'websocket', rttMs: null }),
+        close: async () => undefined,
+      }),
+    },
+  });
+  const helloAcks: Array<{ capabilities?: string[] }> = [];
+  socket.on('message', (raw) => {
+    const frame = JSON.parse(raw.toString()) as { kind: string; payload?: { capabilities?: string[] } };
+    if (frame.kind === 'hello-ack') helloAcks.push(frame.payload ?? {});
+  });
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'iPhone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false },
+    }));
+    expect(helloAcks).toHaveLength(1);
+
+    uplinks[0]!.emit('close');
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(connectIndex).toBe(2);
+    expect(helloAcks).toHaveLength(1);
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});
+
+it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the relay uplink', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('ios-phone');
+  const remote = generateIdentity('mac-studio');
+  const { root, bootstrap } = createPrivateNetwork('Suspend reset', local);
+  const remoteView: DeviceView = {
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity: remote,
+      role: 'member',
+    }),
+    name: 'Mac Studio',
+    online: true,
+    remoteControlEnabled: true,
+    capabilities: [],
+  };
+  let uplinkCloses = 0;
+  let uplinkConnects = 0;
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [remoteView],
+    delegations: [] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() { uplinkCloses += 1; },
+  });
+  let channelCloses = 0;
+  const makeChannel = (): PeerChannel => {
+    const events = new ChannelEvents();
+    return {
+      remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+      send() {},
+      onData(handler) { events.onData(handler); },
+      onClose(handler) { events.onClose(handler); },
+      close() { channelCloses += 1; events.close(); },
+      path: () => 'relay',
+      declareSessions() {},
+      onSessionCapable(handler) { handler(); },
+      sessionFeatures: () => ['presence-v1'],
+      sessionWire: () => ({ bufferedAmount: 0, write() {}, onData() {} }),
+    };
+  };
+  const pathChanges: Array<[string, 'direct' | 'relay' | null]> = [];
+  const networkChanged = vi.fn();
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => { uplinkConnects += 1; return makeUplink(); },
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    onPathChanged: (id, path) => { pathChanges.push([id, path]); },
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: async () => makeChannel(),
+        networkChanged,
+        relayRoute: () => ({ via: 'websocket', rttMs: null }),
+        close: async () => undefined,
+      }),
+    },
+  });
+  socket.useSessions({
+    laneFor: () => 'normal',
+    handlers: () => ({}),
+  });
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'iPhone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const session = socket.session(remote.deviceId);
+    expect(session).not.toBeNull();
+    expect(session!.closedReason).toBeNull();
+
+    pathChanges.length = 0;
+    socket.resetSessionsAfterSuspend();
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
+    expect(session!.closedReason).toBe('DEVICE_OFFLINE');
+    expect(socket.session(remote.deviceId)).toBeNull();
+    expect(channelCloses).toBe(1);
+    expect(uplinkCloses).toBe(1);
+    expect(pathChanges).toContainEqual([remote.deviceId, null]);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(uplinkConnects).toBeGreaterThanOrEqual(2);
+
+    networkChanged.mockClear();
+    socket.resetSessionsAfterSuspend({ resetWebRtcBackoff: true });
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: true });
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});
+
+it('clears tracked sentRequests on relay-error and evicts expired entries monotonically', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('local-sr');
+  const remote = generateIdentity('remote-sr');
+  const { root, bootstrap } = createPrivateNetwork('SentRequests cleanup', local);
+  const remoteView: DeviceView = {
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity: remote,
+      role: 'member',
+    }),
+    name: 'Remote Mac',
+    online: true,
+    remoteControlEnabled: true,
+    capabilities: [],
+  };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [remoteView],
+    delegations: [],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let onChannelData: ((bytes: Uint8Array) => void) | undefined;
+  const socket = await AgentNetSocket.openWithBindings({
+    userId: bootstrap.ownerCertificate.subject,
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local-sr',
+        dial: {},
+        connect: async () => ({
+          remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+          send() {},
+          onData(handler) { onChannelData = handler; },
+          onClose() {},
+          close() {},
+          path: () => 'direct',
+        }),
+        relayRoute: () => ({ via: 'websocket', rttMs: null }),
+        close: async () => undefined,
+      }),
+    },
+  });
+  const sentMap = (socket as unknown as { sentRequests: Map<string, Record<string, unknown>> }).sentRequests;
+  const delivered: Array<{ kind: string; id?: string; payload?: { code?: string; dst?: string } }> = [];
+  socket.on('message', (raw) => delivered.push(JSON.parse(raw.toString())));
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'Mac', platform: 'darwin', appVersion: '1', remoteControlEnabled: true, busy: false },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-prune-old',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: ['x'.repeat(4_096)] },
+    }));
+    expect(sentMap.has('req-prune-old')).toBe(true);
+    expect(sentMap.get('req-prune-old')).not.toHaveProperty('frame');
+
+    await vi.advanceTimersByTimeAsync(16 * 60 * 1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-prune-fresh',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+    expect(sentMap.has('req-prune-old')).toBe(false);
+    expect(sentMap.has('req-prune-fresh')).toBe(true);
+
+    const errBody = Buffer.from(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'relay-error',
+      id: 'req-prune-fresh',
+      payload: { code: 'REMOTE_DISABLED', message: 'disabled' },
+    }));
+    const framed = Buffer.alloc(4 + errBody.length);
+    framed.writeUInt32BE(errBody.length, 0);
+    errBody.copy(framed, 4);
+    onChannelData?.(new Uint8Array(framed));
+    expect(sentMap.has('req-prune-fresh')).toBe(false);
+    expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-prune-fresh' && m.payload?.dst === remote.deviceId)).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-1',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-2',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-3',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+
+    await vi.advanceTimersByTimeAsync(14 * 60 * 1_000 - 2_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-1',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: ['retransmit'] },
+    }));
+
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-4',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+
+    expect(sentMap.has('req-order-2')).toBe(false);
+    expect(sentMap.has('req-order-3')).toBe(false);
+    expect(sentMap.has('req-order-1')).toBe(true);
+    expect(sentMap.has('req-order-4')).toBe(true);
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { status: 401, refusalCode: null, callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 403, refusalCode: null, callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { status: 4401, refusalCode: null, callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 4403, refusalCode: null, callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_CLOSED_4403' },
+  { status: 4410, refusalCode: null, callbackMode: 'absent', expectedClose: 4410, expectedCallbackReason: null },
+  { status: 401, refusalCode: 'PROOF_INVALID', callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 403, refusalCode: 'PROOF_INVALID', callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 403, refusalCode: 'CERTIFICATE_INVALID', callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { status: 403, refusalCode: 'DEVICE_UNKNOWN', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { status: 403, refusalCode: 'DEVICE_REVOKED', callbackMode: 'absent', expectedClose: 4410, expectedCallbackReason: null },
+  { status: 403, refusalCode: 'DEVICE_REVOKED', callbackMode: 'false', expectedClose: 4410, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
+  { status: 403, refusalCode: 'DEVICE_REVOKED', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
+] as const)(
+  'reserves close code 4410 for confirmed revocation ($status, directory=$refusalCode, callback=$callbackMode)',
+  async ({ status, refusalCode, callbackMode, expectedClose, expectedCallbackReason }) => {
+    vi.useFakeTimers();
+    const local = generateIdentity('a-host');
+    const { bootstrap } = createPrivateNetwork('Refusal close code', local);
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+    let connects = 0;
+    const onIdentityRefused = callbackMode === 'absent'
+      ? undefined
+      : vi.fn((_reason: string) => callbackMode === 'true');
+    const directory = vi.fn(async () => {
+      if (refusalCode === null) return [];
+      throw Object.assign(new Error(refusalCode), { code: refusalCode });
+    });
+    const reconnect = status === 401 || status === 403;
+    const socket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: local,
+        connect: async () => {
+          connects += 1;
+          if (connects === 1) return uplink;
+          throw new Error('AGENT_NET_UPGRADE_' + status);
+        },
+        directory,
+      },
+      userId: bootstrap.ownerCertificate.subject,
+      verifyUpgradeRefusal: !reconnect || refusalCode !== null,
+      ...(onIdentityRefused ? { onIdentityRefused } : {}),
+      bindings: {
+        verifyCertificate,
+        createTransport: async () => ({
+          id: 'local',
+          dial: {},
+          connect: async () => { throw new Error('unused'); },
+          close: async () => undefined,
+        }),
+      },
+    });
+    const closed: number[] = [];
+    socket.on('close', (code: number) => closed.push(code));
+    try {
+      uplink.emit('close', reconnect ? 1006 : status, '');
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(closed).toEqual([expectedClose]);
+      expect(directory).toHaveBeenCalledTimes(refusalCode === null ? 0 : 1);
+      if (onIdentityRefused) {
+        expect(onIdentityRefused).toHaveBeenCalledExactlyOnceWith(expectedCallbackReason);
+      }
+    } finally {
+      socket.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('stops reconnecting a guest socket on 4401/4403/4408 and expired delegations, forwarding grant metadata to onRelayClosed', async () => {
+  vi.useFakeTimers();
+  const host = generateIdentity('guest-test-host');
+  const guest = generateIdentity('guest-test-device');
+  const { bootstrap } = createPrivateNetwork('Guest auth close', host);
+  const makeDelegation = (lifetimeMs: number) => createDelegation(host, bootstrap.ownerCertificate, {
+    kind: 'shared-task', resourceId: 'task-1', guest,
+    scope: { memberId: 'member-1', guestSubject: 'guest-sub', memberVersion: 1 }, now: Date.now(), lifetimeMs,
+  });
+  const liveDelegation = makeDelegation(600_000);
+  const expiredDelegation = makeDelegation(1_000);
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [], delegations: [liveDelegation],
+    send() {}, presence() {}, onDatagram() {}, close: vi.fn(),
+  });
+  const makeBindings = () => ({
+    verifyCertificate,
+    createTransport: async () => ({
+      id: 'guest-local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined,
+    }),
+  });
+  try {
+    for (const closeCode of [4401, 4403, 4408] as const) {
+      const uplink = makeUplink();
+      const connect = vi.fn(async () => uplink);
+      const onRelayClosed = vi.fn();
+      const socket = await AgentNetSocket.openWithBindings({
+        client: {
+          base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, identity: guest, delegation: liveDelegation, connect,
+        },
+        userId: 'guest-sub',
+        onRelayClosed,
+        bindings: makeBindings(),
+      });
+      const closed: number[] = [];
+      socket.on('close', (code: number) => closed.push(code));
+      uplink.emit('close', closeCode, 'credential expired');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(closed).toEqual([1006]);
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(onRelayClosed).toHaveBeenCalledWith(closeCode, 'credential expired', undefined, { id: liveDelegation.id, expiresAt: liveDelegation.expiresAt });
+      socket.close();
+    }
+
+    const firstUplink = makeUplink();
+    let reconnectCalls = 0;
+    const reconnectRelayClosed = vi.fn();
+    const reconnectSocket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, identity: guest, delegation: liveDelegation,
+        connect: async () => {
+          reconnectCalls += 1;
+          if (reconnectCalls === 1) return firstUplink;
+          throw new Error('AGENT_NET_UPGRADE_401');
+        },
+      },
+      userId: 'guest-sub',
+      onRelayClosed: reconnectRelayClosed,
+      bindings: makeBindings(),
+    });
+    const reconnectClosed: number[] = [];
+    reconnectSocket.on('close', (code: number) => reconnectClosed.push(code));
+    firstUplink.emit('close', 1006, '');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reconnectCalls).toBe(2);
+    expect(reconnectClosed).toEqual([1006]);
+    expect(reconnectRelayClosed).toHaveBeenCalledWith(4401, undefined, 'AGENT_NET_UPGRADE_401', { id: liveDelegation.id, expiresAt: liveDelegation.expiresAt });
+    reconnectSocket.close();
+
+    vi.advanceTimersByTime(2_000);
+    const expiredConnect = vi.fn(async () => makeUplink());
+    const expiredDir = vi.fn(async () => []);
+    await expect(AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, identity: guest, delegation: expiredDelegation,
+        connect: expiredConnect, directory: expiredDir,
+      },
+      userId: 'guest-sub',
+      bindings: makeBindings(),
+    })).rejects.toThrow('AGENT_NET_DELEGATION_EXPIRED');
+    expect(expiredConnect).not.toHaveBeenCalled();
+
+    const dirUplink = makeUplink();
+    const dirSocket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, identity: guest, delegation: makeDelegation(10_000),
+        connect: async () => dirUplink, directory: expiredDir,
+      },
+      userId: 'guest-sub',
+      bindings: makeBindings(),
+    });
+    const dirClosed: number[] = [];
+    dirSocket.on('close', (code: number) => dirClosed.push(code));
+    vi.advanceTimersByTime(15_000);
+    dirSocket.refreshDirectory();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(expiredDir).not.toHaveBeenCalled();
+    expect(dirClosed).toEqual([1006]);
+    dirSocket.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects replaceClient with AGENT_NET_SOCKET_CLOSED when the socket closes concurrently during connectRelay', async () => {
+  const host = generateIdentity('replace-host');
+  const guest = generateIdentity('replace-guest');
+  const { bootstrap } = createPrivateNetwork('Replace race', host);
+  const firstGrant = createDelegation(host, bootstrap.ownerCertificate, {
+    kind: 'shared-task', resourceId: 'task-r', guest,
+    scope: { memberId: 'member-r', guestSubject: 'guest-sub', memberVersion: 1 }, lifetimeMs: 600_000,
+  });
+  const secondGrant = createDelegation(host, bootstrap.ownerCertificate, {
+    kind: 'shared-task', resourceId: 'task-r', guest,
+    scope: { memberId: 'member-r', guestSubject: 'guest-sub', memberVersion: 1 }, lifetimeMs: 900_000,
+  });
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [], delegations: [firstGrant],
+    send() {}, presence() {}, onDatagram() {}, close: vi.fn(),
+  });
+  const secondUplink = makeUplink();
+  let resolveNext!: (uplink: ReturnType<typeof makeUplink>) => void;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate, identity: guest, delegation: firstGrant,
+      connect: async () => makeUplink(),
+    },
+    userId: 'guest-sub',
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'guest-local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined,
+      }),
+    },
+  });
+  const replacing = socket.replaceClient({
+    base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+    certificate: bootstrap.ownerCertificate, identity: guest, delegation: secondGrant,
+    connect: () => new Promise(resolve => { resolveNext = resolve; }),
+  });
+  await Promise.resolve();
+  socket.close();
+  resolveNext(secondUplink);
+  await expect(replacing).rejects.toThrow('AGENT_NET_SOCKET_CLOSED');
+  expect(secondUplink.close).toHaveBeenCalled();
+});

@@ -15,6 +15,7 @@ const SENSITIVE_ANTHROPIC_ENV_KEYS = [
   'CLAUDE_CODE_SUBSCRIPTION_TYPE',
   'CLAUDE_CODE_RATE_LIMIT_TIER',
   'CLAUDE_CODE_SUBAGENT_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_UNIX_SOCKET',
   'ANTHROPIC_CUSTOM_HEADERS',
@@ -67,10 +68,14 @@ export function buildRemoteClaudeSdkEnv(
   for (const [key, value] of Object.entries(cleanEnv)) {
     if (value !== undefined) inherited[key] = value;
   }
-  return {
+  const merged: Record<string, string> = {
     ...inherited,
     ...env,
   };
+  for (const key of Object.keys(merged)) {
+    if (key.toUpperCase() === 'ANTHROPIC_LOG') delete merged[key];
+  }
+  return merged;
 }
 
 export function ensureRemoteClaudeConfigDir(remoteHomeDir: string = os.homedir()): string {

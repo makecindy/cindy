@@ -4,11 +4,12 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isCloudDeviceId } from '@cindy/device-link';
 
-import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
+import { useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
 import { BotCloudSyncRow } from './BotCloudSyncRow';
+import { showCompanionHomeChange } from './companionHomeNotice';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,6 +47,7 @@ const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
   TARGET_OUTDATED: 'bots.cloud.projectMoveRefused',
   SKILL_TARGET_OUTDATED: 'bots.cloud.skillTargetOutdated',
   PROFILE_SNAPSHOT_MISSING: 'bots.cloud.missingProfileFailed',
+  MODEL_UNAVAILABLE: 'bots.cloud.modelSetupHint',
 };
 
 const DESKTOP_TARGET_ERROR_KEYS: Partial<Record<CompanionCloudFailureCode, string>> = {
@@ -68,14 +70,16 @@ export function companionArrivedHere(cloud: CompanionCloudSnapshot, botId: strin
   return actor?.homeDeviceId === cloud.selfDeviceId && localBotIds.includes(botId);
 }
 
-async function waitForArrival(botId: string, isCurrent: () => boolean): Promise<boolean | NonNullable<CompanionCloudSnapshot['actors'][number]['profileFailure']>> {
+async function waitForArrival(botId: string, isCurrent: () => boolean): Promise<boolean | 'MODEL_UNAVAILABLE' | NonNullable<CompanionCloudSnapshot['actors'][number]['profileFailure']>> {
   const deadline = Date.now() + ARRIVAL_TIMEOUT_MS;
   while (isCurrent() && Date.now() < deadline) {
     const profiles = await ensureBotProfilesLoaded(true).catch(() => []);
     const local = profiles.filter((profile) => profile.status === 'active').map((profile) => profile.id);
     const cloud = getCompanionCloudSnapshot();
-    const failure = cloud.actors.find(actor => actor.externalId === botId)?.profileFailure;
-    if (failure) return failure;
+    const actor = cloud.actors.find(actor => actor.externalId === botId);
+    if (actor?.profileFailure) return actor.profileFailure;
+    if (cloud.enabled && cloud.selfDeviceId && actor?.homeDeviceId === cloud.selfDeviceId
+      && cloud.demotedBotIds.includes(botId) && actor.needsModelSetup) return 'MODEL_UNAVAILABLE';
     if (companionArrivedHere(cloud, botId, local)) return true;
     refreshCompanionCloud();
     await new Promise((resolve) => setTimeout(resolve, ARRIVAL_POLL_MS));
@@ -94,11 +98,13 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
   const [busyTarget, setBusyTarget] = useState<CompanionTransferTarget | null>(null);
   const [missingProfileTarget, setMissingProfileTarget] = useState<CompanionTransferTarget | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [inlineError, setError] = useState<{ message: string; action: ToastAction | undefined } | null>(null);
   const [repairOpen, setRepairOpen] = useState(false);
-  const [repairAvailable, setRepairAvailable] = useState(false);
   const inFlight = useRef(false);
-  const report = (message: string, action?: ToastAction) => { if (failures === 'toast') toast.error(message, { action }); else setError(message); };
+  const report = (message: string, action?: ToastAction) => {
+    if (failures === 'toast') toast.error(message, { action });
+    else setError({ message, action });
+  };
   const actor = cloud.enabled ? cloud.actors.find((candidate) => candidate.externalId === bot.id) : undefined;
   const home = actor?.homeDeviceId ?? null;
   const homeHere = !!home && home === cloud.selfDeviceId;
@@ -128,11 +134,16 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
     inFlight.current = true;
     setBusy(true);
     setError(null);
-    setRepairAvailable(false);
     conflict.clear();
     const device = targetName(target);
     const owner = getDataOwnerGeneration();
     const current = () => isDataOwnerGenerationCurrent(owner);
+    const modelSettingsAction = () => ({
+      label: t('bots.model.openSettings'),
+      onClick: () => {
+        if (current()) navigate('/settings?tab=model-groups&section=buddies');
+      },
+    });
     try {
       if (options?.whenBusy === 'wait') toast.info(t('bots.cloud.waitingForTurn', { name: bot.name, device }));
       const result = await api.switchCompanionHome(bot.id, target.deviceId, options);
@@ -149,18 +160,22 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         return;
       }
       if (!result.ok) {
-        setRepairAvailable(!!result.profileFailure);
+        const action = result.profileFailure
+          ? { label: t('bots.cloud.repair.action'), onClick: () => setRepairOpen(true) }
+          : result.code === 'MODEL_UNAVAILABLE' && target.isSelf
+            ? modelSettingsAction()
+            : conflict.report(result);
         const targetErrorKey = isCloudDeviceId(target.deviceId) ? undefined : DESKTOP_TARGET_ERROR_KEYS[result.code];
         report(result.profileFailure ? t(result.profileFailure.field === 'identitySource' ? 'bots.cloud.profileIdentityTooLong' : 'bots.cloud.profileUserTooLong', { limit: result.profileFailure.maxLength })
           : t(targetErrorKey ?? SWITCH_ERROR_KEYS[result.code] ?? 'bots.cloud.switchFailed', {
             name: bot.name, device, context: result.oversizedSkill ? 'skill' : undefined, ...result.oversizedSkill,
           }),
-          result.profileFailure ? { label: t('bots.cloud.repair.action'), onClick: () => setRepairOpen(true) } : conflict.report(result));
+          action);
         refreshCompanionCloud();
         return;
       }
       if (!target.isSelf) {
-        toast.info(t('bots.cloud.switched', { name: bot.name, device }));
+        showCompanionHomeChange(t, bot.name, device);
         navigate(`/bots/remote/${encodeURIComponent(target.deviceId)}/${encodeURIComponent(bot.id)}`);
         return;
       }
@@ -168,6 +183,10 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         toast.info(t('bots.cloud.takingOver', { name: bot.name }));
         const arrival = await waitForArrival(bot.id, current);
         if (!current()) return;
+        if (arrival === 'MODEL_UNAVAILABLE') {
+          toast.error(t(SWITCH_ERROR_KEYS.MODEL_UNAVAILABLE), { action: modelSettingsAction() });
+          return;
+        }
         if (typeof arrival === 'object') {
           report(t(arrival.field === 'identitySource' ? 'bots.cloud.profileIdentityTooLong' : 'bots.cloud.profileUserTooLong', { limit: arrival.maxLength }));
           navigate(`/bots/remote/${encodeURIComponent(target.deviceId)}/${encodeURIComponent(bot.id)}`);
@@ -181,6 +200,7 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         await ensureBotProfilesLoaded(true).catch(() => undefined);
       }
       if (!current()) return;
+      showCompanionHomeChange(t, bot.name, device);
       refreshCompanionCloud();
       navigate(`/bots/${encodeURIComponent(bot.id)}`);
     } catch (error) {
@@ -202,7 +222,7 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
     : actor?.homeDevice?.name?.trim() || t('bots.cloud.unknownDevice');
   return { actor, home, homeHere, homeName, movable, choices, choicesFailed, pending, setPending, busyTarget, setBusyTarget,
     missingProfileTarget, setMissingProfileTarget, busy,
-    error, setError, inFlight, load, confirm, targetName, conflictAction: conflict.action, repairOpen, setRepairOpen, repairAvailable };
+    inlineError, setError, inFlight, load, confirm, targetName, repairOpen, setRepairOpen };
 }
 
 export type HomeSwitch = ReturnType<typeof useCompanionHomeSwitch>;
@@ -330,11 +350,17 @@ export function BotHomeComputerSetting({ bot, className = 'mt-3', cloudSync = fa
           </div>
         ) : null}
       </div>
-      {state.error ? (
-        <p role="alert" className="mt-2 px-1 text-12 text-[var(--text-danger)]">{state.error}</p>
+      {showHome ? (
+        <p className="mt-2 px-1 text-12 text-[var(--text-secondary)]">{t('bots.cloud.taskListAfterSwitch')}</p>
       ) : null}
-      {state.error ? <CompanionCindyConflictAction action={state.conflictAction} /> : null}
-      {state.repairAvailable && state.error && <Button variant="secondary" size="md" className="mt-2" onClick={() => state.setRepairOpen(true)}>{t('bots.cloud.repair.action')}</Button>}
+      {state.inlineError ? (
+        <p role="alert" className="mt-2 px-1 text-12 text-[var(--text-danger)]">{state.inlineError.message}</p>
+      ) : null}
+      {state.inlineError?.action ? (
+        <Button type="button" variant="secondary" size="md" className="mt-2" onClick={() => state.inlineError?.action?.onClick()}>
+          {state.inlineError.action.label}
+        </Button>
+      ) : null}
       <HomeSwitchConfirm bot={bot} state={state} />
     </div>
   );

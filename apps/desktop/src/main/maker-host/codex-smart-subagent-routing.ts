@@ -124,7 +124,7 @@ function reasoningLevels(model: CatalogModel): unknown {
 }
 
 const STORED_PARENT_EFFORTS = new Set([
-  'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+  'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent',
 ]);
 
 export function parentReasoningEffortForSmartRoute(
@@ -226,6 +226,7 @@ export function withParentReasoningEffort(
 
 export function prepareCodexSmartSubagentConfig(args: {
   codexHome: string;
+  outputCodexHome?: string;
   providerViews: readonly ProviderView[];
   allowChatGptOAuth: boolean;
   oauthProviderId?: string;
@@ -236,11 +237,18 @@ export function prepareCodexSmartSubagentConfig(args: {
     oauthProviderId: args.oauthProviderId,
   });
   if (candidates.length === 0) return null;
-  const sourcePath = path.join(args.codexHome, 'models_cache.json');
-  const raw = JSON.parse(fs.readFileSync(sourcePath, 'utf8')) as unknown;
+  const targetCodexHome = args.outputCodexHome ?? args.codexHome;
+  let sourceRaw: string;
+  try {
+    sourceRaw = fs.readFileSync(path.join(args.codexHome, 'models_cache.json'), 'utf8');
+  } catch (error) {
+    if (targetCodexHome === args.codexHome) throw error;
+    sourceRaw = fs.readFileSync(path.join(targetCodexHome, 'models_cache.json'), 'utf8');
+  }
+  const raw = JSON.parse(sourceRaw) as unknown;
   const built = buildCodexSmartModelCatalog(raw, candidates, args.oauthProviderId);
   if (!built || built.routes.length === 0) return null;
-  const catalogPath = path.join(args.codexHome, SMART_CATALOG_FILE);
+  const catalogPath = path.join(targetCodexHome, SMART_CATALOG_FILE);
   const nextContent = `${JSON.stringify({ models: built.models }, null, 2)}\n`;
   let unchanged = false;
   try {

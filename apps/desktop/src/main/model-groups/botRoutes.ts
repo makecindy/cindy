@@ -1,7 +1,8 @@
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { modelRouteLocationKey } from '@cindy/maker-shared/model-route';
 import { expandMergedSources, modelGroupCandidateEffort, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig } from '../../shared/modelGroups.js';
-import { modelGroupRouteFor } from './routeFor.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
+import type { BotModelGroupPick } from '../maker-host/bot-model-chain-settingsCore.js';
 
 const harnessOf = (kind: ModelGroupCandidate['agentKind']): BotModelRoute['harness'] => (kind === 'cc' ? 'claude' : kind);
 
@@ -21,6 +22,14 @@ export function modelGroupCandidateRoute(
     fastMode: false,
     ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}),
     modelGroup: groupId,
+  };
+}
+
+export function botModelGroupPreviewOptions(pick?: BotModelGroupPick) {
+  return {
+    dryRun: true,
+    ...(pick?.localOnly ? { readOnlyLocal: true } : {}),
+    ...(pick?.savedEffort ? { context: { effort: pick.savedEffort } } : {}),
   };
 }
 

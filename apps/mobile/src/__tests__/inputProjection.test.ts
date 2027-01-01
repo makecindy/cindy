@@ -132,11 +132,26 @@ describe('inputProjection', () => {
     }
   });
 
+  it('reads single-message pause support only from an explicit host flag', () => {
+    expect(normalizeInputProjection({ queueHoldPerMessage: true }).queueHoldPerMessage).toBe(true);
+    expect(normalizeInputProjection({ queueHoldPerMessage: 'true' })).not.toHaveProperty('queueHoldPerMessage');
+    expect(normalizeInputProjection({})).not.toHaveProperty('queueHoldPerMessage');
+  });
+
   it('keeps the host tail recovery only when it is well formed', () => {
     expect(normalizeInputProjection({ error: 'x', tailRecovery: { id: 't1', action: 'retry', targetClientId: 'c1' } }).tailRecovery)
       .toEqual({ id: 't1', action: 'retry', targetClientId: 'c1' });
     expect(normalizeInputProjection({ error: 'x', tailRecovery: { id: 't1', action: 'later' } }).tailRecovery).toBeNull();
     expect(normalizeInputProjection({ error: 'x' }).tailRecovery).toBeNull();
+  });
+
+  it('preserves host errorInstanceId and errorPersistId when present', () => {
+    const withIds = normalizeInputProjection({ error: 'x', errorInstanceId: 'inst-1', errorPersistId: 'msg-1' });
+    expect(withIds.errorInstanceId).toBe('inst-1');
+    expect(withIds.errorPersistId).toBe('msg-1');
+    const withoutIds = normalizeInputProjection({ error: 'x' });
+    expect(withoutIds.errorInstanceId).toBeUndefined();
+    expect(withoutIds.errorPersistId).toBeUndefined();
   });
 
   it('builds a text-only queued message that matches the desktop coordinator payload shape', () => {
@@ -531,6 +546,8 @@ describe('inputProjection', () => {
     expect(text).toContain('131064');
     expect(text).toContain('131072');
     expect(text).toContain(i18n.t('session.tail.outputLimitReasoning'));
+    expect(text).toContain('先完成第一步');
+    expect(text).not.toMatch(/降低推理强度|压缩对话记录/);
     expect(normalizeInputProjection({ error: 'other error' }).outputLimit).toBeNull();
   });
 
@@ -538,9 +555,10 @@ describe('inputProjection', () => {
     const projection = normalizeInputProjection({
       sessionId: 'output-limit', error: 'Pi reached the model output limit.', errorReason: 'output-limit',
     });
-    expect(localizeAgentError(projection.errorReason, projection.toolLoop ?? null)).toBe(
-      i18n.t('session.tail.outputLimit'),
-    );
+    const text = localizeAgentError(projection.errorReason, projection.toolLoop ?? null);
+    expect(text).toBe(i18n.t('session.tail.outputLimit'));
+    expect(text).toContain('分段回答');
+    expect(text).not.toMatch(/降低推理强度|压缩对话记录/);
   });
 
   it('localizes incomplete execution without exposing the host cell diagnostic', () => {

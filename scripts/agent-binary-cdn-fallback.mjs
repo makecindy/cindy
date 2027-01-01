@@ -5,6 +5,8 @@ import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 
 import { fetchJsonWithTimeout, downloadToFileWithTimeout, createDownloadProgressLogger } from '../tools/shared/fetch-with-timeout.mjs';
+import { normalizeExpectedSha256 } from '../tools/shared/verify-sha256.mjs';
+import { writeDirDistManifest } from '../tools/shared/dir-dist-manifest.mjs';
 import { loadEndpointManifestBaseUrl } from './shared/client-endpoint-build-env.mjs';
 
 function getCdnBase() {
@@ -14,10 +16,22 @@ function getCdnBase() {
   );
 }
 
+const CDN_DOWNLOAD_TIMEOUTS = Object.freeze({
+  connectTimeoutMs: 15_000,
+  stallTimeoutMs: 20_000,
+  totalTimeoutMs: 1_800_000,
+  minThroughputBytesPerSec: 0,
+});
+
 const KIND_CDN = {
   claude: { pathPrefix: 'claude-code', base: 'claude', manifestField: 'claudeCode' },
   codex: { pathPrefix: 'codex', base: 'codex', manifestField: 'codex' },
   ripgrep: { pathPrefix: 'ripgrep', base: 'rg', manifestField: 'ripgrep' },
+};
+
+const DIR_DIST_CDN = {
+  codex: { manifestField: 'codexPackage' },
+  pi: { manifestField: 'pi' },
 };
 
 function binFileFor(base, platformKey) {
@@ -67,10 +81,7 @@ export async function downloadFromCdn({ kind, version, platformKey, binPath }) {
     const progress = createDownloadProgressLogger(`${kind} ${platformKey} CDN`);
     try {
       await downloadToFileWithTimeout(gzUrl, gzTmp, {}, {
-        connectTimeoutMs: 15_000,
-        stallTimeoutMs: 20_000,
-        totalTimeoutMs: 1_800_000,
-        minThroughputBytesPerSec: 0,
+        ...CDN_DOWNLOAD_TIMEOUTS,
         onProgress: progress.onProgress,
       });
     } finally {
@@ -102,5 +113,68 @@ export async function downloadFromCdn({ kind, version, platformKey, binPath }) {
   } finally {
     try { fs.rmSync(gzTmp, { force: true }); } catch { }
     try { fs.rmSync(binTmp, { force: true }); } catch { }
+  }
+}
+
+export async function downloadDirDistFromCdn({ kind, version, platformKey, destDir, unpack, validate }) {
+  const cfg = DIR_DIST_CDN[kind];
+  if (!cfg) throw new Error(`Directory CDN fallback not supported for kind: ${kind} (only codex / pi)`);
+  if (typeof validate !== 'function') throw new Error(`Directory CDN fallback for ${kind} requires a validate(dir) check`);
+
+  const asset = await tryGetManifestAsset(cfg.manifestField, platformKey, version);
+  const expectedSha = normalizeExpectedSha256(asset?.sha256);
+  if (typeof asset?.file !== 'string' || !expectedSha) {
+    throw new Error(`CDN manifest has no verifiable ${cfg.manifestField}@${version} for ${platformKey}`);
+  }
+  const url = `${getCdnBase()}/${asset.file.replace(/^\/+/, '')}`;
+
+  fs.mkdirSync(path.dirname(destDir), { recursive: true });
+  const staging = fs.mkdtempSync(`${destDir}.cdn-`);
+  const archivePath = path.join(staging, 'dist.tar.gz');
+  const next = path.join(staging, 'next');
+  const previous = path.join(staging, 'previous');
+  let keepStaging = false;
+  try {
+    const progress = createDownloadProgressLogger(`${kind} ${platformKey} CDN`);
+    try {
+      await downloadToFileWithTimeout(url, archivePath, {}, {
+        ...CDN_DOWNLOAD_TIMEOUTS,
+        onProgress: progress.onProgress,
+      });
+    } finally {
+      progress.finish();
+    }
+
+    const actualSha = await sha256File(archivePath);
+    if (actualSha !== expectedSha) {
+      throw new Error(`CDN archive sha256 mismatch for ${kind} ${platformKey}@${version}: expected ${expectedSha}, got ${actualSha}`);
+    }
+
+    await unpack({ archivePath, destDir: next, version, platformKey });
+    fs.writeFileSync(path.join(next, '.version'), `${version}\n`);
+    writeDirDistManifest(next);
+    if (!validate(next)) {
+      throw new Error(`CDN archive for ${kind} ${platformKey}@${version} failed directory validation; keeping the existing runtime`);
+    }
+
+    if (fs.existsSync(destDir)) fs.renameSync(destDir, previous);
+    try {
+      fs.renameSync(next, destDir);
+    } catch (err) {
+      if (fs.existsSync(previous)) {
+        try {
+          fs.renameSync(previous, destDir);
+        } catch (restoreErr) {
+          keepStaging = true;
+          throw new Error(`Cannot restore previous runtime at ${previous}: ${restoreErr.message}`, { cause: err });
+        }
+      }
+      throw err;
+    }
+    return { url, sha256: expectedSha };
+  } finally {
+    if (!keepStaging) {
+      try { fs.rmSync(staging, { recursive: true, force: true }); } catch { }
+    }
   }
 }

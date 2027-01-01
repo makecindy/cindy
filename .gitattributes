@@ -9,6 +9,10 @@ apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/in
 apps/desktop/resources/system-skills/** -text
 # Published teammate compatibility fixtures retain the exact source bytes for SHA-256 verification.
 apps/desktop/src/main/maker-ipc/__tests__/fixtures/released-teammate-host/*.ts.txt text eol=lf
+apps/desktop/src/main/cindy-brain/__tests__/fixtures/view-baseline-v0.1.135/* -text
+apps/desktop/src/main/cindy-brain/__tests__/fixtures/view-baseline-v0.1.135/card.json text eol=lf
+apps/desktop/src/main/cindy-brain/__tests__/fixtures/view-baseline-v0.1.135/view-state-sdk-v0.1.137.js.txt text eol=lf
+apps/mobile/src/__tests__/fixtures/plugin-page-v0.1.97.json text eol=lf
 # Bundled teammate packages retain the exact source bytes (text and webp alike) for SHA-256 integrity verification;
 # Windows autocrlf checkout would otherwise rewrite them to CRLF and fail every package hash.
 apps/desktop/resources/bot-packages/** -text
@@ -40,6 +44,7 @@ apps/desktop/native/sqlite-vec/**/*.so filter=lfs diff=lfs merge=lfs -text
 # Windows updater 的两个 VC Runtime DLL 很小且必须让 release 构建完全离线可复现，
 # 因此有意直接入 Git（不走 LFS）；来源、版本和 sha256 见同目录 manifest.json。
 apps/desktop/resources/cindy-updater-runtime/*.dll -text
+apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/*.dll -text
 # Pencil 设计稿（加密二进制，体积大且改动频繁）—— 走 Git LFS
 *.pen filter=lfs diff=lfs merge=lfs -text
 # Vendored browser-control-runtime：由 scripts/browser-runtime/sync.mjs 从上游同步生成，非手写源码。
@@ -78,3 +83,6 @@ packages/device-link/src/filePeerRuntimeSource.ts text eol=lf
 packages/device-link/src/directRuntimeSource.ts text eol=lf
 # Desktop CI 分片用的逐文件耗时，由 pnpm update:desktop-test-timings 生成；GitHub diff 默认折叠。
 apps/desktop/src/test/vitest/fileTimings.json linguist-generated=true
+# The model identity engine is a hash-locked copy of the Server package; a Windows autocrlf checkout
+# would rewrite it to CRLF and fail the byte-identity check against upstream.json.
+packages/model-providers/src/modelIdentity/** -text

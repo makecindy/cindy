@@ -3,19 +3,20 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ModelAccessCreditUsage } from '../../shared/modelAccess';
 import { billingApi } from '../features/billing/api';
 import { useAuth } from '../contexts/AuthContext';
+import { isWindowShown, startVisibleInterval } from './useWindowVisible';
 
 const REFRESH_INTERVAL_MS = 60_000;
 
 interface CreditUsageSnapshot {
-  accountId: string;
+  ownerKey: string;
   cachedAt: number;
   usage: ModelAccessCreditUsage;
 }
 
 let cache: CreditUsageSnapshot | null = null;
 
-function readCache(accountId: string | null): CreditUsageSnapshot | null {
-  if (!accountId || cache?.accountId !== accountId) return null;
+function readCache(ownerKey: string | null): CreditUsageSnapshot | null {
+  if (!ownerKey || cache?.ownerKey !== ownerKey) return null;
   return cache;
 }
 
@@ -41,57 +42,77 @@ function isCreditUsage(v: unknown): v is ModelAccessCreditUsage {
 }
 
 export function useModelAccessCreditUsageResult(enabled: boolean) {
-  const { dataOwnerId, mode, user } = useAuth();
+  const { dataOwnerId, dataOwnerGeneration, mode, user } = useAuth();
   const creditEnabled = enabled && mode === 'cloud' && user?.membershipKind === 'personal';
+  const ownerKey = creditEnabled && dataOwnerId ? `${dataOwnerId}:${dataOwnerGeneration}` : null;
   const [snapshot, setSnapshot] = useState<CreditUsageSnapshot | null>(() =>
-    readCache(dataOwnerId),
+    readCache(ownerKey),
   );
 
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
-  const [request, setRequest] = useState<{ accountId: string; loading: boolean } | null>(null);
+  const [request, setRequest] = useState<{ ownerKey: string; loading: boolean } | null>(() => {
+    const cached = readCache(ownerKey);
+    return ownerKey && cached && Date.now() - cached.cachedAt < REFRESH_INTERVAL_MS
+      ? { ownerKey, loading: false }
+      : null;
+  });
   useEffect(() => {
-    if (!creditEnabled || !dataOwnerId) return;
-    const cached = readCache(dataOwnerId);
+    if (!ownerKey) return;
+    const cached = readCache(ownerKey);
     if (cached) setSnapshot(cached);
     let cancelled = false;
 
     const load = () => {
-      setRequest({ accountId: dataOwnerId, loading: true });
+      setRequest({ ownerKey, loading: true });
       void billingApi
         .getCreditUsage()
         .then((res) => {
           if (cancelled) return;
           if (!isCreditUsage(res)) return;
-          cache = { accountId: dataOwnerId, cachedAt: Date.now(), usage: res };
+          cache = { ownerKey, cachedAt: Date.now(), usage: res };
           setSnapshot(cache);
         })
         .catch(() => {
         })
         .finally(() => {
-          if (!cancelled) setRequest({ accountId: dataOwnerId, loading: false });
+          if (!cancelled) setRequest({ ownerKey, loading: false });
         });
     };
 
-    if (revision > 0 || !cached || Date.now() - cached.cachedAt >= REFRESH_INTERVAL_MS) load();
-    else setRequest({ accountId: dataOwnerId, loading: false });
-    const timer = setInterval(load, REFRESH_INTERVAL_MS);
+    const needsInitialLoad = revision > 0 || !cached || Date.now() - cached.cachedAt >= REFRESH_INTERVAL_MS;
+    let stopPolling: () => void;
+    if (revision > 0) {
+      load();
+      stopPolling = startVisibleInterval(load, REFRESH_INTERVAL_MS);
+    } else if (needsInitialLoad) {
+      if (!isWindowShown()) setRequest({ ownerKey, loading: false });
+      stopPolling = startVisibleInterval(load, REFRESH_INTERVAL_MS, { immediate: true });
+    } else {
+      setRequest({ ownerKey, loading: false });
+      stopPolling = startVisibleInterval(load, REFRESH_INTERVAL_MS, { lastRunAt: cached.cachedAt });
+    }
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stopPolling();
     };
-  }, [creditEnabled, dataOwnerId, revision]);
+  }, [ownerKey, revision]);
 
-  const currentSnapshot = readCache(dataOwnerId) ?? snapshot;
+  const currentSnapshot = readCache(ownerKey) ?? snapshot;
   const usage =
-    creditEnabled && dataOwnerId && currentSnapshot?.accountId === dataOwnerId
+    ownerKey && currentSnapshot?.ownerKey === ownerKey
       ? currentSnapshot.usage
       : null;
+  const warmFresh =
+    Boolean(ownerKey && revision === 0 && currentSnapshot?.ownerKey === ownerKey)
+    && Date.now() - currentSnapshot!.cachedAt < REFRESH_INTERVAL_MS;
   return {
     usage,
     refresh,
     loading: Boolean(
-      creditEnabled && dataOwnerId && (request?.accountId !== dataOwnerId || request.loading),
+      ownerKey
+      && !warmFresh
+      && (request?.ownerKey !== ownerKey || request.loading),
     ),
   };
 }

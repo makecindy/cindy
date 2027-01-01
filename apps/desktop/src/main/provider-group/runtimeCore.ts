@@ -7,7 +7,7 @@ import { isMobilePlatform } from '../device-link/controllerPlatform.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog.js';
 import { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINES_PUSH, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import type { ProviderGroupBinding } from './bindings.js';
-import type { ProviderGroupPersistedCooling } from './cooling.js';
+import type { ProviderGroupCoolingRecovery, ProviderGroupPersistedCooling } from './cooling.js';
 import { createProviderGroupDirectory, type ProviderGroupDirectory, type ProviderGroupDirectoryDeps } from './directory.js';
 import { createProviderGroupExternalLoad, type ProviderGroupExternalLoad } from './externalLoad.js';
 import { createProviderGroupRemoteClient, type ProviderGroupRemoteClient } from './remoteClient.js';
@@ -39,6 +39,7 @@ export interface ProviderGroupRuntimePorts {
   readSubscriptionPoolModelAvailability: SubscriptionRuntime['readSubscriptionPoolModelAvailability'];
   getReceivedShares: ReceivedShares['getReceivedShares'];
   providerShareAccessEpoch: ReceivedShares['providerShareAccessEpoch'];
+  receivedShareRemoved(shareId: string): boolean;
   captureCatalogAccess: NonNullable<ProviderGroupDirectoryDeps['captureCatalogAccess']> | null;
   listLocalProviders(): Promise<ProviderView[]>;
   pluginGroups: PluginGroupLocalPorts | null;
@@ -50,7 +51,7 @@ export interface ProviderGroupRuntimePorts {
   readGroup(providerId: string): ProviderGroupConfig | null;
   listBindings(): Record<string, ProviderGroupBinding>;
   readCooling(): ProviderGroupPersistedCooling;
-  writeCooling(value: ProviderGroupPersistedCooling): void;
+  writeCooling(value: ProviderGroupPersistedCooling, recovered?: ProviderGroupCoolingRecovery): void;
   captureShareRecovery?(): (agentDeviceIds: readonly string[]) => Promise<void>;
 }
 
@@ -201,6 +202,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
     };
     const usage = createProviderGroupUsageReader({
       parseSnapshot: providerGroupUsageSnapshot,
+      cacheLocal: true,
       readLocal: async (providerId) => {
         const pooled = await readPoolQuota(providerId);
         return pooled !== undefined ? pooled?.claudeUsage ?? null : claudeUsageReader?.(providerId) ?? null;
@@ -327,6 +329,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         }
         return parseOfferedPluginEngines(reply.result);
       },
+      receivedShareRemoved: (shareId) => ports.receivedShareRemoved(shareId),
       listReceivedShares: (options) => ports.getReceivedShares(options?.retainUnavailable ? { retainUnavailable: true } : undefined),
       isMobilePlatform: (platform) => isMobilePlatform(platform),
       captureCandidateScope: () => {
@@ -352,7 +355,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         return current() ? mergeCodexUsage(account, limits) : null;
       },
       peekCodexUsage: (member) => mergeCodexUsage(codexUsage.peek(member), codexLimits.peek(member)),
-      readShareQuota: (member) => shareQuota.read(member),
+      readShareQuota: shareQuota.read,
       invalidateUsage: (scope) => {
         if (!scope?.preservePending) router.invalidatePreviewSchedules(scope);
         if (!scope?.preservePending) for (const key of poolScheduling.keys())
@@ -381,14 +384,15 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       directory,
       readPoolScheduling: async (member, model, options) => {
         if (!isCurrent() || !hasPool(member.providerId, member.agentDeviceId ?? '') || member.kind === 'share') return null;
-        const route = JSON.stringify(['scheduling-v1', model, options.remote, options.ownComputer === true, options.capability]);
+        const route = JSON.stringify(['scheduling-v1', model, options.remote, options.ownComputer === true, options.capability, options.reservePercent]);
         return readPoolRequest(member.agentDeviceId ?? '', member.providerId, route, async () => {
           if (member.kind === 'local') return ports.readSubscriptionPoolScheduling(member.providerId, model, options);
           if (!member.agentDeviceId) return null;
           if (poolScheduling.get(JSON.stringify([member.agentDeviceId, member.providerId]))?.() !== true) return null;
           const result = await ports.remoteBackgroundInvoke(member.agentDeviceId, 'maker:subscription-pool:quota',
             [member.providerId, model, { scheduling: 1, ownComputer: options.ownComputer === true,
-              ...(options.capability ? { capability: options.capability } : {}) }], {
+              ...(options.capability ? { capability: options.capability } : {}),
+              ...(options.reservePercent ? { reservePercent: options.reservePercent } : {}) }], {
               preSend: () => { if (!isCurrent()) throw new Error('provider group account changed'); },
             });
           if (!isCurrent() || !result.ok) return null;
@@ -429,8 +433,8 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       externalResident: (providerId, memberKey) => externalLoad.idleRelays(providerId, memberKey),
       coolingStore: {
         read: () => ports.readCooling(),
-        write: (value) => {
-          if (ports.ownerKey() === owner) ports.writeCooling(value);
+        write: (value, recovered) => {
+          if (ports.ownerKey() === owner) ports.writeCooling(value, recovered);
         },
       },
       now: () => Date.now(),
@@ -477,8 +481,8 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       }]));
     },
     running: (providerId, memberKey) => runtimeForActiveOwner().router.running(providerId, memberKey),
-    markCooling: (providerId, memberKey, until, model) => runtimeForActiveOwner().router.markCooling(providerId, memberKey, until, model),
-    coolingUntil: (providerId, memberKey, model) => runtimeForActiveOwner().router.coolingUntil(providerId, memberKey, model),
+    markCooling: (...args) => runtimeForActiveOwner().router.markCooling(...args),
+    coolingUntil: (...args) => runtimeForActiveOwner().router.coolingUntil(...args),
     markTried: (sessionId, memberKey) => runtimeForActiveOwner().router.markTried(sessionId, memberKey),
     triedThisTurn: (sessionId) => runtimeForActiveOwner().router.triedThisTurn(sessionId),
     resetTurn: (sessionId) => runtimeForActiveOwner().router.resetTurn(sessionId),

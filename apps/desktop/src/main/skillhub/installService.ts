@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from '@cindy/maker-shared/host-ipc-registry';
 import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { DownloadError, type DownloadOptions, type DownloadResult } from '../downloader/types.js';
 import { isLocalSkillTargetCurrent, type LocalSkillTarget } from './localSkillTarget';
 import {
@@ -404,7 +405,16 @@ function resolveTargetDir(
   return { finalDir };
 }
 
-export async function ensureSymlinkToShared(linkPath: string, target: string): Promise<void> {
+export async function ensureSymlinkToShared(linkPath: string, target: string, check?: () => void): Promise<void> {
+  if (check) {
+    const stat = fs.lstatSync(linkPath, { throwIfNoEntry: false });
+    if (stat && (!stat.isSymbolicLink() || path.resolve(path.dirname(linkPath), fs.readlinkSync(linkPath)) === path.normalize(target))) return;
+    check();
+    if (stat) fs.unlinkSync(linkPath);
+    fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+    fs.symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    return;
+  }
   try {
     const stat = await fs.promises.lstat(linkPath);
     if (stat.isSymbolicLink()) {
@@ -1253,7 +1263,10 @@ async function uninstallLocked(
     )
       throw new Error('Skill source changed; refresh and retry');
     trashAttempted = true;
-    await ports.trashItem!(operationPath);
+    await trackManualTeammateWrite(
+      { paths: [operationPath, resolved] },
+      () => ports.trashItem!(operationPath),
+    );
     cleanup.phase = 'removed';
     writeUninstallCleanup(cleanup);
   } catch (error) {

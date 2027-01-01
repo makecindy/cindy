@@ -23,9 +23,10 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
+export function GhostLibrarySection({ ghostId, enabled }: { ghostId: string; enabled: boolean }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
+  const mutationsUnavailable = window.electronAPI?.hostClientMode === true && !enabled;
   const [open, setOpen] = useState(false);
   const [overview, setOverview] = useState<GhostLibraryOverview | null>(null);
   const [busy, setBusy] = useState<'relocate' | 'delete' | 'reattach' | null>(null);
@@ -193,7 +194,7 @@ export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
                 <button
                   type="button"
                   className={ACTION_BUTTON_CLASS}
-                  disabled={busy !== null}
+                  disabled={busy !== null || mutationsUnavailable}
                   onClick={() => void handleReattachLegacy()}
                 >
                   {busy === 'reattach' ? t('settings.ghosts.library.legacyReattachBusy') : t('settings.ghosts.library.legacyReattach')}
@@ -209,7 +210,7 @@ export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
                       ? overview.customCandidate
                       : t('settings.ghosts.library.locationDefault')}
                   </span>
-                  <button type="button" className={ACTION_BUTTON_CLASS} disabled={busy !== null} onClick={() => void handleChangeLocation()}>
+                  <button type="button" className={ACTION_BUTTON_CLASS} disabled={busy !== null || mutationsUnavailable} onClick={() => void handleChangeLocation()}>
                     {t('settings.ghosts.library.changeLocation')}
                   </button>
                 </div>
@@ -256,11 +257,11 @@ export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
                 </span>
               ) : (
                 drifted ? (
-                  <button type="button" className={ACTION_BUTTON_CLASS} disabled={busy !== null} onClick={() => void handleUnbind()}>
+                  <button type="button" className={ACTION_BUTTON_CLASS} disabled={busy !== null || mutationsUnavailable} onClick={() => void handleUnbind()}>
                     {t('settings.ghosts.library.unbind')}
                   </button>
                 ) : overview.location === 'custom' ? (
-                  <button type="button" className={ACTION_BUTTON_CLASS} disabled={busy !== null} onClick={() => void handleRevertDefault()}>
+                  <button type="button" className={ACTION_BUTTON_CLASS} disabled={busy !== null || mutationsUnavailable} onClick={() => void handleRevertDefault()}>
                     {t('settings.ghosts.library.revertDefault')}
                   </button>
                 ) : null
@@ -268,7 +269,7 @@ export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
               <button
                 type="button"
                 className={`ml-auto ${DANGER_BUTTON_CLASS}`}
-                disabled={busy !== null}
+                disabled={busy !== null || mutationsUnavailable}
                 onClick={() => void handleDelete()}
               >
                 {busy === 'delete' ? t('settings.ghosts.library.deleteBusy') : t('settings.ghosts.library.deleteData')}

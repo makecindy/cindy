@@ -1,17 +1,22 @@
+import { useMemo, useState, type ReactNode } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-
-import type { ReactNode } from 'react';
 
 import { LocalModelCatalogNotice } from '@/components/new-chat/LocalModelCatalogNotice';
 import { ModelSettingsSourceContext } from '@/components/settings/modelSettingsSource';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
 import { ProvidersPageSourceProvider } from '@/components/settings/providersPageSource';
 import { ProviderSetupSourceContext } from '@/components/settings/providerSetupSource';
-import { SettingsPageHeader } from '@/components/ui/settings-rows';
+import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
+import { SettingsBlock, SettingsCard, SettingsPageHeader, SettingsSection } from '@/components/ui/settings-rows';
+import { Spinner } from '@/components/ui/spinner';
+import { ModelGroupsTargetContext } from '@/features/model-groups/modelGroupsTarget';
 import { ProviderShareSourceContext } from '@/features/provider-share/providerShareSource';
 import { CloudProviderAuthorization } from './CloudProviderAuthorization';
 import { useCloudProviderCatalog } from './cloudProviderCatalog';
 import { useCloudProviderSetup } from './cloudProviderSetup';
+import { remoteModelGroupsTarget, useRemoteModelGroupsStore } from './remoteModelGroupsTarget';
 import {
   RemoteProvidersDataProvider,
   remoteProvidersPageReadable,
@@ -54,7 +59,7 @@ export function RemoteProvidersPage(props: Props) {
       </RemoteProvidersFrame>
     );
   if (catalog.status !== 'ready') return <RemoteProvidersFrame />;
-  return <RemoteProvidersContent {...props} catalog={catalog} />;
+  return <RemoteProvidersContent key={props.deviceId} {...props} catalog={catalog} />;
 }
 
 function RemoteProvidersFrame({ children }: { children?: ReactNode }) {
@@ -85,6 +90,37 @@ function RemoteProvidersContent({
     send: catalog.send,
     auth,
   });
+  const [routing, setRouting] = useState(false);
+  const { store: modelGroups, supported: smartRouting, status: routingStatus } = useRemoteModelGroupsStore({
+    deviceId: props.deviceId,
+    online: props.online,
+    active: props.active,
+    refresh: props.refresh,
+  });
+  const modelGroupsTarget = useMemo(() => remoteModelGroupsTarget(props.deviceId, modelGroups), [props.deviceId, modelGroups]);
+  const routingFallback = routingStatus === 'ready' || routingStatus === 'unsupported' ? undefined : (
+    <SettingsSection variant="page" title={t('modelGroups.title')} description={t('modelGroups.description')} testId="model-groups-settings">
+      {routingStatus === 'loading' ? (
+        <SettingsCard>
+          <SettingsBlock role="status" className="flex items-center justify-center gap-2 py-8 text-13 text-[var(--text-secondary)]">
+            <Spinner size={14} />
+            <span>{t('ccAgent.common.loading')}</span>
+          </SettingsBlock>
+        </SettingsCard>
+      ) : (
+        <ErrorNotice
+          role="alert"
+          message={t('bots.remoteSettings.loadFailed')}
+          actions={
+            <Button size="sm" compact type="button" onClick={() => void modelGroups.load()}>
+              <RefreshCw size={12} />
+              {t('commonUi.retry')}
+            </Button>
+          }
+        />
+      )}
+    </SettingsSection>
+  );
   const { source, data, modelSettings, shareSource } = useRemoteProvidersPageSource({
     deviceId: props.deviceId,
     deviceName: props.name,
@@ -93,6 +129,8 @@ function RemoteProvidersContent({
     catalog,
     auth,
     setup,
+    modelGroups,
+    smartRouting,
   });
   return (
     <RemoteProvidersDataProvider data={data}>
@@ -107,7 +145,9 @@ function RemoteProvidersContent({
                 inert={!props.online || undefined}
                 style={props.online ? undefined : { opacity: 0.5 }}
               >
-                <ProvidersSection />
+                <ModelGroupsTargetContext.Provider value={modelGroupsTarget}>
+                  <ProvidersSection routing={routing && smartRouting} onRoutingChange={setRouting} routingFallback={routingFallback} />
+                </ModelGroupsTargetContext.Provider>
               </section>
             </ProvidersPageSourceProvider>
           </ProviderSetupSourceContext.Provider>

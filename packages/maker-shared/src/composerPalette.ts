@@ -1,4 +1,5 @@
 import { stripTrailingPathSeparators } from './pathText.js';
+import { normalizeSearchText } from './searchText.js';
 
 export type ComposerTrigger =
   | { kind: 'none' }
@@ -66,14 +67,14 @@ export function composerSlashInvocationName(command: ComposerSlashCommand): stri
 export function filterSlashCommands(
   commands: readonly ComposerSlashCommand[],
   query: string,
-  limit = 8,
+  limit: number | 'all' = 8,
 ): ComposerSlashCommand[] {
   const q = query.trim().toLowerCase();
   const filtered = q
     ? commands.filter((command) => command.name.toLowerCase().startsWith(q)
       || composerSlashInvocationName(command).toLowerCase().startsWith(q))
     : [...commands];
-  return filtered.slice(0, Math.max(0, limit));
+  return limit === 'all' ? filtered : filtered.slice(0, Math.max(0, limit));
 }
 
 export function filterAtResources(
@@ -81,7 +82,7 @@ export function filterAtResources(
   query: string,
   limit = 8,
 ): ComposerAtResourceItem[] {
-  const q = query.trim().toLowerCase();
+  const q = normalizeSearchText(query.trim());
   const scored: Array<{ item: ComposerAtResourceItem; score: number }> = [];
   for (const item of items) {
     const score = scoreAtResource(item, q);
@@ -237,8 +238,16 @@ function commandNameCompare(a: ComposerSlashCommand, b: ComposerSlashCommand): n
 
 function scoreAtResource(item: ComposerAtResourceItem, query: string): number {
   if (!query) return item.type === 'agent' ? 10 : 1;
-  const name = item.name.toLowerCase();
-  const relPath = item.relPath.toLowerCase();
+  const name = normalizeSearchText(item.name);
+  const relPath = normalizeSearchText(item.relPath);
+  const score = scoreResourceText(name, relPath, query);
+  const storedPath = item.relPath.toLowerCase();
+  return storedPath === relPath
+    ? score
+    : Math.max(score, scoreResourceText(item.name.toLowerCase(), storedPath, query));
+}
+
+function scoreResourceText(name: string, relPath: string, query: string): number {
   if (name.startsWith(query)) return 1000 - name.length;
   if (name.includes(query)) return 500 - name.length;
   if (fuzzyInOrder(name, query)) return 100 - name.length;

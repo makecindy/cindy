@@ -34,6 +34,8 @@ export class DeviceLinkOwnershipArbiter {
   private readonly opts: OwnershipArbiterOptions;
   private timer: ReturnType<typeof setInterval> | null = null;
   private owner = false;
+  private grant?: { lock: OwnershipLock; pending: Set<Promise<unknown>> };
+  private retirement?: Promise<void>;
   private stopped = false;
   private standby = false;
 
@@ -51,7 +53,7 @@ export class DeviceLinkOwnershipArbiter {
   }
 
   start(): void {
-    if (this.timer) return;
+    if (this.timer || this.retirement) return;
     this.stopped = false;
     this.timer = setInterval(() => {
       this.tick();
@@ -60,7 +62,44 @@ export class DeviceLinkOwnershipArbiter {
     this.tick();
   }
 
+  captureForRetirement() {
+    const grant = this.grant;
+    if (!grant || !this.owner || this.stopped || !grant.lock.isHeld()) throw new Error('Device Link writer unavailable');
+    let retiring = false;
+    let released = false;
+    const held = () => this.grant === grant && (!this.retirement || retiring) && grant.lock.isHeld();
+    const assertHeld = () => {
+      if (!held() || this.safeGetLock() !== grant.lock) throw new Error('Device Link writer replaced');
+    };
+    return {
+      pending: grant.pending, holdsWriter: held,
+      retire: (drain: (check: () => void) => Promise<() => void>) => {
+        assertHeld();
+        if (this.retirement || !this.owner || this.stopped) throw new Error('Device Link already retiring');
+        retiring = true;
+        this.stopped = true;
+        this.owner = false;
+        if (this.timer) clearInterval(this.timer);
+        this.timer = null;
+        this.retirement = Promise.resolve().then(async () => {
+          const confirm = await drain(assertHeld);
+          confirm();
+          assertHeld();
+          grant.lock.release();
+          if (grant.lock.isHeld()) throw new Error('Device Link writer not released');
+          released = true;
+          this.grant = undefined;
+        });
+        return this.retirement;
+      },
+      assertReleased: () => {
+        if (!released || this.grant || grant.lock.isHeld()) throw new Error('Device Link retirement incomplete');
+      },
+    };
+  }
+
   stop(): Promise<void> {
+    if (this.retirement) return this.retirement;
     this.stopped = true;
     if (this.timer) {
       clearInterval(this.timer);
@@ -92,6 +131,7 @@ export class DeviceLinkOwnershipArbiter {
       return;
     }
     if (acquired) {
+      this.grant = { lock, pending: new Set() };
       this.promote();
       return;
     }
@@ -119,6 +159,7 @@ export class DeviceLinkOwnershipArbiter {
   }
 
   private demote(reason: string): void {
+    this.grant = undefined;
     this.owner = false;
     this.setStandby(reason !== 'stopped' && reason !== 'lock-unavailable');
     log.info(`no longer device-link owner (${reason})`);

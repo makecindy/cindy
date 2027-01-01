@@ -171,8 +171,13 @@ function memoryStore(initial: Partial<SlackHookConfigState>) {
   let state = { workspaces: {}, ...initial } as SlackHookConfigState;
   const store = {
     get: () => state,
-    applyProjectWorkspaces: (next: { workspaces: Record<string, string>; retired: Record<string, string> }) => {
-      state = { ...state, workspaces: next.workspaces, retiredWorkspaces: next.retired };
+    applyProjectWorkspaces: (next: {
+      workspaces: Record<string, string>; retired: Record<string, string>; removed?: Record<string, string>;
+    }) => {
+      state = {
+        ...state, workspaces: next.workspaces, retiredWorkspaces: next.retired,
+        ...(next.removed ? { removedProjects: next.removed } : {}),
+      };
       return state;
     },
     markProjectCatalogMigrated: () => {
@@ -184,13 +189,46 @@ function memoryStore(initial: Partial<SlackHookConfigState>) {
 }
 
 describe('createProjectWorkspaceSync', () => {
+  it('写租约失效时返回原错误，并继续处理队列中的后续同步', async () => {
+    const mem = memoryStore({ projectCatalogMigrated: true });
+    const reading = Promise.withResolvers<void>();
+    const catalogReady = Promise.withResolvers<ProjectCatalogSnapshot>();
+    const admissionLost = new Error('Writer admission lost');
+    const onSynced = vi.fn();
+    const warn = vi.fn();
+    let admitted = true;
+    const sync = createProjectWorkspaceSync({
+      getStore: () => mem.store,
+      loadCatalog: async () => {
+        reading.resolve();
+        return catalogReady.promise;
+      },
+      registerDirectory: async () => {},
+      onSynced,
+      log: { warn },
+    });
+    const first = sync.run(() => { if (!admitted) throw admissionLost; });
+    const failure = expect(first).rejects.toBe(admissionLost);
+    await reading.promise;
+    admitted = false;
+    catalogReady.resolve({ projects: [{ path: '/code/cindy', name: 'cindy' }], isCurrent: () => true, isRemoved: () => false, isRegistered: () => false });
+    await failure;
+    expect(mem.state().workspaces).toEqual({});
+    expect(onSynced).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+
+    await sync.run();
+    expect(mem.state().workspaces).toEqual({ cindy: '/code/cindy' });
+    expect(onSynced).toHaveBeenCalledOnce();
+  });
+
   it('升级后第一次: 把手动配置过的目录登记成项目, 之后只按项目列表整理', async () => {
     const mem = memoryStore({ workspaces: { xdmaker: '/code/cindy' } });
     const registered: string[] = [];
     const catalog: ProjectCatalogSnapshot = {
       projects: [],
       isCurrent: () => true,
-      isRemoved: () => false,
+      isRemoved: () => false, isRegistered: () => false,
     };
     const onSynced = vi.fn();
     const sync = createProjectWorkspaceSync({
@@ -233,7 +271,7 @@ describe('createProjectWorkspaceSync', () => {
           { path: '/work/app', name: 'app' },
         ],
         isCurrent: () => true,
-        isRemoved: () => false,
+        isRemoved: () => false, isRegistered: () => false,
       }),
       registerDirectory: async () => {},
       onSynced,
@@ -248,7 +286,7 @@ describe('createProjectWorkspaceSync', () => {
 
   it('升级迁移有目录没登记上: 原清单不动、不记成已迁移, 下次整理重试', async () => {
     const mem = memoryStore({ workspaces: { xdmaker: '/code/cindy' } });
-    const catalog: ProjectCatalogSnapshot = { projects: [], isCurrent: () => true, isRemoved: () => false };
+    const catalog: ProjectCatalogSnapshot = { projects: [], isCurrent: () => true, isRemoved: () => false, isRegistered: () => false };
     let attempts = 0;
     const onSynced = vi.fn();
     const sync = createProjectWorkspaceSync({
@@ -281,7 +319,7 @@ describe('createProjectWorkspaceSync', () => {
     const registered: string[] = [];
     const sync = createProjectWorkspaceSync({
       getStore: () => mem.store,
-      loadCatalog: async () => ({ projects: [], isCurrent: () => current, isRemoved: () => false }),
+      loadCatalog: async () => ({ projects: [], isCurrent: () => current, isRemoved: () => false, isRegistered: () => false }),
       registerDirectory: async (directory) => {
         registered.push(directory);
         current = false;
@@ -308,11 +346,125 @@ describe('createProjectWorkspaceSync', () => {
     });
 
     await sync.run();
-    snapshot = { projects: [], isCurrent: () => false, isRemoved: () => false };
+    snapshot = { projects: [], isCurrent: () => false, isRemoved: () => false, isRegistered: () => false };
     await sync.run();
 
     expect(mem.state().workspaces).toEqual({ cindy: '/code/cindy' });
     expect(mem.state().projectCatalogMigrated).toBeUndefined();
     expect(onSynced).not.toHaveBeenCalled();
+  });
+
+  function removalFixture(initial: Partial<SlackHookConfigState>, projects: ProjectCatalogSnapshot['projects']) {
+    const mem = memoryStore({ projectCatalogMigrated: true, ...initial });
+    const catalog = { projects, hidden: new Set<string>() };
+    const onSynced = vi.fn();
+    const sync = createProjectWorkspaceSync({
+      getStore: () => mem.store,
+      loadCatalog: async () => ({
+        projects: catalog.projects.filter((project) => !catalog.hidden.has(project.path)),
+        isCurrent: () => true,
+        isRemoved: (directory) => catalog.hidden.has(directory),
+        isRegistered: (directory) => catalog.projects.some((project) => project.path === directory),
+      }),
+      registerDirectory: async () => {},
+      onSynced,
+      log: { warn: () => {} },
+    });
+    const released = () => onSynced.mock.calls.flatMap(([result]) => result.releasedNames as string[]);
+    return { mem, sync, catalog, onSynced, released };
+  }
+
+  it('从 IM 移除后再整理也不回来, 名称与配置留给原项目, 加回时沿用原名', async () => {
+    const buddy = '/profile/bots/bot_1/workspace';
+    const f = removalFixture({ workspaces: { 'app 2': '/b/x/app', docs: '/docs', 'Buddy A': buddy } }, [
+      { path: '/b/x/app', name: 'app' },
+      { path: '/docs', name: 'docs' },
+      { path: buddy, name: 'Buddy A' },
+    ]);
+    await f.sync.setProjectRemoved('/b/x/app', true);
+    await f.sync.setProjectRemoved(buddy, true);
+    expect(f.mem.state().workspaces).toEqual({ docs: '/docs' });
+    expect(f.mem.state().removedProjects).toEqual({ 'app 2': '/b/x/app', 'Buddy A': buddy });
+    expect(f.onSynced).toHaveBeenLastCalledWith({ changed: true, mappingChanged: true, releasedNames: [] });
+
+    f.catalog.projects = [...f.catalog.projects, { path: '/other', name: 'Buddy A' }];
+    await f.sync.run();
+    expect(f.mem.state().workspaces['Buddy A']).toBeUndefined();
+    expect(Object.values(f.mem.state().workspaces).sort()).toEqual(['/docs', '/other']);
+
+    await f.sync.setProjectRemoved('/b/x/app', false);
+    await f.sync.setProjectRemoved(buddy, false);
+    expect(f.mem.state().workspaces).toMatchObject({ 'app 2': '/b/x/app', 'Buddy A': buddy });
+    expect(f.mem.state().removedProjects).toEqual({});
+    expect(f.released()).toEqual([]);
+  });
+
+  it('移除期间改了名: 加回时用新名称, 旧名称记成改名以便配置跟过去', async () => {
+    const f = removalFixture({ workspaces: { cindy: '/code/cindy' } }, [{ path: '/code/cindy', name: 'cindy' }]);
+    await f.sync.setProjectRemoved('/code/cindy', true);
+    f.catalog.projects = [{ path: '/code/cindy', name: '主仓库' }];
+    await f.sync.setProjectRemoved('/code/cindy', false);
+    expect(f.mem.state()).toMatchObject({
+      workspaces: { 主仓库: '/code/cindy' }, retiredWorkspaces: { cindy: '/code/cindy' }, removedProjects: {},
+    });
+    expect(f.released()).toEqual([]);
+  });
+
+  it('侧栏隐藏后再显示仍保持移除; 目录不再登记时才忘掉它并清配置', async () => {
+    const f = removalFixture({ workspaces: { app: '/app' } }, [{ path: '/app', name: 'app' }]);
+    await f.sync.setProjectRemoved('/app', true);
+    f.catalog.hidden.add('/app');
+    await f.sync.run();
+    f.catalog.hidden.clear();
+    await f.sync.run();
+    expect(f.mem.state()).toMatchObject({ workspaces: {}, removedProjects: { app: '/app' } });
+
+    f.catalog.hidden.add('/app');
+    f.catalog.projects = [];
+    await f.sync.run();
+    expect(f.mem.state().removedProjects).toEqual({});
+    expect(f.released()).toEqual(['app']);
+  });
+
+  it('同一目录有多个旧别名: 先并成一个名称并搬走配置, 再移除', async () => {
+    const f = removalFixture({ workspaces: { first: '/app', restricted: '/app' } }, [{ path: '/app', name: 'app' }]);
+    const retired: unknown[] = [];
+    f.onSynced.mockImplementation(() => { retired.push(f.mem.state().retiredWorkspaces); });
+    await f.sync.setProjectRemoved('/app', true);
+    expect(retired[0]).toEqual({ first: '/app', restricted: '/app' });
+    expect(f.onSynced.mock.calls[0]![0].releasedNames).toEqual([]);
+    expect(f.mem.state()).toMatchObject({ workspaces: {}, removedProjects: { app: '/app' } });
+  });
+
+  it('排队期间换了账号: 移除报错, 新账号里同一个目录不受影响', async () => {
+    const f = removalFixture({ workspaces: { app: '/app' } }, [{ path: '/app', name: 'app' }]);
+    let owner = 'a';
+    const pending = f.sync.setProjectRemoved('/app', true, () => { if (owner !== 'a') throw new Error('owner changed'); });
+    owner = 'b';
+    await expect(pending).rejects.toThrow('owner changed');
+    expect(f.mem.state().workspaces).toEqual({ app: '/app' });
+  });
+
+  it('移除途中项目被侧栏隐藏: 报错而不是假装已移除; 已移除的再移除一次仍算成功', async () => {
+    const f = removalFixture({ workspaces: { app: '/app', docs: '/docs' } }, [
+      { path: '/app', name: 'app' }, { path: '/docs', name: 'docs' },
+    ]);
+    f.catalog.hidden.add('/app');
+    await expect(f.sync.setProjectRemoved('/app', true)).rejects.toThrow('no longer available');
+    expect(f.mem.state().removedProjects ?? {}).toEqual({});
+
+    await f.sync.setProjectRemoved('/docs', true);
+    await f.sync.setProjectRemoved('/docs', true);
+    expect(f.mem.state().removedProjects).toEqual({ docs: '/docs' });
+  });
+
+  it('项目列表没就绪时移除报错, 不假装成功', async () => {
+    const mem = memoryStore({ projectCatalogMigrated: true, workspaces: { app: '/app' } });
+    const sync = createProjectWorkspaceSync({
+      getStore: () => mem.store, loadCatalog: async () => null, registerDirectory: async () => {}, onSynced: vi.fn(),
+      log: { warn: () => {} },
+    });
+    await expect(sync.setProjectRemoved('/app', true)).rejects.toThrow('not ready');
+    expect(mem.state().workspaces).toEqual({ app: '/app' });
   });
 });

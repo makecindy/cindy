@@ -1,3 +1,4 @@
+import { useAskRepositoryTrust } from '@/hooks/useAskRepositoryTrust';
 import { ErrorNotice } from '@/components/ui/error-notice';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -24,7 +25,7 @@ import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import { isPluginTaskPermissionMode, PLUGIN_TASK_PERMISSION_MODES } from '../../shared/pluginTasks.js';
 
-const TASK_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const TASK_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 
 interface TaskConfig {
   agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
@@ -227,9 +228,11 @@ export function PluginTaskPrefs({
     ? t('settings.ghosts.detail.errandPrefs.followAuxiliary', { model: auxiliaryModelLabel })
     : t('settings.ghosts.detail.errandPrefs.followAuxiliaryUnset');
 
+  const askTrust = useAskRepositoryTrust();
   const pickWorkingDir = async (): Promise<void> => {
     const result = await window.electronAPI.showOpenDirectoryDialog();
     if (!result.canceled && result.path) {
+      if (!(await askTrust(result.path))) return;
       await save({ ...config, workingDir: result.path });
     }
   };

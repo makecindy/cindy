@@ -19,6 +19,7 @@ export async function screenScheduleRun(
 ): Promise<FireResult | null> {
   const target = schedule.preRunPlugin;
   if (!target || ctx.resumeSessionId || isRoutineBackingSchedule(schedule)) return null;
+  const startedAt = Date.now();
   const gate = await screen('will-schedule-run', {
     scheduleId: schedule.id,
     runId: ctx.runId,
@@ -29,6 +30,7 @@ export async function screenScheduleRun(
     firedAt: ctx.firedAt,
   }, target);
   if (ctx.signal.aborted) throw new DOMException('aborted', 'AbortError');
+  const durationMs = Math.max(0, Date.now() - startedAt);
   if (gate.action === 'allow' || gate.action === 'route') return null;
   if (!gate.failure && onApplied) {
     try {
@@ -39,7 +41,45 @@ export async function screenScheduleRun(
   const who = gate.failure
     ? `Plugin "${gate.ghostName}" was unavailable or did not answer; handled by this task's failure setting`
     : gate.reason ? `Stopped by plugin "${gate.ghostName}": ${gate.reason}` : `Stopped by plugin "${gate.ghostName}"`;
-  if (gate.action === 'skip') return { sessionId: '', skipped: true, resultText: who };
+  if (gate.action === 'skip') {
+    if (!gate.failure) {
+      await ctx.onPreRunHookCompleted?.({
+        status: 'skipped',
+        decision: 'skip',
+        exitCode: null,
+        durationMs,
+        checkSucceeded: true,
+        checkSource: 'plugin',
+        stdout: who,
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+      });
+      return {
+        sessionId: '',
+        skipped: true,
+        resultText: who,
+        preRunCheckSucceeded: true,
+      };
+    }
+    return { sessionId: '', skipped: true, resultText: who };
+  }
+  await ctx.onPreRunHookCompleted?.({
+    status: 'failed',
+    decision: 'block',
+    checkSource: 'plugin',
+    exitCode: null,
+    durationMs,
+    stdout: '',
+    stderr: '',
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut: false,
+    aborted: false,
+    error: who,
+  });
   await notifyStopped(who);
   throw new Error(who);
 }

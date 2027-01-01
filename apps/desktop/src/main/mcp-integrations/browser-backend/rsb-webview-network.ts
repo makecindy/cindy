@@ -102,6 +102,25 @@ function urlMatches(pattern: string, url: string): boolean {
   return new RegExp(`^${escaped}$`, 'i').test(url);
 }
 
+function evictOneResponse(state: MonitorState): boolean {
+  let finishedCandidate: string | undefined;
+  let oldestKey: string | undefined;
+  for (const [id, entry] of state.responses) {
+    if (oldestKey === undefined) oldestKey = id;
+    if (!entry.finished && !state.inFlight.has(id)) {
+      state.responses.delete(id);
+      return true;
+    }
+    if (finishedCandidate === undefined && entry.finished) {
+      finishedCandidate = id;
+    }
+  }
+  const victim = finishedCandidate ?? oldestKey;
+  if (victim === undefined) return false;
+  state.responses.delete(victim);
+  return true;
+}
+
 function debuggerFor(wc: WebContents): ElectronDebugger {
   const candidate = (wc as unknown as { debugger?: ElectronDebugger }).debugger;
   if (!candidate) throw new Error('webContents debugger is unavailable');
@@ -132,6 +151,9 @@ export class RsbWebviewNetwork {
       maxPostDataSize: 256 * 1024,
     });
     this.assertActive(wc, state);
+    if (!state.debugger.isAttached()) {
+      throw new Error('network monitor detached');
+    }
     state.enabled = true;
   }
 
@@ -168,14 +190,14 @@ export class RsbWebviewNetwork {
     await this.observe(wc);
     const state = this.states.get(wc);
     if (!state) throw new Error('network monitor unavailable');
-    this.assertActive(wc, state);
+    this.assertObserving(wc, state);
     const timeoutMs = boundedPositive(options.timeoutMs, DEFAULT_BODY_WAIT_MS, MAX_BODY_WAIT_MS);
     const maxChars = boundedPositive(options.maxChars, DEFAULT_BODY_CHARS, MAX_BODY_CHARS);
     const deadline = Date.now() + timeoutMs;
     const existingResponseIds = new Set(state.responses.keys());
 
     for (;;) {
-      this.assertActive(wc, state);
+      this.assertObserving(wc, state);
       const response = [...state.responses.values()]
         .reverse()
         .find((entry) => (
@@ -184,11 +206,11 @@ export class RsbWebviewNetwork {
           && urlMatches(pattern, entry.url)
         ));
       if (response) {
-        this.assertActive(wc, state);
+        this.assertObserving(wc, state);
         const raw = await state.debugger.sendCommand('Network.getResponseBody', {
           requestId: response.requestId,
         }) as { body?: unknown; base64Encoded?: unknown };
-        this.assertActive(wc, state);
+        this.assertObserving(wc, state);
         const encoded = text(raw.body);
         const body = raw.base64Encoded === true
           ? Buffer.from(encoded, 'base64').toString('utf8')
@@ -205,7 +227,7 @@ export class RsbWebviewNetwork {
         throw new Error(`response not found for URL pattern: ${pattern}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
-      this.assertActive(wc, state);
+      this.assertObserving(wc, state);
     }
   }
 
@@ -216,17 +238,17 @@ export class RsbWebviewNetwork {
     await this.observe(wc);
     const state = this.states.get(wc);
     if (!state) throw new Error('network monitor unavailable');
-    this.assertActive(wc, state);
+    this.assertObserving(wc, state);
     const timeoutMs = boundedPositive(options.timeoutMs, DEFAULT_BODY_WAIT_MS, MAX_BODY_WAIT_MS);
     const idleMs = boundedPositive(options.idleMs, DEFAULT_IDLE_WINDOW_MS, MAX_BODY_WAIT_MS);
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      this.assertActive(wc, state);
+      this.assertObserving(wc, state);
       const now = Date.now();
       if (state.inFlight.size === 0 && now - state.lastActivityAt >= idleMs) return;
       if (now >= deadline) throw new Error('network did not become idle before timeout');
       await new Promise((resolve) => setTimeout(resolve, 50));
-      this.assertActive(wc, state);
+      this.assertObserving(wc, state);
     }
   }
 
@@ -271,6 +293,7 @@ export class RsbWebviewNetwork {
     state.detachHandler = () => {
       state.enabled = false;
       state.ownedAttachment = false;
+      state.inFlight.clear();
     };
     state.destroyedHandler = () => this.release(wc);
     electronDebugger.on('message', state.messageHandler);
@@ -284,6 +307,13 @@ export class RsbWebviewNetwork {
   private assertActive(wc: WebContents, state: MonitorState): void {
     if (this.disposed || this.states.get(wc) !== state) {
       throw new Error('network monitor is disposed');
+    }
+  }
+
+  private assertObserving(wc: WebContents, state: MonitorState): void {
+    this.assertActive(wc, state);
+    if (!state.enabled || !state.debugger.isAttached()) {
+      throw new Error('network monitor detached');
     }
   }
 
@@ -312,8 +342,12 @@ export class RsbWebviewNetwork {
       if (state.requests.length > MAX_REQUESTS) {
         const removed = state.requests.splice(0, state.requests.length - MAX_REQUESTS);
         for (const item of removed) {
-          state.byRequestId.delete(item.id);
-          state.responses.delete(item.id);
+          if (state.byRequestId.get(item.id) === item) {
+            state.byRequestId.delete(item.id);
+            if (!state.inFlight.has(item.id)) {
+              state.responses.delete(item.id);
+            }
+          }
         }
       }
       return;
@@ -328,6 +362,7 @@ export class RsbWebviewNetwork {
         request.status = status;
         request.ok = status !== undefined ? status >= 200 && status < 400 : undefined;
       }
+      state.responses.delete(requestId);
       state.responses.set(requestId, {
         requestId,
         url: safeUrl(text(response.url) || request?.url || ''),
@@ -335,12 +370,19 @@ export class RsbWebviewNetwork {
         headers: safeHeaders(response.headers),
         finished: false,
       });
+      while (state.responses.size > MAX_REQUESTS) {
+        if (!evictOneResponse(state)) break;
+      }
       state.lastActivityAt = Date.now();
       return;
     }
     if (method === 'Network.loadingFinished') {
       const response = state.responses.get(requestId);
-      if (response) response.finished = true;
+      if (response) {
+        response.finished = true;
+        state.responses.delete(requestId);
+        state.responses.set(requestId, response);
+      }
       state.inFlight.delete(requestId);
       state.lastActivityAt = Date.now();
       return;
@@ -351,6 +393,7 @@ export class RsbWebviewNetwork {
         request.ok = false;
         request.failureText = text(params.errorText) || 'request failed';
       }
+      state.responses.delete(requestId);
       state.inFlight.delete(requestId);
       state.lastActivityAt = Date.now();
     }

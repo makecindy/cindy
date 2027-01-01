@@ -21,7 +21,7 @@ function createHarness(
   let visibility: DocumentVisibilityState = initialVisibility;
   const listeners = new Set<() => void>();
   const attrs = new Map<string, string>();
-  const windowHiddenListeners = new Set<(hidden: boolean) => void>();
+  const windowHiddenListeners = new Set<(hidden: boolean, physical?: boolean) => void>();
 
   const target: HiddenAnimationGateTarget = {
     document: {
@@ -47,7 +47,7 @@ function createHarness(
     window: opts.withElectronAPI
       ? {
           electronAPI: {
-            onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+            onWindowHiddenChange: (cb: (hidden: boolean, physical?: boolean) => void) => {
               windowHiddenListeners.add(cb);
               return () => windowHiddenListeners.delete(cb);
             },
@@ -65,13 +65,29 @@ function createHarness(
       visibility = next;
       for (const cb of [...listeners]) cb();
     },
-    emitWindowHidden(hidden: boolean) {
-      for (const cb of [...windowHiddenListeners]) cb(hidden);
+    emitWindowHidden(hidden: boolean, physical?: boolean) {
+      for (const cb of [...windowHiddenListeners]) cb(hidden, physical);
     },
   };
 }
 
 describe('installHiddenAnimationGate', () => {
+  it('离开遮罩冻结绘制，窗口实际最小化时才切换静音信号', () => {
+    const h = createHarness();
+    const dispose = installHiddenAnimationGate(h.target);
+    h.emitWindowHidden(true, false);
+    expect(h.isFrozen()).toBe(true);
+    expect(h.target.window.__cindyWindowHidden).toBe(false);
+    h.emitWindowHidden(true, true);
+    expect(h.target.window.__cindyWindowHidden).toBe(true);
+    h.emitWindowHidden(true, false);
+    expect(h.isFrozen()).toBe(true);
+    expect(h.target.window.__cindyWindowHidden).toBe(false);
+    h.emitWindowHidden(false);
+    expect(h.isFrozen()).toBe(false);
+    dispose();
+  });
+
   it('页面隐藏时打上冻结标记，恢复可见时摘掉', () => {
     const h = createHarness('visible');
     installHiddenAnimationGate(h.target);
@@ -165,6 +181,70 @@ describe('installHiddenAnimationGate', () => {
     h.setVisibility('hidden');
     expect(getAnimCalls).toBe(2);
   });
+
+  it('dispose 清理共享暂停集合且幂等，旧 disposer 不干扰重新安装的闸门', () => {
+    const h = createHarness('visible');
+    const firstDispose = installHiddenAnimationGate(h.target);
+    const secondDispose = installHiddenAnimationGate(h.target);
+
+    h.setVisibility('hidden');
+    expect(h.isFrozen()).toBe(true);
+
+    firstDispose();
+    expect(h.isFrozen()).toBe(true);
+    expect(h.listenerCount()).toBe(1);
+
+    secondDispose();
+    expect(h.isFrozen()).toBe(false);
+    expect(h.target.window.__xdtHiddenAnimationGatePausedAnims).toBeUndefined();
+  });
+
+  it('隐藏期间使用 WeakSet 登记暂停动画，恢复可见后重置跟踪不误恢复曾卸载动画', () => {
+    let attached = true;
+    const frameLoop = {
+      playState: 'running',
+      effect: { getTiming: () => ({ iterations: Infinity }) },
+      pause() {
+        this.playState = 'paused';
+      },
+      play() {
+        this.playState = 'running';
+      },
+    };
+    const hostLoop = {
+      playState: 'running',
+      effect: { getTiming: () => ({ iterations: Infinity }) },
+      pause() {
+        this.playState = 'paused';
+      },
+      play() {
+        this.playState = 'running';
+      },
+    };
+    const h = createHarness('visible');
+    h.target.document.getAnimations = () => (attached ? [hostLoop] : []);
+    h.target.document.querySelectorAll = () =>
+      (attached ? [{ contentDocument: { getAnimations: () => [frameLoop] } }] : []) as unknown as ArrayLike<{
+        contentDocument?: { getAnimations?: () => ArrayLike<GateAnimation> } | null;
+      }>;
+
+    const dispose = installHiddenAnimationGate(h.target);
+    expect(h.target.window.__xdtHiddenAnimationGatePausedAnims).toBeInstanceOf(WeakSet);
+
+    h.setVisibility('hidden');
+    expect(frameLoop.playState).toBe('paused');
+    expect(hostLoop.playState).toBe('paused');
+
+    attached = false;
+    h.setVisibility('visible');
+
+    attached = true;
+    h.setVisibility('hidden');
+    h.setVisibility('visible');
+    expect(frameLoop.playState).toBe('paused');
+    expect(hostLoop.playState).toBe('paused');
+    dispose();
+  });
 });
 
 describe('同源子文档（Ghost 卡片 iframe）动画同步', () => {
@@ -235,6 +315,13 @@ describe('同源子文档（Ghost 卡片 iframe）动画同步', () => {
     expect(() => syncFrameAnimations(doc, true, new Set())).not.toThrow();
   });
 
+  it('宿主 document 缺少 querySelectorAll 时，恢复可见仍清空传入的 paused 集合', () => {
+    const doc = {} as unknown as HiddenAnimationGateTarget['document'];
+    const paused = new Set<GateAnimation>([makeAnim(Infinity, 'paused') as unknown as GateAnimation]);
+    syncFrameAnimations(doc, false, paused);
+    expect(paused.size).toBe(0);
+  });
+
   it('isLoopingAnimation 只认 iterations === Infinity', () => {
     expect(isLoopingAnimation({ effect: { getTiming: () => ({ iterations: Infinity }) } })).toBe(true);
     expect(isLoopingAnimation({ effect: { getTiming: () => ({ iterations: 1 }) } })).toBe(false);
@@ -279,18 +366,19 @@ describe('alignFrameWithGate（隐藏期间新挂载的卡片）', () => {
   it('窗口已隐藏时暂停循环动画，且登记进闸门的共享恢复集合', () => {
     const loop = makeAnim(Infinity);
     const oneShot = makeAnim(1);
-    const win: { __xdtHiddenAnimationGatePausedAnims?: Set<GateAnimation> } = {};
+    const win: HiddenAnimationGateTarget['window'] = {};
 
     alignFrameWithGate({ getAnimations: () => [loop, oneShot] }, hostDoc(true), win);
 
     expect(loop.playState).toBe('paused');
     expect(oneShot.playState).toBe('running');
+    expect(win.__xdtHiddenAnimationGatePausedAnims).toBeInstanceOf(WeakSet);
     expect(win.__xdtHiddenAnimationGatePausedAnims?.has(loop as unknown as GateAnimation)).toBe(true);
   });
 
   it('登记后能被统一恢复路径播回来（端到端串起 onLoad → 恢复）', () => {
     const loop = makeAnim(Infinity);
-    const win: { __xdtHiddenAnimationGatePausedAnims?: Set<GateAnimation> } = {};
+    const win: HiddenAnimationGateTarget['window'] = {};
 
     alignFrameWithGate({ getAnimations: () => [loop] }, hostDoc(true), win);
     expect(loop.playState).toBe('paused');

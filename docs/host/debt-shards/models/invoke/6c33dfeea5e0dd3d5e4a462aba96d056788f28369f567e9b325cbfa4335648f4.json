@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "model-groups:alignment-plan",
+  "row": "| `model-groups:alignment-plan` | invoke | contract | — | 0 | `model-groups/ipc.ts` |",
+  "retiredDebt": false
+}

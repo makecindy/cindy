@@ -8,12 +8,21 @@ function isQueueInterruptedError(error: unknown): boolean {
 }
 
 export interface QuietRunArchiveDeps {
-  targetStatus(sessionId: string): Promise<string | null>;
-  targetArchivedAt?(sessionId: string): Promise<number | null>;
   isRunSilenced(runId: string): boolean;
   isRunQuietFailure?(runId: string): boolean;
-  archiveIfUntouched(sessionId: string, sinceMs: number, archivedAt?: number | null): Promise<void>;
-  deleteUnusedIfUntouched?(sessionId: string, sinceMs: number): Promise<void>;
+  archiveIfUntouched(
+    sessionId: string,
+    sinceMs: number,
+    archivedAt?: number | null,
+    excludeRunId?: string,
+  ): Promise<void>;
+  archivePerRoundIfUntouched(
+    sessionId: string,
+    sinceMs: number,
+    archivedAt?: number | null,
+    excludeRunId?: string,
+  ): Promise<void>;
+  deleteUnusedIfUntouched?(sessionId: string, sinceMs: number, excludeRunId?: string): Promise<void>;
   warn(message: string, meta: Record<string, unknown>): void;
 }
 
@@ -22,17 +31,16 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
     fire: async (schedule, ctx) => {
       const target = ctx.resumeSessionId ? undefined : schedule.targetSessionId;
       const isPerRound = !schedule.targetSessionId && !schedule.persistentSession && !ctx.resumeSessionId;
-      const wasArchived = target
-        ? (await deps.targetStatus(target).catch(() => null)) === 'archived'
-        : false;
-      const priorArchivedAt = target && wasArchived && deps.targetArchivedAt
-        ? await deps.targetArchivedAt(target).catch(() => null)
-        : null;
+      let restoredArchivedAt: number | null | undefined;
+      const onTargetRestoredFromArchive = (sessionId: string, archivedAt: number | null) => {
+        if (sessionId === target) restoredArchivedAt = archivedAt;
+        ctx.onTargetRestoredFromArchive?.(sessionId, archivedAt);
+      };
       let boundSessionId: string | undefined;
       const discardUnused = async (sessionId: string | undefined) => {
         if (!sessionId || !deps.deleteUnusedIfUntouched) return;
         try {
-          await deps.deleteUnusedIfUntouched(sessionId, ctx.firedAt);
+          await deps.deleteUnusedIfUntouched(sessionId, ctx.firedAt, ctx.runId);
         } catch (error) {
           deps.warn('[scheduler-host] cleanup unused per-round session failed (non-fatal)', {
             scheduleId: schedule.id,
@@ -50,14 +58,16 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
               await ctx.onSessionBound?.(sessionId);
             },
           }
-        : ctx;
+        : target
+          ? { ...ctx, onTargetRestoredFromArchive }
+          : ctx;
       let result;
       try {
         result = await runner.fire(schedule, fireCtx);
       } catch (error) {
-        if (!ctx.signal.aborted && target && wasArchived && deps.isRunQuietFailure?.(ctx.runId)) {
+        if (!ctx.signal.aborted && target && restoredArchivedAt !== undefined && deps.isRunQuietFailure?.(ctx.runId)) {
           try {
-            await deps.archiveIfUntouched(target, ctx.firedAt, priorArchivedAt);
+            await deps.archiveIfUntouched(target, ctx.firedAt, restoredArchivedAt, ctx.runId);
           } catch (archiveError) {
             deps.warn('[scheduler-host] re-archive after quiet precheck failure failed (non-fatal)', {
               scheduleId: schedule.id,
@@ -85,13 +95,28 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
         return result;
       }
       if (!result.skipped && !deps.isRunSilenced(ctx.runId)) return result;
-      const perRoundTask = isPerRound
+      const hasRestoredTarget = Boolean(target && restoredArchivedAt !== undefined);
+      const perRoundTask = !hasRestoredTarget && isPerRound
         ? result.sessionId || undefined
         : undefined;
-      const quietTask = target && wasArchived ? target : perRoundTask;
+      const quietTask = hasRestoredTarget ? target : perRoundTask;
       if (!quietTask) return result;
       try {
-        await deps.archiveIfUntouched(quietTask, ctx.firedAt, target && wasArchived ? priorArchivedAt : null);
+        if (target && restoredArchivedAt !== undefined) {
+          await deps.archiveIfUntouched(
+            target,
+            ctx.firedAt,
+            restoredArchivedAt,
+            ctx.runId,
+          );
+        } else {
+          await deps.archivePerRoundIfUntouched(
+            quietTask,
+            ctx.firedAt,
+            null,
+            ctx.runId,
+          );
+        }
       } catch (error) {
         deps.warn('[scheduler-host] re-archive after quiet run failed (non-fatal)', {
           scheduleId: schedule.id,

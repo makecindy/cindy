@@ -23,7 +23,7 @@ export function desktopAgentNetMediaRoute(base: string, ownerScope = activeOwner
     const oldest = routes.keys().next().value;
     if (oldest !== undefined) routes.delete(oldest);
   }
-  const route = new DirectMediaRouteState();
+  const route = new DirectMediaRouteState(() => Date.now());
   routes.set(key, route);
   return route;
 }

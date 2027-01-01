@@ -7,10 +7,14 @@ import zhCN from '@/i18n/locales/zh-CN/common.json';
 import { resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
 import { UPSTREAM_OVERLOAD_REASON } from '@/utils/overloadError';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
+import type { Message } from '@/lib/ccAgent.types';
+import { EMPTY_SESSION_STATE, handleStreamEvent, mapServerMessages } from '@/lib/makerChatStore';
 
 const { providersMock } = vi.hoisted(() => ({
   providersMock: vi.fn<() => Array<{ id: string; name: string; auth: { native?: string } }>>(() => []),
 }));
+const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
@@ -32,6 +36,7 @@ vi.mock('@/hooks/useCodexAuth', () => ({
 
 import { ErrorBanner } from '../ErrorBanner';
 import { ErrorMessageCard } from '../ErrorMessageCard';
+import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
 import { FailedSamplingNotice } from '../FailedSamplingNotice';
 
 async function createZhI18n() {
@@ -70,6 +75,77 @@ describe('resolveExternalErrorProviderName', () => {
 });
 
 describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover', () => {
+  it.each([
+    { code: 'rate_limit_exceeded', type: 'insufficient_quota' },
+    { type: 'rate_limit_error', message: 'Request quota reached for this minute' },
+  ])('shows throttling in the live banner and saved card for a structured 429: %j', async (error) => {
+    const i18n = await createZhI18n();
+    const message = '429: ' + JSON.stringify({ error });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={message} agentKind="pi" errorSourceProviderId="xd" onViewBalance={vi.fn()} onRetry={vi.fn()} />
+        <ErrorMessageCard message={message} providerId="openai" />
+      </I18nextProvider>,
+    );
+    expect(screen.getAllByText(i18n.t('providerError.RATE_LIMITED'))).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: i18n.t('chat.errorBanner.viewBalance') })).toBeNull();
+    expect(screen.queryByTestId('notice-explain-trigger')).toBeNull();
+  });
+
+  it.each([
+    { code: 402, error: { code: 'rate_limit_exceeded' } },
+    { error: { code: '402', type: 'rate_limit_error' } },
+    { code: 'budget_exceeded', error: { type: 'rate_limit_error' } },
+    { code: 'insufficient_quota', error: { type: 'rate_limit_exceeded' } },
+    {
+      error: {
+        code: 'upstream_error',
+        type: 'rate_limit_error',
+        message: JSON.stringify({ error: 'ExceededBudget', spend: 12, budget: 10 }),
+      },
+    },
+    {
+      error: {
+        code: 'upstream_error',
+        type: 'rate_limit_error',
+        message: JSON.stringify({ error: { code: 'project_spend_limit_exceeded' } }),
+      },
+    },
+    {
+      type: 'error',
+      error: { type: 'rate_limit_error', message: JSON.stringify({ error: { code: 'budget_exceeded' } }) },
+    },
+  ])('keeps the gateway balance action and saved quota notice for payment errors: %j', async (response) => {
+    const i18n = await createZhI18n();
+    const message = JSON.stringify(response);
+    const onViewBalance = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={message} agentKind="pi" errorSourceProviderId="xd" onViewBalance={onViewBalance} onRetry={vi.fn()} />
+        <ErrorMessageCard message={message} providerId="openai" />
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.errorBanner.viewBalance') }));
+    expect(onViewBalance).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(i18n.t('chat.errorBanner.providerQuotaExhaustedWithProvider', { provider: 'OpenAI' }))).toBeTruthy();
+    expect(screen.queryByText(i18n.t('providerError.RATE_LIMITED'))).toBeNull();
+  });
+
+  it('uses the supplied retry time for throttling in both views without suggesting account recovery', async () => {
+    const i18n = await createZhI18n();
+    const message = 'HTTP 429: {"error":{"type":"rate_limit_error"}}';
+    const resetAtMs = Date.UTC(2030, 5, 1, 10, 30);
+    const resetAt = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(resetAtMs);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={message} agentKind="pi" usageLimitRecovery={{ resetAtMs }} onRetry={vi.fn()} />
+        <ErrorMessageCard message={message} usageResetAt={resetAtMs} />
+      </I18nextProvider>,
+    );
+    expect(screen.getAllByText(`请求受限 · 可在 ${resetAt} 后重试。`)).toHaveLength(2);
+    expect(screen.queryByTestId('notice-explain-trigger')).toBeNull();
+  });
+
   it('names external provider and opens explain popover for safety refusal, overload, stream interrupt, 5xx, access denied, quota, usage limit, and encrypted content', async () => {
     const i18n = await createZhI18n();
     providersMock.mockReturnValue([
@@ -91,7 +167,7 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
         error: 'This request was flagged for possible cybersecurity risk.',
         reason: 'provider-safety-refusal',
         providerId: 'anthropic',
-        expectedHeadline: 'Anthropic 的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送',
+        expectedHeadline: 'Anthropic 的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试',
         expectedTitle: '为什么回复被拦截',
         expectedSummaryPart: 'Anthropic 内置的安全与内容策略',
       },
@@ -141,7 +217,6 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
       {
         name: 'usage limit reached',
         error: 'Individual quota reached.',
-        reason: 'acp-usage-limit',
         providerId: 'anthropic',
         expectedHeadline: 'Anthropic 账号已达到用量上限。请等待用量上限重置，或切换其他模型后再重试。',
         expectedTitle: '为什么达到用量上限',
@@ -178,6 +253,65 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
       expect(popover.textContent, `${c.name} popover title`).toContain(c.expectedTitle);
       expect(popover.textContent, `${c.name} popover summary`).toContain(c.expectedSummaryPart);
     }
+  });
+
+  it.each([AGY, undefined])('uses the failed receipt for live and reopened ACP quota notices (%s)', async (failedProvider) => {
+    const i18n = await createZhI18n();
+    const sessionId = 'quota-after-source-switch';
+    const errorInstanceId = 'antigravity-next-turn';
+    const usageResetAt = Date.UTC(2030, 0, 2, 12);
+    const data = { message: 'Individual quota reached.', reason: 'acp-usage-limit',
+      isTerminal: true, providerId: failedProvider, usageResetAt, errorInstanceId };
+    const live = handleStreamEvent(EMPTY_SESSION_STATE, { sessionId, type: 'error', data });
+    const headline = i18n.t(failedProvider ? 'chat.errorBanner.usageLimitReachedWithResetWithProvider'
+      : 'chat.errorBanner.usageLimitReachedWithReset', {
+      provider: 'Antigravity',
+      resetAt: new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(usageResetAt),
+    });
+    expect(live.errorSourceProviderId).toBe(failedProvider);
+    const { rerender } = render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={live.error!} errorReason={live.errorReason} agentKind="codex" providerId="openai"
+          errorSourceProviderId={live.errorSourceProviderId} errorSourceProviderName={failedProvider ? 'Antigravity' : undefined}
+          usageLimitRecovery={live.usageLimitRecovery} onRetry={vi.fn()} />
+      </I18nextProvider>,
+    );
+    expect(screen.getByText(headline)).toBeTruthy();
+    const [prior, reopened] = mapServerMessages([
+      { id: 'earlier', clientId: 'earlier', sessionId, role: 'error', createdAt: '2029-12-31T23:00:00.000Z',
+        content: { message: 'insufficient_quota', providerId: 'openai' } },
+      { id: 'later', clientId: 'later', sessionId, role: 'error', createdAt: '2030-01-01T00:00:00.000Z',
+        content: { ...data, providerId: failedProvider ?? 'openai' } },
+    ] as Message[]);
+    expect(prior?.errorProviderId).toBe('openai');
+    expect(reopened?.errorProviderId).toBe(failedProvider);
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <ErrorTailErrorBanner errorText={reopened!.content} errorReason={reopened!.errorReason} agentKind="codex" providerId="openai"
+          errorSourceProviderId={reopened!.errorProviderId} errorCreatedAt={reopened!.createdAt}
+          errorSourceProviderName={failedProvider ? 'Antigravity' : undefined}
+          usageResetAt={reopened!.errorUsageResetAt} onContinue={vi.fn()} onDismiss={vi.fn()} />
+        <ErrorMessageCard message={prior!.content} providerId={prior!.errorProviderId} />
+      </I18nextProvider>,
+    );
+    expect(screen.getByText(headline)).toBeTruthy();
+    expect(screen.getByText('OpenAI 账户配额或余额不足，请检查账户状态')).toBeTruthy();
+  });
+
+  it('names the engine on a historical quota error for a host-routed ACP source', async () => {
+    const i18n = await createZhI18n();
+    const resetAt = Date.UTC(2030, 0, 2, 12);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorMessageCard message="Individual quota reached." reason="acp-usage-limit"
+          providerId={`${AGY}@organization-model-source`} usageResetAt={resetAt}
+          providers={[{ id: AGY, name: 'Antigravity' }, { id: 'organization-model-source', name: 'Organization source' }]} />
+      </I18nextProvider>,
+    );
+    expect(screen.getByText(i18n.t('chat.errorBanner.usageLimitReachedWithResetWithProvider', {
+      provider: 'Antigravity',
+      resetAt: new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(resetAt),
+    }))).toBeTruthy();
   });
 
   it('uses generic model-provider copy when routed via xd (Cindy AI) and omits external quota explanation on xd', async () => {

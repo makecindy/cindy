@@ -5,6 +5,7 @@ import { Text } from '@/components/AppText';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { SessionActionSheetFrame } from './SessionActionSheetFrame';
+import { useHomeSectionOptionsPresentation } from './useHomeSectionOptionsPresentation';
 
 export interface HomeSectionOptionItem {
   id: string;
@@ -12,6 +13,7 @@ export interface HomeSectionOptionItem {
   subtitle?: string;
   selected?: boolean;
   disabled?: boolean;
+  closesOnSelect?: boolean;
   sfSymbol?: string;
   icon?: LucideIcon;
   testID?: string;
@@ -31,6 +33,8 @@ export interface HomeSectionOptionsSheetProps {
   header?: ReactNode;
   sections: readonly HomeSectionOptionsGroup[];
   testID?: string;
+  closesOnSelect?: boolean;
+  presentationKey?: object | symbol | null;
   onClose(): void;
   onClosed?(): void;
 }
@@ -41,6 +45,8 @@ export function HomeSectionOptionsSheet({
   header,
   sections,
   testID,
+  closesOnSelect,
+  presentationKey,
   onClose,
   onClosed,
 }: HomeSectionOptionsSheetProps) {
@@ -48,10 +54,17 @@ export function HomeSectionOptionsSheet({
   const styles = useThemedStyles(makeStyles);
   const nativeSheet = Platform.OS === 'android';
   const visibleSections = sections.filter((section) => section.items.length > 0);
+  const { activate, requestClose } = useHomeSectionOptionsPresentation(visible, onClose, closesOnSelect, presentationKey);
 
   return (
-    <SessionActionSheetFrame scrollContent visible={visible} onClose={onClose} onClosed={onClosed}>
-      <View style={[styles.card, nativeSheet && styles.nativeCard]} testID={testID}>
+    <SessionActionSheetFrame scrollContent visible={visible} onClose={requestClose} onClosed={onClosed}>
+      <View
+        accessibilityElementsHidden={!visible}
+        importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+        pointerEvents={visible ? 'auto' : 'none'}
+        style={[styles.card, nativeSheet && styles.nativeCard]}
+        testID={testID}
+      >
         <Text style={styles.title} numberOfLines={1}>{title}</Text>
         {header ? (
           <>
@@ -65,6 +78,7 @@ export function HomeSectionOptionsSheet({
             {section.title ? <Text style={styles.sectionTitle}>{section.title}</Text> : null}
             {section.items.map((item) => {
               const Icon = item.icon;
+              const disabled = !visible || item.disabled;
               return (
                 <Pressable
                   key={item.id}
@@ -72,10 +86,10 @@ export function HomeSectionOptionsSheet({
                   accessibilityRole="button"
                   accessibilityState={{
                     ...(item.selected !== undefined ? { selected: item.selected } : {}),
-                    ...(item.disabled ? { disabled: true } : {}),
+                    ...(disabled ? { disabled: true } : {}),
                   }}
-                  disabled={item.disabled}
-                  onPress={item.onPress}
+                  disabled={disabled}
+                  onPress={() => activate(item)}
                   style={({ pressed }) => [
                     styles.row,
                     item.disabled && styles.disabled,

@@ -12,6 +12,7 @@ import {
 } from '@codemirror/view';
 import i18n from 'i18next';
 
+import { renderMermaidDiagram } from '@/lib/mermaidDiagram';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import {
@@ -22,41 +23,8 @@ import {
 
 const log = createLogger('MermaidLivePreview');
 
-type MermaidModule = typeof import('mermaid')['default'];
-
-let mermaidPromise: Promise<MermaidModule> | null = null;
-function loadMermaid(): Promise<MermaidModule> {
-  if (mermaidPromise) return mermaidPromise;
-  mermaidPromise = import('mermaid').then((mod) => mod.default);
-  return mermaidPromise;
-}
-
 function isDarkMode(): boolean {
   return document.documentElement.classList.contains('dark');
-}
-
-let initializedTheme: 'dark' | 'default' | null = null;
-async function ensureMermaid(): Promise<MermaidModule> {
-  const m = await loadMermaid();
-  const theme: 'dark' | 'default' = isDarkMode() ? 'dark' : 'default';
-  if (initializedTheme !== theme) {
-    m.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      fontFamily: 'inherit',
-      theme,
-      flowchart: { useMaxWidth: false },
-      sequence: { useMaxWidth: false },
-      class: { useMaxWidth: false },
-      state: { useMaxWidth: false },
-      er: { useMaxWidth: false },
-      gantt: { useMaxWidth: false },
-      journey: { useMaxWidth: false },
-      pie: { useMaxWidth: false },
-    });
-    initializedTheme = theme;
-  }
-  return m;
 }
 
 const MAX_CACHE_ENTRIES = 64;
@@ -83,6 +51,12 @@ function getCacheEntry(key: string): string | undefined {
 
 export const mermaidLocaleFacet = Facet.define<string, string>({
   combine: (values) => values[0] ?? 'default',
+});
+
+type ActiveViewGetter = () => EditorView | null;
+
+export const mermaidActiveViewFacet = Facet.define<ActiveViewGetter, ActiveViewGetter | null>({
+  combine: (values) => values[0] ?? null,
 });
 
 const FENCE_OPEN_MERMAID_BACKTICK_RE = /^ {0,3}`{3,}\s*mermaid(?:[ \t][^`]*)?$/;
@@ -259,20 +233,18 @@ class MermaidWidget extends WidgetType {
       );
       return;
     }
-    let svg: string;
+    let svg: string | null;
     try {
-      const m = await ensureMermaid();
-      await m.parse(trimmed);
       const id = `cm-mmd-${Math.random().toString(36).slice(2, 10)}`;
-      ({ svg } = await m.render(id, trimmed));
+      svg = await renderMermaidDiagram(id, trimmed, isDarkMode(), () => !root.isConnected);
     } catch (err) {
-      log.error('render failed', err);
       if (!root.isConnected) return;
+      log.error('render failed', err);
       const msg = err instanceof Error ? err.message : String(err);
       this.surfaceError(root, placeholder, msg);
       return;
     }
-    if (!root.isConnected) return;
+    if (!root.isConnected || svg === null) return;
     setCacheEntry(cacheKey, svg);
     const svgEl = parseSvg(svg);
     if (!svgEl) {
@@ -379,17 +351,23 @@ class MermaidWidget extends WidgetType {
     editBtn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
+      const relocateBlock = captureBlockRelocator(view, root, this.source);
       const detail: MermaidEditOpenDetail = {
         source: this.source,
         applyEdit: (newSource: string): MermaidEditApplyResult => {
-          const target = resolveBlockAtLivePos(view, root, this.source);
-          if (target == null) {
+          const getActiveView = view.state.facet(mermaidActiveViewFacet);
+          const activeView = getActiveView ? getActiveView() : view;
+          const target =
+            activeView === view
+              ? resolveBlockAtLivePos(view, root, this.source)
+              : activeView && relocateBlock(activeView);
+          if (activeView == null || target == null) {
             log.warn('applyEdit: live pos not inside any matching block, skipping');
             return 'target-missing';
           }
           const stripped = newSource.replace(/\r?\n+$/, '');
           const insert = stripped.length > 0 ? stripped + '\n' : '';
-          view.dispatch({
+          activeView.dispatch({
             changes: { from: target.bodyFrom, to: target.bodyEnd, insert },
           });
           return 'applied';
@@ -475,6 +453,19 @@ export function resolveBlockAtLivePos(
     }
   }
   return null;
+}
+
+function captureBlockRelocator(
+  view: EditorView,
+  root: HTMLElement,
+  source: string,
+): (nextView: EditorView) => MermaidBlock | null {
+  const openedDoc = view.state.doc;
+  const opened = resolveBlockAtLivePos(view, root, source);
+  return (nextView) => {
+    if (!opened || !nextView.state.facet(EditorView.editable)) return null;
+    return openedDoc.eq(nextView.state.doc) ? opened : null;
+  };
 }
 
 export const markdownMermaidDecorationField = StateField.define<DecorationSet>({

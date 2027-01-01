@@ -1,37 +1,36 @@
 {
-  "_说明": "pnpm check:host-migration-direction 的配置。allowanceLines：每个 PR 允许 Host 待迁通道实现在桌面专属文件里净增的行数。exemptions：确需留在桌面的文件，写明 file、check（a-impl / sqlite / profile / *）和 reason。adoptable：绿灯通道，只读且数据已能由 Host 读到，可以整条迁到 Host。pending：已知卡在写权交接上的通道，先只抽 *Core.ts，满足 conditions 后再迁。不在表里的待迁通道一律按黄灯处理。",
+  "_说明": "CI 的 Host migration direction（verify 必需）与 pnpm check:host-migration-direction 的配置，只看 PR 相对比较基点新增的部分。allowanceLines：每个 PR 允许 Host 待迁通道、以及 Host 已接管通道在桌面那份实现里各自净增的行数。exemptions：确需留在桌面的文件（只属于本窗口的数据），写明 file、check（a-impl / host-served / sqlite / profile / *）和 reason；门禁按合入前主干上的这份文件判定，PR 自己新加的豁免要放行人确认一次，合入后对之后的 PR 生效。adoptable：绿灯通道，只读且数据已能由 Host 读到，可以整条迁到 Host。pending：已知卡在写权交接上的通道，先只抽 *Core.ts，满足 conditions 后再迁。不在表里的待迁通道一律按黄灯处理。gate：approvers 是急修放行人（不能放行自己的 PR，放行写法见 docs/dev-rules/architecture-invariants.md）；newPullRequestsFrom 起新建的 PR 按门禁拦，之前建的 PR 过渡期只报告；allPullRequestsFrom 起所有 PR 都拦。",
   "allowanceLines": 20,
-  "exemptions": [],
-  "adoptable": [
+  "gate": {
+    "approvers": [
+      "MagicLizi",
+      "zqchris"
+    ],
+    "newPullRequestsFrom": "2027-01-02T12:00:00Z",
+    "allPullRequestsFrom": "2027-01-16T12:00:00Z"
+  },
+  "exemptions": [
     {
-      "channel": "ghosts:task-archive-status",
-      "access": "read",
-      "entry": "apps/desktop/src/main/cindy-brain/index.ts",
-      "conditions": "只读当前账号的任务绑定与 PR 状态；读远端结果后、返回前重查绑定与 owner；不改绑定、不写观察记录，归档仍走原来的通道。"
+      "file": "apps/desktop/src/main/localDb/nativeAbiProbe.ts",
+      "check": "sqlite",
+      "reason": "打包后的原生模块 ABI 探针在隔离临时库执行写入，验证 SQLite 和向量扩展能正常工作。"
     },
     {
-      "channel": "maker:orca:execution-devices",
-      "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/register.ts",
-      "conditions": "只投影控制端可见的直连与在线设备及其能力；不建成员、不改权限和设备目录；按控制端身份复核，设备失联时如实返回。"
+      "file": "apps/desktop/src/main/linux-wayland-shortcuts/WaylandGlobalShortcutsService.ts",
+      "check": "profile",
+      "reason": "Linux Wayland 桌面专属全局快捷键门户（xdg-desktop-portal GlobalShortcuts）本地绑定标记，仅用于本机桌面重启与重连时静默恢复已绑定的系统快捷键，与无头 Host 无关。"
     },
     {
-      "channel": "maker:orca:remote-worker:models",
-      "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts",
-      "conditions": "只向持有模型配置的设备查询可用列表，回包前复核分享权限；不改模型配置、不启动引擎；对端缺少对应合同时拒绝请求。"
-    },
-    {
-      "channel": "plugin-contributions:status",
-      "access": "read",
-      "entry": "apps/desktop/src/main/plugin-contributions/registerIpc.ts",
-      "conditions": "只向持有该传输的原执行者查询并核对 owner；不重试、不取消、不清理待提交记录；原执行者不提供查询时返回不可用，不能用本进程的空状态代替。"
+      "file": "apps/desktop/src/main/awayGuardImage.ts",
+      "check": "profile",
+      "reason": "隐私屏自定义图片只在本机桌面窗口上显示，无头 Host 不显示隐私屏。"
     }
   ],
+  "adoptable": [],
   "pending": [
     {
-      "channel": "plugin-contributions:prepare",
-      "conditions": "Host 必须从不会触发插件管理器恢复写入的安装快照读取插件信息；与仍在运行的旧桌面准备流程并存时不产生第二个写入方；preparedId、批准记录与制品要绑定到实际执行发布的一方，并补上未完成安装记录下零恢复写、新旧两端并存和 preparedId 交接的验收用例。"
+      "channel": "provider-share:command",
+      "conditions": "切换包须单独成包，排在 provider-group:command 切换之后，34 个动作同包切换。先在 Host 补齐本机动作核心（运行限额已由 providerShareRunLimitsCore 共用），再接分享宿主、来宾目录与成员管理；依赖经独立 assembly 域与 wiring 组装，不经 main.ts。切换前客户端模式下桌面端 registerProviderShareIpc 与分享轮询同步退役，链接、成员和限额文件只有一个写入方。写入经原窗新授权，原窗、账号代次或 hold 失效即拒绝且不写；用量等运行时数据缺源时拒绝，不给默认值。验现有调用逐一可用或有回退路径、设备对端与非原生调用拒绝、新旧端无双写。"
     }
   ]
 }

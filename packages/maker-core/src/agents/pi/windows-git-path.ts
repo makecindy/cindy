@@ -37,6 +37,18 @@ export const WINDOWS_GIT_REGISTRY_KEYS = [
 
 const WINDOWS_GIT_EXECUTABLE = 'git.exe';
 const WINDOWS_PATH_PROBE_TIMEOUT_MS = 3_000;
+const MSYS_SUBSYSTEM_DIRS = new Set([
+  'usr',
+  'clangarm64',
+  'ucrt64',
+  'clang64',
+  'clang32',
+]);
+
+function isMsysSubsystemDirectory(name: string): boolean {
+  const lower = name.toLowerCase();
+  return MSYS_SUBSYSTEM_DIRS.has(lower) || lower.startsWith('mingw');
+}
 
 export function decodeWindowsRegistryBase64Lines(output: string): string[] {
   const values: string[] = [];
@@ -145,7 +157,7 @@ function windowsGitInstallRootForProbeCandidate(candidate: string): string | und
   if (name !== 'bin') return undefined;
   const parent = path.win32.dirname(normalized);
   const parentName = path.win32.basename(parent).toLowerCase();
-  return parentName === 'usr' || parentName.startsWith('mingw')
+  return isMsysSubsystemDirectory(parentName)
     ? path.win32.dirname(parent)
     : parent;
 }
@@ -325,7 +337,7 @@ export function gitInstallRootFromPath(gitPath: string): string | undefined {
   if (parentName.toLowerCase() === 'bin') {
     const grandparent = path.win32.dirname(parent);
     const grandparentName = path.win32.basename(grandparent).toLowerCase();
-    if (grandparentName === 'usr' || grandparentName.startsWith('mingw')) {
+    if (isMsysSubsystemDirectory(grandparentName)) {
       return path.win32.dirname(grandparent);
     }
     return grandparent;
@@ -340,6 +352,13 @@ function hasGitCommand(directory: string, probes: WindowsGitFileProbes): boolean
   return ['git.exe', 'git.cmd', 'git.bat'].some((name) => probes.isFile(path.win32.join(directory, name)));
 }
 
+function hasMsysUsrBinTools(usrBin: string, probes: WindowsGitFileProbes): boolean {
+  if (!probes.isDirectory(usrBin)) return false;
+  return hasGitCommand(usrBin, probes)
+    || probes.isFile(path.win32.join(usrBin, 'ls.exe'))
+    || probes.isFile(path.win32.join(usrBin, 'bash.exe'));
+}
+
 function pathExecutableValidatesInstallRoot(
   gitPath: string,
   installRoot: string,
@@ -352,18 +371,14 @@ function pathExecutableValidatesInstallRoot(
   if (parentName === 'cmd') {
     const bin = path.win32.join(root, 'bin');
     const usrBin = path.win32.join(root, 'usr', 'bin');
-    return hasGitCommand(bin, probes)
-      || hasGitCommand(usrBin, probes)
-      || probes.isFile(path.win32.join(usrBin, 'ls.exe'));
+    return hasGitCommand(bin, probes) || hasMsysUsrBinTools(usrBin, probes);
   }
   if (parentName !== 'bin') return true;
   const grandparentName = path.win32.basename(path.win32.dirname(parent)).toLowerCase();
-  if (grandparentName === 'usr' || grandparentName.startsWith('mingw')) return true;
+  if (isMsysSubsystemDirectory(grandparentName)) return true;
   const cmd = path.win32.join(root, 'cmd');
   const usrBin = path.win32.join(root, 'usr', 'bin');
-  return hasGitCommand(cmd, probes)
-    || hasGitCommand(usrBin, probes)
-    || probes.isFile(path.win32.join(usrBin, 'ls.exe'));
+  return hasGitCommand(cmd, probes) || hasMsysUsrBinTools(usrBin, probes);
 }
 
 export function gitPathsForInstallRoot(
@@ -377,7 +392,7 @@ export function gitPathsForInstallRoot(
   const bin = path.win32.join(root, 'bin');
   if (hasGitCommand(bin, probes)) candidates.push(bin);
   const usrBin = path.win32.join(root, 'usr', 'bin');
-  if (hasGitCommand(usrBin, probes) || probes.isFile(path.win32.join(usrBin, 'ls.exe'))) candidates.push(usrBin);
+  if (hasMsysUsrBinTools(usrBin, probes)) candidates.push(usrBin);
   return uniqueWindowsPaths(candidates);
 }
 
@@ -395,6 +410,7 @@ function installRootProbeCandidates(installRoot: string): string[] {
     }
   }
   candidates.push(path.win32.join(root, 'usr', 'bin', 'ls.exe'));
+  candidates.push(path.win32.join(root, 'usr', 'bin', 'bash.exe'));
   return candidates;
 }
 

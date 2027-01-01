@@ -245,3 +245,38 @@ it('keeps B selected when A’s earlier admission response arrives last', async 
   expect(f.windows).toHaveLength(1);
   expect(f.windows[0].isVisible()).toBe(true);
 });
+
+it('refuses regressed generations on present and allocates monotonically via nextGeneration', () => {
+  const first = f.manager.nextGeneration();
+  f.manager.present(f.opener, { deviceId: 'cloud-a', name: null, ordinal: null }, first, () => {});
+  f.ready();
+  f.manager.reset();
+  const afterReset = f.manager.state().generation;
+  expect(afterReset).toBeGreaterThan(first);
+  expect(() => f.manager.present(f.opener, { deviceId: 'cloud-a', name: null, ordinal: null }, first, () => {}))
+    .toThrow('SCOPE_CHANGED');
+  expect(f.manager.state().generation).toBe(afterReset);
+  const second = f.manager.nextGeneration();
+  expect(second).toBeGreaterThan(afterReset);
+  f.manager.present(f.opener, { deviceId: 'cloud-a', name: null, ordinal: null }, second, () => {});
+  expect(f.manager.state()).toEqual({ generation: second, target: { deviceId: 'cloud-a', name: null, ordinal: null } });
+});
+
+it('pushes the replacement target and generation to the reused login window when the Host presents another instance', () => {
+  const targetA = { deviceId: 'cloud-a', name: 'A', ordinal: 1 };
+  const targetB = { deviceId: 'cloud-b', name: 'B', ordinal: 2 };
+  const first = f.manager.state().generation + 1;
+  const loginSender = f.manager.present(f.opener, targetA, first, () => {});
+  f.ready();
+  const win = f.windows.at(-1)!;
+  win.webContents.send.mockClear();
+  const second = f.manager.state().generation + 1;
+  expect(f.manager.present(f.opener, targetB, second, () => {})).toBe(loginSender);
+  expect(f.windows).toHaveLength(1);
+  expect(win.webContents.send).toHaveBeenCalledWith(CLOUD_LOGIN_WINDOW.changed, { generation: second, target: targetB });
+  expect(() => f.manager.assertCurrent(loginSender, first)).toThrow('SCOPE_CHANGED');
+  expect(f.manager.assertCurrent(loginSender, second)).toEqual(targetB);
+  f.manager.focus();
+  expect(f.manager.state()).toEqual({ generation: second, target: targetB });
+  expect(f.manager.assertCurrent(loginSender, second)).toEqual(targetB);
+});

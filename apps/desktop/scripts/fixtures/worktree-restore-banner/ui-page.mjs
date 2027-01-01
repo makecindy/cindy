@@ -17,6 +17,10 @@ export default {
       data: { manualFailure: 'references-unverified' } },
     'auto-reference-check': { about: 'A send-time reference check explains why recovery paused',
       data: { autoRestoreFailed: true, autoRestoreFailureReason: 'references-unverified' } },
+    'auto-in-use': { about: 'A send-time restore refused because another session uses the worktree says so',
+      data: { autoRestoreFailed: true, autoRestoreFailureReason: 'in-use' } },
+    'auto-state-changed': { about: 'A send-time restore refused because the folder changed says it was left untouched',
+      data: { autoRestoreFailed: true, autoRestoreFailureReason: 'state-changed' } },
     rebuildable: { about: 'A recycled worktree that sending can rebuild shows nothing', data: { autoRestoreFailed: false } },
     'older-host': { about: 'A host without the field keeps the original recycled prompt', data: {} },
   },
@@ -39,8 +43,11 @@ export default {
     }
     const text = await slot.textContent();
     if (ui.data.autoRestoreFailed) {
-      assert.ok(text.includes(await ui.t(ui.data.autoRestoreFailureReason
-        ? 'chat.worktreeRestoreBanner.failures.referencesUnverified' : 'chat.worktreeRestoreBanner.failures.gitError')));
+      const failureKeys = {
+        'references-unverified': 'referencesUnverified', 'in-use': 'inUse', 'state-changed': 'stateChanged',
+      };
+      const failure = failureKeys[ui.data.autoRestoreFailureReason] ?? 'gitError';
+      assert.ok(text.includes(await ui.t(`chat.worktreeRestoreBanner.failures.${failure}`)));
     } else {
       assert.ok(text.includes(await ui.t('chat.worktreeRestoreBanner.text', { name: 'thoughtful-turing' })));
     }

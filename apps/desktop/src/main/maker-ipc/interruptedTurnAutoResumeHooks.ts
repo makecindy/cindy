@@ -1,32 +1,37 @@
 import {
+  isNetworkishErrorMessage,
   isOverloadErrorMessage,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
+import { recordRecoveryStop } from './terminalTurnErrorSignals.js';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
 import type { AgentInputQueuedMessage, ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
 import { canRecoverUndeliveredOrcaReport } from '../../shared/sharedTaskRecovery.js';
 import type { AutoResumeBookkeeping, SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
-  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
+  acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
   isUnexpectedWorkerStreamEnd,
+  UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS,
   type InterruptedTurnAutoResumeGuard,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import {
   MODEL_GROUP_SAME_SOURCE_RETRIES, canResumeAfterRuntimeFallback, isBotCandidateUnavailable,
-  isRemoteLocationUnavailableError, isStartupTakeoverReason,
-  modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
+  isConnectionUnreachableError, isRemoteLocationUnavailableError, isStartupTakeoverReason,
+  modelGroupFailureScope, modelGroupSwitchCause, recoveryCandidateFailure, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
-import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
+import {
+  UPSTREAM_SERVER_ERROR_REASON,
+  isProviderSafetyRefusalError,
+} from '@cindy/maker-shared/error-redaction';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
+import { deriveSafetyRefusalRetryIds } from '../model-groups/switchApplyCore.js';
 import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
 
 type Hook<K extends keyof AgentInputCoordinatorDeps> = NonNullable<AgentInputCoordinatorDeps[K]>;
@@ -40,6 +45,8 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     autoRetryLastError(sessionId: string, attemptToken: number, resumeExtra?: { agentSwitch?: { from: string; to: string; cause: ModelGroupSwitchCause } }): Promise<'resumed' | 'superseded' | 'no-progress'>;
   };
   interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'onInterruptedTurn' | 'noteResumeSendFailed' | 'noteSourceSwitched'>;
+  rearmScheduledModelPreparation?: (sessionId: string, item: AgentInputQueuedMessage) => void;
+  onScheduledStartupRejected?: (sessionId: string, item: AgentInputQueuedMessage, message: string) => void;
   settlePausedResumeIntoHistory?: boolean;
   autoResumeBookkeeping: Pick<
     AutoResumeBookkeeping,
@@ -103,7 +110,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
   canSwitchAccountNow, observeSleepDecision, sleepGate, isLocalSleepExecution,
-  settlePausedResumeIntoHistory,
+  settlePausedResumeIntoHistory, rearmScheduledModelPreparation, onScheduledStartupRejected,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
   maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
@@ -134,8 +141,13 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
   };
   const canRecoverTurn = (rawSignals: InterruptedTurnErrorSignals, item?: AgentInputQueuedMessage | null) => {
     const signals = enrichTurnErrorSignals(rawSignals, item);
+    if (isStartupTakeoverReason(signals.reason) && signals.sdkError === 'model_not_found') {
+      return !!item && modelGroupInputs?.get(item.createOpts) === 'enabled' && modelGroupFailureScope(signals) === 'model';
+    }
     return item && scheduledQuotaInputs?.has(item.createOpts) && isAccountUsageLimitError(signals)
       ? false
+      : autoResumeReasonForSignals(signals) === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON
+      ? isInterruptedTurnError(signals)
       : signals.reason === 'scheduler-snapshot-preparation'
       ? item?.origin?.kind === 'scheduler' && !!item.origin.runId
       : signals.reason === 'orca-report-preparation'
@@ -185,33 +197,34 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) return null;
       const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
       const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
-      const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection';
+      const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection' || groupScope === 'safety-refusal';
       const reportPreparation = signals.reason === 'orca-report-preparation';
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       const startupAdmission = isStartupTakeoverReason(signals.reason);
+      const modelStartupRejection = startupAdmission && signals.sdkError === 'model_not_found';
       const resumeReason = autoResumeReasonForSignals(signals);
-      const acpTransientRebuild =
-        resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON ||
-        resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
-      const acpTransientMaxAttempts =
-        resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
-          ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
-          : resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
-            ? ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS
-            : undefined;
+      const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+      const groupRecovery = groupScope !== null || (catalogRecovery && modelGroupPolicy === 'enabled');
+      const acpTransientMaxAttempts = acpTransientRebuildMaxAttemptsForReason(resumeReason);
+      const acpTransientRebuild = acpTransientMaxAttempts !== undefined;
       const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals)
         || groupScope === 'transient' || groupScope === 'overload';
       const erroredAt = Date.now();
       const ordinaryReconnect = groupScope === null && signals.reason === 'codex_reconnect_stalled';
       const repeatReconnect = ordinaryReconnect && item.autoResume === true &&
         item.autoResumeInfo?.reason === signals.reason;
+      const boundedReasonMaxAttempts =
+        acpTransientMaxAttempts ??
+        (signals.reason === UPSTREAM_SERVER_ERROR_REASON
+          ? UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS
+          : undefined);
       const maxConsecutiveAttempts = repeatReconnect
         ? 1
-        : groupScope === null && acpTransientMaxAttempts !== undefined
-          ? acpTransientMaxAttempts
+        : groupScope === null
+          ? boundedReasonMaxAttempts
           : undefined;
       const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
-        ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
+        ...(groupRecovery ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
           : modelGroupPolicy !== undefined ? { enabled: modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() } : {}),
         ...(maxConsecutiveAttempts !== undefined ? { maxConsecutiveAttempts } : {}),
       });
@@ -219,7 +232,13 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         log.debug('interrupted-turn auto-resume not granted', {
           sessionId,
           action: decision.action,
+          ...(groupRecovery && decision.action === 'exhausted'
+            ? { stop: 'recovery-budget-exhausted', budget: decision.reason }
+            : {}),
         });
+        if (groupRecovery && decision.action === 'exhausted') {
+          recordRecoveryStop(rawSignals, { stop: 'recovery-budget-exhausted', budget: decision.reason });
+        }
         if (signals.reason === 'codex_reconnect_stalled') {
           if (decision.action === 'exhausted') signals.recordReconnectHandoff?.('exhausted');
           else if (decision.why === 'disabled') signals.recordReconnectHandoff?.('disabled');
@@ -292,12 +311,14 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
             try {
               if (holdForSleep() && !await waitUntilAwake()) return;
               if (!mayContinue()) return;
-              const fallbackReason = isProviderSafetyRefusalError(signals.message ?? '', signals.reason)
-                ? PROVIDER_SAFETY_REFUSAL_REASON
+              const fallbackReason = groupScope === 'safety-refusal' || isProviderSafetyRefusalError(signals.message ?? '', signals.reason)
+                ? 'provider_safety_refusal'
                 : groupScope !== null
                   ? modelGroupSwitchCause(signals, groupScope)
                   : sanitizeRouteChangeReason(signals.reason) ?? undefined;
-              const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation
+              const connectionUnreachable = isConnectionUnreachableError(signals)
+                || (groupSwitch && isNetworkishErrorMessage(signals.message ?? ''));
+              const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation || catalogRecovery
                 ? { session: null, outcome: 'unchanged' }
                 : await maybeApplySessionRuntimeFallback(
                   sessionId,
@@ -309,7 +330,13 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                     : isCurrent,
                   modelGroupPolicy !== undefined ? {
                     retrySameSource: !groupSwitch,
-                    accountUnavailable: groupScope === 'connection',
+                    ...(groupSwitch ? { failureReason: recoveryCandidateFailure(fallbackReason, !groupSwitchesNow) } : {}),
+                    accountUnavailable: groupScope === 'connection' || connectionUnreachable,
+                    ...(connectionUnreachable ? { connectionUnreachable: true as const } : {}),
+                    ...(groupScope === 'safety-refusal' ? {
+                      excludeCurrentModel: true as const,
+                      ...deriveSafetyRefusalRetryIds(item),
+                    } : {}),
                     ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
                     ...(signals.providerGroupMemberBlocked ? { providerGroupMemberBlocked: true as const } : {}),
                     ...(isRemoteLocationUnavailableError(signals) ? { locationUnavailable: true as const } : {}),
@@ -325,11 +352,19 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
                 const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: true,
+                  ...(fallback.modelGroupRecoveryStop ? { modelGroupRecoveryStop: fallback.modelGroupRecoveryStop } : {}),
                 });
                 if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
                   resumeQuotaWait?.(sessionId, item, signals);
-                } else if (released && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
+                } else if (released && !modelStartupRejection && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
                   resumeNetworkWait?.(sessionId, item, signals);
+                } else if (
+                  released &&
+                  modelStartupRejection &&
+                  item.origin?.kind === 'scheduler' &&
+                  (fallback.outcome === 'exhausted' || fallback.outcome === 'failed' || fallback.outcome === 'unchanged')
+                ) {
+                  onScheduledStartupRejected?.(sessionId, item, signals.message ?? '');
                 }
                 return;
               }
@@ -352,6 +387,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               }
               if (holdForSleep() && !await waitUntilAwake()) return;
               if (!mayContinue()) return;
+              if (fallbackSwitched && item.origin?.kind === 'scheduler') {
+                rearmScheduledModelPreparation?.(sessionId, item);
+              }
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
                 decision.attemptToken,
@@ -440,7 +478,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const switching = groupSwitch || (requireRouteChange && !sameRouteRetryable);
       const recoveryAction = reportPreparation || localPreparation || ordinaryReconnect ? undefined
         : switching ? 'switch-source'
-        : groupScope !== null ? 'retry-source' : 'retry';
+        : groupRecovery ? 'retry-source' : 'retry';
       return {
         ...(signals.message !== undefined ? { error: signals.message } : {}),
         ...(resumeReason !== undefined ? { reason: resumeReason } : {}),

@@ -1,10 +1,12 @@
 import path from 'node:path';
+import { recordApprovedUserDataRoot } from './utils/approvedUserDataRoot.js';
 
 let configuredUserDataDir: string | null = null;
 
 export function configureUserDataDir(dir: string): void {
   if (!dir) throw new Error('userData directory must not be empty');
   configuredUserDataDir = dir;
+  recordApprovedUserDataRoot(dir);
 }
 
 export function getUserDataDir(): string {

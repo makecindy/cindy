@@ -21,4 +21,12 @@ describe('model visibility IPC ordering', () => {
     expect(registration).toBeGreaterThanOrEqual(0);
     expect(createWindow).toBeGreaterThan(registration);
   });
+
+  it('registers the embedded composer draft and remote outbox handlers before the first BrowserWindow is created', () => {
+    const registration = source.indexOf('if (!hostClientMode) registerComposerDraftSyncIpc();');
+    const createWindow = source.indexOf('startupWindowCreationAllowed = true;');
+
+    expect(registration).toBeGreaterThanOrEqual(0);
+    expect(createWindow).toBeGreaterThan(registration);
+  });
 });

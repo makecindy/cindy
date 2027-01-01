@@ -12,13 +12,16 @@ const mocks = vi.hoisted(() => {
 });
 vi.mock('../localDb/client/current', () => ({ getCurrentDbClientSnapshot: () => mocks, getDbClient: () => ({ drizzle: { insert: mocks.insert } }) }));
 vi.mock('../mcp-integrations/projectManagementCore.js', () => ({
-  projectForNewTask: async (dir?: string) => ({ projectDir: dir ?? null, workspaceKind: dir ? 'project' : 'dialogue' }),
+  projectForNewTask: async (dir?: string, projectDir?: string | null) => {
+    const selected = projectDir !== undefined ? projectDir : dir ?? null;
+    return { projectDir: selected, workspaceKind: selected ? 'project' : 'dialogue' };
+  },
 }));
 vi.mock('../localDb/schema', () => ({ sessions: {} }));
 vi.mock('../localDb/dialogueWorkspace', () => ({ ensureDialogueWorkspaceDir: mocks.workspace }));
 vi.mock('../git-snapshot/projectGitBootstrap', () => ({ ensureProjectGitInitialized: mocks.bootstrap }));
 vi.mock('../maker-host/git-safety-settings-store', () => ({ readGitSafetySettings: () => ({ mode: 'all-projects', autoSnapshotEnabled: true, autoInitProjectGit: true }) }));
-vi.mock('../localDb/ipc/recentWorkdirs', () => ({ touchRecentWorkdir: mocks.recent }));
+vi.mock('../localDb/ipc/recentWorkdirsCore.js', () => ({ touchRecentWorkdir: mocks.recent }));
 vi.mock('../localDb/pluginWorkspaceDedupe', () => ({ pickSessionForWorkdir: vi.fn() }));
 vi.mock('../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 
@@ -109,4 +112,16 @@ describe('plugin draft creation commit boundary', () => {
 it('persists empty reasoning for models without effort controls instead of defaulting high', async () => {
   await createPluginTaskSession({ ghostId: 'plugin', title: 'Task', model: 'plain-model', effort: '', permissionMode: 'plan' });
   expect(mocks.values.mock.calls[0][0]).toMatchObject({ model: 'plain-model', effort: '' });
+});
+
+it('keeps the registered project when a plugin task is created in its managed worktree', async () => {
+  await createPluginTaskSession({
+    ghostId: 'plugin', sessionId: 'task', title: 'Task', permissionMode: 'plan',
+    workingDir: '/managed/worktrees/task', projectDir: '/project', worktreePath: '/managed/worktrees/task',
+  });
+  expect(mocks.values).toHaveBeenCalledWith(expect.objectContaining({
+    id: 'task', workingDir: '/managed/worktrees/task', projectDir: '/project',
+    workspaceKind: 'project', worktreePath: '/managed/worktrees/task',
+  }));
+  expect(mocks.recent).toHaveBeenCalledWith('/project', expect.any(Number));
 });

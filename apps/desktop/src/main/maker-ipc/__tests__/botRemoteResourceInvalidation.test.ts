@@ -45,6 +45,7 @@ vi.mock('../../localDb/client/current.js', () => ({
 import {
   scheduleBotRemoteResourceChangedForFollowedSession,
   scheduleBotRemoteResourceChangedForSession,
+  scheduleBotRemoteResourceChangedForTopics,
 } from '../botRemoteResourceInvalidation.js';
 
 const sqlite = new Database(':memory:');
@@ -52,6 +53,7 @@ sqlite.exec("CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, s
 sqlite.exec("ALTER TABLE bot_session_links ADD COLUMN route_key TEXT; INSERT INTO bot_session_links VALUES ('g', 'bot-1', 'group-lane', 'group', NULL, 'group:group-1')");
 sqlite.exec("CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT); INSERT INTO bot_profiles VALUES ('bot-starter', 'active'), ('bot-taker', 'active'), ('bot-other', 'active'), ('bot-damaged', 'active'), ('bot-paused', 'paused')");
 sqlite.exec("CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, requesting_bot_id TEXT, child_session_id TEXT); INSERT INTO bot_delegations VALUES ('d1', 'bot-starter', 'task-1')");
+sqlite.exec("INSERT INTO bot_session_links VALUES ('t1', 'bot-1', 'topic-1', 'thread', NULL, NULL), ('t2', 'bot-1', 'topic-2', 'thread', NULL, NULL), ('t3', 'bot-3', 'topic-gone', 'thread', 9, NULL)");
 const db = drizzle(sqlite);
 afterAll(() => sqlite.close());
 
@@ -64,17 +66,37 @@ describe('Bot remote resource message invalidation', () => {
     h.tap.mockReset();
   });
 
-  it('coalesces canonical Session message writes into a generic collection invalidation', async () => {
-    scheduleBotRemoteResourceChangedForSession('session-1');
-    scheduleBotRemoteResourceChangedForSession('session-1');
+  it('identifies message-only changes for the exact active canonical session', async () => {
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, 'message');
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, 'message');
 
     await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
     expect(h.limit).toHaveBeenCalledWith(1);
     expect(h.tap).toHaveBeenCalledWith(
       'maker:remote-resources:changed',
-      expect.objectContaining({ collectionId: 'teammates' }),
+      {
+        collectionId: 'teammates', resourceRefs: [{ collectionId: 'teammates', kind: 'bot', id: 'bot-1' }],
+        activity: { kind: 'message', sessionId: 'session-1' },
+      },
       expect.objectContaining({ dataOwnerId: 'owner-a' }),
     );
+  });
+
+  it.each(['session-1', 'topic-1'].flatMap(session => [true, false].map(messageFirst => ({ session, messageFirst }))))('keeps mixed invalidations authoritative for $session (message first: $messageFirst)', async ({ session, messageFirst }) => {
+    scheduleBotRemoteResourceChangedForSession(session, undefined, messageFirst ? 'message' : undefined);
+    scheduleBotRemoteResourceChangedForSession(session, undefined, messageFirst ? undefined : 'message');
+    await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
+    expect(h.tap.mock.calls[0][1]).not.toHaveProperty('activity');
+  });
+
+  it('refreshes the local profile and remote roster when a choice change coalesces with a message', async () => {
+    const notifyProfile = vi.fn();
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, 'message');
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, notifyProfile);
+    await vi.waitFor(() => expect(notifyProfile).toHaveBeenCalledWith('bot-1'));
+    expect(h.limit).toHaveBeenCalledTimes(1);
+    expect(h.tap).toHaveBeenCalledOnce();
+    expect(h.tap.mock.calls[0][1]).not.toHaveProperty('activity');
   });
 
   it('refreshes a group when its lane activity changes without a new message', async () => {
@@ -96,14 +118,60 @@ describe('Bot remote resource message invalidation', () => {
 
   it('invalidates delegation activity but excludes archival and history links', async () => {
     h.tap.mockClear();
-    scheduleBotRemoteResourceChangedForSession('delegated');
+    scheduleBotRemoteResourceChangedForSession('delegated', undefined, 'message');
     await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
     expect(h.tap.mock.calls[0][1].resourceRefs[0].id).toBe('bot-1');
+    expect(h.tap.mock.calls[0][1]).not.toHaveProperty('activity');
     h.tap.mockClear();
     scheduleBotRemoteResourceChangedForSession('archived');
     scheduleBotRemoteResourceChangedForSession('history');
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(h.tap).not.toHaveBeenCalled();
+  });
+
+  it.each([['topic-1', 'bot-1'], ['topic-gone', 'bot-3']])('refreshes the companion that owns topic %s, archived or not', async (topic, botId) => {
+    scheduleBotRemoteResourceChangedForSession(topic, undefined, 'message');
+    scheduleBotRemoteResourceChangedForSession(topic, undefined, 'message');
+    await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
+    expect(h.tap.mock.calls[0][1].resourceRefs).toEqual([expect.objectContaining({ id: botId })]);
+    expect(h.tap.mock.calls[0][1].activity).toEqual({ kind: 'topic-message' });
+  });
+
+  it.each(['session-1', 'topic-1'])('tells the local windows about %s with one ownership lookup, but not after an account switch', async session => {
+    const notify = vi.fn();
+    scheduleBotRemoteResourceChangedForSession(session, 'owner-a', notify);
+    await vi.waitFor(() => expect(notify.mock.calls).toEqual([['bot-1']]));
+    expect(h.limit).toHaveBeenCalledOnce();
+    expect(h.tap).toHaveBeenCalledOnce();
+    h.ownerScope = 'owner-b';
+    scheduleBotRemoteResourceChangedForSession(session, 'owner-a', notify);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it('announces read topics once per companion and skips companions already announced', async () => {
+    h.realDb = true;
+    try {
+      scheduleBotRemoteResourceChangedForTopics([], new Set());
+      scheduleBotRemoteResourceChangedForTopics(['topic-1', 'topic-2', 'topic-gone', 'missing'], new Set(['bot-3']));
+      await vi.waitFor(() => expect(h.tap).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(h.tap.mock.calls.map(call => call[1].resourceRefs[0].id)).toEqual(['bot-1']);
+      expect(h.tap.mock.calls[0][1].activity).toEqual({ kind: 'read-position' });
+    } finally {
+      h.realDb = false;
+    }
+  });
+
+  it('refreshes the owning companion when a topic is archived or restored', async () => {
+    h.realDb = true;
+    try {
+      scheduleBotRemoteResourceChangedForFollowedSession('topic-gone');
+      await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
+      expect(h.tap.mock.calls[0][1].resourceRefs[0].id).toBe('bot-3');
+    } finally {
+      h.realDb = false;
+    }
   });
 
   it('refreshes the teammates that started or took over a task whose archive state changed', async () => {

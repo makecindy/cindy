@@ -8,6 +8,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { DeviceLinkClient, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY,
   sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
+import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -19,12 +20,15 @@ import { sessions } from '../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { clearOrcaManualInterruptTestingState, getManualInterrupt, markKnownOrcaWorkerSession }
   from '../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
+import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHostAtContext } from './ipc-bindings/maker-at-context.js';
 import { createHostDeviceLink } from './device-link.ts';
+import { createHostServer } from './server.mjs';
+import { createHostWriteAdmission } from './agent/profile-hold.ts';
 import { createEventHub } from './events.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { lifoCleanup } from './test-support/cleanup.mjs';
@@ -43,7 +47,7 @@ async function until(condition: () => boolean) {
   }
 }
 
-async function harness(input: TestContext, beforeGoalStop?: (id: string) => Promise<void>) {
+async function harness(input: TestContext, beforeGoalStop?: (id: string) => Promise<void>, viewCalls?: string[]) {
   const t = lifoCleanup(input);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-dl-abort-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -118,7 +122,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     categories: [], totalTokens: 7, maxTokens: 10, rawMaxTokens: 10, percentage: 70, gridRows: [],
     model: 'test', memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: false, apiUsage: null,
   }) };
-  const profileState = { generation: 0, committed: 0 };
+  const profileState = { generation: 0, committed: 0, beforeCommit: async () => {}, rewinds: [] as unknown[], rewindError: null as string | null };
   const host = createHostDeviceLink({
     profileHoldGeneration: () => profileState.generation,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
@@ -131,12 +135,23 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
       scan: (kind: unknown, request: unknown) => catalog.scan(kind, request, check),
       usage: (id: unknown, restore: boolean) => catalog.usage(id, restore, check),
     }),
+    dispatchHistoryQuery: async (request: { assertCallerAuthorized(): void }, args: unknown) => {
+      request.assertCallerAuthorized();
+      if (profileState.rewindError) throwIpcError(profileState.rewindError as Parameters<typeof throwIpcError>[0], 'fixture');
+      profileState.rewinds.push([getDeviceLinkInvokeContext()?.channel, args]);
+      return { id: 'worker' };
+    },
     deleteMessage: async (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => {
       await access.recheck();
       access.assert();
+      await profileState.beforeCommit();
       profileState.committed++;
       return { sessionId: sid, clientId: cid, clientIds: [cid] };
     },
+    ...(viewCalls ? { mcpApps: {
+      invoke: async (caller: string) => { viewCalls.push(caller); return { viewId: 'same-account' }; },
+      releaseCaller: async () => {},
+    } } : {}),
     abortRuntimeSession: (id: string, assertAuthority: () => void) => queue.abortSession(id, assertAuthority),
     disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
   } as unknown as Parameters<typeof createHostDeviceLink>[0]);
@@ -215,6 +230,23 @@ test('a revoked controller and a shared-task guest cannot abort a Host turn', as
   assert.equal(live.aborted, 0);
   assert.deepEqual(h.goalStops, []);
   assert.equal(getManualInterrupt('worker'), null);
+});
+
+test('Node Host only forwards view opens from the same account', async t => {
+  const viewCalls: string[] = [];
+  const h = await harness(t, undefined, viewCalls);
+  const input = { channel: 'maker:mcp-apps:v1', args: ['worker', { op: 'open', clientId: 'card' }] };
+  assert.deepEqual(await h.desktop.invoke('host', input), { ok: true, result: { viewId: 'same-account' } });
+
+  const guest = h.client('guest');
+  await until(() => guest.getStatus() === 'online');
+  const link = await guest.openLink(TASK_HOST, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
+    appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+  assert.ok(link.capabilities?.includes(SHARED_TASK_CAPABILITY));
+  const denied = await guest.invoke(TASK_HOST, input);
+  assert.equal(denied.ok, false, JSON.stringify(denied));
+  assert.match(denied.error.message, /PERMISSION_DENIED|MCP_APP_OWNER_ONLY/);
+  assert.deepEqual(viewCalls, ['device:desktop']);
 });
 
 test('an owner change before the abort is refused by the shared gate before any runtime work', async t => {
@@ -375,6 +407,33 @@ test('message deletion is registered for the visible task of a same-account cont
   assert.equal((await h.desktop.invoke('host', request)).ok, false);
 });
 
+test('rewind preview and commit are registered for a same-account controller and refused to a guest', async t => {
+  const h = await harness(t);
+  await h.dbClient.exec("INSERT INTO sessions(id,created_at,updated_at,working_dir) VALUES ('worker',1,1,'/fixture')");
+  const guest = h.client('guest');
+  await until(() => guest.getStatus() === 'online');
+  await guest.openLink(TASK_HOST, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
+    appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+  const requests = [{ channel: 'maker:rewind:preview', args: ['worker', 'selected'] },
+    { channel: 'maker:rewind:commit', args: ['worker', 'selected', { allowFileRestore: false }] }];
+  for (const request of requests) {
+    assert.deepEqual(await h.desktop.invoke('host', request), { ok: true, result: { id: 'worker' } });
+    assert.equal((await guest.invoke(TASK_HOST, request)).ok, false);
+  }
+  assert.deepEqual(h.profileState.rewinds, requests.map(request => [request.channel, request.args]));
+  for (const code of ['SESSION_RUNNING', 'REWIND_TARGET_NOT_LATEST', 'RESULT_UNKNOWN']) {
+    h.profileState.rewindError = code;
+    for (const request of requests) {
+      const refused = await h.desktop.invoke('host', request);
+      assert.equal(refused.ok, false);
+      assert.match(refused.error.message, new RegExp('\\[' + code + '\\] fixture'));
+    }
+  }
+  const history = await h.desktop.invoke('host', { channel: 'local-db:history:query', args: [{ tool: 'list_sessions', args: {} }] });
+  assert.equal(history.ok, false);
+  assert.match(history.error.message, /Device history unavailable/);
+});
+
 test('a hold and release during the first visibility query invalidates a linked delete', async t => {
   const h = await harness(t);
   await h.dbClient.exec("INSERT INTO sessions(id,created_at,updated_at,working_dir) VALUES ('worker',1,1,'/fixture')");
@@ -390,4 +449,52 @@ test('a hold and release during the first visibility query invalidates a linked 
   assert.equal(h.profileState.committed, 0);
   assert.equal((await h.desktop.invoke('host', request)).ok, true);
   assert.equal(h.profileState.committed, 1);
+});
+
+test('a linked write that waited across a hold is refused and the next one goes through', async t => {
+  const h = await harness(t);
+  await h.dbClient.exec("INSERT INTO sessions(id,created_at,updated_at,working_dir) VALUES ('worker',1,1,'/fixture')");
+  const admission = createHostWriteAdmission(h.queue.profileHoldReason, () => false);
+  h.profileState.beforeCommit = async () => {
+    h.profileState.beforeCommit = async () => { admission.assertWritable(); };
+    h.queue.holdForDesktop('desktop owns the profile');
+    assert.equal(await h.queue.releaseDesktopHold(), true);
+    admission.assertWritable();
+  };
+  const request = { channel: 'maker:message:delete', args: ['worker', 'selected'] };
+  const denied = await h.desktop.invoke('host', request);
+  assert.equal(denied.ok, false);
+  assert.match(denied.error.message, /Profile ownership changed/);
+  assert.equal(h.profileState.committed, 0);
+  assert.equal((await h.desktop.invoke('host', request)).ok, true);
+  assert.equal(h.profileState.committed, 1);
+});
+
+test('a remote control change that waited for the settings lock across a hold is refused at the control entry', async t => {
+  const h = await harness(t);
+  const entered: Record<string, PromiseWithResolvers<void>> = { enable: Promise.withResolvers<void>() };
+  const server = createHostServer({ token: 'token', instanceId: 'host-a', probe: () => ({}), isOwnerReady: () => true,
+    remoteControl: async (action: string) => {
+      const work = h.host.setEnabled(action === 'enable');
+      entered[action]?.resolve();
+      return work;
+    } });
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const send = async (action: string) => (await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/control/remote`, {
+    method: 'POST', headers: { authorization: 'Bearer token', 'content-type': 'application/json' },
+    body: JSON.stringify({ action, instanceId: 'host-a' }),
+  })).status;
+  assert.equal(await send('disable'), 200);
+  const lock = path.join(h.profile, 'device-link-settings.json.lock');
+  fs.writeFileSync(lock, String(process.pid));
+  const old = send('enable');
+  await entered.enable!.promise;
+  h.queue.holdForDesktop('desktop owns the profile');
+  assert.equal(await h.queue.releaseDesktopHold(), true);
+  fs.rmSync(lock);
+  assert.equal(await old, 409);
+  assert.equal(h.host.state().enabled, false);
+  assert.equal(await send('enable'), 200);
+  assert.equal(h.host.state().enabled, true);
 });

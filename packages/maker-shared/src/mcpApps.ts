@@ -18,6 +18,71 @@ export function isMcpAppPackageInvoke(channel: string | undefined, args?: readon
     'op' in operation && (operation.op === 'package-read' || operation.op === 'package-ready');
 }
 
+export const MCP_APP_FILE_BLOCK_BYTES = 192 * 1024;
+export const MCP_APP_FILE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+export function isMcpAppFileInvoke(channel: string | undefined, args?: readonly unknown[]): boolean {
+  const operation = args?.[1];
+  return channel === MCP_APPS_INVOKE && !!operation && typeof operation === 'object' &&
+    'op' in operation && operation.op === 'file-read';
+}
+
+export interface McpAppFileBlock {
+  offset: number;
+  size: number;
+  mimeType: string;
+  data: string;
+}
+
+const fileMimeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+(?:\s*;\s*[a-z0-9.+-]+\s*=\s*[a-z0-9.+-]+)*$/i;
+export function mcpAppFileMimeType(value: string): string {
+  return fileMimeType.test(value)
+    ? value.replace(/\s*;\s*/g, '; ').replace(/\s*=\s*/g, '=')
+    : 'application/octet-stream';
+}
+
+export function mcpAppFileUrlPrefix(viewId: string): string {
+  return `cindy-mcp-app://${viewId}-view/__cindy/files/`;
+}
+
+const fileToken = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export function mcpAppFileToken(viewId: string, url: unknown): string | undefined {
+  const prefix = mcpAppFileUrlPrefix(viewId);
+  if (typeof url !== 'string' || !url.startsWith(prefix)) return;
+  const token = url.slice(prefix.length);
+  return fileToken.test(token) ? token : undefined;
+}
+
+export function rewriteMcpAppFileUrls<T>(value: T, rewrite: (url: string, token: string) => string | undefined, viewId: string): T {
+  let budget = 50_000;
+  const visit = (input: unknown, depth: number): unknown => {
+    if (--budget < 0 || depth > 32 || !input || typeof input !== 'object') return input;
+    if (Array.isArray(input)) return input.map(item => visit(item, depth + 1));
+    const object = input as Record<string, unknown>;
+    const meta = object.type === 'resource_link' && object._meta && typeof object._meta === 'object'
+      ? object._meta as Record<string, unknown> : undefined;
+    const file = meta?.['cindy/file'] && typeof meta['cindy/file'] === 'object'
+      ? meta['cindy/file'] as Record<string, unknown> : undefined;
+    const token = mcpAppFileToken(viewId, file?.url);
+    if (meta && file && token) {
+      const url = rewrite(file.url as string, token);
+      const { 'cindy/file': _file, ...rest } = meta;
+      return { ...object, _meta: url ? { ...rest, 'cindy/file': { ...file, url } } : rest };
+    }
+    return Object.fromEntries(Object.entries(object).map(([key, item]) => [key, visit(item, depth + 1)]));
+  };
+  return visit(value, 0) as T;
+}
+
+export function collectMcpAppFileTokens(value: unknown, viewId: string): Set<string> {
+  const tokens = new Set<string>();
+  rewriteMcpAppFileUrls(value, (url, token) => {
+    tokens.add(token);
+    return url;
+  }, viewId);
+  return tokens;
+}
+
 export const MCP_APP_CINDY_LINKS = 'cindy/open-link';
 export const MCP_APP_COMPOSER_ATTACHMENT_EVENT = 'maker:mcp-apps:composer-attachment';
 export type McpAppComposerAttachment = {
@@ -155,12 +220,15 @@ export interface McpAppRecord {
   };
   cancelled?: string;
 }
-export { McpAppSdkCache, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
+export { McpAppSdkCache, MCP_APP_HTML_CACHE_MIN_CHARS, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
 
 export interface McpAppDocument {
   readyWhen?: 'document-load';
   viewPackage?: McpAppViewPackage;
+  files?: 1;
+  assetEntry?: string;
   sdkRef?: string;
+  htmlRef?: string;
   sdk?: { source: string; addons?: {
     'cindy/view-state'?: { source: string; reactSource: string };
     'cindy/composer-attachment'?: { source: string };
@@ -283,6 +351,7 @@ frame.setAttribute('allow',"camera 'none'; microphone 'none'; geolocation 'none'
 frame.style.cssText='border:0;width:100%;height:100%;display:block';
 let loaded=false;
 let resourceOrigin='null';
+let messageGrantUntil=-1;
 const post=message=>window.ReactNativeWebView?window.ReactNativeWebView.postMessage(JSON.stringify({key:bridgeKey,message})):window.parent.postMessage(message,'*');
 window.addEventListener('keydown',event=>{
  if(event.key==='Escape'&&!event.isComposing&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.shiftKey)
@@ -296,7 +365,26 @@ window.addEventListener('message',event=>{
   if(message?.type==='cindy:resource-presented'){
    post({jsonrpc:'2.0',method:'ui/notifications/sandbox-resource-loaded'});return;
   }
+  if(message?.type==='cindy:resource-activation'||message?.type==='cindy:resource-interaction'){
+   const now=typeof performance==='object'?performance.now():Date.now();
+   if(typeof navigator==='object'&&navigator.userActivation?.isActive)messageGrantUntil=now+10000;
+   return;
+  }
   if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
+  const hasActivation=typeof navigator==='object'&&Boolean(navigator.userActivation);
+  const userActive=hasActivation&&Boolean(navigator.userActivation.isActive);
+  const now=typeof performance==='object'?performance.now():Date.now();
+  if(message.method==='ui/initialize'){
+   messageGrantUntil=-1;
+  }else if(message.method==='ui/message'){
+   if(hasActivation&&!userActive&&now>messageGrantUntil){
+    if('id' in message)frame.contentWindow?.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_USER_ACTION_REQUIRED'}},resourceOrigin==='null'?'*':resourceOrigin);
+    return;
+   }
+   messageGrantUntil=-1;
+  }else if(userActive){
+   messageGrantUntil=now+10000;
+  }
   post(message);return;
  }
  if(!message||message.jsonrpc!=='2.0'||event.source!==window.parent&&event.source!==window)return;

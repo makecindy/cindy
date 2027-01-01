@@ -1,44 +1,62 @@
 // @vitest-environment jsdom
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { dataOwnerStorageKey } from '../../main/dataOwnerPath';
-import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../main/profile/profileRegistryModel';
+import type { OrcaSavedTeamsMutation, OrcaSavedTeamsOwner } from '@cindy/maker-shared/orca-saved-teams';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { dataOwnerStorageKey, ownerScopedPath } from '../../main/dataOwnerPath';
+import { createOrcaSavedTeamsJsonService } from '../../main/maker-ipc/orcaSavedTeamsJsonCore';
+import { createOrcaSavedTeamsIpc } from '../../main/maker-ipc/orcaSavedTeamsIpcCore';
+import { createOrcaSavedTeamsService, emptyOrcaSavedTeamsSnapshot, type OrcaSavedTeamsRepository } from '../../main/maker-ipc/orcaSavedTeamsCore';
 import {
-  listOrcaTeamFavorites,
-  MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH,
-  removeOrcaTeamFavorite,
-  renameOrcaTeamFavorite,
-  saveOrcaTeamFavorite,
-  subscribeOrcaTeamFavorites,
-  type OrcaTeamFavoriteMember,
+  listOrcaTeamFavorites, readOrcaTeamFavoritesStatus, removeOrcaTeamFavorite, renameOrcaTeamFavorite,
+  saveOrcaTeamFavorite, subscribeOrcaTeamFavorites, type OrcaTeamFavoriteMember,
 } from './orcaTeamFavorites';
 
-const ownerA = 'fixture-owner-a';
-const ownerB = 'fixture-owner-b';
-const member = { role: 'reviewer', agent: 'codex', model: 'fixture-model', providerId: null } satisfies OrcaTeamFavoriteMember;
+const owner = 'fixture-owner';
+const scope = dataOwnerStorageKey(owner);
+const key = 'cindy.orcaTeamFavorites:' + JSON.stringify(['v2', scope]);
+const member = {
+  role: 'reviewer', agent: 'codex', model: '', providerId: null, worktree: { sourceBranch: 'main' },
+} satisfies OrcaTeamFavoriteMember;
 const input = { name: 'Review team', members: [member] };
+const legacy = { ...input, id: 'old', createdAt: 123 };
 
-function createLocks() {
-  const queues = new Map<string, Promise<void>>();
-  return {
-    request<T>(key: string, run: () => T | PromiseLike<T>): Promise<T> {
-      const result = (queues.get(key) ?? Promise.resolve()).then(run);
-      queues.set(key, result.then(() => undefined, () => undefined));
-      return result;
+function fixture(canImport: boolean) {
+  let snapshot = emptyOrcaSavedTeamsSnapshot();
+  let tail = Promise.resolve();
+  const repository: OrcaSavedTeamsRepository = {
+    read: async () => snapshot,
+    transact(mutate) {
+      const run = tail.then(() => {
+        const change = mutate(snapshot);
+        if (change.next) snapshot = change.next;
+        return change.result;
+      });
+      tail = run.then(() => undefined, () => undefined);
+      return run;
     },
   };
+  const service = createOrcaSavedTeamsService({ repository, current: () => true, canImport });
+  const listeners = new Set<() => void>();
+  const api = {
+    get: vi.fn((_owner: OrcaSavedTeamsOwner) => service.get()),
+    apply: vi.fn((_owner: OrcaSavedTeamsOwner, mutation: OrcaSavedTeamsMutation) => service.apply(mutation)),
+    onChanged: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  vi.stubGlobal('electronAPI', { workerPrefsOwnerScopeKey: dataOwnerStorageKey, orcaSavedTeams: api });
+  return { api, repository, service, invalidate: () => listeners.forEach(listener => listener()) };
 }
 
-const logToMain = vi.fn();
-let locks: ReturnType<typeof createLocks>;
-
 beforeEach(() => {
+  setDataOwnerGeneration(owner);
   window.localStorage.clear();
-  setDataOwnerGeneration(ownerA);
-  locks = createLocks();
-  logToMain.mockClear();
-  vi.stubGlobal('navigator', { locks });
-  vi.stubGlobal('electronAPI', { workerPrefsOwnerScopeKey: dataOwnerStorageKey, logToMain });
+  vi.stubGlobal('navigator', { locks: { request: async (_key: string, run: () => unknown) => run() } });
 });
 
 afterEach(() => {
@@ -47,247 +65,135 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function saveFixture(ownerId = ownerA) {
-  const result = await saveOrcaTeamFavorite(ownerId, input);
-  if (!result.ok) throw new Error(`Unable to save test favorite: ${result.reason}`);
-  return result.value;
-}
-
-it('switches account lists without exposing raw account IDs or mixing worker preferences', async () => {
-  window.localStorage.setItem('workerCreationPrefs', 'existing worker prefs');
-  const savedA = await saveFixture(ownerA);
-  setDataOwnerGeneration(ownerB);
-  expect(listOrcaTeamFavorites(ownerB)).toEqual([]);
-  const savedB = await saveFixture(ownerB);
-  expect(listOrcaTeamFavorites(ownerB)).toEqual([savedB]);
-  setDataOwnerGeneration(LOCAL_PROFILE_DATA_OWNER_ID);
-  expect(listOrcaTeamFavorites(LOCAL_PROFILE_DATA_OWNER_ID)).toEqual([]);
-  const savedLocal = await saveFixture(LOCAL_PROFILE_DATA_OWNER_ID);
-  expect(listOrcaTeamFavorites(LOCAL_PROFILE_DATA_OWNER_ID)).toEqual([savedLocal]);
-  setDataOwnerGeneration(ownerA);
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([savedA]);
-  setDataOwnerGeneration(ownerB);
-  expect(listOrcaTeamFavorites(ownerB)).toEqual([savedB]);
-  expect(Object.keys(window.localStorage).join()).not.toMatch(/fixture-owner-[ab]|local-v1/);
-  expect(window.localStorage.getItem('workerCreationPrefs')).toBe('existing worker prefs');
-});
-
-it('ignores legacy anonymous favorites while the active account is unresolved', async () => {
-  setDataOwnerGeneration(null);
-  const key = 'cindy.orcaTeamFavorites:["v2",null]';
-  const raw = JSON.stringify({ version: 1, favorites: [{ ...input, id: 'anonymous', createdAt: 0 }] });
-  window.localStorage.setItem(key, raw);
-  const listener = vi.fn();
-  const unsubscribe = subscribeOrcaTeamFavorites(null, listener);
-
-  expect(listOrcaTeamFavorites(null)).toEqual([]);
-  expect(await saveOrcaTeamFavorite(null, input)).toEqual({ ok: false, reason: 'storage-unavailable' });
-  window.dispatchEvent(new StorageEvent('storage', { key, storageArea: window.localStorage }));
-  unsubscribe();
-
-  expect(listener).not.toHaveBeenCalled();
-  expect(window.localStorage.length).toBe(1);
-  expect(window.localStorage.getItem(key)).toBe(raw);
-});
-
-it('round-trips only the member configuration, in order, through a rename', async () => {
-  const companion = {
-    role: 'developer', botId: 'fixture-bot', agent: 'acp', model: '', modelGroup: 'fixture-group',
-    providerId: 'fixture-provider', effort: 'high', fast: 'ultrafast', agentDeviceId: null,
-    followsWorkerPermissionDefault: true, workingDir: '/fixture/remote', executionDeviceId: 'fixture-device',
-  } satisfies OrcaTeamFavoriteMember;
-  const worker = {
-    ...member, workerPermissionMode: 'auto', projectPath: '/fixture/local', agentDeviceId: 'fixture-model-device',
-    worktree: { sourceBranch: 'refs/heads/feature' },
-  } satisfies OrcaTeamFavoriteMember;
-  const dialogueWorker = { ...member, workerDialogue: true } satisfies OrcaTeamFavoriteMember;
-  const companionForm = { ...companion, initialTask: 'private task', executionDeviceName: 'private device', carrySourceContext: true };
-  const workerForm = { ...worker, worktree: { ...worker.worktree, path: 'private worktree path' } };
-  const result = await saveOrcaTeamFavorite(ownerA, {
-    name: '  My team  ',
-    members: [companionForm, workerForm, dialogueWorker, member],
-  });
-  if (!result.ok) throw new Error(`Unable to save test favorite: ${result.reason}`);
-  const favorite = { ...result.value, name: 'My team', members: [companion, worker, dialogueWorker, member] };
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([favorite]);
-  const raw = window.localStorage.getItem(window.localStorage.key(0)!);
-  expect(raw).not.toContain('private');
-  expect(raw).not.toContain('carrySourceContext');
-
-  const newer = await saveFixture();
-  const renamed = { ...favorite, name: 'Renamed team' };
-  expect(await renameOrcaTeamFavorite(ownerA, favorite.id, ' Renamed team ')).toEqual({ ok: true, value: renamed });
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([newer, renamed]);
-});
-
-it('reads corrupt JSON as empty, emits a fixed warning and repairs it on explicit save', async () => {
-  await saveFixture();
-  const key = window.localStorage.key(0)!;
-  const corrupt = '{"favorites":[{"projectPath":"/private/project"}';
-  window.localStorage.setItem(key, corrupt);
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([]);
-  expect(window.localStorage.getItem(key)).toBe(corrupt);
-  expect(logToMain.mock.calls).toEqual([['warn', 'OrcaTeamFavorites', 'Unable to parse stored team favorites']]);
-  const recovered = await saveFixture();
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([recovered]);
-});
-
-it.each([0, 2])('leaves version %s untouched when the client cannot read it', async (version) => {
-  const existing = await saveFixture();
-  const key = window.localStorage.key(0)!;
-  const raw = JSON.stringify({ version, favorites: [existing] });
-  window.localStorage.setItem(key, raw);
-
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([]);
-  const unsupported = { ok: false, reason: 'unsupported-version' };
-  expect(await saveOrcaTeamFavorite(ownerA, input)).toEqual(unsupported);
-  expect(await renameOrcaTeamFavorite(ownerA, existing.id, 'New name')).toEqual(unsupported);
-  expect(await removeOrcaTeamFavorite(ownerA, existing.id)).toEqual(unsupported);
-  expect(window.localStorage.getItem(key)).toBe(raw);
-});
-
-it('keeps readable favorites alongside malformed rows without rewriting on read', async () => {
-  const existing = await saveFixture();
-  const key = window.localStorage.key(0)!;
-  const raw = JSON.stringify({ version: 1, favorites: [null, { ...existing, members: [] }, existing] });
-  window.localStorage.setItem(key, raw);
-
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([existing]);
-  expect(window.localStorage.getItem(key)).toBe(raw);
-});
-
-it('reports a failed write without changing the stored list or notifying subscribers', async () => {
-  const existing = await saveFixture();
-  const listener = vi.fn();
-  const unsubscribe = subscribeOrcaTeamFavorites(ownerA, listener);
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-    throw new DOMException('Test quota exceeded', 'QuotaExceededError');
-  });
-
-  expect(await renameOrcaTeamFavorite(ownerA, existing.id, 'New name'))
-    .toEqual({ ok: false, reason: 'storage-unavailable' });
-  unsubscribe();
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([existing]);
-  expect(listener).not.toHaveBeenCalled();
-});
-
-it('preserves stored favorites when the write lock or stable account scope is unavailable', async () => {
-  const existing = await saveFixture();
-  const unavailable = { ok: false, reason: 'storage-unavailable' };
-  vi.spyOn(locks, 'request').mockRejectedValueOnce(new DOMException('Test lock request rejected', 'SecurityError'));
-  expect(await removeOrcaTeamFavorite(ownerA, existing.id)).toEqual(unavailable);
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([existing]);
-
-  vi.stubGlobal('navigator', {});
-  expect(await removeOrcaTeamFavorite(ownerA, existing.id)).toEqual(unavailable);
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([existing]);
-
-  vi.stubGlobal('navigator', { locks });
-  vi.stubGlobal('electronAPI', {});
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([]);
-  expect(await saveOrcaTeamFavorite(ownerA, input)).toEqual(unavailable);
-  expect(window.localStorage.length).toBe(1);
-});
-
-it('reads the latest list under the shared write lock when two windows save together', async () => {
-  const existing = await saveFixture();
-  const key = window.localStorage.key(0)!;
-  let release!: () => void;
-  const heldLock = new Promise<void>((resolve) => { release = resolve; });
-  const otherWriter = locks.request(key, () => heldLock);
-  const first = saveOrcaTeamFavorite(ownerA, { ...input, name: 'First window' });
-  const second = saveOrcaTeamFavorite(ownerA, { ...input, name: 'Second window' });
-
-  await Promise.resolve();
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([existing]);
-  release();
-  await otherWriter;
-  expect((await Promise.all([first, second])).map((result) => result.ok)).toEqual([true, true]);
-  expect(listOrcaTeamFavorites(ownerA).map(({ name }) => name)).toEqual(['Second window', 'First window', existing.name]);
-});
-
-it.each([ownerB, ownerA])('cancels a queued save after an account switch ending at %s', async (nextOwner) => {
-  const existing = await saveFixture();
-  const key = window.localStorage.key(0)!;
-  let release!: () => void;
-  const heldLock = new Promise<void>((resolve) => { release = resolve; });
-  const otherWriter = locks.request(key, () => heldLock);
-  const pending = saveOrcaTeamFavorite(ownerA, { ...input, name: 'Queued favorite' });
-
-  setDataOwnerGeneration(ownerB);
-  if (nextOwner === ownerA) setDataOwnerGeneration(ownerA);
-  release();
-  await otherWriter;
-
-  expect(await pending).toEqual({ ok: false, reason: 'owner-changed' });
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([existing]);
-  expect(listOrcaTeamFavorites(ownerB)).toEqual([]);
-});
-
-it('withholds the saved snapshot if the account changes before the lock request returns', async () => {
-  const request = locks.request.bind(locks);
-  vi.spyOn(locks, 'request').mockImplementation(async (key, run) => {
-    const result = await request(key, run);
-    setDataOwnerGeneration(ownerB);
-    return result;
-  });
-
-  expect(await saveOrcaTeamFavorite(ownerA, input)).toEqual({ ok: false, reason: 'owner-changed' });
-  expect(listOrcaTeamFavorites(ownerA).map(({ name }) => name)).toEqual([input.name]);
-  expect(listOrcaTeamFavorites(ownerB)).toEqual([]);
-});
-
-it('admits only one concurrent save when the last of 50 slots is free', async () => {
-  for (let index = 0; index < 49; index += 1) await saveFixture();
-  const previous = listOrcaTeamFavorites(ownerA);
-  const [last, excess] = await Promise.all([
-    saveOrcaTeamFavorite(ownerA, { ...input, name: 'Last slot' }),
-    saveOrcaTeamFavorite(ownerA, { ...input, name: 'Extra entry' }),
-  ]);
-  if (!last.ok) throw new Error(`Unable to save the 50th favorite: ${last.reason}`);
-  expect(excess).toEqual({ ok: false, reason: 'limit' });
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([last.value, ...previous]);
-  expect(await removeOrcaTeamFavorite(ownerA, last.value.id)).toEqual({ ok: true, value: undefined });
-  expect(listOrcaTeamFavorites(ownerA)).toEqual(previous);
-});
-
-it('rejects invalid names and member counts before writing', async () => {
-  const invalid = { ok: false, reason: 'invalid-input' };
-  for (const candidate of [
-    { ...input, name: '  ' },
-    { ...input, name: 'x'.repeat(MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH + 1) },
-    { ...input, members: [] },
-    { ...input, members: Array.from({ length: 21 }, () => member) },
-  ]) {
-    expect(await saveOrcaTeamFavorite(ownerA, candidate)).toEqual(invalid);
+it('imports the unchanged v1 localStorage data to disk once, preserving every ID, setting and order', async () => {
+  const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-saved-teams-import-'));
+  try {
+    const completeMember: OrcaTeamFavoriteMember = {
+      role: 'designer', botId: 'buddy-example', agent: 'claude-code', model: 'test-model',
+      modelGroup: 'test-group', effort: 'high', fast: 'ultrafast', providerId: 'test-provider',
+      workerPermissionMode: 'bypassPermissions', executionDeviceId: 'fixture-mac',
+      agentDeviceId: 'fixture-model-host', workingDir: '/fixture/sub',
+      projectPath: '/fixture', worktree: { sourceBranch: 'review' }, workerDialogue: true,
+    };
+    const originals = [
+      { ...legacy, id: 'b', createdAt: 20, members: [completeMember, member] },
+      { ...legacy, id: 'a', createdAt: 200, members: [{ ...member, followsWorkerPermissionDefault: true, fast: false, agentDeviceId: null }] },
+    ];
+    const old = JSON.stringify({ version: 1, favorites: originals });
+    window.localStorage.setItem(key, old);
+    const file = ownerScopedPath(profileDir, owner, 'orca-saved-teams.json');
+    const attach = () => {
+      const current = () => {
+        const stamp = getDataOwnerGeneration();
+        return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.generation };
+      };
+      const service = createOrcaSavedTeamsJsonService({ profileDir, owner: current, canImport: true });
+      const ipc = createOrcaSavedTeamsIpc({ owner: current, service, allowImport: true });
+      const api = { ...ipc, apply: vi.fn(ipc.apply), onChanged: () => () => {} };
+      vi.stubGlobal('electronAPI', { workerPrefsOwnerScopeKey: dataOwnerStorageKey, orcaSavedTeams: api });
+      return { api, service };
+    };
+    const first = attach();
+    const unsubscribe = subscribeOrcaTeamFavorites(owner, () => {});
+    const imported = originals.map(team => ({ ...team, revision: 1 }));
+    await waitFor(() => expect(listOrcaTeamFavorites(owner)).toEqual(imported));
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
+      version: 1, snapshot: { revision: 1, favorites: imported, legacyImport: { importedCount: 2 } },
+    });
+    expect(await removeOrcaTeamFavorite(owner, originals[0]!.id, imported[0]!.revision)).toEqual({ ok: true, value: undefined });
+    unsubscribe();
+    setDataOwnerGeneration(null);
+    setDataOwnerGeneration(owner);
+    const reopened = attach();
+    const stop = subscribeOrcaTeamFavorites(owner, () => {});
+    await waitFor(() => expect(listOrcaTeamFavorites(owner)).toEqual([imported[1]]));
+    expect(first.api.apply.mock.calls.filter(([, operation]) => operation.kind === 'import')).toHaveLength(1);
+    expect(reopened.api.apply).not.toHaveBeenCalled();
+    const stamp = { scope, generation: getDataOwnerGeneration().generation };
+    expect(await reopened.api.apply(stamp, { kind: 'import', source: { kind: 'present', raw: old } })).toMatchObject({
+      ok: true, snapshot: { revision: 2, favorites: [imported[1]], legacyImport: { importedCount: 2 } },
+    });
+    expect(window.localStorage.getItem(key)).toBe(old);
+    stop();
+  } finally {
+    await fs.rm(profileDir, { recursive: true, force: true });
   }
-  expect(window.localStorage.length).toBe(0);
-
-  const boundary = {
-    name: 'x'.repeat(MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH),
-    members: Array.from({ length: 20 }, () => member),
-  };
-  const saved = await saveOrcaTeamFavorite(ownerA, boundary);
-  if (!saved.ok) throw new Error(`Unable to save valid team favorite: ${saved.reason}`);
-  expect(await renameOrcaTeamFavorite(ownerA, saved.value.id, '  ')).toEqual(invalid);
-  expect(listOrcaTeamFavorites(ownerA)).toEqual([saved.value]);
 });
 
-it('notifies only the matching account on successful writes and peer window changes', async () => {
-  const localListener = vi.fn();
-  const otherOwnerListener = vi.fn();
-  const unsubscribe = subscribeOrcaTeamFavorites(ownerA, localListener);
-  const unsubscribeOther = subscribeOrcaTeamFavorites(ownerB, otherOwnerListener);
-  await saveFixture();
-  const key = window.localStorage.key(0)!;
-  const peerChange = new StorageEvent('storage', { key, storageArea: window.localStorage });
-  window.dispatchEvent(peerChange);
-  unsubscribe();
-  window.dispatchEvent(peerChange);
-  unsubscribeOther();
+it('records an explicitly missing key and never touches anonymous or foreign keys', async () => {
+  const foreign = 'cindy.orcaTeamFavorites:' + JSON.stringify(['v2', dataOwnerStorageKey('other')]);
+  window.localStorage.setItem(foreign, 'other data');
+  window.localStorage.setItem('cindy.orcaTeamFavorites:["v2",null]', 'anonymous data');
+  const get = vi.spyOn(Storage.prototype, 'getItem');
+  const { repository } = fixture(true);
+  expect(await saveOrcaTeamFavorite(owner, input)).toMatchObject({ ok: true });
+  expect(await repository.read()).toMatchObject({ legacyImport: { importedCount: 0 } });
+  expect(get).toHaveBeenCalledExactlyOnceWith(key);
+});
 
-  expect(localListener).toHaveBeenCalledTimes(2);
-  expect(otherOwnerListener).not.toHaveBeenCalled();
+it.each([
+  ['invalid JSON', '{', 'legacy-invalid'],
+  ['future version', '{"version":2,"favorites":[]}', 'unsupported-version'],
+  ['duplicate IDs', JSON.stringify({ version: 1, favorites: [legacy, legacy] }), 'legacy-invalid'],
+])('keeps the old key on %s and refuses to confirm a save', async (_case, old, reason) => {
+  window.localStorage.setItem(key, old);
+  const { api, repository } = fixture(true);
+  expect(await saveOrcaTeamFavorite(owner, input)).toEqual({ ok: false, reason });
+  expect(readOrcaTeamFavoritesStatus(owner)).toEqual({ ready: false, error: reason });
+  expect(api.apply).not.toHaveBeenCalled();
+  expect(await repository.read()).toEqual(emptyOrcaSavedTeamsSnapshot());
+  expect(window.localStorage.getItem(key)).toBe(old);
+});
+
+it('reports storage read denial without treating it as a missing key', async () => {
+  const { api, repository } = fixture(true);
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Denied', 'SecurityError'); });
+  expect(await saveOrcaTeamFavorite(owner, input)).toEqual({ ok: false, reason: 'legacy-read-denied' });
+  expect(api.apply).not.toHaveBeenCalled();
+  expect(await repository.read()).toEqual(emptyOrcaSavedTeamsSnapshot());
+});
+
+it('does not access localStorage if the host does not allow migration', async () => {
+  const get = vi.spyOn(Storage.prototype, 'getItem');
+  fixture(false);
+  expect(await saveOrcaTeamFavorite(owner, input)).toMatchObject({ ok: true });
+  expect(get).not.toHaveBeenCalledWith(key);
+});
+
+it('uses the last displayed revision and refreshes rather than overwriting changes from another caller', async () => {
+  const { service } = fixture(false);
+  const saved = await saveOrcaTeamFavorite(owner, input);
+  if (!saved.ok) throw new Error(saved.reason);
+  const id = saved.value.id;
+  expect(await service.apply({ kind: 'rename', id, expectedRevision: 1, name: 'Other window' })).toMatchObject({ ok: true });
+  expect(await renameOrcaTeamFavorite(owner, id, 'Stale', saved.value.revision)).toEqual({ ok: false, reason: 'conflict' });
+  await waitFor(() => expect(listOrcaTeamFavorites(owner)[0]?.name).toBe('Other window'));
+});
+
+it('ignores an old account response even if the same account is reopened', async () => {
+  const { api, service } = fixture(false);
+  const release = Promise.withResolvers<void>();
+  api.get.mockImplementationOnce(async () => {
+    await release.promise;
+    return service.get();
+  });
+  const listener = vi.fn();
+  subscribeOrcaTeamFavorites(owner, listener);
+  setDataOwnerGeneration('other');
+  setDataOwnerGeneration(owner);
+  release.resolve();
+  await release.promise;
+  expect(await saveOrcaTeamFavorite('other', input)).toEqual({ ok: false, reason: 'owner-changed' });
+  expect(readOrcaTeamFavoritesStatus(owner).ready).toBe(false);
+  expect(listener).not.toHaveBeenCalled();
+});
+
+it('refreshes on invalidation without relying on localStorage events', async () => {
+  const { service, invalidate } = fixture(false);
+  const stop = subscribeOrcaTeamFavorites(owner, () => {});
+  await waitFor(() => expect(readOrcaTeamFavoritesStatus(owner).ready).toBe(true));
+  expect(await service.apply({ kind: 'add', ...input })).toMatchObject({ ok: true });
+  invalidate();
+  await waitFor(() => expect(listOrcaTeamFavorites(owner)).toHaveLength(1));
+  stop();
 });

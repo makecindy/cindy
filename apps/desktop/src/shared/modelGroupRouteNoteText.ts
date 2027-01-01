@@ -1,6 +1,7 @@
 import type {
   ModelGroupAppliedException,
   ModelGroupAgentKind,
+  ModelGroupResolvedRoute,
   ModelGroupResolveResult,
   ModelGroupRouteNote,
   ModelGroupTraceEntry,
@@ -26,13 +27,26 @@ function formatReset(ms: number, locale: string): string {
 }
 
 export function modelGroupWhyText(
-  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs'>,
+  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs' | 'reservePercent' | 'coolingUntilMs' | 'cooldownRemainingSeconds' | 'cooldownKind' | 'cooldownScope'> & { sourceName?: string },
   t: ModelGroupTranslate,
   locale: string,
   picked?: Pick<ModelGroupTraceEntry, 'why' | 'quota'> | null,
 ): string {
   const left = entry.quota ? Math.max(0, Math.round(100 - entry.quota.usedPercent)) : null;
   const reset = entry.quota?.resetAtMs ? formatReset(entry.quota.resetAtMs, locale) : null;
+  if (entry.why === 'cooldown') {
+    const details = [entry.cooldownKind ? t(`modelGroups.cooldownKind.${entry.cooldownKind}`) : '', entry.cooldownScope ? t(`modelGroups.cooldownScope.${entry.cooldownScope}`) : ''].filter(Boolean).join(' · ');
+    const remaining = entry.cooldownRemainingSeconds;
+    const timing = typeof remaining === 'number' && Number.isFinite(remaining) && remaining >= 0
+      ? t('modelGroups.why.cooldownUntil', { seconds: remaining })
+      : t('modelGroups.settings.temporarilyUnavailable');
+    return [details, timing].filter(Boolean).join(' · ');
+  }
+  if (entry.why === 'belowReserve') {
+    return typeof entry.reservePercent === 'number' && entry.reservePercent > 0
+      ? t('modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
+      : t('modelGroups.why.belowReserve');
+  }
   if (entry.why === 'expiring') {
     return left !== null && reset
       ? t('modelGroups.why.expiringQuota', { left, reset })
@@ -52,6 +66,11 @@ export function modelGroupWhyText(
     return entry.limitedUntilMs
       ? t(`modelGroups.why.${entry.why}Until`, { reset: formatReset(entry.limitedUntilMs, locale) })
       : t(`modelGroups.why.${entry.why}`);
+  }
+  if (entry.why === 'creditsFallback') {
+    return entry.sourceName
+      ? t('modelGroups.why.creditsFallbackSource', { source: entry.sourceName })
+      : t('modelGroups.why.creditsFallback');
   }
   if (entry.why === 'headroom' && left !== null) return t('modelGroups.why.headroomQuota', { left });
   if (entry.why === 'standby' && left !== null && reset) {
@@ -78,9 +97,10 @@ export function modelGroupSourceLabel(
   locationName: ModelGroupLocationName,
   t: ModelGroupTranslate,
 ): string {
-  return entry.agentDeviceId
-    ? t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device: locationName(entry.agentDeviceId) })
-    : entry.sourceName;
+  if (!entry.agentDeviceId) return entry.sourceName;
+  const device = locationName(entry.agentDeviceId);
+  if (device.startsWith(`${entry.sourceName} · `)) return device;
+  return t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device });
 }
 
 export function modelGroupSwitchOfferModelLabel(
@@ -98,7 +118,7 @@ export function modelGroupSkippedSourcesText(
   locationName: ModelGroupLocationName,
 ): string {
   return (trace ?? []).filter((entry) => entry.state === 'skipped').map((entry) => t('modelGroups.picker.skippedSource', {
-    source: modelGroupSwitchOfferModelLabel(entry, locationName, t),
+    source: entry.why === 'cooldown' ? entry.modelName : modelGroupSwitchOfferModelLabel(entry, locationName, t),
     reason: modelGroupWhyText(entry, t, locale),
   })).join(t('modelGroups.why.separator'));
 }
@@ -109,6 +129,7 @@ export function buildModelGroupRouteNote(
   t: ModelGroupTranslate,
   locale: string,
   locationName: ModelGroupLocationName,
+  harnessName?: (route: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId'>) => string | undefined,
 ): ModelGroupRouteNoteBody | null {
   if (!result || result.outcome === 'missing') return null;
   if (result.outcome !== 'routed') {
@@ -120,12 +141,16 @@ export function buildModelGroupRouteNote(
     modelName: [
       result.modelName,
       modelGroupSourceLabel({ sourceName: result.sourceName, agentDeviceId: result.route.agentDeviceId }, locationName, t),
-      modelGroupHarnessLabel(result.route.agentKind),
+      harnessName?.(result.route) ?? modelGroupHarnessLabel(result.route.agentKind),
     ].filter(Boolean).join(' · '),
     ...(result.route.effort ? { effort: result.route.effort } : {}),
     reason: [
       modelGroupExceptionText(result.exceptions, t),
-      modelGroupWhyText({ why: result.why, quota: result.quota, limitedUntilMs: result.trace.find((entry) => entry.state === 'picked')?.limitedUntilMs }, t, locale),
+      modelGroupSkippedSourcesText(result.trace.filter(entry => entry.why === 'cooldown'), t, locale, locationName),
+      modelGroupWhyText({
+        why: result.why, quota: result.quota, sourceName: result.sourceName,
+        limitedUntilMs: result.trace.find((entry) => entry.state === 'picked')?.limitedUntilMs,
+      }, t, locale),
     ].filter(Boolean).join(t('modelGroups.why.separator')),
     source: 'model-group',
   };

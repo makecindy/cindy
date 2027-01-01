@@ -11,6 +11,9 @@ export const SESSION_SOURCES = [
   'wechat',
   'dingtalk',
   'wecom',
+  'wecom-hook',
+  'dingtalk-hook',
+  'taptap-hook',
   'imessage',
   'scheduler',
   'learn',
@@ -62,6 +65,9 @@ export const DESKTOP_VISIBLE_SESSION_SOURCES: SessionSource[] = [
   'wechat',
   'dingtalk',
   'wecom',
+  'wecom-hook',
+  'dingtalk-hook',
+  'taptap-hook',
   'imessage',
   'scheduler',
   'learn',
@@ -86,6 +92,9 @@ export function normalizeSessionSource(source: unknown): SessionSource {
     source === 'wechat' ||
     source === 'dingtalk' ||
     source === 'wecom' ||
+    source === 'wecom-hook' ||
+    source === 'dingtalk-hook' ||
+    source === 'taptap-hook' ||
     source === 'imessage' ||
     source === 'scheduler' ||
     source === 'learn' ||

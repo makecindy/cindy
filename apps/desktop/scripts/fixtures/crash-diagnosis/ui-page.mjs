@@ -7,7 +7,7 @@ export default {
     'src/renderer/contexts/LoginHandoffContext': 'export const useLoginHandoff = () => ({ brandStageMounted: false });',
     'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ dataOwnerId: "fixture-owner" });',
     'src/renderer/lib/makerChatStore': 'export const makerChatStore = { sendUiTrigger: async () => {} };',
-    'src/renderer/lib/errorDiagnosisPrompt': 'export const prefillErrorDiagnosisDraft = () => {}; export const buildErrorDiagnosisPrompt = () => "";',
+    'src/renderer/lib/errorDiagnosisPrompt': { partial: 'export const prefillErrorDiagnosisDraft = () => {}; export const buildErrorDiagnosisPrompt = () => "";' },
   },
   cases: {
     default: { about: 'Unexpected exit notice with no interrupted tasks' },
@@ -21,6 +21,12 @@ export default {
     if (await page.getByRole('button', { name: await ui.t('crashDiagnosis.diagnose'), exact: true }).count()) {
       throw new Error('Diagnosis appeared before the recovery choice');
     }
+    const dialog = page.getByRole('alertdialog');
+    const dialogFocused = () => dialog.evaluate((el) => el === document.activeElement);
+    if (!await dialogFocused()) throw new Error('The recovery choice must open without a selected button');
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Enter');
+    if (!await dialogFocused()) throw new Error('Typing must not answer the recovery choice');
     const action = ui.data.recovery === 'continue'
       ? await ui.t('chat.interruptedResumeDialog.continueSelected', { count: 1 })
       : await ui.t('chat.interruptedResumeDialog.later');

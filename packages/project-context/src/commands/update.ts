@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import chalk from 'chalk';
 import { findRepoRoot, getCurrentHead, getDiff, getDiffText } from '../git.js';
-import { loadConfig, migrateLegacyContextRoot, resolvePaths } from '../config.js';
+import { loadConfig, migrateLegacyContextRoot, resolvePaths, resolveReadOnlyPaths } from '../config.js';
 import { buildIgnoreFilter } from '../ignore.js';
 import { readKnowledgeFile, writeKnowledgeFile } from '../knowledge.js';
 import {
@@ -14,6 +14,7 @@ import {
 } from '../manifest.js';
 import { makeAdapter } from '../adapters/factory.js';
 import { writeToc } from '../toc.js';
+import { lockHeldHint, releaseLock, tryAcquireLock } from '../lock.js';
 import type { Manifest } from '../types.js';
 
 export interface UpdateOptions {
@@ -49,8 +50,8 @@ Rules:
 export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResult> {
   const cwd = options.cwd ?? process.cwd();
   const repoRoot = await findRepoRoot(cwd);
-  migrateLegacyContextRoot(repoRoot);
-  const paths = resolvePaths(repoRoot);
+  if (!options.checkOnly) migrateLegacyContextRoot(repoRoot);
+  const paths = options.checkOnly ? resolveReadOnlyPaths(repoRoot) : resolvePaths(repoRoot);
 
   if (!fs.existsSync(paths.contextDir)) {
     throw new Error(
@@ -58,9 +59,13 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     );
   }
 
-  const lockHandle = tryAcquireLock(paths.lockPath);
-  if (!lockHandle) {
-    console.log(chalk.dim('update: another instance is running (lock held). Skipping.'));
+  const lockHandle = options.checkOnly ? null : tryAcquireLock(paths.lockPath);
+  if (options.checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
+    console.log(
+      chalk.dim(
+        `update: another instance is running (lock held). Skipping.\n  ${lockHeldHint(paths.lockPath)}`,
+      ),
+    );
     return {
       updated: [],
       staled: [],
@@ -100,9 +105,11 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     const interestingFiles = diff.files.filter((f) => !ignoreFilter.isIgnored(f));
     if (interestingFiles.length === 0) {
       console.log(chalk.dim(`update: no interesting changes between ${baseRef.slice(0, 7)}..${head.slice(0, 7)}.`));
-      bumpAllSyncedCommits(paths.modulesDir, paths.concernsDir, head);
-      writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
-      writeToc(paths);
+      if (!options.checkOnly) {
+        bumpAllSyncedCommits(paths.modulesDir, paths.concernsDir, head);
+        writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
+        writeToc(paths);
+      }
       return {
         updated: [],
         staled: [],
@@ -126,7 +133,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
       }
     }
 
-    const adapter = makeAdapter(config);
+    const adapter = options.checkOnly ? null : makeAdapter(config);
 
     const updated: string[] = [];
     const staled: string[] = [];
@@ -179,7 +186,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
       const diffText = await getDiffText(repoRoot, baseRef, head, files);
       try {
         const fullOld = fs.readFileSync(filePath, 'utf8');
-        const newBody = await adapter.rewriteKnowledge({
+        const newBody = await adapter!.rewriteKnowledge({
           oldContent: fullOld,
           diff: diffText,
           instruction: REWRITE_INSTRUCTION,
@@ -269,27 +276,5 @@ function bumpAllSyncedCommits(modulesDir: string, concernsDir: string, head: str
       knowledge.frontmatter.last_synced_commit = head;
       writeKnowledgeFile(filePath, knowledge.frontmatter, knowledge.body);
     }
-  }
-}
-
-function tryAcquireLock(lockPath: string): number | null {
-  try {
-    return fs.openSync(lockPath, 'wx');
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return null;
-    throw err;
-  }
-}
-
-function releaseLock(lockPath: string, handle: number | null): void {
-  if (handle == null) return;
-  try {
-    fs.closeSync(handle);
-  } catch {
-  }
-  try {
-    fs.unlinkSync(lockPath);
-  } catch {
   }
 }

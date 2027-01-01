@@ -1,5 +1,9 @@
-import { GitRunError, runGit } from './gitRunner.js';
-import { parseMergeTreeConflictFiles } from '../worktree/branchSync.js';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import path from 'node:path';
+import { GitRunError, gitChildEnv, runGit } from './gitRunner.js';
+import { MERGE_TREE_ARGS, parseMergeTreeConflictFiles } from '../worktree/branchSync.js';
 import { isSafeAutomaticRebase } from '../worktree/rebaseSafety.js';
 import type { ReviewPushConfirmForce, ReviewScope, ReviewStatus } from './types.js';
 
@@ -191,6 +195,71 @@ async function readTrackingOid(
   }
 }
 
+function rebaseEntries(gitDir: string) {
+  return (['merge', 'apply'] as const).flatMap(backend => {
+    const dir = path.join(gitDir, 'rebase-' + backend);
+    const stat = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    return stat ? [{ backend, dir, stat }] : [];
+  });
+}
+
+export function interruptedRebaseState(error: unknown, gitDir: string) {
+  if (!(error instanceof GitRunError) || error.exitCode !== 1 || error.signal) return;
+  const entries = rebaseEntries(gitDir);
+  if (entries.length === 1 && entries[0]?.stat.isDirectory() && entries[0].stat.ino) return entries[0];
+}
+
+export const REBASE_REFLOG_ARGS = ['log', '-g', '-1', '--no-show-signature', '--format=%gs', 'HEAD', '--'] as const;
+
+export function matchesRebaseReflogAction(subject: string, action: string): boolean {
+  return subject.startsWith(action + ' (') || subject.startsWith(action + ': ');
+}
+
+export function hasRebaseReflogAction(repoRoot: string, action: string): Promise<boolean> {
+  return new Promise(resolve => {
+    execFile('git', ['--no-optional-locks', ...REBASE_REFLOG_ARGS], {
+      cwd: repoRoot, env: gitChildEnv(), timeout: 5000, windowsHide: true,
+    }, (error, stdout) => resolve(!error && matchesRebaseReflogAction(stdout, action)));
+  });
+}
+
+export function signedRebasePick(dir: string, backend: string): string | undefined {
+  if (!lstatSync(path.join(dir, 'gpg_sign_opt'), { bigint: true, throwIfNoEntry: false })?.isFile()) return;
+  const file = path.join(dir, backend === 'merge' ? 'done' : 'original-commit');
+  if (!lstatSync(file, { bigint: true, throwIfNoEntry: false })?.isFile()) return;
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile()) return;
+    const tail = Buffer.alloc(8192);
+    const count = readSync(fd, tail, 0, tail.length, Math.max(0, Number(stat.size) - tail.length));
+    const text = tail.toString('utf8', 0, count).trimEnd();
+    const oid = backend === 'merge' ? /(?:^|\n)pick ([0-9a-f]+) [^\n]*$/.exec(text)?.[1] : text;
+    return oid && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid) ? oid : undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function hasSignedRebasePick(repoRoot: string, dir: string, backend: string): Promise<boolean> {
+  const oid = signedRebasePick(dir, backend);
+  if (!oid) return Promise.resolve(false);
+  return new Promise(resolve => {
+    execFile('git', ['--no-optional-locks', 'rev-parse', '--verify', 'REBASE_HEAD'], {
+      cwd: repoRoot, env: gitChildEnv(), timeout: 5000, windowsHide: true,
+    }, (error, stdout) => resolve(!error && stdout.trimEnd() === oid));
+  });
+}
+
+function hasUnmergedIndex(repoRoot: string): Promise<boolean> {
+  return new Promise(resolve => {
+    execFile('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false',
+      'diff-files', '--no-ext-diff', '--quiet', '--diff-filter=U', '--'], {
+      cwd: repoRoot, env: gitChildEnv(), timeout: 5000, windowsHide: true,
+    }, error => resolve(error?.code === 1 && !error.signal && !error.killed));
+  });
+}
+
 function isNonFastForwardRejection(err: GitRunError): boolean {
   const output = `${err.stdout}\n${err.stderr}`;
   return /non-fast-forward|fetch first|rejected.*\(fetch first\)|rejected.*\(non-fast-forward\)/i.test(output);
@@ -208,7 +277,7 @@ async function preflightMergeTreeForPush(
 ): Promise<{ conflict: boolean; conflictFiles: string[] }> {
   try {
     await runGit(
-      ['merge-tree', '--write-tree', '--name-only', '--no-messages', localRef, trackingRef],
+      [...MERGE_TREE_ARGS, localRef, trackingRef],
       { cwd: repoRoot, timeoutMs: 10_000 },
     );
     return { conflict: false, conflictFiles: [] };
@@ -240,7 +309,7 @@ async function fetchTrackingBranchForPush(
         target.remote,
         `+refs/heads/${target.remoteBranch}:${target.trackingRef}`,
       ],
-      { cwd: repoRoot, timeoutMs: 60_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES },
+      { cwd: repoRoot, timeoutMs: 60_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES, settleAfterExit: true },
     );
     return true;
   } catch {
@@ -314,10 +383,10 @@ async function pushNormally(
   const localRef = `refs/heads/${branch}`;
   const refspec = `${localRef}:${target.remoteRef}`;
   const args = target.hasUpstream
-    ? ['push', '--porcelain', target.remote, refspec]
-    : ['push', '--porcelain', '--set-upstream', target.remote, refspec];
+    ? ['push', '--porcelain', '--no-follow-tags', target.remote, refspec]
+    : ['push', '--porcelain', '--no-follow-tags', '--set-upstream', target.remote, refspec];
   try {
-    const result = await runGit(args, { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES });
+    const result = await runGit(args, { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES, settleAfterExit: true });
     return {
       kind: 'pushed',
       remote: target.remote,
@@ -362,14 +431,27 @@ async function syncAndPush(
     if (preflight.conflict || !(await safeRebaseForPush(repoRoot, localRef, target.trackingRef))) {
       return needsForceResult(repoRoot, branch, status, target);
     }
+    const gitDir = (await runGit(['rev-parse', '--absolute-git-dir'], { cwd: repoRoot })).stdout.replace(/\r?\n$/, '');
+    if (rebaseEntries(gitDir).length) return needsForceResult(repoRoot, branch, status, target);
+    const reflogAction = 'cindy-push-rebase-' + randomUUID();
     try {
       await runGit(['rebase', '--no-autostash', target.trackingRef], {
         cwd: repoRoot,
         timeoutMs: 120_000,
         maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES,
+        settleAfterExit: true,
+        extraEnv: { GIT_REFLOG_ACTION: reflogAction },
       });
-    } catch {
-      await runGit(['rebase', '--abort'], { cwd: repoRoot, timeoutMs: 15_000 }).catch(() => {});
+    } catch (error) {
+      const state = interruptedRebaseState(error, gitDir);
+      if (state && (await hasUnmergedIndex(repoRoot) || await hasRebaseReflogAction(repoRoot, reflogAction)
+        || await hasSignedRebasePick(repoRoot, state.dir, state.backend))) {
+        const current = interruptedRebaseState(error, gitDir);
+        if (current?.dir === state.dir && current.stat.ino === state.stat.ino && current.stat.dev === state.stat.dev
+          && current.stat.ctimeNs === state.stat.ctimeNs) {
+          await runGit(['rebase', '--abort'], { cwd: repoRoot, timeoutMs: 15_000 }).catch(() => {});
+        }
+      }
       const fallback = await needsForceResult(repoRoot, branch, status, target);
       if (fallback.kind === 'needs-force') {
         return { ...fallback, canSyncCleanly: false };
@@ -399,10 +481,11 @@ async function pushWithLease(
     const result = await runGit([
       'push',
       '--porcelain',
+      '--no-follow-tags',
       `--force-with-lease=${target.remoteRef}:${confirmForce.expectedOid}`,
       target.remote,
       `${localRef}:${target.remoteRef}`,
-    ], { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES });
+    ], { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES, settleAfterExit: true });
     return {
       kind: 'pushed',
       remote: target.remote,

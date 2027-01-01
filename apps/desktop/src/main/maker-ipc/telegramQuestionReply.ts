@@ -7,26 +7,66 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 const log = createLogger('telegram-question');
 
 interface QuestionRoute {
+  kind: 'telegram' | 'channel' | 'guest-im';
   activate(session: object, clientId?: string): void | (() => void);
   source?: SendOrigin;
   answerOrigin: SendOrigin;
   permissions?: { session: Session; policy: TurnPermissionPolicy };
+  guest?: boolean;
+  owner?: boolean;
+  group?: boolean;
 }
 const routes = new WeakMap<SendOrigin, QuestionRoute>();
 export const TELEGRAM_QUESTION_ORIGIN = Symbol('telegram-question-origin');
 
-export function telegramQuestionOrigin(activate: (session: object) => void, permissions?: QuestionRoute['permissions']): SendOrigin {
+export function telegramQuestionOrigin(
+  activate: (session: object) => void,
+  permissions?: QuestionRoute['permissions'],
+  options?: { guest?: boolean; group?: boolean },
+): SendOrigin {
   const origin: SendOrigin = { kind: 'user', surface: 'im' };
-  const route: QuestionRoute = { activate, answerOrigin: { kind: 'user' }, permissions };
+  const route: QuestionRoute = {
+    kind: 'telegram',
+    activate,
+    answerOrigin: { kind: 'user' },
+    permissions,
+    ...(options?.guest ? { guest: true } : {}),
+    ...(options?.group ? { group: true } : {}),
+  };
   routes.set(origin, route);
   routes.set(route.answerOrigin, route);
   return origin;
 }
 
-export function channelQuestionAnswerOrigin(source: SendOrigin, activate: QuestionRoute['activate']): SendOrigin {
+export function guestImQuestionOrigin(
+  permissions?: QuestionRoute['permissions'],
+): SendOrigin {
+  const origin: SendOrigin = { kind: 'user', surface: 'im' };
+  const route: QuestionRoute = {
+    kind: 'guest-im',
+    activate: () => {},
+    answerOrigin: { kind: 'user' },
+    permissions,
+    guest: true,
+  };
+  routes.set(origin, route);
+  routes.set(route.answerOrigin, route);
+  return origin;
+}
+
+export function channelQuestionAnswerOrigin(source: SendOrigin, activate: QuestionRoute['activate'], owner = false): SendOrigin {
   const answerOrigin: SendOrigin = { kind: 'user' };
-  routes.set(answerOrigin, { activate, answerOrigin, source });
+  routes.set(answerOrigin, { kind: 'channel', activate, answerOrigin, source, ...(owner ? { owner: true } : {}) });
   return answerOrigin;
+}
+
+const ownerDirectImOrigins = new WeakSet<SendOrigin>();
+export function ownerDirectImOrigin<T extends SendOrigin>(origin: T): T { ownerDirectImOrigins.add(origin); return origin; }
+export function isOwnerDirectImOrigin(origin: SendOrigin | null | undefined): boolean { return !!origin && ownerDirectImOrigins.has(origin); }
+
+export function isOwnerChannelQuestionAnswer(origin: SendOrigin | null | undefined): boolean {
+  const route = origin ? routes.get(origin) : undefined;
+  return route?.kind === 'telegram' ? route.guest !== true && route.group !== true : route?.owner === true;
 }
 
 export function questionSourceTurn(origin: SendOrigin): SendOrigin {
@@ -38,7 +78,11 @@ export function hasChannelQuestionRoute(origin?: SendOrigin | null): origin is S
 }
 
 export function hasTelegramQuestionRoute(origin?: SendOrigin | null): origin is SendOrigin {
-  return hasChannelQuestionRoute(origin) && !routes.get(origin)?.source;
+  return hasChannelQuestionRoute(origin) && routes.get(origin)?.kind === 'telegram';
+}
+
+export function isGuestChannelQuestionOrigin(origin?: SendOrigin | null): boolean {
+  return !!origin && routes.get(origin)?.guest === true;
 }
 
 export function activateTelegramQuestionReply(origin: SendOrigin | undefined, session: object, clientId?: string) {
@@ -52,6 +96,9 @@ type QueuedAnswer = AgentInputQueuedMessage & {
 
 export function stampTelegramQuestionAnswer(item: QueuedAnswer, origin: SendOrigin): void {
   item[TELEGRAM_QUESTION_ORIGIN] = { origin, clientId: item.clientId, text: item.text, persistedContent: item.persistedContent };
+  if (isGuestChannelQuestionOrigin(origin)) {
+    item.channelGuestInput = true;
+  }
 }
 
 export function telegramQuestionAnswerOrigin(item: QueuedAnswer): SendOrigin | undefined {
@@ -63,6 +110,7 @@ export function telegramQuestionAnswerOrigin(item: QueuedAnswer): SendOrigin | u
 }
 
 export function inheritTelegramQuestionRetry(previous: QueuedAnswer, retry: QueuedAnswer): void {
+  if (previous.channelGuestInput) retry.channelGuestInput = true;
   const origin = telegramQuestionAnswerOrigin(previous);
   if (origin) stampTelegramQuestionAnswer(retry, origin);
 }
@@ -78,10 +126,10 @@ export async function withTelegramQuestionPolicy(
   return withImTurnPermissions(permissions, send);
 }
 
-export async function withImTurnPermissions(
+export async function withImTurnPermissions<Result extends SessionSendResult>(
   permissions: { session: Session; policy: TurnPermissionPolicy },
-  send: (options: Partial<SessionSendOptions>) => Promise<SessionSendResult>,
-): Promise<SessionSendResult> {
+  send: (options: Partial<SessionSendOptions>) => Promise<Result>,
+): Promise<Result> {
   let restore = () => {};
   let unsubscribe = () => {};
   let unsubscribeStatus = () => {};

@@ -1,13 +1,15 @@
+import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import type {
   DedicatedScheduleSessionRequest,
   ProvisionedDedicatedScheduleSession,
 } from '@cindy/mcps';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { getDbClient } from '../localDb/client/current.js';
-import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
+import { botProfiles, botSessionLinks, recentWorkdirs, sessions } from '../localDb/schema.js';
 import { openSession, type OpenedSessionRow, type SessionOpenBody } from '../localDb/sessionOpening.js';
 import { deleteUnsentSessionRow, removeEmptyDialogueDir } from '../localDb/provisionalSessions.js';
 import { resolveSessionProject } from '../mcp-integrations/projectManagementCore.js';
@@ -17,10 +19,13 @@ import {
   type HandoffWorktreeDeps,
 } from './handoffWorktree.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
+import { readRecycleRecord, type WorktreeRecycleRecord } from '../worktree/recycleJournal.js';
+import { getManagedWorktreeBasePath, isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
+import type { ActiveModelGroupBindingReader } from '../model-groups/startBridge.js';
 
 export type DedicatedScheduleSessionSourceRow = typeof sessions.$inferSelect;
 
@@ -36,23 +41,215 @@ export interface DedicatedScheduleSessionPorts {
   openSession?: typeof openSession;
   resolveSessionProject?: typeof resolveSessionProject;
   validateWorkingDir?: typeof validateHandoffWorkingDir;
+  resolveGitHubRepos?: (dir: string) => Promise<ReadonlySet<string>>;
+  readRecycleRecord?: (worktreePath: string, sessionId?: string) => Promise<WorktreeRecycleRecord | null>;
   worktree: Omit<HandoffWorktreeDeps, 'createId'>;
   discardWorktree: (sessionId: string, worktreePath: string) => Promise<unknown>;
   deleteUnsentSessionRow?: typeof deleteUnsentSessionRow;
   removeEmptyDialogueDir?: typeof removeEmptyDialogueDir;
-  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'> & {
+    readSourceBinding: ActiveModelGroupBindingReader;
+  };
   broadcastCreated: (sessionId: string) => void;
   createId?: () => string;
 }
 
+const MAX_GIT_CONFIG_BYTES = 256 * 1024;
+const MAX_GIT_ASCENT = 32;
+const MAX_CANDIDATE_REPO_CHECKS = 40;
+const MAX_CANDIDATE_PROJECT_ROWS = 500;
+
+function extractGitHubSlugFromRemoteUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+  const match = /(?:github\.com[:/])([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(trimmed);
+  return match ? match[1].toLowerCase() : null;
+}
+
+async function resolveGitConfigPath(startDir: string): Promise<string | null> {
+  let dir: string;
+  try {
+    dir = await fs.promises.realpath(startDir);
+  } catch {
+    return null;
+  }
+  for (let depth = 0; depth < MAX_GIT_ASCENT; depth += 1) {
+    const dotGit = path.join(dir, '.git');
+    let st: fs.Stats;
+    try {
+      st = await fs.promises.lstat(dotGit);
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+      continue;
+    }
+    if (st.isDirectory()) {
+      return path.join(dotGit, 'config');
+    }
+    if (!st.isFile() || st.size <= 0 || st.size > 4096) return null;
+    try {
+      const raw = await fs.promises.readFile(dotGit, 'utf8');
+      const match = /^gitdir:\s*([^\r\n\0]+?)\s*$/m.exec(raw);
+      if (!match) return null;
+      const gitDir = await fs.promises.realpath(path.resolve(dir, match[1].trim()));
+      const commonPath = path.join(gitDir, 'commondir');
+      try {
+        const commonSt = await fs.promises.lstat(commonPath);
+        if (commonSt.isFile() && commonSt.size > 0 && commonSt.size <= 4096) {
+          const rawCommon = (await fs.promises.readFile(commonPath, 'utf8')).trim();
+          if (rawCommon && !/[\r\n\0]/.test(rawCommon)) {
+            const commonDir = await fs.promises.realpath(path.resolve(gitDir, rawCommon));
+            return path.join(commonDir, 'config');
+          }
+        }
+      } catch {
+      }
+      return path.join(gitDir, 'config');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function readDirGitHubRepos(dir: string): Promise<ReadonlySet<string>> {
+  const slugs = new Set<string>();
+  const configPath = await resolveGitConfigPath(dir);
+  if (!configPath) return slugs;
+  try {
+    const st = await fs.promises.stat(configPath);
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_GIT_CONFIG_BYTES) return slugs;
+    const text = await fs.promises.readFile(configPath, 'utf8');
+    let inRemote = false;
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+      if (trimmed.startsWith('[')) {
+        inRemote = /^\[remote\s+"[^"]+"\]/i.test(trimmed);
+        continue;
+      }
+      if (!inRemote) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim().toLowerCase();
+      if (key !== 'url') continue;
+      const slug = extractGitHubSlugFromRemoteUrl(trimmed.slice(eqIdx + 1));
+      if (slug) slugs.add(slug);
+    }
+  } catch {
+  }
+  return slugs;
+}
+
+function normalizePathForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function isSamePathOrUnder(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const resolved = path.resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  const na = norm(a);
-  const nb = norm(b);
+  const na = normalizePathForCompare(a);
+  const nb = normalizePathForCompare(b);
   return na === nb || na.startsWith(nb + path.sep);
+}
+
+async function canonicalPathForCompare(p: string): Promise<string> {
+  const resolved = path.resolve(p);
+  try {
+    const real = await fs.promises.realpath(resolved);
+    return process.platform === 'win32' ? real.toLowerCase() : real;
+  } catch {
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+}
+
+function findManagedWorktreeRoot(candidatePath: string): string | null {
+  try {
+    let current = path.resolve(candidatePath);
+    for (;;) {
+      const parent = path.dirname(current);
+      if (parent === current) return null;
+      if (isManagedWorktreeDirectoryName(path.basename(parent)) && path.basename(current)) {
+        return current;
+      }
+      current = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function resolveInheritedBaseWorkingDir(
+  candidate: string,
+  sourceRow: DedicatedScheduleSessionSourceRow,
+  projectDir: string | null,
+  worktree: DedicatedScheduleSessionPorts['worktree'],
+  readRecycle: NonNullable<DedicatedScheduleSessionPorts['readRecycleRecord']>,
+): Promise<{ dir: string; unwrapped: boolean; liveDispatcherDir?: string }> {
+  const own = worktree.getForSession(sourceRow.id);
+  if (own && isSamePathOrUnder(candidate, own.path)) {
+    return { dir: own.baseRepo, unwrapped: true, liveDispatcherDir: candidate };
+  }
+
+  const allRegistered = worktree.listAll();
+  const enclosingRegistered = allRegistered
+    .filter((meta) => isSamePathOrUnder(candidate, meta.path))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  const managedRoot = findManagedWorktreeRoot(candidate);
+  const candidateWorktreeRoot =
+    enclosingRegistered?.path ??
+    managedRoot ??
+    (sourceRow.worktreePath && isSamePathOrUnder(candidate, sourceRow.worktreePath)
+      ? sourceRow.worktreePath
+      : null);
+  if (!candidateWorktreeRoot) {
+    return { dir: candidate, unwrapped: false };
+  }
+
+  const det = await worktree.detectCwd(candidate).catch(() => null);
+  if (det?.isGitRepo && det.repoRoot) {
+    if (!det.isInsideWorktree) {
+      return { dir: candidate, unwrapped: false };
+    }
+    const canonicalRoot = await canonicalPathForCompare(det.repoRoot);
+    for (const meta of allRegistered) {
+      if (await canonicalPathForCompare(meta.path) === canonicalRoot) {
+        return { dir: meta.baseRepo, unwrapped: true };
+      }
+    }
+    const recycleRecord =
+      (await readRecycle(det.repoRoot, sourceRow.id).catch(() => null)) ??
+      (await readRecycle(det.repoRoot).catch(() => null));
+    if (recycleRecord?.meta.baseRepo) {
+      return { dir: recycleRecord.meta.baseRepo, unwrapped: true };
+    }
+    const parsedBase = getManagedWorktreeBasePath(det.repoRoot);
+    if (parsedBase) {
+      return { dir: path.resolve(parsedBase), unwrapped: true };
+    }
+    return { dir: candidate, unwrapped: false };
+  }
+
+  if (enclosingRegistered) {
+    return { dir: enclosingRegistered.baseRepo, unwrapped: true };
+  }
+  const recycleRecord =
+    (await readRecycle(candidateWorktreeRoot, sourceRow.id).catch(() => null)) ??
+    (await readRecycle(candidateWorktreeRoot).catch(() => null));
+  if (recycleRecord?.meta.baseRepo) {
+    return { dir: recycleRecord.meta.baseRepo, unwrapped: true };
+  }
+  const parsedBase = getManagedWorktreeBasePath(candidateWorktreeRoot);
+  if (parsedBase) {
+    return { dir: path.resolve(parsedBase), unwrapped: true };
+  }
+  if (
+    projectDir &&
+    !isSamePathOrUnder(projectDir, candidateWorktreeRoot) &&
+    getManagedWorktreeBasePath(projectDir) === null
+  ) {
+    return { dir: projectDir, unwrapped: true };
+  }
+  return { dir: candidate, unwrapped: false };
 }
 
 export function createDedicatedScheduleSessionProvisioner(
@@ -62,6 +259,8 @@ export function createDedicatedScheduleSessionProvisioner(
   const open = ports.openSession ?? openSession;
   const resolveProject = ports.resolveSessionProject ?? resolveSessionProject;
   const validateDir = ports.validateWorkingDir ?? validateHandoffWorkingDir;
+  const resolveGitHubRepos = ports.resolveGitHubRepos ?? readDirGitHubRepos;
+  const readRecycle = ports.readRecycleRecord ?? readRecycleRecord;
   const deleteRow = ports.deleteUnsentSessionRow ?? deleteUnsentSessionRow;
   const cleanupDialogueDir = ports.removeEmptyDialogueDir ?? removeEmptyDialogueDir;
   const nextId = ports.createId ?? (() => randomUUID());
@@ -152,7 +351,7 @@ export function createDedicatedScheduleSessionProvisioner(
       explicitWorkingDir = checkedDir.dir;
     }
 
-    const project = await resolveProject({
+    let project = await resolveProject({
       callerSessionId: sourceRow.id,
       ...(explicitWorkingDir !== undefined ? { workingDir: explicitWorkingDir } : {}),
     });
@@ -161,7 +360,7 @@ export function createDedicatedScheduleSessionProvisioner(
       throw new Error(`[INVALID_PARAMS] ${project.message}`);
     }
 
-    const workspaceKind: 'project' | 'dialogue' =
+    let workspaceKind: 'project' | 'dialogue' =
       project.projectDir === null ? 'dialogue' : 'project';
 
     let resolvedWorkingDir: string | undefined;
@@ -171,13 +370,98 @@ export function createDedicatedScheduleSessionProvisioner(
       resolvedWorkingDir = sourceRow.workingDir || project.projectDir || undefined;
     }
 
-    const effectiveDispatcherId =
+    let effectiveDispatcherId =
       explicitWorkingDir !== undefined ? undefined : sourceRow.id;
+    let handoffWorktreeDir: string | undefined;
+    if (explicitWorkingDir === undefined && resolvedWorkingDir) {
+      const inherited = await resolveInheritedBaseWorkingDir(
+        resolvedWorkingDir,
+        sourceRow,
+        project.projectDir,
+        ports.worktree,
+        readRecycle,
+      );
+      await checkCurrent();
+      if (inherited.unwrapped) {
+        resolvedWorkingDir = inherited.dir;
+        if (inherited.liveDispatcherDir) {
+          handoffWorktreeDir = inherited.liveDispatcherDir;
+        } else {
+          effectiveDispatcherId = undefined;
+        }
+      }
+    }
+    let skippedRepoMismatch = false;
 
-    if (useWorktreeMode === false && !explicitWorkingDir && resolvedWorkingDir) {
-      const own = ports.worktree.getForSession(sourceRow.id);
-      if (own && isSamePathOrUnder(resolvedWorkingDir, own.path)) {
-        resolvedWorkingDir = own.baseRepo;
+    const wantRepo = request.expectedRepo?.trim().toLowerCase();
+    if (explicitWorkingDir === undefined && wantRepo && resolvedWorkingDir) {
+      const sourceRepos = await resolveGitHubRepos(resolvedWorkingDir);
+      await checkCurrent();
+      if (sourceRepos.size > 0 && !sourceRepos.has(wantRepo)) {
+        const candidates: string[] = [];
+        const seenCandidates = new Set<string>();
+        const addCandidate = (raw: string | null | undefined) => {
+          const trimmed = typeof raw === 'string' ? raw.trim() : '';
+          if (!trimmed || !path.isAbsolute(trimmed)) return;
+          const key = process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
+          if (seenCandidates.has(key)) return;
+          seenCandidates.add(key);
+          candidates.push(trimmed);
+        };
+        for (const wt of ports.worktree.listAll()) addCandidate(wt.baseRepo);
+        try {
+          const registered = await db
+            .select({ path: recentWorkdirs.path })
+            .from(recentWorkdirs)
+            .orderBy(desc(recentWorkdirs.lastUsedAt))
+            .limit(MAX_CANDIDATE_PROJECT_ROWS);
+          await checkCurrent();
+          for (const row of registered) addCandidate(row.path);
+        } catch {
+        }
+        try {
+          const rows = await db
+            .selectDistinct({ projectDir: sessions.projectDir })
+            .from(sessions)
+            .limit(MAX_CANDIDATE_PROJECT_ROWS);
+          await checkCurrent();
+          for (const row of rows) addCandidate(row.projectDir);
+        } catch {
+        }
+        let matchedWorkingDir: string | undefined;
+        let checked = 0;
+        for (const candidate of candidates) {
+          if (checked >= MAX_CANDIDATE_REPO_CHECKS) break;
+          if (isSamePathOrUnder(candidate, resolvedWorkingDir) && isSamePathOrUnder(resolvedWorkingDir, candidate)) continue;
+          checked += 1;
+          const repos = await resolveGitHubRepos(candidate);
+          await checkCurrent();
+          if (!repos.has(wantRepo)) continue;
+          const validated = await validateDir(candidate);
+          await checkCurrent();
+          if (!validated.ok) continue;
+          const candidateProject = await resolveProject({
+            callerSessionId: sourceRow.id,
+            projectDir: validated.dir,
+            workingDir: validated.dir,
+          });
+          await checkCurrent();
+          if (!candidateProject.ok) continue;
+          matchedWorkingDir = validated.dir;
+          break;
+        }
+        if (matchedWorkingDir) {
+          resolvedWorkingDir = matchedWorkingDir;
+          effectiveDispatcherId = undefined;
+          handoffWorktreeDir = undefined;
+        } else {
+          resolvedWorkingDir = undefined;
+          effectiveDispatcherId = undefined;
+          handoffWorktreeDir = undefined;
+          workspaceKind = 'dialogue';
+          project = { ok: true, projectDir: null };
+          skippedRepoMismatch = true;
+        }
       }
     }
 
@@ -217,16 +501,31 @@ export function createDedicatedScheduleSessionProvisioner(
     let sessionModel: SessionOpenBody['model'] = sourceRow.model;
     let sessionProviderId: SessionOpenBody['providerId'] = sourceRow.providerId;
     let sessionEffort: string | undefined = sourceRow.effort || undefined;
-    let sessionFastMode: boolean | 'ultrafast' = normalizedAgentKind === 'acp' ? false : (sourceRow.fastMode ?? false);
+    let sessionFastMode: boolean | 'ultrafast' = sourceRow.fastMode ?? false;
     let sessionAgentDeviceId: string | undefined = sourceRow.agentDeviceId || undefined;
     let preparedModelGroup: ModelGroupStartPrepared | null = null;
 
-    const requestedGroupId = request.modelGroup?.trim();
+    let requestedGroupId = request.modelGroup?.trim() || undefined;
+    let inheritedBindingEffort: string | undefined;
+    let inheritedTaskEffort = false;
+    if (!requestedGroupId && !request.modelRoute && ports.modelGroupStart) {
+      const parentBinding = await ports.modelGroupStart.readSourceBinding(sourceRow.id, sourceRow).catch(() => null);
+      await checkCurrent();
+      if (parentBinding?.selection.type === 'route' && !parentBinding.selection.deviceId) {
+        requestedGroupId = parentBinding.selection.id;
+        if (parentBinding.taskEffort) {
+          inheritedBindingEffort = parentBinding.taskEffortLevel ?? (sourceRow.effort || undefined);
+          inheritedTaskEffort = inheritedBindingEffort !== undefined;
+        }
+      }
+    }
     if (requestedGroupId && ports.modelGroupStart) {
-      const routeContext = request.modelRoute?.effort || request.modelRoute?.fastMode
+      const resolvedEffort = request.modelRoute?.effort || inheritedBindingEffort;
+      const routeContext = resolvedEffort || request.modelRoute?.fastMode
         ? {
-            ...(request.modelRoute.effort ? { effort: request.modelRoute.effort } : {}),
-            ...(request.modelRoute.fastMode ? { fastMode: request.modelRoute.fastMode } : {}),
+            ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+            ...(!request.modelRoute?.effort && inheritedTaskEffort ? { taskEffort: true as const } : {}),
+            ...(request.modelRoute?.fastMode ? { fastMode: request.modelRoute.fastMode } : {}),
           }
         : undefined;
       preparedModelGroup = await ports.modelGroupStart.prepare(requestedGroupId, {
@@ -242,7 +541,7 @@ export function createDedicatedScheduleSessionProvisioner(
         sessionModel = route.model;
         sessionProviderId = route.providerId;
         sessionEffort = route.effort || undefined;
-        sessionFastMode = route.agentKind === 'acp' ? false : (route.fastMode ?? false);
+        sessionFastMode = route.fastMode ?? false;
         sessionAgentDeviceId = route.agentDeviceId || undefined;
       } else if (request.modelRoute?.model?.trim()) {
         const rawFallbackKind = request.modelRoute.agentKind === 'claude-code'
@@ -256,7 +555,7 @@ export function createDedicatedScheduleSessionProvisioner(
         sessionModel = request.modelRoute.model.trim();
         sessionProviderId = request.modelRoute.providerId?.trim() || null;
         sessionEffort = request.modelRoute.effort || undefined;
-        sessionFastMode = fallbackKind === 'acp' ? false : (request.modelRoute.fastMode ?? false);
+        sessionFastMode = request.modelRoute.fastMode ?? false;
         sessionAgentDeviceId = request.modelRoute.agentDeviceId === undefined
           ? (sourceRow.agentDeviceId || undefined)
           : (request.modelRoute.agentDeviceId.trim() || undefined);
@@ -269,7 +568,7 @@ export function createDedicatedScheduleSessionProvisioner(
       model: sessionModel,
       providerId: sessionProviderId,
       effort: sessionEffort,
-      fastMode: sessionFastMode,
+      ...inheritedSessionSpeed(sessionAgentKind, sessionFastMode),
       permissionMode: inheritedPermissionMode,
       workspaceKind,
       projectDir: project.projectDir,
@@ -303,7 +602,7 @@ export function createDedicatedScheduleSessionProvisioner(
       const prep = await prepareHandoffWorktree(
         { ...ports.worktree, createId: () => sessionId },
         effectiveDispatcherId,
-        resolvedWorkingDir,
+        handoffWorktreeDir ?? resolvedWorkingDir,
         baseRef ? { sourceRef: baseRef } : undefined,
       );
       if (prep.ok) {
@@ -320,7 +619,7 @@ export function createDedicatedScheduleSessionProvisioner(
     } else if (useWorktreeMode === true || baseRef) {
       throw new Error('[INVALID_PARAMS] dedicatedSession.useWorktree requires a project or workingDir');
     } else if (useWorktreeMode === 'auto') {
-      worktreeStatus = 'skipped-non-git';
+      worktreeStatus = skippedRepoMismatch ? 'skipped-repo-mismatch' : 'skipped-non-git';
     }
 
     let allocatedDialogueDir: string | undefined;

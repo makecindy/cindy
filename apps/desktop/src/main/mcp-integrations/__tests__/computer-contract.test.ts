@@ -10,6 +10,28 @@ const schemas = new Map(
   fixture.tools.map((tool) => [tool.name, tool.inputSchema as ComputerDriverToolSchema]),
 );
 describe('installed Computer Use contract', () => {
+  it('requests screenshot-only capture only on drivers that advertise it', () => {
+    const input = { pid: 1, window_id: 2, include_screenshot: true, include_accessibility_tree: false };
+    const current = new Map([['get_window_state', {
+      properties: { pid: {}, window_id: {}, include_screenshot: {}, include_accessibility_tree: {} },
+      additionalProperties: false,
+    }]]);
+    expect(adaptComputerDriverArgs('get_window_state', input, current)).toEqual(input);
+    const legacy = adaptComputerDriverArgs('get_window_state', input, schemas);
+    expect(legacy).not.toHaveProperty('include_accessibility_tree');
+    expect(legacy).toMatchObject({ include_screenshot: true });
+  });
+  it('passes an exact protocol-tag suffix only when the installed schema accepts literal', () => {
+    const modern = new Map<string, ComputerDriverToolSchema>([['type_text', {
+      properties: { pid: {}, window_id: {}, text: {}, literal: { type: 'boolean' } },
+      additionalProperties: false,
+    }]]);
+    const args = { pid: 1, window_id: 2, text: 'sample</text>' };
+    const literalArgs = { ...args, literal: true };
+    expect(adaptComputerDriverArgs('type_text', literalArgs, modern)).toEqual(literalArgs);
+    expect(adaptComputerDriverArgs('type_text', args, schemas)).toEqual(args);
+    expect(() => adaptComputerDriverArgs('type_text', literalArgs, schemas)).toThrow('does not accept literal');
+  });
   it('preserves explicit capture-bound desktop input and rejects incompatible drivers', () => {
     const args = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'capture-1', x: 10, y: 20, delivery_mode: 'foreground' };
     const modern = new Map<string, ComputerDriverToolSchema>([['click', {
@@ -128,8 +150,37 @@ describe('installed Computer Use contract', () => {
     expect(() => adaptComputerDriverArgs('scroll', point, older)).toThrow('does not accept x');
   });
 
+  it('forwards post_action_wait only when the driver advertises it and silently keeps the default otherwise', () => {
+    const advertised = new Map([['click', {
+      properties: { pid: {}, window_id: {}, element_token: {}, post_action_wait: {} },
+      additionalProperties: false,
+    }]]);
+    expect(adaptComputerDriverArgs('click', {
+      pid: 1, window_id: 2, element_token: 's01234567:0', post_action_wait: 'none',
+    }, advertised)).toEqual({
+      pid: 1, window_id: 2, element_token: 's01234567:0', post_action_wait: 'none',
+    });
+    const older = new Map([['click', {
+      properties: { pid: {}, window_id: {}, element_token: {} },
+      additionalProperties: false,
+    }]]);
+    expect(adaptComputerDriverArgs('click', {
+      pid: 1, window_id: 2, element_token: 's01234567:0', post_action_wait: 'none',
+    }, older)).toEqual({ pid: 1, window_id: 2, element_token: 's01234567:0' });
+    const openSchema = new Map([['click', { additionalProperties: true }]]);
+    expect(adaptComputerDriverArgs('click', {
+      pid: 1, window_id: 2, element_token: 's01234567:0', post_action_wait: 'none',
+    }, openSchema)).toEqual({ pid: 1, window_id: 2, element_token: 's01234567:0' });
+  });
+
   it('rejects unavailable tools and incompatible arguments before dispatch', () => {
     expect(() => adaptComputerDriverArgs('missing', {}, schemas)).toThrow('does not advertise');
+    expect(() => adaptComputerDriverArgs('list_windows', {}, new Map())).toThrow(expect.objectContaining({
+      code: 'COMPUTER_DRIVER_INCOMPATIBLE',
+      message: expect.stringMatching(/does not advertise list_windows[\s\S]*request the window list again to re-probe[\s\S]*update or reinstall a compatible driver/i),
+    }));
+    expect(() => adaptComputerDriverArgs('missing', {}, new Map()))
+      .toThrow('Installed driver does not advertise missing. Check the driver installation/version.');
     const olderClick = new Map([['click', {
       properties: { pid: {}, window_id: {}, element_index: {}, snapshot_id: {} },
       additionalProperties: false,

@@ -14,6 +14,7 @@ import { fetchReleaseAsset, installPinnedPlatform } from '../../tools/ripgrep/up
 const PLATFORM = 'test-fallback-platform';
 const CLAUDE_PIN = JSON.parse(fs.readFileSync('tools/claude/latest.json', 'utf8')).version;
 const RIPGREP_PIN = JSON.parse(fs.readFileSync('tools/ripgrep/latest.json', 'utf8')).version;
+const PI_PIN = JSON.parse(fs.readFileSync('tools/pi/latest.json', 'utf8')).version;
 
 const BIN = Buffer.alloc(4096, 5);
 const GZ = zlib.gzipSync(BIN);
@@ -23,6 +24,7 @@ const dirsToClean = [
   path.join('apps', 'claude-code-bin', PLATFORM),
   path.join('apps', 'codex-package-bin', PLATFORM),
   path.join('apps', 'ripgrep-bin', PLATFORM),
+  path.join('apps', 'pi-bin', PLATFORM),
 ];
 
 let server;
@@ -35,10 +37,12 @@ before(async () => {
       res.end(JSON.stringify({
         claudeCode: { version: CLAUDE_PIN, file: 'x', sha256: sha(GZ), size: GZ.length, binarySha256: sha(BIN) },
         ripgrep: { version: RIPGREP_PIN, file: 'x', sha256: sha(GZ), size: GZ.length, binarySha256: sha(BIN) },
+        pi: { version: PI_PIN, file: `pi/${PI_PIN}/${PLATFORM}/pi.dist.tar.gz`, sha256: sha(GZ), size: GZ.length },
       }));
     } else if (
       u === `/claude-code/${CLAUDE_PIN}/${PLATFORM}/claude.gz` ||
-      u === `/ripgrep/${RIPGREP_PIN}/${PLATFORM}/rg.gz`
+      u === `/ripgrep/${RIPGREP_PIN}/${PLATFORM}/rg.gz` ||
+      u === `/pi/${PI_PIN}/${PLATFORM}/pi.dist.tar.gz`
     ) {
       res.end(GZ);
     } else {
@@ -73,6 +77,15 @@ test('ensureBinary(codex): 完整目录包拒绝单二进制 CDN 回退', async 
     /directory distribution.*pnpm update:codex-package/s,
   );
   assert.equal(fs.existsSync(path.join('apps', 'codex-package-bin', PLATFORM)), false);
+});
+
+test('ensureBinary(pi): dev 启动开启目录包兜底后，上游失败会改走 CDN 目录包，失败不留残留', async () => {
+  await assert.rejects(
+    ensureBinary('pi', PLATFORM, { force: true, dirDistCdnFallback: true }),
+    /upstream: Unknown platform key for pi: test-fallback-platform.*CDN: +Unknown platform key for pi: test-fallback-platform/s,
+  );
+  const piBinRoot = path.join('apps', 'pi-bin');
+  assert.deepEqual(fs.readdirSync(piBinRoot).filter((name) => name.startsWith(PLATFORM)), []);
 });
 
 test('ensureBinary(ripgrep): 上游失败 → 回退 CDN，落地正确二进制 + .version==pin', async () => {

@@ -102,6 +102,44 @@ describe('read-only managed attachment paths', () => {
     });
   });
 
+  it('supports sharded two-hex cindy-media blob paths on macOS and Windows while rejecting invalid shards', () => {
+    const shardedMac = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1/a1b2c3d4.mp4';
+    const shardedWin = 'C:\\Users\\alice\\AppData\\Roaming\\Cindy\\cindy-media\\blobs\\f0\\f0e1d2c3.jpg';
+    const projected = projectAutoReviewUserReferences({
+      readOnlyAttachmentPaths: [
+        shardedMac,
+        shardedWin,
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/zz/not-hex.mp4',
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1/no-ext',
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1',
+        '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/a1/../../local.db',
+      ],
+    });
+    expect(projected).toEqual({
+      readOnlyAttachmentPaths: [shardedMac, shardedWin],
+    });
+  });
+
+  it('supports session-scoped cc-agent/images attachment paths while rejecting metadata, folder contents, and directories', () => {
+    const macSessionSvg =
+      '/home/xdanger/.config/Cindy/cc-agent/images/beb118ea-ed99-4b76-b6c3-588374638885/046e1625-4f74-4a25-bd0a-e863eea456b0-1798605140059.svg';
+    const winSessionPdf =
+      'C:\\Users\\alice\\AppData\\Roaming\\Cindy\\cc-agent\\images\\sess-1\\report.pdf';
+    const projected = projectAutoReviewUserReferences({
+      readOnlyAttachmentPaths: [
+        macSessionSvg,
+        winSessionPdf,
+        '/home/xdanger/.config/Cindy/cc-agent/images/sess-1/logo.svg.xdt-meta.json',
+        '/home/xdanger/.config/Cindy/cc-agent/images/sess-1/archive.zip.contents',
+        '/home/xdanger/.config/Cindy/cc-agent/images/sess-1',
+        '/home/xdanger/.config/Cindy/cc-agent/images/sess-1/../../local.db',
+      ],
+    });
+    expect(projected).toEqual({
+      readOnlyAttachmentPaths: [macSessionSvg, winSessionPdf],
+    });
+  });
+
   it('rejects directory roots, traversal, non-managed paths, and wire-supplied paths', () => {
     const projected = hookAutoReviewReferences(undefined, { images: 0, files: 1 }, [
       hookFile,

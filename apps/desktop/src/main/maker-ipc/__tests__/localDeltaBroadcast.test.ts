@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LOCAL_DELTA_IPC_BATCH_MS,
   LocalMakerDeltaBatcher,
+  sameTurnOrigin,
 } from '../localDeltaBroadcast';
 
 type FakeScope = {
@@ -204,5 +205,97 @@ describe('LocalMakerDeltaBatcher', () => {
     enqueue('p-old', 'stale');
     batcher.discardMessages('sess-delete', new Set(['p-old']));
     expect(sent).toHaveLength(1);
+  });
+
+  it('coalesces deltas with distinct equal turnOrigin objects and splits differing ones', () => {
+    vi.useFakeTimers();
+    const batcher = new LocalMakerDeltaBatcher();
+    const sent: Array<{ event: { turnOrigin?: unknown; data: { text: string } } }> = [];
+    const scope = makeScope('owner-a');
+    const enqueue = (turnOrigin: unknown, text: string) =>
+      batcher.tryCoalesce({
+        payload: {
+          sessionId: 'sess-origin',
+          event: {
+            type: 'text',
+            turnOrigin,
+            data: { text, isFinal: false },
+          },
+        },
+        ownerStamp: scope.ownerStamp,
+        ownerScope: scope as never,
+        send: (payload) => sent.push(payload as (typeof sent)[number]),
+        isOwnerScopeCurrent: () => true,
+      });
+
+    enqueue({ kind: 'scheduler', scheduleId: 's-1', runId: 'r-1' }, 'chunk-1 ');
+    enqueue({ runId: 'r-1', kind: 'scheduler', scheduleId: 's-1', scheduleName: undefined }, 'chunk-2');
+    enqueue({ kind: 'scheduler', scheduleId: 's-1', runId: 'r-2' }, 'next-run');
+    vi.advanceTimersByTime(LOCAL_DELTA_IPC_BATCH_MS);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].event.data.text).toBe('chunk-1 chunk-2');
+    expect(sent[1].event.data.text).toBe('next-run');
+  });
+});
+
+describe('sameTurnOrigin', () => {
+  it('compares primitives, plain objects, key order, and undefined fields without JSON serialization', () => {
+    expect(sameTurnOrigin(undefined, undefined)).toBe(true);
+    expect(sameTurnOrigin(null, null)).toBe(true);
+    expect(sameTurnOrigin('user', 'user')).toBe(true);
+    expect(sameTurnOrigin('user', { kind: 'user' })).toBe(false);
+    expect(sameTurnOrigin(null, { kind: 'user' })).toBe(false);
+
+    expect(
+      sameTurnOrigin(
+        { kind: 'user', surface: 'im' },
+        { surface: 'im', kind: 'user' },
+      ),
+    ).toBe(true);
+    expect(
+      sameTurnOrigin(
+        { kind: 'user', surface: undefined },
+        { kind: 'user' },
+      ),
+    ).toBe(true);
+    expect(
+      sameTurnOrigin(
+        { kind: 'user' },
+        { kind: 'user', surface: undefined },
+      ),
+    ).toBe(true);
+    expect(
+      sameTurnOrigin(
+        { kind: 'scheduler', scheduleId: 's-1', runId: 'r-1' },
+        { kind: 'scheduler', scheduleId: 's-1', runId: 'r-2' },
+      ),
+    ).toBe(false);
+    expect(
+      sameTurnOrigin(
+        { kind: 'user' },
+        { kind: 'user', surface: 'im' },
+      ),
+    ).toBe(false);
+
+    const nullProtoA = Object.assign(Object.create(null), { kind: 'goal', goalSessionId: 'g-1' });
+    const nullProtoB = Object.assign(Object.create(null), { kind: 'goal', goalSessionId: 'g-1' });
+    expect(sameTurnOrigin(nullProtoA, nullProtoB)).toBe(true);
+  });
+
+  it('handles arrays, dates, nested values, and cyclic objects safely', () => {
+    expect(sameTurnOrigin(['a', 1], ['a', 1])).toBe(true);
+    expect(sameTurnOrigin(['a', 1], ['a', 2])).toBe(false);
+    expect(sameTurnOrigin(['a'], { 0: 'a' })).toBe(false);
+    expect(sameTurnOrigin(new Date(1000), new Date(1000))).toBe(true);
+    expect(sameTurnOrigin(new Date(1000), new Date(2000))).toBe(false);
+    expect(sameTurnOrigin({ nested: { id: 'x' } }, { nested: { id: 'x' } })).toBe(true);
+    expect(sameTurnOrigin({ nested: { id: 'x' } }, { nested: { id: 'y' } })).toBe(false);
+
+    const cyclicA: Record<string, unknown> = { kind: 'user' };
+    cyclicA.self = cyclicA;
+    const cyclicB: Record<string, unknown> = { kind: 'user' };
+    cyclicB.self = cyclicB;
+    expect(sameTurnOrigin(cyclicA, cyclicB)).toBe(false);
   });
 });

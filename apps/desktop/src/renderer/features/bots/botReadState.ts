@@ -1,15 +1,10 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
-import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import { botReadStateProjection, localBotReadIdentity } from './botReadStateSync';
 import { startBotReadStateSync as startLocalReadSync, getBotReadStateSyncStatus } from './botReadStateSync';
 export { getBotReadStateSyncStatus };
 
-
-export async function acknowledgeGroupFailure(key: string, at: number): Promise<boolean> {
-  const state = await reportToHost({ mark: { [key]: at } });
-  return ((state?.acknowledgedPositions ?? state?.positions)?.[key] ?? 0) >= at;
-}
+const LEGACY_GROUP_FAILURE_READ_PREFIX = 'thread:failure.';
 
 type HostReadState = { ownerId: string | null; positions: Record<string, number>; acknowledgedPositions?: Record<string, number> };
 type HostReadApi = NonNullable<Window['electronAPI']['localDb']['bots']['readState']>;
@@ -22,9 +17,14 @@ const hostApi = (): HostReadApi | undefined => window.electronAPI?.localDb?.bots
 function applyHostState(state: HostReadState | undefined): void {
   if (!state || state.ownerId !== hostOwner.dataOwnerId || !isDataOwnerGenerationCurrent(hostOwner)) return;
   for (const [key, at] of Object.entries(state.acknowledgedPositions ?? state.positions)) {
-    if (key.startsWith(GROUP_FAILURE_READ_PREFIX)) continue;
+    if (key.startsWith(LEGACY_GROUP_FAILURE_READ_PREFIX)) continue;
     if (Number.isSafeInteger(at) && at > 0) botReadStateProjection.ack(localBotReadIdentity(key), at);
   }
+  if (!state.acknowledgedPositions) return;
+  botReadStateProjection.seedMany(Object.entries(state.positions)
+    .filter(([key, at]) => key.startsWith('thread:') && !key.startsWith(LEGACY_GROUP_FAILURE_READ_PREFIX)
+      && Number.isSafeInteger(at) && at > 0 && state.acknowledgedPositions?.[key] === undefined)
+    .map(([key, at]) => [localBotReadIdentity(key), at]));
 }
 async function reportToHost(body: { mark?: Record<string, number>; seed?: Record<string, number> }): Promise<HostReadState | undefined> {
   const api = hostApi(); const requestOwner = getDataOwnerGeneration();
@@ -63,7 +63,7 @@ function bindHost(): void {
   }
   if (!seededHost && getBotReadStateSyncStatus().phase === 'ready') {
     seededHost = true;
-    reportToHost({ seed: botReadStateProjection.localMap() });
+    reportToHost({ seed: botReadStateProjection.localMap({ excludeAutomaticTopics: true }) });
   }
 }
 export function startBotReadStateSync(): () => void {

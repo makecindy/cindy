@@ -20,6 +20,7 @@ vi.mock('../ipc/sessions.js', () => ({ broadcastSessionPatched: vi.fn() }));
 vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: vi.fn() }));
 vi.mock('../../maker-host/send-outcome.js', () => ({ assertDesktopSendDispatched: vi.fn() }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ isTrustedAppRendererWindow: vi.fn() }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({ readSubscriptionPoolModelQuotaAvailability: vi.fn(async () => null) }));
 vi.mock('../../maker-ipc/appDefaultModelControl.js', () => ({ inspectAppDefaultModel: vi.fn() }));
 vi.mock('../../maker-ipc/botProjectGitignore.js', () => ({ isTeammateProjectIgnoreReady: vi.fn() }));
 vi.mock('../../maker-ipc/botProjectMemory.js', () => ({ teammateWorkspaceDir: vi.fn() }));
@@ -90,7 +91,7 @@ it('counts humans across cursor pages without scanning the global rewind index',
   const count = ports.coordinator.mock.calls[0]![0].countHumanMessages;
   expect(await count('bot-0', 1000, 3000)).toBe(30);
   expect(queries.length).toBeGreaterThan(2);
-  expect(queries.some(query => query.args.length === 6)).toBe(true);
+  expect(queries.some(query => query.args.length === 5)).toBe(true);
   for (const { sql, args, plan } of queries) {
     expect(plan.join('\n')).not.toContain('idx_messages_rewind_at');
     expect(plan.join('\n')).toMatch(/SEARCH m USING INDEX idx_messages_(session_created|created_at)\b/);

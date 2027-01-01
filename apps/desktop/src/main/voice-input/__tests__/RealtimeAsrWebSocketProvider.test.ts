@@ -765,8 +765,18 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
     );
     expect((qwenWithHints.session as { input_audio_transcription: Record<string, unknown> }).input_audio_transcription).toEqual({
       language: 'zh',
-      corpus: { text: 'PostgreSQL, Cindy\n检查数据库连接' },
+      corpus: { text: 'PostgreSQL, Cindy' },
     });
+
+    const qwenHistoryOnly = buildSessionUpdateMessage(
+      'qwen3-asr-flash-realtime',
+      'zh-CN',
+      16_000,
+      'qwen-asr-server-vad',
+      { hotwords: [], recentContext: ['今天重点看 OpenClaw 和 Claude Code 的接入。'] },
+    );
+    expect((qwenHistoryOnly.session as { input_audio_transcription: Record<string, unknown> }).input_audio_transcription)
+      .toEqual({ language: 'zh' });
 
     const qwenWithoutHints = buildSessionUpdateMessage(
       'qwen3-asr-flash-realtime',
@@ -1062,6 +1072,95 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
       invalidatePrewarmedRealtimeAsrWebSocketSession();
       await provider?.stop();
       socket?.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('reuses a prewarmed Qwen/OpenAI socket without re-sending session.update when only recentContext changes', async () => {
+    invalidatePrewarmedRealtimeAsrWebSocketSession();
+    const server = new WebSocketServer({ port: 0 });
+    const sessionUpdates: Array<Record<string, unknown>> = [];
+    const sockets: WebSocket[] = [];
+    let qwenProvider: RealtimeAsrWebSocketProvider | undefined;
+    let openAiProvider: RealtimeAsrWebSocketProvider | undefined;
+    server.on('connection', (connected) => {
+      sockets.push(connected);
+      connected.on('message', (data) => {
+        const parsed = JSON.parse(data.toString()) as Record<string, unknown>;
+        if (parsed.type === 'session.update') {
+          sessionUpdates.push(parsed);
+          connected.send(JSON.stringify({ type: 'session.updated' }));
+        }
+      });
+    });
+    try {
+      await waitFor(() => server.address() !== null);
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected local test server address.');
+      const realtimeUrl = `ws://127.0.0.1:${address.port}/v1/realtime`;
+
+      await prewarmRealtimeAsrWebSocketSession({
+        accessTokenProvider: async () => 'test-key',
+        realtimeUrl,
+        model: 'qwen3-asr-flash-realtime',
+        sourceLanguage: 'zh-CN',
+        pcmSampleRate: 16_000,
+        protocolProfile: 'qwen-asr-server-vad',
+        recognitionHints: { hotwords: ['Cindy'], recentContext: ['上一轮听写'] },
+      });
+      expect(sessionUpdates).toHaveLength(1);
+
+      qwenProvider = new RealtimeAsrWebSocketProvider({
+        accessTokenProvider: async () => 'test-key',
+        realtimeUrl,
+        model: 'qwen3-asr-flash-realtime',
+        sourceLanguage: 'zh-CN',
+        pcmSampleRate: 16_000,
+        protocolProfile: 'qwen-asr-server-vad',
+        recognitionHints: { hotwords: ['Cindy'], recentContext: ['新的一轮听写'] },
+      });
+      qwenProvider.onEvent(() => {});
+      await qwenProvider.start();
+
+      expect(sessionUpdates).toHaveLength(1);
+      expect(
+        (sessionUpdates[0].session as { input_audio_transcription: { corpus?: { text: string } } })
+          .input_audio_transcription.corpus,
+      ).toEqual({ text: 'Cindy' });
+
+      await prewarmRealtimeAsrWebSocketSession({
+        accessTokenProvider: async () => 'test-key',
+        realtimeUrl,
+        model: 'gpt-4o-transcribe',
+        sourceLanguage: 'en',
+        pcmSampleRate: 24_000,
+        protocolProfile: 'openai-transcription-manual',
+        recognitionHints: { hotwords: ['Cindy'], recentContext: ['Previous turn'] },
+      });
+      expect(sessionUpdates).toHaveLength(2);
+
+      openAiProvider = new RealtimeAsrWebSocketProvider({
+        accessTokenProvider: async () => 'test-key',
+        realtimeUrl,
+        model: 'gpt-4o-transcribe',
+        sourceLanguage: 'en',
+        pcmSampleRate: 24_000,
+        protocolProfile: 'openai-transcription-manual',
+        recognitionHints: { hotwords: ['Cindy'], recentContext: ['Next turn'] },
+      });
+      openAiProvider.onEvent(() => {});
+      await openAiProvider.start();
+
+      expect(sessionUpdates).toHaveLength(2);
+      expect(
+        (sessionUpdates[1].session as { audio: { input: { transcription: { prompt?: string } } } })
+          .audio.input.transcription.prompt,
+      ).toBe('Cindy');
+    } finally {
+      invalidatePrewarmedRealtimeAsrWebSocketSession();
+      await qwenProvider?.stop();
+      await openAiProvider?.stop();
+      for (const socket of sockets) socket.terminate();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

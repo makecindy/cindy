@@ -33,6 +33,7 @@ export interface RelayStore {
   delegationRequests(): DelegationRequest[];
   primaryNetworkId(): string | undefined;
   tenantRequests(): TenantRequestRecord[];
+  tenantInvites(): Array<{ expiresAt: number }>;
   sharingStorage(): SharingStorage;
   transaction<T>(update: (state: State) => T | Promise<T>): Promise<T>;
   settled(): Promise<void>;
@@ -63,6 +64,7 @@ export class Store implements RelayStore {
       state = parsed;
       for (const saved of [state.sharing, state.privateSharing]) if (saved && (saved.version !== 1 || ['tasks', 'invitations', 'shares', 'links', 'requests', 'credentials', 'bindings']
         .some(key => !Array.isArray((saved as unknown as Record<string, unknown>)[key]))
+        || saved.deviceShares !== undefined && !Array.isArray(saved.deviceShares)
         || saved.linkedShares !== undefined && !Array.isArray(saved.linkedShares))) throw new Error('INVALID_AGENT_NET_SHARING_STATE');
       if (state.delegationRequests && !Array.isArray(state.delegationRequests)) throw new Error('INVALID_AGENT_NET_DELEGATION_REQUESTS');
       const map = (value: unknown) => value === undefined || (!!value && typeof value === 'object' && !Array.isArray(value));
@@ -79,6 +81,7 @@ export class Store implements RelayStore {
   delegationRequests(): DelegationRequest[] { return structuredClone(this.state.delegationRequests ?? []); }
   primaryNetworkId(): string | undefined { return this.state.primaryNetworkId; }
   tenantRequests(): TenantRequestRecord[] { return Object.values(structuredClone(this.state.tenantRequests ?? {})); }
+  tenantInvites(): Array<{ expiresAt: number }> { return Object.values(structuredClone(this.state.tenantInvites ?? {})); }
   sharingStorage(field: 'sharing' | 'privateSharing' = 'sharing'): SharingStorage {
     return { read: () => structuredClone(this.state[field] ?? emptySharingState()), revision: () => this.revision,
       transaction: work => this.transaction(async state => {

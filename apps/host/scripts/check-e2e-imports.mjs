@@ -3,15 +3,17 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { register } from 'node:module';
+import * as nodeModule from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { registerCommonJsGuard } from './electron-import-guard.mjs';
+import { useSynchronousHooks } from '../src/loaders/hook-mode.mjs';
+import { registerCommonJsGuard, resolve, load } from './electron-import-guard.mjs';
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const hostDir = path.dirname(scriptsDir);
 
 if (process.argv[2] === '--load') {
-  register('./electron-import-guard.mjs', import.meta.url);
+  if (useSynchronousHooks) nodeModule.registerHooks({ resolve, load });
+  else nodeModule.register('./electron-import-guard.mjs', import.meta.url);
   registerCommonJsGuard();
   try {
     for (const specifier of process.argv.slice(4)) await import(specifier);

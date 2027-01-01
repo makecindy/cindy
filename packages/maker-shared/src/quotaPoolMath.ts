@@ -48,6 +48,236 @@ export interface QuotaPoolWindow {
   kind?: 'session' | 'week' | 'scoped' | 'period' | 'custom';
   label?: string | null;
   groupKey?: string | null;
+  models?: readonly string[] | null;
+}
+
+export interface QuotaWindowGroupCandidate {
+  remainingPercent: number;
+  resetsAtMs?: number | null;
+  windowMinutes?: number | null;
+  kind?: string | null;
+  label?: string | null;
+  groupKey?: string | null;
+  models?: readonly string[] | null;
+}
+
+export type MultiPoolAggregation = 'highest' | 'tightest';
+
+export interface SelectedQuotaWindowPool<T extends QuotaWindowGroupCandidate> {
+  windows: T[];
+  allPools: Array<{ windows: T[]; hasLong: boolean }>;
+  mainWindow: T;
+  shortWindow: T | null;
+  hasLong: boolean;
+  cycleRemainingPercent: number;
+  usableNowPercent: number;
+  shortBlocked: boolean;
+}
+
+function normalizedModelSet(models: readonly string[] | null | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const model of models ?? []) {
+    const trimmed = model.trim().toLowerCase();
+    if (trimmed) out.add(trimmed);
+  }
+  return out;
+}
+
+function labelGroupNameOf(label: string | null | undefined): string {
+  return quotaWindowGroupKey({ label });
+}
+
+function resolveIndependentQuotaWindowPools<T extends QuotaWindowGroupCandidate>(
+  windows: readonly T[],
+  keyOf: (window: T) => string,
+): T[][] {
+  const byKey = new Map<string, T[]>();
+  for (const window of windows) {
+    const key = keyOf(window);
+    const list = byKey.get(key) ?? [];
+    list.push(window);
+    byKey.set(key, list);
+  }
+  const shared = byKey.get('') ?? [];
+  const named = [...byKey.entries()].filter(([key]) => key !== '');
+  if (named.length <= 1) return [[...windows]];
+
+  const allModels = new Set<string>();
+  const modelScopedWindows: Array<{ window: T; models: Set<string>; label: string }> = [];
+  const labelOnlyByLabel = new Map<string, T[]>();
+  const customOnlyPools: T[][] = [];
+
+  for (const [key, list] of named) {
+    const customBucket: T[] = [];
+    for (const window of list) {
+      const wModels = normalizedModelSet(window.models);
+      const wLabel = labelGroupNameOf(window.label);
+      if (wModels.size > 0) {
+        for (const model of wModels) allModels.add(model);
+        modelScopedWindows.push({ window, models: wModels, label: wLabel });
+      } else if (wLabel && (window.groupKey === undefined || window.groupKey === null || window.groupKey === '' || window.groupKey === wLabel)) {
+        const labelBucket = labelOnlyByLabel.get(wLabel) ?? [];
+        labelBucket.push(window);
+        labelOnlyByLabel.set(wLabel, labelBucket);
+      } else {
+        customBucket.push(window);
+      }
+    }
+    if (customBucket.length > 0 && key) {
+      customOnlyPools.push([...shared, ...customBucket]);
+    }
+  }
+
+  const pools: T[][] = [...customOnlyPools];
+  const coveredLabels = new Set<string>();
+
+  for (const model of allModels) {
+    const matched: T[] = [];
+    const matchedLabels = new Set<string>();
+    for (const item of modelScopedWindows) {
+      if (item.models.has(model)) {
+        matched.push(item.window);
+        if (item.label) matchedLabels.add(item.label);
+      }
+    }
+    for (const label of matchedLabels) {
+      coveredLabels.add(label);
+      const labelWindows = labelOnlyByLabel.get(label);
+      if (labelWindows) matched.push(...labelWindows);
+    }
+    if (matched.length > 0) {
+      pools.push([...shared, ...matched]);
+    }
+  }
+
+  for (const [label, labelWindows] of labelOnlyByLabel) {
+    if (!coveredLabels.has(label)) {
+      pools.push([...shared, ...labelWindows]);
+    }
+  }
+
+  return pools.length > 0 ? pools : [[...windows]];
+}
+
+function tightestWindowOf<T extends { remainingPercent: number; resetsAtMs?: number | null }>(list: readonly T[]): T | null {
+  return list.reduce<T | null>((best, win) => {
+    if (!best) return win;
+    if (win.remainingPercent !== best.remainingPercent) {
+      return win.remainingPercent < best.remainingPercent ? win : best;
+    }
+    const winReset = resetMsOrInfinity(win);
+    const bestReset = resetMsOrInfinity(best);
+    if (win.remainingPercent <= 0) return winReset > bestReset ? win : best;
+    return winReset < bestReset ? win : best;
+  }, null);
+}
+
+function resetMsOrInfinity(window: { resetsAtMs?: number | null } | null): number {
+  return window && finite(window.resetsAtMs) && window.resetsAtMs > 0
+    ? window.resetsAtMs
+    : Number.POSITIVE_INFINITY;
+}
+
+function isHigherQuotaPool<T extends QuotaWindowGroupCandidate>(
+  candidate: SelectedQuotaWindowPool<T>,
+  current: SelectedQuotaWindowPool<T>,
+): boolean {
+  if (candidate.usableNowPercent !== current.usableNowPercent) {
+    return candidate.usableNowPercent > current.usableNowPercent;
+  }
+  if (candidate.cycleRemainingPercent !== current.cycleRemainingPercent) {
+    return candidate.cycleRemainingPercent > current.cycleRemainingPercent;
+  }
+  if (candidate.usableNowPercent <= 0) {
+    const candidateRecovery = candidate.shortBlocked
+      ? resetMsOrInfinity(candidate.shortWindow)
+      : resetMsOrInfinity(candidate.mainWindow);
+    const currentRecovery = current.shortBlocked
+      ? resetMsOrInfinity(current.shortWindow)
+      : resetMsOrInfinity(current.mainWindow);
+    if (candidateRecovery !== currentRecovery) return candidateRecovery < currentRecovery;
+    return resetMsOrInfinity(candidate.mainWindow) < resetMsOrInfinity(current.mainWindow);
+  }
+  const candidateShort = candidate.shortWindow ? clampPercent(candidate.shortWindow.remainingPercent) : 100;
+  const currentShort = current.shortWindow ? clampPercent(current.shortWindow.remainingPercent) : 100;
+  if (candidateShort !== currentShort) return candidateShort > currentShort;
+  return resetMsOrInfinity(candidate.mainWindow) < resetMsOrInfinity(current.mainWindow);
+}
+
+export function selectBestQuotaWindowPool<T extends QuotaWindowGroupCandidate>(
+  windows: readonly T[],
+  isShort: (window: T) => boolean,
+  keyOf: (window: T) => string,
+  aggregation: MultiPoolAggregation = 'highest',
+): SelectedQuotaWindowPool<T> | null {
+  if (windows.length === 0) return null;
+  const pools = resolveIndependentQuotaWindowPools(windows, keyOf);
+  const allPools: Array<{ windows: T[]; hasLong: boolean }> = [];
+  const evaluated: SelectedQuotaWindowPool<T>[] = [];
+  for (const poolWindows of pools) {
+    const gLong = poolWindows.filter((window) => !isShort(window));
+    const gShort = poolWindows.filter((window) => isShort(window));
+    const mainWindow = tightestWindowOf(gLong.length > 0 ? gLong : poolWindows);
+    if (!mainWindow) continue;
+    allPools.push({ windows: poolWindows, hasLong: gLong.length > 0 });
+    const shortWindow = gLong.length > 0 ? tightestWindowOf(gShort) : null;
+    const cycleRemainingPercent = clampPercent(mainWindow.remainingPercent);
+    const shortExhausted = shortWindow !== null && shortWindow.remainingPercent <= 0;
+    const shortBlocked = shortExhausted && roundPercent(cycleRemainingPercent) > 0;
+    const usableNowPercent = shortExhausted ? 0 : cycleRemainingPercent;
+    evaluated.push({
+      windows: poolWindows,
+      allPools,
+      mainWindow,
+      shortWindow,
+      hasLong: gLong.length > 0,
+      cycleRemainingPercent,
+      usableNowPercent,
+      shortBlocked,
+    });
+  }
+  if (evaluated.length === 0) return null;
+  if (aggregation === 'tightest') {
+    let bestUsable = evaluated[0]!;
+    let bestCycle = evaluated[0]!;
+    for (let index = 1; index < evaluated.length; index += 1) {
+      const candidate = evaluated[index]!;
+      if (
+        candidate.usableNowPercent < bestUsable.usableNowPercent
+        || (candidate.usableNowPercent === bestUsable.usableNowPercent
+          && candidate.cycleRemainingPercent < bestUsable.cycleRemainingPercent)
+      ) {
+        bestUsable = candidate;
+      }
+      if (tightestWindowOf([bestCycle.mainWindow, candidate.mainWindow]) === candidate.mainWindow) {
+        bestCycle = candidate;
+      }
+    }
+    const shortWindow = tightestWindowOf(evaluated.flatMap((entry) => (entry.shortWindow ? [entry.shortWindow] : [])));
+    const cycleRemainingPercent = bestCycle.cycleRemainingPercent;
+    const usableNowPercent = Math.min(cycleRemainingPercent, bestUsable.usableNowPercent);
+    const shortBlocked = shortWindow !== null
+      && shortWindow.remainingPercent <= 0
+      && roundPercent(cycleRemainingPercent) > 0;
+    return {
+      windows: bestUsable.windows,
+      allPools,
+      mainWindow: bestCycle.mainWindow,
+      shortWindow,
+      hasLong: bestCycle.hasLong,
+      cycleRemainingPercent,
+      usableNowPercent,
+      shortBlocked,
+    };
+  }
+  const longEvaluated = evaluated.filter((entry) => entry.hasLong);
+  const candidates = longEvaluated.length > 0 ? longEvaluated : evaluated;
+  let best = candidates[0]!;
+  for (let index = 1; index < candidates.length; index += 1) {
+    const candidate = candidates[index]!;
+    if (isHigherQuotaPool(candidate, best)) best = candidate;
+  }
+  return best;
 }
 
 export function quotaWindowGroupKey(window: { label?: string | null; models?: readonly string[] | null }): string {
@@ -132,6 +362,7 @@ export interface QuotaPoolMemberInput {
   capacityGroupName?: string | null;
   quotaGroupKey?: string | null;
   model?: PluginQuotaModelRef | null;
+  multiPoolAggregation?: MultiPoolAggregation;
   off?: boolean;
   payAsYouGo?: boolean;
   hasCreditsBackup?: boolean;
@@ -292,6 +523,7 @@ function extractWindowsFromUsage(
           kind: mins <= SHORT_WINDOW_MAX_MINUTES ? 'session' : mins >= 6 * 1440 && mins <= 8 * 1440 ? 'week' : 'custom',
           label: w.label,
           groupKey: model || accountScopeKnown ? '' : quotaWindowGroupKey(w),
+          ...(w.models ? { models: w.models } : {}),
         };
       });
     return {
@@ -361,8 +593,13 @@ function selectAccountCapacityPair(
   return { primaryEstimate, shortEstimate };
 }
 
+function quotaWindowCapacityGroupKey(window: QuotaPoolWindow | null): string | null {
+  const groupName = window?.label ? parsePluginQuotaWindowLabel(window.label).groupName : null;
+  return groupName ? capacityGroupPoolKey(groupName) : null;
+}
+
 export function extractAccountQuotaState(
-  input: Pick<QuotaPoolMemberInput, 'family' | 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'quotaGroupKey' | 'model'>,
+  input: Pick<QuotaPoolMemberInput, 'family' | 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'quotaGroupKey' | 'model' | 'multiPoolAggregation'>,
   nowMs: number,
 ): ExtractedAccountQuotaState | null {
   let rawWindows: QuotaPoolWindow[] = [];
@@ -397,62 +634,25 @@ export function extractAccountQuotaState(
   if (rawWindows.length === 0) return null;
 
   const isShort = isShortQuotaWindow;
+  const keyOf = (w: QuotaPoolWindow): string =>
+    (w.groupKey !== undefined && w.groupKey !== null ? w.groupKey : quotaWindowGroupKey(w));
+  const rawGroupKeys = new Set(rawWindows.map(keyOf));
+  const aggregation: MultiPoolAggregation = input.multiPoolAggregation ?? 'highest';
+  const selected = selectBestQuotaWindowPool(rawWindows, isShort, keyOf, aggregation);
+  if (!selected) return null;
 
-  const tightest = (list: readonly QuotaPoolWindow[]): QuotaPoolWindow | null =>
-    list.reduce<QuotaPoolWindow | null>(
-      (best, win) => (!best || win.remainingPercent < best.remainingPercent ? win : best),
-      null,
-    );
-
-  const groups = new Map<string, QuotaPoolWindow[]>();
-  for (const w of rawWindows) {
-    const key = w.groupKey !== undefined && w.groupKey !== null ? w.groupKey : quotaWindowGroupKey(w);
-    const list = groups.get(key) ?? [];
-    list.push(w);
-    groups.set(key, list);
-  }
-
-  let mainWindow: QuotaPoolWindow | null = null;
-  let shortWindow: QuotaPoolWindow | null = null;
-  let cycleRemainingPercent = 100;
-  let usableNowPercent = 100;
-  const levelWindows: QuotaLevelWindow[] = [];
-
-  for (const groupWindows of groups.values()) {
-    const gLong = groupWindows.filter((w) => !isShort(w));
-    const gShort = groupWindows.filter((w) => isShort(w));
-    const gMain = tightest(gLong.length > 0 ? gLong : groupWindows);
-    if (!gMain) continue;
-    for (const w of groupWindows) {
-      levelWindows.push({
+  const { mainWindow, shortWindow, cycleRemainingPercent, usableNowPercent } = selected;
+  const levelWindows: QuotaLevelWindow[] = aggregation === 'tightest'
+    ? selected.allPools.flatMap((pool) => pool.windows.map((w) => ({
         remainingPercent: clampPercent(w.remainingPercent),
         resetsAtMs: w.resetsAtMs,
-        cycle: gLong.length === 0 || !isShort(w),
-      });
-    }
-    const gShortPaired = gLong.length > 0 ? tightest(gShort) : null;
-    const gCycle = clampPercent(gMain.remainingPercent);
-    const gShortBlocked = gShortPaired !== null
-      && gShortPaired.remainingPercent <= 0
-      && roundPercent(gCycle) > 0;
-    const gUsable = gShortBlocked ? 0 : gCycle;
-
-    if (!mainWindow || gCycle < cycleRemainingPercent) {
-      mainWindow = gMain;
-      cycleRemainingPercent = gCycle;
-    }
-    if (
-      gUsable < usableNowPercent
-      || (gUsable === usableNowPercent && gShortBlocked && (!shortWindow || shortWindow.remainingPercent > 0))
-      || (gUsable === usableNowPercent && gShortPaired && !shortWindow)
-    ) {
-      usableNowPercent = gUsable;
-      shortWindow = gShortPaired;
-    }
-  }
-  if (!mainWindow) return null;
-
-  usableNowPercent = Math.min(cycleRemainingPercent, usableNowPercent);
+        cycle: !pool.hasLong || !isShort(w),
+      })))
+    : selected.windows.map((w) => ({
+        remainingPercent: clampPercent(w.remainingPercent),
+        resetsAtMs: w.resetsAtMs,
+        cycle: !selected.hasLong || !isShort(w),
+      }));
   const lockedByShortPercent = Math.max(0, cycleRemainingPercent - usableNowPercent);
   if (capacityPerGroup && !pluginGroupName && mainWindow.label) {
     pluginGroupName = parsePluginQuotaWindowLabel(mainWindow.label).groupName;
@@ -469,7 +669,7 @@ export function extractAccountQuotaState(
     mainWindow,
     shortWindow,
     levelWindows,
-    canReadCapacityAmounts: (capacityAmountsAllowed ?? (groups.size === 1))
+    canReadCapacityAmounts: (capacityAmountsAllowed ?? (rawGroupKeys.size === 1))
       && rawWindows.every((window) => window.kind !== 'scoped')
       && hasUniqueCapacityWindows,
     quotaGroupKey,
@@ -844,6 +1044,7 @@ export function computeWeightedQuotaPool(
       family: input.usage?.claude ? 'claude' : input.usage?.codex ? 'codex' : input.family,
       plan: input.plan,
       quotaGroupKey: state.quotaGroupKey,
+      planGroupKey: quotaWindowCapacityGroupKey(state.mainWindow),
       primaryWindowMinutes: state.mainWindow?.windowMinutes ?? null,
       estimate: state.primaryEstimate,
       shortEstimate: state.shortEstimate,

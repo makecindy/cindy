@@ -13,9 +13,14 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../../shared/sessionSource.js';
 
 import type { DbClient } from '../client/DbClient.js';
+import type { DbTransport } from '../client/DbTransport.js';
+import { createDrizzleProxy } from '../client/drizzleProxy.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../client/current.js';
 import * as schema from '../schema.js';
 import { listErrorTailPendingRows } from '../sessionActiveTurn.js';
+import { createMessagePersistence } from '../../messagePersistBroadcaster.js';
+import { AutoResumeBookkeeping } from '../../maker-ipc/autoResumeBookkeeping.js';
+import { latestMessageText } from '../latestMessageText.js';
 
 type SilentStopTestPorts = Parameters<typeof handleDesktopSilentStopTurnEnd>[4];
 
@@ -56,6 +61,9 @@ describe('sessionActiveTurn', () => {
         active_turn_started_at INTEGER,
         active_turn_pid INTEGER,
         last_turn_ended_at INTEGER,
+        last_turn_inbox_policy TEXT,
+        last_activity_at INTEGER,
+        inbox_handled_at INTEGER,
         list_preview TEXT,
         list_preview_role TEXT,
         list_message_count INTEGER,
@@ -316,6 +324,29 @@ describe('sessionActiveTurn', () => {
     expect(row!.last_turn_ended_at!).toBeGreaterThanOrEqual(row!.active_turn_started_at!);
   });
 
+  it('markSessionTurnEndedDurable confirms the write through the worker-backed drizzle proxy', async () => {
+    const { markSessionTurnStarted, markSessionTurnEndedDurable } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    const transport: Pick<DbTransport, 'send'> = {
+      async send<R>(op: string, args: unknown): Promise<R> {
+        const { sql, params } = args as { sql: string; params: unknown[] };
+        const statement = rawDb!.prepare(sql);
+        if (op === 'run') return statement.run(...params) as R;
+        if (op === 'rawAll') return statement.raw().all(...params) as R;
+        if (op === 'rawGet') return statement.raw().get(...params) as R;
+        throw new Error(`unexpected op ${op}`);
+      },
+    };
+    client.drizzle = createDrizzleProxy(transport) as DbClient['drizzle'];
+    await seedSession(client, 's-proxy-durable');
+    markSessionTurnStarted('s-proxy-durable');
+
+    await expect(markSessionTurnEndedDurable('s-proxy-durable', Date.now(), () => undefined)).resolves.toBe(true);
+    const row = await readMarks(client, 's-proxy-durable');
+    expect(row?.last_turn_ended_at).not.toBeNull();
+    expect(row!.last_turn_ended_at!).toBeGreaterThanOrEqual(row!.active_turn_started_at!);
+  });
+
   it('ackSessionTurnEndedDurable preserves a pre-dispatch override below a newer turn start', async () => {
     const { markSessionTurnStarted, ackSessionTurnEndedDurable } = await import('../sessionActiveTurn.js');
     const client = createTestDbClient();
@@ -508,7 +539,74 @@ describe('sessionActiveTurn', () => {
     expect(notified).toHaveBeenCalledWith('s-notify', {
       activeTurnStartedAt: row!.active_turn_started_at,
       lastTurnEndedAt: row!.last_turn_ended_at,
+      lastTurnInboxPolicy: null,
     }, undefined);
+  });
+
+  it('persists the last turn inbox policy, notifies only on change, and carries it on the turn-ended patch', async () => {
+    const {
+      drainSessionActiveTurnWrites, markSessionTurnEnded, markSessionTurnStarted, recordSessionTurnInboxPolicy,
+      setOnSessionTurnEndedPersisted,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-policy');
+    const patches: unknown[] = [];
+    setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
+
+    markSessionTurnStarted('s-policy');
+    void recordSessionTurnInboxPolicy('s-policy', 'silent');
+    markSessionTurnEnded('s-policy');
+    await drainSessionActiveTurnWrites('s-policy');
+    await recordSessionTurnInboxPolicy('s-policy', 'silent');
+    const row = await client.queryOne<{ last_turn_inbox_policy: string | null; last_turn_ended_at: number }>(
+      'SELECT last_turn_inbox_policy, last_turn_ended_at FROM sessions WHERE id = ?', ['s-policy'],
+    );
+    expect(row?.last_turn_inbox_policy).toBe('silent');
+    expect(patches).toEqual([
+      { lastTurnInboxPolicy: 'silent' },
+      { activeTurnStartedAt: expect.any(Number), lastTurnEndedAt: row!.last_turn_ended_at, lastTurnInboxPolicy: 'silent' },
+    ]);
+
+    await recordSessionTurnInboxPolicy('s-policy', null);
+    expect(patches).toHaveLength(3);
+    expect(patches[2]).toEqual({ lastTurnInboxPolicy: null });
+    expect((await client.queryOne<{ p: string | null }>(
+      'SELECT last_turn_inbox_policy AS p FROM sessions WHERE id = ?', ['s-policy'],
+    ))?.p).toBeNull();
+  });
+
+  it('marks a reply already delivered elsewhere as handled so it stays out of Pending until new activity', async () => {
+    const { recordSessionTurnDeliveredElsewhere, recordSessionTurnInboxPolicy, setOnSessionTurnEndedPersisted } =
+      await import('../sessionActiveTurn.js');
+    const { parseTurnInboxPolicy, taskInboxSection } = await import('@cindy/maker-shared/live-task-priority');
+    const client = createTestDbClient();
+    await seedSession(client, 's-group-reply');
+    const deliveredAt = Date.now() - 1_000;
+    const section = async () => {
+      const row = await client.queryOne<{ p: string | null; h: number | null; a: number | null }>(
+        'SELECT last_turn_inbox_policy AS p, inbox_handled_at AS h, last_activity_at AS a FROM sessions WHERE id = ?',
+        ['s-group-reply'],
+      );
+      const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+      return taskInboxSection({
+        status: 'active', inboxHandledAt: iso(row!.h), lastActivityAt: iso(row!.a),
+        lastTurnInboxPolicy: parseTurnInboxPolicy(row!.p),
+      }, { running: false, waiting: false }, Date.now());
+    };
+    await client.exec('UPDATE sessions SET last_activity_at = ? WHERE id = ?', [deliveredAt, 's-group-reply']);
+    const patches: unknown[] = [];
+    setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
+
+    await recordSessionTurnInboxPolicy('s-group-reply', 'silent');
+    expect(await section()).toBe('inbox');
+    await recordSessionTurnDeliveredElsewhere('s-group-reply', deliveredAt + 1);
+    expect(await section()).toBeNull();
+    expect(patches.at(-1)).toEqual({
+      lastTurnInboxPolicy: 'silent', inboxHandledAt: new Date(deliveredAt + 1).toISOString(),
+    });
+
+    await client.exec('UPDATE sessions SET last_activity_at = ? WHERE id = ?', [deliveredAt + 2, 's-group-reply']);
+    expect(await section()).toBe('inbox');
   });
 
   it('freezes the notify context before an async barrier settles', async () => {
@@ -541,7 +639,7 @@ describe('sessionActiveTurn', () => {
     const newerEndedAt = Date.now() - 1000;
     await seedSession(client, 's-notify-max', { startedAt: newerEndedAt - 500, endedAt: newerEndedAt });
     const notified: number[] = [];
-    setOnSessionTurnEndedPersisted((_sid, patch) => notified.push(patch.lastTurnEndedAt));
+    setOnSessionTurnEndedPersisted((_sid, patch) => { if ('lastTurnEndedAt' in patch) notified.push(patch.lastTurnEndedAt); });
 
     markSessionTurnEnded('s-notify-max', newerEndedAt - 60_000);
     await vi.waitFor(() => expect(notified.length).toBe(1));
@@ -573,7 +671,7 @@ describe('sessionActiveTurn', () => {
     const client = createTestDbClient();
     await seedSession(client, 's-notify-ack');
     const notified: number[] = [];
-    setOnSessionTurnEndedPersisted((_sid, patch) => notified.push(patch.lastTurnEndedAt));
+    setOnSessionTurnEndedPersisted((_sid, patch) => { if ('lastTurnEndedAt' in patch) notified.push(patch.lastTurnEndedAt); });
 
     markSessionTurnStarted('s-notify-ack');
     const endedAt = await ackSessionTurnEndedDurable('s-notify-ack');
@@ -825,6 +923,7 @@ describe('sessionActiveTurn', () => {
     expect(patch).toHaveBeenCalledExactlyOnceWith(h.id, {
       activeTurnStartedAt: h.startedAt,
       lastTurnEndedAt: h.oldEndedAt,
+      lastTurnInboxPolicy: null,
     }, undefined);
     expect(await readMarks(h.db, h.id)).toEqual({
       active_turn_started_at: h.startedAt, last_turn_ended_at: h.oldEndedAt,
@@ -1294,6 +1393,64 @@ describe('sessionActiveTurn', () => {
     ]);
   });
 
+  it('projects the same blocking turn onto authorized remote pages, batches and details after restart', async () => {
+    const { projectRemoteSessionResult, setRemoteBotSessionLookup } = await import('../../device-link/remoteBotSessionBoundary.js');
+    const { sharedTaskGuestPeer, providerShareGuestPeer } = await import('@cindy/device-link');
+    const { getHostInterruptedTurnStartedAt } = await import('../sessionInterruptionBoot.js');
+    const dir = mkdtempSync(join(tmpdir(), 'interrupted-questions-'));
+    onTestFinished(() => {
+      setRemoteBotSessionLookup(null);
+      rawDb?.close();
+      rawDb = null;
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const file = join(dir, 'restart.db');
+    const initial = createTestDbClient(file);
+    const startedAt = Date.now() - 10_000;
+    const ids = ['asking', 'pending', 'async', 'answered', 'withdrawn', 'rewound', 'hidden'];
+    for (const id of ids) {
+      await seedSession(initial, id, { startedAt });
+      await initial.exec(
+        'INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, id, 'private-' + id, 'ask_user', JSON.stringify({
+          status: id === 'answered' ? 'answered' : id === 'pending' ? 'pending' : 'cancelled',
+          delivery: id === 'async' ? 'async' : undefined,
+          withdrawalReason: id === 'withdrawn' ? 'withdrawn' : undefined,
+        }), startedAt + 1, id === 'rewound' ? startedAt + 2 : null],
+      );
+    }
+    clearCurrentDbClient(initial);
+    rawDb?.close();
+    const client = createTestDbClient(file, true);
+    setRemoteBotSessionLookup(async id => id === 'hidden' ? 'hidden' : 'ordinary');
+    const rows = ids.map(id => {
+      const state = { status: 'active', activeTurnStartedAt: startedAt, lastTurnEndedAt: null };
+      return { id, ...state, interruptedTurnStartedAt: getHostInterruptedTurnStartedAt('desktop', state, id) };
+    });
+    const expected = rows.slice(0, -1).map((row, i) => ({ ...row, interruptedAwaitingAnswerAt: i < 2 ? startedAt : null }));
+    const read = vi.spyOn(client, 'query');
+    const page = { sessions: rows, nextCursor: { id: 'rewound', updatedAt: 123 } };
+    expect(await projectRemoteSessionResult('local-db:sessions:list', page, 'phone')).toEqual({ ...page, sessions: expected });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[1]?.[0]).not.toContain('hidden');
+    expect(await projectRemoteSessionResult('local-db:sessions:list', rows, 'phone')).toEqual(expected);
+    expect(await projectRemoteSessionResult('local-db:sessions:get-many', rows, 'phone')).toEqual(expected);
+    const detail = (peer: string) => projectRemoteSessionResult('local-db:sessions:get', rows[0], peer);
+    expect(await detail('phone')).toEqual(expected[0]);
+    read.mockClear();
+    for (const peer of [sharedTaskGuestPeer('task', 'member', 'phone'), providerShareGuestPeer('share', 'member', 'phone')]) {
+      expect(await detail(peer)).toEqual(rows[0]);
+    }
+    expect(read).not.toHaveBeenCalled();
+    await client.exec('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?', [startedAt + 5, 'asking']);
+    expect(await detail('phone')).toEqual({ ...rows[0], interruptedAwaitingAnswerAt: null });
+    setRemoteBotSessionLookup(async () => {
+      setCurrentDbClient(client, 'different-owner');
+      return 'ordinary';
+    });
+    await expect(detail('phone')).rejects.toThrow('Session owner changed');
+  });
+
   it('offers interrupted companion tasks for resume but keeps hidden lanes and red dots out', async () => {
     const { listInterruptedAwaitingAnswer, listInterruptedResumeCandidateRows } =
       await import('../interruptedResumeCandidates.js');
@@ -1379,6 +1536,45 @@ describe('sessionActiveTurn', () => {
     }
     await client.exec("UPDATE sessions SET status = 'active' WHERE id = ?", ['archived']);
     expect(await listInterruptedPendingRows({ sessionId: 'archived' })).toEqual([{ sessionId: 'archived', startedAt }]);
+  });
+
+  it.each([false, true])('keeps a model-group stop out of the recovery snapshot (partial reply %s)', async partial => {
+    const { hasAssistantProgressAfterMessage, getRecoveryContextSnapshot } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    const id = 's-group-stop';
+    await seedSession(client, id);
+    const insert = (key: string, role: string, content: unknown, at: number) => client.exec(
+      'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [key, key, id, role, JSON.stringify(content), at],
+    );
+    await insert('previous', 'assistant', 'previous reply', 100);
+    await insert('next', 'user', 'summarize this request', 200);
+    if (partial) await insert('partial', 'assistant', 'partial findings', 250);
+    const writes = vi.fn(async (_sessionId: string, row: { clientId: string; role: string; content: unknown }) => {
+      await insert(row.clientId, row.role, row.content, 310);
+    });
+    const persistence = createMessagePersistence({
+      broadcastTap: {}, createDbMessage: writes, onErrorPersisted: vi.fn(),
+    } as never);
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: persistence.onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const error = { reason: 'acp-usage-limit', message: 'Quota exceeded: 429 个人额度已耗尽' };
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Model', reason: 'limited' }] } as const;
+    book.beginAttempt(id, 1);
+    book.stashSuppressedError(id, error, 1);
+    await insert('later', 'user', 'another request', 310);
+    book.finalizeSuppressedError(id, 1, { surfaceBanner: true, modelGroupRecoveryStop });
+    await persistence.drainPersistQueue();
+    expect(await hasAssistantProgressAfterMessage(id, 'next')).toBe(partial);
+    expect(await getRecoveryContextSnapshot(id, 'next')).toMatchObject({
+      progressCount: partial ? 1 : 0, recentProgress: partial ? [{ role: 'assistant', summary: 'partial findings' }] : [],
+    });
+    expect(await hasAssistantProgressAfterMessage(id, 'later')).toBe(false);
+    expect(await latestMessageText(id, 'assistant')).toBe(partial ? 'partial findings' : 'previous reply');
+    expect(writes).toHaveBeenCalledOnce();
+    expect(writes.mock.calls[0][1]).toMatchObject({ role: 'error', content: { ...error, modelGroupRecoveryStop } });
   });
 
   it('hasAssistantProgressAfterMessage detects agent output after the user row', async () => {
@@ -1627,17 +1823,18 @@ describe('sessionActiveTurn', () => {
 
   it('listErrorTailPendingRows looks up message rowids instead of scanning global candidates', async () => {
     const client = createTestDbClient();
+    const now = Date.now();
     await seedSession(client, 's-plan');
     await client.exec(
       'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      ['m-plan', 'c-plan', 's-plan', 'error', '{}', 1],
+      ['m-plan', 'c-plan', 's-plan', 'error', '{}', now],
     );
     const prepare = vi.spyOn(rawDb!, 'prepare');
-    expect(await listErrorTailPendingRows()).toEqual([{ sessionId: 's-plan', clientId: 'c-plan' }]);
+    expect(await listErrorTailPendingRows(now)).toEqual([{ sessionId: 's-plan', clientId: 'c-plan' }]);
     const executedSql = prepare.mock.calls.at(-1)![0];
     prepare.mockRestore();
     const plan = await client.query<{ detail: string }>('EXPLAIN QUERY PLAN ' + executedSql, [
-      'active', ...DESKTOP_TASK_LIST_SESSION_SOURCES, 'error',
+      'active', ...DESKTOP_TASK_LIST_SESSION_SOURCES, 'error', now - 4 * 60 * 60 * 1_000,
     ]);
     expect(plan.some(({ detail }) =>
       /SEARCH messages USING INTEGER PRIMARY KEY \(rowid=\?\)/.test(detail),
@@ -1646,6 +1843,52 @@ describe('sessionActiveTurn', () => {
       /SEARCH tail USING INDEX idx_messages_session_created \(session_id=\? AND created_at>\?\)/.test(detail),
     )).toBe(true);
     expect(plan.some(({ detail }) => /SCAN (messages|tail)(\s|$)/.test(detail))).toBe(false);
+  });
+
+  it('expires persisted ordinary and Make error tails once they reach the 4-hour TTL', async () => {
+    const { listErrorTailPendingSessionIds } = await import('../sessionActiveTurn.js');
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    feature.enabled = true;
+    const client = createTestDbClient();
+    const now = Date.now();
+    const insert = (sessionId: string, id: string, role: string, content: string, createdAt: number, agentMeta: string | null = null) =>
+      client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, `c-${id}`, sessionId, role, content, agentMeta, createdAt],
+      );
+
+    await seedSession(client, 's-fresh');
+    await insert('s-fresh', 'm-fresh', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS + 1);
+
+    await seedSession(client, 's-at-boundary');
+    await insert('s-at-boundary', 'm-boundary', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS);
+
+    await seedSession(client, 's-expired');
+    await insert('s-expired', 'm-expired', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000);
+
+    await seedSession(client, 's-fresh-old-tail');
+    await insert('s-fresh-old-tail', 'm-fresh-old-tail', 'error',
+      JSON.stringify({ message: 'boom', occurredAtMs: now - SESSION_ERROR_ATTENTION_TTL_MS + 1 }),
+      now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000);
+
+    const freshMakeMeta = JSON.stringify({
+      cindyMakeCompletion: { reportedAt: now - SESSION_ERROR_ATTENTION_TTL_MS + 1, lastAction: 'build', personal: { status: 'failed', error: 'buildFailed' } },
+    });
+    const expiredMakeMeta = JSON.stringify({
+      cindyMakeCompletion: { reportedAt: now - SESSION_ERROR_ATTENTION_TTL_MS, lastAction: 'build', personal: { status: 'failed', error: 'buildFailed' } },
+    });
+    await seedSession(client, 'make-fresh', { source: 'cindy-make' });
+    await insert('make-fresh', 'mm-fresh', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS + 1, freshMakeMeta);
+
+    await seedSession(client, 'make-updated-in-place', { source: 'cindy-make' });
+    await insert('make-updated-in-place', 'mm-updated', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000, freshMakeMeta);
+
+    await seedSession(client, 'make-expired', { source: 'cindy-make' });
+    await insert('make-expired', 'mm-expired', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS, expiredMakeMeta);
+
+    expect((await listErrorTailPendingRows(now)).map((r) => r.sessionId).sort()).toEqual(['s-fresh', 's-fresh-old-tail']);
+    expect((await listErrorTailPendingSessionIds(now)).sort()).toEqual(['make-fresh', 'make-updated-in-place', 's-fresh', 's-fresh-old-tail']);
+    expect(await listErrorTailPendingSessionIds(now + 1)).toEqual([]);
   });
 
   it('ackSessionTurnEndedIfUnchanged skips the write when a new turn already started', async () => {
@@ -1693,5 +1936,29 @@ describe('sessionActiveTurn', () => {
       ['tail-1', 'tail-1', 's-error-tail', 'error', '{"message":"boom"}', bootAt],
     );
     expect(await listErrorTailPendingSessionIds()).toEqual(['s-error-tail']);
+  });
+
+  it('markSessionTurnEndedIfStarted leaves never-started sessions unstamped while still closing started turns', async () => {
+    const {
+      markSessionTurnStarted,
+      markSessionTurnEndedIfStarted,
+      drainSessionActiveTurnWrites,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-never-started');
+    markSessionTurnEndedIfStarted('s-never-started');
+    await drainSessionActiveTurnWrites('s-never-started');
+    expect(await readMarks(client, 's-never-started')).toEqual({
+      active_turn_started_at: null,
+      last_turn_ended_at: null,
+    });
+
+    await seedSession(client, 's-started-close');
+    markSessionTurnStarted('s-started-close');
+    markSessionTurnEndedIfStarted('s-started-close');
+    await drainSessionActiveTurnWrites('s-started-close');
+    const startedRow = await readMarks(client, 's-started-close');
+    expect(startedRow?.active_turn_started_at).toBeTypeOf('number');
+    expect(startedRow?.last_turn_ended_at).toBeGreaterThanOrEqual(startedRow!.active_turn_started_at!);
   });
 });

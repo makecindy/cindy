@@ -6,7 +6,9 @@ import {
 import type { RemoteSerializedAttachment } from "@/session/types";
 import {
   DEFAULT_NEW_SESSION_DRAFT,
+  isExpandedModelGroupId,
   sanitizeCustomModelGroupId,
+  sanitizeDraftModelGroupId,
   type NewSessionDraft,
   type NewSessionRemoteAgentPick,
 } from "./newSession";
@@ -89,8 +91,9 @@ export interface NewSessionDraftRestoreTarget {
   setRemoteAgentChoice: (choice: NewSessionRemoteAgentChoice) => void;
   setPluginEngineChoice: (choice: NewSessionPluginEngineChoice) => void;
   setModelGroupChoice?: (choice: NewSessionModelGroupChoice) => void;
-  setAttachedSourceRouteChoice?: (choice: null) => void;
+  setAttachedSourceRouteChoice?: (choice: { controlledDeviceId: string; id: string } | null) => void;
   setPinnedSourceDeviceId?: (deviceId: string | null) => void;
+  setFirstMessage?: (text: string) => void;
   setFirstMessageSelection: (selection: NewSessionSelection) => void;
   setAttachments: (files: RemoteSerializedAttachment[]) => void;
   setPlanModeDraftOn: (enabled: boolean) => void;
@@ -105,7 +108,13 @@ export function restoreNewSessionDraft(
   controlledDeviceId?: string,
 ): void {
   const { agentDeviceId, pluginEngine, modelGroup, ...recovered } = saved;
-  const restoredModelGroupId = sanitizeCustomModelGroupId(modelGroup?.id);
+  const restoredDraftModelGroupId = sanitizeDraftModelGroupId(modelGroup?.id);
+  const restoredModelGroupId = restoredDraftModelGroupId && !isExpandedModelGroupId(restoredDraftModelGroupId)
+    ? sanitizeCustomModelGroupId(restoredDraftModelGroupId)
+    : null;
+  const restoredAttachedSourceRouteId = restoredDraftModelGroupId && isExpandedModelGroupId(restoredDraftModelGroupId)
+    ? restoredDraftModelGroupId
+    : null;
   const restoredModelGroupName =
     typeof modelGroup?.name === "string" && modelGroup.name.trim()
       ? modelGroup.name.trim().slice(0, 40)
@@ -182,7 +191,11 @@ export function restoreNewSessionDraft(
       : null,
   );
   target.setModelGroupChoice?.(restoredModelGroupChoice);
-  target.setAttachedSourceRouteChoice?.(null);
+  target.setAttachedSourceRouteChoice?.(
+    restoredAttachedSourceRouteId && controlledDeviceId
+      ? { controlledDeviceId, id: restoredAttachedSourceRouteId }
+      : null,
+  );
   target.setPinnedSourceDeviceId?.(null);
   target.userTouchedWorkspaceRef.current = true;
   target.userTouchedRuntimeRef.current = true;
@@ -194,6 +207,7 @@ export function restoreNewSessionDraft(
     end: recovered.firstMessage.length,
   };
   target.firstMessageSelectionRef.current = selection;
+  target.setFirstMessage?.(recovered.firstMessage);
   target.setFirstMessageSelection(selection);
   target.attachmentsRef.current = files;
   target.setAttachments(files);
@@ -222,6 +236,31 @@ export function captureNewSessionOwner(
   };
 }
 
+export function isNewSessionIncomingShareReady(input: {
+  focused: boolean;
+  preferencesLoaded: boolean;
+  creating: boolean;
+  selectedDeviceId: string;
+  targetDeviceId?: string | null;
+  deviceSettled: boolean;
+  draftSyncPaused: boolean;
+  draftHydrated: boolean;
+}): boolean {
+  if (!input.focused || !input.preferencesLoaded || input.creating) return false;
+  if (input.targetDeviceId && input.selectedDeviceId !== input.targetDeviceId) {
+    return true;
+  }
+  if (!input.targetDeviceId && !input.deviceSettled) return false;
+  return input.draftSyncPaused || input.draftHydrated;
+}
+
+export function isNewSessionIncomingSharePending(input: {
+  batch: { id: string } | null | undefined;
+  rejectedBatch?: { id: string } | null;
+}): boolean {
+  return Boolean(input.batch) && input.batch !== input.rejectedBatch;
+}
+
 export interface NewSessionDraftEditTarget {
   firstMessageRef: RefObject<string>;
   creatingRef: RefObject<boolean>;
@@ -229,6 +268,8 @@ export interface NewSessionDraftEditTarget {
   voiceDictionaryLearningTrackerRef: RefObject<{
     inspectDraft(text: string): void;
   } | null>;
+  setFirstMessage?: (text: string) => void;
+  syncFirstMessage?: (text: string) => void;
   setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
 }
 
@@ -237,6 +278,7 @@ export function patchNewSessionDraft(
   patch: Partial<NewSessionDraft>,
 ): void {
   if (patch.firstMessage !== undefined) {
+    const previousFirstMessage = target.firstMessageRef.current;
     target.firstMessageRef.current = patch.firstMessage;
     if (!target.creatingRef.current) {
       target.editRecoveredDraft({
@@ -247,6 +289,22 @@ export function patchNewSessionDraft(
     target.voiceDictionaryLearningTrackerRef.current?.inspectDraft(
       patch.firstMessage,
     );
+    if (target.setFirstMessage) {
+      target.setFirstMessage(patch.firstMessage);
+      const { firstMessage: _ignored, ...rest } = patch;
+      if (Object.keys(rest).length > 0) {
+        target.setDraft((current) => ({ ...current, ...rest }));
+      }
+      if (patch.firstMessage !== previousFirstMessage) {
+        target.syncFirstMessage?.(patch.firstMessage);
+      }
+      return;
+    }
+    target.setDraft((current) => ({ ...current, ...patch }));
+    if (patch.firstMessage !== previousFirstMessage) {
+      target.syncFirstMessage?.(patch.firstMessage);
+    }
+    return;
   }
   target.setDraft((current) => ({ ...current, ...patch }));
 }
@@ -255,13 +313,21 @@ export function setNewSessionFirstMessage(
   target: NewSessionDraftEditTarget,
   next: SetStateAction<string>,
 ): void {
+  const previousFirstMessage = target.firstMessageRef.current;
   const value =
-    typeof next === "function" ? next(target.firstMessageRef.current) : next;
+    typeof next === "function" ? next(previousFirstMessage) : next;
   target.firstMessageRef.current = value;
   if (!target.creatingRef.current)
     target.editRecoveredDraft({ firstMessage: value });
-  target.setDraft((current) => ({ ...current, firstMessage: value }));
+  if (target.setFirstMessage) {
+    target.setFirstMessage(value);
+  } else {
+    target.setDraft((current) => ({ ...current, firstMessage: value }));
+  }
   target.voiceDictionaryLearningTrackerRef.current?.inspectDraft(value);
+  if (value !== previousFirstMessage) {
+    target.syncFirstMessage?.(value);
+  }
 }
 
 export function appendNewSessionSharedText(

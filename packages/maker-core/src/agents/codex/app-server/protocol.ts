@@ -88,6 +88,7 @@ export interface CodexModelListItem {
   defaultReasoningEffort: ReasoningEffort;
   additionalSpeedTiers: string[];
   serviceTiers: Array<{ id: string; name: string; description: string }>;
+  inputModalities?: string[];
   isDefault: boolean;
   [k: string]: unknown;
 }
@@ -121,7 +122,7 @@ export type ApprovalsReviewer = 'user' | 'auto_review' | 'guardian_subagent';
 
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 
-export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 export type ReasoningSummary = 'auto' | 'concise' | 'detailed' | 'none';
 
@@ -160,6 +161,7 @@ export type UserInput =
   | { type: 'text'; text: string }
   | { type: 'image'; url: string }
   | { type: 'localImage'; path: string }
+  | { type: 'localAudio'; path: string }
   | { type: 'skill'; name: string; path: string }
   | { type: 'mention'; name: string; path: string };
 

@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+import { transferableAbortController } from 'node:util';
 
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
+import { beginQueueComposerEditSession, discardQueueComposerEditSession, getQueueComposerEdit } from '@/lib/queueComposerEditStore';
+import { queueComposerEditDraftKey } from '@/lib/queueComposerEdit';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -33,6 +36,9 @@ const mocks = vi.hoisted(() => ({
   cleanupSessionLayoutPrefs: vi.fn(),
   cleanupSessionImages: vi.fn(),
   scheduleDelete: vi.fn(),
+  scheduleGet: vi.fn(),
+  schedulePause: vi.fn(),
+  scheduleResume: vi.fn(),
   deviceLinkInvoke: vi.fn(),
   toastError: vi.fn(),
   toastWarning: vi.fn(),
@@ -117,18 +123,28 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useSessionLifecycleActions } from '../useSessionLifecycleActions';
-import { beginOfflineArchiveReplayWrite } from '@/features/device-link/offlineInboxIntentsStore';
+import { useProjectOrderHold } from '../useProjectOrderHold';
+import type { MainListEntry } from '../../lib/mainListModel';
+import { holdProjectOrderForArchive } from '../../lib/projectOrderHold';
+import { beginOfflineArchiveReplayWrite, queueOfflineSessionArchive } from '@/features/device-link/offlineInboxIntentsStore';
 import { undoQueuedOfflineArchive } from '../../lib/offlineSessionArchive';
 import { isSessionRemovalRouteCurrent } from '../../lib/sessionRemovalNavigation';
 import { clearRemoteSessionActivity, applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import {
+  checkGhostTaskAfterLeave,
+  enableGhostCardTaskAutoArchive,
+  isGhostCardTaskAutoArchivePending,
+  setGhostCardTaskAutoArchiveArmed,
+} from '@/cindy-brain/ghostCardTaskArchive';
 
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   setDataOwnerGeneration(null);
+  mocks.navigate.mockReset();
   mocks.getStickySessionDeviceId.mockReset();
   mocks.getByFilter.mockReturnValue([]);
   mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
@@ -170,7 +186,12 @@ beforeEach(() => {
     value: {
       cleanupSessionImages: mocks.cleanupSessionImages,
       cleanupStagedChatAttachments: mocks.cleanupStagedChatAttachments,
-      maker: { schedule: { delete: mocks.scheduleDelete } },
+      maker: { schedule: {
+        delete: mocks.scheduleDelete,
+        get: mocks.scheduleGet,
+        pause: mocks.schedulePause,
+        resume: mocks.scheduleResume,
+      } },
       deviceLink: { invoke: mocks.deviceLinkInvoke },
     },
   });
@@ -231,6 +252,7 @@ describe('explicit remote archive in the all-tasks view', () => {
       return { id, status };
     });
     const view = render(<RouterProvider router={router} />);
+    vi.stubGlobal('AbortController', transferableAbortController().constructor);
     try {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archive current remote task' }));
@@ -239,6 +261,7 @@ describe('explicit remote archive in the all-tasks view', () => {
       expect(viewBeforeHostWrite).toBe('new');
       expect(screen.queryByRole('button', { name: 'Archive current remote task' })).toBeNull();
     } finally {
+      vi.unstubAllGlobals();
       view.unmount();
       router.dispose();
     }
@@ -618,8 +641,40 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
     );
   });
 
-  it('navigates first when the archived row stays visible in the all bucket', async () => {
-    const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+  function mountAllBucket(sessionId: string, deviceLinkDeviceId?: string) {
+    const entries = [
+      { kind: 'project', project: { projectKey: 'a', sessions: [{ id: sessionId, deviceLinkDeviceId }] } },
+      { kind: 'project', project: { projectKey: 'b', sessions: [{ id: 'other' }] } },
+    ] as MainListEntry[];
+    const { result } = renderHook(() => ({
+      keys: useProjectOrderHold(entries, 'activity', key => key, [], sessionId, deviceLinkDeviceId),
+      ...useSessionLifecycleActions({ includeArchived: 'all' }),
+    }));
+    mocks.navigate.mockImplementationOnce(() => {
+      expect(result.current.keys).toEqual(['a', 'b']);
+    });
+    return result;
+  }
+
+  it.each(['queued', 'replayed'])('releases the matching order hold after undoing a %s offline archive', async state => {
+    const result = mountAllBucket('session-1', 'device-1');
+    act(() => { holdProjectOrderForArchive('device-1:session-1'); });
+    await act(async () => {
+      await result.current.unarchiveSession('session-1', { kind: 'device-link', deviceId: 'device-2' });
+    });
+    expect(result.current.keys).toEqual(['a', 'b']);
+    await act(async () => {
+      if (state === 'queued') await queueOfflineSessionArchive('device-1', 'session-1', {});
+      const finish = state === 'replayed' ? beginOfflineArchiveReplayWrite('device-1', 'session-1') : undefined;
+      const undo = undoQueuedOfflineArchive('device-1', 'session-1', result.current.unarchiveSession);
+      finish?.();
+      expect(await undo).toBe(true);
+    });
+    expect(result.current.keys).toBeUndefined();
+  });
+
+  it('captures order before navigating and then archives the visible row in the all bucket', async () => {
+    const result = mountAllBucket('session-1');
 
     await act(async () => {
       await result.current.runSessionAction('session-1', 'archive', {
@@ -635,6 +690,9 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
   it.each(['active', 'all'] as const)(
     'restores the last created task workspace when archiving the active local task in the %s bucket',
     async (includeArchived) => {
+      mocks.getByFilter.mockReturnValue([
+        { id: 'session-1', workspaceKind: 'project', workingDir: '/workspace/proj-alpha' },
+      ]);
       setDataOwnerGeneration('owner-local');
       rememberCreatedTaskWorkspace('owner-local', {
         deviceId: null,
@@ -656,6 +714,28 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
       });
     },
   );
+
+  it.each([true, false])('captures the sidebar before the local archive and only retains it on success: %s', async success => {
+    const entries = [
+      { kind: 'project', project: { projectKey: 'a', sessions: [{ id: 'session-1' }] } },
+      { kind: 'project', project: { projectKey: 'b', sessions: [{ id: 'other' }] } },
+    ] as MainListEntry[];
+    const { result } = renderHook(() => ({
+      keys: useProjectOrderHold(entries, 'activity', key => key, []),
+      ...useSessionLifecycleActions(),
+    }));
+    let keysAtWrite: string[] | undefined;
+    mocks.setStatus.mockImplementationOnce(async () => {
+      keysAtWrite = result.current.keys;
+      if (!success) throw new Error('archive failed');
+      return { id: 'session-1', status: 'archived' };
+    });
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(keysAtWrite).toEqual(['a', 'b']);
+    expect(result.current.keys).toEqual(success ? ['a', 'b'] : undefined);
+  });
 
   it('does not navigate when archiving a session that is not the active one', async () => {
     const { result } = renderHook(() =>
@@ -891,7 +971,7 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
   it('navigates before moving an archived remote row in the all bucket', async () => {
     window.history.replaceState(null, '', '#/cc-agent/remote-session');
     mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
-    const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+    const result = mountAllBucket('remote-session', 'device-1');
     await act(async () => {
       await result.current.runSessionAction('remote-session', 'archive', {
         activeSessionId: 'remote-session',
@@ -1045,6 +1125,39 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
   });
 
+  it('clears the old archive cycle on restore and accepts a later merge without a mounted card', async () => {
+    const id = 'session-unarchive-cancel';
+    const disable = enableGhostCardTaskAutoArchive(id);
+    try {
+      setGhostCardTaskAutoArchiveArmed(id, 'card-1', true);
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(true);
+
+      mocks.setStatus.mockRejectedValueOnce(new Error('write failed'));
+      const { result } = renderHook(() =>
+        useSessionLifecycleActions({ includeArchived: 'archived' }),
+      );
+      await act(async () => {
+        await result.current.unarchiveSession(id);
+      });
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(true);
+
+      await act(async () => {
+        await result.current.unarchiveSession(id);
+      });
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(false);
+    } finally {
+      disable();
+    }
+    const leave = enableGhostCardTaskAutoArchive(id);
+    const observed = vi.fn();
+    checkGhostTaskAfterLeave(id, {
+      continuedWithoutCard: leave(),
+      isOwnerCurrent: () => true,
+      read: async () => ({ status: 'ready' }),
+    }, async (_current, read) => { observed(await read()); });
+    await waitFor(() => expect(observed).toHaveBeenCalledWith('ready'));
+  });
+
   it('restores a device-link row optimistically and releases the archived tombstone', async () => {
     mocks.resolveStatusWriteTarget.mockResolvedValueOnce({
       kind: 'device-link',
@@ -1101,11 +1214,28 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
   });
 
-  it('deletes confirmed linked automations only after archive write succeeds, and keeps them on archive failure', async () => {
+  it('pauses confirmed automations before archiving, deletes on success and conditionally resumes on failure', async () => {
     const schedules = [
-      { id: 'sched-local', name: 'PR #1', deviceId: null, deletable: true },
-      { id: 'sched-remote', name: 'PR #2', deviceId: 'mac-2', deletable: true },
+      { id: 'sched-local', name: 'PR #1', targetSessionId: 'session-1', deviceId: null, deletable: true },
+      { id: 'sched-remote', name: 'PR #2', targetSessionId: 'worker-2', deviceId: 'mac-2', deletable: true },
     ];
+    const pausedIds = new Set<string>();
+    const snapshot = (id: string) => ({
+      ...schedules.find(item => item.id === id),
+      source: 'user',
+      status: pausedIds.has(id) ? 'paused' : 'active',
+      createdAt: 10,
+      updatedAt: pausedIds.has(id) ? 20 : 10,
+    });
+    mocks.scheduleGet.mockImplementation(snapshot);
+    mocks.schedulePause.mockImplementation((id: string) => {
+      pausedIds.add(id);
+      return snapshot(id);
+    });
+    mocks.deviceLinkInvoke.mockImplementation((_deviceId: string, channel: string, [id]: [string]) => {
+      if (channel === 'maker:schedule:pause') pausedIds.add(id);
+      return snapshot(id);
+    });
     const { result } = renderHook(() => useSessionLifecycleActions());
 
     await act(async () => {
@@ -1119,6 +1249,10 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     });
 
     expect(mocks.setStatus).toHaveBeenCalledWith('session-1', 'archived', { kind: 'local' }, true);
+    expect(mocks.schedulePause).toHaveBeenCalledWith('sched-local');
+    expect(mocks.schedulePause.mock.invocationCallOrder[0]).toBeLessThan(mocks.setStatus.mock.invocationCallOrder[0]);
+    expect(mocks.deviceLinkInvoke).toHaveBeenNthCalledWith(2, 'mac-2', 'maker:schedule:pause', ['sched-remote']);
+    expect(mocks.deviceLinkInvoke.mock.invocationCallOrder[1]).toBeLessThan(mocks.setStatus.mock.invocationCallOrder[0]);
     expect(mocks.scheduleDelete).toHaveBeenCalledWith('sched-local');
     expect(mocks.deviceLinkInvoke).toHaveBeenCalledWith('mac-2', 'maker:schedule:delete', ['sched-remote']);
     expect(mocks.setStatus.mock.invocationCallOrder[0]).toBeLessThan(
@@ -1126,6 +1260,7 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     );
     expect(mocks.toastError).not.toHaveBeenCalled();
 
+    pausedIds.clear();
     mocks.scheduleDelete.mockClear();
     mocks.deviceLinkInvoke.mockClear();
     mocks.toastError.mockClear();
@@ -1142,9 +1277,12 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     });
 
     expect(mocks.scheduleDelete).not.toHaveBeenCalled();
-    expect(mocks.deviceLinkInvoke).not.toHaveBeenCalled();
+    expect(mocks.deviceLinkInvoke).not.toHaveBeenCalledWith('mac-2', 'maker:schedule:delete', ['sched-remote']);
+    expect(mocks.scheduleResume).toHaveBeenCalledWith('sched-local', snapshot('sched-local'));
+    expect(mocks.deviceLinkInvoke).toHaveBeenCalledWith('mac-2', 'maker:schedule:resume', ['sched-remote', snapshot('sched-remote')]);
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.archiveFailed');
 
+    pausedIds.clear();
     mocks.toastError.mockClear();
     mocks.scheduleDelete.mockRejectedValueOnce(new Error('scheduler busy'));
 
@@ -1223,4 +1361,43 @@ it('resets saved scroll bookmark on archive and clears it on delete', async () =
     });
   });
   expect(readSessionScroll(sessionId)).toBeUndefined();
+});
+
+it('keeps a linked-device paused queue edit when archiving a local row sharing the same session id', async () => {
+  const sessionId = 'shared-origin-session';
+  const releaseRemoteLock = vi.fn();
+  const edit = {
+    sessionId,
+    clientId: 'q-remote',
+    draftKey: queueComposerEditDraftKey(sessionId, 'q-remote'),
+    originalAttachmentIds: [],
+  };
+  beginQueueComposerEditSession(edit, vi.fn(), releaseRemoteLock, 'remote-device-1');
+  mocks.getStickySessionDeviceId.mockReturnValue('remote-device-1');
+  mocks.setStatus.mockResolvedValue({ id: sessionId, status: 'archived' });
+
+  try {
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction(sessionId, 'archive', {
+        activeSessionId: null,
+        statusWriteTarget: { kind: 'local' },
+      });
+    });
+
+    expect(getQueueComposerEdit(sessionId)).toEqual(edit);
+    expect(releaseRemoteLock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.runSessionAction(sessionId, 'archive', {
+        activeSessionId: null,
+        statusWriteTarget: { kind: 'device-link', deviceId: 'remote-device-1' },
+      });
+    });
+
+    expect(getQueueComposerEdit(sessionId)).toBeNull();
+    expect(releaseRemoteLock).toHaveBeenCalledTimes(1);
+  } finally {
+    discardQueueComposerEditSession(sessionId, { ignoreSaving: true, releaseLock: false });
+  }
 });

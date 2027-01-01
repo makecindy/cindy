@@ -14,6 +14,7 @@ const WIDE_CHAR_RE =
   /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/g;
 
 const LINE_BREAK_RE = /\r\n|\r|\n/;
+const MAX_CHARS_PER_LINE_WITH_BREAK = HALF_WIDTH_UNITS_PER_VISUAL_LINE + '\r\n'.length;
 
 function estimateVisualLineCount(line: string): number {
   if (!line) return 1;
@@ -28,6 +29,8 @@ export function shouldAutoCollapseUserMessageContent(
 ): boolean {
   const trimmed = content.trim();
   if (!trimmed) return false;
+
+  if (trimmed.length > threshold * MAX_CHARS_PER_LINE_WITH_BREAK) return true;
 
   let visualLines = 0;
   for (const line of trimmed.split(LINE_BREAK_RE)) {
@@ -44,11 +47,11 @@ export function mayExceedVisualLineThreshold(
   const trimmed = content.trim();
   if (!trimmed) return false;
 
+  const wrapEstimate = (trimmed.length * 2) / MIN_HALF_WIDTH_UNITS_PER_VISUAL_LINE;
+  if (1 + wrapEstimate > threshold) return true;
+
   const logicalLines = trimmed.split(LINE_BREAK_RE).length;
-  return (
-    logicalLines + (trimmed.length * 2) / MIN_HALF_WIDTH_UNITS_PER_VISUAL_LINE >
-    threshold
-  );
+  return logicalLines + wrapEstimate > threshold;
 }
 
 const MEASURED_COLLAPSE_LIMIT = 500;

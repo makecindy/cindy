@@ -11,6 +11,7 @@ export default {
     },
   },
   cases: {
+    'bound-im': { about: 'A bound IM conversation can move from Pending to Done and back without archiving' },
     'worktree-roundtrip': {
       about: 'A dismissed worktree group stays hidden after switching to the list and back',
     },
@@ -27,6 +28,10 @@ export default {
     },
     pinned: {
       about: 'Pinned items in inbox mode share inbox display rules without Snooze or Done buttons',
+    },
+    'pinned-empty': {
+      about: 'Keep individual pins when an empty project disappears and restore the project on its next active task',
+      storage: { 'sidebar.taskListMode': 'inbox', 'sidebar.cardMode': 'list' },
     },
     'pinned-icons': {
       about: 'Pinned tasks show project or dialogue icons by default while tasks inside pinned folders follow the checkbox',
@@ -62,6 +67,28 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'bound-im') {
+      const target = section => page.locator(`[data-task-inbox-section="${section}"] [data-session-id="im-task"]`);
+      const pending = target('inbox');
+      await pending.hover();
+      await ui.capture('pending');
+      await pending.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.complete'), exact: true }).click();
+      const toggle = page.locator('[data-task-inbox-section="archived"] > button').first();
+      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      const done = target('archived');
+      await done.hover();
+      await ui.capture('handled');
+      await done.click({ button: 'right' });
+      const footer = page.locator('[data-task-menu-footer]');
+      await footer.getByText(await ui.t('ccAgent.sidebar.sessionMenu.archived'), { exact: true }).waitFor();
+      assert.equal(await footer.getByText(await ui.t('ccAgent.sidebar.sessionMenu.unarchive'), { exact: true }).count(), 0);
+      await page.keyboard.press('Escape');
+      await done.hover();
+      await done.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.restore'), exact: true }).click();
+      await pending.waitFor();
+      await ui.capture('reopened');
+      return;
+    }
     if (ui.case === 'worktree-roundtrip') {
       const toggle = page.locator('[data-task-list-mode-toggle]');
       const strip = page.getByTestId('inbox-environment-health');
@@ -202,6 +229,24 @@ export default {
       await ui.capture('offline-undo');
       return;
     }
+    if (ui.case === 'pinned-empty') {
+      const pins = page.locator('[data-sortable-scope="pinned"]');
+      const project = pins.locator('[data-project-header]');
+      const child = pins.locator('[data-session-id="pinned-project-child"]');
+      await project.waitFor();
+      assert.equal(await child.count(), 0);
+      await page.evaluate(() => window.__hideEmptyProjects(true));
+      await project.waitFor({ state: 'detached' });
+      assert.equal(await pins.locator('[data-session-id="pinned-ready"]').count(), 1);
+      await ui.capture('empty-project-hidden');
+      await page.evaluate(() => window.__addPinnedChild());
+      await child.waitFor();
+      assert.equal(await project.count(), 1);
+      assert.equal(await pins.locator('[data-session-id="previous-child"]').count(), 0);
+      assert.equal(await pins.locator('[data-session-id="pinned-ready"]').count(), 1);
+      await ui.capture('project-restored');
+      return;
+    }
     if (ui.case === 'pinned' || ui.case === 'pinned-icons') {
       const pinnedScope = page.locator('[data-sortable-scope="pinned"]');
       const pinnedRow = pinnedScope.locator('[data-session-id="pinned-ready"]');
@@ -250,6 +295,8 @@ export default {
       const working = page.locator('section').filter({ has: page.locator('button', { hasText: await ui.t('ccAgent.sidebar.inbox.working') }) });
       await working.locator('> button').click();
       await page.locator('[data-session-id="ready"]').click();
+      const furthest = await scroller.evaluate((node) => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
+      assert.ok(furthest > 0, 'The sidebar must be able to scroll before the reply');
       await scroller.evaluate((node) => { node.scrollTop = 0; });
       await page.locator('[data-session-id="ready"]').hover({ position: { x: 30, y: 10 } });
       await page.evaluate(() => window.__replyToReady());
@@ -364,21 +411,40 @@ export default {
       assert.equal(Number(await pending.locator('span').last().innerText()), count);
       await closeMenu();
 
-      const rowStyle = async (key) => page.getByRole('radio', { name: await ui.t(key), exact: true });
       const compact = 'ccAgent.sidebar.viewStyleList';
       const wide = 'ccAgent.sidebar.viewStyleListWide';
-      await openSettings();
+      const rowStyle = async (key) => page.getByRole('menuitemradio', { name: await ui.t(key), exact: true });
+      const openDisplay = async () => {
+        await openSettings();
+        const display = await menuRow('ccAgent.sidebar.displayHeading');
+        await display.press('ArrowRight');
+        await (await rowStyle(compact)).waitFor();
+        return display;
+      };
+      const expectRowStyle = async (display, selected, message) => {
+        await display.getByText(await ui.t(selected), { exact: true }).waitFor();
+        for (const key of [compact, wide]) {
+          const row = await rowStyle(key);
+          assert.equal(await row.getAttribute('aria-checked'), String(key === selected), message);
+          assert.equal(await row.locator('svg.lucide-check').count(), key === selected ? 1 : 0, message);
+        }
+      };
+      let display = await openDisplay();
+      await expectRowStyle(display, wide, 'Inbox starts with the list row style');
       await (await rowStyle(compact)).click();
+      await expectRowStyle(display, compact, 'Picking a row style selects it');
       await closeMenu();
       await toggle.click();
       await project.waitFor();
-      await openSettings();
-      assert.equal(await (await rowStyle(wide)).getAttribute('aria-checked'), 'true', 'Regular list retains its own row style');
+      display = await openDisplay();
+      await expectRowStyle(display, wide, 'Regular list retains its own row style');
       await closeMenu();
       await toggle.click();
       await pending.waitFor();
+      display = await openDisplay();
+      await expectRowStyle(display, compact, 'Inbox restores its row style');
+      await closeMenu();
       await openSettings();
-      assert.equal(await (await rowStyle(compact)).getAttribute('aria-checked'), 'true', 'Inbox restores its row style');
       await (await menuRow('ccAgent.sidebar.taskListMode.inboxTips')).click();
       const introduction = page.getByRole('dialog', { name: await ui.t('featureIntro.taskInbox.title') });
       await introduction.waitFor();

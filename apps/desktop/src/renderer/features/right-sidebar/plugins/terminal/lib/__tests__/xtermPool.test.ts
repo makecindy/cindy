@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalBridge, TerminalReplayPage } from '@/../shared/terminal-bridge';
 
-import { openTerminalExternalLink, getXtermExit, setXtermExit, onXtermExit, restartXterm, attachXterm, receiveXtermData, receiveXtermExit, isCurrentXtermExit, recoverHostXterm, restoreHostXterm, detachXterm, getOrCreateXterm, suspendExitedXterm, disposeXterm, __resetPoolForTesting } from '../xtermPool';
+import { openTerminalExternalLink, getXtermExit, setXtermExit, onXtermExit, restartXterm, attachXterm, receiveXtermData, receiveXtermExit, isCurrentXtermExit, recoverHostXterm, restoreHostXterm, detachXterm, getOrCreateXterm, suspendExitedXterm, disposeXterm, flushXtermWrites, createXtermWriteBatcher, XTERM_WRITE_HIGH_WATERMARK_CHARS, XTERM_WRITE_FALLBACK_DELAY_MS, XTERM_WRITE_RAF_FALLBACK_DELAY_MS, __resetPoolForTesting } from '../xtermPool';
 
 import { markPtyDetached } from '../xtermEntries';
 
@@ -188,9 +188,10 @@ describe('openTerminalExternalLink', () => {
     await attachXterm({ id, cwd: '/workspace' });
     receiveXtermData(entry, { id, generation: 'g1', sequence: 5, chunk: 'E' });
     receiveXtermData(entry, { id, generation: 'g1', sequence: 6, chunk: 'F' });
+    flushXtermWrites(id);
 
     expect(read.mock.calls.map(([, cursor]) => cursor)).toEqual([0, 4]);
-    expect(write.mock.calls.map(([data]) => data)).toEqual(['D', 'E', 'F']);
+    expect(write.mock.calls.map(([data]) => data).join('')).toBe('DEF');
     expect(entry.output?.cursor).toBe(6);
   });
 
@@ -221,7 +222,7 @@ describe('openTerminalExternalLink', () => {
       resetRequired: true, hasMore: true, exit: null });
     await expect(observed.promise).resolves.toMatchObject({ generation: 'new' });
     expect(read.mock.calls).toEqual([[id, 7, 'old'], [id, trigger === 'data' ? 2 : 1, 'new']]);
-    expect(write.mock.calls).toEqual([['head'], ['tail']]);
+    expect(write.mock.calls.map(([data]) => data).join('')).toBe('headtail');
     expect(entry.output).toEqual({ generation: 'new', cursor: 2 });
     expect(getXtermExit(id)).toEqual(exit);
   });
@@ -271,7 +272,8 @@ describe('openTerminalExternalLink', () => {
       cursor: 4, hasMore: false, resetRequired: false, exit: null });
     await vi.waitFor(() => expect(entry.output?.cursor).toBe(5), { timeout: 150 });
     receiveXtermData(entry, { id, generation: 'g1', sequence: 6, chunk: 'F' });
-    expect(write.mock.calls.map(([data]) => data)).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    flushXtermWrites(id);
+    expect(write.mock.calls.map(([data]) => data).join('')).toBe('ABCDEF');
     expect(read).toHaveBeenCalledTimes(2);
   });
 
@@ -300,8 +302,9 @@ describe('openTerminalExternalLink', () => {
     await attach;
 
     receiveXtermData(entry, { id, generation: 'g1', sequence: 259, chunk: '259' });
+    flushXtermWrites(id);
     expect(read.mock.calls).toEqual([[id, 0, 'g1'], [id, 1, 'g1']]);
-    expect(write.mock.calls.map(([data]) => data)).toEqual(['1', ...retained.map(chunk => chunk.data), '259']);
+    expect(write.mock.calls.map(([data]) => data).join('')).toBe(['1', ...retained.map(chunk => chunk.data), '259'].join(''));
     expect(entry.output?.cursor).toBe(259);
   });
 
@@ -373,8 +376,9 @@ describe('openTerminalExternalLink', () => {
     await Promise.all([attaching, restarting]);
 
     receiveXtermData(entry, { id, generation: 'g2', sequence: 2, chunk: 'C' });
+    flushXtermWrites(id);
     expect(read.mock.calls).toEqual([[id, 0, 'g1'], [id, 0, 'g2']]);
-    expect(write.mock.calls.map(([data]) => data)).toEqual(['B', 'C']);
+    expect(write.mock.calls.map(([data]) => data).join('')).toBe('BC');
     expect(entry.output).toEqual({ generation: 'g2', cursor: 2 });
     expect(getXtermExit(id)).toBeNull();
   });
@@ -395,7 +399,7 @@ describe('openTerminalExternalLink', () => {
     await attachXterm(params);
 
     expect(read.mock.calls.map(([, cursor]) => cursor)).toEqual([0, 1, 2]);
-    expect(write.mock.calls.map(([data]) => data)).toEqual(['A', 'B']);
+    expect(write.mock.calls.map(([data]) => data).join('')).toBe('AB');
   });
 
   it.each([
@@ -547,4 +551,296 @@ describe('openTerminalExternalLink', () => {
       expect(warn).toHaveBeenCalledWith('terminal link open IPC failed');
     });
   });
+
+  it('batches 50x4KB single-frame fragments into one terminal.write with byte-exact payload and cancels fallback timer', () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    try {
+      const entry = getOrCreateXterm('batch-50');
+      const write = vi.spyOn(entry.terminal, 'write').mockImplementation(() => {});
+      const expectedParts: string[] = [];
+      for (let i = 0; i < 50; i += 1) {
+        const prefix = `line-${String(i).padStart(2, '0')}:`;
+        const chunk = prefix + 'x'.repeat(4096 - prefix.length);
+        expectedParts.push(chunk);
+        receiveXtermData(entry, { id: 'batch-50', chunk });
+      }
+      expect(write).not.toHaveBeenCalled();
+      expect(frames).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
+      frames[0]!(16);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(write.mock.calls[0]?.[0]).toBe(expectedParts.join(''));
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes via bounded timer fallback when requestAnimationFrame is paused and cancels pending animation frame', () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    const cancelRaf = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+    try {
+      const write = vi.fn();
+      const batcher = createXtermWriteBatcher({ write });
+      batcher.write('\u001b[6n');
+      expect(frames).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS - 1);
+      expect(write).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledWith('\u001b[6n');
+      expect(cancelRaf).toHaveBeenCalledWith(1);
+      expect(batcher.pendingChars).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      frames[0]!(100);
+      expect(write).toHaveBeenCalledTimes(1);
+
+      batcher.write('next-frame');
+      expect(frames).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(1);
+      frames[1]!(116);
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenLastCalledWith('next-frame');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes immediately upon reaching the high-watermark threshold and cancels scheduled frame and fallback timer', () => {
+    vi.useFakeTimers();
+    const cancelRaf = vi.fn();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+    try {
+      const write = vi.fn();
+      const batcher = createXtermWriteBatcher({ write });
+      const chunk = 'A'.repeat(4096);
+      const count = Math.ceil(XTERM_WRITE_HIGH_WATERMARK_CHARS / chunk.length);
+      for (let i = 0; i < count - 1; i += 1) batcher.write(chunk);
+      expect(write).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+      batcher.write(chunk);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(write.mock.calls[0]?.[0]).toHaveLength(count * chunk.length);
+      expect(cancelRaf).toHaveBeenCalledWith(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(batcher.pendingChars).toBe(0);
+      frames[0]?.(16);
+      vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to 8ms setTimeout when requestAnimationFrame is unavailable and cleans up on clear/dispose', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    vi.stubGlobal('cancelAnimationFrame', undefined);
+    try {
+      const write = vi.fn();
+      const batcher = createXtermWriteBatcher({ write });
+      batcher.write('alpha-');
+      batcher.write('beta');
+      expect(write).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(XTERM_WRITE_FALLBACK_DELAY_MS - 1);
+      expect(write).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledWith('alpha-beta');
+
+      batcher.write('discard-me');
+      batcher.clear();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(50);
+      expect(write).toHaveBeenCalledTimes(1);
+
+      batcher.write('never-after-dispose');
+      batcher.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      batcher.write('late');
+      batcher.flush();
+      vi.advanceTimersByTime(50);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pending frame and fallback timer on disposeXterm and never writes to a disposed terminal', () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    const cancelRaf = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+    try {
+      const entry = getOrCreateXterm('dispose-pending');
+      const write = vi.spyOn(entry.terminal, 'write').mockImplementation(() => {});
+      receiveXtermData(entry, { id: 'dispose-pending', chunk: 'pending-data' });
+      expect(frames).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
+      disposeXterm('dispose-pending');
+      expect(cancelRaf).toHaveBeenCalledWith(1);
+      expect(vi.getTimerCount()).toBe(0);
+      frames[0]!(16);
+      vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('terminal selection copy shortcut', () => {
+  const originalElectronAPI = Object.getOwnPropertyDescriptor(window, 'electronAPI');
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
+  const mountTerminal = async (tabId: string, platform: 'darwin' | 'win32' | 'linux') => {
+    const clipboardWriteText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: clipboardWriteText },
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { platform },
+    });
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      matches: false,
+      media: '',
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })));
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const entry = getOrCreateXterm(tabId);
+    const emitted: string[] = [];
+    entry.terminal.onData((data) => emitted.push(data));
+    entry.terminal.open(container);
+    await new Promise<void>((resolve) => entry.terminal.write('running server on :3000\r\n', resolve));
+
+    return {
+      entry,
+      emitted,
+      clipboardWriteText,
+      cleanup: () => {
+        disposeXterm(tabId);
+        container.remove();
+      },
+    };
+  };
+
+  const dispatchKeydown = (target: HTMLElement, init: KeyboardEventInit): KeyboardEvent => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      code: 'KeyC',
+      keyCode: 67,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  afterEach(() => {
+    __resetPoolForTesting();
+    vi.unstubAllGlobals();
+    if (originalElectronAPI) Object.defineProperty(window, 'electronAPI', originalElectronAPI);
+    else delete (window as { electronAPI?: unknown }).electronAPI;
+    if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    else delete (navigator as { clipboard?: unknown }).clipboard;
+    vi.clearAllMocks();
+  });
+
+  it('on macOS copies on Cmd+C and still sends Ctrl+C (SIGINT) while text is selected', async () => {
+    const { entry, emitted, clipboardWriteText, cleanup } = await mountTerminal('mac-copy-sigint', 'darwin');
+    try {
+      entry.terminal.select(8, 0, 6);
+      expect(entry.terminal.hasSelection()).toBe(true);
+      const textarea = entry.terminal.textarea!;
+
+      const cmdC = dispatchKeydown(textarea, { metaKey: true });
+      expect(cmdC.defaultPrevented).toBe(true);
+      expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+      expect(clipboardWriteText).toHaveBeenCalledWith('server');
+      expect(emitted).toEqual([]);
+      expect(entry.terminal.hasSelection()).toBe(true);
+
+      const ctrlC = dispatchKeydown(textarea, { ctrlKey: true });
+      expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+      expect(emitted).toEqual(['\x03']);
+      expect(ctrlC.defaultPrevented).toBe(true);
+
+      entry.terminal.select(8, 0, 6);
+      const cmdCtrlC = dispatchKeydown(textarea, { metaKey: true, ctrlKey: true });
+      expect(cmdCtrlC.defaultPrevented).toBe(true);
+      expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+      expect(emitted).toEqual(['\x03']);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each(['win32', 'linux'] as const)(
+    'on %s copies on Ctrl+C (and Meta+C) with selection and interrupts on Ctrl+C without selection',
+    async (platform) => {
+      const { entry, emitted, clipboardWriteText, cleanup } = await mountTerminal(`copy-${platform}`, platform);
+      try {
+        entry.terminal.select(8, 0, 6);
+        const textarea = entry.terminal.textarea!;
+
+        const ctrlCSelected = dispatchKeydown(textarea, { ctrlKey: true });
+        expect(ctrlCSelected.defaultPrevented).toBe(true);
+        expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+        expect(clipboardWriteText).toHaveBeenCalledWith('server');
+        expect(emitted).toEqual([]);
+
+        const metaCSelected = dispatchKeydown(textarea, { metaKey: true });
+        expect(metaCSelected.defaultPrevented).toBe(true);
+        expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+        expect(emitted).toEqual([]);
+
+        entry.terminal.clearSelection();
+        dispatchKeydown(textarea, { ctrlKey: true });
+        expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+        expect(emitted).toEqual(['\x03']);
+      } finally {
+        cleanup();
+      }
+    },
+  );
 });

@@ -73,8 +73,12 @@ test("任意 *-design.md 或小写 design.md 不再误算设计依据", () => {
 	assert.equal(passes("MY-DESIGN.md"), false);
 });
 
-test("Mobile src 下所有界面文件都算 UI 路径", () => {
+test("手机界面与鸿蒙系统资源触发设计依据校验", () => {
 	for (const file of [
+		"apps/harmony/entry/src/main/ets/pages/Index.ets",
+		"apps/harmony/entry/src/main/resources/dark/element/color.json",
+		"apps/harmony/entry/src/main/resources/base/media/composer_add.svg",
+		"apps/harmony/AppScope/resources/base/media/launcher.png",
 		"apps/mobile/src/plugins/PluginDetailView.tsx",
 		"apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx",
 		"apps/mobile/src/inputHandoff/InputHandoffSheet.ios.tsx",
@@ -83,17 +87,63 @@ test("Mobile src 下所有界面文件都算 UI 路径", () => {
 		"apps/mobile/src/plugins/PluginTaskPickerView.ios.ts",
 		"apps/mobile/src/session/Something.android.ts",
 	]) assert.equal(isUiPath(file), true, file);
-	for (const file of ["apps/mobile/src/device-link/client.ts", "apps/mobile/app.config.js", "packages/maker-shared/src/x.tsx"]) {
+	for (const file of [
+		"apps/harmony/entry/src/main/ets/services/attachmentFiles.ets",
+		"apps/harmony/entry/src/main/resources/rawfile/legal/notices.txt",
+		"apps/harmony/docs/ui-evidence/structure/home.png",
+		"apps/mobile/src/device-link/client.ts", "apps/mobile/app.config.js", "packages/maker-shared/src/x.tsx",
+	]) {
 		assert.equal(isUiPath(file), false, file);
 	}
 });
 
 test("检查名称、workflow 与脚本入口一致（design-governance.md §8.2）", async () => {
 	const { readFileSync, existsSync } = await import("node:fs");
-	const workflow = readFileSync(new URL("../../.github/workflows/pr-design-basis.yml", import.meta.url), "utf8");
-	assert.match(workflow, /^\s+name: check:pr-design-basis$/m);
-	assert.match(workflow, /^\s+run: node scripts\/check-pr-design-basis\.mjs$/m);
+	const yaml = await import("js-yaml");
+	const { matchesAny } = await import("../test-workspaces.mjs");
+	const raw = readFileSync(new URL("../../.github/workflows/pr-design-basis.yml", import.meta.url), "utf8");
+	assert.match(raw, /^\s+name: check:pr-design-basis$/m);
+	assert.match(raw, /^\s+run: node scripts\/check-pr-design-basis\.mjs$/m);
 	assert.ok(existsSync(new URL("../check-pr-design-basis.mjs", import.meta.url)));
+	const workflow = yaml.load(raw);
+	const paths = workflow.on.pull_request.paths;
+	assert.ok(Array.isArray(paths) && paths.length > 0);
+	for (const uiFile of [
+		"apps/desktop/src/renderer/components/login/LoginControls.tsx",
+		"apps/mobile/app/index.tsx",
+		"apps/mobile/src/auth/Login.ts",
+		"apps/mobile/src/components/Btn.ts",
+		"apps/mobile/src/i18n/zh.json",
+		"apps/mobile/src/notifications/Banner.ts",
+		"apps/mobile/src/platform/chrome/nativeGlassButtonStyle.ios.ts",
+		"apps/mobile/src/session/ContextSheet.tsx",
+		"apps/mobile/src/settings/Page.ts",
+		"apps/mobile/src/theme/tokens.ts",
+		"apps/mobile/src/plugins/PluginDetailView.tsx",
+		"apps/mobile/src/plugins/PluginTaskPickerView.ios.ts",
+		"apps/mobile/src/plugins/PluginTaskPickerView.android.ts",
+		"apps/harmony/entry/src/main/ets/pages/Index.ets",
+		"apps/harmony/entry/src/main/resources/dark/element/color.json",
+		"apps/harmony/entry/src/main/resources/base/media/composer_add.svg",
+		"apps/harmony/AppScope/resources/base/media/launcher.png",
+		"packages/design-tokens/src/base.css",
+		"apps/desktop/styles/app.scss",
+		"apps/desktop/styles/app.less",
+	]) {
+		assert.equal(isUiPath(uiFile), true, uiFile);
+		assert.equal(matchesAny(uiFile, paths), true, uiFile);
+	}
+	for (const nonUiFile of [
+		"apps/host/src/main.ts",
+		"apps/desktop/src/main/index.ts",
+		"apps/mobile/src/device-link/client.ts",
+		"apps/harmony/entry/src/main/ets/services/attachmentFiles.ets",
+		"apps/harmony/entry/src/main/resources/rawfile/legal/notices.txt",
+		"scripts/ci-changes.mjs",
+	]) {
+		assert.equal(isUiPath(nonUiFile), false, nonUiFile);
+		assert.equal(matchesAny(nonUiFile, paths), false, nonUiFile);
+	}
 });
 
 test("近似文件名（带后缀、前缀或不同扩展名）不算设计依据", () => {

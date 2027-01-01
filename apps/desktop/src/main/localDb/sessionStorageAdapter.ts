@@ -8,6 +8,7 @@ import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { normalizeRemoteHostId } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
+import { noteSessionHidden } from '../localDb/sessionFlagRegistry.js';
 
 function toDbKind(k: EngineKind): DbEngineKind {
   return makerToDbEngineKind(k);
@@ -46,11 +47,13 @@ function rowToMeta(row: SessionRow): SessionMeta {
     permissionMode: row.permissionMode,
     fastMode: row.fastMode,
     planMode: row.planModeEnabled,
+    ...(row.source === 'scheduler' ? { creationSource: 'scheduler' as const } : {}),
     ...(row.source === 'review' ? { reviewMode: true as const } : {}),
     sdkSessionId: row.sdkSessionId ?? undefined,
     parentSessionId: row.parentSessionId ?? undefined,
     remoteHostId: row.remoteHostId ?? undefined,
     ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
+    ...(row.hiddenAt != null ? { hiddenAt: row.hiddenAt } : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -65,7 +68,8 @@ export class OwnerSessionStorage implements SessionStorage {
   constructor(private readonly deps: SessionStorageDeps) {}
 
   async create(meta: Omit<SessionMeta, 'createdAt' | 'updatedAt'>): Promise<SessionMeta> {
-    const db = this.deps.db().drizzle;
+    const client = this.deps.db();
+    const db = client.drizzle;
     const now = Date.now();
     const workingDir = normalizeWorkingDirForStorage(meta.workDir);
     await db.insert(sessions).values({
@@ -86,10 +90,12 @@ export class OwnerSessionStorage implements SessionStorage {
       parentSessionId: meta.parentSessionId ?? null,
       remoteHostId: normalizeRemoteHostId(meta.remoteHostId),
       agentDeviceId: normalizeRemoteHostId(meta.remoteHostId) ? null : normalizeRemoteHostId(meta.agentDeviceId),
-      source: meta.reviewMode === true ? 'review' : 'desktop',
+      source: meta.reviewMode === true ? 'review' : meta.creationSource === 'scheduler' ? 'scheduler' : 'desktop',
+      ...(meta.hiddenAt != null ? { hiddenAt: meta.hiddenAt } : {}),
       createdAt: now,
       updatedAt: now,
     });
+    if (meta.hiddenAt != null) noteSessionHidden(meta.id, true, client);
     return { ...meta, workDir: workingDir ?? '', createdAt: now, updatedAt: now };
   }
 

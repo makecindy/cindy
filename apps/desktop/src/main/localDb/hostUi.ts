@@ -7,6 +7,8 @@ export interface LocalDbSlimmingResult {
 
 export interface LocalDbHostUi {
   isPackaged(): boolean;
+  prepareBetaRecovery?: (file: string, writer: boolean) => Promise<void>;
+  ownerDatabaseReady?: (file: string) => void;
   reportFatal(title: string, detail: string, code: EnsureReadyErrorCode): void;
   broadcast(channel: string, payload: unknown): void;
   exitApp(code: number): void;

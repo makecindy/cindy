@@ -36,9 +36,22 @@ export interface TextChannelIM {
 
   reactToMessage?(messageId: string, emoji: string): Promise<string | null>;
 
+  setTyping?(userId: string, typing: boolean): Promise<void>;
+
+  allowsAutomaticReactions?(): boolean;
+
   removeMessageReaction?(messageId: string, reactionToken: string): Promise<void>;
 
   getStatus(): IMStatus;
+}
+
+export async function reactToMessageAutomatically(
+  im: Pick<TextChannelIM, 'reactToMessage' | 'allowsAutomaticReactions'>,
+  messageId: string,
+  emoji: string,
+): Promise<string | null> {
+  if (im.allowsAutomaticReactions?.() === false) return null;
+  return (await im.reactToMessage?.(messageId, emoji)) ?? null;
 }
 
 export interface RichChannelIM extends TextChannelIM {
@@ -66,10 +79,16 @@ export interface RichChannelIM extends TextChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; turn?: OutboundTurnToken; activeOnly?: boolean },
+    opts?: {
+      threadTs?: string;
+      turn?: OutboundTurnToken;
+      activeOnly?: boolean;
+      verifyGroupTopic?: () => void;
+      readTopicBindingCreatedAt?: () => Promise<number | undefined>;
+    },
   ): Promise<StreamingTextHandle>;
 
-  beginOutboundTurn?(userId: string): OutboundTurnToken;
+  beginOutboundTurn?(userId: string, sourceMessageId?: string): OutboundTurnToken;
   endOutboundTurn?(token: OutboundTurnToken): void;
 
   threadKeyForMessage?(messageId: string): string;
@@ -92,6 +111,7 @@ export interface ImFinalOutput {
   threadTs?: string;
   errorCode?: string;
   mediaAbsPaths?: string[];
+  unsentImagesReported?: boolean;
   allowedFileRoots?: string[];
 }
 
@@ -104,6 +124,7 @@ export type ImOutputDriver =
   | {
       kind: 'chunked-text';
       im: TextChannelIM;
+      maxReplyImages?: number;
       beginReply?(userId: string): Promise<void>;
       commitFinal(output: ImFinalOutput): Promise<void>;
     };

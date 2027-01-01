@@ -15,6 +15,7 @@ export interface CollaborationMenuConfig {
   worker: CollabWorkerKind;
   onChange: (next: { enabled: boolean; worker: CollabWorkerKind }) => void;
   onOpenDetails?: () => void;
+  onOpenTeamProgress?: () => void;
   onDisabledActivate?: () => void;
   disabled?: boolean;
   disabledReason?: string;

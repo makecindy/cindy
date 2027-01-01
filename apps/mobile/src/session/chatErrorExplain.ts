@@ -1,7 +1,11 @@
 import type { TFunction } from 'i18next';
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
+  REQUEST_BUDGET_EXCEEDED_REASON,
   isAccountUsageLimitReachedText,
-  matchesDeterministicUsageExhaustionText,
+  classifyProviderLimitMessage,
+  hasExplicitPaymentRequiredText,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
 } from '@cindy/maker-shared/error-redaction';
@@ -20,15 +24,13 @@ export type MobileChatErrorExplainKind =
 
 const CINDY_GATEWAY_NAME_RE = /^cindy(?:\s+ai)?(?:\s*·.*)?$/i;
 const UPSTREAM_STATUS_5XX_RE = /\b(5\d{2})\s+status code\b/i;
-const OVERLOAD_TEXT_RE = /\bat capacity\b|\bcurrently overloaded\b|\boverloaded_error\b|\b529\b/i;
+const OVERLOAD_TEXT_RE = /\bat capacity\b|\bcurrently overloaded\b|\boverloaded_error\b|(?<!- free space on that volume: )\b529\b/i;
 const STREAM_INTERRUPTED_RE =
   /Response API in-stream error|^\s*(?:stream disconnected before completion:\s*stream closed before response\.completed|The request failed during streaming\.?)\s*$/i;
 const RECONNECT_ATTEMPT_RE = /\bReconnecting(?:\.{3}|…)\s*\d+\s*\/\s*\d+\b/i;
 const NETWORKISH_RE =
-  /\b50[234]\b|Bad Gateway|\bService(?:\s+is)?(?:\s+temporarily)?\s+Unavailable\b|\bmodel(?:'s)?\s+availability\s+is\s+(?:currently\s+)?degraded\b|Gateway Time-?out|upstream unreachable|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EPIPE|EAI_AGAIN|fetch failed|network error|socket hang up|AggregateError|Request timed out|^API Error:\s*The operation timed out|^The operation timed out|stream ended before a terminal|Connection error|upstream stream error/i;
+  /(?<!- free space on that volume: )\b50[234]\b|Bad Gateway|\bService(?:\s+is)?(?:\s+temporarily)?\s+Unavailable\b|\bmodel(?:'s)?\s+availability\s+is\s+(?:currently\s+)?degraded\b|Gateway Time-?out|upstream unreachable|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EPIPE|EAI_AGAIN|fetch failed|network error|socket hang up|AggregateError|Request timed out|^API Error:\s*The operation timed out|^The operation timed out|stream ended before a terminal|Connection error|upstream stream error/i;
 const INVALID_ENCRYPTED_CONTENT_RE = /invalid_encrypted_content/i;
-const PAYMENT_REQUIRED_RE =
-  /\bpayment\s+required\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}402\b|\(\s*402\s*\)|\b402\s+payment\s+required\b|(?:^|[\r\n])\s*402\s*:)/i;
 
 export function resolveMobileExternalProviderName({
   providerId,
@@ -92,8 +94,16 @@ export function parseMobileUpstreamStatus(message: string): string | null {
   return match ? match[1] : null;
 }
 
+export function mobileProviderLimitFromMessage(message: string) {
+  return classifyProviderLimitMessage(message, hasExplicitPaymentRequiredText(message));
+}
+
 export function isMobileQuotaExhaustedError(message: string): boolean {
-  return matchesDeterministicUsageExhaustionText(message) || PAYMENT_REQUIRED_RE.test(message);
+  return mobileProviderLimitFromMessage(message) === 'QUOTA_EXCEEDED';
+}
+
+export function mobileRequestBudgetGuidance(reason: unknown, t: TFunction): string | null {
+  return reason === REQUEST_BUDGET_EXCEEDED_REASON ? t('session.tail.requestBudgetExceeded') : null;
 }
 
 export function resolveMobileErrorExplain(
@@ -113,12 +123,20 @@ export function resolveMobileErrorExplain(
   t: TFunction,
 ): NoticeExplainContent | null {
   const trimmed = message.trim();
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return null;
   if (!trimmed && !reason && !hasUsageLimitWait) return null;
   if (trimmed.startsWith('provider-rejected-before-dispatch:')) return null;
+  if (trimmed.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')
+    || trimmed.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return null;
 
   const provider = resolveMobileExternalProviderName({ providerId, providerName });
   const reasonStr = typeof reason === 'string' ? reason : undefined;
 
+  const budgetGuidance = mobileRequestBudgetGuidance(reason, t);
+  if (budgetGuidance) {
+    if (providerId?.trim() === 'xd') return null;
+    return { ...buildMobileChatErrorExplain('providerQuotaExceeded', t, { providerName: provider }), summary: budgetGuidance };
+  }
   if (isProviderSafetyRefusalError(trimmed, reasonStr)) {
     return buildMobileChatErrorExplain('providerSafetyRefusal', t, { providerName: provider });
   }

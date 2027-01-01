@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -6,9 +6,21 @@ import {
   SHARED_TASK_HOST_CHANNEL,
   type SharedTaskHostState,
 } from '@cindy/device-link';
+import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import type { Session } from '@/lib/ccAgent.types';
+import { useTaskListMode } from '@/hooks/useTaskListMode';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
-import { clearSessionAttention } from '@/lib/sessionAttentionStore';
+import {
+  clearSessionAttention,
+  markSessionUnread,
+  useSessionAttentionKind,
+} from '@/lib/sessionAttentionStore';
+import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
+import { useOrcaLeadWorkerAttention } from '../lib/orcaLeadWorkerAttention';
 import { SharedTaskButton } from '@/features/device-link/SharedTaskButton';
 import {
   SharedTaskExitDialog,
@@ -40,7 +52,7 @@ import { isTaskTurnRunning } from './runningTaskMove';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
 import { TaskMoveDialog } from './TaskMoveDialog';
-import { canContinueElsewhere } from './taskMoveClient';
+import { canContinueElsewhere, continueElsewhereBlockedReason } from './taskMoveClient';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
 import { SessionProjectSettingsDialog } from './SessionProjectMenuButton';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
@@ -49,8 +61,11 @@ import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { canOpenSideChat } from '@/features/right-sidebar/lib/sideChatEligibility';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 
 const TASK_MENU_COLLISION_PADDING = { top: 58, right: 8, bottom: 8, left: 8 };
+const openingSideChatKeys = new Set<string>();
 
 interface Props {
   session: Session;
@@ -60,8 +75,10 @@ interface Props {
   allowSnoozeWhenWriteBlocked?: boolean;
   allowUnarchiveWhenWriteBlocked?: boolean;
   allowArchiveWhenWriteBlocked?: boolean;
+  allowDeleteWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
+  restoreFocusOnEscape?: boolean;
   onRename: () => void;
   onPin: () => void;
   onArchive: () => void;
@@ -74,6 +91,7 @@ interface Props {
   >;
   showActiveTaskShortcuts?: boolean;
   archiveShortcutEnabled?: boolean;
+  hasUnreadOrBusyState?: boolean;
   move: ReactNode;
   tags: ReactNode | ((shortcut: string | undefined) => ReactNode);
   copy: ReactNode | ((shortcut: string | undefined) => ReactNode);
@@ -94,6 +112,16 @@ type TaskMenuDialog =
   | { kind: 'project-settings' }
   | SharedTaskExitTarget;
 
+const skipSubscription = () => () => {};
+
+export function isUnlandedCreationPreview(session: Pick<Session, 'id' | 'deviceLinkDeviceId'>): boolean {
+  const deviceId = session.deviceLinkDeviceId;
+  if (!deviceId) return false;
+  const preview = remoteProjectsStore.getCreationPreview(session.id);
+  if (!preview || preview.handedOff || preview.row.deviceLinkDeviceId !== deviceId) return false;
+  return !remoteProjectsStore.getDeviceSessions(deviceId).some(row => row.id === session.id);
+}
+
 export function SessionTaskMenu(props: Props) {
   const [dialog, setDialog] = useState<TaskMenuDialog | null>(null);
   if (!props.open && !dialog) return null;
@@ -108,8 +136,10 @@ function ActiveSessionTaskMenu({
   allowSnoozeWhenWriteBlocked = false,
   allowUnarchiveWhenWriteBlocked = false,
   allowArchiveWhenWriteBlocked = false,
+  allowDeleteWhenWriteBlocked = false,
   sideOffset = 4,
   returnFocus,
+  restoreFocusOnEscape = false,
   onRename,
   onPin,
   onArchive,
@@ -120,6 +150,7 @@ function ActiveSessionTaskMenu({
   shortcuts,
   showActiveTaskShortcuts = false,
   archiveShortcutEnabled = true,
+  hasUnreadOrBusyState = false,
   move,
   tags,
   copy,
@@ -146,6 +177,10 @@ function ActiveSessionTaskMenu({
   const ownerGeneration = getDataOwnerGeneration().generation;
   const peer = parseSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const guest = peer?.role === 'host';
+  const previewOnly = useSyncExternalStore(
+    open && session.deviceLinkDeviceId ? remoteProjectsStore.subscribe : skipSubscription,
+    () => isUnlandedCreationPreview(session),
+  );
   const [sharing, setSharing] = useState<SharedTaskHostState | null>(null);
   const [copying, setCopying] = useState(false);
   const copyPending = useRef(false);
@@ -158,7 +193,7 @@ function ActiveSessionTaskMenu({
     };
   }, [dataOwnerId, ownerGeneration]);
   useEffect(() => {
-    if (!open || guest || session.status !== 'active') return;
+    if (!open || guest || previewOnly || session.status !== 'active') return;
     let disposed = false;
     const owner = getDataOwnerGeneration();
     setSharing(null);
@@ -174,6 +209,7 @@ function ActiveSessionTaskMenu({
           : window.electronAPI.sharedTask.host(command))) as SharedTaskHostState;
         if (!disposed && isDataOwnerGenerationCurrent(owner)) setSharing(result);
       } catch {
+        return;
       }
     };
     void load();
@@ -183,6 +219,7 @@ function ActiveSessionTaskMenu({
   }, [
     open,
     guest,
+    previewOnly,
     session.id,
     session.status,
     session.deviceLinkDeviceId,
@@ -239,6 +276,10 @@ function ActiveSessionTaskMenu({
         sharedTaskId: hosted.sharedTaskId,
         title: session.title,
         hostDeviceId: session.deviceLinkDeviceId || undefined,
+        owned: hosted.ownerAccountId && hosted.hostDeviceId && hosted.sessionId === session.id
+            && (!session.deviceLinkDeviceId || hosted.hostDeviceId === session.deviceLinkDeviceId)
+          ? { ...hosted, local: !session.deviceLinkDeviceId }
+          : undefined,
       });
     else setDialog({ kind: 'manage' });
   };
@@ -246,13 +287,67 @@ function ActiveSessionTaskMenu({
     setDialog(null);
     requestAnimationFrame(returnFocus);
   };
+  const { mode: taskListMode } = useTaskListMode();
   const archived = session.status === 'archived';
+  const handledCompleted = (taskListMode === 'inbox' || teammateTask) && isHandledCompletedTask(session);
   const empty = isEmptyDraftSession(session);
   const pinned = session.pinnedAt != null;
   const pluginPage = session.source === 'plugin-page';
   const ownerActionsBlocked = writeBlocked || guest;
+  const metadataActionsBlocked = ownerActionsBlocked || previewOnly;
+  const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
+  const orcaWorkerAttentionKind = useOrcaLeadWorkerAttention(session.orcaRole === 'lead').get(session.id);
+  const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
+  const localIslandActivity = useAgentIslandActivity(session.deviceLinkDeviceId ? '' : session.id);
+  const isRunningOrPendingLocal = useSyncExternalStore(
+    makerChatStore.subscribeAll,
+    () => {
+      if (session.deviceLinkDeviceId) return false;
+      const info = makerChatStore.getRunningSnapshot().get(session.id);
+      return Boolean(
+        info &&
+          (info.isRunning ||
+            info.hasError ||
+            info.hasPendingAskUser ||
+            info.hasPendingPermission ||
+            info.hasPendingPlanReview ||
+            info.hasPendingPluginSetup ||
+            info.hasPendingInputHandoff ||
+            info.hasActionableInputHandoff),
+      );
+    },
+    () => false,
+  );
+  const hasActiveOrUnreadLocalIsland =
+    !session.deviceLinkDeviceId &&
+    localIslandActivity != null &&
+    (localIslandActivity.attention === true ||
+      localIslandActivity.phase === 'running' ||
+      localIslandActivity.phase === 'needs-interaction');
+  const alreadyUnreadOrBusy =
+    hasUnreadOrBusyState ||
+    ownAttentionKind !== undefined ||
+    orcaWorkerAttentionKind !== undefined ||
+    remoteActivity !== undefined ||
+    isRunningOrPendingLocal ||
+    hasActiveOrUnreadLocalIsland ||
+    hasPendingSessionInterruption(session);
+  const canMarkUnread =
+    !guest &&
+    !archived &&
+    !empty &&
+    !pluginPage &&
+    !previewOnly &&
+    !alreadyUnreadOrBusy &&
+    !(session.deviceLinkDeviceId && writeBlocked);
+  const handleMarkUnread = () => {
+    markSessionUnread(session.id, {
+      deviceId: session.deviceLinkDeviceId ?? undefined,
+      holdWhileViewed: showActiveTaskShortcuts,
+    });
+  };
   const canSnooze =
-    snoozeAction && !archived && (!ownerActionsBlocked || (allowSnoozeWhenWriteBlocked && !guest));
+    snoozeAction && !archived && (!metadataActionsBlocked || (allowSnoozeWhenWriteBlocked && !guest && !previewOnly));
   useEffect(() => {
     if (!canSnooze && dialog?.kind === 'custom-snooze') setDialog(null);
   }, [canSnooze, dialog, setDialog]);
@@ -266,6 +361,14 @@ function ActiveSessionTaskMenu({
     : localProjectInfo;
   const showProjectSettings = !teammateTask && session.workspaceKind === 'project' && !peer &&
     (taskProjectInfo?.settingsVersion ?? 0) >= 6;
+  const showSideChat =
+    !guest &&
+    !pluginPage &&
+    !archived &&
+    !empty &&
+    !session.remoteHostId &&
+    !isSidebarWindow() &&
+    canOpenSideChat(session);
   const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
   const snoozeShortcut = useAppShortcutDisplay('snooze-task');
   const renameShortcut = useAppShortcutDisplay('rename-task');
@@ -312,6 +415,26 @@ function ActiveSessionTaskMenu({
     suppressCloseAutoFocusRef.current = true;
     onRename();
   };
+  const handleOpenSideChat = () => {
+    const key = `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
+    if (metadataActionsBlocked || openingSideChatKeys.has(key)) return;
+    suppressCloseAutoFocusRef.current = true;
+    openingSideChatKeys.add(key);
+    void import('@/features/right-sidebar/lib/openSideChatTab')
+      .then(({ openSideChatTab }) =>
+        openSideChatTab(session.id, {
+          deviceId: session.deviceLinkDeviceId ?? null,
+          parentSession: session,
+          activateTargetSession: true,
+        }),
+      )
+      .catch(() => {
+        toast.error(t('chat.sideChat.failed'));
+      })
+      .finally(() => {
+        openingSideChatKeys.delete(key);
+      });
+  };
   const item = (key: string, action: () => void, disabled = false) => {
     const shortcut = shortcutForKey(key);
     return (
@@ -320,6 +443,12 @@ function ActiveSessionTaskMenu({
         {shortcut ? <DropdownMenuShortcut aria-hidden>{shortcut}</DropdownMenuShortcut> : null}
       </DropdownMenuItem>
     );
+  };
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    if (!restoreFocusOnEscape || event.defaultPrevented) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) returnFocus();
+    });
   };
   const separator = <DropdownMenuSeparator />;
   return (
@@ -336,6 +465,7 @@ function ActiveSessionTaskMenu({
         sideOffset={sideOffset}
         collisionPadding={TASK_MENU_COLLISION_PADDING}
         className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-32 flex-col"
+        onEscapeKeyDown={handleEscapeKeyDown}
         onClick={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
           if (dialog || suppressCloseAutoFocusRef.current) {
@@ -352,16 +482,18 @@ function ActiveSessionTaskMenu({
           {!guest && (
             <>
               {!teammateTask && !empty && (!archived || pinned) &&
-                item(pinned ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
+                item(pinned ? 'unpin' : 'pin', onPin, metadataActionsBlocked)}
               {canSnooze && (
                 <SessionSnoozeSubmenu
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   session={session}
                   action={snoozeAction}
                   shortcut={effectiveShortcuts?.snooze}
                   onCustom={() => setDialog({ kind: 'custom-snooze' })}
                 />
               )}
-              {item('rename', handleRenameSelect, ownerActionsBlocked)}
+              {canMarkUnread && item('markAsUnread', handleMarkUnread, false)}
+              {item('rename', handleRenameSelect, metadataActionsBlocked)}
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
@@ -390,7 +522,7 @@ function ActiveSessionTaskMenu({
                   ) : null}
                 </DropdownMenuItem>
               )}
-              {!teammateTask && (typeof tags === 'function' ? tags(effectiveTagsShortcut) : tags)}
+              {!teammateTask && !previewOnly && (typeof tags === 'function' ? tags(effectiveTagsShortcut) : tags)}
               {showRuntimePlugins && <DropdownMenuItem className={MENU_ITEM_CLASS}
                 disabled={ownerActionsBlocked} onSelect={() => setDialog({ kind: 'runtime-plugins' })}>
                 {t('runtimePlugins.title')}
@@ -400,12 +532,12 @@ function ActiveSessionTaskMenu({
           )}
           {pluginPage && (
             <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={writeBlocked && !guest}
-              onSelect={() => { clearSessionAttention(session.id, { intent: 'explicit' }); }}>
+              onSelect={() => { clearSessionAttention(session.id, { intent: 'explicit', deviceId: session.deviceLinkDeviceId }); }}>
               {t('agentIsland.native.markRead')}
             </DropdownMenuItem>
           )}
           {typeof copy === 'function' ? copy(effectiveCopyShortcut) : copy}
-          {session.status === 'active' &&
+          {!previewOnly && session.status === 'active' &&
             (hosted && !guest ? (
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger className={MENU_ROW_CLASS}>
@@ -417,6 +549,7 @@ function ActiveSessionTaskMenu({
                   />
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   sideOffset={4}
                   className="min-w-40"
                 >
@@ -456,8 +589,9 @@ function ActiveSessionTaskMenu({
             <>
               {!pluginPage && !archived && !empty && !session.remoteHostId && !session.taskMove && (
                 <TaskMoveSubmenu
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   session={session}
-                  disabled={ownerActionsBlocked}
+                  disabled={metadataActionsBlocked}
                   localProjects={move}
                   onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
                   onContinueElsewhere={
@@ -465,13 +599,23 @@ function ActiveSessionTaskMenu({
                       ? (deviceId) => setDialog({ kind: 'migration', deviceId })
                       : undefined
                   }
+                  continueElsewhereBlockedReason={continueElsewhereBlockedReason(session)}
                 />
               )}
               {!pluginPage && exportShare}
               {(!archived || pluginPage) && !empty && (
                 <>
                   {separator}
-                  {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
+                  {showSideChat && (
+                    <DropdownMenuItem
+                      className={MENU_ITEM_CLASS}
+                      disabled={metadataActionsBlocked}
+                      onSelect={handleOpenSideChat}
+                    >
+                      {t('chat.sideChat.title')}
+                    </DropdownMenuItem>
+                  )}
+                  {!previewOnly && item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
                 </>
               )}
               {pluginActions.length > 0 && <PluginUiSessionMenuItems sessionId={session.id}
@@ -493,10 +637,10 @@ function ActiveSessionTaskMenu({
         {!guest && (
           <div className="shrink-0" data-task-menu-footer>
             {separator}
-            {archived
-              ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
-              : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
-            {item('delete', onDelete, ownerActionsBlocked)}
+            {archived || handledCompleted
+              ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, metadataActionsBlocked && !(allowUnarchiveWhenWriteBlocked && !guest && !previewOnly))
+              : !empty && item('archived', onArchive, metadataActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest && !previewOnly))}
+            {item('delete', onDelete, ownerActionsBlocked && !allowDeleteWhenWriteBlocked)}
           </div>
         )}
       </DropdownMenuContent>

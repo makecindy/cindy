@@ -1,3 +1,5 @@
+import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { extractPlainText } from './agentHandoff.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
@@ -13,6 +15,8 @@ export interface MakerSessionSendHandlerDeps<TResult = unknown> {
     createOpts?: unknown,
     sendOpts?: unknown,
   ): TResult | Promise<TResult>;
+  captureNewInput?: () => () => void;
+  onDirectUserInput?(sessionId: string, text: string, clientId?: unknown): void;
   assertRemoteInputControlBoundary?(
     sessionId: string,
     opts: unknown,
@@ -35,9 +39,24 @@ export function registerMakerSessionSendHandler<TResult>(
       if (typeof sessionId !== 'string') {
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
+      const check = deps.captureNewInput?.();
       const boundaryStamp = await deps.assertRemoteInputControlBoundary?.(sessionId, sendOpts);
       const mainOwnedBoundaryStamp =
         boundaryStamp && typeof boundaryStamp === 'object' ? boundaryStamp : undefined;
+      check?.();
+      if (deps.onDirectUserInput) {
+        const content = typeof message === 'string' ? message
+          : message && typeof message === 'object' && 'type' in message && message.type === 'user' && 'content' in message
+            ? message.content
+            : undefined;
+        if (typeof content === 'string' || Array.isArray(content)) {
+          const text = extractPlainText(content);
+          if (!isSyntheticTriggerText(text)) {
+            const clientId = (sendOpts as { persistUserMessage?: { clientId?: unknown } } | undefined)?.persistUserMessage?.clientId;
+            deps.onDirectUserInput(sessionId, text, clientId);
+          }
+        }
+      }
       return await deps.sendToAgentAccepted(
         sessionId,
         message,

@@ -66,7 +66,7 @@ describe('collectMobileVoiceDictionaryHosts', () => {
     const [host] = collectMobileVoiceDictionaryHosts([
       device({ deviceId: 'abcdef1234567890', name: '   ' }),
     ]);
-    expect(host.name).toBe('another computer');
+    expect(host.name).toBe('Unnamed computer');
   });
 
   it('平台判定只认桌面三件套', () => {

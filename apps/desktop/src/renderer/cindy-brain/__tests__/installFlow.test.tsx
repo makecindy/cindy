@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { installGhostFromFile, pickAndUpdateGhost } from '../installFlow';
 
@@ -55,6 +56,7 @@ function setupWindow(manifest: object, installed: object[] = []) {
 }
 
 afterEach(() => {
+  ownerTesting.reset();
   vi.clearAllMocks();
   Reflect.deleteProperty(globalThis, 'window');
 });
@@ -142,6 +144,33 @@ describe('installFlow · 本地包安装', () => {
       expectedPackageSha256: 'a'.repeat(64),
     });
     expect(openPluginPanel).toHaveBeenCalledWith('tab-demo');
+  });
+
+  it.each(['install', 'update'] as const)('suppresses stale %s results after a data owner change', async (operation) => {
+    const manifest = { ...baseManifest, panel: { html: 'panel.html', position: 'tab' as const } };
+    const installed = {
+      manifest,
+      dir: '/tmp/brain/_ns/local/node-ghost',
+      instanceKey: '_ns__local__node-ghost',
+      namespace: 'local',
+      namespaceState: 'confirmed',
+      approval: { state: 'approved', revision: 'receipt' },
+    };
+    const mutations = setupWindow(manifest, operation === 'update' ? [installed] : []);
+    const mutate = mutations[operation];
+    const result = await mutate();
+    mutate.mockClear();
+    const completion = Promise.withResolvers<typeof result>();
+    mutate.mockReturnValueOnce(completion.promise);
+    const openPluginPanel = vi.fn();
+    setDataOwnerGeneration('owner-a', 1);
+    const task = installGhostFromFile('/tmp/node.cindy', { t: ((key: string) => key) as never, openPluginPanel });
+    await vi.waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+    setDataOwnerGeneration('owner-b', 2);
+    completion.resolve(result);
+    await task;
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(openPluginPanel).not.toHaveBeenCalled();
   });
 
   it('同名 local 副本原位更新，并绑定当前安装 receipt', async () => {

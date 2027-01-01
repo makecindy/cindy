@@ -146,9 +146,10 @@ export function botGroupsArchiveLanes(
   args: BotGroupsArchiveLanesArgs,
 ): { archivedSessionIds: string[] } {
   const routeKey = requireString(args.routeKey, 'routeKey');
+  const routeKeyPrefix = optionalString(args.routeKeyPrefix, 'routeKeyPrefix');
   const botIds = args.botIds === null ? null : requireIds(args.botIds, 'botIds');
   const now = requireNumber(args.now, 'now');
-  return db.transaction(() => ({ archivedSessionIds: archiveLanes(db, routeKey, botIds, now) }))();
+  return db.transaction(() => ({ archivedSessionIds: archiveLanes(db, routeKey, botIds, now, routeKeyPrefix) }))();
 }
 
 function insertMessage(db: Database.Database, m: BotGroupsMessageRow): BotGroupsAppendMessageResult {

@@ -31,6 +31,7 @@ export {
 export {
   formatOrcaReportNotice,
   formatOrcaReportNoticeBody,
+  safeOrcaReportId,
   normalizeOrcaReportOutcome,
   normalizeOrcaReportSummary,
   orcaReportCharCount,

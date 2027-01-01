@@ -1,6 +1,6 @@
 import type { ViewInstance } from 'react-native';
 import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -13,7 +13,6 @@ import {
   Pressable,
   StyleSheet,
   View,
-  useWindowDimensions,
 } from "react-native";
 import Animated, {
   cancelAnimation,
@@ -24,6 +23,7 @@ import Animated, {
   useSharedValue,
   withSpring,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
 import { FullWindowOverlay } from "react-native-screens";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -37,7 +37,8 @@ import {
   GestureHandlerRootView,
 } from "@/platform/gestureHandler";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
-import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
+import { useTheme, type ThemeColors } from "@/theme";
+import { useReadingThemedStyles } from "@/theme/useReadingStyles";
 import {
   fontWeight,
   iconSize,
@@ -52,12 +53,20 @@ import {
 } from "@/theme/tokens";
 
 import { PluginMenuUnreadDot } from '@/plugins/PluginMenuUnreadDot';
+import type { TestFlightUpdateTarget } from '@/update/testFlightUpdate';
+import {
+  shouldShowTestFlightDrawerCard,
+  useTestFlightUpdateState,
+} from '@/update/testFlightUpdateStore';
+import { TestFlightSettingsUpdateDot } from '@/update/TestFlightUpdateIndicators';
+import { TestFlightUpdateDrawerCard } from '@/update/TestFlightUpdateDrawerCard';
 import { confirmLogout } from './confirmLogout';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { useHomeDrawerWidth } from './useHomeDrawerPull';
+import { HomeDrawerPreview } from './HomeDrawerPreview';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
-const DRAWER_MAX_WIDTH = 320;
-const DRAWER_WIDTH_RATIO = 0.82;
 
 export function HomeChromeDrawer({
   accountAvatar,
@@ -71,10 +80,13 @@ export function HomeChromeDrawer({
   onOpenDevices,
   onOpenPlugins,
   onOpenSettings,
+  onOpenTestFlightUpdate,
   onLogout,
   hasRunningTasks = false,
   loggingOut = false,
   open,
+  pulling = false,
+  pullProgress,
   user,
 }: {
   accountAvatar?: React.ReactNode;
@@ -88,10 +100,13 @@ export function HomeChromeDrawer({
   onOpenDevices(): void;
   onOpenPlugins?(): void;
   onOpenSettings(): void;
+  onOpenTestFlightUpdate?(target: TestFlightUpdateTarget): void;
   onLogout(): void;
   hasRunningTasks?: boolean;
   loggingOut?: boolean;
   open: boolean;
+  pulling?: boolean;
+  pullProgress?: SharedValue<number>;
   user: {
     avatar: string | null;
     email: string | null;
@@ -101,32 +116,31 @@ export function HomeChromeDrawer({
     orgName: string | null;
   } | null;
 }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const { width: screenWidth } = useWindowDimensions();
+  const panelWidth = useHomeDrawerWidth();
   const reduceMotion = useReduceMotionEnabled();
-  const panelWidth = Math.max(
-    1,
-    Math.min(DRAWER_MAX_WIDTH, Math.round(screenWidth * DRAWER_WIDTH_RATIO)) +
-      insets.left,
-  );
-
-  const [mounted, setMounted] = useState(open);
-  const [panelReady, setPanelReady] = useState(false);
+  const presentation = open ? 'open' : pulling ? 'preview' : null;
+  const [mountedAs, setMountedAs] = useState(presentation);
+  if (presentation && presentation !== mountedAs) setMountedAs(presentation);
+  const mounted = mountedAs !== null;
+  const panelReady = useRef(false);
+  const presentedRef = useRef(presentation);
+  presentedRef.current = presentation;
   const openRef = useRef(open);
   openRef.current = open;
-  const progress = useSharedValue(0);
+  const localProgress = useSharedValue(0);
+  const progress = pullProgress ?? localProgress;
   const dragStartProgress = useSharedValue(0);
   const dragging = useSharedValue(false);
   const gestureClosing = useSharedValue(false);
   const targetOpen = useSharedValue(open);
 
   const finishClose = useCallback(() => {
-    if (openRef.current) return;
-    setMounted(false);
-    setPanelReady(false);
+    if (presentedRef.current) return;
+    setMountedAs(null);
   }, []);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
@@ -138,6 +152,10 @@ export function HomeChromeDrawer({
     onClosedRef.current?.();
   }, [mounted]);
 
+  useEffect(() => {
+    mobileDebugLog('info', 'lifecycle', 'home chrome menu', { event: open ? 'open' : mounted ? 'close' : 'closed' });
+  }, [mounted, open]);
+
   const settingsButtonRef = useRef<ViewInstance>(null);
   useEffect(() => {
     if (!open) return;
@@ -148,13 +166,7 @@ export function HomeChromeDrawer({
     return () => clearTimeout(timer);
   }, [open]);
 
-  useEffect(() => {
-    if (open && !mounted) {
-      setMounted(true);
-      return;
-    }
-    if (!mounted) return;
-    if (open && !panelReady) return;
+  const animatePanel = useCallback(() => {
     runOnUI((opening: boolean, animate: boolean, instant: boolean) => {
       "worklet";
       targetOpen.value = opening;
@@ -181,15 +193,30 @@ export function HomeChromeDrawer({
           },
         );
     })(open, reduceMotion === false, closeInstant);
-  }, [closeInstant, finishClose, gestureClosing, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
+  }, [closeInstant, finishClose, gestureClosing, open, progress, reduceMotion, targetOpen]);
+
+  useLayoutEffect(() => {
+    if (!mounted) {
+      panelReady.current = false;
+      return;
+    }
+    if (!pulling && (!open || panelReady.current)) animatePanel();
+  }, [animatePanel, mounted, open, pulling]);
+
+  const handlePanelLayout = useCallback(() => {
+    if (panelReady.current) return;
+    panelReady.current = true;
+    if (openRef.current) animatePanel();
+  }, [animatePanel]);
 
   const requestClose = useCallback(() => {
+    if (pulling) return;
     if (openRef.current) {
       onClose();
       return;
     }
     DeviceEventEmitter.emit("hardwareBackPress");
-  }, [onClose]);
+  }, [onClose, pulling]);
 
   const closeFromGesture = useCallback(() => onClose(), [onClose]);
   const panGesture = useMemo(
@@ -263,6 +290,13 @@ export function HomeChromeDrawer({
   const openSettingsImmediately = useCallback(() => {
     onOpenSettings();
   }, [onOpenSettings]);
+  const handleOpenTestFlightUpdate = useCallback(
+    (target: TestFlightUpdateTarget) => {
+      onOpenTestFlightUpdate?.(target);
+    },
+    [onOpenTestFlightUpdate],
+  );
+  const showTestFlightCard = shouldShowTestFlightDrawerCard(useTestFlightUpdateState());
 
   const accountName = user?.name.trim() || user?.email?.trim() || t('settings.header.notSignedIn');
   const isOrg = user?.membershipKind === 'org';
@@ -301,7 +335,7 @@ export function HomeChromeDrawer({
             panelStyle,
           ]}
           testID="home.chromeMenu.panel"
-          onLayout={() => setPanelReady(true)}
+          onLayout={handlePanelLayout}
         >
           <View style={[styles.panelContent, {
             paddingBottom: insets.bottom,
@@ -395,6 +429,7 @@ export function HomeChromeDrawer({
               <Text numberOfLines={1} style={styles.menuLabel}>
                 {t("devices.list.menu.settings")}
               </Text>
+              <TestFlightSettingsUpdateDot />
             </Pressable>
 
             <Pressable
@@ -435,13 +470,22 @@ export function HomeChromeDrawer({
                 </>
               )}
             </Pressable>
-            {footer ? <View style={{ marginTop: 'auto', padding: spacing.lg }}>{footer}</View> : null}
+            {showTestFlightCard || footer ? (
+              <View style={styles.footerStack}>
+                <TestFlightUpdateDrawerCard onOpen={handleOpenTestFlightUpdate} />
+                {footer}
+              </View>
+            ) : null}
             </ScrollView>
           </View>
         </Animated.View>
       </GestureDetector>
     </View>
   );
+
+  if (Platform.OS === 'android' && mountedAs === 'preview') {
+    return <HomeDrawerPreview>{overlay}</HomeDrawerPreview>;
+  }
 
   const content = (
     <GestureHandlerRootView style={styles.overlayHost}>
@@ -451,7 +495,7 @@ export function HomeChromeDrawer({
 
   if (Platform.OS === "ios") {
     return (
-      <FullWindowOverlay unstable_accessibilityContainerViewIsModal>
+      <FullWindowOverlay unstable_accessibilityContainerViewIsModal={open}>
         {content}
       </FullWindowOverlay>
     );
@@ -574,6 +618,11 @@ const makeStyles = (colors: ThemeColors) =>
     },
     dangerMenuLabel: {
       color: colors.destructive,
+    },
+    footerStack: {
+      gap: spacing.sm,
+      marginTop: 'auto',
+      padding: spacing.lg,
     },
     pressed: mobileInteractionStyles.pressed,
   });

@@ -24,12 +24,17 @@ import { turnChangeReadApiFor } from '@/lib/gitReviewTransport';
 import { basename, cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
-import type { TurnChangeFileSummary, TurnChangeSetSummary } from '../../../shared/turnChangeSet';
+import {
+  hasTurnChangeCaptureFailure,
+  type TurnChangeFileSummary,
+  type TurnChangeSetSummary,
+} from '../../../shared/turnChangeSet';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { isHtmlFilePath } from './messageLinkActions';
 import { activateInlineLinkFromKeyboard } from './linkInteraction';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const MAX_VISIBLE_FILES = 3;
 
@@ -48,10 +53,14 @@ function TurnChangeFileRow({
   const [sourcePreviewOpen, setSourcePreviewOpen] = useState(false);
   const sessionFileContext = useChatSessionFile();
   const absolutePath = resolveToolFilePath(file.path, cwd);
+  const separator = Math.max(file.path.lastIndexOf('/'), file.path.lastIndexOf('\\'));
+  const directory = separator >= 0 ? file.path.slice(0, separator) : '';
+  const fileName = file.path.slice(separator >= 0 ? separator : 0);
   const htmlWithSession = isHtmlFilePath(absolutePath) ? sessionId : undefined;
   const contextMenu = useFileChipContextMenu({
     fileName: absolutePath,
     getAbsPath: () => absolutePath,
+    location: { absPath: absolutePath },
     canOpenInBrowser: isBrowserOpenablePath(absolutePath),
     sidebarOpenSessionId: htmlWithSession,
     onViewSource: htmlWithSession
@@ -75,8 +84,9 @@ function TurnChangeFileRow({
         className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-[var(--surface-hover)]"
       >
         <FileTypeIcon name={file.path} size={15} className="shrink-0 text-[var(--text-secondary)]" />
-        <span className="min-w-0 flex-1 truncate text-13 text-[var(--text-primary)]">
-          {file.path}
+        <span className="flex min-w-0 flex-1 text-13 text-[var(--text-primary)]">
+          {directory && <span className="min-w-0 truncate">{directory}</span>}
+          <span className="max-w-full shrink-0 truncate">{fileName}</span>
         </span>
         <span className="shrink-0 whitespace-nowrap text-12 tabular-nums">
           {file.additions > 0 && (
@@ -129,7 +139,20 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   const hiddenCount = changeSet.fileCount - visibleFiles.length;
   const omittedCount = Math.max(0, changeSet.fileCount - files.length);
   const workspaceState = workspaceStateOverride ?? changeSet.workspaceState;
-  const appliesCapturedSubset = changeSet.state === 'partial' && changeSet.isReversible;
+  const isPartial = changeSet.state === 'partial';
+  const showsRecordedCount = isPartial && files.length > 0;
+  const appliesCapturedSubset = isPartial && changeSet.isReversible;
+  const hasCaptureFailure = isPartial && hasTurnChangeCaptureFailure(changeSet.incompleteReasons);
+  const partialMessageKey =
+    files.length === 0
+      ? changeSet.incompleteReasons.includes('outside-workspace') && !hasCaptureFailure
+        ? 'chat.turnChanges.outsideWorkingDirectory'
+        : 'chat.turnChanges.partialNone'
+      : appliesCapturedSubset
+        ? 'chat.turnChanges.partialReversible'
+        : changeSet.incompleteReasons.includes('outside-workspace') && !hasCaptureFailure
+          ? 'chat.turnChanges.outsideWorkingDirectory'
+          : 'chat.turnChanges.partial';
 
   useEffect(() => {
     setWorkspaceStateOverride(null);
@@ -142,10 +165,10 @@ export const TurnChangesCard = memo(function TurnChangesCard({
 
   const hostSessionId = useSidebarHostSessionId();
   const openReview = (selectedDiffId?: string): void => {
-    void openTurnReview(sessionId, [changeSet.id], {
+    void settleUserSidebarOpen(openTurnReview(sessionId, [changeSet.id], {
       selectedDiffId: selectedDiffId ?? null,
       hostSessionId,
-    });
+    }));
   };
 
   const applyTurnChange = async (): Promise<void> => {
@@ -219,9 +242,11 @@ export const TurnChangesCard = memo(function TurnChangesCard({
           <FileDiff size={18} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-14 font-medium text-[var(--text-primary)]">
+          <div className={cn('text-14 font-medium text-[var(--text-primary)]', showsRecordedCount ? 'break-words' : 'truncate')}>
             {files.length > 0
-              ? t('chat.turnChanges.title', { count: changeSet.fileCount })
+              ? t(showsRecordedCount ? 'chat.turnChanges.recordedTitle' : 'chat.turnChanges.title', {
+                  count: changeSet.fileCount,
+                })
               : t('chat.turnChanges.partialTitle')}
           </div>
           {files.length > 0 && (
@@ -230,16 +255,15 @@ export const TurnChangesCard = memo(function TurnChangesCard({
               <span className="text-[var(--diff-del-fg)]">-{changeSet.deletions}</span>
             </div>
           )}
-          {changeSet.state === 'partial' && (
-            <div className="mt-1 flex items-center gap-1 text-11 text-[var(--warning-fg)]">
-              <AlertTriangle size={12} />
-              <span>{t(
-                files.length === 0
-                  ? 'chat.turnChanges.partialNone'
-                  : appliesCapturedSubset
-                    ? 'chat.turnChanges.partialReversible'
-                    : 'chat.turnChanges.partial',
-              )}</span>
+          {isPartial && (
+            <div
+              className={cn(
+                'mt-1 flex items-center gap-1 text-11',
+                hasCaptureFailure ? 'text-[var(--warning-fg)]' : 'text-[var(--text-secondary)]',
+              )}
+            >
+              {hasCaptureFailure && <AlertTriangle size={12} className="shrink-0" />}
+              <span>{t(partialMessageKey)}</span>
             </div>
           )}
         </div>

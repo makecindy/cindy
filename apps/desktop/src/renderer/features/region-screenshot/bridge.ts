@@ -1,4 +1,7 @@
 import type {
+  CrossDisplayUpdate,
+  CrossDisplayFrame,
+  CrossDisplayPreview,
   RegionRect,
   RegionScreenshotHit,
   RegionScreenshotBegin,
@@ -8,7 +11,7 @@ import type {
   RegionScreenshotPinInit,
   RegionScreenshotPinState,
 } from '../../../shared/regionScreenshot';
-import type { RegionCaptureBegin, RegionCaptureFrame, RegionCaptureMode } from '../../../shared/regionCapture';
+import type { RegionCaptureBegin, RegionCaptureFrame, RegionCaptureMode, RegionRecordingFormat } from '../../../shared/regionCapture';
 
 export interface RegionScreenshotOverlayBridge {
   startAudio(token: string, options: import('../../../shared/recordingAudio').RecordingAudioOptions): Promise<import('../../../shared/recordingAudio').RecordingAudioError | null>;
@@ -18,19 +21,21 @@ export interface RegionScreenshotOverlayBridge {
   onTranslationLanguageChanged?(callback: (payload: { token: string; preference: import('../../../shared/screenshotTranslation').ScreenshotTranslationPreference }) => void): () => void;
   setTranslationLanguage(token: string, value: import('../../../shared/screenshotTranslation').ScreenshotTranslationPreference): Promise<boolean>;
   recordingControls(token: string, expanded: boolean, point?: { x: number; y: number }, dragging?: boolean): Promise<RegionRect | null>;
-  previewRecording(token: string, bytes: Uint8Array, format: 'webm' | 'gif'): Promise<boolean>;
+  previewRecording(token: string, bytes: Uint8Array, format: RegionRecordingFormat): Promise<boolean>;
   autoScroll(token: string, enabled: boolean): Promise<boolean | 'accessibility'>;
   restoreEditor(token: string, image: RegionScreenshotBitmap): Promise<boolean>;
   holdCapture(token: string): Promise<void>;
   startLive(token: string, mode: RegionCaptureMode, selection: RegionRect): Promise<RegionCaptureBegin | null>;
   liveFrame(token: string, keys: boolean, previewHeight?: number): Promise<RegionCaptureFrame | null>;
-  saveRecording(token: string, bytes: Uint8Array, format: 'webm' | 'gif'): Promise<boolean>;
+  saveRecording(token: string, bytes: Uint8Array, format: RegionRecordingFormat): Promise<boolean>;
   shellReady(): void;
   onBegin(callback: (payload: RegionScreenshotBegin) => void): () => void;
   onEnd(callback: () => void): () => void;
   onClear(callback: () => void): () => void;
   painted(token: string): void;
   focused(token: string): void;
+  onCrossPreview(callback: (payload: CrossDisplayPreview) => void): () => void;
+  crossDisplay(token: string, update: CrossDisplayUpdate): Promise<CrossDisplayFrame | boolean>;
   selectionStarted(token: string): void;
   copyText(token: string, text: string): void;
   cancel(token: string): void;
@@ -109,6 +114,28 @@ export function profiledDesktopBitmap(bitmap: RegionScreenshotBitmap, icc: Uint8
   header.setUint32(fileHeader + 112, dibHeader + bitmap.data.byteLength, true);
   header.setUint32(fileHeader + 116, icc.byteLength, true);
   return new Blob([header.buffer, bitmap.data, icc], { type: 'image/bmp' });
+}
+
+export async function composeCrossDisplayFrame(frame: CrossDisplayFrame): Promise<CanvasRenderingContext2D> {
+  const canvas = document.createElement('canvas');
+  canvas.width = frame.width;
+  canvas.height = frame.height;
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
+  if (!ctx) throw new Error('Screenshot canvas unavailable');
+  ctx.imageSmoothingQuality = 'high';
+  for (const { image, destination, profile } of frame.tiles) {
+    const { x, y, width, height } = destination;
+    if (!profile && width === image.width && height === image.height) {
+      ctx.putImageData(bitmapToImageData(image), x, y);
+      continue;
+    }
+    const bitmap = profile
+      ? await createImageBitmap(profiledDesktopBitmap(image, profile)).catch(() => createImageBitmap(bitmapToImageData(image)))
+      : await createImageBitmap(bitmapToImageData(image));
+    try { ctx.drawImage(bitmap, x, y, width, height); }
+    finally { bitmap.close(); }
+  }
+  return ctx;
 }
 
 export function imageDataToBitmap(image: ImageData): RegionScreenshotBitmap {

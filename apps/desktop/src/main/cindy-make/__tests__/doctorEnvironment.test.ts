@@ -1,9 +1,14 @@
 import { EventEmitter } from 'node:events';
+import { access, readFile, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { createMakeDoctorEnvironment, runDoctorProbe } from '../doctorEnvironment.js';
+import {
+  createMakeDoctorEnvironment,
+  runDoctorProbe,
+  windowsNativeToolchainSpec,
+} from '../doctorEnvironment.js';
 import { selectMakeToolchainEnvironment } from '../toolchainEnvironment.js';
 
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
@@ -28,7 +33,11 @@ function child() {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.mocked(spawn).mockReset();
+  vi.mocked(access).mockReset().mockResolvedValue(undefined);
+  vi.mocked(readFile).mockReset();
+  vi.mocked(readdir).mockReset();
 });
 
 describe('bounded diagnostic probes', () => {
@@ -174,5 +183,126 @@ describe('bounded diagnostic probes', () => {
     await expect(
       runDoctorProbe('node', ['--version'], os.tmpdir(), new AbortController().signal, {}),
     ).resolves.toMatchObject({ status: 'failed', stdout: '' });
+  });
+
+  it('selects architecture-specific Windows MSVC and SDK toolchain specs', () => {
+    expect(windowsNativeToolchainSpec('arm64')).toEqual({
+      vsComponent: 'Microsoft.VisualStudio.Component.VC.Tools.ARM64',
+      compilerTargets: [
+        ['Hostarm64', 'arm64'],
+        ['Hostx64', 'arm64'],
+      ],
+      sdkArch: 'arm64',
+      msbuildPaths: [
+        ['MSBuild', 'Current', 'Bin', 'arm64', 'MSBuild.exe'],
+        ['MSBuild', 'Current', 'Bin', 'MSBuild.exe'],
+      ],
+    });
+    expect(windowsNativeToolchainSpec('x64')).toEqual({
+      vsComponent: 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+      compilerTargets: [['Hostx64', 'x64']],
+      sdkArch: 'x64',
+      msbuildPaths: [['MSBuild', 'Current', 'Bin', 'MSBuild.exe']],
+    });
+    expect(windowsNativeToolchainSpec('ia32')).toBeNull();
+  });
+
+  it.each([
+    {
+      name: 'detects native Hostarm64 ARM64 compiler and ARM64 Windows SDK',
+      arch: 'arm64',
+      expectedComponent: 'Microsoft.VisualStudio.Component.VC.Tools.ARM64',
+      present: [
+        'C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe',
+        'C:\\VS\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostarm64\\arm64\\cl.exe',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.26100.0\\um\\Windows.h',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.26100.0\\ucrt\\stdio.h',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\um\\arm64\\kernel32.lib',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\arm64\\ucrt.lib',
+        'C:\\VS\\MSBuild\\Current\\Bin\\arm64\\MSBuild.exe',
+      ],
+      expectedStatus: 'ok',
+    },
+    {
+      name: 'falls back to Hostx64\\arm64\\cl.exe and root MSBuild.exe on Windows ARM64',
+      arch: 'arm64',
+      expectedComponent: 'Microsoft.VisualStudio.Component.VC.Tools.ARM64',
+      present: [
+        'C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe',
+        'C:\\VS\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\arm64\\cl.exe',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.26100.0\\um\\Windows.h',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.26100.0\\ucrt\\stdio.h',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\um\\arm64\\kernel32.lib',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\arm64\\ucrt.lib',
+        'C:\\VS\\MSBuild\\Current\\Bin\\MSBuild.exe',
+      ],
+      expectedStatus: 'ok',
+    },
+    {
+      name: 'reports missing when only x64 SDK libraries exist on Windows ARM64',
+      arch: 'arm64',
+      expectedComponent: 'Microsoft.VisualStudio.Component.VC.Tools.ARM64',
+      present: [
+        'C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe',
+        'C:\\VS\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostarm64\\arm64\\cl.exe',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.26100.0\\um\\Windows.h',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.26100.0\\ucrt\\stdio.h',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\um\\x64\\kernel32.lib',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\x64\\ucrt.lib',
+        'C:\\VS\\MSBuild\\Current\\Bin\\arm64\\MSBuild.exe',
+      ],
+      expectedStatus: 'missing',
+    },
+    {
+      name: 'keeps probing x64 MSVC and SDK libraries on Windows x64',
+      arch: 'x64',
+      expectedComponent: 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+      present: [
+        'C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe',
+        'C:\\VS\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\cl.exe',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.26100.0\\um\\Windows.h',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Include\\10.0.26100.0\\ucrt\\stdio.h',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\um\\x64\\kernel32.lib',
+        'C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\x64\\ucrt.lib',
+        'C:\\VS\\MSBuild\\Current\\Bin\\MSBuild.exe',
+      ],
+      expectedStatus: 'ok',
+    },
+  ])('$name', async ({ arch, expectedComponent, present, expectedStatus }) => {
+    if (process.platform !== 'win32') return;
+    vi.stubGlobal(
+      'process',
+      Object.create(process, {
+        arch: { value: arch },
+        env: { value: { ...process.env, 'ProgramFiles(x86)': 'C:\\Program Files (x86)' } },
+      }),
+    );
+    const allowed = new Set(present.map((entry) => entry.toLowerCase()));
+    vi.mocked(access).mockImplementation(async (target) => {
+      if (allowed.has(String(target).toLowerCase())) return;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    vi.mocked(readFile).mockResolvedValue('14.44.35207\r\n' as never);
+    vi.mocked(readdir).mockResolvedValue(['10.0.26100.0'] as never);
+    const spawned = child();
+    vi.mocked(spawn).mockReturnValue(spawned as never);
+    const env = createMakeDoctorEnvironment(os.tmpdir());
+    const checking = env.native(new AbortController().signal);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(spawn).mock.calls[0][1]).toEqual([
+      '-latest',
+      '-products',
+      '*',
+      '-requires',
+      expectedComponent,
+      '-property',
+      'installationPath',
+    ]);
+    spawned.stdout.emit('data', Buffer.from('C:\\VS\r\n'));
+    spawned.emit('close', 0);
+    await expect(checking).resolves.toMatchObject({
+      status: expectedStatus,
+      path: 'C:\\VS',
+    });
   });
 });

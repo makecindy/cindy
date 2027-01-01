@@ -1,3 +1,4 @@
+import { compactOversizedCodexExec } from './cindy/tool-context';
 import { normalizeAgnesResponsesSearch } from './providers/agnes';
 import { mapReasoningEffort, REASONING_EFFORT_OMIT_SENTINEL } from './upstream/reasoning-effort';
 import type { OcxProviderConfig } from './upstream/types/provider';
@@ -52,7 +53,7 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
         if (profileModelValue(profile.modelSupportsReasoningSummaries, route.model) === false) delete reasoning.summary;
         const wire = profileModelValue(profile.modelWireDefaults, route.model);
         if ((profile.adapter === 'openai-responses' || (isPlainObject(wire) && wire.wire === 'openai-responses')) && typeof reasoning.effort === 'string') {
-          const mapped = mapReasoningEffort(profile as unknown as OcxProviderConfig, route.model, reasoning.effort);
+          const mapped = mapReasoningEffort(profile as unknown as OcxProviderConfig, route.model, reasoning.effort, { preservePersistent: true });
           if (mapped !== undefined) reasoning.effort = mapped;
         }
         if (JSON.stringify(reasoning) !== JSON.stringify(next.reasoning)) set('reasoning', Object.keys(reasoning).length ? reasoning : undefined);
@@ -72,9 +73,9 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
       const originalEffort = typeof next.reasoning_effort === 'string' ? next.reasoning_effort : undefined;
       const omitWithTools = Array.isArray(next.tools) && next.tools.length > 0 && profileModelListed(profile.omitReasoningEffortWithToolsModels, route.model);
       const wireMap = profileModelValue(profile.modelReasoningEffortMap, route.model) ?? profile.reasoningEffortMap;
-      const mapped = mapReasoningEffort(profile as unknown as OcxProviderConfig, route.model, originalEffort);
+      const mapped = mapReasoningEffort(profile as unknown as OcxProviderConfig, route.model, originalEffort, { preservePersistent: false });
       const explicitOmission = originalEffort !== undefined && isPlainObject(wireMap)
-        && wireMap[originalEffort === 'ultra' ? 'max' : originalEffort] === REASONING_EFFORT_OMIT_SENTINEL;
+        && wireMap[originalEffort === 'ultra' || originalEffort === 'persistent' ? 'max' : originalEffort] === REASONING_EFFORT_OMIT_SENTINEL;
       const effort = omitWithTools ? undefined : options.reasoningEffortAlreadyMapped ? originalEffort
         : explicitOmission ? undefined : mapped ?? originalEffort;
       if (effort === undefined && originalEffort !== undefined) set('reasoning_effort', undefined);
@@ -103,6 +104,9 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
     }
   }
   if (route.protocol !== 'openai-responses') return next;
+  if (route.harness === 'codex' && (profile?.id === 'openai' || profile?.id === 'openai-apikey')) {
+    next = compactOversizedCodexExec(next) ?? next;
+  }
   if (route.harness === 'codex') next = normalizeAgnesResponsesSearch(next, route.upstreamBase);
   const normalized = normalizeXaiResponsesWebSearch(next, { baseUrl: route.upstreamBase });
   if (isPlainObject(normalized)) next = normalized;

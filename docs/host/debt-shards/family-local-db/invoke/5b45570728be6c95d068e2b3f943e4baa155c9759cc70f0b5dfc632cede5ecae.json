@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:session-import:cancel",
+  "row": "| `local-db:session-import:cancel` | invoke | contract | — | 0 | `session-import/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

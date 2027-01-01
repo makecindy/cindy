@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import {
+  findListedMemoryProject,
   type MakerMemoryManager,
   type MakerMemoryStore,
 } from '@cindy/maker-core';
@@ -21,6 +22,7 @@ import {
   translateMemoryStoreError,
   type MemoryEntryTarget,
 } from './memoryEntries.js';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
 const SSH_SCOPE_KEY_RE = /^ssh:([^:]*):(.*)$/s;
 const SCOPE_KEY_MAX = 4096;
@@ -113,7 +115,7 @@ export function createMakerMemoryEntriesService(deps: MakerMemoryEntriesDeps) {
         const resolved = task
           ? await deps.resolveTaskScopeKey(task.workingDir, task.remoteHostId).catch(() => null)
           : null;
-        const match = scopes.find((scope) => scope.kind === 'project' && scope.scopeKey === resolved);
+        const match = findListedMemoryProject(scopes, resolved);
         return { scopes, taskScopeKey: match?.scopeKey ?? null };
       });
     },
@@ -138,7 +140,10 @@ export function createMakerMemoryEntriesService(deps: MakerMemoryEntriesDeps) {
         body: body.body,
         expectedUpdatedAt: body.expectedUpdatedAt,
       });
-      return bound(async () => access.update(await open(body.scopeKey), update));
+      return bound(async () => {
+        const target = await open(body.scopeKey);
+        return trackManualTeammateWrite({ workspace: target.lockKey }, () => access.update(target, update));
+      });
     },
 
     async delete(raw: unknown): Promise<void> {
@@ -147,7 +152,10 @@ export function createMakerMemoryEntriesService(deps: MakerMemoryEntriesDeps) {
         filename: body.filename,
         expectedUpdatedAt: body.expectedUpdatedAt,
       });
-      return bound(async () => access.delete(await open(body.scopeKey), target));
+      return bound(async () => {
+        const opened = await open(body.scopeKey);
+        return trackManualTeammateWrite({ workspace: opened.lockKey }, () => access.delete(opened, target));
+      });
     },
   };
 }

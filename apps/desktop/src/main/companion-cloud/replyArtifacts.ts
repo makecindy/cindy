@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
 import { createHash } from 'node:crypto';
 import { parseToolResultPayload } from '@cindy/maker-shared/payload-summary';
 import { buildLooseUrl, extractLoosePath } from '../session-share/mediaUrlRewrite.pure.js';
@@ -39,6 +41,8 @@ export function collectReplyReferences(text: string): ReplyReferences {
     const target = match[1]!.trim();
     if (target.startsWith('xdt-file://')) {
       add(extractLoosePath(target) ?? hostlessFilePath(target));
+    } else if (target.startsWith('file:///')) {
+      try { add(fileURLToPath(target)); } catch { continue; }
     } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(target) && !target.startsWith('#') && !target.startsWith('mailto:')) {
       add(safeDecode(target.split(/[?#]/, 1)[0]!));
     }
@@ -101,6 +105,8 @@ export function replyPathToLookup(candidate: string, root: string, impl: Pick<ty
 export interface ReplyArtifactDeps {
   roots: (sessionId: string) => Promise<string[]>;
   blob: (url: string, sessionId: string) => Promise<{ mimeType: string; size: number } | null>;
+  unavailable?: (name: string) => void;
+  turnArtifacts?: (sessionId: string, row: { id: string; createdAt: number }) => Promise<{ images: string[]; files: string[] }>;
   turnImages?: (sessionId: string, row: { id: string; createdAt: number }) => Promise<string[]>;
   maxBytes: number;
   log?: { warn: (message: string, meta?: Record<string, unknown>) => void };
@@ -110,47 +116,57 @@ export async function replyArtifactAttachments(
   row: { id: string; createdAt?: number }, text: string, sessionId: string, deps: ReplyArtifactDeps,
 ): Promise<CompanionMirrorAttachment[]> {
   const refs = collectReplyReferences(text);
+  const artifacts = deps.turnArtifacts && row.createdAt !== undefined
+    ? await deps.turnArtifacts(sessionId, { id: row.id, createdAt: row.createdAt }) : undefined;
+  const delivered = new Set((artifacts?.files ?? []).flatMap(url => extractLoosePath(url) ?? []));
+  refs.paths = [...new Set([...delivered, ...refs.paths])];
   const turn = deps.turnImages && row.createdAt !== undefined
     ? await deps.turnImages(sessionId, { id: row.id, createdAt: row.createdAt }).catch((error: unknown) => {
       deps.log?.warn('Turn images could not be listed', { code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN' });
       return [] as string[];
     }) : [];
-  for (const url of turn) if (!refs.blobs.includes(url)) refs.blobs.push(url);
+  for (const url of artifacts?.images ?? turn) if (!refs.blobs.includes(url)) refs.blobs.push(url);
   if (!refs.blobs.length && !refs.paths.length) return [];
   const out: CompanionMirrorAttachment[] = [];
   const full = () => out.length >= REPLY_ARTIFACTS_MAX;
-  for (const url of refs.blobs) {
-    if (full()) break;
-    try {
-      const blob = await deps.blob(url, sessionId);
-      if (!blob || blob.size <= 0 || blob.size > deps.maxBytes) continue;
-      const category = blob.mimeType.startsWith('image/') ? 'image' : 'file';
-      out.push({ id: `${row.id}:reply:${out.length}`, name: blobAttachmentName(url, text, category), category,
-        mimeType: blob.mimeType, size: blob.size, url, path: null });
-    } catch (error) { deps.log?.warn('Reply media not sent to the room', { code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN' }); }
-  }
+  const addBlobs = async () => {
+    for (const url of refs.blobs) {
+      if (full()) break;
+      try {
+        const blob = await deps.blob(url, sessionId);
+        if (!blob || blob.size <= 0 || blob.size > deps.maxBytes) continue;
+        const category = blob.mimeType.startsWith('image/') ? 'image' : 'file';
+        out.push({ id: `${row.id}:reply:${out.length}`, name: blobAttachmentName(url, text, category), category,
+          mimeType: blob.mimeType, size: blob.size, url, path: null });
+      } catch (error) { deps.log?.warn('Reply media not sent to the room', { code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN' }); }
+    }
+  };
+  if (!delivered.size) await addBlobs();
   if (!refs.paths.length || full()) return out;
   const roots = await deps.roots(sessionId);
-  if (!roots.length) return out;
   const seen = new Set<string>();
   for (const candidate of refs.paths) {
-    if (full()) break;
+    if (!roots.length || full()) break;
     if (NETWORK_PATH.test(candidate)) continue;
     try {
       const real = await fs.realpath(replyPathToLookup(candidate, roots[0]!));
-      if (!isDeliverablePath(real)) continue;
+      if (!isDeliverablePath(real) || !isPathAllowedAgainst(real, getSensitiveMediaBlocklist())) continue;
+      if (delivered.has(candidate) && real !== candidate) continue;
       const root = roots.find(item => within(item, real));
       if (!root || seen.has(real)) continue;
       if (path.relative(root, real).split(path.sep).some(part => part.startsWith('.'))) continue;
       const stat = await fs.stat(real);
-      if (!stat.isFile() || stat.size <= 0 || stat.size > deps.maxBytes) continue;
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size <= 0 || stat.size > deps.maxBytes) continue;
       seen.add(real);
       const ext = path.extname(real).slice(1).toLowerCase();
       const mimeType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
       out.push({ id: `${row.id}:reply:${createHash('sha256').update(real).digest('hex').slice(0, 12)}`, name: path.basename(real).slice(0, 200),
-        category: mimeType.startsWith('image/') ? 'image' : 'file', mimeType, size: stat.size, url: null, path: real });
+        category: mimeType.startsWith('image/') ? 'image' : 'file', mimeType, size: stat.size, url: null, path: real,
+        ...(delivered.has(candidate) ? { delivered: true } : {}) });
     } catch { }
   }
+  for (const candidate of delivered) if (!seen.has(candidate)) deps.unavailable?.(path.basename(candidate));
+  if (delivered.size) await addBlobs();
   return out;
 }
 

@@ -22,6 +22,8 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSource,
   type ModelGroupSourceRoute,
+  modelGroupCandidateKey,
+  modelGroupMergedSourceId,
   modelGroupSourceKey,
 } from '../../shared/modelGroups.js';
 import {
@@ -179,7 +181,7 @@ interface RunnableProviderModel {
 function runnableProviderModels(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts'>,
   view: ProviderView,
-  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight' | 'tier'>,
+  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight' | 'tier' | 'allowCredits'>,
   account?: SourceCatalogAccount,
 ): RunnableProviderModel[] {
   if (!usable(view)) return [];
@@ -205,6 +207,7 @@ function runnableProviderModels(
         ...(source.off ? { off: true } : {}),
         ...(source.weight ? { weight: source.weight } : {}),
         ...(source.tier ? { tier: source.tier } : {}),
+        ...(source.allowCredits === true ? { allowCredits: true } : {}),
       };
       if (!catalog.available(candidate, views, agents)) continue;
       seen.add(key);
@@ -307,7 +310,7 @@ function isUnverifiedAnthropicPool(
 
 export function buildAutoSourceRoutes(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts' | 'pluginEngines' | 'remotePluginEngines'>,
-  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoName' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions' | 'autoModelShown'>,
+  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoName' | 'autoStrategy' | 'autoSwitchOff' | 'autoReservePercent' | 'autoEffort' | 'autoSources' | 'autoExceptions' | 'autoModelShown'>,
   single = false,
 ): ModelGroupSourceRoute[] {
   const views = catalog.views.filter(view => !view.subscriptionPoolAlias);
@@ -443,6 +446,7 @@ export function buildAutoSourceRoutes(
         ...source,
         ...(kept?.source.off ? { off: true } : {}),
         ...(kept?.source.weight ? { weight: kept.source.weight } : {}),
+        ...(kept?.exact && kept.source.allowCredits === true ? { allowCredits: true } : {}),
         ...(kept?.source.tier && (kept.exact || !accountPayAsYouGo) ? { tier: kept.source.tier } : {}),
       }));
     const customName = config.autoName?.[id]?.trim().slice(0, MODEL_GROUP_LIMITS.name) || '';
@@ -452,6 +456,8 @@ export function buildAutoSourceRoutes(
       strategy: config.autoStrategy?.[id] ?? 'expiring',
       sources: ordered.slice(0, MODEL_GROUP_LIMITS.candidates),
       ...(switchOff.has(id) ? { autoSwitch: false as const } : {}),
+      ...(config.autoReservePercent?.[id] !== undefined ? { reservePercent: config.autoReservePercent[id] } : {}),
+      ...(config.autoEffort?.[id] ? { effort: config.autoEffort[id] } : {}),
       ...(config.autoExceptions?.[id]?.length ? { exceptions: config.autoExceptions[id] } : {}),
       ...(Object.keys(config.autoModelShown?.[id] ?? {}).length > 0 ? { modelShown: config.autoModelShown![id] } : {}),
       auto: true,
@@ -499,7 +505,7 @@ export function flattenManualSourceRoute(route: ModelGroupSourceRoute, catalog: 
       if (accounts) {
         changed = true;
         for (const account of accounts) {
-          const { tier: wholeTier, ...sourceRest } = source;
+          const { tier: wholeTier, allowCredits: _wholeCredits, ...sourceRest } = source;
           const item: ModelGroupSource = {
             ...sourceRest,
             ...(wholeTier && !account.apiConnectionId ? { tier: wholeTier } : {}),
@@ -649,6 +655,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
     candidates: deduplicateCandidates(entry.items),
     ...(route.effort ? { effort: route.effort } : {}),
     ...(route.autoSwitch === false ? { autoSwitch: false as const } : {}),
+    ...(route.reservePercent !== undefined ? { reservePercent: route.reservePercent } : {}),
     ...(route.exceptions?.length ? { exceptions: route.exceptions } : {}),
     parent: { id: route.id, name: route.name, model: key },
     ...(route.hidden || route.modelShown?.[key] === false ? { hidden: true as const } : {}),
@@ -701,5 +708,137 @@ export function effectiveModelGroupsConfig(stored: ModelGroupsConfig, catalog: S
     ...stored,
     routes: [...stored.routes, ...expanded, ...kept, ...recovered.slice(0, MODEL_GROUP_EXPANDED_LIMIT)],
     ...(sourceRoutes.length > 0 ? { sourceRoutes } : {}),
+  };
+}
+
+const BUILTIN_AGENT_BY_GROUP_KIND: Partial<Record<ModelGroupAgentKind, AgentKind>> = {
+  cc: 'claude-code',
+  codex: 'codex',
+  pi: 'pi',
+};
+
+export interface SameAccountFailoverExpansion {
+  route: ModelGroupRoute;
+  failoverCovers: ReadonlyMap<string, readonly string[]>;
+}
+
+export function augmentRouteWithSameAccountRemoteFailovers(
+  route: ModelGroupRoute,
+  catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts'> | null,
+  config?: Pick<ModelGroupsConfig, 'autoSources' | 'sourceRoutes'>,
+): SameAccountFailoverExpansion {
+  const emptyCovers = new Map<string, readonly string[]>();
+  if (!catalog?.remote || catalog.remote.size === 0) {
+    return { route, failoverCovers: emptyCovers };
+  }
+  const existingKeys = new Set(route.candidates.map((candidate) => modelGroupCandidateKey(candidate)));
+  const disabledRemotesByOwner = new Map<string, ReadonlySet<string>>();
+  const sourceRoutesById = new Map((config?.sourceRoutes ?? []).map((item) => [item.id, item]));
+  const disabledRemotesForOwner = (ownerId: string | undefined): ReadonlySet<string> | undefined => {
+    if (!ownerId) return undefined;
+    const cached = disabledRemotesByOwner.get(ownerId);
+    if (cached) return cached;
+    const disabled = new Set<string>();
+    for (const source of config?.autoSources?.[ownerId] ?? []) {
+      if (source.off && source.agentDeviceId) {
+        disabled.add(modelGroupSourceKey({ providerId: source.providerId, agentDeviceId: source.agentDeviceId }));
+      }
+    }
+    for (const source of sourceRoutesById.get(ownerId)?.sources ?? []) {
+      if (source.off && source.agentDeviceId) {
+        disabled.add(modelGroupSourceKey({ providerId: source.providerId, agentDeviceId: source.agentDeviceId }));
+      }
+    }
+    disabledRemotesByOwner.set(ownerId, disabled);
+    return disabled;
+  };
+  const localViewsById = new Map(catalog.views.map((view) => [view.id, view]));
+  const remoteEntries: { deviceId: string; view: ProviderView; sourceKey: string; keys: readonly string[]; runnable: RunnableProviderModel[] }[] = [];
+  for (const [deviceId, views] of catalog.remote) {
+    if (isProviderShareAgentDeviceId(deviceId)) continue;
+    for (const view of views) {
+      if (!usable(view) || view.subscriptionPoolAlias) continue;
+      const keys = effectiveSubscriptionAccountKeys(view) ?? [];
+      if (keys.length === 0) continue;
+      const runnable = runnableProviderModels(catalog, view, { agentDeviceId: deviceId, tier: 'fallback' });
+      if (runnable.length === 0) continue;
+      remoteEntries.push({
+        deviceId,
+        view,
+        sourceKey: modelGroupSourceKey({ providerId: view.id, agentDeviceId: deviceId }),
+        keys,
+        runnable,
+      });
+    }
+  }
+  if (remoteEntries.length === 0) {
+    return { route, failoverCovers: emptyCovers };
+  }
+  const added: ModelGroupCandidate[] = [];
+  const addedIndexByKey = new Map<string, number>();
+  const coversByKey = new Map<string, Set<string>>();
+  for (const candidate of route.candidates) {
+    if (candidate.off || candidate.agentDeviceId || candidate.agentKind === 'acp') continue;
+    const localAgent = BUILTIN_AGENT_BY_GROUP_KIND[candidate.agentKind];
+    if (!localAgent) continue;
+    const localView = localViewsById.get(candidate.providerId);
+    if (!localView) continue;
+    const localAccount = candidate.accountId
+      ? catalog.localAccounts?.get(candidate.providerId)?.find((account) => account.id === candidate.accountId)
+      : undefined;
+    const localKeys = accountKeysFor(localView, candidate.accountId, localAccount);
+    if (localKeys.length === 0) continue;
+    const ownerId = route.parent?.id
+      ?? candidate.via?.sourceRouteId
+      ?? (candidate.via?.key ? modelGroupMergedSourceId(candidate.via.key) : undefined);
+    const disabledForCandidate = disabledRemotesForOwner(ownerId);
+    const candidateReserve = Math.max(candidate.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
+    const targetModelKey = sourceModelKey(localView, localAgent, candidate.model);
+    const localCandidateKey = modelGroupCandidateKey(candidate);
+    for (const remoteEntry of remoteEntries) {
+      if (disabledForCandidate?.has(remoteEntry.sourceKey)) continue;
+      if (!remoteEntry.keys.some((key) => localKeys.includes(key))) continue;
+      const matched = remoteEntry.runnable.find((item) => item.key === targetModelKey);
+      if (!matched) continue;
+      const failover: ModelGroupCandidate = {
+        ...matched.candidate,
+        tier: 'fallback',
+        ...(candidate.via ? { via: candidate.via } : {}),
+        ...(candidateReserve > 0 ? { reservePercent: candidateReserve } : {}),
+        ...(candidate.allowCredits === true ? { allowCredits: true } : {}),
+      };
+      const failoverKey = modelGroupCandidateKey(failover);
+      if (existingKeys.has(failoverKey)) continue;
+      let covered = coversByKey.get(failoverKey);
+      if (!covered) {
+        covered = new Set<string>();
+        coversByKey.set(failoverKey, covered);
+        addedIndexByKey.set(failoverKey, added.length);
+        added.push(failover);
+      } else {
+        const idx = addedIndexByKey.get(failoverKey)!;
+        const existing = added[idx];
+        const nextAllowCredits = existing.allowCredits || candidate.allowCredits === true;
+        const nextReserve = Math.max(existing.reservePercent ?? 0, existing.via?.reservePercent ?? 0, candidateReserve);
+        if (nextAllowCredits !== Boolean(existing.allowCredits) || nextReserve !== (existing.reservePercent ?? 0)) {
+          added[idx] = {
+            ...existing,
+            ...(nextAllowCredits ? { allowCredits: true } : {}),
+            ...(nextReserve > 0 ? { reservePercent: nextReserve } : {}),
+          };
+        }
+      }
+      covered.add(localCandidateKey);
+    }
+  }
+  if (added.length === 0) {
+    return { route, failoverCovers: emptyCovers };
+  }
+  const failoverCovers = new Map<string, readonly string[]>(
+    [...coversByKey].map(([key, covered]) => [key, [...covered]]),
+  );
+  return {
+    route: { ...route, candidates: [...route.candidates, ...added] },
+    failoverCovers,
   };
 }

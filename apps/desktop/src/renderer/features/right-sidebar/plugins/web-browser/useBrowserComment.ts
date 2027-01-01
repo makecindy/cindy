@@ -74,6 +74,7 @@ export interface UseBrowserCommentResult {
   editorDraft: BrowserCommentEditorDraft;
   updateEditorDraft: (draft: BrowserCommentEditorDraft) => void;
   toggle: () => void;
+  exit: () => void;
   cancelPending: () => void;
   submit: (commentText: string, styleChanges?: BrowserCommentStyleChange[]) => void;
   previewDesign: (payload: BrowserCommentDesignPreviewPayload) => void;
@@ -205,6 +206,10 @@ export function useBrowserComment(
 
   const leaveMode = useCallback(
     (discardEditorDraft: boolean) => {
+      const target = webviewRef.current;
+      if (modeRef.current !== 'off' && target && document.activeElement === target) {
+        target.blur();
+      }
       const committedEpoch = committedSubmissionEpochRef.current;
       submitEpochRef.current += 1;
       bufferedStartupSelectionRef.current = null;
@@ -382,6 +387,11 @@ export function useBrowserComment(
     [cancelGuestPending],
   );
 
+  const exit = useCallback(() => {
+    if (modeRef.current === 'off') return;
+    exitMode();
+  }, [exitMode]);
+
   const toggle = useCallback(() => {
     if (modeRef.current !== 'off') {
       exitMode();
@@ -497,6 +507,9 @@ export function useBrowserComment(
           return;
         }
         case BROWSER_COMMENT_MODE_EXITED_CHANNEL: {
+          if (modeRef.current !== 'off' && document.activeElement === webview) {
+            webview.blur();
+          }
           const committedEpoch = committedSubmissionEpochRef.current;
           submitEpochRef.current += 1;
           bufferedStartupSelectionRef.current = null;
@@ -553,6 +566,7 @@ export function useBrowserComment(
     editorDraft,
     updateEditorDraft,
     toggle,
+    exit,
     cancelPending,
     submit,
     previewDesign,

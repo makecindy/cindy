@@ -106,7 +106,7 @@ vi.mock('../maker-host/model-context-settings.js', async (importOriginal) => {
 });
 vi.mock('../localDb/agentHandoffHistory.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../localDb/agentHandoffHistory.js')>()),
-  listMessagesForAgentHandoff: listMessagesForAgentHandoffMock,
+  readReplayHistoryPage: async (...args: unknown[]) => ({ messages: await listMessagesForAgentHandoffMock(...args), complete: true }),
 }));
 
 vi.mock('../git-context/prRefsStore.js', () => ({
@@ -139,7 +139,10 @@ vi.mock('../git-snapshot/gitSnapshotService', () => ({
     pathspecs.length > 0 ? [Array.from(pathspecs)] : [],
 }));
 
-vi.mock('../worktree/gitExec', () => ({ gitExec: gitExecMock }));
+vi.mock('../worktree/gitExec', async importOriginal => ({
+  ...await importOriginal<typeof import('../worktree/gitExec')>(),
+  gitExec: gitExecMock,
+}));
 
 const setLastAssistantTranscriptUuidMock = vi.fn();
 vi.mock('../messagePersistBroadcaster.desktop.js', () => ({
@@ -1057,7 +1060,7 @@ describe('commitRewindAtMessage', () => {
 
     await commitRewindAtMessage('sess-1', 'client-id');
 
-    expect(listMessagesForAgentHandoffMock).toHaveBeenCalledWith('sess-1', 2000, undefined, 'replay', { createdAt: 3000, rowid: 10 });
+    expect(listMessagesForAgentHandoffMock).toHaveBeenCalledWith('sess-1', { createdAt: 3000, rowid: 10 });
     expect(commitRewindFilesMock).toHaveBeenCalledTimes(1);
     expect(commitRewindFilesMock).toHaveBeenCalledWith('sdk-msg-uuid-target', '', { rewindsToNativeThreadStart: true });
     expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
@@ -1257,8 +1260,8 @@ describe('commitRewindAtMessage', () => {
         if (agent === 'claude-code') {
           selectQueue.push([makeAssistantMessageRow()]);
         } else {
+          selectQueue.push([]);
           selectQueue.push([steer]);
-
         }
         selectQueue.push([makeSessionRow({ agentKind: agent === 'claude-code' ? 'cc' : agent })]);
         await commitRewindAtMessage('sess-1', 'client-id', editing ? { requireLatestUser: true } : undefined);
@@ -1280,6 +1283,7 @@ describe('commitRewindAtMessage', () => {
     useFakeSession('codex');
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'rollback-thread-id' });
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
+    selectQueue.push([]);
     selectQueue.push([]);
     selectQueue.push([
       makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 }),
@@ -1308,6 +1312,7 @@ describe('commitRewindAtMessage', () => {
     useFakeSession('codex');
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'fork-thread-id' });
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
+    selectQueue.push([]);
     selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
@@ -1338,6 +1343,7 @@ describe('commitRewindAtMessage', () => {
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'codex-thread-old' });
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
+    selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
     selectQueue.push([]);
@@ -1354,6 +1360,7 @@ describe('commitRewindAtMessage', () => {
     useFakeSession('codex');
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'rollback-thread-id' });
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
+    selectQueue.push([]);
     selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
@@ -1374,6 +1381,7 @@ describe('commitRewindAtMessage', () => {
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'rollback-thread-id' });
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
+    selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
     selectQueue.push([]);
@@ -1392,11 +1400,14 @@ describe('commitRewindAtMessage', () => {
     useFakeSession('codex');
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
+    selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
     selectQueue.push([]);
     selectQueue.push([]);
-    queryOneMock.mockResolvedValueOnce({ cleared_at: 4000, created_at: null });
+    queryOneMock
+      .mockResolvedValueOnce({ cleared_at: null, created_at: null })
+      .mockResolvedValueOnce({ cleared_at: 4000, created_at: null });
 
     await expect(commitRewindAtMessage('sess-1', 'client-id')).rejects.toMatchObject({
       code: 'REWIND_UNSUPPORTED_HISTORY',
@@ -1416,6 +1427,7 @@ describe('commitRewindAtMessage', () => {
     useFakeSession('codex');
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
+    selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
     selectQueue.push([
@@ -1430,64 +1442,65 @@ describe('commitRewindAtMessage', () => {
     expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
   });
 
-  it('Codex: marks the thread start for the first turn after switching from another engine (#4994)', async () => {
+  it('Codex: rebuilds native context for the first turn after switching from another engine with prior history', async () => {
     useFakeSession('codex');
-    commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'fresh-thread-id' });
+    listMessagesForAgentHandoffMock.mockResolvedValueOnce([
+      { role: 'user', content: 'claude-side question', createdAt: 2000 },
+      { role: 'assistant', content: 'claude-side reply', createdAt: 2500 },
+    ]);
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
+    selectQueue.push([{ rowid: 9, createdAt: 2800 }]);
+    selectQueue.push([]);
+    selectQueue.push([{ rowid: 8 }]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
-    enqueueCodexClearGeneration();
-    selectQueue.push([
-      agentSwitchRow(2800, 'cc', 'claude-sdk'),
-      makeAssistantMessageRow({ createdAt: 2500 }),
-      makeUserMessageRow({ rowid: 8, clientId: 'claude-user', createdAt: 2000 }),
-    ]);
-    selectQueue.push([
-      { role: 'user', content: '', createdAt: 2000 },
-      agentSwitchRow(2800, 'cc', 'claude-sdk'),
-    ]);
-    selectQueue.push([makeSessionRow({ agentKind: 'codex' })]);
+    selectQueue.push([makeSessionRow({ agentKind: 'codex', sdkSessionId: null })]);
 
     await commitRewindAtMessage('sess-1', 'client-id');
 
-    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
-      tailTurnsToDrop: 1,
-      rewindsToNativeThreadStart: true,
-    });
-    expect(txCalls.find((c) => c.name === 'rewind.commit')?.args).toMatchObject({
-      sdkSessionId: 'fresh-thread-id',
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const txCall = txCalls.find((c) => c.name === 'rewind.commit');
+    expect(txCall?.args).toMatchObject({
+      targetClientId: 'client-id',
+      nativeContextReset: expect.objectContaining({
+        markerContent: expect.stringContaining('claude-side question'),
+      }),
     });
   });
 
-  it('Codex: keeps earlier turns of a resumed parked thread out of the thread-start marker (#4994)', async () => {
+  it('Codex: rebuilds native context for the first turn after switching back with prior history', async () => {
     useFakeSession('codex');
+    listMessagesForAgentHandoffMock.mockResolvedValueOnce([
+      { role: 'user', content: 'codex earlier turn', createdAt: 2000 },
+      { role: 'user', content: 'claude middle turn', createdAt: 2400 },
+    ]);
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
+    selectQueue.push([{ rowid: 9, createdAt: 2800 }]);
+    selectQueue.push([]);
+    selectQueue.push([{ rowid: 7 }]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
-    enqueueCodexClearGeneration();
-    selectQueue.push([
-      agentSwitchRow(2800, 'cc', 'claude-sdk'),
-      makeUserMessageRow({ rowid: 7, clientId: 'claude-user', createdAt: 2400 }),
-      agentSwitchRow(2200, 'codex', 'codex-thread-old'),
-      makeAssistantMessageRow({ createdAt: 2100, agentMeta: null }),
-      makeUserMessageRow({ rowid: 5, clientId: 'codex-user', createdAt: 2000 }),
-    ]);
-    selectQueue.push([
-      { role: 'user', content: '', createdAt: 2000 },
-      agentSwitchRow(2200, 'codex', 'codex-thread-old'),
-      { role: 'user', content: '', createdAt: 2400 },
-      agentSwitchRow(2800, 'cc', 'claude-sdk'),
-    ]);
-    selectQueue.push([makeSessionRow({ agentKind: 'codex' })]);
+    selectQueue.push([makeSessionRow({ agentKind: 'codex', sdkSessionId: null })]);
 
     await commitRewindAtMessage('sess-1', 'client-id');
 
-    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const txCall = txCalls.find((c) => c.name === 'rewind.commit');
+    expect(txCall?.args).toMatchObject({
+      nativeContextReset: expect.objectContaining({
+        markerContent: expect.stringContaining('claude middle turn'),
+      }),
+    });
   });
 
   it('Codex: withholds the thread-start marker when a prior switch boundary is unparseable (#4994)', async () => {
     useFakeSession('codex');
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
+    selectQueue.push([]);
+    selectQueue.push([{ rowid: 9, createdAt: 2800 }]);
+    selectQueue.push([]);
     selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
@@ -1500,31 +1513,38 @@ describe('commitRewindAtMessage', () => {
     expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
   });
 
-  it('Codex: withholds the thread-start marker when an earlier user turn precedes a switch with no fromSdkSessionId (#4994)', async () => {
+  it('Codex: rebuilds native context when an earlier user turn precedes a switch with no fromSdkSessionId', async () => {
     useFakeSession('codex');
+    listMessagesForAgentHandoffMock.mockResolvedValueOnce([
+      { role: 'user', content: 'earlier user turn', createdAt: 2000 },
+    ]);
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
+    selectQueue.push([{ rowid: 9, createdAt: 2800 }]);
+    selectQueue.push([]);
+    selectQueue.push([{ rowid: 8 }]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
-    enqueueCodexClearGeneration();
-    selectQueue.push([
-      agentSwitchRow(2800, 'cc', ''),
-      makeUserMessageRow({ rowid: 8, clientId: 'earlier-user', createdAt: 2000 }),
-    ]);
-    selectQueue.push([
-      { role: 'user', content: '', createdAt: 2000 },
-      agentSwitchRow(2800, 'cc', ''),
-    ]);
-    selectQueue.push([makeSessionRow({ agentKind: 'codex' })]);
+    selectQueue.push([makeSessionRow({ agentKind: 'codex', sdkSessionId: null })]);
 
     await commitRewindAtMessage('sess-1', 'client-id');
 
-    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const txCall = txCalls.find((c) => c.name === 'rewind.commit');
+    expect(txCall?.args).toMatchObject({
+      nativeContextReset: expect.objectContaining({
+        markerContent: expect.stringContaining('earlier user turn'),
+      }),
+    });
   });
 
   it('Codex: marks the thread start when a pre-first-turn switch has no fromSdkSessionId and no earlier user turn', async () => {
     useFakeSession('codex');
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'fresh-thread-id' });
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
+    selectQueue.push([]);
+    selectQueue.push([{ rowid: 9, createdAt: 2800 }]);
+    selectQueue.push([]);
     selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
@@ -1553,6 +1573,7 @@ describe('commitRewindAtMessage', () => {
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'pi-session-rewound' });
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
+    selectQueue.push([]);
     selectQueue.push([
       makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 }),
       makeUserMessageRow({ clientId: 'later-user', createdAt: 5000 }),
@@ -1572,12 +1593,29 @@ describe('commitRewindAtMessage', () => {
     expect(result.id).toBe('sess-1');
   });
 
+  it('drops the preview when the original anchor expires while waiting for Git', async () => {
+    useFakeSession('codex');
+    let current = true;
+    detectCwdMock.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      current = false;
+      return { gitInstalled: false, isGitRepo: false, isInsideWorktree: false };
+    });
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [],
+      [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    await expect(previewRewindAtMessage('sess-1', 'client-id', () => {
+      if (!current) throw new Error('Preview anchor expired');
+    })).rejects.toThrow('Preview anchor expired');
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(txCalls).toHaveLength(0);
+  });
+
   it('Codex: previews file rewind savepoints before commit (legacy numstat 方向对调)', async () => {
     useFakeSession('codex');
     detectCwdMock.mockResolvedValueOnce({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false });
     listSnapshotsMock.mockResolvedValueOnce([{ commit: 'sp1', sessionId: 'sess-1', kind: 'after-edit', source: 'legacy-xdt', branch: 'main', parentCount: 1, anchor: 'client-id' }]);
     gitExecMock.mockResolvedValueOnce({ stdout: '3\t1\tsrc/a.ts\n-\t-\tbin.dat\n', stderr: '' });
-    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
 
     await expect(previewRewindAtMessage('sess-1', 'client-id')).resolves.toEqual({ canRewind: true, filesChanged: ['src/a.ts', 'bin.dat'], insertions: 1, deletions: 3 });
     expect(listShadowSavepointsMock).toHaveBeenCalledWith('/repo', 'sess-1');
@@ -1611,7 +1649,7 @@ describe('commitRewindAtMessage', () => {
       ]);
       return { stdout: ['2\t7\tsrc/a.ts', '0\t5\tnew-file.txt', ''].join('\0'), stderr: '' };
     });
-    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
 
     await expect(previewRewindAtMessage('sess-1', 'client-id')).resolves.toEqual({
       canRewind: true,
@@ -1645,7 +1683,7 @@ describe('commitRewindAtMessage', () => {
       throw new Error(`unexpected git call: ${args.join(' ')}`);
     });
     listUnprotectedPathsMock.mockResolvedValueOnce(['big.bin']);
-    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
 
     const preview = await previewRewindAtMessage('sess-1', 'client-id');
 
@@ -1660,7 +1698,7 @@ describe('commitRewindAtMessage', () => {
     detectCwdMock.mockResolvedValueOnce({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false });
     listSnapshotsMock.mockResolvedValueOnce([]);
     getHeadMock.mockRejectedValueOnce(new Error('unborn HEAD'));
-    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
     selectQueue.push([],
       [],
@@ -1698,7 +1736,7 @@ describe('commitRewindAtMessage', () => {
       ],
       truncated: true,
     });
-    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
     selectQueue.push([],
       [],
@@ -1721,6 +1759,7 @@ describe('commitRewindAtMessage', () => {
     listSnapshotsMock.mockResolvedValueOnce([]);
     selectQueue.push(
       [makeUserMessageRow({ agentMeta: null })],
+      [],
       [],
       [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })],
     );
@@ -1766,7 +1805,7 @@ describe('commitRewindAtMessage', () => {
       }),
     );
     commitRewindFilesMock.mockRejectedValueOnce(new Error('thread rollback failed'));
-    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [], [
       makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 }),
     ]);
     enqueueCodexClearGeneration();
@@ -1801,6 +1840,7 @@ describe('commitRewindAtMessage', () => {
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'restore-thread-id' });
     selectQueue.push(
       [makeUserMessageRow({ agentMeta: null })],
+      [],
       [],
       [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })],
     );
@@ -1842,7 +1882,7 @@ describe('commitRewindAtMessage', () => {
       anchor: 'client-id', baselineCommit: 'base1', attemptId: 'old', label: 'old completed turn', time: '2026-10-26',
     }]);
     attemptJournal.read.mockResolvedValueOnce([{ id: 'old', anchor: 'client-id' }, { id: 'retry', anchor: 'client-id' }]);
-    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [], [], [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
     enqueueCodexClearGeneration();
     selectQueue.push([], [], [makeSessionRow({ agentKind: 'codex' })]);
     await commitRewindAtMessage('sess-1', 'client-id');
@@ -1874,6 +1914,7 @@ describe('commitRewindAtMessage', () => {
     selectQueue.push(
       [makeUserMessageRow({ agentMeta: null })],
       [],
+      [],
       [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })],
     );
     enqueueCodexClearGeneration();
@@ -1899,6 +1940,7 @@ describe('commitRewindAtMessage', () => {
     ]);
     selectQueue.push(
       [makeUserMessageRow({ agentMeta: null })],
+      [],
       [],
       [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })],
     );
@@ -1939,6 +1981,7 @@ describe('commitRewindAtMessage', () => {
     commitRewindFilesMock.mockRejectedValueOnce(new Error('thread rollback failed'));
     selectQueue.push(
       [makeUserMessageRow({ agentMeta: null })],
+      [],
       [],
       [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })],
     );

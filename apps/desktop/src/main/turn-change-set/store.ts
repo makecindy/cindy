@@ -1,5 +1,13 @@
+import { bindHistoryRoot, digestHistoryBytes } from './workspaceHistoryWriteCore.js';
+import { applyHistoryPatch, type HistoryPathChange } from './turnChangeApplyCore.js';
+import {
+  probeCwdRelativeToGitRoot,
+  rebaseGitDiffBlockToSubdirectory,
+  resolveGitApplyCeilingDirectories,
+} from './codexTurnDiffRebaseCore.js';
 import { createId } from '@paralleldrive/cuid2';
-import { createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
+import { applyPatch, createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -22,8 +30,9 @@ import type {
 import { TURN_CHANGE_SET_MAX_DIFF_BYTES } from '../../shared/turnChangeSet.js';
 import type { FileDiff } from '../../shared/gitReviewWire.js';
 import { parseGitDiffs } from '../git-review/diffParser.js';
-import { GitRunError, runGit } from '../git-review/gitRunner.js';
+import { GitRunError, runGit, withGitReviewDispatchCheck, checkGitReviewDispatch } from '../git-review/gitRunner.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { userDataPath } from '../userDataPath.js';
 import { createLogger } from '../logger.js';
 import { detectSensitivePath } from '../security/sensitivePath.js';
@@ -48,6 +57,7 @@ const MAX_SESSION_DETAIL_BYTES = 32 * 1024 * 1024;
 const MAX_STORED_SESSION_DIRS = 32;
 const INDEX_FILE = 'index.json';
 const ACTION_STATE_FILE = 'action-state.json';
+const DETAIL_INTENT_SUFFIX = '.intent';
 
 interface CapturedFile {
   absolutePath: string;
@@ -77,6 +87,7 @@ interface TurnChangeIndexV3 {
   version: 3;
   entries: TurnChangeSetSummary[];
   detailBytes: Record<string, number>;
+  cwdPathBaseIds?: string[];
 }
 
 interface TurnChangeActionStateV1 {
@@ -192,8 +203,8 @@ function normalizedStatus(diff: FileDiff): FileDiff['status'] {
   return diff.hunks.length > 0 || diff.isBinary ? 'modified' : 'unknown';
 }
 
-function parseDiffs(idPrefix: string, unifiedDiff: string): FileDiff[] {
-  return parseGitDiffs(unifiedDiff, { source: 'turn', idPrefix })
+function parseDiffs(idPrefix: string, unifiedDiff: string, storedTurnFiles?: readonly TurnChangeFileSummary[]): FileDiff[] {
+  return parseGitDiffs(unifiedDiff, { source: 'turn', idPrefix, storedTurnFiles })
     .map((diff) => ({ ...diff, status: normalizedStatus(diff) }));
 }
 
@@ -208,14 +219,28 @@ function summarizeDiffs(diffs: FileDiff[]): TurnChangeFileSummary[] {
   }));
 }
 
+function isSensitiveTurnDiffPath(relativePath: string, cwdRelativeToGitRoot: string | null): boolean {
+  if (detectSensitivePath(relativePath, { allowEnvTemplates: true })) return true;
+  return cwdRelativeToGitRoot !== null
+    && Boolean(detectSensitivePath(`${cwdRelativeToGitRoot}/${relativePath}`, { allowEnvTemplates: true }));
+}
+
 function filterSensitiveDiffBlocks(
   pending: PendingTurnChangeSet,
   unifiedDiff: string,
+  cwdRelativeToGitRoot: string | null = null,
 ): string {
   const blocks = unifiedDiff.split(/(?=^diff --git )/m).filter(Boolean);
   if (blocks.length === 0) return unifiedDiff;
   const safeBlocks: string[] = [];
-  for (const block of blocks) {
+  for (const rawBlock of blocks) {
+    const block = cwdRelativeToGitRoot === null
+      ? rawBlock
+      : rebaseGitDiffBlockToSubdirectory(rawBlock, cwdRelativeToGitRoot);
+    if (block === null) {
+      addIncompleteReason(pending, 'outside-workspace');
+      continue;
+    }
     const files = parseDiffs(pending.id, block);
     if (
       files.length !== 1
@@ -229,8 +254,8 @@ function filterSensitiveDiffBlocks(
       continue;
     }
     const isSensitive = files.some((file) =>
-      detectSensitivePath(file.path, { allowEnvTemplates: true })
-      || (file.oldPath && detectSensitivePath(file.oldPath, { allowEnvTemplates: true })),
+      isSensitiveTurnDiffPath(file.path, cwdRelativeToGitRoot)
+      || (file.oldPath !== null && isSensitiveTurnDiffPath(file.oldPath, cwdRelativeToGitRoot)),
     );
     if (isSensitive) {
       addIncompleteReason(pending, 'sensitive-file');
@@ -241,12 +266,27 @@ function filterSensitiveDiffBlocks(
   return safeBlocks.join('');
 }
 
+const UNSAFE_GIT_CEILING_MESSAGE =
+  'Cannot safely isolate Git repository discovery for this workspace path.';
+
+function isLegacyCodexSubdirectoryRecord(provider: TurnChangeProvider, cwd: string): boolean {
+  if (provider !== 'codex') return false;
+  const probe = probeCwdRelativeToGitRoot(cwd);
+  return probe.relative !== null || probe.failed;
+}
+
 function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
   if (
     value.reversibleFormat !== 'exact-text-v1'
     || value.unifiedDiff.length === 0
     || value.files.length === 0
   ) {
+    return false;
+  }
+  if (!resolveGitApplyCeilingDirectories(value.cwd).ok) {
+    return false;
+  }
+  if (value.pathBase !== 'cwd' && isLegacyCodexSubdirectoryRecord(value.provider, value.cwd)) {
     return false;
   }
   if (value.incompleteReasons.includes('concurrent-workspace')) return false;
@@ -278,6 +318,7 @@ function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
 function toSummary(
   value: PersistedTurnChangeSetV1,
   workspaceState: TurnChangeWorkspaceState = 'applied',
+  isReversible = isReversiblePatch(value),
 ): TurnChangeSetSummary {
   return {
     id: value.id,
@@ -288,7 +329,7 @@ function toSummary(
     cwd: value.cwd,
     state: value.state,
     workspaceState,
-    isReversible: isReversiblePatch(value),
+    isReversible,
     incompleteReasons: value.incompleteReasons,
     createdAt: value.createdAt,
     completedAt: value.completedAt,
@@ -359,6 +400,7 @@ function parsePersisted(raw: string): PersistedTurnChangeSetV1 | null {
       || !isFiniteNonNegative(value.completedAt)
       || typeof value.unifiedDiff !== 'string'
       || (value.reversibleFormat !== undefined && value.reversibleFormat !== 'exact-text-v1')
+      || (value.pathBase !== undefined && value.pathBase !== 'cwd')
       || !Array.isArray(value.files)
       || !value.files.every(isFileSummary)
     ) return null;
@@ -370,13 +412,15 @@ function parsePersisted(raw: string): PersistedTurnChangeSetV1 | null {
 
 async function readActionState(sessionId: string): Promise<TurnChangeActionStateV1> {
   try {
-    const raw = await fs.readFile(path.join(sessionDir(sessionId), ACTION_STATE_FILE), 'utf8');
-    const parsed = JSON.parse(raw) as Partial<TurnChangeActionStateV1>;
-    if (parsed.version !== 1 || !parsed.states || typeof parsed.states !== 'object') {
-      return { version: 1, states: {} };
+    const base = userDataPath();
+    const raw = bindHistoryRoot(base).read(path.relative(base, path.join(sessionDir(sessionId), ACTION_STATE_FILE)));
+    if (!raw) return { version: 1, states: {} };
+    const parsed = JSON.parse(raw.toString('utf8')) as Partial<TurnChangeActionStateV1>;
+    if (parsed.version !== 1 || !parsed.states || typeof parsed.states !== 'object' || Array.isArray(parsed.states)) {
+      throw new Error('Invalid stored workspace states');
     }
-    const states: TurnChangeActionStateV1['states'] = {};
-    for (const [id, entry] of Object.entries(parsed.states).slice(-MAX_LIST_ROWS)) {
+    const states: TurnChangeActionStateV1['states'] = Object.create(null);
+    for (const [id, entry] of Object.entries(parsed.states)) {
       if (
         !id
         || id.length > 256
@@ -384,7 +428,7 @@ async function readActionState(sessionId: string): Promise<TurnChangeActionState
         || typeof entry !== 'object'
         || !WORKSPACE_STATES.has(entry.workspaceState)
         || !isFiniteNonNegative(entry.updatedAt)
-      ) continue;
+      ) throw new Error('Invalid stored workspace state');
       states[id] = {
         workspaceState: entry.workspaceState,
         updatedAt: entry.updatedAt,
@@ -393,7 +437,7 @@ async function readActionState(sessionId: string): Promise<TurnChangeActionState
     return { version: 1, states };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      log.warn('turn change-set action state read failed', { sessionId, error });
+      throw error;
     }
     return { version: 1, states: {} };
   }
@@ -410,11 +454,13 @@ async function persistWorkspaceState(
   sessionId: string,
   id: string,
   workspaceState: TurnChangeWorkspaceState,
+  check: () => void,
 ): Promise<void> {
   await enqueueStorageWrite(async () => {
     const current = await readActionState(sessionId);
     current.states[id] = { workspaceState, updatedAt: Date.now() };
-    writeActionStateFile(sessionId, current);
+    const base = userDataPath();
+    bindHistoryRoot(base).publish(path.relative(base, path.join(sessionDir(sessionId), ACTION_STATE_FILE)), current, check);
   });
 }
 
@@ -434,22 +480,45 @@ async function pruneActionState(
   writeActionStateFile(sessionId, { version: 1, states });
 }
 
-async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
+async function readIndexState(
+  sessionId: string,
+  options?: { strict?: boolean },
+): Promise<TurnChangeIndexV3> {
+  const strict = options?.strict === true;
   try {
     const raw = await fs.readFile(path.join(sessionDir(sessionId), INDEX_FILE), 'utf8');
-    const parsed = JSON.parse(raw) as Partial<Omit<TurnChangeIndexV3, 'version'>> & {
-      version?: unknown;
-    };
+    const parsed = JSON.parse(raw) as unknown;
+    const record = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Partial<Omit<TurnChangeIndexV3, 'version'>> & { version?: unknown })
+      : null;
     if (
-      (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3)
-      || !Array.isArray(parsed.entries)
+      !record
+      || (record.version !== 1 && record.version !== 2 && record.version !== 3)
+      || !Array.isArray(record.entries)
     ) {
+      if (strict) throw new Error('Invalid turn change-set index');
       return { version: 3, entries: [], detailBytes: {} };
     }
-    const sourceVersion = parsed.version;
+    const validEntries = record.entries.filter((entry) => isSummary(entry, sessionId));
+    if (
+      strict
+      && (
+        validEntries.length !== record.entries.length
+        || (
+          record.detailBytes !== undefined
+          && (!record.detailBytes || typeof record.detailBytes !== 'object' || Array.isArray(record.detailBytes))
+        )
+        || (
+          record.cwdPathBaseIds !== undefined
+          && (!Array.isArray(record.cwdPathBaseIds) || !record.cwdPathBaseIds.every((id) => typeof id === 'string'))
+        )
+      )
+    ) {
+      throw new Error('Invalid turn change-set index');
+    }
+    const sourceVersion = record.version;
     const reversibleIndex = sourceVersion >= 2;
-    let entries = parsed.entries
-      .filter((entry) => isSummary(entry, sessionId))
+    let entries = validEntries
       .map((entry) => ({
         ...entry,
         workspaceState: WORKSPACE_STATES.has(entry.workspaceState)
@@ -460,8 +529,8 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
           : false,
       }))
       .slice(-MAX_LIST_ROWS);
-    const rawDetailBytes = parsed.detailBytes && typeof parsed.detailBytes === 'object'
-      ? parsed.detailBytes
+    const rawDetailBytes = record.detailBytes && typeof record.detailBytes === 'object'
+      ? record.detailBytes
       : {};
     const detailBytes: Record<string, number> = {};
     for (const entry of entries) {
@@ -474,29 +543,58 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
       if (stat?.isFile()) detailBytes[entry.id] = stat.size;
     }
 
-    if (sourceVersion < 3) {
-      entries = await Promise.all(entries.map(async (entry) => {
-        const needsCapabilityUpgrade = sourceVersion === 1 || entry.state === 'partial';
-        if (!needsCapabilityUpgrade) return entry;
-        const currentDetailPath = detailPath(sessionId, entry.id);
-        let isReversible = legacyReversibleCapabilityByDetailPath.get(currentDetailPath);
-        if (isReversible === undefined) {
-          const rawDetail = await fs.readFile(currentDetailPath, 'utf8').catch(() => null);
-          const detail = rawDetail === null ? null : parsePersisted(rawDetail);
-          isReversible = detail ? isReversiblePatch(detail) : false;
-          if (rawDetail !== null) {
-            legacyReversibleCapabilityByDetailPath.set(currentDetailPath, isReversible);
-          }
+    const cwdPathBaseIds = new Set(
+      Array.isArray(record.cwdPathBaseIds)
+        ? record.cwdPathBaseIds.filter((id): id is string => typeof id === 'string')
+        : [],
+    );
+
+    entries = await Promise.all(entries.map(async (entry) => {
+      if (entry.isReversible && !resolveGitApplyCeilingDirectories(entry.cwd).ok) {
+        return { ...entry, isReversible: false };
+      }
+      const needsLegacySubdirCheck = entry.isReversible
+        && !cwdPathBaseIds.has(entry.id)
+        && isLegacyCodexSubdirectoryRecord(entry.provider, entry.cwd);
+      const needsCapabilityUpgrade = sourceVersion === 1
+        || (sourceVersion < 3 && entry.state === 'partial')
+        || needsLegacySubdirCheck;
+      if (!needsCapabilityUpgrade) return entry;
+      const currentDetailPath = detailPath(sessionId, entry.id);
+      let isReversible = legacyReversibleCapabilityByDetailPath.get(currentDetailPath);
+      if (isReversible === undefined) {
+        const rawDetail = await fs.readFile(currentDetailPath, 'utf8').catch(() => null);
+        const detail = rawDetail === null ? null : parsePersisted(rawDetail);
+        if (detail?.pathBase === 'cwd') cwdPathBaseIds.add(entry.id);
+        isReversible = detail ? isReversiblePatch(detail) : false;
+        if (rawDetail !== null) {
+          legacyReversibleCapabilityByDetailPath.set(currentDetailPath, isReversible);
         }
-        return { ...entry, isReversible };
-      }));
-    }
-    return { version: 3, entries, detailBytes };
+      }
+      return { ...entry, isReversible };
+    }));
+    const retainedCwdPathBaseIds = entries
+      .map((entry) => entry.id)
+      .filter((id) => cwdPathBaseIds.has(id));
+    return {
+      version: 3,
+      entries,
+      detailBytes,
+      ...(retainedCwdPathBaseIds.length > 0 ? { cwdPathBaseIds: retainedCwdPathBaseIds } : {}),
+    };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      log.warn('turn change-set index read failed', { sessionId, error });
-    }
+    if (isMissingIndexError(error)) return { version: 3, entries: [], detailBytes: {} };
+    if (strict) throw error;
+    log.warn('turn change-set index read failed', { sessionId, error });
     return { version: 3, entries: [], detailBytes: {} };
+  }
+}
+
+function isMissingIndexError(error: unknown): boolean {
+  try {
+    return (error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOENT';
+  } catch {
+    return false;
   }
 }
 
@@ -681,20 +779,20 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
   await enqueueStorageWrite(async () => {
     const dir = sessionDir(value.sessionId);
     await fs.mkdir(dir, { recursive: true });
+    const base = userDataPath();
+    const records = bindHistoryRoot(base);
+    records.pin(path.relative(base, dir));
     const detailContents = `${JSON.stringify(value)}\n`;
     const currentDetailBytes = byteLength(detailContents);
     if (currentDetailBytes > MAX_DETAIL_STORAGE_BYTES) {
       throw new Error('Turn change-set detail exceeds storage limit');
     }
-    const currentDetailPath = detailPath(value.sessionId, value.id);
-    await fs.writeFile(currentDetailPath, detailContents, {
-      encoding: 'utf8',
-      mode: 0o600,
-      flag: 'wx',
-    });
+    const currentDetail = path.relative(base, detailPath(value.sessionId, value.id));
+    if (records.read(currentDetail) !== null) throw new Error('Turn change-set detail already exists');
+    records.publishText(currentDetail, detailContents, () => {});
     let indexPublished = false;
     try {
-      const previous = await readIndexState(value.sessionId);
+      const previous = await readIndexState(value.sessionId, { strict: true });
       const combined = [
         ...previous.entries.filter((entry) => entry.id !== value.id),
         toSummary(value),
@@ -713,25 +811,41 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
       const nextDetailBytes = Object.fromEntries(
         next.map((entry) => [entry.id, detailBytes[entry.id] ?? 0]),
       );
-      atomicWriteFileSync(
-        path.join(dir, INDEX_FILE),
-        `${JSON.stringify({ version: 3, entries: next, detailBytes: nextDetailBytes } satisfies TurnChangeIndexV3)}\n`,
+      const cwdPathBaseSet = new Set(previous.cwdPathBaseIds ?? []);
+      if (value.pathBase === 'cwd') cwdPathBaseSet.add(value.id);
+      else cwdPathBaseSet.delete(value.id);
+      const nextCwdPathBaseIds = next
+        .map((entry) => entry.id)
+        .filter((id) => cwdPathBaseSet.has(id));
+      records.publishText(
+        path.relative(base, path.join(dir, INDEX_FILE)),
+        `${JSON.stringify({
+          version: 3,
+          entries: next,
+          detailBytes: nextDetailBytes,
+          ...(nextCwdPathBaseIds.length > 0 ? { cwdPathBaseIds: nextCwdPathBaseIds } : {}),
+        } satisfies TurnChangeIndexV3)}\n`,
+        () => {},
       );
       indexPublished = true;
-      const storedFiles = await fs.readdir(dir).catch(() => []);
-      await Promise.all(storedFiles.map((name) => {
-        if (name === INDEX_FILE || name === ACTION_STATE_FILE || !name.endsWith('.json')) {
-          return Promise.resolve();
-        }
-        const id = name.slice(0, -'.json'.length);
-        return retainedIds.has(id)
-          ? Promise.resolve()
-          : fs.rm(path.join(dir, name), { force: true });
-      }));
+      for (const entry of combined) {
+        if (retainedIds.has(entry.id)) continue;
+        const detail = path.relative(base, detailPath(value.sessionId, entry.id));
+        records.remove(detail);
+        records.remove(detail + DETAIL_INTENT_SUFFIX);
+      }
+      const indexedIds = new Set(combined.map((entry) => entry.id));
+      for (const name of await fs.readdir(dir).catch(() => [])) {
+        if (name === INDEX_FILE || name === ACTION_STATE_FILE || !name.endsWith('.json')) continue;
+        if (indexedIds.has(name.slice(0, -'.json'.length))) continue;
+        records.remove(path.relative(base, path.join(dir, name)));
+      }
       await pruneActionState(value.sessionId, retainedIds);
       await pruneStoredSessionDirs(value.sessionId);
     } catch (error) {
-      if (!indexPublished) await fs.rm(currentDetailPath, { force: true }).catch(() => undefined);
+      if (!indexPublished) {
+        try { records.remove(currentDetail); } catch {}
+      }
       throw error;
     }
   });
@@ -1021,8 +1135,29 @@ export function noteTurnDiffEvent(sessionId: string, event: AgentEvent, remote =
   else pending.incompleteReasons.delete('provider-diff-conflict');
   pending.incompleteReasons.delete('sensitive-file');
   pending.incompleteReasons.delete('diff-too-large');
-  const safeDiff = filterSensitiveDiffBlocks(pending, data.diff);
-  if (data.omitted === 'oversized' || byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
+  pending.incompleteReasons.delete('outside-workspace');
+  pending.incompleteReasons.delete('read-failed');
+  if (data.omitted === 'oversized') {
+    pending.nativeDiff = null;
+    pending.nativeFiles = [];
+    addIncompleteReason(pending, 'diff-too-large');
+    return;
+  }
+  const gitRootProbe = data.diff.length > 0
+    ? probeCwdRelativeToGitRoot(pending.cwd)
+    : { relative: null, failed: false };
+  if (gitRootProbe.failed) {
+    pending.nativeDiff = null;
+    pending.nativeFiles = [];
+    addIncompleteReason(pending, 'read-failed');
+    return;
+  }
+  const safeDiff = filterSensitiveDiffBlocks(
+    pending,
+    data.diff,
+    gitRootProbe.relative,
+  );
+  if (byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
     pending.nativeDiff = null;
     pending.nativeFiles = [];
     addIncompleteReason(pending, 'diff-too-large');
@@ -1118,6 +1253,7 @@ async function persistPending(
     dataOwnerId: broadcastTap.isDataOwnerBroadcastScopeCurrent(pending.ownerScope)
       ? pending.ownerScope.ownerStamp?.dataOwnerId ?? undefined : undefined,
     reversibleFormat: 'exact-text-v1',
+    pathBase: 'cwd',
     id: pending.id,
     sessionId,
     anchorClientId,
@@ -1284,16 +1420,27 @@ function directionalPatch(
   };
 }
 
+function gitApplyExtraEnv(cwd: string): Record<string, string> | undefined {
+  const ceiling = resolveGitApplyCeilingDirectories(cwd);
+  if (!ceiling.ok) {
+    throw new TurnChangeSetActionError('unsupported', UNSAFE_GIT_CEILING_MESSAGE);
+  }
+  return ceiling.value ? { GIT_CEILING_DIRECTORIES: ceiling.value } : undefined;
+}
+
 async function canApplyRecordedPatch(
   value: PersistedTurnChangeSetV1,
   revert: boolean,
 ): Promise<boolean> {
   const directed = directionalPatch(value, revert);
+  const extraEnv = gitApplyExtraEnv(value.cwd);
   try {
     await runGit(patchApplyArgs(directed.useReverseFlag, true), {
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
+      extraEnv,
+      settleAfterExit: true,
     });
     return true;
   } catch (error) {
@@ -1318,12 +1465,22 @@ async function applyRecordedPatch(
   revert: boolean,
 ): Promise<void> {
   const directed = directionalPatch(value, revert);
+  const extraEnv = gitApplyExtraEnv(value.cwd);
+  const targetPaths = value.files.flatMap((file) => [
+    path.resolve(value.cwd, ...file.path.split('/')),
+    ...(file.oldPath ? [path.resolve(value.cwd, ...file.oldPath.split('/'))] : []),
+  ]);
   try {
-    await runGit(patchApplyArgs(directed.useReverseFlag, false), {
-      cwd: value.cwd,
-      stdin: directed.patch,
-      timeoutMs: 30_000,
-    });
+    await trackManualTeammateWrite(
+      { paths: targetPaths.length > 0 ? targetPaths : [value.cwd] },
+      () => runGit(patchApplyArgs(directed.useReverseFlag, false), {
+        cwd: value.cwd,
+        stdin: directed.patch,
+        timeoutMs: 30_000,
+        extraEnv,
+        settleAfterExit: true,
+      }),
+    );
   } catch (error) {
     if (isGitMissingError(error)) {
       throw new TurnChangeSetActionError(
@@ -1353,7 +1510,10 @@ export function applyTurnChangeSetAction(
   action: TurnChangeAction,
   ownerScope = broadcastTap.captureDataOwnerBroadcastScope(),
   assertCanApply?: () => Promise<void>,
+  assertHistoryWrite?: () => void,
 ): Promise<TurnChangeActionResult> {
+  assertHistoryWrite?.();
+  const runOriginalContext = AsyncLocalStorage.snapshot();
   const releaseSessionDir = retainSessionDir(sessionId);
   const operation = (async () => {
     try {
@@ -1361,6 +1521,7 @@ export function applyTurnChangeSetAction(
       return await enqueueSessionWrite(sessionId, async () => {
         assertOwnerScopeCurrent(ownerScope);
         const workingDir = await loadLocalSessionWorkspace(sessionId);
+        const workspace = bindHistoryRoot(workingDir);
         return enqueueWorkspaceAction(workingDir, async () => {
           assertOwnerScopeCurrent(ownerScope);
           if (pendingBySession.has(sessionId)) {
@@ -1373,50 +1534,88 @@ export function applyTurnChangeSetAction(
           }
           const expectedState: TurnChangeWorkspaceState = action === 'undo' ? 'applied' : 'undone';
           const nextState: TurnChangeWorkspaceState = action === 'undo' ? 'undone' : 'applied';
-          if (currentSummary.workspaceState !== expectedState) {
-            throw new TurnChangeSetActionError('wrong-state', 'The recorded patch state has changed.');
-          }
-
-          const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
+          const base = userDataPath();
+          const records = bindHistoryRoot(base);
+          const detail = path.relative(base, detailPath(sessionId, id));
+          const raw = records.read(detail);
+          const value = raw && parsePersisted(raw.toString('utf8'));
           if (!value || value.id !== id || value.sessionId !== sessionId) {
             throw new TurnChangeSetActionError('not-found', 'The recorded turn change set was not found.');
           }
           if (!isReversiblePatch(value)) {
             throw new TurnChangeSetActionError(
               'unsupported',
-              'This turn was not captured as a reversible text patch.',
+              resolveGitApplyCeilingDirectories(value.cwd).ok
+                ? 'This turn was not captured as a reversible text patch.'
+                : UNSAFE_GIT_CEILING_MESSAGE,
             );
           }
           assertTurnChangeSetWorkspace(value, workingDir);
           await validatePatchTargets(value);
 
           const revert = action === 'undo';
-          const canApply = await canApplyRecordedPatch(value, revert);
-          assertOwnerScopeCurrent(ownerScope);
-          if (!canApply) {
-            const targetAlreadyApplied = await canApplyRecordedPatch(value, !revert);
-            assertOwnerScopeCurrent(ownerScope);
-            if (!targetAlreadyApplied) {
-              throw new TurnChangeSetActionError(
-                'conflict',
-                'The workspace no longer matches the recorded patch.',
-              );
-            }
-            await assertCanApply?.();
-            assertOwnerScopeCurrent(ownerScope);
-            await persistWorkspaceState(sessionId, id, nextState);
-            const summary = toSummary(value, nextState);
-            broadcastUpdated({ sessionId, summary }, ownerScope);
-            return { action, changed: false, summary };
+          for (const file of value.files) {
+            workspace.read(file.path);
+            if (file.oldPath && file.oldPath !== file.path) workspace.read(file.oldPath);
           }
-
+          const check = () => {
+            assertHistoryWrite?.();
+            assertOwnerScopeCurrent(ownerScope);
+            const latest = records.read(detail);
+            if (!latest?.equals(raw!)) throw new TurnChangeSetActionError('conflict', 'Recorded patch changed');
+          };
+          const record = detail + DETAIL_INTENT_SUFFIX;
+          if (currentSummary.workspaceState !== expectedState) {
+            const pending = records.read(record);
+            const intent = pending && JSON.parse(pending.toString('utf8'));
+            if (!intent || intent.completed !== false || intent.direction !== action)
+              throw new TurnChangeSetActionError('wrong-state', 'The recorded patch state has changed.');
+          }
+          const canApply = await canApplyRecordedPatch(value, revert);
+          const reverseOnly = !canApply && await canApplyRecordedPatch(value, !revert);
           await assertCanApply?.();
-          assertOwnerScopeCurrent(ownerScope);
-          await applyRecordedPatch(value, revert);
-          await persistWorkspaceState(sessionId, id, nextState);
+          const changed = await applyHistoryPatch({
+            records, workspace, record, detailDigest: digestHistoryBytes(raw!), direction: action, assertCurrent: check,
+            prepare() {
+              if (!canApply && !reverseOnly) {
+                throw new TurnChangeSetActionError('conflict', 'The workspace no longer matches the recorded patch.');
+              }
+              const changes: HistoryPathChange[] = [];
+              const backwards = reverseOnly ? !revert : revert;
+              for (const diff of parseDiffs(value.id, value.unifiedDiff)) {
+                const src = backwards ? diff.path : diff.oldPath ?? diff.path;
+                const dst = backwards ? diff.oldPath ?? diff.path : diff.path;
+                const bytes = workspace.read(src);
+                const patches = parsePatch(diff.rawPatch);
+                const remove = diff.status === (backwards ? 'added' : 'deleted');
+                const add = diff.status === (backwards ? 'deleted' : 'added');
+                if ((add && bytes) || (!add && !bytes) || (src !== dst && workspace.read(dst)))
+                  throw new TurnChangeSetActionError('conflict', 'Workspace file changed');
+                let result = bytes?.toString('utf8') ?? '';
+                if (patches[0]?.hunks.length) {
+                  const next = applyPatch(result, backwards ? reversePatch(patches)[0]! : patches[0]!);
+                  if (next === false) throw new TurnChangeSetActionError('conflict', 'Workspace content changed');
+                  result = next;
+                }
+                const before = bytes ? digestHistoryBytes(bytes) : null;
+                const after = remove ? null : digestHistoryBytes(result);
+                if (src !== dst) changes.push({ path: src, before, after: null }, { path: dst, before: null, after });
+                else changes.push({ path: src, before, after });
+              }
+              return reverseOnly ? changes.map(c => ({ ...c, before: c.after, after: c.before })) : changes;
+            },
+            apply: beforeSend => withGitReviewDispatchCheck((cwd, args) => {
+              runOriginalContext(checkGitReviewDispatch, cwd, args);
+              beforeSend();
+            }, () => applyRecordedPatch(value, revert)),
+            publish: async beforeRename => {
+              await assertCanApply?.();
+              await persistWorkspaceState(sessionId, id, nextState, beforeRename);
+            },
+          });
           const summary = toSummary(value, nextState);
           broadcastUpdated({ sessionId, summary }, ownerScope);
-          return { action, changed: true, summary };
+          return { action, changed, summary };
         });
       });
     } finally {
@@ -1462,6 +1661,42 @@ export async function listTurnChangeSets(sessionId: string, readDb = getDbClient
     anchors.has(summary.anchorClientId) && !isEmptyFailedTurnEntry(summary));
 }
 
+async function readIndexedDetail(
+  summary: TurnChangeSetSummary,
+  requiredDataOwnerId?: string,
+): Promise<PersistedTurnChangeSetV1 | null> {
+  const { id, sessionId } = summary;
+  try {
+    const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
+    if (!value || value.id !== id || value.sessionId !== sessionId) return null;
+    if (requiredDataOwnerId !== undefined && value.dataOwnerId !== requiredDataOwnerId) return null;
+    const detailIdentity = toSummary(value, 'applied', false);
+    const summaryIdentity = { ...summary, workspaceState: 'applied' as const, isReversible: false };
+    return isDeepStrictEqual(detailIdentity, summaryIdentity) ? value : null;
+  } catch (error) {
+    log.warn('turn change-set detail read failed', { sessionId, id, error });
+    return null;
+  }
+}
+
+export async function listAccountTurnChangeSets(
+  sessionId: string,
+  requiredDataOwnerId: string,
+  readDb: typeof getDbClient,
+  assertCurrent: () => void,
+): Promise<TurnChangeSetSummary[]> {
+  assertCurrent();
+  const summaries = await listTurnChangeSets(sessionId, readDb);
+  assertCurrent();
+  const owned: TurnChangeSetSummary[] = [];
+  for (const summary of summaries) {
+    const value = await readIndexedDetail(summary, requiredDataOwnerId);
+    assertCurrent();
+    if (value) owned.push(summary);
+  }
+  return owned;
+}
+
 export async function getTurnChangeSets(
   sessionId: string,
   ids: string[],
@@ -1476,15 +1711,14 @@ export async function getTurnChangeSets(
   for (const id of ids) {
     const summary = allowed.get(id);
     if (!summary) continue;
+    const value = await readIndexedDetail(summary, requiredDataOwnerId);
+    if (!value) continue;
     try {
-      const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
-      if (!value || value.id !== id || value.sessionId !== sessionId) continue;
-      if (requiredDataOwnerId !== undefined && value.dataOwnerId !== requiredDataOwnerId) continue;
-      const detailSummary = toSummary(value, summary.workspaceState);
-      const detailIdentity = { ...detailSummary, workspaceState: 'applied' as const, isReversible: false };
-      const summaryIdentity = { ...summary, workspaceState: 'applied' as const, isReversible: false };
-      if (!isDeepStrictEqual(detailIdentity, summaryIdentity)) continue;
-      details.push({ ...detailSummary, diffs: parseDiffs(value.id, value.unifiedDiff) });
+      details.push({
+        ...summary,
+        isReversible: isReversiblePatch(value),
+        diffs: parseDiffs(value.id, value.unifiedDiff, value.files),
+      });
     } catch (error) {
       log.warn('turn change-set detail read failed', { sessionId, id, error });
     }

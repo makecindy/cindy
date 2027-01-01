@@ -1,8 +1,10 @@
 import type { AnnotationRegion } from '@cindy/maker-shared/image-annotation';
+import type { AnnotationMark } from '@cindy/maker-shared/image-annotation-marks';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 
 import type { SubagentRecentActivity, WorkflowProgressEntry } from '@cindy/maker-shared/agent-task';
+import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import type { SubagentObservation } from '@cindy/maker-shared/subagent-observation';
 import {
@@ -19,6 +21,7 @@ export {
 
 export type AgentEventType =
   | 'text'
+  | 'user_message'
   | 'thinking'
   | 'tool_use'
   | 'tool_result'
@@ -35,6 +38,12 @@ export type AgentEventType =
   | 'session_id'
   | 'done'
   | 'error';
+
+export interface UserMessageEventData {
+  text: string;
+  receivedAt: number;
+  sourcePlugin: MessageSourcePlugin;
+}
 
 export interface TurnDiffEventData {
   turnId: string;
@@ -122,6 +131,8 @@ export interface SendOrigin {
   goalSessionId?: string;
 }
 
+export const ERROR_DRAIN_COMPLETE = Symbol('cindy.errorDrainComplete');
+
 export interface AgentEvent {
   type: AgentEventType;
   data: unknown;
@@ -138,6 +149,7 @@ export interface AgentEvent {
   standaloneText?: true;
   turnContinuationId?: number;
   agentMeta?: Record<string, unknown>;
+  [ERROR_DRAIN_COMPLETE]?: true;
 }
 
 export function isTerminalAgentErrorEvent(event: AgentEvent): boolean {
@@ -198,7 +210,9 @@ export interface AskUserQuestionImageAttachment {
   annotated?: boolean;
   annotationSourceUrl?: string;
   annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  annotationMarks?: AnnotationMark[];
   annotationRegions?: AnnotationRegion[];
+  annotationCrop?: AnnotationRegion;
 }
 
 export interface AskUserQuestionItem {
@@ -332,6 +346,11 @@ export interface ForkSdkSessionOptions {
   title?: string;
   workingDir?: string;
   stripEncryptedReasoning?: boolean;
+  shouldRestoreArchivedSource?: () => boolean | Promise<boolean>;
+  localStripWriter?: {
+    assertCurrent(): void;
+    registerRollout(receipt: { check(): void; discard(): void }): void;
+  };
   remoteHostId?: string | null;
 }
 

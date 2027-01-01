@@ -189,7 +189,7 @@ function pairKey(result: Pick<PairedRunResult, 'taskId' | 'modelId' | 'repetitio
   return JSON.stringify([result.taskId, result.modelId, result.repetition]);
 }
 
-function validateResultRows(results: PairedRunResult[]): void {
+function validateResultRows(results: PairedRunResult[]): ReadonlyMap<string, number> {
   if (!Array.isArray(results)) throw new Error('results must be an array');
   const seen = new Set<string>();
   const variantArms = new Map<string, number>();
@@ -220,6 +220,7 @@ function validateResultRows(results: PairedRunResult[]): void {
       armVariants.set(result.armIndex, result.variantId);
     }
   }
+  return variantArms;
 }
 
 function validateReportResults(manifest: BenchmarkManifest, results: PairedRunResult[]): PairedRunResult[] {
@@ -236,7 +237,7 @@ function validateReportResults(manifest: BenchmarkManifest, results: PairedRunRe
 }
 
 export function summarizePairedResults(results: PairedRunResult[], paired = true): PairedSummary {
-  validateResultRows(results);
+  const variantArms = validateResultRows(results);
   if (paired && (new Set(results.map((result) => result.variantId)).size > 2 || results.some((result) => (result.armIndex ?? 0) > 1))) throw new Error('paired results require at most two distinct arms');
   const pairs = new Map<string, PairedRunResult[]>();
   let knownCostUsd = 0;
@@ -285,11 +286,14 @@ export function summarizePairedResults(results: PairedRunResult[], paired = true
   let firstArmOnlyPass = 0;
   let secondArmOnlyPass = 0;
   for (const pair of paired ? pairs.values() : []) {
-    const ordered = [...pair].sort((a, b) => (a.armIndex ?? Number.MAX_SAFE_INTEGER) - (b.armIndex ?? Number.MAX_SAFE_INTEGER) || a.variantId.localeCompare(b.variantId));
-    if (ordered.length !== 2) continue;
+    if (pair.length !== 2) continue;
     completePairCount += 1;
-    const first = passed(ordered[0]);
-    const second = passed(ordered[1]);
+    const [a, b] = pair;
+    const aIsFirst = variantArms.size === 0
+      ? a.variantId.localeCompare(b.variantId) <= 0
+      : variantArms.get(a.variantId) === 0 || variantArms.get(b.variantId) === 1;
+    const first = passed(aIsFirst ? a : b);
+    const second = passed(aIsFirst ? b : a);
     if (first && second) bothPass += 1;
     else if (!first && !second) bothFail += 1;
     else if (first) firstArmOnlyPass += 1;
@@ -317,8 +321,9 @@ export function createEvaluationReport(manifest: BenchmarkManifest, results: Pai
   validateManifest(manifest);
   const validatedResults = validateReportResults(manifest, results);
   const summary = summarizePairedResults(validatedResults, manifest.variants.length === 2);
-  const supported = new Set(manifest.variants.flatMap((variant) => manifest.modelIds.filter((model) => variant.supportedModelIds.includes(model)).map((model) => `${variant.id}:${model}`)));
-  const unsupported = manifest.variants.flatMap((variant) => manifest.modelIds.filter((model) => !supported.has(`${variant.id}:${model}`)).map((model) => ({ variantId: variant.id, modelId: model, reason: 'variant does not declare support for exact model' })));
+  const unsupported = manifest.variants.flatMap((variant) => manifest.modelIds
+    .filter((model) => !variant.supportedModelIds.includes(model))
+    .map((model) => ({ variantId: variant.id, modelId: model, reason: 'variant does not declare support for exact model' })));
   return {
     schemaVersion: 2,
     manifestDigest: sha256(JSON.stringify(manifest)),
@@ -336,14 +341,24 @@ export function createEvaluationReport(manifest: BenchmarkManifest, results: Pai
 }
 
 export function freezeHard30(historical: Array<{ taskId: string; solveRate: number }>, taskCount = 30): { schemaVersion: 1; source: 'independent-historical-data'; taskIds: string[]; taskListDigest: string } {
-  if (historical.length < taskCount) throw new Error(`hard-30 requires at least ${taskCount} independent historical tasks`);
+  if (!Array.isArray(historical) || historical.length < taskCount) throw new Error(`hard-30 requires at least ${taskCount} independent historical tasks`);
+  if (historical.some((item) => typeof item?.taskId !== 'string' || !item.taskId.trim())) throw new Error('hard-30 requires non-empty historical task IDs');
+  if (new Set(historical.map((item) => item.taskId)).size !== historical.length) throw new Error('hard-30 history contains duplicate task IDs');
+  if (historical.some(({ solveRate }) => !Number.isFinite(solveRate) || solveRate < 0 || solveRate > 1)) {
+    throw new Error('hard-30 requires a finite solveRate between 0 and 1 inclusive for every historical task');
+  }
   const sorted = [...historical].sort((a, b) => a.solveRate - b.solveRate || a.taskId.localeCompare(b.taskId));
   const taskIds = sorted.slice(0, taskCount).map((item) => item.taskId);
   return { schemaVersion: 1, source: 'independent-historical-data', taskIds, taskListDigest: sha256(JSON.stringify(taskIds)) };
 }
 
+export async function readEvaluationJson(file: string): Promise<unknown> {
+  const text = await readFile(file, 'utf8');
+  return JSON.parse(text.replace(/^\uFEFF/, ''));
+}
+
 export async function writePlan(manifestPath: string, outputPath: string): Promise<void> {
-  const manifest = validateManifest(JSON.parse(await readFile(manifestPath, 'utf8')));
+  const manifest = validateManifest(await readEvaluationJson(manifestPath));
   await writeFile(outputPath, JSON.stringify(expandPlan(manifest), null, 2) + '\n', 'utf8');
 }
 

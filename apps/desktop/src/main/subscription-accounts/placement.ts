@@ -1,12 +1,14 @@
+import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { createHash } from 'node:crypto';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { stageProviderOrderClear } from '../maker-host/provider-order-store.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
 import { knownRouteStrategy, type RouteStrategy } from '../../shared/routeStrategy.js';
-import { apiKeyMemberForConnection, apiKeyPoolMember, apiKeyPoolMembers } from './apiKeyMembers.js';
+import { apiKeyMemberForConnection, apiKeyPoolMember, apiKeyPoolMembers, detachApiKeyMembersOfRemovedProviders } from './apiKeyMembers.js';
 import {
   accountIdValid,
   readLegacyCodexAccountId,
@@ -94,7 +96,7 @@ export function normalizePlacementFile(raw: unknown): PlacementFile {
 
 const file = createOverrideSettingsFile<PlacementFile>({
   filePath: () => ownerScopedUserDataPath('subscription-account-placement.json'),
-  scopeKey: activeOwnerScopeKey,
+  scopeKey: () => activeOwnerScopeKey() + profileHandoverEpoch(),
   defaults: { accounts: {}, providers: {}, strategies: {} },
   normalize: normalizePlacementFile,
   log: desktopMakerLogger,
@@ -103,6 +105,10 @@ const file = createOverrideSettingsFile<PlacementFile>({
   preserveUnreadableFile: true,
   logLoadedValue: false,
 });
+
+function updateAtomically(...args: Parameters<typeof file.updateAtomic>) {
+  return runDesktopProviderWork(() => file.updateAtomic(...args));
+}
 
 export function accountProviderId(kind: SubscriptionProvider, accountId: string): string {
   if (kind === 'openai') {
@@ -185,6 +191,38 @@ export function resolveSubscriptionPoolProvider(providerId: string | null | unde
   return legacy ? { kind: 'openai', providerId, ownAccount: legacy } : null;
 }
 
+export function readSubscriptionAccountPoolViewFields(
+  providerId: string | null | undefined,
+): { subscriptionPoolAlias: true; subscriptionPoolTarget?: string } | { subscriptionAccountPool: SubscriptionProvider } | null {
+  if (!providerId) return null;
+  const mergedAccount = readMergedProviderAccount(providerId);
+  if (mergedAccount) {
+    const ref = resolveSubscriptionPoolProvider(providerId);
+    return {
+      subscriptionPoolAlias: true,
+      ...(ref ? { subscriptionPoolTarget: accountProviderId(ref.kind, mergedAccount) } : {}),
+    };
+  }
+  const pool = resolveSubscriptionPoolProvider(providerId);
+  const storedPool = pool ? readPool(pool.kind) : null;
+  if (!pool || !storedPool) return null;
+  if (!pool.apiKey) return { subscriptionAccountPool: pool.kind };
+  const members = apiKeyPoolMembers(providerId);
+  const standalone = members.length === 1
+    && members[0]?.connectionId === providerId
+    && providerAccounts(pool.kind, storedPool.accounts, providerId).length === 0;
+  return standalone ? null : { subscriptionAccountPool: pool.kind };
+}
+
+export function isSubscriptionAccountPoolProvider(providerId: string | null | undefined): boolean {
+  return readSubscriptionAccountPoolViewFields(providerId) !== null;
+}
+
+export function missingSubscriptionProviderKind(providerId: string): SubscriptionProvider | undefined {
+  const kind = CREATED_PROVIDER_ID.exec(providerId)?.[1];
+  return isKind(kind) && !resolveSubscriptionPoolProvider(providerId) ? kind : undefined;
+}
+
 export function pinnedOwnAccount(ref: SubscriptionPoolProviderRef): string | undefined {
   if (!ref.ownAccount) return undefined;
   if (ref.apiKey) return apiKeyMemberForConnection(ref.providerId)?.providerId === ref.providerId ? undefined : ref.ownAccount;
@@ -220,7 +258,7 @@ export async function placeSubscriptionAccount(
     throw new Error('Account cannot be moved');
   if (ids.length === 0) return;
   const owner = activeOwnerScopeKey();
-  await file.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertOwner(owner);
     assertCanMove?.();
     const accounts = { ...value.accounts };
@@ -241,7 +279,7 @@ export async function createSubscriptionProvider(
   if (ids.some(id => !accountIdValid(id))) throw new Error('Account cannot be moved');
   const owner = activeOwnerScopeKey();
   let providerId = '';
-  await file.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertOwner(owner);
     const providers = { ...(value.providers ?? {}) };
     do providerId = `${kind}-sub-${createId()}`; while (providers[providerId]);
@@ -255,10 +293,11 @@ export async function createSubscriptionProvider(
   return providerId;
 }
 
-export async function discardUnusedSubscriptionAccountPlacement(kind: SubscriptionProvider, accountId: string): Promise<void> {
+export async function discardUnusedSubscriptionAccountPlacement(kind: SubscriptionProvider, accountId: string, assertCurrent?: () => void): Promise<void> {
   const owner = activeOwnerScopeKey();
-  await file.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertOwner(owner);
+    assertCurrent?.();
     const key = keyOf(kind, accountId);
     const accounts = { ...value.accounts };
     delete accounts[key];
@@ -277,6 +316,7 @@ export async function writeSubscriptionAccountName(
   kind: SubscriptionProvider,
   accountIds: readonly string[],
   label: string | null,
+  assertCurrent?: () => void,
 ): Promise<void> {
   if (accountIds.some(id => !accountIdValid(id))) throw new Error('Invalid subscription account');
   if (accountIds.length === 0) return;
@@ -284,8 +324,9 @@ export async function writeSubscriptionAccountName(
   if (label !== null && (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)))
     throw new Error('Invalid subscription account name');
   const owner = activeOwnerScopeKey();
-  await file.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertOwner(owner);
+    assertCurrent?.();
     const accountNames = { ...(value.accountNames ?? {}) };
     for (const id of accountIds) {
       const key = keyOf(kind, id);
@@ -301,20 +342,22 @@ export function readProviderStrategy(providerId: string): RouteStrategy | undefi
   return file.read().strategies?.[providerId];
 }
 
-export async function writeProviderStrategy(providerId: string, strategy: RouteStrategy): Promise<void> {
+export async function writeProviderStrategy(providerId: string, strategy: RouteStrategy, assertCurrent?: () => void): Promise<void> {
   if (isKind(providerId) || !PROVIDER_ID.test(providerId)) throw new Error('Invalid subscription provider');
   const owner = activeOwnerScopeKey();
-  await file.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertOwner(owner);
+    assertCurrent?.();
     return { strategies: { ...(value.strategies ?? {}), [providerId]: strategy } };
   });
 }
 
-export async function deleteCreatedSubscriptionProvider(providerId: string): Promise<void> {
+export async function deleteCreatedSubscriptionProvider(providerId: string, assertCurrent?: () => void): Promise<void> {
   const owner = activeOwnerScopeKey();
   let restoreOrder: (() => boolean) | undefined;
-  await file.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertOwner(owner);
+    assertCurrent?.();
     if (!value.providers?.[providerId]) return {};
     restoreOrder = stageProviderOrderClear(providerId);
     const providers = { ...value.providers };
@@ -338,14 +381,76 @@ export async function deleteCreatedSubscriptionProvider(providerId: string): Pro
   });
 }
 
+function openAiOwnProvider(
+  providers: PlacementFile['providers'],
+  legacyAccounts: Readonly<Record<string, string>> | null,
+  accountId: string,
+): string | undefined | null {
+  const created = Object.entries(providers)
+    .find(([, entry]) => entry.kind === 'openai' && entry.account === accountId)?.[0];
+  if (created) return created;
+  if (accountId === 'default') return 'openai';
+  if (legacyAccounts === null) return null;
+  return Object.entries(legacyAccounts).find(([, account]) => account === accountId)?.[0];
+}
+
+function openAiPlacementsWithoutRemoved(
+  value: PlacementFile,
+  isRemoved: (providerId: string) => boolean,
+  legacyAccounts: Readonly<Record<string, string>> | null,
+): PlacementFile['accounts'] | null {
+  const { accounts, providers } = value;
+  const next = { ...accounts };
+  let changed = false;
+  for (const removed of new Set(Object.values(accounts).filter(isRemoved))) {
+    const entries = Object.entries(accounts)
+      .filter(([key, providerId]) => providerId === removed && key.startsWith('openai:'))
+      .map(([key]) => ({ key, own: openAiOwnProvider(providers, legacyAccounts, key.slice('openai:'.length)) }));
+    if (entries.some(({ own }) => own === null)) continue;
+    const targets = entries.filter((entry): entry is { key: string; own: string | undefined } =>
+      entry.own !== null && (!entry.own || !isRemoved(entry.own)));
+    const shared = targets.find(({ own }) => own)?.own ?? 'openai';
+    for (const { key, own } of targets) next[key] = own ?? shared;
+    changed ||= targets.length > 0;
+  }
+  return changed ? next : null;
+}
+
+export async function detachRemovedProviders(
+  isRemoved: (providerId: string) => boolean,
+  assertCurrent: () => void,
+): Promise<void> {
+  const owner = activeOwnerScopeKey();
+  await detachApiKeyMembersOfRemovedProviders(isRemoved, assertCurrent);
+  assertOwner(owner);
+  file.invalidateIfChanged();
+  if (file.isUnreadable()) return;
+  if (!openAiPlacementsWithoutRemoved(file.read(), isRemoved, readOpenAiLegacyAccountsIfReadable())) return;
+  await updateAtomically(({ value }) => {
+    assertOwner(owner);
+    assertCurrent();
+    const accounts = openAiPlacementsWithoutRemoved(value, isRemoved, readOpenAiLegacyAccountsIfReadable());
+    return accounts && { accounts };
+  });
+}
+
+export async function detachMissingProviders(connectionIds: ReadonlySet<string>, assertCurrent: () => void): Promise<void> {
+  await detachRemovedProviders((providerId) => {
+    if (isKind(providerId) || connectionIds.has(providerId)) return false;
+    const created = readCreatedSubscriptionProvidersIfReadable();
+    return created !== null && !Object.hasOwn(created, providerId);
+  }, assertCurrent);
+}
+
 export async function renameCreatedSubscriptionProvider(
   providerId: string,
   name: string,
-  options?: { onlyIfGenerated?: boolean; identities?: readonly (string | undefined)[] },
+  options?: { onlyIfGenerated?: boolean; identities?: readonly (string | undefined)[]; assertCurrent?: () => void },
 ): Promise<void> {
   const owner = activeOwnerScopeKey();
-  await file.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertOwner(owner);
+    options?.assertCurrent?.();
     const current = value.providers?.[providerId];
     if (!current) return {};
     const nextName = name.trim().slice(0, MAX_PROVIDER_NAME) || current.name;
@@ -405,7 +510,7 @@ export async function restoreAutoMergedLegacyCodexAccounts(
   assertCurrent();
   for (const providerId of [...unpause.values(), ...forget]) options.disable(providerId);
   if (restore.length) {
-    await file.updateAtomic(({ value }) => {
+    await updateAtomically(({ value }) => {
       assertCurrent();
       return {
         accounts: {

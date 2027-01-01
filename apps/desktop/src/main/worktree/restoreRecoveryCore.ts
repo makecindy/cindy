@@ -18,7 +18,7 @@ import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import type { WorktreeMeta } from './types';
 import { hasRecordedRecovery } from './recycleRecordCore';
-import { sameWorktreeFiles } from './recoveryArchiveIO';
+import { sameRestoredWorktreeFiles } from './recoveryArchiveIO';
 import type * as archive from './recoveryArchive';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
@@ -36,8 +36,9 @@ import {
   restoreWorktreeConflictState, worktreeContentMatches,
 } from './contentSnapshot';
 import {
-  LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE, verifyLosslessWorktreeCoverage,
+  LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE, presentLfsRecoveryFilesMatch, verifyLosslessWorktreeCoverage,
 } from './hibernateWorktreeCore';
+import { lfsRecoveryEnv, releaseLfsRecovery, restoreLfsFiles } from './restoreRecoveryLfsCore';
 import { restoreWorktreeHeadHistory } from './conflictSnapshot';
 import {
   configureWorktreeSparseProfile, requireWorktreeSparseProfile,
@@ -112,7 +113,9 @@ async function finishRestore(record: RecycleRecord, guardHeld: () => boolean): P
   delete record.multiboxRestore;
   await writeRecycleRecord(record);
   if (!guardHeld()) return false;
-  if (record.snapshot) await releaseSnapshotRef(record.meta.baseRepo, record.snapshot);
+  if (record.snapshot && await releaseSnapshotRef(record.meta.baseRepo, record.snapshot) && record.losslessVerify?.lfsTree) {
+    await releaseLfsRecovery(record.snapshot).catch(() => undefined);
+  }
   return true;
 }
 
@@ -120,7 +123,13 @@ function restorableRecord(record: RecycleRecord | null): record is RecycleRecord
   return hasRecordedRecovery(record) && record.phase !== 'restored' && record.phase !== 'pending';
 }
 
-function recordedFilesMatch(record: RecycleRecord, worktreePath: string): Promise<boolean> {
+async function recordedFilesMatch(record: RecycleRecord, worktreePath: string): Promise<boolean> {
+  if (record.losslessVerify?.lfsTree) {
+    return presentLfsRecoveryFilesMatch(
+      worktreePath, record.meta.baseRepo, record.losslessVerify.lfsTree, fs, restoreCheckoutUmask(record) !== undefined,
+      await lfsRecoveryEnv(record.meta.baseRepo, record.snapshot!, record.losslessVerify.lfsTree),
+    );
+  }
   return presentFilesMatchSnapshotTree(worktreePath, record.snapshot!.tree,
     record.multiboxRestore
       ? (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative)
@@ -210,12 +219,127 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   return true;
 }
 
-export type RecordedWorktreeRestoreResult = boolean | null | 'references-unverified';
+export type RecordedWorktreeRestoreResult = boolean | null | 'references-unverified' | 'in-use';
 
-async function checkRestoreReferences(meta: WorktreeMeta, sessionId: string) {
-  const paths = await loadLiveSessionPathKeys({ excludeSessionId: sessionId });
+async function checkRestoreReferences(meta: WorktreeMeta, sessionId: string): Promise<true | 'references-unverified' | 'in-use'> {
+  const paths = await loadLiveSessionPathKeys({
+    excludeSessionId: sessionId,
+    excludeOwnRuntimeLeases: true,
+    excludeNonOwningCurrentDbWorkingDirRefs: true,
+  });
   if (!hasLiveSessionReference(meta, paths)) return true;
-  return paths === null ? 'references-unverified' : false;
+  return paths === null ? 'references-unverified' : 'in-use';
+}
+
+async function isCleanRecordedSnapshot(record: RecycleRecord): Promise<boolean> {
+  if (!record.snapshot || record.snapshot.untracked !== true || record.archive || record.losslessVerify?.lfsTree || record.snapshot.conflictTree) {
+    return false;
+  }
+  try {
+    const { stdout } = await gitExec(['rev-parse', '--verify', `${record.snapshot.head}^{tree}`], record.meta.baseRepo);
+    const headTree = stdout.trim();
+    return headTree.length > 0 && record.snapshot.tree === headTree && record.snapshot.indexTree === headTree;
+  } catch {
+    return false;
+  }
+}
+
+async function isRecordedHeadReachableWithoutRecoveryRef(
+  baseRepo: string,
+  worktreePath: string,
+  recordedHead: string,
+): Promise<boolean> {
+  try {
+    await gitExec(['merge-base', '--is-ancestor', recordedHead, 'HEAD'], worktreePath);
+    return true;
+  } catch (error) {
+    if (!(error instanceof GitExecError) || error.exitCode !== 1) return false;
+  }
+  try {
+    const { stdout } = await gitExec(
+      ['for-each-ref', '--contains', recordedHead, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags'],
+      baseRepo,
+    );
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function assertWorktreeMetadataBacklink(worktreePath: string): Promise<void> {
+  const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-dir'], worktreePath);
+  const gitDir = stdout.trim();
+  if (!gitDir) throw new Error('missing worktree Git metadata');
+  const backlinkFile = path.join(gitDir, 'gitdir');
+  const backlinkStat = await fs.lstat(backlinkFile);
+  if (!backlinkStat.isFile() || backlinkStat.isSymbolicLink()) {
+    throw new Error('invalid worktree Git backlink');
+  }
+  const rawBacklink = (await fs.readFile(backlinkFile, 'utf8')).replace(/[\r\n]+$/, '');
+  if (!rawBacklink) throw new Error('missing worktree Git backlink');
+  const resolvedBacklink = path.resolve(gitDir, rawBacklink);
+  const targetStat = await fs.lstat(resolvedBacklink);
+  if (!targetStat.isFile() || targetStat.isSymbolicLink()) {
+    throw new Error('redirected worktree Git backlink');
+  }
+  if (
+    await physicalWorktreeKey(path.dirname(resolvedBacklink)) !== await physicalWorktreeKey(worktreePath)
+    || await physicalWorktreeKey(resolvedBacklink) !== await physicalWorktreeKey(path.join(worktreePath, '.git'))
+  ) {
+    throw new Error('worktree Git backlink mismatch');
+  }
+}
+
+async function tryAdoptManuallyRecreatedWorktree(
+  record: RecycleRecord,
+  sessionId: string,
+  worktreePath: string,
+  identity: string,
+  legacyGuardHeld: () => boolean,
+): Promise<RecordedWorktreeRestoreResult> {
+  if (!record.snapshot || record.archive || record.losslessVerify?.lfsTree) return false;
+  try {
+    await assertManagedResourcePath(record.meta, [worktreePath]);
+    await assertWorktreeGitIdentity(record.meta);
+    await assertWorktreeMetadataBacklink(worktreePath);
+  } catch {
+    return false;
+  }
+  const refCheck = await checkRestoreReferences(record.meta, sessionId);
+  if (refCheck !== true) return refCheck;
+  const exactMatch = await worktreeContentMatches(worktreePath, record.snapshot).catch(() => false);
+  if (!exactMatch) {
+    if (!(await isCleanRecordedSnapshot(record))) {
+      return false;
+    }
+    if (!(await isRecordedHeadReachableWithoutRecoveryRef(record.meta.baseRepo, worktreePath, record.snapshot.head))) {
+      return false;
+    }
+  }
+  const actualHeadRef = await readWorktreeHeadRef(worktreePath).catch(() => null);
+  try {
+    const currentStat = await fs.lstat(worktreePath, { bigint: true });
+    if (!currentStat.isDirectory() || currentStat.isSymbolicLink() || formatDirectoryIdentity(currentStat) !== identity) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  if (!legacyGuardHeld()) return false;
+  record.restoredGeneration ??= randomUUID();
+  await writeRecycleRecord(record);
+  if (!legacyGuardHeld()) return false;
+  await store.set(sessionId, {
+    ...record.meta,
+    sessionId,
+    ...(actualHeadRef ? { branch: actualHeadRef.slice('refs/heads/'.length) } : {}),
+    generation: record.restoredGeneration,
+    quarantinePath: undefined,
+  }, () => {
+    if (!legacyGuardHeld()) throw new Error('Worktree recovery lost write admission');
+  });
+  record.directoryIdentity = identity;
+  return finishRestore(record, legacyGuardHeld);
 }
 
 export async function restoreRecordedWorktreeWith(
@@ -234,17 +358,31 @@ export async function restoreRecordedWorktreeWith(
       .some((value) => typeof value !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value))
       || (record.snapshot.conflictTree !== undefined
         && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))) return false;
+    const lfsTree = record.losslessVerify?.lfsTree;
+    let recoveryEnv: Record<string, string> | undefined;
+    if (lfsTree) {
+      if (record.archive || record.multiboxRestore) return false;
+      try {
+        recoveryEnv = await lfsRecoveryEnv(record.meta.baseRepo, record.snapshot, lfsTree);
+      } catch { return false; }
+    }
     const headRef = record.snapshot.headRef;
     if (headRef != null && (typeof headRef !== 'string' || !headRef.startsWith('refs/heads/'))) return false;
     if (await physicalWorktreeKey(record.meta.path) !== await physicalWorktreeKey(worktreePath)) return false;
     const registered = store.get(sessionId);
     if (registered && worktreeGeneration(registered) === record.restoredGeneration) {
+      if (record.phase === 'removed') {
+        const stat = await fs.lstat(worktreePath, { bigint: true }).catch(() => null);
+        if (stat?.isDirectory() && !stat.isSymbolicLink()) {
+          record.directoryIdentity = formatDirectoryIdentity(stat);
+        }
+      }
       return finishRestore(record, legacyGuardHeld);
     }
     if (registered && worktreeGeneration(registered) !== record.generation) return false;
     for (const entry of store.getAll()) {
       if (await physicalWorktreeKey(entry.path) === await physicalWorktreeKey(worktreePath)
-        && worktreeGeneration(entry) !== record.generation) return false;
+        && worktreeGeneration(entry) !== record.generation) return 'in-use';
     }
     await assertManagedResourceLocation(record.meta, [worktreePath]);
     let identity: string | null = null;
@@ -261,6 +399,9 @@ export async function restoreRecordedWorktreeWith(
     if (identity !== null && !reservedRecoveryDirectory
       && !legacyIdentityMatched
       && (!record.directoryIdentity || !(await isSameDirectoryIdentity(record.directoryIdentity, identity, record.meta.baseRepo)))) {
+      if (record.phase === 'removed') {
+        return tryAdoptManuallyRecreatedWorktree(record, sessionId, worktreePath, identity, legacyGuardHeld);
+      }
       return false;
     }
     if (identity !== null && !reservedRecoveryDirectory && record.directoryIdentity && identity !== record.directoryIdentity) {
@@ -276,7 +417,7 @@ export async function restoreRecordedWorktreeWith(
       if (record.phase === 'snapshotted') {
         await assertWorktreeGitIdentity(record.meta);
         const sameContent = record.archive
-          ? sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
+          ? sameRestoredWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
           : await worktreeContentMatches(worktreePath, record.snapshot);
         if (!sameContent) return false;
         return finishRestore(record, legacyGuardHeld);
@@ -287,7 +428,7 @@ export async function restoreRecordedWorktreeWith(
       }
       await assertManagedResourcePath(record.meta, [worktreePath]);
       if (record.archive) {
-        if (!sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
+        if (!sameRestoredWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
       } else if (await gitMetadataUsable(worktreePath)
         && !(await recordedFilesMatch(record, worktreePath))) {
         return false;
@@ -317,7 +458,7 @@ export async function restoreRecordedWorktreeWith(
       record.phase = 'restoring';
       record.restoredGeneration ??= randomUUID();
       record.directoryIdentity = null;
-      if (!record.archive && !record.restoreCheckoutPath && !sparseProfile && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
+      if (!lfsTree && !record.archive && !record.restoreCheckoutPath && !sparseProfile && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
         record.multiboxRestore = true;
       }
       if (!legacyGuardHeld()) return false;
@@ -414,7 +555,9 @@ export async function restoreRecordedWorktreeWith(
     } else {
       if (!(await recordedFilesMatch(record, worktreePath))) return false;
       if (!legacyGuardHeld()) return false;
-      await checkoutMissingSnapshotFiles(
+      if (lfsTree) {
+        await restoreLfsFiles(worktreePath, lfsTree, recoveryEnv!, posixUmask, legacyGuardHeld);
+      } else await checkoutMissingSnapshotFiles(
         worktreePath, record.snapshot.tree, posixUmask,
         sparseProfile && !record.losslessVerify ? {
           baselines: [record.snapshot.head, record.snapshot.indexTree],
@@ -426,11 +569,12 @@ export async function restoreRecordedWorktreeWith(
         const verified = await verifyLosslessWorktreeCoverage(
           worktreePath,
           record.meta.baseRepo,
-          record.snapshot.tree,
+          lfsTree ?? record.snapshot.tree,
           record.snapshot.head.length,
           fs,
           {
             mode: 'restore',
+            recoveryEnv,
             checkPermissions: posixUmask !== undefined,
             ...(record.multiboxRestore
               ? { allowExtraFile: (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative) }

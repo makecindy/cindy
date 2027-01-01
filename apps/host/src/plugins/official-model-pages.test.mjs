@@ -41,7 +41,7 @@ async function host(t, upstream, intercept, clientVersion = version) {
   const pages = createHostOfficialModelPages({ request, endpoint, version, ownerKey: () => 'fixture-1' });
   const bindings = pluginMarketIpcBindings({ pluginMarket: { pages, owner: () => owner, isBoundaryPending: () => false } });
   const instance = randomUUID();
-  const ipcRoute = createHostIpcRoute({ entries, bindings, instanceId: instance, readOwnerStamp: () => owner });
+  const ipcRoute = createHostIpcRoute({ entries, bindings, instanceId: instance, readOwnerStamp: () => owner, assertWritable: assert.fail });
   const server = createHostServer({ instanceId: instance, token: 'local-fixture', ipcRoute, officialModelPages: pages,
     events: { replay: () => ({ events: [] }), subscribe: () => () => {} } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -257,7 +257,7 @@ if (process.env.CINDY_MODEL_RESTART_FIXTURE) {
   const originalFiles = await inventory();
   for (let restart = 0; restart < 2; restart++) {
     const { stdout } = await promisify(execFile)(process.execPath, [
-      ...process.execArgv.filter(arg => !arg.startsWith('--test')), '--test', '--test-name-pattern=cold picker child', import.meta.filename,
+      ...process.execArgv.filter(arg => !arg.startsWith('--test')), '--test', '--test-reporter=tap', '--test-name-pattern=cold picker child', import.meta.filename,
     ], { env: { ...process.env, CINDY_MODEL_RESTART_FIXTURE: profile, NODE_TEST_CONTEXT: undefined } });
     assert.match(stdout, /# pass 1/);
   }

@@ -1,19 +1,24 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { app } from 'electron';
+
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { importExecution, importRuntime } from './sessionImportOwnership.js';
 
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
-import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
 import { createLogger } from '../logger.js';
-import { defaultClassifyEnv, groupFor, hiddenCategoryFor, type ClassifyEnv } from './classify.js';
-import { scanCandidateDirectories } from './scanCandidateDirectories.js';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isManagedDialogueRootPath, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
+import { scanDeadline, waitUntil } from './directoryProbe.js';
+import { peerEditionUserDataDirs } from './peerEditions.js';
+import { directoryKey, scanCandidateDirectories } from './scanCandidateDirectories.js';
 import { SOURCE_ADAPTERS } from './sources/index.js';
 import { isTimestampTitle } from './sources/common.js';
 import type { ImportCandidate, ImportScanResult, ImportSourceId, SourceSession } from './types.js';
 
 const log = createLogger('session-import-scan');
 const CACHE_TTL_MS = 30_000;
+const RESCAN_REPLY_MS = 25_000;
 const HISTORY_SLICE_ROWS = 100_000;
 const GENERIC_NATIVE_TITLES = new Set(['Claude Code', 'Codex', 'Codex Session', 'Pi']);
 
@@ -54,10 +59,9 @@ export function sdkKeysFor(agentKind: string | null | undefined, sdkSessionId: s
     }
     return out;
   }
-  if (agentKind === 'acp') {
-    return [`antigravity:${id}`, `deepseek:${id}`];
-  }
-  return [`claude:${id}`, `codex:${id.toLowerCase()}`, `antigravity:${id}`];
+  const pluginEngineKeys = SOURCE_ADAPTERS.filter(adapter => adapter.preferredPluginEngine).map(adapter => candidateKey(adapter.id, id));
+  if (agentKind === 'acp') return pluginEngineKeys;
+  return [`claude:${id}`, `codex:${id.toLowerCase()}`, ...pluginEngineKeys];
 }
 
 interface ScanSnapshot {
@@ -66,17 +70,22 @@ interface ScanSnapshot {
   result: ImportScanResult;
   sessions: Map<string, SourceSession>;
   imported: Set<string>;
+  listedAt: number;
+  generation: number;
+  decodedProjects: Map<string, string>;
 }
 
 let cached: ScanSnapshot | null = null;
-let inFlight: { scope: string; promise: Promise<ScanSnapshot> } | null = null;
+let cacheGeneration = 0;
+let inFlight: { scope: string; force: boolean; recheckOf?: ScanSnapshot; promise: Promise<ScanSnapshot> } | null = null;
 
 export function invalidateImportScan(): void {
   cached = null;
+  cacheGeneration += 1;
 }
 
 function scope(): string {
-  return getCurrentDbClientUserId() ?? '__no-user__';
+  return JSON.stringify([activeOwnerScopeKey(), getCurrentDbClientUserId(), getCurrentDbClientSnapshot()?.clientEpoch]);
 }
 
 export async function readExistingKeysFromDb(
@@ -89,6 +98,7 @@ export async function readExistingKeysFromDb(
   const importRecords = await db.query<{ sessionId: string; source: string; sourceSessionId: string; status: string }>(`
     SELECT i.session_id AS sessionId, i.source, i.source_session_id AS sourceSessionId, s.status AS status
     FROM session_imports i JOIN sessions s ON s.id = i.session_id
+    WHERE i.source != 'shared'
   `);
   const importedSessionIds = new Set<string>();
   for (const r of importRecords) {
@@ -175,22 +185,12 @@ export async function readExistingKeysFromDb(
 }
 
 async function readExistingKeys(scopeKey: string): Promise<ExistingKeyIndex> {
-  const db = getDbClient();
+  const db = importExecution.getStore()?.client ?? getDbClient();
   const dbEpoch = getCurrentDbClientSnapshot()?.clientEpoch ?? null;
   if (!historicalSdkCache || historicalSdkCache.scopeKey !== scopeKey || historicalSdkCache.dbEpoch !== dbEpoch) {
     historicalSdkCache = { scopeKey, dbEpoch, lastRowid: 0, bySession: new Map() };
   }
   return readExistingKeysFromDb(db, historicalSdkCache);
-}
-
-function classifyEnv(): ClassifyEnv {
-  let appData: string | null = null;
-  try {
-    appData = app.getPath('appData');
-  } catch {
-    appData = null;
-  }
-  return defaultClassifyEnv({ appDataDir: appData, dialogueRoots: dialogueWorkspaceRoots() });
 }
 
 export function mergeScannedSessions(params: {
@@ -211,16 +211,29 @@ export function mergeScannedSessions(params: {
   const sourceErrors: ImportScanResult['sourceErrors'] = [];
   const wrappers: SourceSession[] = [];
 
-  const registerCandidate = (s: SourceSession, key: string) => {
+  const classifySession = (scanned: SourceSession) => {
+    const normalizedCwd = normalizeWorkingDirForStorage(scanned.cwd);
+    const peerDialogue = !!normalizedCwd && isPeerEditionDialoguePath(normalizedCwd, env);
+    const cindyDialogue = peerDialogue
+      || (!!normalizedCwd && isOwnEditionDialoguePath(normalizedCwd, env))
+      || (!!normalizedCwd && isManagedDialogueRootPath(normalizedCwd, env));
+    const group = groupFor(normalizedCwd, scanned.dialogue === true || cindyDialogue, env);
+    const session = group.dialogue && scanned.dialogue !== true ? { ...scanned, dialogue: true } : scanned;
+    return { session, peerDialogue, group };
+  };
+
+  const registerCandidate = (scanned: SourceSession, key: string) => {
+    const { session: s, peerDialogue, group } = classifySession(scanned);
     sessions.set(key, s);
     if (imported.has(key)) {
       hiddenCounts.imported += 1;
       return;
     }
     const isDeletedCindyNative = existing.nativeDeleted.has(key);
-    const hidden = s.ranByCindy || isDeletedCindyNative ? 'cindy' : hiddenCategoryFor(s.cwd, env);
+    const sharedClaudeDialogue = s.source === 'claude' && peerDialogue;
+    const ranByThisEdition = s.ranByCindy === true && s.peerEdition !== true && !sharedClaudeDialogue;
+    const hidden = ranByThisEdition || isDeletedCindyNative ? 'cindy' : hiddenCategoryFor(s.cwd, env);
     if (hidden) hiddenCounts[hidden] += 1;
-    const group = groupFor(s.cwd, s.dialogue === true, env);
     const candidate: ImportCandidate = {
       key,
       source: s.source,
@@ -231,7 +244,7 @@ export function mergeScannedSessions(params: {
       updatedAt: s.updatedAt,
       archived: s.archived,
       sizeBytes: s.sizeBytes,
-      missingDir: false,
+      missingDir: s.cwd && !group.dialogue ? null : false,
       hidden,
       unsupportedVersion: s.unsupportedVersion ?? null,
     };
@@ -267,7 +280,7 @@ export function mergeScannedSessions(params: {
     const key = candidateKey(s.source, s.sourceSessionId);
     const nativeKey = s.underlyingNativeKey!;
     if (imported.has(key) || imported.has(nativeKey)) {
-      sessions.set(key, s);
+      sessions.set(key, classifySession(s).session);
       imported.add(key);
       hiddenCounts.imported += 1;
       continue;
@@ -306,12 +319,25 @@ export function mergeScannedSessions(params: {
   return { result, sessions, imported };
 }
 
-async function runScan(scopeKey: string): Promise<ScanSnapshot> {
+function scanEnvironment() {
+  const paths = importRuntime().scanPaths();
+  const peerDirs = peerEditionUserDataDirs(paths.userData);
+  const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues, peerEditionDirs: peerDirs, ownEditionDir: paths.userData });
+  return { paths, peerDirs, env };
+}
+
+async function runScan(scopeKey: string, force: boolean, deadline: number, previous?: ScanSnapshot): Promise<ScanSnapshot> {
   const startedAt = Date.now();
-  const env = classifyEnv();
-  const ctx = { homeDir: os.homedir(), cindyUserDataDir: safeUserData() };
+  const listedAt = performance.now();
+  const generation = cacheGeneration;
+  const decodedProjects = new Map(previous?.decodedProjects);
+  const { paths, peerDirs, env } = scanEnvironment();
+  const ctx = {
+    homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData, peerEditionUserDataDirs: peerDirs,
+    probeDeadline: deadline, decodedProjects,
+  };
   const [settled, existing] = await Promise.all([
-    Promise.all(SOURCE_ADAPTERS.map(async (adapter) => {
+    Promise.all((importExecution.getStore()?.sources ?? (paths.readsHostHistory === false ? [] : SOURCE_ADAPTERS)).map(async (adapter) => {
       try {
         return { adapter, result: await adapter.list(ctx), error: null as string | null };
       } catch (err) {
@@ -321,40 +347,67 @@ async function runScan(scopeKey: string): Promise<ScanSnapshot> {
     readExistingKeys(scopeKey),
   ]);
   const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env });
-  await scanCandidateDirectories(result.candidates, env);
+  const checked = new Map<string, ImportCandidate>();
+  for (const candidate of previous?.result.candidates ?? []) {
+    if (candidate.cwd && !candidate.dialogue) checked.set(directoryKey(candidate.cwd, env), candidate);
+  }
+  for (const candidate of result.candidates) {
+    const before = candidate.cwd && !candidate.dialogue ? checked.get(directoryKey(candidate.cwd, env)) : undefined;
+    if (!before) continue;
+    const { missingDir, groupKey, groupName, groupPath } = before;
+    Object.assign(candidate, { missingDir, groupKey, groupName, groupPath });
+  }
+  await scanCandidateDirectories(result.candidates, env, force, deadline);
   log.info('session import scan complete', {
     ms: Date.now() - startedAt,
     candidates: result.candidates.length,
     hidden: result.hiddenCounts,
     errors: result.sourceErrors.map((e) => e.id),
   });
-  return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported };
+  return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported, listedAt, generation, decodedProjects };
 }
 
-function safeUserData(): string | null {
-  try {
-    return app.getPath('userData');
-  } catch {
-    return null;
-  }
-}
-
-async function snapshot(force: boolean): Promise<ScanSnapshot> {
-  const s = scope();
-  if (!force && cached && cached.scope === s && cached.expiresAt > Date.now()) return cached;
-  if (inFlight && inFlight.scope === s) return inFlight.promise;
-  const promise = runScan(s).then((snap) => {
-    if (scope() === s) cached = snap;
+function publish(s: string, force: boolean, work: Promise<ScanSnapshot>, recheckOf?: ScanSnapshot): Promise<ScanSnapshot> {
+  const promise = work.then((snap) => {
+    if (scope() !== s) throw Error('account changed during import scan');
+    importExecution.getStore()?.preSend();
+    if (snap.generation === cacheGeneration) cached = snap;
     return snap;
   }).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
   });
-  inFlight = { scope: s, promise };
+  inFlight = { scope: s, force, recheckOf, promise };
   return promise;
 }
 
+async function recheckDirectories(snap: ScanSnapshot, deadline: number): Promise<ScanSnapshot> {
+  const candidates = snap.result.candidates.map(candidate => ({ ...candidate }));
+  await scanCandidateDirectories(candidates, scanEnvironment().env, true, deadline);
+  return { ...snap, expiresAt: Date.now() + CACHE_TTL_MS, result: { ...snap.result, candidates } };
+}
+
+async function snapshot(force: boolean, deadline: number, previous?: ScanSnapshot): Promise<ScanSnapshot> {
+  const s = scope();
+  importExecution.getStore()?.preSend();
+  if (!force && cached && cached.scope === s && cached.expiresAt > Date.now()) return cached;
+  if (inFlight?.scope !== s) return publish(s, force, runScan(s, force, deadline, previous));
+  const active = inFlight;
+  const joined = await active.promise;
+  if (s !== scope()) throw Error('account changed during import scan');
+  importExecution.getStore()?.preSend();
+  if (performance.now() >= deadline) return joined;
+  if (previous && joined.listedAt <= previous.listedAt) return snapshot(force, deadline, joined);
+  if (!force || active.force || joined.result.candidates.every(c => c.missingDir !== null)) return joined;
+  if (inFlight?.scope === s) return inFlight.recheckOf === joined ? inFlight.promise : joined;
+  return publish(s, true, recheckDirectories(joined, deadline), joined);
+}
+
 export async function scanImportSources(force = false): Promise<ImportScanResult> {
-  return (await snapshot(force)).result;
+  const owner = scope();
+  const snap = await snapshot(force, scanDeadline());
+  if (scope() !== owner) throw Error('account changed during import scan');
+  importExecution.getStore()?.preSend();
+  return snap.result;
 }
 
 export async function resolveSourceSessions(
@@ -363,12 +416,19 @@ export async function resolveSourceSessions(
 ): Promise<Map<string, SourceSession>> {
   const usable = (snap: ScanSnapshot, k: string) =>
     snap.sessions.has(k) && (options.includeImported === true || !snap.imported.has(k));
-  let snap = await snapshot(false);
-  if (keys.some((k) => !usable(snap, k))) snap = await snapshot(true);
+  const replyBy = performance.now() + RESCAN_REPLY_MS;
+  const deadline = scanDeadline();
+  const first = await snapshot(false, deadline);
+  let latest = first;
+  if (performance.now() < deadline && keys.some((k) => !usable(first, k))) {
+    const rescan = snapshot(true, deadline, first);
+    latest = await waitUntil(importExecution.getStore()?.track(rescan) ?? rescan, replyBy) ?? first;
+  }
   const out = new Map<string, SourceSession>();
   for (const k of keys) {
-    const s = snap.sessions.get(k);
-    if (s && usable(snap, k)) out.set(k, s);
+    const session = latest.sessions.get(k) ?? first.sessions.get(k);
+    const imported = latest.imported.has(k) || latest.imported.has(session?.underlyingNativeKey ?? k);
+    if (session && (options.includeImported === true || !imported)) out.set(k, session);
   }
   return out;
 }

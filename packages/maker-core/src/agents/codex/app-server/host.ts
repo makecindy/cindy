@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { Logger } from '../../../interfaces/logger.js';
-import type { CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
+import type { CodexCommandGateBinding, CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
 import { AppServerClient, AppServerResponseError, type OversizedNotification, type RequestProgressDeadline } from './client.js';
 import { CODEX_EXTERNAL_AUTH_REFRESH, CodexExternalAuthSession, assertCodexEphemeralAuth, type CodexExternalAuth } from './external-auth.js';
 import type { CodexResponseTiming } from './response-timing.js';
@@ -88,6 +88,8 @@ const NOTIFICATIONS_TO_OPT_OUT = [
 ];
 
 const DEFAULT_THREAD_UNSUBSCRIBE_TIMEOUT_MS = 5_000;
+const DEFAULT_MAX_BUFFERED_NOTIFICATIONS_PER_THREAD = 512;
+const DEFAULT_MAX_BUFFERED_THREADS = 128;
 
 const TURN_STATUSES: ReadonlySet<string> = new Set<TurnStatus>(['completed', 'interrupted', 'failed', 'inProgress']);
 
@@ -186,6 +188,8 @@ export interface AppServerHostOptions {
   logger: Logger;
   clientInfo: ClientInfo;
   notificationBufferTtlMs?: number;
+  maxBufferedNotificationsPerThread?: number;
+  maxBufferedThreads?: number;
   threadUnsubscribeTimeoutMs?: number;
   onAuthInvalidated?: (
     reason: string,
@@ -229,6 +233,8 @@ export interface AppServerHostOptions {
   codexOpenAiWebSocketsEnabled?: boolean;
   codexSubagentRoutingProfile?: CodexSubagentRoutingProfile;
   onRetired?: () => void | Promise<void>;
+  onProcessExitConfirmed?: () => void;
+  commandGate?: Pick<CodexCommandGateBinding, 'commandStarted' | 'commandEnded'>;
 }
 
 interface BufferedNotification {
@@ -259,6 +265,8 @@ export class AppServerHost {
   private readonly connectionId = randomUUID();
   private readonly logger: Logger;
   private readonly bufferTtlMs: number;
+  private readonly maxBufferedNotificationsPerThread: number;
+  private readonly maxBufferedThreads: number;
   private readonly threadUnsubscribeTimeoutMs: number;
 
   private client: AppServerClient | null = null;
@@ -279,7 +287,9 @@ export class AppServerHost {
   >();
   private readonly threadHandlerWaiters = new Map<string, Set<() => void>>();
   private readonly mcpToolAvailability = new Map<string, Promise<boolean>>();
+  private readonly mcpToolProbes = new Set<AbortController>();
   private readonly buffered = new Map<string, BufferedNotification[]>();
+  private readonly bufferedTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private replayingDescendantLineage = false;
   private readonly lastAccountRateLimits = new Map<string, AccountRateLimitsUpdatedNotification['params']>();
   private lastIdlessAccountRateLimits: AccountRateLimitsUpdatedNotification['params'] | null = null;
@@ -289,6 +299,7 @@ export class AppServerHost {
   private shutdownPromise: Promise<void> | null = null;
   private retired = false;
   private retirementPromise: Promise<void> | null = null;
+  private inFlightRequests = 0;
 
   constructor(private readonly opts: AppServerHostOptions) {
     this.externalAuth = opts.externalAuth ? new CodexExternalAuthSession(opts.externalAuth) : undefined;
@@ -297,6 +308,14 @@ export class AppServerHost {
     }
     this.logger = opts.logger.child('codex-app-server-host');
     this.bufferTtlMs = opts.notificationBufferTtlMs ?? 5_000;
+    this.maxBufferedNotificationsPerThread = Math.max(
+      1,
+      opts.maxBufferedNotificationsPerThread ?? DEFAULT_MAX_BUFFERED_NOTIFICATIONS_PER_THREAD,
+    );
+    this.maxBufferedThreads = Math.max(
+      1,
+      opts.maxBufferedThreads ?? DEFAULT_MAX_BUFFERED_THREADS,
+    );
     this.threadUnsubscribeTimeoutMs =
       opts.threadUnsubscribeTimeoutMs ?? DEFAULT_THREAD_UNSUBSCRIBE_TIMEOUT_MS;
   }
@@ -328,15 +347,28 @@ export class AppServerHost {
     toolName: string,
     opts: { timeoutMs?: number; pollIntervalMs?: number } = {},
   ): Promise<boolean> {
+    if (this.shuttingDown || this.retired) return Promise.resolve(false);
     const key = `${serverName}\0${toolName}`;
     const cached = this.mcpToolAvailability.get(key);
     if (cached) return cached;
-    const probe = this.probeMcpTool(
-      serverName,
-      toolName,
-      opts.timeoutMs ?? this.opts.codexBrowserUseStartupTimeoutMs ?? 10_000,
-      opts.pollIntervalMs ?? 100,
-    );
+    const controller = new AbortController();
+    this.mcpToolProbes.add(controller);
+    const { signal } = controller;
+    const probe = new Promise<boolean>((resolve) => {
+      const cancel = () => resolve(false);
+      signal.addEventListener('abort', cancel, { once: true });
+      void Promise.resolve().then(() => this.probeMcpTool(
+        serverName,
+        toolName,
+        opts.timeoutMs ?? this.opts.codexBrowserUseStartupTimeoutMs ?? 10_000,
+        opts.pollIntervalMs ?? 100,
+        signal,
+      )).then((available) => {
+        signal.removeEventListener('abort', cancel);
+        this.mcpToolProbes.delete(controller);
+        resolve(!signal.aborted && available);
+      });
+    });
     this.mcpToolAvailability.set(key, probe);
     void probe.then((available) => {
       if (!available && this.mcpToolAvailability.get(key) === probe) {
@@ -351,31 +383,44 @@ export class AppServerHost {
     toolName: string,
     timeoutMs: number,
     pollIntervalMs: number,
+    signal: AbortSignal,
   ): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     try {
-      while (!this.shuttingDown && Date.now() < deadline) {
+      while (!signal.aborted && Date.now() < deadline) {
+        const seen = new Set<string>();
         let cursor: string | null = null;
-        do {
+        for (;;) {
           const remaining = deadline - Date.now();
           if (remaining <= 0) return false;
           const response: CodexMcpServerStatusListResponse =
             await this.request<CodexMcpServerStatusListResponse>(
               Method.McpServerStatusList,
               { cursor, limit: 100, detail: 'toolsAndAuthOnly', threadId: null },
-              { timeoutMs: remaining },
+              { timeoutMs: remaining, beforeDispatch: () => signal.throwIfAborted() },
             );
+          if (signal.aborted) return false;
           const server = response.data.find((entry) => entry.name === serverName);
-          if (server && Object.hasOwn(server.tools, toolName)) return true;
-          cursor = response.nextCursor;
-        } while (cursor !== null);
+          if (server?.tools && Object.hasOwn(server.tools, toolName)) return true;
+          const next = response.nextCursor;
+          if (typeof next !== 'string' || next.length === 0 || seen.has(next)) break;
+          seen.add(next);
+          cursor = next;
+        }
         const remaining = deadline - Date.now();
         if (remaining <= 0) return false;
         await new Promise<void>((resolve) => {
-          setTimeout(resolve, Math.min(pollIntervalMs, remaining));
+          const wake = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, Math.min(pollIntervalMs, remaining));
+          signal.addEventListener('abort', wake, { once: true });
         });
       }
     } catch (error) {
+      if (signal.aborted) return false;
       this.logger.warn('MCP tool readiness probe failed', {
         serverName,
         toolName,
@@ -537,6 +582,14 @@ export class AppServerHost {
     }
   }
 
+  private reportCommandProgress(method: string, params: unknown): void {
+    if (!this.opts.commandGate || (method !== 'item/started' && method !== 'item/completed')) return;
+    const item = (params as { item?: { type?: unknown; id?: unknown } } | null)?.item;
+    if (item?.type !== 'commandExecution' || typeof item.id !== 'string') return;
+    if (method === 'item/started') this.opts.commandGate.commandStarted(item.id);
+    else this.opts.commandGate.commandEnded(item.id);
+  }
+
   private async bootstrap(
     capabilities?: InitializeCapabilities,
     nativeAttempt = 0,
@@ -550,6 +603,11 @@ export class AppServerHost {
       logger: this.opts.logger,
       onTransportError: (err) => {
         if (!client.nativeSqliteInitializationFailed()) this.handleTransportError(err);
+      },
+      onExitConfirmed: () => {
+        if (this.client === client && this.retired) {
+          this.opts.onProcessExitConfirmed?.();
+        }
       },
       onResponseTiming: (timing) => {
         if (this.client === client) this.routeNotification(RESPONSE_TIMING_METHOD, timing);
@@ -583,6 +641,7 @@ export class AppServerHost {
     for (const method of SUBSCRIBED_METHODS) {
       client.onNotification(method, (params) => {
         if (extractThreadId(method, params)) this.writerCandidates.add(client);
+        this.reportCommandProgress(method, params);
         this.routeNotification(method, params);
       });
     }
@@ -802,6 +861,19 @@ export class AppServerHost {
   }
 
   async request<R = unknown>(
+    method: string,
+    params?: unknown,
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+  ): Promise<R> {
+    this.inFlightRequests += 1;
+    try {
+      return await this.executeRequest<R>(method, params, opts);
+    } finally {
+      this.inFlightRequests -= 1;
+    }
+  }
+
+  private async executeRequest<R = unknown>(
     method: string,
     params?: unknown,
     opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
@@ -1090,6 +1162,8 @@ export class AppServerHost {
       this.shutdownPromise = shutdownPromise;
       this.startPromise = null;
       this.mcpToolAvailability.clear();
+      for (const probe of this.mcpToolProbes) probe.abort();
+      this.mcpToolProbes.clear();
       this.subscribers.clear();
       for (const current of this.threadResumeOwners.values()) {
         for (let claim: ThreadResumeClaim | undefined = current; claim; claim = claim.previous) {
@@ -1103,7 +1177,7 @@ export class AppServerHost {
       this.threadResumeOwners.clear();
       this.lineageRoots.clear();
       this.pendingLineage.clear();
-      this.buffered.clear();
+      this.clearAllBufferedNotifications();
       for (const threadId of this.threadHandlerWaiters.keys()) {
         this.notifyThreadHandlerWaiters(threadId);
       }
@@ -1209,9 +1283,8 @@ export class AppServerHost {
     this.lineageRoots.set(threadId, threadId);
     this.notifyThreadHandlerWaiters(threadId);
 
-    const buf = this.buffered.get(threadId);
+    const buf = this.clearBufferedThread(threadId);
     if (buf) {
-      this.buffered.delete(threadId);
       for (const item of buf) {
         this.dispatchToHandlers(handlers, item.method, item.params);
       }
@@ -1245,7 +1318,7 @@ export class AppServerHost {
           }
           this.subscribers.delete(threadId);
           this.deleteLineageForRoot(threadId);
-          this.buffered.delete(threadId);
+          this.clearBufferedThread(threadId);
           localReleased = true;
         } else if (this.subscribers.has(threadId)) {
           serverReleased = true;
@@ -1405,7 +1478,7 @@ export class AppServerHost {
     const pending = this.pendingLineage.get(childThreadId);
     if (!pending || (parentThreadId && pending.parentThreadId !== parentThreadId)) return;
     this.pendingLineage.delete(childThreadId);
-    this.buffered.delete(childThreadId);
+    this.clearBufferedThread(childThreadId);
     this.notifyThreadHandlerWaiters(childThreadId);
   }
 
@@ -1425,7 +1498,7 @@ export class AppServerHost {
     const established = this.establishDescendantLineage(childThreadId, parentThreadId);
     if (!established) {
       if (pending?.parentThreadId === parentThreadId) {
-        this.buffered.delete(childThreadId);
+        this.clearBufferedThread(childThreadId);
         this.notifyThreadHandlerWaiters(childThreadId);
       }
       return;
@@ -1509,9 +1582,8 @@ export class AppServerHost {
     rootThreadId: string,
     handlers: ThreadEventHandlers,
   ): void {
-    const buffered = this.buffered.get(childThreadId);
+    const buffered = this.clearBufferedThread(childThreadId);
     if (!buffered) return;
-    this.buffered.delete(childThreadId);
     if (!handlers.descendantNotification) return;
     for (const item of buffered) {
       if (item.method === 'thread/started') continue;
@@ -1582,7 +1654,7 @@ export class AppServerHost {
     for (const [threadId, pending] of this.pendingLineage) {
       if (pending.rootThreadId === rootThreadId) {
         this.pendingLineage.delete(threadId);
-        this.buffered.delete(threadId);
+        this.clearBufferedThread(threadId);
         this.notifyThreadHandlerWaiters(threadId);
       }
     }
@@ -1628,26 +1700,84 @@ export class AppServerHost {
     }
   }
 
-  private bufferNotification(threadId: string, method: string, params: unknown): void {
-    const arr = this.buffered.get(threadId) ?? [];
-    arr.push({ method, params, ts: Date.now() });
-    this.buffered.set(threadId, arr);
-    setTimeout(() => {
-      const cur = this.buffered.get(threadId);
-      if (!cur) return;
-      if (this.pendingLineage.has(threadId)) return;
-      const cutoff = Date.now() - this.bufferTtlMs;
-      const remaining = cur.filter((x) => x.ts > cutoff);
-      if (remaining.length === 0) {
-        this.buffered.delete(threadId);
-      } else {
-        this.buffered.set(threadId, remaining);
+  private clearBufferedThread(threadId: string): BufferedNotification[] | undefined {
+    const timer = this.bufferedTimers.get(threadId);
+    if (timer) {
+      clearTimeout(timer);
+      this.bufferedTimers.delete(threadId);
+    }
+    const existing = this.buffered.get(threadId);
+    this.buffered.delete(threadId);
+    return existing;
+  }
+
+  private clearAllBufferedNotifications(): void {
+    for (const timer of this.bufferedTimers.values()) clearTimeout(timer);
+    this.bufferedTimers.clear();
+    this.buffered.clear();
+  }
+
+  private evictOldestBufferedThreadIfNeeded(incomingThreadId: string): void {
+    if (this.buffered.has(incomingThreadId) || this.buffered.size < this.maxBufferedThreads) return;
+    let victim: string | undefined;
+    for (const candidate of this.buffered.keys()) {
+      if (!this.pendingLineage.has(candidate)) {
+        victim = candidate;
+        break;
       }
-    }, this.bufferTtlMs).unref?.();
+      if (victim === undefined) victim = candidate;
+    }
+    if (victim !== undefined) this.clearBufferedThread(victim);
+  }
+
+  private scheduleBufferedExpiry(threadId: string, minDelayMs = 0): void {
+    if (this.bufferedTimers.has(threadId)) return;
+    const items = this.buffered.get(threadId);
+    if (!items || items.length === 0) return;
+    const delay = Math.max(minDelayMs, items[0].ts + this.bufferTtlMs - Date.now());
+    const timer = setTimeout(() => {
+      this.bufferedTimers.delete(threadId);
+      const cur = this.buffered.get(threadId);
+      if (!cur || cur.length === 0) {
+        this.buffered.delete(threadId);
+        return;
+      }
+      if (this.pendingLineage.has(threadId)) {
+        this.scheduleBufferedExpiry(threadId, Math.max(1, this.bufferTtlMs));
+        return;
+      }
+      const cutoff = Date.now() - this.bufferTtlMs;
+      let firstFresh = 0;
+      while (firstFresh < cur.length && cur[firstFresh].ts <= cutoff) firstFresh++;
+      if (firstFresh >= cur.length) {
+        this.buffered.delete(threadId);
+        return;
+      }
+      if (firstFresh > 0) {
+        this.buffered.set(threadId, cur.slice(firstFresh));
+      }
+      this.scheduleBufferedExpiry(threadId, 1);
+    }, delay);
+    timer.unref?.();
+    this.bufferedTimers.set(threadId, timer);
+  }
+
+  private bufferNotification(threadId: string, method: string, params: unknown): void {
+    this.evictOldestBufferedThreadIfNeeded(threadId);
+    const arr = this.buffered.get(threadId) ?? [];
+    if (arr.length >= this.maxBufferedNotificationsPerThread) {
+      const dropIndex = arr.findIndex((item) => item.method !== 'thread/started');
+      arr.splice(dropIndex >= 0 ? dropIndex : 0, 1);
+    }
+    arr.push({ method, params, ts: Date.now() });
+    this.buffered.delete(threadId);
+    this.buffered.set(threadId, arr);
+    this.scheduleBufferedExpiry(threadId);
   }
 
   private handleOversizedNotification(notification: OversizedNotification): boolean {
     const { method, threadId, turnId, itemId, itemType, itemStatus, turn } = notification;
+    this.reportCommandProgress(method, { item: { type: itemType, id: itemId } });
     switch (method) {
       case 'turn/completed': {
         const status = turn?.status;
@@ -1700,6 +1830,10 @@ export class AppServerHost {
 
   get activeSubscriptions(): number {
     return this.subscribers.size;
+  }
+
+  get activeRequests(): number {
+    return this.inFlightRequests;
   }
 
   hasThreadSubscription(threadId: string): boolean {

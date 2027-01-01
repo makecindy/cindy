@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   decodeWechatSilkToWav: vi.fn(),
   ingestMedia: vi.fn(),
   resolveSafe: vi.fn(),
+  drizzle: { kind: 'ledger-db' },
 }));
 
 vi.mock('../silkDecoder', () => ({
@@ -18,6 +19,14 @@ vi.mock('../../../cindy-media/blobStore.desktop', () => ({
 
 vi.mock('../../../cindy-media/ingest', () => ({
   ingestMedia: mocks.ingestMedia,
+}));
+
+vi.mock('../../ownerScopedStorage', () => ({
+  ownerScopedImUserDataPath: (...parts: string[]) => `/tmp/cindy-wechat/${parts.join('/')}`,
+}));
+
+vi.mock('../../../localDb/client/current.js', () => ({
+  getDbClient: () => ({ drizzle: mocks.drizzle }),
 }));
 
 import { __testing, stageWechatTaskMedia } from '../mediaStaging';
@@ -95,16 +104,54 @@ describe('WeChat media staging validation', () => {
       }),
     );
 
-    expect(mocks.ingestMedia).toHaveBeenCalledWith({
-      buffer: expect.any(Uint8Array),
-      mimeType: 'image/png',
-      isCache: false,
-      refs: [],
-    });
+    expect(mocks.ingestMedia).toHaveBeenCalledWith(
+      {
+        buffer: expect.any(Uint8Array),
+        mimeType: 'image/png',
+        isCache: false,
+        refs: [],
+      },
+      mocks.drizzle,
+    );
     expect(mocks.ingestMedia.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.resolveSafe.mock.invocationCallOrder[0]!,
     );
     expect(result.mediaRefs).toHaveLength(1);
+  });
+
+  it('passes the active ledger database to guarded media ingestion', async () => {
+    const hash = 'b'.repeat(64);
+    mocks.ingestMedia.mockImplementationOnce(async (params, db) => {
+      if (params.assertStillValid && !db) {
+        throw new Error('cindy-media: guarded ingest requires an explicit database');
+      }
+      return {
+        hash,
+        ext: '.jpg',
+        mimeType: 'image/jpeg',
+        bytes: 3,
+        url: `cindy-media://blobs/${hash}.jpg`,
+        deduplicated: false,
+        refIds: [],
+      };
+    });
+    mocks.resolveSafe.mockReturnValueOnce({ absPath: '/tmp/wechat-image.jpg' });
+    const assertCurrent = vi.fn();
+
+    const result = await stageWechatTaskMedia(
+      stageArgs({
+        media: [{ kind: 'image' }],
+        downloadMedia: vi.fn().mockResolvedValue(Buffer.from([0xff, 0xd8, 0xff])),
+        assertCurrent,
+      }),
+    );
+
+    expect(mocks.ingestMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ assertStillValid: assertCurrent, mimeType: 'image/jpeg' }),
+      mocks.drizzle,
+    );
+    expect(result.unsupportedMedia).toEqual([]);
+    expect(result.attachments).toHaveLength(1);
   });
 
   it('distinguishes download, decode, and staging failures', async () => {
@@ -143,9 +190,11 @@ describe('WeChat media staging validation', () => {
 function stageArgs({
   media,
   downloadMedia,
+  assertCurrent,
 }: {
   media: Parameters<typeof stageWechatTaskMedia>[0]['media'];
   downloadMedia: ReturnType<typeof vi.fn>;
+  assertCurrent?: () => void;
 }): Parameters<typeof stageWechatTaskMedia>[0] {
   return {
     bindingEpoch: 'binding-1',
@@ -155,5 +204,6 @@ function stageArgs({
     transport: { downloadMedia } as unknown as WechatTransport,
     signal: new AbortController().signal,
     now: 100,
+    ...(assertCurrent ? { assertCurrent } : {}),
   };
 }

@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from './webContentsEventHubCore.js';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { app, BrowserWindow, type WebContents } from 'electron';
@@ -512,10 +513,10 @@ export function installNativeTrackpad(
   win?.on('hide', detach);
   guest.once('destroyed', () => {
     detach();
-    host.removeListener('destroyed', detach);
+    offDestroyed();
     win?.removeListener('resize', detach);
     win?.removeListener('blur', detach);
     win?.removeListener('hide', detach);
   });
-  host.once('destroyed', detach);
+  const offDestroyed = onceWebContentsEvent(host, 'destroyed', detach);
 }

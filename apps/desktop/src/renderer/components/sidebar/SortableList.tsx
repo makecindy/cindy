@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, type AriaRole, type ReactNode } from 'react
 import Sortable, { type SortableEvent } from 'sortablejs';
 
 let externalAbortRequested = false;
+let lastSortEndedAt = Number.NEGATIVE_INFINITY;
+export function isSortableSettling(now: number, settleMs: number): boolean {
+  return Sortable.active != null || now - lastSortEndedAt < settleMs;
+}
+
 export function isSortableCancellationRequested(): boolean {
   return externalAbortRequested;
 }
@@ -13,7 +18,7 @@ export function cancelActiveSortable(scope?: string): void {
   externalAbortRequested = true;
   try {
     try {
-      document.dispatchEvent(new Event('pointercancel'));
+      document.dispatchEvent(new PointerEvent('pointercancel'));
     } catch {
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
     }
@@ -45,6 +50,7 @@ export interface SortableListProps<T> {
   onDragActiveChange?: (active: boolean) => void;
   filter?: string;
   forceFallback?: boolean;
+  revertOnSpill?: boolean;
   fallbackTolerance?: number;
   className?: string;
   rowClassName?: string;
@@ -69,6 +75,7 @@ export function SortableList<T>({
   onDragActiveChange,
   filter,
   forceFallback = true,
+  revertOnSpill = false,
   fallbackTolerance = 4,
   className,
   rowClassName,
@@ -106,6 +113,7 @@ export function SortableList<T>({
       chosenClass: '',
       dragClass: 'xdt-sortable-drag',
       forceFallback,
+      revertOnSpill,
       fallbackOnBody: true,
       fallbackTolerance,
       setData: (dataTransfer, dragEl) => {
@@ -123,6 +131,7 @@ export function SortableList<T>({
         onDragActiveChangeRef.current?.(true);
       },
       onEnd: (evt: SortableEvent) => {
+        lastSortEndedAt = performance.now();
         document.body.classList.remove(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(false);
 
@@ -173,7 +182,7 @@ export function SortableList<T>({
       if (Sortable.active !== instance) return;
       abortNextEndRef.current = true;
       try {
-        document.dispatchEvent(new Event('pointercancel'));
+        document.dispatchEvent(new PointerEvent('pointercancel'));
       } catch {
         document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
       }
@@ -188,7 +197,9 @@ export function SortableList<T>({
       window.removeEventListener('blur', abortIfActive);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('drop', markDropDisposition, true);
-      document.body.classList.remove(SORTING_BODY_CLASS);
+      if (!Sortable.active || Sortable.active === instance) {
+        document.body.classList.remove(SORTING_BODY_CLASS);
+      }
       onDragActiveChangeRef.current?.(false);
       instance.destroy();
       sortableRef.current = null;

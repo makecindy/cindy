@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { listMigrations, runMigrationReplay } from '../migrationRunner';
+import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
 const ALL_MIGRATIONS = listMigrations(path.resolve(__dirname, '../../../..', 'drizzle'));
 const BOT_MIGRATION_FILES = ALL_MIGRATIONS.filter((migration) =>
@@ -18,8 +19,7 @@ const MIGRATIONS = BOT_MIGRATION_FILES.map((migration) => migration.fileName);
 const FIRST_BOT_SEQ = Math.min(...BOT_MIGRATION_FILES.map((migration) => migration.seq));
 
 const cleanups: Array<() => void> = [];
-const canReplayPublishedLineage = process.platform === 'darwin' || process.platform === 'win32';
-const lineageIt = canReplayPublishedLineage ? it : it.skip;
+const lineageIt = supportsBundledSqliteVec ? it : it.skip;
 
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
@@ -53,12 +53,7 @@ function createDb() {
   return db;
 }
 
-function sqliteVecFilename(): string {
-  return process.platform === 'win32' ? 'vec0.dll' : 'vec0.dylib';
-}
-
 function createPreBotPublishedDb() {
-  const desktopRoot = path.resolve(__dirname, '../../../..');
   const dir = mkdtempSync(path.join(tmpdir(), 'cindy-bot-pre-'));
   const db = createBetterSqliteDatabase(path.join(dir, 'bots-pre.db'));
   db.pragma('journal_mode = MEMORY');
@@ -69,15 +64,7 @@ function createPreBotPublishedDb() {
     rmSync(dir, { recursive: true, force: true });
     rmSync(stagedDir, { recursive: true, force: true });
   });
-  db.loadExtension(
-    path.join(
-      desktopRoot,
-      'native',
-      'sqlite-vec',
-      `${process.platform}-${process.arch}`,
-      sqliteVecFilename(),
-    ),
-  );
+  loadSqliteVec(db);
   for (const migration of ALL_MIGRATIONS) {
     if (migration.seq >= FIRST_BOT_SEQ) continue;
     copyFileSync(migration.sqlPath, path.join(stagedDir, migration.fileName));

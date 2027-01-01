@@ -1,13 +1,13 @@
 import { useCallback, useState } from 'react';
 
-export function usePromptRecommendationVisibility(scope: string, draft: string, active: boolean) {
-  const [state, setState] = useState({ scope, draft, active, hidden: active || draft.length > 0 });
-  if (state.scope !== scope || state.draft !== draft || state.active !== active) {
-    const hidden = state.scope !== scope ? active || draft.length > 0
-      : state.active !== active ? active
-        : draft.length > 0;
-    setState({ scope, draft, active, hidden });
+export function usePromptRecommendationVisibility(scope: string, draft: string, active: boolean, keyboardVisible: boolean) {
+  const eligible = draft.length === 0 && !active && !keyboardVisible;
+  const [hiddenScope, setHiddenScope] = useState<string | null>(null);
+  if (hiddenScope !== null && (hiddenScope !== scope || !eligible)) {
+    setHiddenScope(null);
   }
-  const hide = useCallback(() => setState((current) => ({ ...current, hidden: true })), []);
-  return { visible: !state.hidden, hide };
+  const hide = useCallback(() => {
+    if (eligible) setHiddenScope(scope);
+  }, [eligible, scope]);
+  return { visible: eligible && hiddenScope !== scope, hide };
 }

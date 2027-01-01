@@ -4,7 +4,7 @@ export type ScheduleBinding = Pick<
   Schedule,
   'id' | 'name' | 'status' | 'targetSessionId' | 'cronExpr' | 'manual' | 'intervalMs'
 > &
-  Partial<Pick<Schedule, 'recurring' | 'persistentSession' | 'source'>>;
+  Partial<Pick<Schedule, 'recurring' | 'persistentSession' | 'source' | 'nextFireAt'>>;
 
 function isScheduleSource(value: unknown): value is NonNullable<Schedule['source']> {
   return value === 'user' || value === 'project' || value === 'bot';
@@ -62,6 +62,7 @@ export function parseScheduleBindings(raw: unknown): ScheduleBinding[] {
       manual: s.manual === true,
       recurring: s.recurring as boolean | undefined,
       intervalMs: s.intervalMs as number | undefined,
+      ...(typeof s.nextFireAt === 'number' && Number.isFinite(s.nextFireAt) ? { nextFireAt: s.nextFireAt } : {}),
       ...(isScheduleSource(s.source) ? { source: s.source } : {}),
       ...(s.persistentSession === true ? { persistentSession: true } : {}),
     });

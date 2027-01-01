@@ -72,7 +72,8 @@ vi.mock("lucide-react-native", () => ({
   MoreHorizontal: () => null,
   ArrowLeft: () => null,
 }));
-vi.mock("react-i18next", () => ({
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react-i18next")>(),
   useTranslation: () => ({ t: (s: string) => s }),
 }));
 vi.mock("react-native-safe-area-context", () => ({

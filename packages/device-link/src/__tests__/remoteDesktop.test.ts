@@ -10,16 +10,38 @@ import {
   parseRemoteDesktopChannelRequest,
   parseRemoteDesktopChannelReply,
   isLiveScreenOnlyInput,
+  parseRemoteDesktopSessionsReply,
+  parseRemoteDesktopForceStopReply,
+  parseRemoteDesktopStandaloneLockReply,
 } from "../remoteDesktop";
 import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from "../allowlist";
 import { mergeAgentNetDeviceRow, normalizeAgentNetReportedName } from "../deviceNameMerge";
+import type { DeviceView } from "../protocol";
+
+it("validates physical display switches and keeps window moves out of raw input", () => {
+  const request = { op: "switchDisplay", lease: "lease", displayId: "2", serial: 42 };
+  expect(parseRemoteDesktopRequest(request)).toEqual(request);
+  expect(isRemoteDesktopChannelRequest(parseRemoteDesktopRequest(request))).toBe(true);
+  for (const serial of [-1, 0.5, "42", Number.MAX_SAFE_INTEGER + 1])
+    expect(() => parseRemoteDesktopRequest({ ...request, serial })).toThrow("INVALID_REQUEST");
+  expect(() => parseRemoteDesktopRequest({ ...request, displayId: "" })).toThrow("INVALID_REQUEST");
+  expect(isDesktopInput({ kind: "moveWindowHere", displayId: "2" })).toBe(false);
+  expect(isDesktopInput({ kind: "switchInputSource" })).toBe(false);
+  expect(parseRemoteDesktopRequest({ op: "moveWindowHere", lease: "lease", displayId: "2" }))
+    .toEqual({ op: "moveWindowHere", lease: "lease" });
+  expect(parseRemoteDesktopRequest({ op: "switchInputSource", lease: "lease" }))
+    .toEqual({ op: "switchInputSource", lease: "lease" });
+  expect(isRemoteDesktopChannelRequest(parseRemoteDesktopRequest({ op: "switchInputSource", lease: "lease" }))).toBe(true);
+  for (const code of ["CapsLock", "ShiftRight", "ControlRight", "AltRight", "MetaRight"]) {
+    expect(isDesktopInput({ kind: "key", code, down: true })).toBe(true);
+  }
+});
 
 it('normalizes Agent-Net hello names to the relay metadata contract', () => {
   expect(normalizeAgentNetReportedName('x'.repeat(100))).toHaveLength(64);
   expect(normalizeAgentNetReportedName(' \u0000\u001f ')).toBe('Cindy Host');
   expect(normalizeAgentNetReportedName('👩‍💻'.repeat(40))).toBe('👩‍💻'.repeat(12));
 });
-import type { DeviceView } from "../protocol";
 describe("remote desktop wire boundary", () => {
   it.each([
     { op: "start", displayId: "1" },
@@ -470,4 +492,87 @@ it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking o
       base({ online: true, remoteDesktopEnabled: true }),
     ).device.remoteDesktopEnabled,
   ).toBe(true);
+});
+
+it("parses optional multiDisplay on start and rejects invalid or conflicting combinations", () => {
+  expect(
+    parseRemoteDesktopRequest({ op: "start", displayId: "2", multiDisplay: true }),
+  ).toEqual({ op: "start", displayId: "2", multiDisplay: true });
+  expect(
+    parseRemoteDesktopRequest({ op: "start", displayId: "2", multiDisplay: false }),
+  ).toEqual({ op: "start", displayId: "2" });
+  for (const multiDisplay of ["yes", 1, null, {}]) {
+    expect(() =>
+      parseRemoteDesktopRequest({ op: "start", displayId: "2", multiDisplay }),
+    ).toThrow("INVALID_REQUEST");
+  }
+  expect(() =>
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "1",
+      handoff: "req1",
+      multiDisplay: true,
+    }),
+  ).toThrow("INVALID_REQUEST");
+  expect(() =>
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "live-screen",
+      screen: { plugin: "sim", id: "1" },
+      multiDisplay: true,
+    }),
+  ).toThrow("INVALID_REQUEST");
+});
+
+it("parses sessions, forceStop, and standalone lockScreen requests and replies safely", () => {
+  expect(parseRemoteDesktopRequest({ op: "sessions" })).toEqual({ op: "sessions" });
+  expect(parseRemoteDesktopRequest({ op: "lockScreen" })).toEqual({ op: "lockScreen" });
+  expect(parseRemoteDesktopRequest({ op: "forceStop" })).toEqual({ op: "forceStop" });
+  expect(
+    parseRemoteDesktopRequest({ op: "forceStop", peerDeviceId: "  peer-1  ", lockScreen: true }),
+  ).toEqual({ op: "forceStop", peerDeviceId: "peer-1", lockScreen: true });
+  expect(parseRemoteDesktopRequest({ op: "forceStop", lockScreen: false })).toEqual({ op: "forceStop" });
+  for (const bad of [
+    { op: "forceStop", peerDeviceId: "" },
+    { op: "forceStop", peerDeviceId: "   " },
+    { op: "forceStop", peerDeviceId: "x".repeat(257) },
+    { op: "forceStop", peerDeviceId: 123 },
+    { op: "forceStop", lockScreen: "yes" },
+  ]) {
+    expect(() => parseRemoteDesktopRequest(bad)).toThrow("INVALID_REQUEST");
+  }
+  expect(
+    parseRemoteDesktopSessionsReply({
+      sessions: [
+        {
+          peerDeviceId: " peer-1 ",
+          displayIds: ["1", "2", "1", ""],
+          controlling: true,
+          privacyActive: true,
+          kind: "desktop",
+          ignoredLease: "secret",
+        },
+        { peerDeviceId: "", controlling: false, kind: "desktop" },
+        { peerDeviceId: "peer-2", controlling: false, kind: "unknown" },
+      ],
+    }),
+  ).toEqual({
+    sessions: [
+      {
+        peerDeviceId: "peer-1",
+        displayIds: ["1", "2"],
+        controlling: true,
+        privacyActive: true,
+        kind: "desktop",
+      },
+    ],
+  });
+  expect(parseRemoteDesktopSessionsReply({ sessions: "bad" })).toBeNull();
+  expect(parseRemoteDesktopForceStopReply({ stopped: 2, locked: true })).toEqual({
+    stopped: 2,
+    locked: true,
+  });
+  expect(parseRemoteDesktopForceStopReply({ stopped: -1 })).toBeNull();
+  expect(parseRemoteDesktopStandaloneLockReply({ locked: true })).toEqual({ locked: true });
+  expect(parseRemoteDesktopStandaloneLockReply({ locked: false })).toBeNull();
 });

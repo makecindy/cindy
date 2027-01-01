@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  buildPrIndex, classifyWorktree, mergedPrCoversHead, parseWorktreeStatus, selectPr,
+  buildPrIndex, classifyWorktree, countStatus, mergedPrCoversHead, parseWorktreeStatus, selectPr,
 } from '../repo-worktrees.mjs';
 
 const cleanTask = {
@@ -53,6 +53,27 @@ test('an open PR remains active when upstream status is unknown', () => {
     aheadOfUpstream: null,
     pr: { state: 'OPEN' },
   }), 'active PR');
+});
+
+test('worktree status includes hidden untracked paths and preserves explicit file counts', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-worktree-status-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root });
+  git('init', '--quiet');
+  git('config', '--local', 'status.showUntrackedFiles', 'no');
+  fs.mkdirSync(path.join(root, '.git', 'info'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.git', 'info', 'exclude'), 'ignored.txt\n!drafts/\n!drafts/*\n');
+  fs.writeFileSync(path.join(root, 'ignored.txt'), '');
+  assert.deepEqual(countStatus(root), { dirty: 0, untracked: 0, tracked: 0 });
+
+  fs.mkdirSync(path.join(root, 'drafts'));
+  for (const name of ['one.txt', 'two.txt']) fs.writeFileSync(path.join(root, 'drafts', name), '');
+  const status = countStatus(root);
+  assert.deepEqual(status, { dirty: 1, untracked: 1, tracked: 0 });
+  assert.equal(classifyWorktree({ ...cleanTask, ...status, detached: true }), 'detached dirty danger');
+
+  git('config', '--local', 'status.showUntrackedFiles', 'all');
+  assert.deepEqual(countStatus(root), { dirty: 2, untracked: 2, tracked: 0 });
 });
 
 test('unreadable status is not reported as clean', () => {

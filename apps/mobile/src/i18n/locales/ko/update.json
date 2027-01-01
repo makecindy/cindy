@@ -5,6 +5,7 @@
   "openInstallFailedBody": "설치 주소를 직접 복사해 Safari에서 여세요.",
   "bundleAvailableBody": "새 버전이 있습니다. 전체 패키지를 다운로드하고 설치해 업데이트하세요.",
   "testFlightAvailableBody": "새 TestFlight 빌드({{version}})가 있습니다. TestFlight에서 업데이트해 주세요.",
+  "testFlightNativeAvailableBody": "새 TestFlight 빌드({{version}})에 네이티브 업데이트가 포함되어 있습니다. TestFlight에서 업데이트해 주세요.",
   "releaseNotes": "\n업데이트 내용:\n{{notes}}",
   "forcedTitle": "업데이트 필요",
   "goUpdate": "업데이트",
@@ -51,5 +52,12 @@
     "loadFailedTitle": "업데이트 내역을 불러올 수 없습니다",
     "loadFailedBody": "네트워크 연결을 확인한 후 다시 시도해 주세요.",
     "retry": "다시 시도"
+  },
+  "testFlight": {
+    "drawerTitle": "TestFlight 업데이트",
+    "nativeUpdateSubtitle": "{{version}} · 네이티브 업데이트",
+    "viewAction": "보기",
+    "dismiss": "업데이트 안내 닫기",
+    "updateAvailableBadge": "새 버전"
   }
 }

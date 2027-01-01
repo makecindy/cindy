@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { parseRuntimePluginSettings, withRuntimePluginDefaults, type CompanionPayloadScope, type RuntimePluginDefaultTarget, type RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
+import { invalidateSyncBatchKey, readInSyncBatch } from '../readBatchScope.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
+
+const RUNTIME_PLUGIN_TASKS_BATCH_KEY = Symbol('runtimePluginTasks');
 import { desktopMakerLogger } from './logger-adapter.js';
 
 type CompanionPayloadGrants = Record<string, Record<string, string>>;
@@ -80,12 +83,16 @@ export function setRuntimePluginDefaults(entries: readonly RuntimePluginDefaultT
   runtimePluginDefaults = entries;
 }
 
+function readTaskSettingsMap(): Record<string, RuntimePluginSettings> {
+  return readInSyncBatch(RUNTIME_PLUGIN_TASKS_BATCH_KEY, () => store.read().tasks);
+}
+
 export function readRuntimePluginSettings(sessionId: string): RuntimePluginSettings | undefined {
-  return withRuntimePluginDefaults(store.read().tasks[sessionId], runtimePluginDefaults);
+  return withRuntimePluginDefaults(readTaskSettingsMap()[sessionId], runtimePluginDefaults);
 }
 
 export function readTaskRuntimePluginSettings(sessionId: string): RuntimePluginSettings | undefined {
-  return store.read().tasks[sessionId];
+  return readTaskSettingsMap()[sessionId];
 }
 
 export function warmRuntimePluginSettings(): void {
@@ -107,6 +114,7 @@ export async function writeRuntimePluginSettings(
     else delete tasks[sessionId];
     return { tasks };
   });
+  invalidateSyncBatchKey(RUNTIME_PLUGIN_TASKS_BATCH_KEY);
 }
 
 export function hasCompanionPayloadPlugins(): boolean {

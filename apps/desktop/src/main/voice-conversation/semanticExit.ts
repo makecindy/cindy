@@ -1,3 +1,5 @@
+import { isScopedPeer } from '@cindy/device-link';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { VoiceExitDecision } from '../../shared/voiceConversation.js';
 import type { AgentKind } from '@cindy/maker-core';
 import type { UtilityTextResult } from '../../shared/utilityTextResult.js';
@@ -12,7 +14,7 @@ import {
 
 const log = createLogger('voice-conversation');
 const TIMEOUT_MS = 2_000;
-type Route = { providerId: string; agentKind: AgentKind; model: string };
+type Route = { agentDeviceId?: string; providerId: string; agentKind: AgentKind; model: string };
 export type VoiceExitClassification = {
   callId: string;
   botId?: string;
@@ -49,6 +51,7 @@ type CompanionBindingRow = {
 
 async function readVoiceSessionBindingRow(
   sessionId: string,
+  allowProviderShare = false,
 ): Promise<SessionBindingRow | null> {
   const row = await getDbClient().queryOne<SessionBindingRow>(
     `SELECT s.provider_id AS providerId, s.agent_kind AS agentKind, s.model, s.source,
@@ -65,7 +68,7 @@ async function readVoiceSessionBindingRow(
     row.source === 'bot' ||
     row.source === 'shared' ||
     row.remoteHostId ||
-    row.agentDeviceId ||
+    (row.agentDeviceId && !(allowProviderShare && isProviderShareAgentDeviceId(row.agentDeviceId))) ||
     row.orcaRole === 'worker'
   ) {
     return null;
@@ -73,8 +76,8 @@ async function readVoiceSessionBindingRow(
   return row;
 }
 
-export async function isVoiceSessionBindingValid(sessionId: string): Promise<boolean> {
-  const row = await readVoiceSessionBindingRow(sessionId);
+export async function isVoiceSessionBindingValid(sessionId: string, allowProviderShare = false): Promise<boolean> {
+  const row = await readVoiceSessionBindingRow(sessionId, allowProviderShare);
   return Boolean(row);
 }
 
@@ -115,35 +118,22 @@ async function readVoiceCompanionBindingRow(
     row.botStatus === 'deleting' ||
     row.source !== 'bot' ||
     row.remoteHostId ||
-    row.agentDeviceId
+    isProviderShareAgentDeviceId(row.agentDeviceId) ||
+    isScopedPeer(row.agentDeviceId)
   )
     return null;
   return row;
 }
 
-export async function isVoiceCompanionBindingValid(
+export async function readVoiceCompanionCallBinding(
   botId: string,
   sessionId: string,
-): Promise<boolean> {
+  mode: 'speech' | 'realtime' = 'realtime',
+): Promise<Route | 'remote' | 'subscription' | 'acp' | null> {
   const row = await readVoiceCompanionBindingRow(botId, sessionId);
-  if (!row) return false;
-  const providerId = row.providerId?.trim();
-  const model = row.model?.trim();
-  if (row.agentKind === 'acp') {
-    return Boolean(providerId);
-  }
-  const builtInAgent =
-    row.agentKind === 'cc' ||
-    row.agentKind === 'claude-code' ||
-    row.agentKind === 'codex' ||
-    row.agentKind === 'pi';
-  return Boolean(builtInAgent && providerId && model);
-}
-
-export async function readVoiceCompanionRoute(botId: string, sessionId: string): Promise<Route | null> {
-  const row = await readVoiceCompanionBindingRow(botId, sessionId);
-  if (!row) return null;
-  const providerId = row.providerId?.trim();
+  const providerId = row?.providerId?.trim();
+  if (!row || !providerId) return null;
+  if (row.agentKind === 'acp') return row.agentDeviceId ? 'remote' : 'acp';
   const model = row.model?.trim();
   const agentKind =
     row.agentKind === 'cc' || row.agentKind === 'claude-code'
@@ -151,7 +141,38 @@ export async function readVoiceCompanionRoute(botId: string, sessionId: string):
       : row.agentKind === 'codex' || row.agentKind === 'pi'
         ? row.agentKind
         : null;
-  return providerId && model && agentKind ? { providerId, model, agentKind } : null;
+  if (!model || !agentKind) return null;
+  if (!row.agentDeviceId) return { providerId, model, agentKind };
+  if (mode === 'realtime') return 'remote';
+  if (agentKind === 'claude-code' && (providerId === 'anthropic' || /^anthropic-sub-[a-f0-9]{8}$/.test(providerId))) {
+    return 'subscription';
+  }
+  return { providerId, model, agentKind, agentDeviceId: row.agentDeviceId };
+}
+
+export async function readVoiceCompanionBinding(
+  botId: string,
+  sessionId: string,
+  mode: 'speech' | 'realtime' = 'realtime',
+): Promise<Route | 'realtime-only' | null> {
+  const binding = await readVoiceCompanionCallBinding(botId, sessionId, mode);
+  return typeof binding === 'string' ? 'realtime-only' : binding;
+}
+
+export async function isVoiceCompanionBindingValid(
+  botId: string,
+  sessionId: string,
+): Promise<boolean> {
+  return (await readVoiceCompanionBinding(botId, sessionId)) !== null;
+}
+
+export async function readVoiceCompanionRoute(
+  botId: string,
+  sessionId: string,
+  mode: 'speech' | 'realtime' = 'realtime',
+): Promise<Route | null> {
+  const binding = await readVoiceCompanionBinding(botId, sessionId, mode);
+  return binding === 'realtime-only' ? null : binding;
 }
 
 const unavailable = (): UtilityTextResult => ({ ok: false, reason: 'no_candidate', attempts: [] });

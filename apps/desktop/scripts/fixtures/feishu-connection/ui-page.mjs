@@ -39,6 +39,11 @@ export default {
       about: 'Healthy connection retains a quiet reconnect action',
       data: { status: 'connected' },
     },
+    'manual-card-setup': {
+      about: 'Manual Lark setup shows the developer console and then switches to the app-specific links',
+      viewport: { width: 660, height: 900 },
+      data: { manual: true, status: 'idle', hasSecret: false, appId: '', ownerOpenId: null, service: 'lark' },
+    },
     narrow: {
       about: 'Recovery actions wrap at 320px',
       viewport: { width: 320, height: 760 },
@@ -53,6 +58,25 @@ export default {
     await page.locator('#personal-im-feishu').waitFor();
   },
   async check(page, ui) {
+    if (ui.data.manual) {
+      const lark = await ui.t('settings.feishuBot.services.lark');
+      const consoleName = await ui.t('settings.feishuBot.qr.cardActionHintAction', { service: lark });
+      await page.getByRole('button', { name: consoleName }).waitFor();
+      await ui.capture('manual-before-id');
+      await page.getByRole('textbox', { name: await ui.t('settings.feishuBot.appIdLabel') }).fill('cli_0123456789abcdef');
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.permission') }).waitFor();
+      await page.getByText(await ui.t('settings.feishuBot.cardSetup.guide'), { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.copyJson') }).waitFor();
+      await ui.capture('manual-with-id');
+      return;
+    }
+    if (ui.case === 'connected') {
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.permission') }).waitFor();
+      await page.getByText(await ui.t('settings.feishuBot.cardSetup.guide'), { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.copyJson') }).waitFor();
+      await ui.capture('connected-card-setup');
+      return;
+    }
     if (ui.case === 'unbound') {
       const card = page.locator('#personal-im-feishu');
       assert.ok(

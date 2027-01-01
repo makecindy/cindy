@@ -13,6 +13,7 @@ import {
   ChevronRight,
   CodeXml,
   Copy,
+  Download,
   Ellipsis,
   File,
   MessageSquarePlus,
@@ -58,6 +59,7 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
   const [editing, setEditing] = useState(false);
   const [address, setAddress] = useState(p.address);
   const website = p.website;
+  const bottomRight = p.bottomRight ?? p.right;
   const afterClose = useRef<(() => void) | null>(null);
   const close = () => setMenuOpen(false);
   const choose = (action: () => void) => {
@@ -187,7 +189,7 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
       {
         <View
         pointerEvents="box-none"
-        style={[styles.row, { bottom: p.bottom, left: p.left, right: p.right }]}
+        style={[styles.row, { bottom: p.bottom, left: p.left, right: bottomRight }]}
       >
         {
             <View style={styles.navigation}>
@@ -208,6 +210,13 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
         </View>
           }
         <View pointerEvents="none" style={styles.spacer} />
+        {p.onSave ? button(
+          Download,
+          t("files.preview.saveToPhone"),
+          p.onSave,
+          "filePreview.save",
+          p.busy,
+        ) : null}
         {button(
           Share,
           t("files.preview.a11yShare"),

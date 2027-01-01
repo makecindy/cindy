@@ -5,12 +5,13 @@ export const remoteSessionCreationSchema = z.object({
   projectDir: z.string().trim().min(1).max(4096).nullable().optional(),
   workingDir: z.string().trim().min(1).max(4096).optional(),
   useWorktree: z.boolean().optional(),
+  sparseProfile: z.string().max(64).optional(),
   baseRef: z.string().trim().min(1).max(1024).optional(),
   agentKind: z.enum(['claude-code', 'codex', 'pi', 'acp']).optional(),
   model: z.string().min(1).max(512).optional(),
   modelGroup: z.string().trim().min(1).max(64).optional(),
   providerId: z.string().trim().min(1).max(256).optional(),
-  effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
+  effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']).optional(),
   fast: z.union([z.boolean(), z.literal('ultrafast')]).optional(),
   agentDeviceId: z.string().trim().min(1).max(128).nullable().optional(),
   permissionMode: z.enum(['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']),
@@ -31,6 +32,7 @@ export interface RemoteSessionCreated {
   workingDir: string;
   worktreePath: string | null;
   worktreeBaseRef?: string;
+  worktreeSparseProfile?: string;
   worktreeBaseStaleReason?: string;
   agentDeviceId?: string | null;
   model: string;

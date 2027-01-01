@@ -12,13 +12,22 @@ export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemot
   const pi = createPiEnvironment(http);
   const logger = createMakerLogger('maker/mcp');
   const codexDeps: Required<Pick<AgentDeps, 'prepareCodexExtraSpawnConfig' | 'registerCodexMcpThreadContext' |
+    'resolveDisabledBuiltinPluginIds' |
     'unregisterCodexMcpThreadContext' | 'closeCodexMcpSessionInstance' | 'prepareCodexMcpToolCancellation' | 'withCodexMcpDiscoveryContext'>> = {
     prepareCodexExtraSpawnConfig: providers => codex.getCodexExtraSpawnConfig({ mcpProviders: providers, logger }),
-    registerCodexMcpThreadContext: ({ threadId, ...context }) => {
+    resolveDisabledBuiltinPluginIds: workingDir => createPluginRegistry().getDisabledRuntimePluginIds(workingDir),
+    registerCodexMcpThreadContext: ({ threadId, refreshDisabledPolicy, ...context }) => {
       const disabled = readDisabledBuiltinPluginIds(context.vendorOptions)
         ?? createPluginRegistry().getDisabledRuntimePluginIds(context.workingDir);
-      codex.registerCodexMcpThreadContext(threadId, { ...context, agentKind: 'codex',
-        vendorOptions: { ...context.vendorOptions, [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabled } });
+      codex.registerCodexMcpThreadContext(
+        threadId,
+        {
+          ...context,
+          agentKind: 'codex',
+          vendorOptions: { ...context.vendorOptions, [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabled },
+        },
+        refreshDisabledPolicy ? { refreshDisabledPolicy: true } : undefined,
+      );
     },
     unregisterCodexMcpThreadContext: codex.unregisterCodexMcpThreadContext,
     closeCodexMcpSessionInstance: codex.closeCodexMcpSessionInstance,

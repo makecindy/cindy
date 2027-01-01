@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
 
 const log = createLogger('useProjectFileList');
@@ -27,6 +28,12 @@ const MAX_CACHED_PROJECT_FILE_LISTS = 16;
 const cache = new Map<string, Snapshot>();
 const inflight = new Map<string, Promise<{ snap: Snapshot; error: string | null }>>();
 const invalidationGen = new Map<string, number>();
+
+subscribeDataOwnerGeneration(() => {
+  cache.clear();
+  inflight.clear();
+  invalidationGen.clear();
+});
 
 let nextInvalidationGen = 1;
 

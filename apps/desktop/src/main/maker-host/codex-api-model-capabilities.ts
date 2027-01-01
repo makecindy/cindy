@@ -3,6 +3,7 @@ import type {
 } from '@cindy/model-providers';
 
 const OFFICIAL_API_FAST_FALLBACK_MODELS = new Set([
+  'gpt-6.3-astra',
   'gpt-6.2-astra',
   'gpt-6.2-sol',
   'gpt-6-astra',
@@ -75,6 +76,7 @@ export function codexApiModelMetadata(
   return {
     ...(report?.efforts !== undefined ? { efforts: report.efforts } : {}),
     ...(report?.defaultEffort !== undefined ? { defaultEffort: report.defaultEffort } : {}),
+    ...(report?.supportsAudioInput !== undefined ? { supportsAudioInput: report.supportsAudioInput } : {}),
     ...(supportsFastMode !== undefined ? { supportsFastMode } : {}),
     ...(supportsUltrafastMode ? { supportsUltrafastMode } : {}),
   };

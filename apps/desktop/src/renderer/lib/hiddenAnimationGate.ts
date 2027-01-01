@@ -7,6 +7,10 @@ export function getNativeWindowHidden(): boolean | undefined {
   return (window as Window & GateWindow).__xdtHiddenAnimationGateLastHidden;
 }
 
+export function isWindowMinimizedOrHidden(): boolean {
+  return (window as Window & GateWindow).__cindyWindowHidden ?? isWindowHidden();
+}
+
 export function isWindowHidden(): boolean {
   return getNativeWindowHidden() ?? document.documentElement.hasAttribute(HIDDEN_ATTR);
 }
@@ -14,10 +18,18 @@ export function isWindowHidden(): boolean {
 interface GateWindow {
   __xdtHiddenAnimationGateDisposer?: () => void;
   __xdtHiddenAnimationGateLastHidden?: boolean;
-  __xdtHiddenAnimationGatePausedAnims?: Set<GateAnimation>;
+  __cindyWindowHidden?: boolean;
+  __xdtHiddenAnimationGatePausedAnims?: WeakSet<GateAnimation>;
   electronAPI?: {
-    onWindowHiddenChange?: (callback: (hidden: boolean) => void) => () => void;
+    onWindowHiddenChange?: (callback: (hidden: boolean, windowHidden?: boolean) => void) => () => void;
   };
+}
+
+export interface PausedAnimationStore {
+  add(value: GateAnimation): unknown;
+  has(value: GateAnimation): boolean;
+  delete(value: GateAnimation): boolean;
+  clear?: () => void;
 }
 
 export interface HiddenAnimationGateTarget {
@@ -60,7 +72,7 @@ export function alignFrameWithGate(
   hostWindow: GateWindow = window as Window & GateWindow,
 ): void {
   if (!hostDocument.documentElement.hasAttribute(HIDDEN_ATTR)) return;
-  const paused = (hostWindow.__xdtHiddenAnimationGatePausedAnims ??= new Set<GateAnimation>());
+  const paused = (hostWindow.__xdtHiddenAnimationGatePausedAnims ??= new WeakSet<GateAnimation>());
   for (const anim of Array.from(frameDoc.getAnimations?.() ?? [])) {
     if (anim.playState !== 'running' || !isLoopingAnimation(anim)) continue;
     anim.pause?.();
@@ -71,30 +83,31 @@ export function alignFrameWithGate(
 export function syncFrameAnimations(
   doc: HiddenAnimationGateTarget['document'],
   hidden: boolean,
-  pausedByGate: Set<GateAnimation>,
+  pausedByGate: PausedAnimationStore,
 ): void {
   const frames = doc.querySelectorAll?.('iframe');
-  if (!frames) return;
-  for (let i = 0; i < frames.length; i++) {
-    try {
-      const anims = frames[i]?.contentDocument?.getAnimations?.();
-      if (!anims) continue;
-      for (let j = 0; j < anims.length; j++) {
-        const anim = anims[j];
-        if (!anim) continue;
-        if (hidden) {
-          if (anim.playState !== 'running' || !isLoopingAnimation(anim)) continue;
-          anim.pause?.();
-          pausedByGate.add(anim);
-        } else if (pausedByGate.has(anim)) {
-          anim.play?.();
-          pausedByGate.delete(anim);
+  if (frames) {
+    for (let i = 0; i < frames.length; i++) {
+      try {
+        const anims = frames[i]?.contentDocument?.getAnimations?.();
+        if (!anims) continue;
+        for (let j = 0; j < anims.length; j++) {
+          const anim = anims[j];
+          if (!anim) continue;
+          if (hidden) {
+            if (anim.playState !== 'running' || !isLoopingAnimation(anim)) continue;
+            anim.pause?.();
+            pausedByGate.add(anim);
+          } else if (pausedByGate.has(anim)) {
+            anim.play?.();
+            pausedByGate.delete(anim);
+          }
         }
+      } catch {
       }
-    } catch {
     }
   }
-  if (!hidden) pausedByGate.clear();
+  if (!hidden) pausedByGate.clear?.();
 }
 
 export function alignMxgraphWithGate(
@@ -124,23 +137,24 @@ function syncMxgraphContainers(
 function syncHostLoopingAnimations(
   doc: HiddenAnimationGateTarget['document'],
   hidden: boolean,
-  pausedByGate: Set<GateAnimation>,
+  pausedByGate: PausedAnimationStore,
 ): void {
   const anims = doc.getAnimations?.();
-  if (!anims) return;
-  for (let i = 0; i < anims.length; i++) {
-    const anim = anims[i];
-    if (!anim) continue;
-    if (hidden) {
-      if (anim.playState !== 'running' || !isLoopingAnimation(anim)) continue;
-      anim.pause?.();
-      pausedByGate.add(anim);
-    } else if (pausedByGate.has(anim)) {
-      anim.play?.();
-      pausedByGate.delete(anim);
+  if (anims) {
+    for (let i = 0; i < anims.length; i++) {
+      const anim = anims[i];
+      if (!anim) continue;
+      if (hidden) {
+        if (anim.playState !== 'running' || !isLoopingAnimation(anim)) continue;
+        anim.pause?.();
+        pausedByGate.add(anim);
+      } else if (pausedByGate.has(anim)) {
+        anim.play?.();
+        pausedByGate.delete(anim);
+      }
     }
   }
-  if (!hidden) pausedByGate.clear();
+  if (!hidden) pausedByGate.clear?.();
 }
 
 function defaultTarget(): HiddenAnimationGateTarget {
@@ -153,11 +167,20 @@ export function installHiddenAnimationGate(
   target.window.__xdtHiddenAnimationGateDisposer?.();
 
   let windowHidden = target.window.__xdtHiddenAnimationGateLastHidden ?? false;
-  const pausedFrameAnimations = (target.window.__xdtHiddenAnimationGatePausedAnims ??=
-    new Set<GateAnimation>());
-  const pausedHostAnimations = new Set<GateAnimation>();
+  let pausedFrameAnimations = (target.window.__xdtHiddenAnimationGatePausedAnims ??=
+    new WeakSet<GateAnimation>());
+  let pausedHostAnimations = new WeakSet<GateAnimation>();
 
   let lastAppliedHidden: boolean | undefined;
+
+  const resetPausedTracking = (): void => {
+    pausedHostAnimations = new WeakSet<GateAnimation>();
+    const freshFramePaused = new WeakSet<GateAnimation>();
+    if (target.window.__xdtHiddenAnimationGatePausedAnims === pausedFrameAnimations) {
+      target.window.__xdtHiddenAnimationGatePausedAnims = freshFramePaused;
+    }
+    pausedFrameAnimations = freshFramePaused;
+  };
 
   const apply = (): void => {
     const hidden = windowHidden || target.document.visibilityState === 'hidden';
@@ -171,24 +194,33 @@ export function installHiddenAnimationGate(
     syncMxgraphContainers(target.document, hidden);
     syncHostLoopingAnimations(target.document, hidden, pausedHostAnimations);
     syncFrameAnimations(target.document, hidden, pausedFrameAnimations);
+    if (!hidden) resetPausedTracking();
   };
 
   apply();
   target.document.addEventListener('visibilitychange', apply);
 
-  const unsubscribeWindowHidden = target.window.electronAPI?.onWindowHiddenChange?.((hidden) => {
+  const unsubscribeWindowHidden = target.window.electronAPI?.onWindowHiddenChange?.((hidden, physicalHidden = hidden) => {
+    target.window.__cindyWindowHidden = physicalHidden;
     windowHidden = hidden;
     target.window.__xdtHiddenAnimationGateLastHidden = hidden;
     apply();
   });
 
+  let disposed = false;
   const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
     target.document.removeEventListener('visibilitychange', apply);
     unsubscribeWindowHidden?.();
     target.document.documentElement.removeAttribute(HIDDEN_ATTR);
     syncMxgraphContainers(target.document, false);
     syncHostLoopingAnimations(target.document, false, pausedHostAnimations);
     syncFrameAnimations(target.document, false, pausedFrameAnimations);
+    pausedHostAnimations = new WeakSet<GateAnimation>();
+    if (target.window.__xdtHiddenAnimationGatePausedAnims === pausedFrameAnimations) {
+      delete target.window.__xdtHiddenAnimationGatePausedAnims;
+    }
     if (target.window.__xdtHiddenAnimationGateDisposer === dispose) {
       delete target.window.__xdtHiddenAnimationGateDisposer;
     }

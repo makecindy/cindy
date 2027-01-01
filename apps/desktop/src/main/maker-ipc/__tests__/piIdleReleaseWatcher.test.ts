@@ -403,6 +403,69 @@ describe('createPiIdleReleaseWatcher', () => {
     expect(listCandidates).toHaveBeenCalledOnce();
   });
 
+  it('does not close a session after the watcher stops during candidate lookup', async () => {
+    let releaseCandidates!: () => void;
+    const candidatesReady = new Promise<void>(resolve => { releaseCandidates = resolve; });
+    const { deps, session, watcher } = createDeps({
+      listCandidates: vi.fn(async () => {
+        await candidatesReady;
+        return [createCandidate()];
+      }),
+    });
+
+    const scan = watcher.scanNow();
+    watcher.stop();
+    releaseCandidates();
+    await scan;
+
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
+  });
+
+  it('does not close a session after the watcher restarts during the session lock', async () => {
+    vi.useFakeTimers();
+    let lockStarted!: () => void;
+    let releaseLock!: () => void;
+    const lockReady = new Promise<void>(resolve => { lockStarted = resolve; });
+    const lockReleased = new Promise<void>(resolve => { releaseLock = resolve; });
+    const { deps, session, watcher } = createDeps({
+      withSessionLock: vi.fn(async (_sessionId, task) => {
+        lockStarted();
+        await lockReleased;
+        return task();
+      }),
+    });
+
+    const scan = watcher.scanNow();
+    await lockReady;
+    watcher.stop();
+    watcher.start();
+    releaseLock();
+    await scan;
+    watcher.stop();
+
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
+    expect(deps.log.info).toHaveBeenCalledWith('piIdleWatcher started');
+  });
+
+  it('does not close a session after idle release is disabled during the idle read', async () => {
+    let releaseIdleRead!: () => void;
+    const idleReadReady = new Promise<void>(resolve => { releaseIdleRead = resolve; });
+    const { deps, session, watcher } = createDeps({
+      readIdleReleaseMinutes: vi.fn().mockReturnValueOnce(1).mockReturnValue(0),
+      readIdleSinceMs: vi.fn(async () => {
+        await idleReadReady;
+        return 0;
+      }),
+    });
+
+    const scan = watcher.scanNow();
+    releaseIdleRead();
+    await scan;
+
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
+    expect(deps.readIdleReleaseMinutes).toHaveBeenCalledTimes(2);
+  });
+
   it('uses the injected interval and stops future scans', async () => {
     vi.useFakeTimers();
     const listCandidates = vi.fn(async () => []);

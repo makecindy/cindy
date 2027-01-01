@@ -1,5 +1,5 @@
 /**
- * Regression coverage for Plugin catalog row sizing and list/detail restoration.
+ * Regression coverage for Plugin catalog row sizing, list/detail restoration and keyboard focus.
  * Scroll-end work must finish before the jsdom window is torn down.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  * @vitest-environment jsdom
@@ -10,6 +10,7 @@ import { useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { emptyPluginGridCache, PluginVirtualGrid } from '../PluginVirtualGrid';
+import { restorePluginCatalogAnchor } from '../lib/pluginCatalogAnchor';
 
 import {
   usePluginListScrollRestoration,
@@ -62,6 +63,67 @@ afterEach(() => {
 });
 
 describe('usePluginListScrollRestoration', () => {
+  it('does not inspect later cards when the preferred anchor is already visible', () => {
+    const root = document.createElement('main');
+    const wanted = document.createElement('button');
+    const later = document.createElement('button');
+    wanted.dataset.pluginId = 'primary plugin';
+    later.dataset.pluginId = 'following-plugin';
+    root.append(wanted, later);
+    const laterVisibility = vi.spyOn(later, 'closest');
+    const laterPosition = vi.spyOn(later, 'getBoundingClientRect');
+    vi.spyOn(wanted, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 80, 100, 30));
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 25, 250, 200));
+
+    expect(restorePluginCatalogAnchor(root, {
+      id: 'primary plugin', top: 10, following: ['following-plugin'],
+    })).toBe(true);
+    expect(root.scrollTop).toBe(45);
+    expect(laterVisibility).not.toHaveBeenCalled();
+    expect(laterPosition).not.toHaveBeenCalled();
+  });
+
+  it('honors saved fallback order, ignores hidden ancestors and uses the first visible duplicate', () => {
+    const root = document.createElement('main');
+    const hidden = document.createElement('section');
+    hidden.hidden = true;
+    function card(id: string, top: number, parent: HTMLElement = root) {
+      const node = document.createElement('button');
+      node.dataset.pluginId = id;
+      vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 100, 30));
+      parent.append(node);
+      return node;
+    }
+    card('primary', 10, hidden);
+    card('first-fallback', 20, hidden);
+    root.append(hidden);
+    const laterPriority = card('second-fallback', 41);
+    const firstVisible = card('first-fallback', 75);
+    const duplicate = card('first-fallback', 114);
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 15, 250, 200));
+
+    expect(restorePluginCatalogAnchor(root, {
+      id: 'primary', top: -5, following: ['lost', 'first-fallback', 'second-fallback', 'first-fallback'],
+    })).toBe(true);
+    expect(root.scrollTop).toBe(65);
+    expect(firstVisible.getBoundingClientRect).toHaveBeenCalledTimes(1);
+    expect(laterPriority.getBoundingClientRect).not.toHaveBeenCalled();
+    expect(duplicate.getBoundingClientRect).not.toHaveBeenCalled();
+  });
+
+  it('restores keyboard focus when the selected card is mounted later', async () => {
+    const view = render(<Harness listVisible={false} />);
+    act(() => {
+      restoration.capture('plugin-late');
+      restoration.requestRestore();
+    });
+    view.rerender(<Harness listVisible items={['plugin-other']} />);
+    expect(document.activeElement).not.toBe(screen.getByTestId('plugin-plugin-other'));
+
+    await act(async () => { view.rerender(<Harness listVisible items={['plugin-other', 'plugin-late']} />); });
+    expect(document.activeElement).toBe(screen.getByTestId('plugin-plugin-late'));
+  });
+
   it('replaces stale cached row sizes with live heights when remounting', () => {
     vi.useFakeTimers();
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });

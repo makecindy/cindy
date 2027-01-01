@@ -1022,6 +1022,134 @@ describe('AppServerHost MCP readiness', () => {
     }
   });
 
+  it('cancels a sleeping readiness probe without respawning the app-server', async () => {
+    vi.useFakeTimers();
+    const status = vi.fn(() => ({ data: [], nextCursor: null }));
+    const createTransport = vi.fn(() => new NotificationTransport(status));
+    const host = new AppServerHost({ createTransport, logger, clientInfo: { name: 'test', version: '0' } });
+    try {
+      const settled = vi.fn();
+      void host.waitForMcpTool('node_repl', 'js', { timeoutMs: 1000 }).then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(status).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(1);
+      await host.shutdown();
+      expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(createTransport).toHaveBeenCalledOnce();
+      expect(status).toHaveBeenCalledOnce();
+    } finally {
+      await host.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['ready', 'missing', 'reject'])('ignores a late %s response after shutdown and preserves the new probe', async (outcome) => {
+    vi.useFakeTimers();
+    const createTransport = vi.fn(() => new NotificationTransport(() => ({
+      data: [{ name: 'node_repl', tools: { js: {} } }],
+      nextCursor: null,
+    })));
+    const host = new AppServerHost({ createTransport, logger, clientInfo: { name: 'test', version: '0' } });
+    const late = Promise.withResolvers<unknown>();
+    const request = host.request.bind(host);
+    const spy = vi.spyOn(host, 'request').mockImplementationOnce(async (method, params, opts) => {
+      await request(method, params, opts);
+      return late.promise;
+    });
+    try {
+      const settled = vi.fn();
+      const first = host.waitForMcpTool('node_repl', 'js');
+      void first.then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      await host.shutdown();
+      const second = host.waitForMcpTool('node_repl', 'js');
+      await expect(second).resolves.toBe(true);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+
+      if (outcome === 'reject') late.reject(new Error('old probe failed'));
+      else late.resolve({
+        data: outcome === 'ready' ? [{ name: 'node_repl', tools: { js: {} } }] : [],
+        nextCursor: 'stale-page',
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(host.waitForMcpTool('node_repl', 'js')).toBe(second);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(createTransport).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      late.resolve({ data: [], nextCursor: null });
+      spy.mockRestore();
+      await host.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { cursors: [undefined] },
+    { cursors: [''] },
+    { cursors: [23] },
+    { cursors: ['a', 'a'] },
+    { cursors: ['a', 'b', 'a'] },
+  ])('waits for the next poll after invalid pagination $cursors', async ({ cursors }) => {
+    vi.useFakeTimers();
+    let index = 0;
+    const status = vi.fn(() => {
+      if (index >= cursors.length) return { data: [{ name: 'node_repl', tools: { js: {} } }], nextCursor: null };
+      return { data: [{ name: 'node_repl', tools: {} }], nextCursor: cursors[index++] };
+    });
+    const transport = new NotificationTransport(status);
+    const host = new AppServerHost({ createTransport: () => transport, logger, clientInfo: { name: 'test', version: '0' } });
+    try {
+      const probe = host.waitForMcpTool('node_repl', 'js', { pollIntervalMs: 100 });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(status).toHaveBeenCalledTimes(cursors.length);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(probe).resolves.toBe(true);
+      expect(status).toHaveBeenCalledTimes(cursors.length + 1);
+    } finally {
+      await host.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([null, undefined])('polls again when the server has no tools object (%s)', async (tools) => {
+    vi.useFakeTimers();
+    const status = vi.fn()
+      .mockReturnValueOnce({ data: [{ name: 'node_repl', tools }], nextCursor: null })
+      .mockReturnValue({ data: [{ name: 'node_repl', tools: { js: {} } }], nextCursor: null });
+    const host = new AppServerHost({
+      createTransport: () => new NotificationTransport(status), logger, clientInfo: { name: 'test', version: '0' },
+    });
+    try {
+      const probe = host.waitForMcpTool('node_repl', 'js');
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(probe).resolves.toBe(true);
+      expect(status).toHaveBeenCalledTimes(2);
+    } finally {
+      await host.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it('finds a tool on the third page using each cursor in order', async () => {
+    const pages = [
+      { data: [{ name: 'node_repl', tools: null }], nextCursor: 'a' },
+      { data: [{ name: 'node_repl' }], nextCursor: 'b' },
+      { data: [{ name: 'node_repl', tools: { js: {} } }], nextCursor: null },
+    ];
+    const transport = new NotificationTransport(() => pages.shift());
+    const host = new AppServerHost({ createTransport: () => transport, logger, clientInfo: { name: 'test', version: '0' } });
+    try {
+      await expect(host.waitForMcpTool('node_repl', 'js')).resolves.toBe(true);
+      const requests = transport.lines.map(line => JSON.parse(line)).filter(line => line.method === 'mcpServerStatus/list');
+      expect(requests.map(line => line.params.cursor)).toEqual([null, 'a', 'b']);
+    } finally {
+      await host.shutdown();
+    }
+  });
+
   it('re-probes MCP readiness after the app-server respawns', async () => {
     const firstTransport = new NotificationTransport((method) => (
       method === 'mcpServerStatus/list'
@@ -2374,6 +2502,44 @@ describe('AppServerHost oversized notifications', () => {
     await host.shutdown();
   });
 
+  it('omits a timestamped oversized file change once and keeps both threads live', async () => {
+    const { transport, host, handlers, subscription } = await startWithSubscriber();
+    const other = { itemOmitted: vi.fn(), turnCompleted: vi.fn(), hostForcedRetire: vi.fn() };
+    const second = host.subscribeThread('other-thread', other);
+
+    transport.emit({
+      method: 'item/started',
+      params: {
+        item: { id: 'patch-1', type: 'fileChange', changes: [{ path: 'data.json', diff: bulk }] },
+        threadId: 'root-thread',
+        turnId: 'turn-1',
+        startedAtMs: 50,
+      },
+      emittedAtMs: 60,
+    });
+    for (const [threadId, id] of [['other-thread', 'turn-2'], ['root-thread', 'turn-1']]) {
+      transport.emit({ method: 'turn/completed', params: { threadId, turn: { id, status: 'completed' } } });
+    }
+
+    expect(handlers.itemOmitted).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'root-thread',
+      turnId: 'turn-1',
+      phase: 'started',
+      item: { id: 'patch-1', type: 'fileChange' },
+    });
+    expect(other.itemOmitted).not.toHaveBeenCalled();
+    expect(other.turnCompleted).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'other-thread', turn: { id: 'turn-2', status: 'completed' },
+    });
+    expect(handlers.turnCompleted).toHaveBeenCalledTimes(1);
+    expect(handlers.hostForcedRetire).not.toHaveBeenCalled();
+    expect(other.hostForcedRetire).not.toHaveBeenCalled();
+
+    await second.release();
+    await subscription.release();
+    await host.shutdown();
+  });
+
   it('still retires the host when an oversized item cannot be routed to its turn', async () => {
     const { transport, handlers } = await startWithSubscriber();
 
@@ -2438,5 +2604,236 @@ describe('AppServerHost oversized notifications', () => {
     expect(handlers.hostForcedRetire.mock.calls[0]?.[0]).toMatchObject({
       reason: expect.stringContaining('exceeds maxLineBytes'),
     });
+  });
+});
+
+describe('AppServerHost bounded notification buffer and coalesced expiry timers', () => {
+  it('caps per-thread notifications while preserving thread/started and cancels its single timer on subscribe', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const transport = new DelayedTransport(0);
+      const host = new AppServerHost({
+        createTransport: () => transport,
+        logger,
+        clientInfo: { name: 'cindy-test', title: 'Cindy Test', version: '0.1.0' },
+        notificationBufferTtlMs: 10_000,
+        maxBufferedNotificationsPerThread: 4,
+      });
+
+      const hostAny = host as unknown as {
+        bufferNotification(threadId: string, method: string, params: unknown): void;
+      };
+      hostAny.bufferNotification('t-cap', 'thread/started', { thread: { id: 't-cap' } });
+      for (let i = 0; i < 10; i += 1) {
+        hostAny.bufferNotification('t-cap', 'item/agentMessage/delta', {
+          threadId: 't-cap',
+          delta: `d${i}`,
+        });
+      }
+
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+
+      const started = vi.fn();
+      const deltas: string[] = [];
+      const sub = host.subscribeThread('t-cap', {
+        threadStarted: started,
+        agentMessageDelta: (p) => deltas.push(p.delta),
+      });
+
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(started).toHaveBeenCalledTimes(1);
+      expect(deltas).toEqual(['d7', 'd8', 'd9']);
+
+      await sub.release();
+      await host.shutdown();
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts oldest buffered threads beyond maxBufferedThreads and clears all timers on shutdown', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const host = new AppServerHost({
+        createTransport: () => new HangingTransport(),
+        logger,
+        clientInfo: { name: 'cindy-test', title: 'Cindy Test', version: '0.1.0' },
+        notificationBufferTtlMs: 10_000,
+        maxBufferedThreads: 2,
+      });
+
+      const hostAny = host as unknown as {
+        bufferNotification(threadId: string, method: string, params: unknown): void;
+      };
+      hostAny.bufferNotification('orphan-1', 'item/agentMessage/delta', { threadId: 'orphan-1', delta: 'a' });
+      hostAny.bufferNotification('orphan-2', 'item/agentMessage/delta', { threadId: 'orphan-2', delta: 'b' });
+      hostAny.bufferNotification('orphan-3', 'item/agentMessage/delta', { threadId: 'orphan-3', delta: 'c' });
+
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(3);
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+
+      const received1: string[] = [];
+      const sub1 = host.subscribeThread('orphan-1', {
+        agentMessageDelta: (p) => received1.push(p.delta),
+      });
+      expect(received1).toEqual([]);
+      await sub1.release();
+
+      await host.shutdown();
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('expires staggered buffered notifications incrementally with a single coalesced timer per thread', async () => {
+    vi.useFakeTimers();
+    try {
+      const host = new AppServerHost({
+        createTransport: () => new HangingTransport(),
+        logger,
+        clientInfo: { name: 'cindy-test', title: 'Cindy Test', version: '0.1.0' },
+        notificationBufferTtlMs: 1_000,
+      });
+
+      const hostAny = host as unknown as {
+        bufferNotification(threadId: string, method: string, params: unknown): void;
+      };
+      hostAny.bufferNotification('t-ttl', 'item/agentMessage/delta', { threadId: 't-ttl', delta: 'old' });
+      await vi.advanceTimersByTimeAsync(600);
+      hostAny.bufferNotification('t-ttl', 'item/agentMessage/delta', { threadId: 't-ttl', delta: 'fresh' });
+      await vi.advanceTimersByTimeAsync(500);
+
+      const deltas: string[] = [];
+      const sub = host.subscribeThread('t-ttl', {
+        agentMessageDelta: (p) => deltas.push(p.delta),
+      });
+      expect(deltas).toEqual(['fresh']);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await sub.release();
+      await host.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+class LateExitTransport extends NotificationTransport {
+  private readonly exitConfirmedHandlers = new Set<() => void>();
+  private exitConfirmed = false;
+  sqliteInitFailed = false;
+
+  override async writeLine(line: string): Promise<void> {
+    if (this.sqliteInitFailed) {
+      const msg = JSON.parse(line) as { id?: unknown; method?: string };
+      if (msg.id != null && msg.method === 'initialize') {
+        this.emit({ id: msg.id, error: { code: -32_000, message: 'sqlite init failed' } });
+        return;
+      }
+    }
+    await super.writeLine(line);
+  }
+
+  nativeSqliteInitializationFailed(): boolean {
+    return this.sqliteInitFailed;
+  }
+
+  onExitConfirmed(handler: () => void): () => void {
+    if (this.exitConfirmed) {
+      let active = true;
+      queueMicrotask(() => {
+        if (active) handler();
+      });
+      return () => { active = false; };
+    }
+    this.exitConfirmedHandlers.add(handler);
+    return () => this.exitConfirmedHandlers.delete(handler);
+  }
+
+  confirmExit(): void {
+    if (this.exitConfirmed) return;
+    this.exitConfirmed = true;
+    const handlers = [...this.exitConfirmedHandlers];
+    this.exitConfirmedHandlers.clear();
+    for (const handler of handlers) handler();
+  }
+}
+
+describe('AppServerHost late exit confirmation', () => {
+  it('ignores active-host exit and only notifies onProcessExitConfirmed for a retired current client', async () => {
+    const activeTransport = new LateExitTransport();
+    const activeExitCallback = vi.fn();
+    const activeHost = new AppServerHost({
+      createTransport: () => activeTransport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      onProcessExitConfirmed: activeExitCallback,
+    });
+    await activeHost.ensureStarted();
+    activeTransport.confirmExit();
+    expect(activeExitCallback).not.toHaveBeenCalled();
+    await activeHost.retire();
+
+    const retiredTransport = new LateExitTransport();
+    const closeSpy = vi.spyOn(retiredTransport, 'close').mockRejectedValue(new Error('exit not confirmed'));
+    const onRetired = vi.fn();
+    const onProcessExitConfirmed = vi.fn();
+    const retiredHost = new AppServerHost({
+      createTransport: () => retiredTransport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      onRetired,
+      onProcessExitConfirmed,
+    });
+    await retiredHost.ensureStarted();
+    await expect(retiredHost.retire('retire', { throwOnTransportError: true })).rejects.toThrow('exit not confirmed');
+    expect(onRetired).not.toHaveBeenCalled();
+    expect(onProcessExitConfirmed).not.toHaveBeenCalled();
+
+    closeSpy.mockResolvedValue(undefined);
+    retiredTransport.confirmExit();
+    expect(onProcessExitConfirmed).toHaveBeenCalledOnce();
+    await retiredHost.retire('late exit', { throwOnTransportError: true });
+    expect(onRetired).toHaveBeenCalledOnce();
+    retiredTransport.confirmExit();
+    expect(onProcessExitConfirmed).toHaveBeenCalledOnce();
+  });
+
+  it('does not forward late exit confirmation from a replaced client after native SQLite retry', async () => {
+    const firstTransport = new LateExitTransport();
+    firstTransport.sqliteInitFailed = true;
+    const secondTransport = new LateExitTransport();
+    const secondClose = vi.spyOn(secondTransport, 'close').mockRejectedValue(new Error('exit not confirmed'));
+    const onProcessExitConfirmed = vi.fn();
+    const createTransport = vi.fn()
+      .mockReturnValueOnce(firstTransport)
+      .mockReturnValueOnce(secondTransport);
+    const host = new AppServerHost({
+      createTransport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      onProcessExitConfirmed,
+    });
+
+    await host.ensureStarted();
+    expect(createTransport).toHaveBeenCalledTimes(2);
+    await expect(host.retire('retire', { throwOnTransportError: true })).rejects.toThrow('exit not confirmed');
+    firstTransport.confirmExit();
+    expect(onProcessExitConfirmed).not.toHaveBeenCalled();
+
+    secondClose.mockResolvedValue(undefined);
+    secondTransport.confirmExit();
+    expect(onProcessExitConfirmed).toHaveBeenCalledOnce();
+    await host.retire('late exit', { throwOnTransportError: true });
   });
 });

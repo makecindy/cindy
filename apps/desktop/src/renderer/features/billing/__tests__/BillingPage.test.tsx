@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import type { ProviderView } from '@cindy/model-providers';
+import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
@@ -90,10 +93,12 @@ vi.mock('react-i18next', async (importOriginal) => ({
       if (providerLabels[key]) return providerLabels[key];
       if (
         [
+          'billing.providers.wechat_pay',
           'billing.settings.supportHint',
           'billing.usage.promotionalDetails.rolloverName',
-          'billing.orders.invoice.personalInvoicePolicy',
           'billing.orders.invoice.invoiceTitleHint',
+          'billing.orders.invoice.overseasTitleHint',
+          'billing.orders.invoice.personalApplication',
           'billing.orders.invoice.emailSubject',
           'billing.orders.invoice.emailBody',
           'billing.orders.refund.emailSubject',
@@ -181,6 +186,40 @@ async function selectSubscriptionManagementAction(action: string) {
 }
 
 describe('BillingPage remote catalog rendering', () => {
+
+  it('renders MiniMax in a separate third-party quota section without invoking checkout', async () => {
+    const token = beginProvidersRefresh();
+    commitProvidersSnapshot(token, {
+      dataOwnerId: getDataOwnerGeneration().dataOwnerId,
+      ownerGeneration: 1,
+      providerOrder: ['mini-test', 'mini-other', 'mini-metered'],
+      providers: [['mini-test', 'MiniMax Work'], ['mini-other', 'MiniMax Personal'], ['mini-metered', 'MiniMax Metered']].map(([id, name]) => ({
+        id, name, source: 'user', connected: true, auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://api.minimax.io/v1', authStrategy: 'api-key-header' } },
+      } as ProviderView)),
+    });
+    const fetchProviderAccountUsage = vi.fn(async ({ providerId }: { providerId: string }) => providerId === 'mini-metered'
+      ? { status: 'unsupported' }
+      : { status: 'ready', stale: false, snapshot: { kind: 'minimax-plan-quota', fetchedAt: Date.now(),
+          windows: [{ id: 'weekly', remainingPercent: providerId === 'mini-test' ? 46 : 73, resetsAt: null, durationMs: null }] },
+        });
+    Object.defineProperty(window.electronAPI, 'maker', { value: { fetchProviderAccountUsage }, configurable: true });
+    try {
+      render(<BillingPage />);
+      const quota = (await screen.findByText('providerAccountUsage.minimax.thirdPartyTitle')).closest('section')!;
+      const work = (await within(quota).findByText('MiniMax Work')).closest('[data-slot=provider-account-usage]') as HTMLElement;
+      const personal = (await within(quota).findByText('MiniMax Personal')).closest('[data-slot=provider-account-usage]') as HTMLElement;
+      expect(await within(work).findByText('46%')).toBeTruthy();
+      expect(await within(personal).findByText('73%')).toBeTruthy();
+      expect(within(quota).queryByText('MiniMax Metered')).toBeNull();
+      expect(within(quota).queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull();
+      const balance = (await screen.findByText('billing.balance.title')).closest('section')!;
+      expect(within(balance).queryByText('46%')).toBeNull();
+      expect(checkout.startTopup).not.toHaveBeenCalled();
+      expect(checkout.startSubscription).not.toHaveBeenCalled();
+    } finally { invalidateProvidersSnapshot(); }
+  });
+
   beforeEach(() => {
     Object.assign(checkout.state, {
       open: false,
@@ -1555,7 +1594,10 @@ describe('BillingPage remote catalog rendering', () => {
     expect(getBalance).toHaveBeenCalledTimes(2);
   });
 
-  it('switches to the expired hint once the server stops issuing the payment action', async () => {
+  it.each([
+    'https://qr.alipay.example/live',
+    'weixin://wxpay/bizpayurl?pr=fixture',
+  ])('switches to the expired hint once the server stops issuing %s', async (value) => {
     const order = {
       orderId: 'order_expiring_action',
       productCode: 'credit_topup',
@@ -1565,7 +1607,7 @@ describe('BillingPage remote catalog rendering', () => {
       status: 'PENDING' as const,
       paymentAction: {
         type: 'QR_CODE' as const,
-        value: 'https://qr.alipay.example/live',
+        value,
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       },
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -1669,6 +1711,25 @@ describe('BillingPage remote catalog rendering', () => {
       'disabled',
       false,
     );
+  });
+
+  it.each([
+    [undefined, '10', /¥10[.]00$/],
+    ['0.000000000', '0', /^[^-]*¥0[.]00$/],
+    ['0', '15', /^[^-]*¥15[.]00$/],
+    ['5', '20', /^[^-]*¥20[.]00$/],
+    ['25', '20', /^[^-]*¥20[.]00$/],
+    ['5', '0.000000000', /^-.*¥5[.]00$/],
+    ['5', '0', /^-.*¥5[.]00$/],
+    ['0.000000001', '0', /^-\(<.*¥0[.]01\)$/],
+  ] as const)('shows debt %s only when available balance %s is zero', async (debtCredits, available, amount) => {
+    vi.mocked(window.electronAPI.billing.getBalance).mockResolvedValue({
+      available, promotionalCredits: available, purchasedCredits: '0', planCredits: '0',
+      debtCredits, scale: 9, observedAt: '2026-07-23T12:00:00.000Z',
+    });
+    render(<BillingPage />);
+    const section = screen.getByText('billing.balance.title').closest('section')!;
+    expect(await within(section).findByText(amount)).toBeTruthy();
   });
 
   it('深链 ?intent=topup 直接打开充值弹窗，并把参数摘掉防返回/刷新重复弹', async () => {
@@ -1794,6 +1855,33 @@ describe('BillingPage remote catalog rendering', () => {
     expect(checkout.startSubscription).toHaveBeenCalledWith({
       offerCode: 'plus_month',
       purchaseOptionId: 'listing_stripe',
+    });
+  });
+
+  it('starts a credit top-up with the selected WeChat Pay option', async () => {
+    const getCatalog = vi.mocked(window.electronAPI.billing.getCatalog);
+    const catalog = await getCatalog();
+    const product = catalog.products.find((item) => item.code === 'credit_topup')!;
+    const offer = product.offers[0];
+    const purchaseOptions = [
+      ...offer.purchaseOptions,
+      { id: 'listing_wechat_pay', provider: 'wechat_pay', capability: 'ONE_TIME_PAYMENT' as const, paymentAction: 'QR_CODE' as const },
+    ];
+    getCatalog.mockResolvedValue({ products: [{ ...product, offers: [{ ...offer, purchaseOptions }] }] });
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByText('billing.settings.topupCard.action'));
+    fireEvent.click(await screen.findByRole('button', { name: /Configured top-up/ }));
+    const wechatPay = screen.getByRole('button', { name: /WeChat Pay/ });
+    fireEvent.click(wechatPay);
+    expect(wechatPay.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.change(screen.getByPlaceholderText('billing.amount.placeholder'), { target: { value: '20' } });
+    fireEvent.click(screen.getByRole('button', { name: /^billing\.actions\.pay/ }));
+
+    expect(checkout.startTopup).toHaveBeenCalledWith({
+      offerCode: 'credit_topup_custom',
+      amount: '20',
+      purchaseOptionId: 'listing_wechat_pay',
     });
   });
 
@@ -2164,7 +2252,10 @@ describe('BillingPage remote catalog rendering', () => {
     });
   });
 
-  it('shows every channel price and submits the selected offer and channel together', async () => {
+  it.each([
+    { channel: 'stripe', price: '$12.00', credits: '$15.00', offerCode: 'monthly_stripe', purchaseOptionId: 'card' },
+    { channel: 'WeChat Pay', price: 'CN¥80.00', credits: 'CN¥100.00', offerCode: 'monthly_cny', purchaseOptionId: 'wechat_pay' },
+  ])('shows every channel price and submits the offer and channel for $channel', async ({ channel, price, credits, offerCode, purchaseOptionId }) => {
     const catalog = await window.electronAPI.billing.getCatalog();
     const product = catalog.products.find((entry) => entry.kind === 'SUBSCRIPTION')!;
     const base = product.offers[0];
@@ -2175,7 +2266,7 @@ describe('BillingPage remote catalog rendering', () => {
           offers: [
             {
               ...base,
-              code: 'monthly_alipay',
+              code: 'monthly_cny',
               currency: 'cny',
               amount: '80',
               creditAmount: '100',
@@ -2183,6 +2274,12 @@ describe('BillingPage remote catalog rendering', () => {
                 {
                   id: 'ali',
                   provider: 'alipay',
+                  capability: 'MERCHANT_INITIATED_MANDATE' as const,
+                  paymentAction: 'QR_CODE' as const,
+                },
+                {
+                  id: 'wechat_pay',
+                  provider: 'wechat_pay',
                   capability: 'MERCHANT_INITIATED_MANDATE' as const,
                   paymentAction: 'QR_CODE' as const,
                 },
@@ -2239,24 +2336,26 @@ describe('BillingPage remote catalog rendering', () => {
     expect(within(dialog).getByText('billing.dialogs.subscription.confirmTitle')).toBeTruthy();
     expect(within(dialog).queryByRole('combobox')).toBeNull();
     expect(within(dialog).queryByText('billing.comparison.renewal')).toBeNull();
-    const alipay = within(dialog).getByRole('button', { name: /alipay.*80/ });
+    const alipay = within(dialog).getByRole('button', { name: /alipay.*80\.00/ });
     const stripe = within(dialog).getByRole('button', { name: /stripe.*\$12\.00/ });
+    const wechatPay = within(dialog).getByRole('button', { name: /WeChat Pay.*80\.00/ });
     const unavailable = within(dialog).getByRole('button', { name: /stripe.*OFFER_COMING_SOON/ });
     expect(unavailable).toHaveProperty('disabled', true);
-    fireEvent.click(stripe);
-    expect(stripe.getAttribute('aria-pressed')).toBe('true');
+    const selected = channel === 'stripe' ? stripe : wechatPay;
+    fireEvent.click(selected);
+    expect(selected.getAttribute('aria-pressed')).toBe('true');
     expect(alipay.getAttribute('aria-pressed')).toBe('false');
     expect(
-      within(dialog).getByText('billing.comparison.credits.MONTH:{"amount":"$15.00"}'),
+      within(dialog).getByText(`billing.comparison.credits.MONTH:{"amount":"${credits}"}`),
     ).toBeTruthy();
     const pay = within(dialog).getByRole('button', { name: /^billing\.actions\.pay/ });
-    expect(pay.textContent).toContain('$12.00');
+    expect(pay.textContent).toContain(price);
     fireEvent.click(unavailable);
-    expect(pay.textContent).toContain('$12.00');
+    expect(pay.textContent).toContain(price);
     fireEvent.click(pay);
     expect(checkout.startSubscription).toHaveBeenCalledWith({
-      offerCode: 'monthly_stripe',
-      purchaseOptionId: 'card',
+      offerCode,
+      purchaseOptionId,
     });
   });
 
@@ -3328,6 +3427,71 @@ describe('BillingPage plan change', () => {
     expect(checkout.startSubscription).not.toHaveBeenCalled();
   });
 
+  it.each([12, 24])('hides canceled WeChat upgrades with %i hours left in the paid period', async (hours) => {
+    const billing = install(billingMocks());
+    billing.getCurrentSubscription.mockResolvedValue({
+      subscription: {
+        ...activeSubscription(null, 'MONTH', 'ACTIVE', true),
+        provider: 'wechat_pay',
+        currentPeriodEndAt: new Date(Date.now() + hours * 3_600_000).toISOString(),
+      },
+    });
+
+    render(<BillingPage />);
+    await openSubscriptionManagementMenu();
+    expect(screen.queryByRole('menuitem', { name: 'billing.settings.subscriptionCard.changeAction' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'billing.settings.subscriptionCard.action' })).toBeTruthy();
+  });
+
+  it('offers a WeChat Pay upgrade within the paid period after scheduling cancellation', async () => {
+    const billing = install(billingMocks());
+    const base = activeSubscription(null, 'MONTH', 'ACTIVE', true);
+    billing.getCurrentSubscription.mockResolvedValue({
+      subscription: { ...base, provider: 'wechat_pay', currentPeriodEndAt: '2099-08-01T00:00:00Z' },
+    });
+    const alipayProduct = subscriptionCatalog.products.find(({ code }) => code === 'cn_max')!;
+    const alipayOffer = alipayProduct.offers[0];
+    billing.getCatalog = vi.fn(async () => ({
+      products: [
+        { ...alipayProduct, offers: [{ ...alipayOffer, amount: '800' }] },
+        {
+          ...alipayProduct,
+          code: 'wechat_max',
+          name: 'WeChat Pay Max',
+          offers: [{
+            ...alipayOffer,
+            code: 'wechat_max_month',
+            amount: '400',
+            purchaseOptions: [{
+              id: 'listing_wechat_pay',
+              provider: 'wechat_pay',
+              capability: 'MERCHANT_INITIATED_MANDATE' as const,
+              paymentAction: 'QR_CODE' as const,
+            }],
+          }],
+        },
+      ],
+    })) as typeof billing.getCatalog;
+    billing.quotePlanChange.mockResolvedValue({
+      planChangeId: 'plan_change_wechat',
+      changeType: 'UPGRADE',
+      status: 'QUOTED',
+      quotedAmountMinor: 1500,
+      quotedCurrency: 'cny',
+      quoteExpiresAt: '2099-08-01T00:00:00Z',
+      effectiveAt: '2026-07-24T00:00:00Z',
+      paymentAction: null,
+    });
+
+    render(<BillingPage />);
+    await selectSubscriptionManagementAction('billing.settings.subscriptionCard.changeAction');
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByText('Alipay-only Max')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: /upgrade.*WeChat Pay Max/ }));
+    expect(await screen.findByText('billing.planChange.quoteTitle')).toBeTruthy();
+    expect(billing.quotePlanChange).toHaveBeenCalledWith(expect.objectContaining({ targetOfferCode: 'wechat_max_month' }));
+  });
+
   it('深链 ?intent=plan-change 在有更改入口时打开目标弹窗并摘掉参数', async () => {
     routerState.search = 'tab=billing&intent=plan-change';
     install(billingMocks());
@@ -3981,6 +4145,7 @@ describe('BillingPage order history', () => {
           listPurchasedGiftCards: vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false })),
           openPaymentRedirect: vi.fn(async () => ({ success: true })),
           createRefundRequest: vi.fn(async () => ({ ok: false, reason: 'UNSUPPORTED' })),
+          createTaxInvoice: vi.fn(async () => ({ ok: false, reason: 'UNSUPPORTED' })),
           cancelRefundRequest: vi.fn(),
         },
         maker: {
@@ -4331,7 +4496,7 @@ describe('BillingPage order history', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { finishPage = resolve; }));
     render(<BillingPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.history.next' }));
-    await openBillingRequest('invoice');
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
     const title = screen.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
     fireEvent.change(title, { target: { value: 'Draft invoice title' } });
 
@@ -4478,7 +4643,11 @@ describe('BillingPage order history', () => {
     const [firstAction] = await screen.findAllByRole('button', { name: 'billing.orders.invoice.action' });
     fireEvent.click(firstAction);
     const dialog = within(screen.getByRole('dialog'));
-    const title = dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
+    fireEvent.click(dialog.getByRole('radio', { name: 'billing.orders.invoice.selfService.companyTab' }));
+    const title = dialog.getByLabelText('billing.orders.invoice.selfService.companyName');
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.fields.taxId'), {
+      target: { value: '91310000MA1K4ABC2X' },
+    });
     fireEvent.change(title, { target: { value: 'Draft invoice title' } });
     fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
       target: { value: 'draft@example.com' },
@@ -4489,7 +4658,7 @@ describe('BillingPage order history', () => {
       fireEvent.click(dialog.getByRole('button', { name: submitLabel }));
     });
     expect(title).toHaveProperty('value', 'Draft invoice title');
-    expect(dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle')).toBe(title);
+    expect(dialog.getByLabelText('billing.orders.invoice.selfService.companyName')).toBe(title);
     expect(history).toHaveBeenCalledTimes(2);
 
     if (matchesOrder) {
@@ -4722,56 +4891,35 @@ describe('BillingPage order history', () => {
   );
 
   it.each(Object.entries(invoiceLocales))(
-    'shows the policy in the dialog and places title instructions beside the email field for %s',
+    'identifies the personal edition and includes company address instructions in overseas mail for %s',
     async (locale, resources) => {
       await i18n.changeLanguage(locale);
-      install([order({ orderId: 'o-company-reimbursement' })]);
+      install([order({ orderId: 'o-company-reimbursement', currency: 'usd' })]);
       const openExternal = vi.mocked(window.electronAPI.openExternal);
       openExternal
         .mockResolvedValueOnce({ success: false })
         .mockResolvedValueOnce({ success: true });
       uiMocks.confirm.mockResolvedValueOnce(true);
-      const policy = resources.billing.orders.invoice.personalInvoicePolicy.replace(
-        /<\/?strong>/g,
-        '',
-      );
-      if (locale === 'zh-CN') {
-        expect(policy).toBe(
-          'Cindy 个人版充值默认开具个人抬头发票，抬头可填写姓名或“个人”。如需开具企业抬头发票用于公司报销，请提供加盖公司公章的报销说明，并在说明中注明开票抬头。',
-        );
-      }
-
+      const { fields, personalApplication, overseasTitleHint, invoiceTitleHint } = resources.billing.orders.invoice;
       render(<BillingPage />);
       fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
-      const dialog = await screen.findByRole('alertdialog');
-      const policyParagraph = within(dialog).getByText(
-        (_, element) => element?.tagName === 'P' && element.textContent === policy,
-      );
-      expect(policyParagraph.querySelectorAll('strong')).toHaveLength(2);
-      if (locale === 'zh-CN') {
-        expect(
-          Array.from(policyParagraph.querySelectorAll('strong'), (node) => node.textContent),
-        ).toEqual(['个人抬头发票', '加盖公司公章的报销说明']);
-      }
-      fireEvent.click(screen.getByRole('button', { name: 'billing.orders.invoice.sendAction' }));
+      const dialog = within(await screen.findByRole('alertdialog'));
+      expect(dialog.getByText(overseasTitleHint)).toBeTruthy();
+      expect(dialog.getByText(personalApplication)).toBeTruthy();
+      fireEvent.click(dialog.getByRole('button', { name: 'billing.orders.invoice.sendAction' }));
 
       await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(2));
       const mailto = new URL(openExternal.mock.calls[0][0] as string);
       const gmail = new URL(openExternal.mock.calls[1][0] as string);
       const body = mailto.searchParams.get('body');
-      const { fields, invoiceTitleHint } = resources.billing.orders.invoice;
-      expect(body).toContain(`\n${invoiceTitleHint}\n\n`);
-      expect(body).not.toContain(policy);
+      expect(body).toContain(personalApplication);
+      expect(body).toContain(`\n${overseasTitleHint}\n\n`);
+      expect(body).not.toContain(invoiceTitleHint);
       const titlePosition = body!.indexOf(fields.invoiceTitle);
-      const hintPosition = body!.indexOf(invoiceTitleHint);
+      const hintPosition = body!.indexOf(overseasTitleHint);
       expect(titlePosition).toBeGreaterThan(body!.indexOf('o-company-reimbursement'));
       expect(hintPosition).toBeGreaterThan(titlePosition);
       expect(hintPosition).toBeLessThan(body!.indexOf(fields.contact));
-      if (locale === 'zh-CN') {
-        expect(body).toContain(
-          '发票抬头：\n填写说明：个人抬头请填写姓名或“个人”；如需企业抬头用于公司报销，请随邮件附上加盖公司公章、注明开票抬头的报销说明。',
-        );
-      }
       expect(body).toContain('o-company-reimbursement');
       expect(body).not.toContain('{{');
       expect(body).not.toContain('<strong>');
@@ -4782,6 +4930,34 @@ describe('BillingPage order history', () => {
       expect(gmail.searchParams.get('su')).toBe(subject);
     },
   );
+
+  it('returns a company top-up to the legacy mail dialog when the create route is unavailable', async () => {
+    const history = install([order()]);
+    const [record] = (await history()).records;
+    history.mockResolvedValueOnce({ records: [{ ...record, taxInvoice: null }], nextCursor: null, taxInvoiceSupported: true });
+    const submit = vi.fn().mockResolvedValue({ ok: false, reason: 'UNSUPPORTED' });
+    window.electronAPI.billing.createTaxInvoice = submit;
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('radio', { name: 'billing.orders.invoice.selfService.companyTab' }));
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.companyName'), {
+      target: { value: 'Example Test Company' },
+    });
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.fields.taxId'), {
+      target: { value: '91310000MA1K4ABC2X' },
+    });
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
+      target: { value: 'invoice@example.com' },
+    });
+    fireEvent.click(dialog.getByRole('button', { name: 'billing.orders.invoice.selfService.submitAction' }));
+
+    const fallback = within(await screen.findByRole('alertdialog'));
+    expect(fallback.getByText(i18n.t('billing.orders.invoice.personalApplication'))).toBeTruthy();
+    expect(fallback.getByText(i18n.t('billing.orders.invoice.invoiceTitleHint'))).toBeTruthy();
+    expect(window.electronAPI.openExternal).not.toHaveBeenCalled();
+  });
 
   it('opens a prefilled Gmail compose page when the mail app cannot be opened', async () => {
     install([order({ orderId: 'o-gmail-fallback' })]);
@@ -5045,14 +5221,17 @@ describe('BillingPage order history', () => {
     expect(screen.queryByText('—')).toBeNull();
   });
 
-  it('shows the persisted provider rather than inferring a channel from payment actions', async () => {
+  it.each([
+    ['alipay', 'alipay'],
+    ['wechat_pay', 'WeChat Pay'],
+  ])('shows the persisted %s channel rather than inferring a channel from payment actions', async (provider, label) => {
     const history = install([order(), order({ orderId: 'another' })]);
     const records = (await history()).records;
-    history.mockResolvedValue({ records: [{ ...records[0], provider: 'alipay' }, records[1]], nextCursor: null });
+    history.mockResolvedValue({ records: [{ ...records[0], provider }, records[1]], nextCursor: null });
 
     render(<BillingPage />);
     await screen.findByText('billing.orders.title');
-    expect(screen.getByText('alipay')).toBeTruthy();
+    expect(screen.getByText(label)).toBeTruthy();
     expect(screen.queryByText('billing.paymentActions.QR_CODE')).toBeNull();
     expect(screen.getByText('—')).toBeTruthy();
   });

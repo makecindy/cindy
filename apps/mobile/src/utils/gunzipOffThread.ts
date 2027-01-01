@@ -5,8 +5,8 @@ import { gunzipBase64Worklet, type GunzipWorkletResult } from './gunzipBase64Wor
 
 export const OFF_THREAD_GUNZIP_MIN_BASE64_CHARS = 16 * 1024;
 export const OFF_THREAD_GUNZIP_MIN_OUTPUT_BYTES = 64 * 1024;
-export const NATIVE_GUNZIP_MIN_BASE64_CHARS = 4 * 1024;
-export const NATIVE_GUNZIP_MIN_OUTPUT_BYTES = 16 * 1024;
+export const NATIVE_GUNZIP_MIN_BASE64_CHARS = 512;
+export const NATIVE_GUNZIP_MIN_OUTPUT_BYTES = 1024;
 export const OFF_THREAD_GUNZIP_TIMEOUT_MS = 10_000;
 
 export type OffThreadGunzipFallbackReason =
@@ -64,9 +64,11 @@ function createWorkletSchedule(): Schedule | null {
 }
 
 export function gzipUncompressedSizeHint(base64: string): number | null {
-  if (base64.length < 12 || base64.length % 4 !== 0) return null;
+  const rem = base64.length % 4;
+  if (base64.length < 12 || rem === 1) return null;
   try {
-    const tail = base64ToUint8Array(base64.slice(-12));
+    const padded = rem === 0 ? base64 : `${base64}${'='.repeat(4 - rem)}`;
+    const tail = base64ToUint8Array(padded.slice(-12));
     const n = tail.length;
     if (n < 4) return null;
     return (tail[n - 4] | (tail[n - 3] << 8) | (tail[n - 2] << 16) | (tail[n - 1] << 24)) >>> 0;

@@ -128,7 +128,7 @@ export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: b
   void work.finally(() => { if (inflight.get(key) === work) inflight.delete(key); }).catch(() => undefined);
   return work;
 }
-export async function backupUnreadableOfficialAgentNetIdentity(): Promise<boolean> {
+export async function backupUnreadableOfficialAgentNetIdentity(assertOperation?: () => void): Promise<boolean> {
   if (isAppSessionBoundaryPending() || activeSelfHostedRelay() || !getCurrentUserId() || !secureStorageAvailable()) return false;
   const base = officialAgentNetBase();
   if (!base) return false;
@@ -138,9 +138,10 @@ export async function backupUnreadableOfficialAgentNetIdentity(): Promise<boolea
       || activeSelfHostedRelay() || officialAgentNetBase() !== base) throw new Error('AGENT_NET_OWNER_CHANGED');
   };
   const lock = relayDataPath('secrets', slot + '.initialize.lock');
+  assertOperation?.();
   await fs.mkdir(path.dirname(lock), { recursive: true, mode: 0o700 });
   assertCurrent();
-  return withCrossProcessLock(lock, { label: 'agent-net-identity', waitMs: 3000 }, async (status) => {
+  return withCrossProcessLock(lock, { label: 'agent-net-identity', waitMs: 3000, beforeAttempt: assertOperation }, async (status) => {
     assertCurrent();
     if (!status.held) throw new Error('AGENT_NET_IDENTITY_BUSY');
     if (!secureStorageAvailable()) return false;
@@ -148,6 +149,7 @@ export async function backupUnreadableOfficialAgentNetIdentity(): Promise<boolea
     if (!existsSync(file)) return false;
     if (readRelaySecrets(slot, { fresh: true })) return false;
     const backup = `${file}.unreadable-${Date.now()}-${randomBytes(4).toString('hex')}.bak`;
+    assertOperation?.();
     await fs.rename(file, backup);
     invalidateRelayConfigCache();
     return true;

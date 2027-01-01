@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  botGroupReadKey, botGroupUnreadCount, isBotGroupUnread, seedBotGroupReadState,
+  botGroupReadKey, botGroupUnreadCount, isBotDmThreadUnread, isBotGroupUnread, seedBotGroupReadState,
   getBotLastReadAt, getBotLastReadAtMap, markBotRead, pruneBotReadState,
   resetBotReadStateForTests, seedMissingBotReadState, setBotReadStateOwner, subscribeBotReadState,
-  startBotReadStateSync, getBotReadStateSyncStatus, acknowledgeGroupFailure,
+  startBotReadStateSync, getBotReadStateSyncStatus,
 } from '../botReadState';
 import { createBotReadStateProjection } from '../botReadStateSync';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -32,26 +32,6 @@ afterEach(async () => {
 });
 
 describe('Bot read positions', () => {
-  it('confirms a failure read only after the host persists its exact position for the same owner', async () => {
-    const key = 'thread:failure.g1.run.2';
-    expect(await acknowledgeGroupFailure(key, 300)).toBe(false);
-    const state = { ownerId: 'owner-1', positions: { [key]: 300 }, acknowledgedPositions: { [key]: 300 } as Record<string, number> };
-    const update = vi.fn(async () => state).mockRejectedValueOnce(new Error('write failed'));
-    window.electronAPI = { maker: fixture.bridge, localDb: { bots: { readState: { update } } } } as unknown as Window['electronAPI'];
-    expect(await acknowledgeGroupFailure(key, 300)).toBe(false);
-    expect(await acknowledgeGroupFailure(key, 400)).toBe(false);
-    update.mockResolvedValueOnce({ ...state, acknowledgedPositions: {} });
-    expect(await acknowledgeGroupFailure(key, 300)).toBe(false);
-    expect(await acknowledgeGroupFailure(key, 300)).toBe(true);
-    expect(update).toHaveBeenLastCalledWith({ ownerId: 'owner-1', mark: { [key]: 300 } });
-    expect(getBotLastReadAtMap()).not.toHaveProperty(key);
-    let finish!: (value: typeof state) => void;
-    update.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    const pending = acknowledgeGroupFailure(key, 300);
-    setDataOwnerGeneration('owner-1', 2);
-    finish(state);
-    expect(await pending).toBe(false);
-  });
   it('persists through Main and survives a fresh renderer without writing localStorage', async () => {
     const write = vi.spyOn(Storage.prototype, 'setItem');
     expect(markBotRead('bot-1', 5_000)).toBe(true);
@@ -276,6 +256,20 @@ describe('Bot read positions', () => {
       window.electronAPI = { maker: fixture.bridge } as unknown as Window['electronAPI'];
     }
   });
+  it('reports restored topic cursors to the host without echoing its provisional positions', async () => {
+    stop(); resetBotReadStateForTests();
+    localStorage.setItem('cindy.bots.readState.v1.owner-1', JSON.stringify({ 'thread:legacy': 1000 }));
+    const host = { ownerId: 'owner-1', positions: { 'thread:legacy': 2000, 'thread:auto': 3000 }, acknowledgedPositions: {} };
+    const update = vi.fn(async () => host);
+    window.electronAPI = { maker: fixture.bridge, localDb: { bots: { readState: {
+      get: async () => host, update, onChanged: () => () => {},
+    } } } } as unknown as Window['electronAPI'];
+    stop = startBotReadStateSync();
+    await ready();
+    expect(getBotLastReadAtMap()).toMatchObject({ 'thread:legacy': 1000, 'thread:auto': 3000 });
+    expect(update).toHaveBeenCalledExactlyOnceWith({ ownerId: 'owner-1', seed: { 'thread:legacy': 1000 } });
+  });
+
   it('keeps host seeds distinct from actual reads and rejects late old-generation host replies', async () => {
     let push: ((payload: unknown, stamp?: unknown) => void) | undefined;
     let finish!: (state: { ownerId: string; positions: Record<string, number> }) => void;
@@ -297,6 +291,15 @@ describe('Bot read positions', () => {
     oldFinish({ ownerId: 'owner-1', positions: { 'group:g': 99_000 } });
     await Promise.resolve();
     expect(getBotLastReadAt('group:g')).toBe(150);
+    const changed = vi.fn();
+    const off = subscribeBotReadState(changed);
+    push?.({ ownerId: 'owner-1', positions: { 'thread:legacy': 500, 'thread:fresh': 1 }, acknowledgedPositions: {} });
+    off();
+    expect(changed).toHaveBeenCalledOnce();
+    expect(getBotLastReadAt('thread:legacy')).toBe(500);
+    expect(isBotDmThreadUnread({ sessionId: 'legacy', lastAssistantAt: 500 })).toBe(false);
+    expect(isBotDmThreadUnread({ sessionId: 'legacy', lastAssistantAt: 600 })).toBe(true);
+    expect(isBotDmThreadUnread({ sessionId: 'fresh', lastAssistantAt: 10 })).toBe(true);
   });
 
   it('stops focus and write retries on PERMISSION_DENIED and recovers on an authorized push or owner change', async () => {

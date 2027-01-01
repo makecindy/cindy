@@ -1,5 +1,5 @@
 import type { Logger } from '../../interfaces/logger.js';
-import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { byokModelRelayErrorMessage, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import { asRecord, JSONRPC_INTERNAL_ERROR, JSONRPC_METHOD_NOT_FOUND, type AcpRecord } from './protocol.js';
 
@@ -28,7 +28,7 @@ export class AcpRpcError extends Error {
 export class AcpConnectionClosedError extends Error {
   constructor(readonly info: AcpTransportClosed) {
     super(info.hostStopReason === 'byok-model-relay-revoked'
-      ? ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE
+      ? byokModelRelayErrorMessage(info.byokBindingRemoved)
       : info.reason === 'closed-by-client'
       ? 'ACP connection closed'
       : info.reason === 'peer-exited' && info.hostStopReason === 'plugin-update'
@@ -40,7 +40,10 @@ export class AcpConnectionClosedError extends Error {
 
 export class AcpRequestTimeoutError extends Error {
   constructor(readonly method: string, readonly timeoutMs: number) {
-    super(`ACP ${method} did not answer within ${timeoutMs} ms`);
+    const detail = `ACP ${method} did not answer within ${timeoutMs} ms`;
+    super(method === 'session/resume' || method === 'session/load'
+      ? `[PLUGIN_ENGINE_RESUME_TIMEOUT] ${detail}. Check your network or proxy settings and retry in this session.`
+      : detail);
     this.name = 'AcpRequestTimeoutError';
   }
 }
@@ -55,7 +58,7 @@ export class AcpHandlerError extends Error {
 export interface AcpConnectionOptions {
   logger?: Logger;
   onNotification(method: string, params: AcpRecord): void;
-  onRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown>;
+  onRequest(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: () => void) => void): Promise<unknown>;
   requestTimeoutMs?: number;
 }
 
@@ -221,9 +224,12 @@ export class AcpConnection {
 
   private async answer(id: string | number, method: string, params: AcpRecord): Promise<void> {
     const controller = new AbortController();
+    let replySettled: (() => void) | undefined;
     this.incoming.add(controller);
     try {
-      const result = await this.options.onRequest(method, params, controller.signal);
+      const result = await this.options.onRequest(method, params, controller.signal, (callback) => {
+        replySettled = callback;
+      });
       if (!this.closedInfo) this.send({ jsonrpc: '2.0', id, result: result ?? null });
     } catch (error) {
       if (this.closedInfo) return;
@@ -237,6 +243,7 @@ export class AcpConnection {
       } catch { }
     } finally {
       this.incoming.delete(controller);
+      replySettled?.();
     }
   }
 

@@ -1,5 +1,5 @@
 import {
-  findLatestTurnReplyKey,
+  findLatestTurnAnchor,
   type TurnReplyCandidate,
   type TurnReplyItemKind,
 } from '@cindy/maker-shared/turn-top-anchor';
@@ -51,9 +51,9 @@ function isNewTurnAssistantItem(item: RenderItem, previousCompleted: boolean): b
   return false;
 }
 
-export function selectLatestTurnReplyKeyFromRenderItems(
+function buildTurnReplyCandidatesFromRenderItems(
   renderItems: readonly RenderItem[],
-): string | null {
+): TurnReplyCandidate[] {
   const candidates: TurnReplyCandidate[] = [];
   let previousAssistantWasCompleted = false;
 
@@ -65,6 +65,7 @@ export function selectLatestTurnReplyKeyFromRenderItems(
     if (item.type === 'message') {
       if (item.message.role === 'user') {
         kind = 'user';
+        hasContent = item.message.isSyntheticTrigger !== true;
         previousAssistantWasCompleted = false;
       } else if (
         item.message.role === 'thinking' ||
@@ -124,14 +125,21 @@ export function selectLatestTurnReplyKeyFromRenderItems(
     });
   }
 
-  return findLatestTurnReplyKey(candidates);
+  return candidates;
+}
+
+export function selectLatestTurnReplyKeyFromRenderItems(
+  renderItems: readonly RenderItem[],
+): string | null {
+  return findLatestTurnAnchor(buildTurnReplyCandidatesFromRenderItems(renderItems))?.replyKey ?? null;
 }
 
 export function selectLatestTurnReplySpanFromRenderItems(
   renderItems: readonly RenderItem[],
-): { startKey: string; endKey: string } | null {
-  const startKey = selectLatestTurnReplyKeyFromRenderItems(renderItems);
-  if (!startKey) return null;
+): { startKey: string; endKey: string; questionKey: string | null } | null {
+  const anchor = findLatestTurnAnchor(buildTurnReplyCandidatesFromRenderItems(renderItems));
+  if (!anchor) return null;
+  const startKey = anchor.replyKey;
   const startIdx = renderItems.findIndex((item) => item.key === startKey);
   if (startIdx < 0) return null;
   let endIdx = startIdx;
@@ -177,5 +185,6 @@ export function selectLatestTurnReplySpanFromRenderItems(
   return {
     startKey: renderItems[startIdx].key,
     endKey: renderItems[endIdx].key,
+    questionKey: anchor.questionKey,
   };
 }

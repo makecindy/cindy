@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotAvatar } from '../BotAvatar';
-import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from '../BotPortraitPicker';
+import { BOT_PORTRAIT_COUNT, BotPortraitPicker, PORTRAIT_PICKER_OWNER_KEY, galleryPortrait } from '../BotPortraitPicker';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -262,6 +262,76 @@ describe('custom portrait crop confirmation', () => {
     expect(chooseAvatar).toHaveBeenCalledOnce();
   });
 
+  const animationUrl = 'data:image/webp;base64,YW5pbWF0ZWQ=';
+  function chooseAnimation(byteLength = 479_540) {
+    chooseAvatar.mockResolvedValue({ canceled: false, previewDataUrl: animationUrl });
+    cropIO.load.mockResolvedValue({
+      bitmap: { close: closeBitmap },
+      size: { width: 256, height: 256 },
+      animatedWebp: { dataUrl: animationUrl, byteLength },
+    });
+    upload();
+  }
+
+  it('keeps an animated upload intact only after the local profile confirms it', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker allowAnimatedUpload value="old.png" onChange={onChange} />);
+    chooseAnimation();
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(cropIO.load).toHaveBeenCalledWith(animationUrl, { detectAnimation: true });
+    expect(dialog.getByRole('switch', { name: 'bots.profile.keepAnimation' }).getAttribute('aria-checked')).toBe('true');
+    expect(dialog.getByText('bots.profile.avatarOriginal')).toBeTruthy();
+    expect(dialog.queryByRole('group')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'common.save' }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(animationUrl);
+    expect(cropIO.export).not.toHaveBeenCalled();
+    expect(closeBitmap).toHaveBeenCalledOnce();
+  });
+
+  it('lets the user choose a static crop, warns before confirming and allows cancellation', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker allowAnimatedUpload onChange={onChange} />);
+    chooseAnimation();
+    const dialog = within(await screen.findByRole('alertdialog'));
+    fireEvent.click(dialog.getByRole('switch'));
+    expect(dialog.getByText('bots.profile.avatarStaticCrop')).toBeTruthy();
+    expect(dialog.getByRole('group')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'settings.userProfile.edit.cancel' }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(closeBitmap).toHaveBeenCalledOnce();
+    chooseAnimation();
+    const reopened = within(await screen.findByRole('alertdialog'));
+    expect(reopened.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(reopened.getByRole('switch'));
+    fireEvent.click(reopened.getByRole('button', { name: 'settings.userProfile.edit.crop.done' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith('data:image/png;base64,Y3JvcHBlZA=='));
+    expect(cropIO.export).toHaveBeenCalledOnce();
+  });
+
+  it('explains the limit and only offers a still crop for oversized animations', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker allowAnimatedUpload onChange={onChange} />);
+    chooseAnimation(5 * 1024 * 1024 + 1);
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(dialog.getByText('bots.profile.avatarAnimationTooLarge')).toBeTruthy();
+    expect(dialog.queryByRole('switch')).toBeNull();
+    expect(dialog.getByRole('group')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'settings.userProfile.edit.crop.done' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith('data:image/png;base64,Y3JvcHBlZA=='));
+  });
+
+  it('leaves the regular upload path unchanged when animation preservation is unavailable', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker onChange={onChange} />);
+    chooseAnimation();
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(cropIO.load).toHaveBeenCalledExactlyOnceWith(animationUrl);
+    expect(dialog.queryByRole('switch')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'settings.userProfile.edit.crop.done' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith('data:image/png;base64,Y3JvcHBlZA=='));
+  });
+
   it('retains the old avatar until Done and submits exported bytes', async () => {
     const onChange = vi.fn();
     render(<BotPortraitPicker value="old.png" onChange={onChange} />);
@@ -319,5 +389,116 @@ describe('custom portrait crop confirmation', () => {
     );
     expect(closeBitmap).toHaveBeenCalledOnce();
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('selects the built-in minimalist black cat live avatar radio and renders live preview', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<BotPortraitPicker allowLiveAvatar onChange={onChange} />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.profile.changeAvatar' }));
+    const radio = screen.getByRole('radio');
+    expect(radio.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(radio);
+    expect(onChange).toHaveBeenCalledWith('cindy://avatar/live/blackcat');
+
+    rerender(<BotPortraitPicker allowLiveAvatar value="cindy://avatar/live/blackcat" onChange={onChange} />);
+    expect(screen.getByTestId('portrait-picker-live-cat')).not.toBeNull();
+  });
+});
+
+vi.mock('../animated-avatar/AnimatedCompanionPortrait', () => ({
+  AnimatedCompanionPortrait: ({ portraitIndex, ownerKey }: { portraitIndex: number; ownerKey: string }) => (
+    <span data-hovered-portrait={portraitIndex} data-preview-owner={ownerKey} />
+  ),
+}));
+
+describe('hovered portrait preview lifecycle', () => {
+  const previews = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[data-hovered-portrait]')).map((node) =>
+      node.getAttribute('data-hovered-portrait'),
+    );
+  const flushDismissal = () =>
+    act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+  const openPicker = () => {
+    const trigger = screen.getByRole('button', { name: 'bots.profile.changeAvatar' });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+  };
+  const portraitTile = (index: number) =>
+    screen.getByRole('button', { name: index === 0 ? 'Cindy' : `bots.guided.portrait-${index}` });
+
+  it('animates only the tile under the pointer', () => {
+    render(<BotPortraitPicker onChange={vi.fn()} />);
+    openPicker();
+    fireEvent.pointerEnter(portraitTile(3));
+    expect(previews()).toEqual(['3']);
+    fireEvent.pointerEnter(portraitTile(4));
+    expect(previews()).toEqual(['4']);
+    fireEvent.pointerLeave(portraitTile(4));
+    expect(previews()).toEqual([]);
+  });
+
+  it('namespaces the hover preview away from companion ids', () => {
+    render(<BotPortraitPicker onChange={vi.fn()} />);
+    openPicker();
+    fireEvent.pointerEnter(portraitTile(0));
+    const preview = document.querySelector('[data-hovered-portrait]');
+    expect(preview?.getAttribute('data-preview-owner')).toBe(PORTRAIT_PICKER_OWNER_KEY);
+    expect(PORTRAIT_PICKER_OWNER_KEY).toBe('#portrait-picker');
+    expect(PORTRAIT_PICKER_OWNER_KEY).not.toBe('portrait-picker');
+  });
+
+  it.each([
+    [
+      'escape',
+      () => {
+        fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' });
+      },
+    ],
+    [
+      'an outside pointer press',
+      () => {
+        fireEvent.pointerDown(document.body);
+        fireEvent.click(document.body);
+      },
+    ],
+  ])('drops the hovered preview after closing with %s and reopening', async (_path, close) => {
+    render(<BotPortraitPicker onChange={vi.fn()} />);
+    openPicker();
+    await flushDismissal();
+    fireEvent.pointerEnter(portraitTile(6));
+    expect(previews()).toEqual(['6']);
+    close();
+    await flushDismissal();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    openPicker();
+    expect(screen.getByRole('dialog')).not.toBeNull();
+    expect(previews()).toEqual([]);
+    fireEvent.pointerEnter(portraitTile(7));
+    expect(previews()).toEqual(['7']);
+  });
+
+  it('drops the hovered preview when a selection closes the picker', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker onChange={onChange} />);
+    openPicker();
+    fireEvent.pointerEnter(portraitTile(2));
+    fireEvent.click(portraitTile(2));
+    await waitFor(() => expect(onChange).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    openPicker();
+    expect(previews()).toEqual([]);
+  });
+
+  it('drops the hovered preview when the picker becomes unavailable', () => {
+    const view = render(<BotPortraitPicker onChange={vi.fn()} />);
+    openPicker();
+    fireEvent.pointerEnter(portraitTile(0));
+    expect(previews()).toEqual(['0']);
+    view.rerender(<BotPortraitPicker onChange={vi.fn()} disabled />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    view.rerender(<BotPortraitPicker onChange={vi.fn()} />);
+    expect(previews()).toEqual([]);
   });
 });

@@ -6,6 +6,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { javaRuntimeDetail, resolveJavaRuntimeEnv } from './java-runtime-env.mjs';
 import { resolveMobileE2eProfile } from './mobile-e2e-profile.mjs';
+import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
+import { extractSimWhoamiUdidArgs } from './lib/sim-whoami.mjs';
+import { checkBootedTarget, pinnedIosPlatform } from './lib/maestro-ios-target.mjs';
 
 const scriptDir = resolve(fileURLToPath(import.meta.url), '..');
 const mobileRoot = resolve(scriptDir, '..');
@@ -16,7 +19,8 @@ loadEnvFile(resolve(mobileRoot, '.env'));
 
 const options = parseArgs(process.argv.slice(2));
 const profile = resolveMobileE2eProfile(options.profile ?? process.env.XDT_MOBILE_E2E_PROFILE);
-const platform = options.platform ?? process.env.XDT_MOBILE_E2E_PLATFORM ?? profile?.platform ?? 'auto';
+const requestedPlatform = options.platform ?? process.env.XDT_MOBILE_E2E_PLATFORM ?? profile?.platform ?? 'auto';
+const platform = options.simulatorUdid ? pinnedIosPlatform(requestedPlatform) : requestedPlatform;
 const appId = options.appId ?? process.env.XDT_MOBILE_E2E_APP_ID ?? profile?.appId ?? defaultAppId;
 const expoUrl = options.expoUrl ?? process.env.XDT_MOBILE_E2E_EXPO_URL ?? profile?.expoUrl;
 const apiBase = normalizeBaseUrl(
@@ -56,7 +60,7 @@ if (options.dryRun) {
 const checks = [];
 const maestro = checkMaestro();
 const ios = checkIosSimulator();
-const android = checkAndroidDevice();
+const android = options.simulatorUdid ? null : checkAndroidDevice();
 const expo = checkExpoCli();
 
 addCheck({
@@ -168,11 +172,17 @@ function checkMaestro() {
 }
 
 function checkExpoCli() {
-  const result = spawnSync(pnpmBin(), ['--filter', 'mobile', 'exec', 'expo', '--version'], {
+  const invocation = resolvePnpmInvocation(['--filter', 'mobile', 'exec', 'expo', '--version'], {
+    npmExecPath: usablePnpmExecPath(process.env.npm_execpath, existsSync),
+  });
+  const result = spawnSync(invocation.command, invocation.args, {
     cwd: repoRoot,
     encoding: 'utf8',
+    env: invocation.env ? { ...process.env, ...invocation.env } : process.env,
+    shell: invocation.shell,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
-  if (result.error) return { ok: false, detail: `${pnpmBin()} command not found` };
+  if (result.error) return { ok: false, detail: `${invocation.command} command not found` };
   if (result.status !== 0) {
     return { ok: false, detail: result.stderr?.trim() || result.stdout?.trim() || `exit ${result.status}` };
   }
@@ -181,6 +191,13 @@ function checkExpoCli() {
 
 function checkIosSimulator() {
   if (process.platform !== 'darwin') return { ok: false, detail: 'iOS Simulator is only available on macOS' };
+  if (options.simulatorUdid) {
+    try {
+      return { ok: true, detail: checkBootedTarget(options.simulatorUdid) };
+    } catch (error) {
+      return { ok: false, detail: error.message };
+    }
+  }
   const xcrun = spawnSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' });
   if (xcrun.error) return { ok: false, detail: 'xcrun command not found' };
   if (xcrun.status !== 0) {
@@ -235,8 +252,10 @@ function printChecks(items) {
   }
 }
 
-function parseArgs(args) {
+function parseArgs(argv) {
+  const { simulatorUdid, passthrough: args } = extractSimWhoamiUdidArgs(argv);
   const parsed = {
+    simulatorUdid,
     apiBase: undefined,
     appId: undefined,
     dryRun: false,
@@ -301,10 +320,6 @@ function validatePlatform(value) {
 
 function normalizeBaseUrl(value) {
   return value?.trim().replace(/\/$/, '') || null;
-}
-
-function pnpmBin() {
-  return process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 }
 
 function loadEnvFile(path) {

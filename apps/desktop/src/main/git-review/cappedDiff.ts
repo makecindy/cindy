@@ -179,10 +179,11 @@ export function parseNumstat(stdout: string): Map<string, ParsedNumstat> {
       pathName = newPath || oldPath;
     }
     if (!pathName) continue;
+    const prev = out.get(pathName);
     out.set(pathName, {
-      additions: Number.isFinite(additions) ? additions : 0,
-      deletions: Number.isFinite(deletions) ? deletions : 0,
-      isBinary,
+      additions: (prev?.additions ?? 0) + (Number.isFinite(additions) ? additions : 0),
+      deletions: (prev?.deletions ?? 0) + (Number.isFinite(deletions) ? deletions : 0),
+      isBinary: (prev?.isBinary ?? false) || isBinary,
     });
   }
   return out;

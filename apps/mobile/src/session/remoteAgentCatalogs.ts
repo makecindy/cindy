@@ -1,5 +1,5 @@
 import { deviceDisplayName } from '@/device-link/deviceName';
-import { providerSharePickerState, type DeviceView, type ProviderShareFavoriteSource } from '@cindy/device-link';
+import { providerSharePickerState, type DeviceView, type ProviderMetadataContinuity, type ProviderShareFavoriteSource } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import { remoteInvocationModels } from '@cindy/model-providers/remote-models';
 import type { NewSessionRemoteAgentPick } from './newSession';
@@ -8,6 +8,7 @@ import { matchesEntry, mobileUnifiedEntries } from './unifiedMobileModels';
 import { toDeviceListItems } from '@/device-link/devices';
 import type { ProviderShareCatalogEntry } from '@/device-link/providerShareCatalogCache';
 
+import { isPluginEngineProviderId } from './pluginEngineIdentity';
 import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 
 export interface RemoteAgentCatalog {
@@ -15,10 +16,12 @@ export interface RemoteAgentCatalog {
   name: string;
   status: 'loading' | 'ready' | 'error';
   offline?: true;
+  providerContinuity?: ProviderMetadataContinuity;
   favoriteSource?: ProviderShareFavoriteSource;
   shareSource?: { providerId: string; providerLabel: string; offline: boolean };
   providers: ProviderView[];
   modelVisibilityOverrides?: Record<string, boolean>;
+  onRetry?: () => void;
 }
 
 export function remoteAgentProviders(providers: readonly ProviderView[]): ProviderView[] {
@@ -52,6 +55,9 @@ export function providerShareRemoteCatalogs(input: {
   loaded: boolean;
   keepDeviceIds: readonly string[];
   keepOnly?: boolean;
+  retryingDeviceIds?: ReadonlySet<string>;
+  refreshingEmptyShares?: boolean;
+  onRetryShare?: (agentDeviceId: string) => void;
   deviceName(share: ProviderShareCatalogEntry): string;
   offlineName(name: string): string;
   unavailableName: string;
@@ -69,10 +75,13 @@ export function providerShareRemoteCatalogs(input: {
     if (!kept && (input.keepOnly || state === 'paused')) continue;
     const payload = share.payload;
     const name = input.deviceName(share);
+    const retryable = !payload && state === 'available' && !isPluginEngineProviderId(share.providerId);
+    const loading = retryable
+      && (input.refreshingEmptyShares === true || input.retryingDeviceIds?.has(share.agentDeviceId) === true);
     catalogs.push({
       deviceId: share.agentDeviceId,
       name: state === 'offline' ? input.offlineName(name) : name,
-      status: payload ? 'ready' : 'error',
+      status: payload ? 'ready' : loading ? 'loading' : 'error',
       ...(reachable ? {} : { offline: true as const }),
       ...(share.favoriteSource ? { favoriteSource: share.favoriteSource } : {}),
       shareSource: { providerId: share.providerId, providerLabel: share.providerLabel, offline: state === 'offline' },
@@ -81,6 +90,9 @@ export function providerShareRemoteCatalogs(input: {
         : [],
       ...(payload?.modelVisibilityOverrides !== undefined
         ? { modelVisibilityOverrides: payload.modelVisibilityOverrides }
+        : {}),
+      ...(retryable && input.onRetryShare
+        ? { onRetry: () => input.onRetryShare!(share.agentDeviceId) }
         : {}),
     });
   }

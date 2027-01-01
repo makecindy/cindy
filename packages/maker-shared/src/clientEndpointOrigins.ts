@@ -11,6 +11,9 @@ export const CROSS_REGION_ENDPOINT_KEYS: ReadonlySet<string> = new Set([
   'xHookWsUrl',
   'feishuHookWsUrl',
   'discordHookWsUrl',
+  'wecomHookWsUrl',
+  'dingtalkHookWsUrl',
+  'taptapHookWsUrl',
 ]);
 
 export interface CachedEndpointOriginPolicy {

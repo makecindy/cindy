@@ -1,19 +1,20 @@
+import { chatMessageMentions } from '../session/botGroupMentions';
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, canDeleteBotGroupMessage, chatGroupNotificationPreference, botGroupStopRunEpoch, botGroupExecutionThreadScope, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupTopicTitle, type BotGroupChatMode, type BotGroupTopicPostPermission } from '@cindy/maker-shared/botGroupChat';
-import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS, BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, botGroupOwnWords, canDeleteBotGroupMessage, canLockBotGroupTopic, canRenameBotGroupTopic, chatGroupNotificationPreference, botGroupStopRunEpoch, botGroupExecutionThreadScope, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission, type BotGroupChatMode, type BotGroupInvitePermission, type BotGroupJoinScope, type BotGroupJoinVerification, type BotGroupOrgPolicyLocks, type BotGroupTopicPostPermission, type ChatJoinRequestDecision, type ChatJoinRequestItem, type ChatJoinRequestPage, type ChatJoinRequestPendingSummary } from '@cindy/maker-shared/botGroupChat';
+import { readBotGroupPluginCard, type BotGroupPluginCard, botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
-import { isRelevantBotGroupFailure, selectActiveOwnGroupFailures, teammateChatActivityEvidence, type ChatActivityEvidence, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
+import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
-import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress, resolveRemoteText } from '@cindy/device-link';
 import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
 import { GROUP_READING_PAGE_SIZE } from '@cindy/maker-shared/bot-group-unread-window';
-import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupFailureAlert, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, readBotGroupListMessagePage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
-import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
+import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, isBotGroupQuoteSource, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { chatGroupCanInviteBots, chatGroupInvitationActor, chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, readBotGroupListMessagePage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
+import type { ChatRowPreviewDescriptor, HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import i18next from 'i18next';
-import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '@/i18n/locale';
+import { DEFAULT_LOCALE, isSupportedLocale, requiredLocalesFor, type SupportedLocale } from '@/i18n/locale';
 import { mobileMarkdownPreviewText } from '@/session/messageMarkdown';
 import { buildBotGroupThreadShareCard, botGroupThreadMutationSignature, botGroupThreadReadSignature, botGroupThreadShareOperationId, readBotGroupThreadShareCard, type BotGroupThreadShareView, type BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
 import type { RemoteSerializedAttachment } from '@/session/types';
@@ -35,21 +36,54 @@ export interface MobileChatInvitePreview {
   expiresAt?: string | null; reusable?: boolean;
   avatar?: string | null; memberCount?: number;
   memberAvatars?: MobileChatInviteMemberAvatar[];
+  joinScope?: BotGroupJoinScope;
+  joinVerification?: BotGroupJoinVerification;
+  requiresApproval?: boolean;
+  orgName?: string | null;
+  externalNotice?: boolean;
+  pendingRequest?: ChatJoinRequestPendingSummary | null;
 }
 function invitationToken(link: string) {
   const token = parseChatInvitationToken(link);
   if (!token) throw new Error('INVALID_INVITATION_LINK');
   return token;
 }
+function parsePendingRequest(value: unknown): ChatJoinRequestPendingSummary | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.id !== 'string' || !candidate.id || candidate.status !== 'pending' || typeof candidate.createdAt !== 'string') return undefined;
+  const expiresAt = candidate.expiresAt === null
+    ? null
+    : typeof candidate.expiresAt === 'string' && Number.isFinite(Date.parse(candidate.expiresAt))
+      ? candidate.expiresAt
+      : null;
+  return {
+    id: candidate.id,
+    status: 'pending',
+    ...(typeof candidate.note === 'string' || candidate.note === null ? { note: candidate.note } : {}),
+    createdAt: candidate.createdAt,
+    expiresAt,
+  };
+}
 function invitationPreview(value: MobileChatInvitePreview): MobileChatInvitePreview {
   if (!value || typeof value.name !== 'string' || (typeof value.inviterName !== 'string' && !value.publicAddress) || typeof value.joined !== 'boolean'
     || (value.expiresAt !== undefined && value.expiresAt !== null && (typeof value.expiresAt !== 'string' || !Number.isFinite(Date.parse(value.expiresAt))))
     || (value.reusable !== undefined && typeof value.reusable !== 'boolean')
     || (value.expiresAt === null && value.reusable !== true)) throw new Error('INVALID_CHAT_RESPONSE');
+  const pendingRequest = parsePendingRequest(value.pendingRequest);
   return { groupId: chatId(value.groupId), name: value.name, joined: value.joined,
     ...(typeof value.inviterName === 'string' ? { inviterName: value.inviterName } : {}),
     ...(value.publicAddress ? { publicAddress: value.publicAddress } : {}),
     expiresAt: value.expiresAt, reusable: value.reusable,
+    ...(value.joinScope === 'any' || value.joinScope === 'org_only' ? { joinScope: value.joinScope } : {}),
+    ...(value.joinVerification === 'open' || value.joinVerification === 'external_approval' || value.joinVerification === 'approval_required' || value.joinVerification === 'closed'
+      ? { joinVerification: value.joinVerification } : {}),
+    ...(typeof value.requiresApproval === 'boolean' ? { requiresApproval: value.requiresApproval } : {}),
+    ...(typeof value.orgName === 'string' || value.orgName === null ? { orgName: value.orgName } : {}),
+    ...(value.externalNotice === true ? { externalNotice: true } : {}),
+    ...(pendingRequest !== undefined ? { pendingRequest } : {}),
     ...(Array.isArray(value.memberAvatars) ? { memberAvatars: value.memberAvatars.slice(0, 5).map(member => ({
       avatar: member && typeof member.avatar === 'string' ? member.avatar : null,
       initial: member && typeof member.initial === 'string' ? member.initial : '',
@@ -65,11 +99,20 @@ export interface ChatRoom {
   id: string; name: string; state?: string; kind: string; archived: boolean; dissolved_at?: string | null;
   org_id?: string | null; org_name?: string | null; external?: boolean;
   topic?: string; description?: string; allow_mention_all_bots?: boolean; allow_member_mention_all?: boolean; allow_member_invites?: boolean;
+  join_scope?: BotGroupJoinScope;
+  join_verification?: BotGroupJoinVerification;
+  member_invite_permission?: BotGroupInvitePermission;
+  bot_invite_permission?: BotGroupInvitePermission;
+  pending_join_request_count?: number;
+  org_policy_locks?: BotGroupOrgPolicyLocks | null;
   public_address?: string | null;
   avatar?: string | null;
   created_at: string; updated_at: string; revision: number; head?: string;
   response_mode: 'all' | 'mentioned'; speaking_mode: 'auto' | 'sequential'; organizer_id?: string | null;
+  bot_reply_in_thread?: boolean;
   chat_mode?: BotGroupChatMode; topic_post_permission?: BotGroupTopicPostPermission;
+  chat_mode_changed_seq?: string | null;
+  slowmode_seconds?: number | null; topic_post_slowmode_seconds?: number | null;
 }
 export interface ChatMember {
   assistant?: boolean;
@@ -84,7 +127,7 @@ export interface ChatMessage {
   maskAttribution?: BotGroupMessageView['maskAttribution'];
   actingFor?: { actorId?: string; name?: string } | null;
   id: string; seq: string; authorId: string; author: { kind: string; name: string };
-  createdAt: string; deleted: boolean; threadRootId: string | null; title?: string | null; origin?: string; mentions?: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone';
+  createdAt: string; deleted: boolean; threadRootId: string | null; title?: string | null; entry_mode?: BotGroupChatMode; entryMode?: BotGroupChatMode; locked?: boolean; lockedAt?: string | null; lockedBy?: string | null; locked_at?: string | null; locked_by?: string | null; origin?: string; mentions?: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone';
   replyCount?: number; revision?: number;
   reactions?: Array<{ emoji: string; count: number; me: boolean }>;
   content: Array<{ type: string; text?: string; fallback?: string; mediaId?: string; caption?: string;
@@ -128,22 +171,27 @@ export interface ChatLoadOptions {
   maxBackfillNetworkPages?: number;
 }
 export type ChatRequest = <T>(path: string, method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, actorId?: string, signal?: AbortSignal) => Promise<T>;
-export interface ChatActor { id: string; kind: string; externalId: string; name: string; avatar: string | null; homeDeviceId: string | null }
-export interface ChatCapabilities { companionHome: boolean }
+export interface ChatActor { id: string; kind: string; externalId: string; name: string; avatar: string | null; homeDeviceId: string | null; retired?: true }
+export interface ChatCapabilities { companionHome: boolean; companionDeleteDisposition?: boolean }
 export type ChatSetHomeResult = { ok: true; homeDeviceId: string } | { ok: false; homeDeviceId: string | null };
 export interface ChatHistoryPage { messages: ChatMessage[]; before: string | null; historyRevision?: string; messageUpdates?: ChatMessage[] }
 export type ChatGroupSettingsAction =
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; expectedRevision: number; name?: string; topic?: string; description?: string; responseMode?: 'all' | 'mentioned'; speakingMode?: 'auto' | 'sequential'; organizerId?: string | null; archived?: boolean; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission; assistant?: boolean; avatar?: string | null }
+  | { type: 'update'; expectedRevision: number; name?: string; topic?: string; description?: string; responseMode?: 'all' | 'mentioned'; speakingMode?: 'auto' | 'sequential'; organizerId?: string | null; archived?: boolean; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; botReplyInThread?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission; slowmodeSeconds?: number; topicPostSlowmodeSeconds?: number; joinScope?: BotGroupJoinScope; joinVerification?: BotGroupJoinVerification; memberInvitePermission?: BotGroupInvitePermission; botInvitePermission?: BotGroupInvitePermission; disablePublicAddress?: boolean; assistant?: boolean; avatar?: string | null }
   | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'role'; role?: 'admin' | 'member' }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: string | null }
   | { type: 'transfer'; actorId: string }
   | { type: 'botAccess'; actorId: string; access: 'none' | 'chat' | 'tools'; expectedRevision: number }
-  | { type: 'deleteMessage'; messageId: string };
+  | { type: 'deleteMessage'; messageId: string }
+  | { type: 'lockTopic'; messageId: string; locked: boolean }
+  | { type: 'renameTopic'; messageId: string; title: string }
+  | { type: 'listJoinRequests'; status?: 'pending'; before?: string; limit?: number }
+  | { type: 'withdrawJoinRequest' }
+  | { type: 'decideJoinRequest'; requestId: string; decision: ChatJoinRequestDecision; reason?: string };
 
-const SETTINGS_ROUTES: Record<Exclude<ChatGroupSettingsAction['type'], 'notifications' | 'assistantDevice' | 'deleteMessage'>, [string, 'POST' | 'PATCH']> = {
+const SETTINGS_ROUTES: Record<Exclude<ChatGroupSettingsAction['type'], 'notifications' | 'assistantDevice' | 'deleteMessage' | 'lockTopic' | 'renameTopic' | 'listJoinRequests' | 'withdrawJoinRequest' | 'decideJoinRequest'>, [string, 'POST' | 'PATCH']> = {
   update: ['', 'PATCH'], member: ['/members', 'POST'], nickname: ['/nickname', 'POST'], avatar: ['/nickname', 'POST'],
   transfer: ['/transfer', 'POST'], botAccess: ['/bot-access', 'POST'],
 };
@@ -180,6 +228,7 @@ function chatPlanView(plan: ChatPlan, snapshot: ChatSnapshot, self: string): Bot
 }
 
 export interface ChatSendInput {
+  pluginCard?: BotGroupPluginCard;
   conversationKind?: 'direct';
   clientId: string; text: string; title?: string | null; mentions: BotGroupMention;
   quote?: { messageId: string }; threadRootId?: string;
@@ -187,6 +236,7 @@ export interface ChatSendInput {
   attachments?: readonly RemoteSerializedAttachment[];
 }
 export interface ChatSendBody {
+  replyToId?: string;
   independentReplies?: boolean;
   operationId: string; title?: string; content: ChatMessage['content']; namedMentions?: string[]; mentions: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone'; threadRootId?: string;
 }
@@ -270,23 +320,82 @@ function chatShownSnapshot(snapshot: ChatSnapshot, selfId: string): ChatSnapshot
   return messages.length === snapshot.messages.length ? snapshot : { ...snapshot, messages };
 }
 
-function chatRowPreview(last: ChatMessage, room: ChatRoom, members: ChatMember[], ownerMembers: ChatMember[],
-  selfId?: string): string | { fallback: string; translations: Record<string, string> } {
+function activePreviewLocales(): SupportedLocale[] {
+  const current = i18next.resolvedLanguage || i18next.language;
+  return requiredLocalesFor(isSupportedLocale(current) ? current : DEFAULT_LOCALE);
+}
+
+function formatChatRowPreviewDescriptor(preview: ChatRowPreviewDescriptor, lng?: string): string {
+  if (!i18next.isInitialized) {
+    return preview.kind === 'message' ? preview.text : '';
+  }
+  if (preview.kind === 'threadShare') {
+    return i18next.t(
+      preview.own ? 'groupChat.thread.sidebarOwn' : 'groupChat.thread.sidebarOther',
+      { name: preview.name, lng },
+    );
+  }
+  const text = preview.isTask ? i18next.t('groupChat.list.task', { text: preview.text, lng }) : preview.text;
+  if (preview.speaker === 'system') return text;
+  if (preview.speaker === 'self') return i18next.t('groupChat.list.previewYou', { text, lng });
+  if (preview.speaker === 'direct' || !preview.name) return text;
+  return i18next.t('groupChat.list.preview', { name: preview.name, text, lng });
+}
+
+export function resolveChatRowPreview(
+  row: Pick<HostedRemoteCollectionItem, 'chatPreview' | 'item'>,
+  locale?: string,
+): string {
+  if (row.chatPreview && i18next.isInitialized) {
+    const active = i18next.resolvedLanguage || i18next.language;
+    const target = locale && isSupportedLocale(locale)
+      ? locale
+      : (isSupportedLocale(active) ? active : DEFAULT_LOCALE);
+    return formatChatRowPreviewDescriptor(row.chatPreview, target);
+  }
+  return row.item.display.preview ? resolveRemoteText(row.item.display.preview, locale) : '';
+}
+
+function buildChatRowPreview(
+  last: ChatMessage,
+  room: ChatRoom,
+  members: ChatMember[],
+  ownerMembers: ChatMember[],
+  selfId?: string,
+): {
+  preview: string | { fallback: string; translations: Record<string, string> };
+  descriptor: ChatRowPreviewDescriptor;
+} {
   const member = members.find(candidate => candidate.id === last.authorId);
   const name = (member ? memberName(member, ownerMembers, selfId) : last.author.name).trim();
   const taskTitle = !contentText(last).trim() ? botGroupListTaskTitle(last) : undefined;
-  const body = mobileMarkdownPreviewText(taskTitle ?? (botGroupMessageSummaryText({ content: contentText(last), deleted: last.deleted }) || mediaNames(last))).slice(0, 160);
-  const line = (lng?: string) => {
-    if (readBotGroupThreadShareCard(last)) {
-      return i18next.t(last.authorId === selfId ? 'groupChat.thread.sidebarOwn' : 'groupChat.thread.sidebarOther', { name, lng });
-    }
-    const text = taskTitle !== undefined ? i18next.t('groupChat.list.task', { text: body, lng }) : body;
-    if (last.origin === 'system') return text;
-    if (last.authorId === selfId) return i18next.t('groupChat.list.previewYou', { text, lng });
-    return room.kind === 'direct' || !name ? text : i18next.t('groupChat.list.preview', { name, text, lng });
+  const body = mobileMarkdownPreviewText(
+    taskTitle ?? (botGroupMessageSummaryText({ content: contentText(last), deleted: last.deleted }) || mediaNames(last)),
+  ).slice(0, 160);
+  const descriptor: ChatRowPreviewDescriptor = readBotGroupThreadShareCard(last)
+    ? { kind: 'threadShare', own: last.authorId === selfId, name }
+    : {
+        kind: 'message',
+        speaker: last.origin === 'system'
+          ? 'system'
+          : last.authorId === selfId
+            ? 'self'
+            : room.kind === 'direct'
+              ? 'direct'
+              : 'other',
+        name,
+        text: body,
+        isTask: taskTitle !== undefined,
+      };
+  if (!i18next.isInitialized) return { preview: body, descriptor };
+  const locales = activePreviewLocales();
+  return {
+    preview: {
+      fallback: formatChatRowPreviewDescriptor(descriptor, DEFAULT_LOCALE),
+      translations: Object.fromEntries(locales.map(lng => [lng, formatChatRowPreviewDescriptor(descriptor, lng)])),
+    },
+    descriptor,
   };
-  if (!i18next.isInitialized) return body;
-  return { fallback: line(DEFAULT_LOCALE), translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, line(lng)])) };
 }
 
 export const chatRoomPicture = (room: Pick<ChatRoom, 'kind' | 'avatar'>) => room.kind === 'direct' ? null : botGroupPictureUrl(room.avatar);
@@ -296,17 +405,26 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
   const members = snapshot?.members.filter(member => member.state === 'joined') ?? [];
   const last = botGroupListMessage(snapshot?.messages ?? [])
     ?? (snapshot && mainChat ? botGroupListMessage(selfId ? chatShownMessages(mainChat, snapshot.members, selfId) : mainChat) : undefined);
-  const ownerMembers = room.kind === 'direct' ? [] : members;
+  const ownerMembers = room.kind === 'direct' ? [] : room.assistant === false ? members.filter(member => member.assistant !== true) : members;
   const subtitle = members.map(member => memberName(member, ownerMembers, selfId)).join(' · ');
-  const preview = last ? chatRowPreview(last, room, members, ownerMembers, selfId) : '';
+  const builtPreview = last ? buildChatRowPreview(last, room, members, ownerMembers, selfId) : null;
+  const preview = builtPreview ? builtPreview.preview : '';
   const externalBadge = room.kind !== 'direct' && room.external === true ? (i18next.isInitialized ? {
     fallback: i18next.t('groupChat.externalBadge', { lng: DEFAULT_LOCALE }),
-    translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })])),
+    translations: Object.fromEntries(
+      activePreviewLocales().map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })]),
+    ),
   } : 'External') : undefined;
   const avatar = botGroupPictureAvatar(room.name, chatRoomPicture(room));
+  const mainRead = snapshot?.reads?.find(read => read.thread_key === 'main');
+  const notificationMode = room.kind !== 'direct' && snapshot?.reads
+    ? chatGroupNotificationPreference(room, mainRead).notificationMode
+    : undefined;
   return { key: `chat:${room.id}`, host: { deviceId: '', deviceName: '' },
     lastReplySequence: snapshot && selfId ? chatLastReplySequence(snapshot.messages, selfId) : undefined,
     chatUnread: snapshot?.reads && selfId ? chatUnread(snapshot, selfId) : undefined,
+    ...(notificationMode ? { notificationMode } : {}),
+    ...(snapshot && builtPreview ? { chatPreview: builtPreview.descriptor } : {}),
     groupMembers: snapshot ? members.map(member => chatMemberIdentity(member, ownerMembers, selfId)) : undefined, item: {
     ref: { collectionId: 'bot-groups', kind: 'bot-group', id: room.id },
     revision: String(room.head ?? room.revision), display: { title: room.name,
@@ -329,11 +447,11 @@ function chatUnread(snapshot: ChatSnapshot, selfId: string): NonNullable<HostedR
     if (message.deleted || message.authorId === selfId || message.origin === 'system' || message.origin === 'import') return false;
     const read = message.threadRootId ? snapshot.reads?.find(read => read.thread_key === message.threadRootId) : main;
     return !read?.muted && BigInt(chatCursor(message.seq)) > BigInt(chatCursor(read?.read_seq ?? '0'))
-      && (!message.threadRootId || read?.following || message.mentions?.includes(selfId));
+      && (!message.threadRootId || read?.following || isUnreadGroupMentionForSelf(message, selfId, snapshot.mentionReadIds));
   });
-  return { count: messages.length, mentioned: messages.some(message => message.mentions?.includes(selfId)),
+  return { count: messages.length, mentioned: messages.some(message => isUnreadGroupMentionForSelf(message, selfId, snapshot.mentionReadIds)),
     threadCount: messages.filter(message => message.threadRootId).length,
-    threadMentioned: messages.some(message => message.threadRootId && message.mentions?.includes(selfId)) };
+    threadMentioned: messages.some(message => message.threadRootId && isUnreadGroupMentionForSelf(message, selfId, snapshot.mentionReadIds)) };
 }
 
 const incomingReply = (message: ChatMessage, selfId: string) => !message.deleted && !message.threadRootId
@@ -385,29 +503,25 @@ function chatMemberIdentity(member: ChatMember, members: readonly ChatMember[], 
   return { botId: member.id, name: memberName(member, members, selfId), ...chatMemberAvatar(avatar), avatarColor: '' };
 }
 
-function chatMessageMentions(message: ChatMessage): BotGroupMention {
-  return { all: message.mentionAudience === 'humans' || message.mentionAudience === 'everyone',
-    ...(message.mentionAudience === 'bots' || message.mentionAudience === 'everyone' ? { allBots: true } : {}),
-    botIds: message.mentions ?? [] };
-}
-
 export function chatGroupView(
   serverPage: ChatPage,
   selfId: string,
   actors: readonly ChatActor[] = [],
   activityScope: 'thread' | 'group' = 'thread',
-  capabilities?: { supportsMessageDelete?: boolean },
+  capabilities?: { supportsMessageDelete?: boolean; supportsTopicLock?: boolean; supportsTopicRename?: boolean },
 ): BotGroupRemoteChatData {
   const page: ChatPage = { ...serverPage, snapshot: chatShownSnapshot(serverPage.snapshot, selfId),
     messages: chatShownMessages(serverPage.messages, serverPage.snapshot.members, selfId),
     ...(serverPage.messageUpdates ? { messageUpdates: chatShownMessages(serverPage.messageUpdates, serverPage.snapshot.members, selfId) } : {}),
     ...(serverPage.previewMessages ? { previewMessages: chatShownMessages(serverPage.previewMessages, serverPage.snapshot.members, selfId) } : {}) };
   const { room, members } = page.snapshot;
-  const ownerMembers = room.kind === 'direct' ? [] : members;
+  const ownerMembers = room.kind === 'direct' ? [] : room.assistant === false ? members.filter(member => member.assistant !== true) : members;
   const active = members.filter(member => member.state === 'joined');
   const selfMember = active.find(member => member.id === selfId);
   const viewerRole = selfMember?.role ?? null;
   const supportsMessageDelete = capabilities?.supportsMessageDelete === true;
+  const supportsTopicLock = capabilities?.supportsTopicLock === true;
+  const supportsTopicRename = room.kind === 'group' && capabilities?.supportsTopicRename === true;
   const memberViews: BotGroupMemberView[] = active.map(member => ({
     ...chatMemberIdentity(member, ownerMembers, selfId), actorId: member.id, actorKind: member.kind, isSelf: member.id === selfId,
     isOwned: member.ownerActorId === selfId, role: member.role, ownerActorId: member.ownerActorId,
@@ -486,6 +600,14 @@ export function chatGroupView(
       ? (({ startedTasks: _omitted, ...rest }) => rest)(rawProcess)
       : rawProcess;
     const title = !message.threadRootId && message.origin !== 'system' ? normalizeBotGroupTopicTitle(message.title) : null;
+    const chatModeChange = message.origin === 'system' && !message.threadRootId ? readBotGroupChatModeChangeEvent(message) : null;
+    const rawEntryMode = message.entryMode ?? message.entry_mode;
+    const entryMode = !message.threadRootId && (rawEntryMode === 'standard' || rawEntryMode === 'topic') ? rawEntryMode : undefined;
+    const locked = !message.threadRootId && message.locked === true;
+    const rawLockedAt = message.lockedAt ?? message.locked_at;
+    const rawLockedBy = message.lockedBy ?? message.locked_by;
+    const lockedAt = locked && typeof rawLockedAt === 'string' && Number.isFinite(Date.parse(rawLockedAt)) ? Date.parse(rawLockedAt) : null;
+    const lockedBy = locked && typeof rawLockedBy === 'string' && rawLockedBy.trim() ? rawLockedBy.trim() : null;
     const authorMember = member ?? members.find(candidate => candidate.id === message.authorId);
     const messageAuthorKind = message.origin === 'system'
       ? 'system'
@@ -502,16 +624,46 @@ export function chatGroupView(
       messageOrigin: message.origin ?? null,
       deleted: message.deleted,
     });
+    const canLock = canLockBotGroupTopic({
+      supportsTopicLock,
+      chatMode: room.chat_mode ?? 'standard',
+      viewerRole,
+      threadRootId: message.threadRootId,
+      messageAuthorKind,
+      messageOrigin: message.origin ?? null,
+      deleted: message.deleted,
+      locked,
+    });
+    const isSpecialCard = Boolean(planCard || readBotGroupThreadShareCard(message));
+    const canRenameTopic = canRenameBotGroupTopic({
+      supportsTopicRename,
+      chatMode: room.chat_mode ?? 'standard',
+      viewerActorId: selfId,
+      viewerRole,
+      threadRootId: message.threadRootId,
+      messageAuthorId: message.authorId,
+      messageAuthorKind,
+      messageOrigin: message.origin ?? null,
+      deleted: message.deleted,
+      title,
+      entryMode,
+      isSpecialCard,
+    });
     return { id: message.id, sequence, serverSequence: chatCursor(message.seq), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : message.origin === 'system' ? 'notice' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}),
       ...(noticeReason === 'unbound' && assistantNotice?.requesterId === selfId && page.snapshot.assistantComputers && !room.assistant_device_id ? { canChooseAssistantDevice: true as const } : {}),
       ...(message.maskAttribution ? { maskAttribution: message.maskAttribution } : {}),
       ...(title ? { title } : {}),
+      ...(chatModeChange ? { chatModeChange } : {}),
+      ...(entryMode ? { entryMode } : {}),
+      ...(locked ? { locked: true as const, ...(lockedAt !== null ? { lockedAt } : {}), ...(lockedBy ? { lockedBy } : {}) } : {}),
+      ...(canLock ? { canLock: true as const } : {}),
+      ...(canRenameTopic ? { canRenameTopic: true as const } : {}),
       ...(canDelete ? { canDelete: true as const } : {}),
       ...(task ? { task } : {}), ...(liveTasks.length ? { liveTask: liveTasks[0], liveTasks } : {}), ...(process ? { process } : {}), threadRootId: message.threadRootId, replyCount: message.replyCount, reactions: message.reactions,
       authorKind: message.origin === 'system' ? 'system' : message.author.kind === 'human' ? 'user' : 'bot',
       authorBotId: message.authorId, authorName: requester ? memberName(requester, ownerMembers, selfId) : joinedName !== undefined ? joinedName
         : member ? memberName(member, ownerMembers, selfId) : message.author.name,
-      isSelf: message.authorId === selfId, content: contentText(message), mentions: chatMessageMentions(message),
+      isSelf: message.authorId === selfId, content: contentText(message), pluginCard: readBotGroupPluginCard(message), mentions: chatMessageMentions(message),
       ...(quote ? { quote: deletedIds.has(quote.messageId) ? { ...quote, originalDeleted: true } : quote } : {}),
       noticeCode: joinedName !== undefined ? 'member-joined' : null, planId: messagePlanId(message), files: [],
       attachments: chatMessageAttachments(message), createdAt: Date.parse(message.createdAt) };
@@ -524,7 +676,8 @@ export function chatGroupView(
   };
   const preview = (message: ChatMessage) => ({ id: message.id, authorKind: message.author.kind === 'human' ? 'user' as const : 'bot' as const,
     authorBotId: message.authorId, authorName: authorName(message), isSelf: message.authorId === selfId,
-    text: mobileMarkdownPreviewText(contentText(message)), attachments: chatMessageAttachments(message).map(({ name, category }) => ({ name, category })),
+    text: mobileMarkdownPreviewText(contentText(message)), attachments: chatMessageAttachments(message).map(({ name, category }) => ({ name,
+      category: describeBotGroupThreadRootFallback({ content: [{ type: 'media', caption: name }] })?.kind === 'image' ? 'image' as const : category })),
     createdAt: Date.parse(message.createdAt) });
   const threadRepliesFor = (rootId: string, extra?: ChatMessage) => {
     const replies = new Map([...known.values(), ...(extra ? [extra] : [])]
@@ -539,16 +692,17 @@ export function chatGroupView(
     return { replies: replies.slice(0, 2).reverse().map(preview),
       responders: replies.filter(reply => { if (authors.has(reply.authorId)) return false; authors.add(reply.authorId); return true; }).slice(0, 3).reverse().map(preview) };
   };
-  const threadUnreadFor = (rootId: string) => {
+  const threadReadSeq = (rootId: string) =>
+    BigInt(chatCursor(page.snapshot.reads?.find(read => read.thread_key === rootId)?.read_seq ?? '0'));
+  const threadUnreadFor = (rootId: string, read = threadReadSeq(rootId)) => {
     if (!page.snapshot.reads) return undefined;
-    const read = page.snapshot.reads.find(read => read.thread_key === rootId)?.read_seq ?? '0';
     const unread = page.snapshot.messages.filter(reply => reply.threadRootId === rootId && !reply.deleted && reply.origin !== 'system'
-      && reply.origin !== 'import' && reply.authorId !== selfId && BigInt(chatCursor(reply.seq)) > BigInt(chatCursor(read)));
+      && reply.origin !== 'import' && reply.authorId !== selfId && BigInt(chatCursor(reply.seq)) > read);
     const latest = unread.reduce((max, reply) => Math.max(max, Number(chatCursor(reply.seq))), 0);
     const mentionReadIds = page.snapshot.mentionReadIds;
     return {
       count: unread.length,
-      mentioned: unread.some(reply => reply.mentions?.includes(selfId) && !mentionReadIds?.includes(reply.id)),
+      mentioned: unread.some(reply => isUnreadGroupMentionForSelf(reply, selfId, mentionReadIds)),
       ...(unread.length ? { latest } : {}),
     };
   };
@@ -566,6 +720,11 @@ export function chatGroupView(
       }
     }
     for (const update of page.messageUpdates ?? []) if (update.deleted) poolById.set(update.id, update);
+    const isTopicMode = room.chat_mode === 'topic';
+    const isStandaloneTopicRoot = (message: ChatMessage) =>
+      !message.threadRootId && !message.deleted && message.origin !== 'system'
+      && !readBotGroupThreadShareCard(message)
+      && !message.content.some(block => block.type === 'card' && block.namespace === 'cindy.plan');
     const rootIds = new Set<string>();
     const repliesByRoot = new Map<string, ChatMessage[]>();
     for (const message of poolById.values()) {
@@ -576,7 +735,7 @@ export function chatGroupView(
           list.push(message);
           repliesByRoot.set(message.threadRootId, list);
         }
-      } else if ((!message.deleted || retainedRoot(message)) && (message.replyCount ?? 0) > 0) {
+      } else if ((!message.deleted || retainedRoot(message)) && ((message.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(message)))) {
         rootIds.add(message.id);
       }
     }
@@ -596,7 +755,7 @@ export function chatGroupView(
         .filter(block => !(message.author.kind === 'bot' && readBotGroupLiveTaskCard(block)))
         .flatMap(block => block.type === 'media' ? [] : [block.text ?? block.fallback ?? ''])
         .join('\n');
-      return mobileMarkdownPreviewText(raw);
+      return mobileMarkdownPreviewText(botGroupOwnWords(raw));
     };
     const snippetFor = (message: ChatMessage) => {
       const text = plainTextFor(message);
@@ -610,7 +769,7 @@ export function chatGroupView(
       const root = poolById.get(rootId);
       if (root?.deleted && !retainedRoot(root)) continue;
       const replies = (repliesByRoot.get(rootId) ?? []).sort(compareSeqDesc);
-      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0) continue;
+      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0 && !(isTopicMode && isStandaloneTopicRoot(root))) continue;
       const latest = replies[0];
       const participated = (root ? isSelfActivity(root) : false) || replies.some(isSelfActivity);
       const mentions = [
@@ -620,7 +779,13 @@ export function chatGroupView(
         && message.mentions?.includes(selfId)
         && message.mentionAudience !== 'humans'
         && message.mentionAudience !== 'everyone').sort(compareSeqDesc);
-      const latestMention = mentions[0];
+      const read = threadReadSeq(rootId);
+      const unread = threadUnreadFor(rootId, read) ?? { count: 0, mentioned: false };
+      const unreadMention = unread.mentioned && page.snapshot.mentionReadIds?.length
+        ? mentions.find(message => message.threadRootId === rootId && message.origin !== 'import'
+          && BigInt(chatCursor(message.seq)) > read && !page.snapshot.mentionReadIds?.includes(message.id))
+        : undefined;
+      const latestMention = unreadMention ?? mentions[0];
       const seenResponders = new Set<string>();
       const responders = replies.filter(reply => {
         if (seenResponders.has(reply.authorId)) return false;
@@ -636,7 +801,7 @@ export function chatGroupView(
         ...(root && !root.deleted && root.origin !== 'system' ? [root] : []),
       ]);
       const rootCreatedAt = root ? Date.parse(root.createdAt) : undefined;
-      const rootPlainText = root && !root.deleted ? plainTextFor(root) : '';
+      const rootPlainText = root && !root.deleted ? (root.title?.trim() || plainTextFor(root)) : '';
       const rootFallback = root && !root.deleted && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
       summaries.push({
         rootId,
@@ -644,10 +809,11 @@ export function chatGroupView(
         rootAuthorBotId: root ? root.authorId : null,
         rootText: rootPlainText || rootFallback?.text || '',
         ...(root?.deleted ? { rootDeleted: true as const } : {}),
+        ...(root?.locked ? { locked: true as const } : {}),
         ...(rootFallback ? { rootKind: rootFallback.kind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
         replyCount: Math.max(root?.replyCount ?? 0, replies.length),
-        unread: threadUnreadFor(rootId) ?? { count: 0, mentioned: false },
+        unread,
         following: followed.has(rootId),
         ...(participated ? { participated: true } : {}),
         ...(mentions.length > 0 ? { mentionedMe: true } : {}),
@@ -694,7 +860,7 @@ export function chatGroupView(
         authorKind: available && source.author.kind !== 'human' ? 'bot' : 'user', authorBotId: available ? source.authorId : null,
         authorName: available ? authorName(source) : '', sharedByAuthor: !!available && source.authorId === message.authorId,
         ...(available ? { mentions: chatMessageMentions(source) } : {}),
-        content: available ? contentText(source) : '', attachments: available ? chatMessageAttachments(source) : [],
+        content: available ? contentText(source) : '', pluginCard: available ? readBotGroupPluginCard(source) : undefined, attachments: available ? chatMessageAttachments(source) : [],
         createdAt: available ? Date.parse(source.createdAt) : null, edited: !!available && (source.revision ?? 1) > 1,
         ...(replyCount !== undefined ? { replyCount } : {}), ...(threadPreview ? { threadPreview } : {}),
         ...(threadUnreadFor(card.threadRootId) ? { threadUnread: threadUnreadFor(card.threadRootId) } : {}) } satisfies BotGroupThreadShareView;
@@ -751,63 +917,27 @@ export function chatGroupView(
   const plans = (page.plans ?? []).map(plan => chatPlanView(plan, page.snapshot, selfId));
   const open = plans.find(plan => ['proposed', 'running', 'waiting'].includes(plan.status));
   const currentStep = open?.steps.find(step => step.position === open.currentStep);
-  const failureAlerts: BotGroupFailureAlert[] = room.kind === 'group' && !room.archived && !room.dissolved_at
-    ? (() => {
-        const knownById = new Map<string, ChatMessage>();
-        for (const msg of page.cachedMessages ?? []) knownById.set(msg.id, msg);
-        for (const msg of page.previewMessages ?? []) knownById.set(msg.id, msg);
-        for (const msg of page.snapshot.messages) knownById.set(msg.id, msg);
-        for (const msg of page.messages) knownById.set(msg.id, msg);
-        for (const msg of page.messageUpdates ?? []) knownById.set(msg.id, msg);
-        const failureByExecution = new Map(failures.map(item => [`${item.executionId}:${item.epoch}`, item] as const));
-        const activePlans = page.plans ?? [];
-        const memberById = new Map(page.snapshot.members.map(member => [member.id, member]));
-        const planById = new Map(activePlans.flatMap(plan => plan.id ? [[plan.id, plan] as const] : []));
-        const answerable = (page.executions ?? []).filter(row => !isBotGroupAssistantWaitPrivate({
-          requesterId: row.requester_id,
-          status: row.status,
-          assistant: memberById.get(row.bot_id)?.assistant === true,
-        }, selfId));
-        return selectActiveOwnGroupFailures<ChatExecution>({
-          executions: answerable,
-          plans: activePlans,
-          archived: page.snapshot.room.archived,
-          ...(selfId ? {
-            isRelevantFailure: row => {
-              const member = row.bot_id ? memberById.get(row.bot_id) : undefined;
-              return isRelevantBotGroupFailure(row, {
-                selfId,
-                member: member ? { assistant: member.assistant === true, isOwned: member.ownerActorId === selfId } : undefined,
-                planCreatorId: row.plan_id ? planById.get(row.plan_id)?.creator_id : undefined,
-              });
-            },
-          } : {}),
-        }).slice(0, 20).flatMap(({ execution: row, updatedAt }) => {
-          const source = knownById.get(row.source_message_id);
-          if (source?.deleted || row.sourceDeleted) return [];
-          const member = members.find(candidate => candidate.id === row.bot_id);
-          const epoch = row.epoch ?? 1;
-          const failureView = failureByExecution.get(`${row.id}:${epoch}`);
-          const parsed = failureView ? null : readBotGroupExecutionFailure(row, room.id);
-          const code = failureView?.code ?? parsed?.code ?? 'RUNTIME_ERROR';
-          const reason = failureView?.reason ?? parsed?.reason;
-          const resolvedThreadRootId = botGroupExecutionThreadScope(room.chat_mode, row, source ?? (row.threadRootId !== undefined ? row : undefined));
-          return [{
-            key: `${row.id}:${epoch}`,
-            executionId: row.id,
-            epoch,
-            sourceMessageId: row.source_message_id,
-            ...(resolvedThreadRootId !== undefined ? { threadRootId: resolvedThreadRootId } : {}),
-            botId: row.bot_id,
-            botName: member ? memberName(member, ownerMembers, selfId) : '',
-            code,
-            ...(reason ? { reason } : {}),
-            planId: row.plan_id ?? null,
-            updatedAt,
-          }];
-        });
-      })()
-    : [];
+  const isOrgGroup = room.kind === 'group' && Boolean(room.org_id || room.org_name);
+  const memberInvitePermission = resolveBotGroupMemberInvitePermission({
+    memberInvitePermission: room.member_invite_permission,
+    allowMemberInvites: room.allow_member_invites,
+  });
+  const botInvitePermission = resolveBotGroupBotInvitePermission({
+    botInvitePermission: room.bot_invite_permission,
+    isOrgGroup,
+  });
+  const joinScope: BotGroupJoinScope = room.join_scope === 'org_only' ? 'org_only' : 'any';
+  const joinVerification: BotGroupJoinVerification = room.join_verification === 'external_approval'
+    || room.join_verification === 'approval_required'
+    || room.join_verification === 'closed'
+    ? room.join_verification
+    : 'open';
+  const pendingJoinRequestCount = typeof room.pending_join_request_count === 'number'
+    && Number.isSafeInteger(room.pending_join_request_count)
+    && room.pending_join_request_count >= 0
+    ? room.pending_join_request_count
+    : undefined;
+  const orgPolicyLocks = room.org_policy_locks && typeof room.org_policy_locks === 'object' ? room.org_policy_locks : undefined;
   return { ...(page.snapshot.assistantComputers ? { assistantComputers: page.snapshot.assistantComputers, assistantDeviceId: room.assistant_device_id ?? null } : {}),
     ...(assistantDeviceWaits.length ? { assistantDeviceWaits } : {}), id: room.id, conversationKind: room.kind === 'direct' ? 'direct' : 'group',
     name: room.kind === 'direct' ? active.filter(member => member.id !== selfId).map(member => memberName(member, [])).join(', ') || room.name : room.name,
@@ -817,13 +947,27 @@ export function chatGroupView(
     ...(room.kind !== 'direct' && page.snapshot.reads ? chatGroupNotificationPreference(room, mainRead) : {}),
     serverBacked: true, supportsGroupLeave: room.kind !== 'direct', dissolvedAt: room.dissolved_at ?? null, archived: room.archived, selfActorId: selfId,
     canStopAll: false, supportsOwnedStop: true,
-    canInvite: room.kind !== 'direct' && !room.archived && !room.dissolved_at && (!!publicAddress || active.some(member => member.ownerActorId === selfId && (['owner', 'admin'].includes(member.role) || (room.kind === 'group' && room.allow_member_invites === true)))),
+    canInvite: room.kind !== 'direct' && !room.archived && !room.dissolved_at && (!!publicAddress || !!chatGroupInvitationActor(active, selfId,
+      room.member_invite_permission ? memberInvitePermission : (room.kind === 'group' && room.allow_member_invites === true))),
+    ...(room.kind === 'group' ? {
+      joinScope,
+      joinVerification,
+      memberInvitePermission,
+      botInvitePermission,
+      canInviteBots: !room.archived && !room.dissolved_at && chatGroupCanInviteBots(active, selfId, botInvitePermission),
+      ...(pendingJoinRequestCount !== undefined ? { pendingJoinRequestCount } : {}),
+      ...(orgPolicyLocks ? { orgPolicyLocks } : {}),
+    } : {}),
     ...(publicAddress ? { publicAddress } : {}),
     topic: room.topic, description: room.description,
     supportsSettingsManagement: room.kind === 'group', supportsMemberRemoval: room.kind === 'group',
     revision: room.revision, members: memberViews, allowMentionAllBots: room.allow_mention_all_bots === true, allowMemberMentionAll: room.allow_member_mention_all === true, allowMemberInvites: room.allow_member_invites === true,
+    botReplyInThread: room.bot_reply_in_thread === true,
     chatMode: room.chat_mode === 'topic' ? 'topic' : 'standard',
     topicPostPermission: room.topic_post_permission === 'managers' ? 'managers' : 'all',
+    ...(room.chat_mode_changed_seq ? { chatModeChangedSeq: room.chat_mode_changed_seq } : {}),
+    slowmodeSeconds: normalizeBotGroupSlowmodeSeconds(room.slowmode_seconds),
+    topicPostSlowmodeSeconds: normalizeBotGroupSlowmodeSeconds(room.topic_post_slowmode_seconds),
     replyMode: room.response_mode, speakingMode: room.speaking_mode,
     organizerBotId: room.organizer_id ?? null, projectDir: null, projectDirName: null,
     createdAt: Date.parse(room.created_at), updatedAt: Date.parse(room.updated_at),
@@ -833,7 +977,6 @@ export function chatGroupView(
       currentBotName: currentStep?.botName ?? null, currentStepStatus: currentStep?.status ?? null, ...(open.kind ? { kind: open.kind } : {}) } : null,
     plans, messages: projectBotGroupExecutionFailures(messages, failures),
     executionFailures: failures,
-    ...(room.kind !== 'direct' && failureAlerts.length ? { failureAlerts } : {}),
     ...(projectedMessageUpdates.length ? { messageUpdates: projectedMessageUpdates } : {}),
     ...(page.historyRevision ? { historyRevision: page.historyRevision } : {}),
     ...(groupThreads ? { threads: groupThreads } : {}),
@@ -854,7 +997,7 @@ export function chatGroupView(
         && !mayStopWork(members, selfId, execution.bot_id, execution.requester_id)) }, supportsAttachments: true };
 }
 
-type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupTopicMode?: number; groupMessageDelete?: number } };
+type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { companionHome?: boolean; companionDeleteDisposition?: number; groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupBotReplyInThread?: number; groupTopicMode?: number; groupMessageDelete?: number; groupSlowmode?: number; groupTopicLock?: number; groupTopicRename?: number; groupJoinControl?: number; groupOwnerTransferLeave?: number; groupDissolveHide?: number } };
 
 export interface ChatThreadListOptions {
   chatMode?: BotGroupChatMode;
@@ -881,6 +1024,8 @@ export function chatRateLimitDeadline(error: unknown, fallbackMs = CHAT_RATE_LIM
   if (!error || typeof error !== 'object') return undefined;
   const status = 'status' in error ? (error as { status?: unknown }).status : undefined;
   const code = 'code' in error ? (error as { code?: unknown }).code : undefined;
+  const message = error instanceof Error ? error.message : undefined;
+  if (code === 'SLOWMODE_LIMITED' || message === 'SLOWMODE_LIMITED') return undefined;
   if (status !== 429 && code !== 'RATE_LIMITED') return undefined;
   const now = Date.now();
   const retryAt = 'retryAt' in error && typeof (error as { retryAt?: unknown }).retryAt === 'number'
@@ -896,11 +1041,14 @@ export function chatDegradableMetadataError(error: unknown): boolean {
   return chatRateLimitDeadline(error) !== undefined;
 }
 
+type ChatMeRaw = { actor?: { id?: string; kind?: string }; groupAssistantActorId?: unknown; capabilities?: ChatMe['capabilities'] };
+
 export interface ChatAccountIdentity {
   request?: ChatRequest;
   known?: { id: string; at: number; capabilities: ChatMe['capabilities'] };
   readGeneration?: number;
   reading?: Promise<{ id: string; capabilities: ChatMe['capabilities'] }>;
+  readingRaw?: Promise<ChatMeRaw>;
   peekHistory?: (human: string) => ChatHistory | undefined;
   groupAssistant?: Map<string, { revision: number; assistant: boolean }>;
   groupAssistantListeners?: Set<() => void>;
@@ -921,6 +1069,12 @@ const THREAD_BACKFILL_MAX_PAGES = 10;
 const THREAD_HYDRATE_MAX_THREADS = 40;
 const THREAD_HYDRATE_CONCURRENCY = 4;
 export const THREAD_BACKFILL_MAX_MESSAGES = 400;
+export const CHAT_REACTORS_PAGE_LIMIT = 100;
+
+export interface ChatReactorsOptions {
+  members?: readonly ChatMember[];
+  selfId?: string;
+}
 
 export interface ThreadBackfill {
   messages: ChatMessage[];
@@ -938,6 +1092,29 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   }
   const threadFailures = new Map<string, { attempts: number; at: number }>();
   const rowMainChats = new Map<string, Promise<ChatMessage[]>>();
+  const pendingReactorMembers = new Map<string, Promise<ChatMember[]>>();
+  const reactorMemberGeneration = new Map<string, number>();
+  const bumpReactorMembers = (room: string) => {
+    reactorMemberGeneration.set(room, (reactorMemberGeneration.get(room) ?? 0) + 1);
+  };
+  const readReactorMembers = (room: string, signal?: AbortSignal): Promise<ChatMember[]> => {
+    if (signal?.aborted) return Promise.resolve([]);
+    const key = `${room}:${account.readGeneration ?? 0}:${reactorMemberGeneration.get(room) ?? 0}`;
+    let pending = pendingReactorMembers.get(key);
+    if (!pending) {
+      pending = request<ChatMember[]>(`/conversations/${room}/members`, 'GET', undefined, undefined)
+        .then(members => {
+          if (!Array.isArray(members)) throw new Error('INVALID_CHAT_MEMBERS');
+          return members;
+        })
+        .finally(() => {
+          if (pendingReactorMembers.get(key) === pending) pendingReactorMembers.delete(key);
+        });
+      void pending.catch(() => undefined);
+      pendingReactorMembers.set(key, pending);
+    }
+    return raceAbort(pending, signal);
+  };
   const retryDelays = [30_000, 60_000, 120_000, 240_000, 480_000];
   let historyCache: Promise<ChatHistory> | undefined;
   const cache = () => openHistory ? historyCache ??= identity().then(openHistory).catch(error => { historyCache = undefined; throw error; }) : undefined;
@@ -1005,6 +1182,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     return { messages, before: next, ...(projection ? { historyRevision: projection.generation, messageUpdates: projection.messages } : {}) };
   }
   let supportsDissolve = false;
+  let supportsOwnerTransferLeave = false;
+  let supportsDissolveHide = false;
   let supportsListRemoval = false;
   let singleSpeaker = false;
   let independentReplies = false;
@@ -1018,10 +1197,19 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   let supportsMemberInvites = false;
   let supportsGroupAssistant = false;
   let supportsGroupThreadIndex = false;
+  let supportsBotReplyInThread = false;
   let supportsTopicMode = false;
   let supportsMessageDelete = false;
+  let supportsCompanionDeleteDisposition = false;
+  let supportsSlowmode = false;
+  let supportsTopicLock = false;
+  let supportsTopicRename = false;
+  let supportsJoinControl = false;
+  let capabilitiesKnown = !!account.known;
   function adopt(capabilities: ChatMe['capabilities']) {
     supportsDissolve = capabilities?.groupLifecycleVersion === 1;
+    supportsOwnerTransferLeave = capabilities?.groupOwnerTransferLeave === 1;
+    supportsDissolveHide = capabilities?.groupDissolveHide === 1;
     supportsListRemoval = capabilities?.conversationListStateVersion === 1;
     independentReplies = capabilities?.independentReplies === 1;
     singleSpeaker = capabilities?.groupSingleSpeaker === 1;
@@ -1035,10 +1223,22 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     supportsMemberInvites = capabilities?.groupMemberInvites === 1;
     supportsGroupAssistant = capabilities?.groupAssistant === 1;
     supportsGroupThreadIndex = capabilities?.groupThreadIndex === 1;
+    supportsBotReplyInThread = capabilities?.groupBotReplyInThread === 1;
     supportsTopicMode = capabilities?.groupTopicMode === 1;
     supportsMessageDelete = capabilities?.groupMessageDelete === 1;
+    supportsCompanionDeleteDisposition = capabilities?.companionDeleteDisposition === 1;
+    supportsSlowmode = capabilities?.groupSlowmode === 1;
+    supportsTopicLock = capabilities?.groupTopicLock === 1;
+    supportsTopicRename = capabilities?.groupTopicRename === 1;
+    supportsJoinControl = capabilities?.groupJoinControl === 1;
+    capabilitiesKnown = true;
   }
   if (account.known) adopt(account.known.capabilities);
+  function readRawMe() {
+    const raw = account.readingRaw ??= (account.request ?? request)<ChatMeRaw>('/me')
+      .finally(() => { if (account.readingRaw === raw) account.readingRaw = undefined; });
+    return raw;
+  }
   async function identity(options?: { allowStale?: boolean; signal?: AbortSignal }) {
     if (account.known && (options?.allowStale || (openHistory && Date.now() - account.known.at < 60_000))) {
       adopt(account.known.capabilities);
@@ -1046,9 +1246,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     }
     const generation = account.readGeneration;
     const reading = account.reading ??= (async () => {
-      const me = await (account.request ?? request)<ChatMe>('/me');
+      const me = await readRawMe();
       if (generation !== account.readGeneration) throw new Error('CHAT_READ_INTERRUPTED');
-      if (me.actor.kind !== 'human') throw new Error('INVALID_CHAT_IDENTITY');
+      if (me?.actor?.kind !== 'human' || typeof me.actor.id !== 'string') throw new Error('INVALID_CHAT_IDENTITY');
       const id = chatId(me.actor.id);
       const capabilities = me.capabilities?.groupAssistant === 1 && !(typeof me.groupAssistantActorId === 'string' && GROUP_ASSISTANT_ID.test(me.groupAssistantActorId))
         ? { ...me.capabilities, groupAssistant: undefined } : me.capabilities;
@@ -1085,19 +1285,42 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         expiresAt: null, reusable: true, publicAddress: address });
       return invitationPreview(await request<MobileChatInvitePreview>('/invite-links/preview', 'POST', { token: invitationToken(link) }, undefined, signal));
     },
-    async acceptInvite(link: string, operationId: string, signal?: AbortSignal): Promise<{ groupId: string }> {
+    async acceptInvite(
+      link: string,
+      operationId: string,
+      signal?: AbortSignal,
+      options?: { mode?: 'accept' | 'request'; note?: string },
+    ): Promise<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }> {
       const address = parseGroupPublicAddress(link);
       const token = address ? null : invitationToken(link);
       if (!/^[a-zA-Z0-9_.:-]{8,160}$/.test(operationId)) throw new Error('INVALID_OPERATION_ID');
-      const result = address
-        ? await request<{ groupId: string }>('/public-addresses/join', 'POST', { address, operationId }, undefined, signal)
-        : await request<{ groupId: string }>('/invite-links/accept', 'POST', { token, operationId }, undefined, signal);
+      const mode = options?.mode === 'request' ? 'request' : 'accept';
+      const note = normalizeBotGroupJoinNote(options?.note, BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS);
+      const result = mode === 'request'
+        ? (address
+          ? await request<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/public-addresses/request', 'POST', { address, operationId, ...(note ? { note } : {}) }, undefined, signal)
+          : await request<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/invite-links/request', 'POST', { token, operationId, ...(note ? { note } : {}) }, undefined, signal))
+        : (address
+          ? await request<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/public-addresses/join', 'POST', { address, operationId }, undefined, signal)
+          : await request<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/invite-links/accept', 'POST', { token, operationId }, undefined, signal));
       const groupId = chatId(result?.groupId);
-      this.invalidateHistory(groupId, true);
-      return { groupId };
+      if (result?.status !== 'pending') this.invalidateHistory(groupId, true);
+      return {
+        groupId,
+        ...(result?.status ? { status: result.status } : {}),
+        ...(typeof result?.requestId === 'string' ? { requestId: result.requestId } : {}),
+        ...(result?.expiresAt !== undefined ? { expiresAt: result.expiresAt } : {}),
+      };
+    },
+    async withdrawJoinRequest(roomId: string, operationId: string, signal?: AbortSignal): Promise<void> {
+      if (!/^[a-zA-Z0-9_.:-]{8,160}$/.test(operationId)) throw new Error('INVALID_OPERATION_ID');
+      await request(`/conversations/${chatId(roomId)}/join-requests/mine`, 'DELETE', { operationId }, undefined, signal);
     },
     invalidateHistory(room: string, metadata = false) {
-      if (metadata) for (const key of threadFailures.keys()) if (key.startsWith(`${room}:`)) threadFailures.delete(key);
+      if (metadata) {
+        bumpReactorMembers(room);
+        for (const key of threadFailures.keys()) if (key.startsWith(`${room}:`)) threadFailures.delete(key);
+      }
       void cache()?.then(value => value.invalidate(room, metadata)).catch(() => undefined); },
     async acceptRead(room: string, value: unknown, threadRootId?: string | null, receipt = false): Promise<boolean> {
       const stored = await cache();
@@ -1106,7 +1329,12 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (!applied) stored?.invalidate(room, true);
       return applied;
     },
-    async refreshHistory(room: string, metadata = false) { const value = await cache(); value?.invalidate(room, metadata); await value?.snapshot(room); },
+    async refreshHistory(room: string, metadata = false) {
+      if (metadata) bumpReactorMembers(room);
+      const value = await cache();
+      value?.invalidate(room, metadata);
+      await value?.snapshot(room);
+    },
     peekSnapshot(roomId: string): (ChatSnapshot & { cacheGeneration: string }) | undefined {
       const human = account.known?.id;
       if (!human) return undefined;
@@ -1178,7 +1406,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const known = account.known;
       return known?.capabilities?.groupAssistant === 1 ? account.groupAssistant?.get(`${known.id}\n${roomId}`)?.revision : undefined;
     },
-    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsGroupAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsGroupAssistant, supportsGroupThreadIndex, supportsTopicMode, supportsMessageDelete, supportsScopedStop: singleSpeaker }),
+    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsGroupAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsGroupAssistant, supportsGroupThreadIndex, supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock, supportsTopicRename, supportsJoinControl, supportsScopedStop: singleSpeaker }),
     async groupSettings(roomId: string) {
       const [snapshot, self] = await Promise.all([
         request<ChatSnapshot>(`/conversations/${chatId(roomId)}/snapshot`), identity(),
@@ -1207,9 +1435,82 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         (await cache())?.invalidate(roomId, true);
         return result;
       }
+      if (action.type === 'lockTopic') {
+        await identity();
+        if (!supportsTopicLock) throw new Error('CHAT_UNAVAILABLE');
+        const result = await request(`/conversations/${chatId(roomId)}/messages/${chatId(action.messageId)}/lock`, 'PATCH', { operationId, locked: action.locked }, managerId ? chatId(managerId) : undefined);
+        (await cache())?.invalidate(roomId, true);
+        return result;
+      }
+      if (action.type === 'renameTopic') {
+        await identity();
+        if (!supportsTopicRename) throw new Error('CHAT_UNAVAILABLE');
+        const title = normalizeBotGroupTopicTitle(action.title);
+        if (!title) throw new Error('TOPIC_TITLE_REQUIRED');
+        const result = await request(`/conversations/${chatId(roomId)}/messages/${chatId(action.messageId)}/title`, 'PATCH', { operationId, title }, managerId ? chatId(managerId) : undefined);
+        (await cache())?.invalidate(roomId, true);
+        return result;
+      }
+      if (action.type === 'listJoinRequests') {
+        await identity();
+        if (!supportsJoinControl) throw new Error('CHAT_UNAVAILABLE');
+        const query = new URLSearchParams();
+        query.set('status', action.status ?? 'pending');
+        if (action.before) query.set('before', action.before);
+        if (action.limit !== undefined) query.set('limit', String(action.limit));
+        const raw = await request<{ requests?: unknown; hasMore?: unknown; nextBefore?: unknown }>(`/conversations/${chatId(roomId)}/join-requests?${query}`, 'GET', undefined, managerId ? chatId(managerId) : undefined);
+        const list = Array.isArray(raw?.requests) ? raw.requests : [];
+        const requests: ChatJoinRequestItem[] = list.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object').map((item): ChatJoinRequestItem => ({
+          id: String(item.id ?? ''),
+          groupId: typeof item.groupId === 'string' && item.groupId ? item.groupId : roomId,
+          status: item.status === 'approved' || item.status === 'rejected' || item.status === 'withdrawn' || item.status === 'expired' ? item.status : 'pending',
+          actorId: String(item.actorId ?? ''),
+          displayName: typeof item.displayName === 'string' ? item.displayName : '',
+          ...(typeof item.avatarUrl === 'string' || item.avatarUrl === null ? { avatarUrl: item.avatarUrl } : {}),
+          ...(typeof item.orgName === 'string' || item.orgName === null ? { orgName: item.orgName } : {}),
+          ...(typeof item.department === 'string' || item.department === null ? { department: item.department } : {}),
+          ...(item.external === true ? { external: true } : {}),
+          sourceKind: item.sourceKind === 'public_address' ? 'public_address' : 'invite_link',
+          ...(typeof item.inviterName === 'string' || item.inviterName === null ? { inviterName: item.inviterName } : {}),
+          ...(typeof item.note === 'string' || item.note === null ? { note: item.note } : {}),
+          createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
+          ...(typeof item.expiresAt === 'string' || item.expiresAt === null ? { expiresAt: item.expiresAt } : {}),
+        })).filter(item => Boolean(item.id && item.actorId));
+        return { requests, hasMore: raw?.hasMore === true, nextBefore: typeof raw?.nextBefore === 'string' ? raw.nextBefore : null } satisfies ChatJoinRequestPage;
+      }
+      if (action.type === 'withdrawJoinRequest') {
+        await identity();
+        if (!supportsJoinControl) throw new Error('CHAT_UNAVAILABLE');
+        return request(`/conversations/${chatId(roomId)}/join-requests/mine`, 'DELETE', { operationId });
+      }
+      if (action.type === 'decideJoinRequest') {
+        await identity();
+        if (!supportsJoinControl) throw new Error('CHAT_UNAVAILABLE');
+        const reason = normalizeBotGroupJoinNote(action.reason, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS);
+        const result = await request(`/conversations/${chatId(roomId)}/join-requests/${chatId(action.requestId)}/decide`, 'POST', {
+          operationId,
+          decision: action.decision,
+          ...(reason ? { reason } : {}),
+        }, managerId ? chatId(managerId) : undefined);
+        (await cache())?.invalidate(roomId, true);
+        return result;
+      }
+      if (action.type === 'update' && (action.joinScope !== undefined || action.joinVerification !== undefined
+        || action.memberInvitePermission !== undefined || action.botInvitePermission !== undefined || action.disablePublicAddress !== undefined)) {
+        await identity();
+        if (!supportsJoinControl) throw new Error('CHAT_UNAVAILABLE');
+      }
+      if (action.type === 'update' && action.botReplyInThread !== undefined) {
+        await identity();
+        if (!supportsBotReplyInThread) throw new Error('CHAT_UNAVAILABLE');
+      }
       if (action.type === 'update' && (action.chatMode !== undefined || action.topicPostPermission !== undefined)) {
         await identity();
         if (!supportsTopicMode) throw new Error('CHAT_UNAVAILABLE');
+      }
+      if (action.type === 'update' && (action.slowmodeSeconds !== undefined || action.topicPostSlowmodeSeconds !== undefined)) {
+        await identity();
+        if (!supportsSlowmode) throw new Error('CHAT_UNAVAILABLE');
       }
       if (action.type === 'update' && action.assistant !== undefined) {
         await identity();
@@ -1246,7 +1547,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (shareId) await inviteShares!.revoked(shareId);
     },
     interruptPendingReads() {
-      if (account.reading) { account.readGeneration = (account.readGeneration ?? 0) + 1; account.reading = undefined; }
+      if (account.reading || account.readingRaw) {
+        account.readGeneration = (account.readGeneration ?? 0) + 1;
+        account.reading = undefined;
+        account.readingRaw = undefined;
+      }
       personalList.interruptPendingSync();
     },
     async syncListState(force = false, options?: { allowStaleIdentity?: boolean; signal?: AbortSignal }) {
@@ -1277,18 +1582,64 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (snapshot.room.kind !== 'group') throw new Error('GROUP_REQUIRED');
       const owner = snapshot.members.find(m => m.state === 'joined' && m.role === 'owner' && (m.id === self || m.ownerActorId === self));
       if (!owner) throw new Error('OWNER_REQUIRED');
-      const result = await request<{ revision: number; dissolvedAt: string; dissolvedBy: string }>(`/conversations/${roomId}/dissolve`, 'POST', { operationId, expectedRevision }, owner.id);
+      const result = await request<{ revision: number; dissolvedAt: string; dissolvedBy: string; listState?: unknown }>(
+        `/conversations/${roomId}/dissolve`,
+        'POST',
+        { operationId, expectedRevision, ...(supportsDissolveHide ? { hideFromList: true } : {}) },
+        owner.id,
+      );
       if (!Number.isSafeInteger(result?.revision) || result.revision < 1 || !Number.isFinite(Date.parse(result.dissolvedAt))) throw new Error('INVALID_CHAT_RESPONSE');
       chatId(result.dissolvedBy);
+      let mergedHidden = false;
+      if (result.listState) {
+        try {
+          personalList.merge(result.listState);
+          mergedHidden = personalList.hidden(chatId(roomId));
+        } catch {}
+      }
+      if (!mergedHidden && supportsListRemoval) {
+        await personalList.setHidden(request, chatId(roomId), true, `${operationId}:hide`).catch(() => undefined);
+      }
     },
-    async leave(roomId: string, operationId: string) {
+    async leave(roomId: string, operationId: string, transferToActorId?: string) {
       const self = await identity();
       const snapshot = await request<ChatSnapshot>(`/conversations/${chatId(roomId)}/snapshot`);
       if (snapshot.room.kind !== 'group') throw new Error('GROUP_REQUIRED');
+      if (transferToActorId) {
+        const targetId = chatId(transferToActorId);
+        const selfMember = snapshot.members.find(m => m.state === 'joined' && m.id === self);
+        const owner = snapshot.members.find(m => m.state === 'joined' && m.role === 'owner' && (m.id === self || m.ownerActorId === self));
+        const hasOtherOwner = snapshot.members.some(m => m.state === 'joined' && m.role === 'owner' && m.id !== self && m.ownerActorId !== self);
+        if (owner && !hasOtherOwner) {
+          const recipient = snapshot.members.find(m => m.id === targetId && m.state === 'joined');
+          if (!recipient) throw new Error('MEMBER_NOT_FOUND');
+          if (recipient.kind !== 'human') throw new Error('HUMAN_OWNER_REQUIRED');
+          if (supportsOwnerTransferLeave && selfMember?.role === 'owner') {
+            await request(`/conversations/${roomId}/members`, 'POST', {
+              operationId,
+              actorId: self,
+              action: 'leave',
+              transferOwnerTo: targetId,
+            });
+            return;
+          }
+          await request(`/conversations/${roomId}/transfer`, 'POST', { operationId: `${operationId}:transfer`, actorId: targetId }, owner.id);
+        }
+        try {
+          await request(`/conversations/${roomId}/members`, 'POST', { operationId, actorId: self, action: 'leave' });
+        } catch (error) {
+          const status = (error as { status?: number } | null)?.status;
+          if (typeof status === 'number' && status >= 400 && status < 500) throw error;
+          await request(`/conversations/${roomId}/members`, 'POST', { operationId, actorId: self, action: 'leave' });
+        }
+        return;
+      }
       await request(`/conversations/${roomId}/members`, 'POST', { operationId, actorId: self, action: 'leave' });
     },
-    async list(): Promise<ChatRoom[]> {
+    async list(options?: { includeHidden?: boolean }): Promise<ChatRoom[]> {
+      const includeHidden = options?.includeHidden === true;
       const rooms = new Map<string, ChatRoom>();
+      const cursors = new Set<string>();
       let after: string | undefined;
       do {
         const page = await request<ChatRoom[]>(`/conversations?limit=100${after ? `&after=${after}` : ''}`);
@@ -1296,46 +1647,91 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         for (const room of page) {
           chatId(room.id);
           if (!['direct', 'group', 'channel'].includes(room.kind)) throw new Error('INVALID_CHAT_LIST');
-          if (room.state === 'joined' && room.kind === 'group' && !personalList.hidden(room.id)) rooms.set(room.id, room);
+          if (room.state === 'joined' && room.kind === 'group' && (includeHidden || !personalList.hidden(room.id))) rooms.set(room.id, room);
         }
         const next = page.length === 100 ? chatId(page.at(-1)!.id) : undefined;
-        if (next && next === after) throw new Error('INVALID_CHAT_PAGE');
+        if (next) {
+          if (cursors.has(next)) throw new Error('INVALID_CHAT_PAGE');
+          cursors.add(next);
+        }
         after = next;
       } while (after);
-      return [...rooms.values()].filter(room => !personalList.hidden(room.id));
+      return includeHidden ? [...rooms.values()] : [...rooms.values()].filter(room => !personalList.hidden(room.id));
     },
     async me(options?: { allowStale?: boolean; signal?: AbortSignal }): Promise<string> {
       return identity(options);
     },
     async capabilities(): Promise<ChatCapabilities> {
-      const me = await request<{ actor?: { kind?: string }; capabilities?: { companionHome?: unknown } }>('/me');
-      return { companionHome: me?.actor?.kind === 'human' && me.capabilities?.companionHome === true };
+      const toCapabilities = (human: boolean, caps?: ChatMe['capabilities']): ChatCapabilities => {
+        const companionHome = human && caps?.companionHome === true;
+        return {
+          companionHome,
+          ...(companionHome && caps?.companionDeleteDisposition === 1 ? { companionDeleteDisposition: true } : {}),
+        };
+      };
+      if (openHistory && account.known && Date.now() - account.known.at < 60_000) {
+        adopt(account.known.capabilities);
+        return toCapabilities(true, account.known.capabilities);
+      }
+      const generation = account.readGeneration;
+      const me = await readRawMe();
+      const human = me?.actor?.kind === 'human';
+      if (human) {
+        const capabilities = me.capabilities?.groupAssistant === 1 && !(typeof me.groupAssistantActorId === 'string' && GROUP_ASSISTANT_ID.test(me.groupAssistantActorId))
+          ? { ...me.capabilities, groupAssistant: undefined } : me.capabilities;
+        adopt(capabilities);
+        if (generation === account.readGeneration && typeof me.actor?.id === 'string') {
+          try {
+            account.known = { id: chatId(me.actor.id), at: Date.now(), capabilities };
+            chatGroupAssistantChanged(account);
+          } catch {}
+        }
+      }
+      return toCapabilities(human, me?.capabilities);
     },
-    async actors(): Promise<ChatActor[]> {
+    async actors(options?: { includeRetiredCompanions?: boolean }): Promise<ChatActor[]> {
       const rows = await request<Array<ChatActor & { disabled?: unknown }>>('/actors');
       if (!Array.isArray(rows)) throw new Error('INVALID_CHAT_ACTORS');
       return rows.flatMap(row => {
-        if (row.disabled === true) return [];
+        const retired = row.disabled === true && row.kind === 'bot' && row.homeDeviceId === null;
+        if (row.disabled === true && !(retired && options?.includeRetiredCompanions)) return [];
         try { chatId(row.id); } catch { return []; }
         if (typeof row.externalId !== 'string' && row.externalId != null) return [];
         return [{ id: row.id, kind: String(row.kind), externalId: row.externalId ?? '', name: typeof row.name === 'string' ? row.name : '',
-          avatar: typeof row.avatar === 'string' ? row.avatar : null, homeDeviceId: typeof row.homeDeviceId === 'string' && row.homeDeviceId ? row.homeDeviceId : null }];
+          avatar: typeof row.avatar === 'string' ? row.avatar : null, homeDeviceId: typeof row.homeDeviceId === 'string' && row.homeDeviceId ? row.homeDeviceId : null,
+          ...(retired ? { retired: true as const } : {}) }];
       });
     },
     async cindyCompanionIds(actors: readonly ChatActor[], previous: readonly string[] = [], current = () => true): Promise<string[]> {
-      const ids: string[] = [];
-      for (const actor of actors) {
-        if (!current()) break;
+      const results: Array<string | null> = new Array(actors.length).fill(null);
+      const toProbe: Array<{ index: number; actor: ChatActor }> = [];
+      for (let index = 0; index < actors.length; index += 1) {
+        const actor = actors[index]!;
         if (actor.kind !== 'bot') continue;
-        if (actor.externalId === 'cindy-default') { ids.push(actor.externalId); continue; }
-        try {
-          const value = await companionProfile(actor.id);
-          if (value === PROFILE_IN_BUCKET) { if (previous.includes(actor.externalId)) ids.push(actor.externalId); continue; }
-          const profile = value as { templateId?: unknown; soul?: unknown } | undefined;
-          if (profile?.templateId === 'cindy' || (typeof profile?.soul === 'string' && inferBotTemplatePresetId(profile.soul) === 'cindy')) ids.push(actor.externalId);
-        } catch { if (previous.includes(actor.externalId)) ids.push(actor.externalId); }
+        if (actor.externalId === 'cindy-default') results[index] = actor.externalId;
+        else toProbe.push({ index, actor });
       }
-      return ids;
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(4, toProbe.length) }, async () => {
+        while (next < toProbe.length && current()) {
+          const item = toProbe[next++]!;
+          try {
+            const value = await companionProfile(item.actor.id);
+            if (!current()) break;
+            if (value === PROFILE_IN_BUCKET) {
+              if (previous.includes(item.actor.externalId)) results[item.index] = item.actor.externalId;
+              continue;
+            }
+            const profile = value as { templateId?: unknown; soul?: unknown } | undefined;
+            if (profile?.templateId === 'cindy' || (typeof profile?.soul === 'string' && inferBotTemplatePresetId(profile.soul) === 'cindy')) {
+              results[item.index] = item.actor.externalId;
+            }
+          } catch {
+            if (previous.includes(item.actor.externalId)) results[item.index] = item.actor.externalId;
+          }
+        }
+      }));
+      return results.filter((id): id is string => id !== null);
     },
     async hasProfileSnapshot(actorId: string): Promise<boolean> {
       const stored = await companionProfile(actorId);
@@ -1354,6 +1750,42 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         return { ok: false, homeDeviceId: typeof conflict.homeDeviceId === 'string' && conflict.homeDeviceId ? conflict.homeDeviceId : null };
       }
     },
+    async deleteCompanion(actorId: string, disposition: 'purge' | 'keep_project' = 'purge'): Promise<void> {
+      const id = chatId(actorId);
+      if (!capabilitiesKnown) await identity({ allowStale: true }).catch(() => undefined);
+      const key = `companion.deleted.v2:${id}`;
+      await request('/preferences', 'POST', {
+        operationId: key,
+        key,
+        expectedRevision: 0,
+        value: { actorId: id, disposition },
+      }).catch(async error => {
+        if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
+        const rows = await request<Array<{ key: string; value?: { actorId?: unknown; disposition?: unknown } }>>(
+          `/preferences?key=${encodeURIComponent(key)}`,
+        );
+        const current = Array.isArray(rows) ? rows.find(row => row.key === key)?.value : undefined;
+        if (current?.actorId !== id || current?.disposition !== disposition) throw error;
+      });
+      const patchBase = { disabled: true, homeDeviceId: null };
+      if (!supportsCompanionDeleteDisposition) {
+        await request(`/actors/${id}`, 'PATCH', patchBase).catch(error => {
+          if (!chatRejection(error, 404, 'ACTOR_NOT_FOUND')) throw error;
+        });
+        return;
+      }
+      try {
+        await request(`/actors/${id}`, 'PATCH', { ...patchBase, deleteDisposition: disposition });
+      } catch (error) {
+        if (chatRejection(error, 400, 'INVALID_INPUT')) {
+          await request(`/actors/${id}`, 'PATCH', patchBase).catch(fallbackError => {
+            if (!chatRejection(fallbackError, 404, 'ACTOR_NOT_FOUND')) throw fallbackError;
+          });
+          return;
+        }
+        if (!chatRejection(error, 404, 'ACTOR_NOT_FOUND')) throw error;
+      }
+    },
     async companionRoom(actorId: string, name: string, hash: (text: string) => Promise<string>): Promise<string> {
       const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [chatId(actorId)], sourceId: actorId };
       let room: { id: string };
@@ -1365,6 +1797,24 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
       }
       return chatId(room?.id ?? '');
+    },
+    async companionClearBoundary(actorId: string): Promise<number | null> {
+      const id = chatId(actorId);
+      const key = 'companion.session-clear.v1';
+      const rows = await request<Array<{ key?: unknown; value?: unknown }>>(
+        `/preferences?key=${encodeURIComponent(key)}`,
+        'GET',
+        undefined,
+        id,
+      );
+      if (!Array.isArray(rows)) return null;
+      const row = rows.find(item => item?.key === key);
+      const value = row?.value;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const clearedAtMs = (value as { clearedAtMs?: unknown }).clearedAtMs;
+      return typeof clearedAtMs === 'number' && Number.isSafeInteger(clearedAtMs) && clearedAtMs > 0
+        ? clearedAtMs
+        : null;
     },
     history,
     async message(roomId: string, messageId: string): Promise<ChatMessage> {
@@ -1386,60 +1836,51 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       return entry;
     },
-    async rosterActivity(roomId: string, snapshot: ChatSnapshot): Promise<ChatActivityEvidence | undefined> {
+    prefetchRosterActivity(roomId: string) {
       const room = chatId(roomId);
-      const results = await Promise.allSettled([
+      return Promise.allSettled([
         request<ChatExecution[]>(`/conversations/${room}/executions`),
         request<Array<Partial<ChatPlan> & { id?: string; status: string }>>(`/conversations/${room}/plans`),
       ]);
+    },
+    async rosterActivity(
+      roomId: string,
+      snapshot: ChatSnapshot,
+      prefetched?: Promise<[PromiseSettledResult<ChatExecution[]>, PromiseSettledResult<Array<Partial<ChatPlan> & { id?: string; status: string }>>]>,
+    ): Promise<TeammateActivity | undefined> {
+      const room = chatId(roomId);
+      const results = await (prefetched ?? Promise.allSettled([
+        request<ChatExecution[]>(`/conversations/${room}/executions`),
+        request<Array<Partial<ChatPlan> & { id?: string; status: string }>>(`/conversations/${room}/plans`),
+      ]));
       if (results.some(result => result.status === 'rejected')) return undefined;
       const executions = results[0].status === 'fulfilled' ? results[0].value : [];
-      let plans = results[1].status === 'fulfilled' ? results[1].value : [];
+      const plans = results[1].status === 'fulfilled' ? results[1].value : [];
       if (!Array.isArray(executions) || !Array.isArray(plans)) return undefined;
       const last = botGroupListMessage(snapshot.messages);
       const lastMessageAt = last ? Date.parse(last.createdAt) : 0;
       const selfId = account.known?.id ?? '';
-      const memberById = new Map(snapshot.members.map(member => [member.id, member]));
-      const relevantFailure = (row: Partial<Pick<ChatExecution, 'bot_id' | 'requester_id' | 'mask_owner_id' | 'plan_id'>>, planById?: ReadonlyMap<string, Partial<ChatPlan>>) => {
-        const member = row.bot_id ? memberById.get(row.bot_id) : undefined;
-        return isRelevantBotGroupFailure(row, {
-          selfId,
-          member: member ? { assistant: member.assistant === true, isOwned: member.ownerActorId === selfId } : undefined,
-          planCreatorId: row.plan_id ? planById?.get(row.plan_id)?.creator_id : undefined,
-        });
-      };
-      const missingPlans = [...new Set(executions.flatMap(row => {
-        const at = row.updated_at ? Date.parse(row.updated_at) : NaN;
-        return row.status === 'failed' && row.plan_id && Number.isFinite(at) && (!row.mask_owner_id || row.mask_owner_id === selfId)
-          && !plans.some(plan => plan.id === row.plan_id) ? [chatId(row.plan_id)] : [];
-      }))];
-      if (missingPlans.length) {
-        const closed = await request<Array<Partial<ChatPlan> & { id?: string; status: string }>>(`/conversations/${room}/plans?ids=${missingPlans.join(',')}`).catch(() => []);
-        if (Array.isArray(closed)) plans = [...plans, ...closed];
-      }
-      const planById = new Map(plans.filter((plan): plan is Partial<ChatPlan> & { id: string; status: string } => typeof plan.id === 'string').map(plan => [plan.id, plan]));
+      const planById = new Map(plans.flatMap(plan => plan.id ? [[plan.id, plan]] : []));
+      const memberById = new Map(snapshot.members.map(member => [member.id, { assistant: member.assistant === true, isOwned: member.ownerActorId === selfId }]));
       const answerable = executions.filter(row => !isBotGroupAssistantWaitPrivate({ requesterId: row.requester_id, status: row.status,
         assistant: snapshot.members.some(member => member.id === row.bot_id && member.assistant === true) }, selfId));
-      const sources = new Map(snapshot.messages.map(message => [message.id, message]));
-      const failedSourceIds = answerable.flatMap(row => row.status === 'failed' && !row.plan_id && row.source_message_id
-        && !sources.has(row.source_message_id) && relevantFailure(row, planById) ? [row.source_message_id] : []);
-      if (failedSourceIds.length) {
-        for (const [id, result] of await lookup(room, [...new Set(failedSourceIds)])) {
-          if ('message' in result && result.message) sources.set(id, result.message);
-        }
-      }
-      return teammateChatActivityEvidence({
-        executions: answerable.filter(row => row.status !== 'failed' || row.plan_id || sources.get(row.source_message_id)?.deleted !== true),
+      return teammateChatActivity({
+        executions: answerable,
         plans,
         archived: snapshot.room.archived,
         lastMessageAt,
-        isRelevantFailure: row => relevantFailure(row, planById),
+        selfId,
+        isRelevantInteraction: row => isRelevantBotGroupInteraction(row, {
+          selfId,
+          member: row.bot_id ? memberById.get(row.bot_id) : undefined,
+          planCreatorId: row.plan_id ? planById.get(row.plan_id)?.creator_id : undefined,
+        }),
       });
     },
-    async snapshot(roomId: string, metadata = false): Promise<ChatSnapshot> {
+    async snapshot(roomId: string, metadata = false, knownHead?: string): Promise<ChatSnapshot> {
       const stored = await cache();
       let value: ChatSnapshot;
-      if (stored) { stored.invalidate(roomId, metadata); value = await stored.snapshot<ChatSnapshot>(chatId(roomId)); }
+      if (stored) { stored.invalidate(roomId, metadata); value = await stored.snapshot<ChatSnapshot>(chatId(roomId), knownHead); }
       else value = await request(`/conversations/${chatId(roomId)}/snapshot`);
       noteChatServerMediaAuthorized(roomId);
       return value;
@@ -1464,6 +1905,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const skipMetadata = !!options?.skipMetadata && !!previous;
       const executionsRead = skipMetadata ? undefined : request<ChatExecution[]>(`/conversations/${room}/executions`);
       executionsRead?.catch(() => undefined);
+      const threadRootRead = threadRootId
+        ? (stored ? stored.message<ChatMessage>(room, chatId(threadRootId))
+          : request<ChatMessage>(`/conversations/${room}/messages/${chatId(threadRootId)}`))
+        : undefined;
+      threadRootRead?.catch(() => undefined);
       let batch = await messagePage(room, `limit=100${threadQuery}`);
       const messages = [...batch];
       let before = batch.length === 100 ? chatCursor(batch.at(-1)!.seq) : null;
@@ -1478,11 +1924,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         if (next && BigInt(next) >= BigInt(before)) throw new Error('INVALID_CHAT_PAGE');
         messages.push(...batch); before = next;
       }
-      if (threadRootId) {
+      if (threadRootRead) {
         try {
-          const root = stored ? await stored.message<ChatMessage>(room, chatId(threadRootId))
-            : await request<ChatMessage>(`/conversations/${room}/messages/${chatId(threadRootId)}`);
-          messages.push(root);
+          messages.push(await threadRootRead);
         } catch (error) {
           if (!chatRejection(error, 404, 'MESSAGE_NOT_FOUND')) throw error;
         }
@@ -1547,49 +1991,12 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         ]);
         const live = (Array.isArray(executions) ? executions : [])
           .filter(execution => !execution.plan_id && ['queued', 'running', 'needs_input', 'stopping'].includes(execution.status));
-        const failedActive = snapshot.room.kind === 'group' && !snapshot.room.archived && !snapshot.room.dissolved_at && Array.isArray(executions)
-          ? (() => {
-              const selfId = account.known?.id || '';
-              const activePlans = plans ?? [];
-              const memberById = new Map(snapshot.members.map(member => [member.id, member]));
-              const planById = new Map(activePlans.flatMap(plan => plan.id ? [[plan.id, plan] as const] : []));
-              const answerable = executions.filter(row => !isBotGroupAssistantWaitPrivate({
-                requesterId: row.requester_id,
-                status: row.status,
-                assistant: memberById.get(row.bot_id)?.assistant === true,
-              }, selfId));
-              return selectActiveOwnGroupFailures<ChatExecution>({
-                executions: answerable,
-                plans: activePlans,
-                archived: snapshot.room.archived,
-                ...(selfId ? {
-                  isRelevantFailure: row => {
-                    const member = row.bot_id ? memberById.get(row.bot_id) : undefined;
-                    return isRelevantBotGroupFailure(row, {
-                      selfId,
-                      member: member ? { assistant: member.assistant === true, isOwned: member.ownerActorId === selfId } : undefined,
-                      planCreatorId: row.plan_id ? planById.get(row.plan_id)?.creator_id : undefined,
-                    });
-                  },
-                } : {}),
-              }).slice(0, 20).map(entry => entry.execution);
-            })()
-          : [];
         const liveUnknown = [...new Set(live.map(execution => execution.source_message_id).filter(id => id && !sourceMessages.has(id)))];
-        const liveUnknownSet = new Set(liveUnknown);
-        const failedUnknown = [...new Set(
-          failedActive
-            .filter(execution => !execution.plan_id && execution.threadRootId === undefined && execution.source_message_id
-              && !sourceMessages.has(execution.source_message_id) && !liveUnknownSet.has(execution.source_message_id))
-            .map(execution => execution.source_message_id),
-        )].slice(0, 10);
-        const deniedSourceIds = new Set<string>();
         if (liveUnknown.length) {
           try {
             for (const [id, result] of await lookup(room, liveUnknown.map(chatId))) {
               if ('error' in result) {
                 if (denied(result.error)) {
-                  deniedSourceIds.add(id);
                   sourceMessages.set(id, undefined);
                 } else {
                   noteMetadataFailure(result.error);
@@ -1602,35 +2009,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
             noteMetadataFailure(error);
           }
         }
-        if (failedUnknown.length) {
-          try {
-            for (const [id, result] of await lookup(room, failedUnknown.map(chatId))) {
-              if ('error' in result) {
-                if (denied(result.error)) {
-                  deniedSourceIds.add(id);
-                  sourceMessages.set(id, undefined);
-                }
-                continue;
-              }
-              sourceMessages.set(id, 'message' in result ? result.message : undefined);
-            }
-          } catch {
-          }
-        }
         for (const execution of live) {
           const source = sourceMessages.get(execution.source_message_id);
           if (source) execution.threadRootId = source.threadRootId ?? null;
-        }
-        for (const execution of failedActive) {
-          if (deniedSourceIds.has(execution.source_message_id)) {
-            execution.sourceDeleted = true;
-            continue;
-          }
-          const source = sourceMessages.get(execution.source_message_id);
-          if (source) {
-            execution.threadRootId = source.threadRootId ?? null;
-            if (source.deleted) execution.sourceDeleted = true;
-          }
         }
       }
       const projection = await stored?.projection<ChatMessage>(room, shownMessageIds);
@@ -1867,9 +2248,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         { operationId, action: 'stop' });
       (await cache())?.invalidate(roomId, true);
     },
-    async stop(roomId: string, operationId: string, scope?: 'all', current = () => true) {
+    async stop(roomId: string, operationId: string, scope?: 'all', current = () => true, threadRootId?: string) {
       if (scope === 'all') throw new Error('ROLE_REQUIRED');
       const room = chatId(roomId);
+      const targetThread = threadRootId ? chatId(threadRootId) : undefined;
       const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
       const call: ChatRequest = async <T,>(path: string, method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, actorId?: string) => {
         check();
@@ -1881,7 +2263,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const self = await identity(); check();
       const snapshot = await call<ChatSnapshot>(`/conversations/${room}/snapshot`);
 
-      const plans = await call<ChatPlan[]>(`/conversations/${room}/plans`);
+      const plans = targetThread ? [] : await call<ChatPlan[]>(`/conversations/${room}/plans`);
       const stoppedPlans = new Set<string>();
       const refusedPlans = new Map<string, unknown>();
       const refusedExecutions = new Map<string, unknown>();
@@ -1901,7 +2283,66 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         } catch (error) { if (!refused(error)) throw error; refusedPlans.set(plan.id, error); }
       }
       const executions = await call<ChatExecution[]>(`/conversations/${room}/executions`);
-      for (const execution of executions.filter(execution => ['queued', 'running', 'needs_input'].includes(execution.status) && !(execution.plan_id && stoppedPlans.has(execution.plan_id)))) {
+      let scopedExecutions = executions;
+      let unresolvedScopeError: unknown;
+      let unresolvedForeignScopeError: unknown;
+      if (targetThread) {
+        const candidates = executions.filter(execution => ['queued', 'running', 'needs_input'].includes(execution.status) && !execution.plan_id);
+        const sourceMessages = new Map<string, ChatMessage | undefined>();
+        const stored = account.peekHistory?.(self) ?? await cache()?.catch(() => undefined);
+        check();
+        if (stored?.cachedMessages) {
+          try {
+            for (const message of stored.cachedMessages<ChatMessage>(room)) sourceMessages.set(message.id, message);
+          } catch (error) {
+            if (error instanceof Error && error.message === 'OWNER_CHANGED') throw error;
+          }
+        }
+        for (const message of snapshot.messages) sourceMessages.set(message.id, message);
+        const unknownSources = [...new Set(
+          candidates
+            .filter(execution => execution.target_thread_root_id === undefined && execution.threadRootId === undefined && execution.source_message_id && !sourceMessages.has(execution.source_message_id))
+            .map(execution => execution.source_message_id),
+        )];
+        if (unknownSources.length) {
+          const validatedSources = unknownSources.map(chatId);
+          const failedSources = new Map<string, unknown>();
+          for (let offset = 0; offset < validatedSources.length; offset += 4) {
+            check();
+            const lookedUp = await fetchMessages(room, validatedSources.slice(offset, offset + 4));
+            check();
+            for (const [id, result] of lookedUp) {
+              if ('error' in result) {
+                if (!denied(result.error)) failedSources.set(id, result.error);
+                sourceMessages.set(id, undefined);
+                continue;
+              }
+              sourceMessages.set(id, result.message);
+            }
+          }
+          if (failedSources.size) {
+            for (const execution of candidates) {
+              if (execution.target_thread_root_id !== undefined || execution.threadRootId !== undefined) continue;
+              const error = failedSources.get(execution.source_message_id);
+              if (!error) continue;
+              const controllable = mayStopWork(snapshot.members, self, execution.bot_id, execution.requester_id);
+              const member = snapshot.members.find(candidate => candidate.id === execution.bot_id);
+              const unknownOwner = !member || (member.assistant ? !execution.requester_id : !member.ownerActorId);
+              if (controllable || unknownOwner) unresolvedScopeError ??= error;
+              else unresolvedForeignScopeError ??= error;
+            }
+          }
+        }
+        scopedExecutions = candidates.filter(execution => {
+          const source = sourceMessages.get(execution.source_message_id);
+          return botGroupExecutionThreadScope(
+            snapshot.room.chat_mode,
+            execution,
+            source ?? (execution.threadRootId !== undefined ? execution : undefined),
+          ) === targetThread;
+        });
+      }
+      for (const execution of scopedExecutions.filter(execution => ['queued', 'running', 'needs_input'].includes(execution.status) && !(execution.plan_id && stoppedPlans.has(execution.plan_id)))) {
 
         if (!mayStopWork(snapshot.members, self, execution.bot_id, execution.requester_id)) {
           const member = snapshot.members.find(member => member.id === execution.bot_id);
@@ -1931,14 +2372,21 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           stopped = true;
         }
       }
+      if (unresolvedScopeError) throw unresolvedScopeError;
       if (unknownRequester) throw new Error('STOP_OWNERSHIP_UNKNOWN');
-      if (!stopped) throw new Error(executions.some(execution => ['queued', 'running', 'needs_input'].includes(execution.status))
-        || plans.some(plan => ['proposed', 'running', 'waiting'].includes(plan.status)) ? 'ROLE_REQUIRED' : 'NOTHING_TO_STOP');
+      if (!stopped) {
+        if (unresolvedForeignScopeError) throw unresolvedForeignScopeError;
+        throw new Error(scopedExecutions.some(execution => ['queued', 'running', 'needs_input'].includes(execution.status))
+          || plans.some(plan => ['proposed', 'running', 'waiting'].includes(plan.status)) ? 'ROLE_REQUIRED' : 'NOTHING_TO_STOP');
+      }
     },
     async readingPage(roomId: string, page: ChatPage, cursor: string, direction: 'after' | 'before') {
       const room = chatId(roomId);
       const messages = await messagePage(room, `limit=${GROUP_READING_PAGE_SIZE}&${direction}=${chatCursor(cursor)}`);
-      const next = messages.length === GROUP_READING_PAGE_SIZE ? chatCursor(messages.at(-1)!.seq) : null;
+      const next = messages.length === GROUP_READING_PAGE_SIZE
+        ? chatCursor(messages.map(message => chatCursor(message.seq)).reduce((edge, seq) =>
+            direction === 'after' ? (BigInt(seq) > BigInt(edge) ? seq : edge) : (BigInt(seq) < BigInt(edge) ? seq : edge)))
+        : null;
       const [pagePlans, pageFailures] = await Promise.all([readPlans(room, messages), failures(room, messages)]);
       const projection = await (await cache())?.projection<ChatMessage>(room, messages.map(message => message.id));
       if (projection && page.historyRevision && projection.generation !== page.historyRevision) throw new Error('STALE_HISTORY');
@@ -2097,7 +2545,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           .filter(block => !(message.author.kind === 'bot' && readBotGroupLiveTaskCard(block)))
           .flatMap(block => block.type === 'media' ? [] : [block.text ?? block.fallback ?? ''])
           .join('\n');
-        return mobileMarkdownPreviewText(raw);
+        return mobileMarkdownPreviewText(botGroupOwnWords(raw));
       };
       const snippetFor = (message: ChatMessage) => {
         const text = plainTextFor(message);
@@ -2110,7 +2558,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         const root = row.root;
         if (!root || (root.deleted && (options.chatMode !== 'topic' || row.replyCount <= 0))) continue;
         const rootCreatedAt = Date.parse(root.createdAt);
-        const rootPlainText = plainTextFor(root);
+        const rootPlainText = root.deleted ? '' : (root.title?.trim() || plainTextFor(root));
         const rootFallback = !root.deleted && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
         const latest = row.latestReply;
         const mention = row.lastMention;
@@ -2137,6 +2585,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           rootAuthorBotId: root.authorId,
           rootText: rootPlainText || rootFallback?.text || '',
           ...(root.deleted ? { rootDeleted: true as const } : {}),
+          ...(root.locked ? { locked: true as const } : {}),
           ...(rootFallback ? { rootKind: rootFallback.kind } : {}),
           ...(Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
           replyCount: Math.max(0, Number(row.replyCount ?? 0)),
@@ -2219,29 +2668,45 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     async react(roomId: string, messageId: string, emoji: string, present: boolean, operationId: string) {
       return request(`/conversations/${chatId(roomId)}/messages/${chatId(messageId)}/reactions`, 'POST', { operationId, emoji, present });
     },
-    async reactors(roomId: string, messageId: string, emoji: string, signal?: AbortSignal) {
+    async reactors(roomId: string, messageId: string, emoji: string, signal?: AbortSignal, options?: ChatReactorsOptions) {
       if (signal?.aborted) return [];
       const room = chatId(roomId);
       const message = chatId(messageId);
-      const [members, self] = await Promise.all([request<ChatMember[]>(`/conversations/${room}/members`, 'GET', undefined, undefined, signal), identity()]);
+      const query = new URLSearchParams({ emoji, limit: String(CHAT_REACTORS_PAGE_LIMIT) });
+      const rows = await request<Array<{ actor_id: string }>>(`/conversations/${room}/messages/${message}/reactions?${query}`, 'GET', undefined, undefined, signal);
+      if (signal?.aborted || !Array.isArray(rows)) return [];
       const actorIds = new Set<string>();
-      for (let after = ''; !signal?.aborted;) {
-        const query = new URLSearchParams({ emoji, limit: '100', ...(after ? { after } : {}) });
-        const rows = await request<Array<{ actor_id: string }>>(`/conversations/${room}/messages/${message}/reactions?${query}`, 'GET', undefined, undefined, signal);
-        if (signal?.aborted || !Array.isArray(rows)) break;
-        const known = actorIds.size;
-        for (const row of rows) {
-          if (typeof row?.actor_id === 'string' && row.actor_id) actorIds.add(row.actor_id);
-        }
-        if (rows.length < 100 || actorIds.size === known) break;
-        after = rows[rows.length - 1]!.actor_id;
+      for (const row of rows) {
+        if (typeof row?.actor_id === 'string' && row.actor_id) actorIds.add(row.actor_id);
       }
+      if (!actorIds.size) return [];
+      let cachedMembers = options?.members;
+      const stored = historyCache ? await historyCache.catch(() => undefined)
+        : account.known?.id ? account.peekHistory?.(account.known.id) : undefined;
       if (signal?.aborted) return [];
+      if (stored) {
+        try {
+          if (stored.metadataStale(room)) cachedMembers = undefined;
+          else if (cachedMembers || stored.hasFreshMessages(room)) {
+            cachedMembers = stored.committedSnapshot<ChatSnapshot>(room)?.members ?? cachedMembers;
+          }
+        } catch {
+          cachedMembers = undefined;
+        }
+      }
+      const covered = cachedMembers ? new Set(cachedMembers.map(member => member.id)) : undefined;
+      const reusableMembers = cachedMembers && [...actorIds].every(actorId => covered!.has(actorId)) ? cachedMembers : undefined;
+      const [roster, self] = await Promise.all([
+        reusableMembers ? Promise.resolve(reusableMembers) : readReactorMembers(room, signal),
+        options?.selfId ? Promise.resolve(options.selfId) : identity({ allowStale: true, signal }),
+      ]);
+      if (signal?.aborted) return [];
+      const byId = new Map(roster.map(member => [member.id, member]));
       return [...actorIds].map(actorId => {
-        const member = members.find(candidate => candidate.id === actorId);
+        const member = byId.get(actorId);
         return {
           actorId,
-          name: member ? memberName(member, members, self) : null,
+          name: member ? memberName(member, roster, self) : null,
           isSelf: actorId === self,
           formerMember: !!member && member.state !== 'joined',
         };
@@ -2260,10 +2725,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       const self = input.mentions.all || input.mentions.allBots ? await identity({ allowStale: true, signal: durable?.signal }) : undefined;
       if (input.mentions.allBots && (!supportsMentionAudiences || input.conversationKind === 'direct')) throw new Error('ALL_BOTS_MENTION_DISABLED');
-      const key = JSON.stringify([roomId, input.clientId, input.text, input.mentions, input.quote?.messageId, input.threadRootId, input.attachments]);
+      const key = JSON.stringify([roomId, input.clientId, input.text, input.mentions, input.quote?.messageId, input.threadRootId, input.attachments, input.pluginCard]);
       const known = input.quote ? postedQuotes.get(key) : undefined;
       const content: ChatMessage['content'] = known?.content ?? [
         ...(input.text ? [{ type: 'text', text: input.text }] : []),
+        ...(input.pluginCard ? [input.pluginCard] : []),
         ...(input.attachments ?? []).map(attachment => ({ type: 'media', mediaId: chatId(attachment.id), caption: attachment.name })),
       ];
       const mentions = new Set(known?.mentions ?? input.mentions.botIds.map(chatId));
@@ -2273,9 +2739,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           durable?.members ? Promise.resolve(durable.members)
             : request<ChatMember[]>(`/conversations/${chatId(roomId)}/members`, 'GET', undefined, undefined, durable?.signal),
         ]);
-        if (original.deleted || (original.threadRootId && original.threadRootId !== input.threadRootId) || original.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
+        if (original.id !== input.quote.messageId || original.deleted || !isBotGroupQuoteSource(original, input.threadRootId) || original.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
         const shareCard = readBotGroupThreadShareCard(original);
         let source = original;
+        if (shareCard && input.threadRootId) throw new Error('QUOTE_UNAVAILABLE');
         if (shareCard) {
           source = await request<ChatMessage>(`/conversations/${chatId(roomId)}/messages/${chatId(shareCard.messageId)}`, 'GET', undefined, undefined, durable?.signal);
           if (source.deleted || source.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
@@ -2286,7 +2753,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           attachments: source.content.filter(block => block.type === 'media').map(block => ({ name: attachmentName(block) })) });
         if (!Number.isSafeInteger(quote.sequence)) quote.sequence = null;
         content.unshift(buildBotGroupQuoteCard(quote));
-        if (!input.mentions.all && !input.mentions.allBots && member?.kind === 'bot' && member.state === 'joined') mentions.add(chatId(member.id));
+        if (!mentions.size && !input.mentions.all && !input.mentions.allBots && member?.kind === 'bot' && member.state === 'joined') mentions.add(chatId(member.id));
       }
       if (input.quote) {
         postedQuotes.set(key, { content, mentions: [...mentions] });
@@ -2300,6 +2767,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           ...(supportsPersonalMentionHistory && input.mentions.all && input.mentions.botIds.length ? { namedMentions: input.mentions.botIds.map(chatId) } : {}),
           ...(independentReplies && input.conversationKind !== 'direct' ? { independentReplies: true } : {}),
           ...(supportsMentionAudiences && input.conversationKind !== 'direct' && botGroupMentionAudience(input.mentions) ? { mentionAudience: botGroupMentionAudience(input.mentions) } : {}),
+          ...(input.threadRootId && input.quote ? { replyToId: chatId(input.quote.messageId) } : {}),
           content, mentions: [...mentions], ...(input.threadRootId ? { threadRootId: chatId(input.threadRootId) } : {}) };
         await durable?.save(body);
         durable?.beforePost?.();

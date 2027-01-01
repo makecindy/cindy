@@ -191,6 +191,35 @@ describe('UpdateNoticeDialog 单栏版式', () => {
   });
 });
 
+describe('UpdateNoticeDialog 窗口拖动', () => {
+  it('遮罩和标题栏可拖动，居中的公告内容和版本菜单保留交互，关闭后移除拖动区', () => {
+    const props = {
+      mode: 'manual' as const,
+      releaseNotes: [topicNotes('0.1.21', ['Dash'])],
+      allVersions: ['0.1.21', '0.1.20'],
+      loadVersion: vi.fn().mockResolvedValue(null),
+      onDismiss: vi.fn(),
+    };
+    const { rerender } = render(<UpdateNoticeDialog open {...props} />);
+    const dialog = screen.getByRole('alertdialog');
+    const overlay = dialog.parentElement!;
+    const title = within(dialog).getByRole('heading', { name: i18n.t('update.notice.title') });
+    const header = title.parentElement!;
+    const trigger = within(header).getByRole('button');
+
+    expect(overlay.style).toMatchObject({ WebkitAppRegion: 'drag' });
+    expect(dialog.style).toMatchObject({ WebkitAppRegion: 'no-drag' });
+    expect(dialog.className).not.toContain('translate-');
+    expect(header.style).toMatchObject({ WebkitAppRegion: 'drag' });
+    expect(header.className).toContain('mb-3.5');
+    expect(header.className).not.toContain('pb-');
+    expect(trigger.style).toMatchObject({ WebkitAppRegion: 'no-drag' });
+
+    rerender(<UpdateNoticeDialog open={false} {...props} />);
+    expect(document.body.contains(overlay)).toBe(false);
+  });
+});
+
 describe('UpdateNoticeDialog 关闭方式', () => {
   it('点遮罩不关闭,只能用「知道了」或 Esc 关闭', () => {
     const onDismiss = vi.fn();
@@ -205,7 +234,7 @@ describe('UpdateNoticeDialog 关闭方式', () => {
       />,
     );
     const dialog = screen.getByRole('alertdialog');
-    const overlay = dialog.previousElementSibling;
+    const overlay = dialog.closest('.modal-scrim');
     expect(overlay).not.toBeNull();
     fireEvent.pointerDown(overlay!, { button: 0, pointerType: 'mouse' });
     fireEvent.pointerUp(overlay!, { button: 0, pointerType: 'mouse' });

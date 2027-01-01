@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { setMainLocale } from '../../i18n.desktop.js';
+import { setMainLocale, t } from '../../i18n.desktop.js';
 import {
   buildReviewFollowUpMessage,
   buildReviewInputSummary,
@@ -11,7 +11,7 @@ afterEach(() => setMainLocale('en'));
 describe('review follow-up text', () => {
   it('summarizes the review scope instead of exposing the model prompt', () => {
     setMainLocale('zh-CN');
-    expect(buildReviewInputSummary({
+    expect(buildReviewInputSummary(t, {
       workingDir: '/work/client',
       baseRef: 'origin/main',
       hasUncommittedChanges: true,
@@ -29,7 +29,7 @@ describe('review follow-up text', () => {
 
   it('names repositories the review could not cover', () => {
     setMainLocale('zh-CN');
-    expect(buildReviewInputSummary({
+    expect(buildReviewInputSummary(t, {
       workingDir: '/work/client',
       uncoveredWorkingDirs: ['/work/a', '/work/b'],
       uncheckedTaskDirs: 3,
@@ -39,7 +39,7 @@ describe('review follow-up text', () => {
 
   it('falls back to a task-goal review line without a directory', () => {
     setMainLocale('en');
-    expect(buildReviewInputSummary({ artifactCount: 0 })).toBe(
+    expect(buildReviewInputSummary(t, { artifactCount: 0 })).toBe(
       'Independent review (read-only, no development memory)\nReviewing the current result against the task goal',
     );
   });

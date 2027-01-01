@@ -45,6 +45,7 @@ export async function provisionDefaultBot(input: {
   create: () => Promise<unknown>;
 }): Promise<void> {
   input.assertOwner();
+  if (await defaultBotWasOffered(input.ownerRoot)) return;
   await withDefaultBotProvisioningLock(input.ownerRoot, input.assertOwner, async () => {
     if (await defaultBotWasOffered(input.ownerRoot)) return;
     const existing = await input.hasBotHistory();

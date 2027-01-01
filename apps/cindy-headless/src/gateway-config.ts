@@ -17,7 +17,8 @@ function validateBaseUrl(value: unknown): string {
   let url: URL;
   try { url = new URL(value); } catch { throw new Error('gateway.baseUrl must be a valid URL'); }
   if (!['https:', 'http:'].includes(url.protocol)) throw new Error('gateway.baseUrl must use http or https');
-  if (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '::1'].includes(url.hostname)) throw new Error('gateway.baseUrl must use https except for loopback');
+  const hostname = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
+  if (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '::1'].includes(hostname)) throw new Error('gateway.baseUrl must use https except for loopback');
   if (url.username || url.password) throw new Error('gateway.baseUrl must not contain credentials');
   return value.replace(/\/+$/, '');
 }

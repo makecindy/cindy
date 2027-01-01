@@ -187,7 +187,9 @@ void mountPage({
       auth: { onStateChanged: subscription('authStateChanged') },
     },
   }),
-  render: (context) => context.data.pluginGroupError ? <PluginGroupErrorTask /> : context.data.engineRetry ? <EngineRetry /> : context.data.routedCapacity ? <RoutedCapacityRecovery /> : context.data.autoResume
+  render: (context) => context.data.omittedImage
+    ? <div data-testid="image-omission"><ErrorBanner error={String(context.data.omittedImage)} errorReason="claude-image-omitted" isRecoverable onRetry={() => {}} /></div>
+    : context.data.pluginGroupError ? <PluginGroupErrorTask /> : context.data.engineRetry ? <EngineRetry /> : context.data.routedCapacity ? <RoutedCapacityRecovery /> : context.data.autoResume
     ? <div className="p-4" data-ui-page-subject data-testid="auto-resume">
         <SystemCard cardType="auto-resume-pending" data={{
           reason: 'codex_reconnect_stalled', error: 'Last reconnect attempt: 3/5. Pending tools: 1.',

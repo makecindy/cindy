@@ -284,6 +284,29 @@ describe('ScriptScheduleRunner', () => {
     expect(pause).not.toHaveBeenCalled();
   });
 
+  it('restores an owner archived during script preparation before invoking the hook', async () => {
+    const workingDir = '/repo/.cindy-worktrees/task';
+    const owner = { status: 'active', workingDir };
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [owner] }) }) }) };
+    getSessionRowSnapshotStrict.mockResolvedValueOnce({ status: 'archived', workingDir, archivedAt: 500 })
+      .mockResolvedValue(owner);
+    const onTargetRestoredFromArchive = vi.fn();
+    executePreRunHookMock.mockResolvedValue({ decision: 'skip', exitCode: 2 });
+    const pause = vi.fn();
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause } as never });
+    await expect(runner.fire({ ...schedule(), targetSessionId: 'owner', preRunHook: { command: 'idle' } }, {
+      runId: 'run-owner', firedAt: 1, signal: new AbortController().signal, onTargetRestoredFromArchive,
+    })).resolves.toMatchObject({ skipped: true });
+    expect(pause).not.toHaveBeenCalled();
+    expect(restoreArchivedSessionForSend).toHaveBeenCalledOnce();
+    expect(onTargetRestoredFromArchive).toHaveBeenCalledExactlyOnceWith('owner', 500);
+    expect(getManagedWorktreeReadinessForSession).toHaveBeenCalledWith('owner', workingDir);
+    expect(executePreRunHookMock).toHaveBeenCalledOnce();
+    expect(restoreArchivedSessionForSend).toHaveBeenCalledBefore(executePreRunHookMock);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it('pre-run hook exit 2 skips without creating a session or spawning the script', async () => {
     executePreRunHookMock.mockResolvedValue({
       decision: 'skip',
@@ -539,7 +562,7 @@ describe('ScriptScheduleRunner', () => {
         expect.objectContaining({
           id: 'run-hook-escalated',
           status: 'failed',
-          preRunHookResult: rateLimitHook,
+          preRunHookResult: { ...rateLimitHook, precheckContext: { script: 'check.mjs', code: 'exit 1' } },
         }),
       );
     }

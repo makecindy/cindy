@@ -11,12 +11,34 @@ export interface WindowGeometry {
   barEdge: 'none' | 'left' | 'right';
   regions: ReservedRegion[];
   reservedRegionsSupported: boolean;
+  keyboardOverlap?: number;
+  systemGestureLeft?: number;
+  windowControls?: LayoutRect;
+}
+
+const expandedPadWindowControlsReserve = { width: 126, height: 56 };
+
+export function withPadWindowControls(g: WindowGeometry, screen: Pick<LayoutRect, 'width' | 'height'>): WindowGeometry {
+  if (g.width <= 0 || g.height <= 0 || screen.width <= 0 || screen.height <= 0) return g;
+  if (Math.abs(g.width - screen.width) < 1 && Math.abs(g.height - screen.height) < 1) return g;
+  const controls = { x: 0, y: 0, ...expandedPadWindowControlsReserve };
+  for (const region of g.regions) {
+    if (region.kind !== 'occlusion' || region.x >= controls.width || region.y >= controls.height) continue;
+    controls.width = Math.max(controls.width, region.x + region.width);
+    controls.height = Math.max(controls.height, region.y + region.height);
+  }
+  return { ...g, windowControls: controls };
 }
 
 export function safeWindowRect(g: WindowGeometry): LayoutRect {
   return { x: g.insets.left, y: g.insets.top,
     width: Math.max(0, g.width - g.insets.left - g.insets.right),
     height: Math.max(0, g.height - g.insets.top - g.insets.bottom) };
+}
+
+export function bottomSheetRegion(g: WindowGeometry, region: LayoutRect): LayoutRect {
+  const reachesSafeBottom = Math.abs(region.y + region.height - (g.height - g.insets.bottom)) < 1;
+  return reachesSafeBottom ? { ...region, height: g.height - region.y } : region;
 }
 
 export function windowDivision(g: WindowGeometry): { axis: 'vertical' | 'horizontal'; first: LayoutRect; second: LayoutRect } | null {
@@ -77,6 +99,12 @@ export function floatingTopRow(g: WindowGeometry, rowHeight: number): {
   const left = g.insets.left + spacing.md, right = g.insets.right + spacing.md;
   if (g.barEdge !== 'none') return { top: Math.max(g.insets.top, spacing.md), left, right, sharedStatusRow: false };
   const ordinary = { top: g.insets.top, left, right, sharedStatusRow: false };
+  if (g.windowControls && g.insets.top < g.windowControls.height) {
+    const clearLeft = Math.max(left, g.windowControls.width + spacing.sm);
+    return g.width - clearLeft - right >= rowHeight * 6
+      ? { ...ordinary, top: Math.max(spacing.sm, g.insets.top), left: clearLeft }
+      : { ...ordinary, top: g.windowControls.height };
+  }
   const status = trailingStatusRegions(g);
   const top = g.insets.top - rowHeight - spacing.md;
   if (!g.reservedRegionsSupported || !g.regularWidth || !status.length || top < spacing.md) return ordinary;

@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
+import { checkWorkerRoleNames } from './worker-role-names.mjs';
 
 export default {
   name: 'collab-start',
   entry: './fixture.tsx',
+  authRegion: 'global',
+  orcaTeamMode: false,
   viewport: { width: 640, height: 760 },
   real: 'CreateWorkerPopover, worker roles and their memory, ModelSelector trigger and saved-selection recovery, PermissionSelector, WorkerProjectField, execution device field, ConfirmDialog, Radix Dialog, translations and themes',
   notCovered:
     'Actual team start and Worker creation, main-side validation and mirroring, the real device-link transport, SSH Leads, remote model panel contents, native folder dialog and real worktree creation',
   cases: {
+    'worker-role-names': { about: 'Worker display names with team mode off', viewport: { width: 1320, height: 840 } },
     default: { about: 'Start collaboration in an existing task: roles ordered by recent use, adding a role inline, per-role task and settings, hover-to-remove with confirmation' },
     draft: { about: 'New-task draft: no project or device section and no starter task' },
     'add-worker': { about: 'Add a Worker to a running team: same form without the introduction' },
@@ -20,10 +24,15 @@ export default {
     buddies: { about: 'Buddies available: the plain Worker option with its bot mark comes first and keeps roles; picking a buddy hides roles' },
   },
   async ready(page) {
-    await page.getByRole('dialog').waitFor();
+    const workerNames = page.locator('[data-fixture-team-mode]');
+    await page.getByRole('dialog').or(workerNames).first().waitFor();
+    if (await workerNames.count()) return;
     await page.getByText('Fixture Model', { exact: true }).first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'worker-role-names') return checkWorkerRoleNames(page, ui, false);
+    assert.equal(await page.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true }).count(), 0,
+      'builds with team mode disabled do not show the team switch');
     const task = page.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel') });
     const template = async (id) =>
       page.getByRole('radio', { name: await ui.t(`orca.createWorker.templates.${id}.name`), exact: true });

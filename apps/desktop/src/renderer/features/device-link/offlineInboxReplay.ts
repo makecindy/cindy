@@ -394,7 +394,7 @@ export function replayOfflineInboxIntentsForDevice(
 
       const explicitArchive = intent.kind === 'archive';
       const automationStatus =
-        !explicitArchive && freshSession?.pinnedAt != null
+        !explicitArchive && (freshSession?.imInboxBound || freshSession?.pinnedAt != null)
           ? 'active'
           : await deps.checkActiveBoundAutomation(
               deviceId,

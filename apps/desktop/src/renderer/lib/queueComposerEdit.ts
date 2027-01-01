@@ -1,13 +1,14 @@
 import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
 import type { JSONContent } from '@tiptap/core';
 
+import { expandedIndentWidth, listItemPrefix } from '@/lib/composerListPrefix';
 import type { ComposerDraft } from '@/lib/composerDraftStore';
 import { formatQuoteForSend, parseChatQuoteSegments, type ChatQuoteSegment } from '@/lib/chatQuotes';
 import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
 import { normalizeComposerDocumentJSON } from '@/lib/composerListDocument';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { queuedAnnotationEditMeta, toEditableAnnotatedAttachment } from '@/lib/annotationRestore';
-import type { QueuedMessage, QueueItemContentUpdate } from '@/lib/makerChatStore';
+import type { ChatMessage, QueuedMessage, QueueItemContentUpdate } from '@/lib/makerChatStore';
 import { rebaseInlineRangesAfterSlashCommandRewrite } from '@/lib/slashCommands';
 import { formatMentionRef } from '@/lib/mentionRefFormat';
 import type { AgentInputMention, AgentInputReference } from '../../shared/agentInputQueue';
@@ -171,7 +172,11 @@ function mentionWireText(mention: AgentInputMention, forceQuote = false): string
   return format(mention.path);
 }
 
-function collectInlineReplacements(entry: QueuedMessage, text: string): InlineReplacement[] {
+type ComposerDocumentSource = Pick<QueuedMessage, 'agentReferences' | 'mentions'> & {
+  chatMessage: Pick<ChatMessage, 'quotesEncoded' | 'agentReferences' | 'pastedTextRanges'>;
+};
+
+function collectInlineReplacements(entry: ComposerDocumentSource, text: string): InlineReplacement[] {
   const replacements: InlineReplacement[] = [];
   const agentReferences = readAgentInputReferences(
     entry.chatMessage.agentReferences?.length
@@ -281,7 +286,7 @@ function textSegmentNodes(
 
 const LIST_ROW_MARKER_RE = /^(?:[-+*•][ \t]+|[1-9]\d{0,8}[.)][ \t]+|[1-9]\d{0,8}、[ \t]*)/;
 
-function structuredQueueDocument(entry: QueuedMessage, text: string): JSONContent | null {
+export function structuredQueueDocument(entry: ComposerDocumentSource, text: string): JSONContent | null {
   if (!text) return null;
   const segments = entry.chatMessage.quotesEncoded
     ? parseChatQuoteSegments(text)
@@ -342,7 +347,36 @@ function structuredQueueDocument(entry: QueuedMessage, text: string): JSONConten
   });
 
   finishParagraph();
-  return normalizeComposerDocumentJSON({ type: 'doc', content });
+  const stripListChipIndent = (node: JSONContent, indent = ''): JSONContent => {
+    if (node.type === 'pastedTextChip') {
+      const text = node.attrs?.text;
+      if (indent && typeof text === 'string' && text.includes('\n')) {
+        node.attrs = {
+          ...node.attrs,
+          text: text
+            .split('\n')
+            .map((line, index) =>
+              index > 0 && line.startsWith(indent) ? line.slice(indent.length) : line,
+            )
+            .join('\n'),
+        };
+      }
+      return node;
+    }
+    if (node.type !== 'bulletList' && node.type !== 'orderedList') {
+      node.content?.forEach((child) => stripListChipIndent(child, indent));
+      return node;
+    }
+    const ordered = node.type === 'orderedList';
+    node.content?.forEach((item, index) => {
+      if (item.type !== 'listItem') return;
+      const prefix = `${indent}${listItemPrefix(node, ordered, index)}`;
+      const itemIndent = ' '.repeat(expandedIndentWidth(prefix));
+      item.content?.forEach((child) => stripListChipIndent(child, itemIndent));
+    });
+    return node;
+  };
+  return stripListChipIndent(normalizeComposerDocumentJSON({ type: 'doc', content }));
 }
 
 export function queueMessageToComposerEditDraft(

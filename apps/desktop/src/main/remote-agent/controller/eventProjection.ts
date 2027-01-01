@@ -574,6 +574,12 @@ export class RemoteEventProjection {
 
   constructor(private readonly workspace: ExecutorWorkspace) {}
 
+  fork(): RemoteEventProjection {
+    const copy = new RemoteEventProjection(this.workspace);
+    copy.pending = new Map(this.pending);
+    return copy;
+  }
+
   private streamKey(event: AgentEvent): string {
     return JSON.stringify([event.source, event.turnScope, event.agentMeta?.parentUuid,
       event.turnAttemptToken, event.sessionTurnGeneration, event.sessionInstanceId, event.backgroundTurnStartedAt]);

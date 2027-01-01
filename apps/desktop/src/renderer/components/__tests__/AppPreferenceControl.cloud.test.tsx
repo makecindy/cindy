@@ -37,7 +37,7 @@ beforeEach(() => {
     windowBehavior: { setSwallowActivationClick: setSwallow },
   } });
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('AppPreferenceControl', () => {
   it('reports the sidebar, Feishu, activation click and network diagnostics preferences', async () => {
@@ -73,14 +73,18 @@ describe('AppPreferenceControl', () => {
 
   it('reads and saves the custom instructions in the same store as the Settings editor', async () => {
     const { setUserPromptOwner, getUserPrompt } = await import('@/lib/userPromptStore');
+    vi.stubGlobal('navigator', { locks: { request: async (_key: string, write: () => unknown) => write() } });
     setUserPromptOwner('owner');
     render(<AppPreferenceControl />);
     expect((await send(request('user-prompt'))).userPrompt).toBe('');
-    const saved = await send(request('user-prompt', undefined, { userPrompt: '实例说明' }));
+    const saved = await send(request('user-prompt', undefined, { userPrompt: '实例说明', expectedUserPrompt: '' }));
     expect(saved).toMatchObject({ ok: true, userPrompt: '实例说明' });
     expect(getUserPrompt()).toBe('实例说明');
     expect(localStorage.getItem('userPrompt.value.owner')).toBe('实例说明');
-    const cleared = await send(request('user-prompt', undefined, { userPrompt: '' }));
+    const stale = await send(request('user-prompt', undefined, { userPrompt: 'old edit', expectedUserPrompt: '' }));
+    expect(stale).toMatchObject({ ok: false, code: 'CONFLICT' });
+    expect(getUserPrompt()).toBe('实例说明');
+    const cleared = await send(request('user-prompt', undefined, { userPrompt: '', expectedUserPrompt: '实例说明' }));
     expect(cleared).toMatchObject({ ok: true, userPrompt: '' });
     setUserPromptOwner(null);
   });

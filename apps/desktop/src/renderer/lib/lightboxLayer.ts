@@ -17,12 +17,19 @@ export function hasOpenLightboxLayer(excludeContaining?: Node | null): boolean {
 }
 
 let nextLightboxId = 0;
+const presenceListeners = new Set<() => void>();
+
+export function subscribeLightboxLayerPresence(listener: () => void) {
+  presenceListeners.add(listener);
+  return () => { presenceListeners.delete(listener); };
+}
 
 function reportForegroundLightboxState(layerId: number, open: boolean): void {
   try {
     window.electronAPI?.setForegroundLightboxOpen?.(layerId, open);
   } catch {
   }
+  for (const listener of presenceListeners) listener();
 }
 
 export function useLightboxLayerPresence(enabled = true): void {

@@ -27,8 +27,8 @@ export function providerShareDisplayNames(
   return names;
 }
 
-export function useProviderShareDisplayNames(shares: readonly ShareNameSource[], t: TFunction) {
-  const notes = useReceivedShareNotes();
+export function useProviderShareDisplayNames(shares: readonly ShareNameSource[], t: TFunction, readNotes = true) {
+  const notes = useReceivedShareNotes(readNotes);
   return useMemo(() => {
     const names = providerShareDisplayNames(shares, t);
     for (const { shareId } of shares) {

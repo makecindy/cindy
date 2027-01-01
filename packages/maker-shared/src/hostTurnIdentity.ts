@@ -14,6 +14,7 @@ interface HostTurnEventLike {
 }
 
 const HOST_TURN_RUNTIME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const MAX_RETIRED_HOST_TURN_RUNTIMES = 64;
 
 export function readHostTurn(event: HostTurnEventLike | null | undefined): HostTurnMark | null {
   const value = event?.hostTurn;
@@ -32,7 +33,7 @@ function startsHostTurn(event: HostTurnEventLike): boolean {
 
 export function createHostTurnTracker() {
   const active = new Map<string, HostTurnMark & { ended: boolean }>();
-  const retiredRuntimes = new Map<string, string[]>();
+  const retiredRuntimes = new Map<string, Set<string>>();
   const adopt = (sessionId: string, mark: HostTurnMark, endsTurn: boolean, previousEnded: boolean) => {
     active.set(sessionId, { ...mark, ended: endsTurn });
     return previousEnded ? 'next' as const : 'replaced' as const;
@@ -55,10 +56,16 @@ export function createHostTurnTracker() {
         }
         return adopt(sessionId, mark, endsTurn, current.ended);
       }
-      const retired = retiredRuntimes.get(sessionId) ?? [];
-      if (retired.includes(mark.runtime)) return 'stale';
+      const retired = retiredRuntimes.get(sessionId);
+      if (retired?.has(mark.runtime)) return 'stale';
       if (!startsHostTurn(event)) return 'unordered';
-      retiredRuntimes.set(sessionId, [...retired, current.runtime]);
+      const nextRetired = retired ?? new Set<string>();
+      nextRetired.add(current.runtime);
+      if (nextRetired.size > MAX_RETIRED_HOST_TURN_RUNTIMES) {
+        const oldest = nextRetired.values().next().value;
+        if (oldest !== undefined) nextRetired.delete(oldest);
+      }
+      retiredRuntimes.set(sessionId, nextRetired);
       return adopt(sessionId, mark, endsTurn, current.ended);
     },
     forget(sessionId: string): void {

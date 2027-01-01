@@ -1,4 +1,5 @@
-import type { ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
+import { confirmSessionRoute } from './confirmSessionRoute';
+import type { ModelGroupBindSessionRequest, ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { isScopedPeer } from '@cindy/device-link';
 
@@ -145,13 +146,17 @@ function watchReconnects(): void {
       evictAllCurrentOwnerDeviceModelGroups();
     }),
     link.onRemotePush?.((push, stamp) => {
+      if (!isDeviceLinkRemotePushCurrent(push, stamp)) return;
+      if (push.channel === 'maker:provider:changed') {
+        devicesByOwner.get(getDataOwnerGeneration())?.get(push.deviceId)?.invalidateByRemoteChange();
+        return;
+      }
       const payload = push.payload as { providerId?: unknown; change?: unknown } | null | undefined;
       if (
         push.channel !== SUBSCRIPTION_ACCOUNTS_CHANGED ||
         Boolean(payload?.change) ||
         typeof payload?.providerId !== 'string' ||
-        !pluginEngineKeyFromProviderId(payload.providerId) ||
-        !isDeviceLinkRemotePushCurrent(push, stamp)
+        !pluginEngineKeyFromProviderId(payload.providerId)
       ) {
         return;
       }
@@ -451,27 +456,48 @@ export function commitDeviceModelGroupDecision(deviceId: string, result: ModelGr
     .catch((err: unknown) => log.warn('device model group commit failed', err));
 }
 
+export async function prebindDeviceModelGroupSession(
+  deviceId: string,
+  sessionId: string,
+  selection: ModelGroupSelection,
+  route: Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>,
+  options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
+): Promise<void> {
+  try {
+    await invoke(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{
+      sessionId,
+      selection: modelGroupSelectionForOwner(selection),
+      route: {
+        agentKind: route.agentKind, providerId: route.providerId, model: route.model,
+        ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
+        ...(route.accountId ? { accountId: route.accountId } : {}),
+      },
+      ...(options.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
+      ...(options.taskEffort && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
+    } satisfies ModelGroupBindSessionRequest]);
+  } catch (err) {
+    log.warn('model group session pre-binding failed', err);
+  }
+}
+
 export async function bindDeviceModelGroupSession(
   deviceId: string,
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
   options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
-): Promise<void> {
-  const route = !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
-  if (!route) return;
-  const binding = await invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{
-    sessionId,
-    selection: modelGroupSelectionForOwner(selection),
-    route: {
-      agentKind: route.agentKind, providerId: route.providerId, model: route.model,
-      ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
-      ...(route.accountId ? { accountId: route.accountId } : {}),
-    },
-    ...(options.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
-    ...(options.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
-  }]).catch((err: unknown) => log.warn('device model group binding failed', err));
-  if (!binding?.deferred && result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
+): Promise<boolean> {
+  try {
+    const confirmed = await confirmSessionRoute(
+      sessionId, modelGroupSelectionForOwner(selection), result, options,
+      request => invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [request]),
+    );
+    if (confirmed && result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
+    return confirmed;
+  } catch (err) {
+    log.warn('model group session binding failed', err);
+    return false;
+  }
 }
 
 export type ModelGroupStageOutcome = { staged: true } | { staged: false; error?: unknown };
@@ -516,11 +542,13 @@ export async function getDeviceModelGroupSessionBinding(
 export async function getDeviceModelGroupSwitchOffer(
   deviceId: string,
   sessionId: string,
-  hint?: { providerGroupExhausted?: boolean },
+  hint?: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
 ): Promise<ModelGroupSwitchOffer | null> {
   try {
     const reply = await invoke<ModelGroupSwitchOffer | null>(deviceId, MODEL_GROUPS_IPC.SWITCH_OFFER, [{
-      sessionId, ...(hint?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      sessionId,
+      ...(hint?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      ...(hint?.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
     }]);
     return reply && typeof reply === 'object' ? reply : null;
   } catch (err) {

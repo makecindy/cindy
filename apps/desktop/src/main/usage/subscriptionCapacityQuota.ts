@@ -1,5 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
 import { CODEX_DEFAULT_LIMIT_BUCKET, codexLimitBucketKey, GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   effectivePluginWindowMinutes,
@@ -21,6 +24,7 @@ import {
   selectCodexCapacityWindow,
   type SubscriptionCapacityEstimate,
   type CodexCapacitySource,
+  type GoogleCapacityPlan,
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   isXaiWeeklyUsageCurrent,
@@ -91,6 +95,8 @@ interface InFlightCapacityTurn {
   startedAtMs: number;
   generation: number;
   pendingBookings: number;
+  bookedThroughMs?: number;
+  bookingSpanStartMs?: number;
   finalReceived: boolean;
   settleByMs?: number;
   settledScope?: string | null;
@@ -102,6 +108,7 @@ interface CapacitySessionTurns {
 }
 
 let inFlightTurnsOwner = '';
+let inFlightTurnTrackerId = randomUUID();
 const inFlightTurnBySession = new Map<string, CapacitySessionTurns>();
 
 function capacityTurnFamily(
@@ -153,12 +160,13 @@ function currentInFlightTurns(nowMs = Date.now()): Map<string, CapacitySessionTu
   }
   if (owner !== inFlightTurnsOwner) {
     inFlightTurnsOwner = owner;
+    inFlightTurnTrackerId = randomUUID();
     inFlightTurnBySession.clear();
   }
   for (const [sessionId, turns] of inFlightTurnBySession) {
     for (const turn of turns.held) {
       if (nowMs - turn.startedAtMs > CAPACITY_TURN_IN_FLIGHT_TTL_MS
-        || (turn.settleByMs !== undefined && nowMs > turn.settleByMs)) {
+        || (turn.settleByMs !== undefined && nowMs > turn.settleByMs && turn.pendingBookings <= 0)) {
         removeCapacityTurn(turns, turn);
       }
     }
@@ -240,18 +248,24 @@ export function settleLocalCapacityTurn(sessionId: string, generation?: number):
   if (turn) boundCapacityTurnSettlement(sessionId, turn);
 }
 
-export function beginLocalCapacityBooking(sessionId: string, final: boolean, generation?: number): (() => void) | undefined {
+export const capacityBookingSpan = new AsyncLocalStorage<{ sessionId: string; startMs: number }>();
+
+export function beginLocalCapacityBooking(sessionId: string, final: boolean, generation?: number) {
   if (generation === undefined) return;
   const turns = currentInFlightTurns()?.get(sessionId);
   const turn = capacityTurnForEvent(turns, generation);
   if (!turns || !turn) return;
+  const startMs = turn.bookedThroughMs ?? turn.startedAtMs;
+  if (turn.pendingBookings === 0) turn.bookingSpanStartMs = startMs;
+  turn.bookedThroughMs = Date.now();
   turn.pendingBookings += 1;
   turn.finalReceived ||= final;
-  return () => {
+  const finish = () => {
     if (currentInFlightTurns()?.get(sessionId) !== turns || !turns.held.has(turn)) return;
     turn.pendingBookings -= 1;
     if (!turn.pendingBookings && turn.finalReceived) removeCapacityTurn(turns, turn);
   };
+  return Object.assign(finish, { span: { sessionId, startMs } });
 }
 
 export function clearLocalCapacityTurnInFlight(sessionId: string | null | undefined): void {
@@ -259,18 +273,38 @@ export function clearLocalCapacityTurnInFlight(sessionId: string | null | undefi
   currentInFlightTurns()?.delete(sessionId);
 }
 
-function isLocalCapacityTurnInFlight(family: string | null, accountScopeKey: string): boolean {
-  if (!family) return false;
+function capacityTurnUnbookedSinceMs(turn: InFlightCapacityTurn): number {
+  return turn.pendingBookings > 0 && turn.bookingSpanStartMs !== undefined
+    ? turn.bookingSpanStartMs
+    : turn.bookedThroughMs ?? turn.startedAtMs;
+}
+
+export function localCapacityBookingSpanStartMs(sessionId: string): number | undefined {
+  const span = capacityBookingSpan.getStore();
+  if (span?.sessionId === sessionId) return span.startMs;
+  let spanStartMs: number | undefined;
+  for (const turn of currentInFlightTurns()?.get(sessionId)?.held ?? []) {
+    if (turn.pendingBookings <= 0 || turn.bookingSpanStartMs === undefined) continue;
+    spanStartMs = spanStartMs === undefined ? turn.bookingSpanStartMs : Math.min(spanStartMs, turn.bookingSpanStartMs);
+  }
+  return spanStartMs;
+}
+
+function localCapacityTurnsUnbookedSinceMs(family: string | null, accountScopeKey: string): number | null {
+  if (!family) return null;
   const turns = currentInFlightTurns();
-  if (!turns) return false;
+  if (!turns) return null;
+  let unbookedSinceMs: number | null = null;
   for (const [sessionId, sessionTurns] of turns) {
     for (const turn of sessionTurns.held) {
       if (turn.family !== family) continue;
       const scope = turn.settledScope !== undefined ? turn.settledScope : inFlightTurnAccountScope(sessionId, turn);
-      if (scope === null || scope === accountScopeKey) return true;
+      if (scope !== null && scope !== accountScopeKey) continue;
+      const sinceMs = capacityTurnUnbookedSinceMs(turn);
+      unbookedSinceMs = unbookedSinceMs === null ? sinceMs : Math.min(unbookedSinceMs, sinceMs);
     }
   }
-  return false;
+  return unbookedSinceMs;
 }
 
 function ensurePluginWindowsOwner(): void {
@@ -303,8 +337,9 @@ export function resolveObservedPluginCapacityPool(
   if (!cached) return undefined;
   const live = livePluginCapacityWindows(cached, nowMs);
   const pools = pluginCapacityWindows(live);
-  const selected = selectPluginWindowsForModel(live, { id: model }, nowMs, {
+  const selected = selectPluginWindowsForModel(cached, { id: model }, nowMs, {
     strictModelMatch: true,
+    includeExpired: false,
     ...(isAntigravityPluginCapacityScope(scopeKey) ? { knownMultiPool: true } : {}),
   });
   if (selected.windows.length === 0) return null;
@@ -446,15 +481,17 @@ export function resolveCapacityTurnAccount(route: CapacityTurnRoute): CapacityTu
 export function clearClaudeAccountCapacity(
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
+  reason?: string,
 ): boolean {
-  return !isAppSessionBoundaryPending() && store.clearAccount(claudeCapacityAccountKey(accountId));
+  return !isAppSessionBoundaryPending() && store.clearAccount(claudeCapacityAccountKey(accountId), reason);
 }
 
 export function clearCodexAccountCapacity(
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
+  reason?: string,
 ): boolean {
-  return !isAppSessionBoundaryPending() && store.clearAccount(codexCapacityAccountKey(accountId));
+  return !isAppSessionBoundaryPending() && store.clearAccount(codexCapacityAccountKey(accountId), reason);
 }
 
 export function clearPluginEngineAccountCapacity(
@@ -466,7 +503,7 @@ export function clearPluginEngineAccountCapacity(
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
   ensurePluginWindowsOwner();
   latestPluginWindowsByAccount.delete(scopeKey);
-  store.clearAccount(scopeKey);
+  store.clearAccount(scopeKey, 'account-removed');
 }
 
 export function clearXaiAccountCapacity(
@@ -474,7 +511,7 @@ export function clearXaiAccountCapacity(
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   if (isAppSessionBoundaryPending()) return;
-  if (store.clearAccount(xaiCapacityAccountKey(providerId))) store.flush();
+  if (store.clearAccount(xaiCapacityAccountKey(providerId), 'usage-snapshot-cleared')) store.flush();
 }
 
 function epochSecondsToMs(value: number | null | undefined): number | null {
@@ -588,8 +625,10 @@ function livePluginCapacityWindows(
   windows: readonly PluginQuotaWindow[] | undefined,
   nowMs: number,
 ): PluginQuotaWindow[] {
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(windows);
   return (windows ?? []).filter(
     (row) =>
+      (!hasResolvedModelScopes || row.models?.length !== 0) &&
       typeof row.remainingPercent === 'number' &&
       Number.isFinite(row.remainingPercent) &&
       (row.resetsAt === undefined || row.resetsAt > nowMs),
@@ -712,7 +751,9 @@ function observeLiveWindows(
   family: string | null = null,
 ): void {
   if (isAppSessionBoundaryPending() || windows.length === 0) return;
-  const localTurnInFlight = isLocalCapacityTurnInFlight(family, accountScopeKey);
+  currentInFlightTurns();
+  const turnTrackerId = inFlightTurnTrackerId;
+  const unbookedSinceMs = localCapacityTurnsUnbookedSinceMs(family, accountScopeKey);
   for (const w of windows) {
     store.observeQuota({
       accountScopeKey,
@@ -724,7 +765,8 @@ function observeLiveWindows(
       atMs,
       ...(w.quotaSource && { quotaSource: w.quotaSource }),
       ...(w.percentPrecision ? { percentPrecision: w.percentPrecision } : {}),
-      ...(localTurnInFlight ? { localTurnInFlight } : {}),
+      localTurnTrackerId: turnTrackerId,
+      ...(unbookedSinceMs !== null ? { localTurnInFlight: true, localTurnsUnbookedSinceMs: unbookedSinceMs } : {}),
     });
   }
 }
@@ -790,13 +832,35 @@ export function reconcileCodexProviderCapacityAccount(providerId: string | undef
   return !!id && defaultStore.reconcileCodexAccount(codexCapacityAccountKey(id), accountId, cachedAccountId);
 }
 
+export function codexProviderCapacityObservedAt(providerId: string | undefined, store: SubscriptionCapacityStore = defaultStore): number {
+  const accountId = codexCapacityProviderAccount(providerId ?? 'openai');
+  const records = accountId ? store.readPoolRecords(codexCapacityAccountKey(accountId)) : [];
+  return Math.max(0, ...records.map(record => record.active?.lastObservedAtMs ?? 0));
+}
+
 export function clearCodexProviderCapacityQuota(
   providerId: string | null | undefined,
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   const effectiveProvider = providerId?.trim() || 'openai';
   const accountId = codexCapacityProviderAccount(effectiveProvider);
-  if (accountId) clearCodexAccountCapacity(accountId, store);
+  if (accountId) clearCodexAccountCapacity(accountId, store, 'usage-snapshot-cleared');
+}
+
+export function reconcilePluginCapacityPlan(
+  engineKey: string, accountId: string, email: string, label: string, atMs: number,
+): GoogleCapacityPlan | undefined {
+  if (!isAntigravityProviderId(`acp-plugin:${engineKey}`) || isAppSessionBoundaryPending()) return;
+  const tier = /^(?:google\s+(?:ai\s+)?)?(pro|ultra)$/i.exec(label.trim())?.[1]?.toLowerCase();
+  if (!tier) return;
+  const scope = pluginCapacityAccountKey(engineKey, accountId);
+  const previous = defaultStore.googlePlan(scope);
+  const plan = defaultStore.reconcileGooglePlan(scope, email, tier, atMs);
+  if (previous && previous !== plan) {
+    ensurePluginWindowsOwner();
+    latestPluginWindowsByAccount.delete(scope);
+  }
+  return plan;
 }
 
 export function observePluginEngineCapacityQuota(
@@ -805,9 +869,14 @@ export function observePluginEngineCapacityQuota(
   usage: GhostHarnessUsage | null | undefined,
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
+  observedPlan?: GoogleCapacityPlan,
 ): void {
-  if (isAppSessionBoundaryPending() || !usage) return;
+  if (isAppSessionBoundaryPending() || !usage || usage.windowsTruncated) return;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
+  if (isAntigravityProviderId(`acp-plugin:${baseEngineKey}`)) {
+    const plan = store.googlePlan(scopeKey);
+    if (plan !== observedPlan || (plan && !(usage.updatedAt > plan.changedAtMs && usage.updatedAt <= nowMs))) return;
+  }
   ensurePluginWindowsOwner();
   if (usage.windows?.length) {
     latestPluginWindowsByAccount.set(scopeKey, usage.windows);
@@ -815,7 +884,7 @@ export function observePluginEngineCapacityQuota(
   observeLiveWindows(
     scopeKey,
     extractPluginCapacityWindows(usage, nowMs, { includeShort: true }),
-    pluginUsageObservedAtMs(usage, nowMs),
+    observedPlan ? usage.updatedAt : pluginUsageObservedAtMs(usage, nowMs),
     store,
     `plugin:${baseEngineKey}`,
   );

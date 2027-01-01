@@ -7,18 +7,22 @@ import {
 } from '@/components/new-chat/FolderPickerPopover';
 import { BranchWorktreeChip } from '@/components/new-chat/WorktreeChipsRow';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
+import { useRepositoryTrustGeneration } from '@/hooks/useRepositoryTrustGeneration';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
+import { repositoryTrustGeneration } from '@/lib/repositoryTrust';
 import type { ListBranchesResp } from '@/lib/worktree.types';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { cn } from '@/lib/utils';
 import { workingDirEquals } from '../../../shared/workingDir';
 import {
   qualifyLocalWorkerBranch,
   type WorkerProjectContext,
   type WorkerWorktreeRequest,
 } from '../../../shared/orca-worker-project';
+import { readDraftWorkerProject, type DraftWorkerLeadProject } from './draftWorkerProject';
 import { EMPTY_WORKER_PROJECT_DRAFT, type WorkerProjectDraft } from './workerFormDraft';
 
 const basename = (value: string) =>
@@ -31,6 +35,42 @@ export function workerProjectName(context: WorkerProjectContext): string {
   return basename(context.selected.baseRepo ?? context.selected.directory);
 }
 
+export function requireWorkerProjectContext(context: WorkerProjectContext): WorkerProjectContext {
+  if (!context?.selected || typeof context.selected.directory !== 'string'
+    || !context.inherited || typeof context.inherited.directory !== 'string' || !Array.isArray(context.projects))
+    throw new Error('Invalid Worker project context');
+  return context;
+}
+
+export type ReadWorkerProjectBaseContext = (() => Promise<WorkerProjectContext>) & { reset: () => void };
+
+export function shareWorkerProjectContext(load: () => Promise<WorkerProjectContext>): ReadWorkerProjectBaseContext {
+  let request: Promise<WorkerProjectContext> | undefined;
+  let failed = false;
+  let trustGeneration = repositoryTrustGeneration();
+  const read = () => {
+    if (trustGeneration !== repositoryTrustGeneration()) {
+      trustGeneration = repositoryTrustGeneration();
+      request = undefined;
+      failed = false;
+    }
+    if (request) return request;
+    const next = Promise.resolve().then(load).then(requireWorkerProjectContext).catch((error: unknown) => {
+      if (request === next) failed = true;
+      throw error;
+    });
+    request = next;
+    return next;
+  };
+  return Object.assign(read, {
+    reset: () => {
+      if (!failed) return;
+      request = undefined;
+      failed = false;
+    },
+  });
+}
+
 export function useWorkerProjectSelection(
   open: boolean,
   leadSessionId: string | undefined,
@@ -39,10 +79,14 @@ export function useWorkerProjectSelection(
     deviceId?: string;
     active?: boolean;
     windows?: boolean;
+    keepExplicitCurrentProject?: boolean;
     draft?: { value: WorkerProjectDraft; onChange: Dispatch<SetStateAction<WorkerProjectDraft>> };
+    readBaseContext?: ReadWorkerProjectBaseContext;
+    draftLeadProject?: DraftWorkerLeadProject;
   } = {},
 ) {
-  const { deviceId, active = enabled, windows = false } = options;
+  const { t } = useTranslation();
+  const { deviceId, active = enabled, windows = false, readBaseContext, draftLeadProject } = options;
   const owner = getDataOwnerGeneration();
   const baseScope = JSON.stringify([open, leadSessionId, deviceId, owner]);
   const scope = JSON.stringify([baseScope, active]);
@@ -57,7 +101,8 @@ export function useWorkerProjectSelection(
   const dialogueSelected = !!target && 'dialogue' in target;
   const directory = target && 'directory' in target ? target.directory : undefined;
   const [retry, setRetry] = useState(0);
-  const baseSnapshot = useRef<{ scope: string; context: WorkerProjectContext } | undefined>(
+  const trustGeneration = useRepositoryTrustGeneration(!deviceId);
+  const baseSnapshot = useRef<{ scope: string; context: WorkerProjectContext; trustGeneration: number } | undefined>(
     undefined,
   );
   const [snapshot, setSnapshot] = useState<{
@@ -66,7 +111,8 @@ export function useWorkerProjectSelection(
     preferredBranch?: string;
     failed?: boolean;
   }>();
-  const key = JSON.stringify([scope, enabled, directory, retry]);
+  const baseKey = JSON.stringify([baseScope, draftLeadProject?.workingDir, draftLeadProject?.worktreePath]);
+  const key = JSON.stringify([baseKey, scope, enabled, directory, retry]);
   const rejectionScope = useRef({ key, active: true });
   if (rejectionScope.current.key !== key) rejectionScope.current = { key, active: true };
   const rejection = rejectionScope.current;
@@ -86,24 +132,19 @@ export function useWorkerProjectSelection(
     if (deviceId && active && !enabled) baseSnapshot.current = undefined;
   }, [deviceId, active, enabled]);
   useEffect(() => {
-    if (!open || !enabled || !leadSessionId) return;
+    if (!open || !enabled || (!leadSessionId && !readBaseContext)) return;
     let cancelled = false;
     const capturedOwner = getDataOwnerGeneration();
     const read = async (): Promise<WorkerProjectContext> => {
       const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : window.electronAPI.localDb.orcaWorkflows;
-      let base = baseSnapshot.current?.scope === baseScope ? baseSnapshot.current.context : undefined;
+      let base = !draftLeadProject && baseSnapshot.current?.scope === baseScope
+        && baseSnapshot.current.trustGeneration === trustGeneration ? baseSnapshot.current.context : undefined;
       if (!base) {
-        base = await workflows.projectContext(leadSessionId);
-        if (!base?.selected || typeof base.selected.directory !== 'string'
-          || !base.inherited || typeof base.inherited.directory !== 'string' || !Array.isArray(base.projects))
-          throw new Error('Invalid Worker project context');
-        if (!cancelled && isDataOwnerGenerationCurrent(capturedOwner)) baseSnapshot.current = { scope: baseScope, context: base };
+        base = readBaseContext ? await readBaseContext() : requireWorkerProjectContext(await workflows.projectContext(leadSessionId!));
+        if (!cancelled && isDataOwnerGenerationCurrent(capturedOwner)) baseSnapshot.current = { scope: baseScope, context: base, trustGeneration };
       }
       if (directory === undefined || cancelled || !isDataOwnerGenerationCurrent(capturedOwner)) return base;
-      const selected = await workflows.projectContext(
-        leadSessionId,
-        directory,
-      );
+      const selected = await (draftLeadProject ? readDraftWorkerProject(directory, true) : workflows.projectContext(leadSessionId!, directory));
       if (!selected || typeof selected.directory !== 'string') throw new Error('Invalid Worker project selection');
       return { ...base, selected };
     };
@@ -142,13 +183,14 @@ export function useWorkerProjectSelection(
           setSnapshot({ key, context, preferredBranch });
       },
       () => {
-        if (!cancelled && isDataOwnerGenerationCurrent(capturedOwner)) setSnapshot({ key, failed: true });
+        if (!cancelled && isDataOwnerGenerationCurrent(capturedOwner))
+          setSnapshot((current) => (current?.key === key && current.context ? current : { key, failed: true }));
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [key, baseScope, open, enabled, leadSessionId, directory, deviceId]);
+  }, [key, baseScope, open, enabled, leadSessionId, directory, deviceId, readBaseContext, draftLeadProject, trustGeneration]);
   const context = enabled && snapshot?.key === key ? snapshot.context : undefined;
   const sameDir = (a: string | null | undefined, b: string | null | undefined) =>
     deviceId ? workingDirEquals(a, b, { windows }) : a === b;
@@ -165,6 +207,13 @@ export function useWorkerProjectSelection(
     sourceBranch || (snapshot?.key === key ? snapshot.preferredBranch : undefined);
   const currentBranch = context?.selected.branch ?? '';
   const branch = explicitBranch || currentBranch;
+  const detached = context?.selected.headState === 'detached';
+  const currentBranchLabel = detached
+    ? t('orca.workerProject.detachedHead', { sha: context.selected.branch?.slice(0, 8) })
+    : (context?.selected.branch ?? '—');
+  const sourceBranchLabel = detached && branch === context?.selected.branch
+    ? currentBranchLabel
+    : branch.replace(/^refs\/(?:heads|remotes)\//, '');
   const checkoutSource =
     explicitBranch || context?.selected.headState === 'branch'
       ? qualifyLocalWorkerBranch(branch)
@@ -172,17 +221,24 @@ export function useWorkerProjectSelection(
   return {
     context,
     dialogueSelected,
+    followsDraftLead: !!draftLeadProject && !explicitSelection,
+    draftLeadProject: !!draftLeadProject,
     sameProject,
     canWorktree,
     checked,
     setChecked: (worktreeChecked: boolean) => setDraft((current) => ({ ...current, worktreeChecked })),
     branch,
+    currentBranchLabel,
+    sourceBranchLabel,
     setSourceBranch: (sourceBranch: string) => setDraft((current) => ({ ...current, sourceBranch })),
     failed,
     explicitSelection,
     scope,
     useDefault,
-    reload: () => setRetry((value) => value + 1),
+    reload: () => {
+      if (failed && baseSnapshot.current?.scope !== baseScope) readBaseContext?.reset();
+      setRetry((value) => value + 1);
+    },
     refreshRejectedDirectory: async () => {
       const isCurrent = () => rejection.active && rejectionScope.current === rejection
         && isDataOwnerGenerationCurrent(owner);
@@ -192,28 +248,28 @@ export function useWorkerProjectSelection(
         if (!selected || typeof selected.directory !== 'string') throw new Error('Invalid Worker project selection');
         if (!isCurrent()) return;
         const refreshed = { ...context, selected };
-        if (directory === undefined) baseSnapshot.current = { scope: baseScope, context: refreshed };
+        if (directory === undefined) baseSnapshot.current = { scope: baseScope, context: refreshed, trustGeneration };
         setSnapshot({ key, context: refreshed });
       } catch {
         if (isCurrent()) setSnapshot({ key, failed: true });
       }
     },
     ready: dialogueSelected || (!!context?.selected.exists && (!checked || (canWorktree && !!branch)))
-      || (!!deviceId && failed === true && !explicitSelection),
+      || (!!deviceId && !draftLeadProject && !explicitSelection && !context),
     select: (value: string, source: FolderPickerSelectSource = 'project') => {
       if (latestSelectionScope.current !== scope || !isDataOwnerGenerationCurrent(owner)) return;
-      const current = context?.inherited.baseRepo ?? context?.recordedDirectory;
+      const current = draftLeadProject?.workingDir ?? context?.inherited.baseRepo ?? context?.recordedDirectory;
       const target = source === 'dialogue'
         ? { dialogue: true } as const
-        : source !== 'browse' && sameDir(value, current) ? undefined : { directory: value };
+        : !options.keepExplicitCurrentProject && source !== 'browse' && sameDir(value, current) ? undefined : { directory: value };
       setDraft({ ...EMPTY_WORKER_PROJECT_DRAFT, target });
     },
     fields: (dialogueSelected ? { workerDialogue: true } : context
       ? {
-          ...(directory !== undefined && !sameProject
+          ...(directory !== undefined && (!sameProject || draftLeadProject)
             ? { projectPath: context.selected.baseRepo ?? context.selected.directory }
             : {}),
-          ...(!sameDir(context.selected.directory, context.recordedDirectory)
+          ...((draftLeadProject ? directory !== undefined || (checked && canWorktree) : !sameDir(context.selected.directory, context.recordedDirectory))
             ? { workingDir: context.selected.directory }
             : {}),
           ...(checked && canWorktree ? { worktree: { sourceBranch: checkoutSource } } : {}),
@@ -227,13 +283,16 @@ export function WorkerProjectField({
   disabled,
   remoteDevice,
   dialogueAllowed = false,
+  panel = false,
 }: {
   selection: ReturnType<typeof useWorkerProjectSelection>;
   disabled: boolean;
   remoteDevice?: { deviceId: string; deviceName: string };
   dialogueAllowed?: boolean;
+  panel?: boolean;
 }) {
   const { t } = useTranslation();
+  const followLeadLabel = t('orca.teamView.followLeadProject');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [branchSnapshot, setBranchSnapshot] = useState<{
@@ -243,7 +302,7 @@ export function WorkerProjectField({
     failed?: boolean;
   }>();
   const [branchLoading, setBranchLoading] = useState(false);
-  const { context, dialogueSelected, sameProject, canWorktree, checked, branch } = selection;
+  const { context, dialogueSelected, sameProject, canWorktree, checked, branch, currentBranchLabel, sourceBranchLabel } = selection;
   const base = context?.selected.baseRepo ?? '';
   const branchScope = JSON.stringify([selection.scope, remoteDevice?.deviceId, base, context?.selected.directory]);
   const branchScopeRef = useRef(branchScope);
@@ -283,24 +342,45 @@ export function WorkerProjectField({
         if (isCurrent()) setBranchLoading(false);
       });
   };
+  const detached = context?.selected.headState === 'detached';
   const selectedName = context ? workerProjectName(context) : '';
-  const projectOptions = remoteDevice
-    ? context?.projects.map(project => ({ ...project, remoteDevice }))
-    : context?.projects;
+  const currentProjectLabel = t('orca.workerProject.current');
+  const currentDialogue = sameProject && context?.dialogue;
+  const projects = context?.dialogue ? context.projects.filter(project =>
+    ![context.recordedDirectory, context.inherited.directory]
+      .some(directory => workingDirEquals(project.path, directory, { windows: true }))) : context?.projects;
+  const projectOptions = remoteDevice ? projects?.map(project => ({ ...project, remoteDevice })) : projects;
+  const currentProject = selection.followsDraftLead || sameProject;
+  const displayedProject = dialogueSelected ? t('newChat.folderPicker.dialogue')
+    : currentProject ? currentProjectLabel : selectedName;
   const sharedName = context
     ? `${selectedName}${context.selected.isWorktree ? ` (${context.selected.worktreeName ?? basename(context.selected.directory)})` : ''}`
     : '';
-  const detached = context?.selected.headState === 'detached';
-  const currentBranchLabel = detached
-    ? t('orca.workerProject.detachedHead', { sha: context.selected.branch?.slice(0, 8) })
-    : (context?.selected.branch ?? '—');
-  const sourceBranchLabel =
-    detached && branch === context?.selected.branch
-      ? currentBranchLabel
-      : branch.replace(/^refs\/remotes\//, '');
+  const pickerState = branchSnapshot?.scope === branchScope ? branchSnapshot : undefined;
+  const worktreePicker = (
+    <BranchWorktreeChip
+      branchOnly
+      compact
+      branchLabel={branch}
+      baseRepo={base}
+      deviceId={remoteDevice?.deviceId}
+      remoteDefaultBranch={pickerState?.remoteDefaultBranch}
+      branchDisplayLabel={sourceBranchLabel}
+      branches={pickerState?.values ?? []}
+      branchesLoading={branchLoading}
+      branchesFailed={pickerState?.failed === true}
+      onRetryBranches={loadBranches}
+      checked={false}
+      branchSourceSelected
+      branchInteractive={!disabled}
+      onPick={selection.setSourceBranch}
+      onOpenRequested={loadBranches}
+      onToggle={() => {}}
+    />
+  );
   return (
-    <div className="mb-4 space-y-2 text-12 text-[var(--text-secondary)]">
-      <div className="font-medium text-[var(--text-tertiary)]">{t('orca.workerProject.label')}</div>
+    <div className={cn('space-y-2 text-12 text-[var(--text-secondary)]', !panel && 'mb-4')}>
+      <div className={cn(!panel && 'font-medium text-[var(--text-tertiary)]')}>{t('orca.workerProject.label')}</div>
       {!context ? (
         <div role="status">
           {selection.failed ? (
@@ -319,6 +399,7 @@ export function WorkerProjectField({
                 <Button size="sm" variant="secondary" tone="quiet" onClick={selection.reload}>
                   {t('commonUi.retry')}
                 </Button>
+                {selection.draftLeadProject && selection.explicitSelection && <Button size="sm" variant="secondary" tone="quiet" onClick={selection.useDefault}>{followLeadLabel}</Button>}
               </>}
             </>
           ) : (
@@ -342,15 +423,21 @@ export function WorkerProjectField({
             <button
               type="button"
               disabled={disabled}
-              className="flex min-h-8 max-w-full items-center gap-2 rounded-full border border-[var(--border-default)] px-3 text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+              aria-label={panel ? t('orca.workerProject.label') : undefined}
+              data-worker-project-field={panel ? '' : undefined}
+              className={cn('flex min-h-8 max-w-full items-center gap-2 border border-[var(--border-default)] px-3 text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]',
+                panel ? 'w-full rounded-lg bg-[var(--settings-input-bg)]' : 'rounded-full')}
             >
               {dialogueSelected ? <MessageCircle size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}
-              <span className="truncate">
-                {dialogueSelected ? t('newChat.folderPicker.dialogue') : sameProject ? t('orca.workerProject.current') : selectedName}
+              <span className="min-w-0 truncate" title={panel && !dialogueSelected && !currentProject ? selectedName : undefined}>
+                {displayedProject}
               </span>
-              <ChevronDown size={12} className="shrink-0" />
+              <ChevronDown size={12} className={cn('shrink-0', panel && 'ml-auto')} />
             </button>
           </FolderPickerPopover>
+          {(selection.draftLeadProject || context?.dialogue) && selection.explicitSelection && (
+            <Button size="sm" variant="secondary" tone="quiet" onClick={selection.useDefault}>{followLeadLabel}</Button>
+          )}
           {remoteDevice && browseOpen ? <AddRemoteProjectDialog
             open={browseOpen}
             onOpenChange={setBrowseOpen}
@@ -368,7 +455,7 @@ export function WorkerProjectField({
           {dialogueSelected ? (
             <div>{t('orca.createWorker.remoteDirChatHint', { device: remoteDevice?.deviceName ?? t('settings.remoteControl.v2.node.thisComputer') })}</div>
           ) : <>
-          {context.selected.exists &&
+          {!currentDialogue && context.selected.exists &&
             context.selected.baseRepo &&
             context.selected.headState !== 'unborn' &&
             !checked && (
@@ -389,7 +476,7 @@ export function WorkerProjectField({
             )}
           {context.selected.exists &&
             sameProject &&
-            context.selected.directory !== context.recordedDirectory && (
+            !currentDialogue && context.selected.directory !== context.recordedDirectory && (
               <div>{t('orca.workerProject.inferred')}</div>
             )}
           {context.selected.exists && !sameProject && !checked && context.selected.dirty && (
@@ -414,31 +501,7 @@ export function WorkerProjectField({
                 <>
                   <div className="flex flex-wrap items-center gap-2">
                     <span>{t('orca.workerProject.from')}</span>
-                    <BranchWorktreeChip
-                      branchOnly
-                      compact
-                      branchLabel={branch}
-                      baseRepo={base}
-                      deviceId={remoteDevice?.deviceId}
-                      remoteDefaultBranch={
-                        branchSnapshot?.scope === branchScope
-                          ? branchSnapshot.remoteDefaultBranch
-                          : undefined
-                      }
-                      branchDisplayLabel={sourceBranchLabel}
-                      branches={branchSnapshot?.scope === branchScope ? branchSnapshot.values : []}
-                      branchesLoading={branchLoading}
-                      branchesFailed={
-                        branchSnapshot?.scope === branchScope && branchSnapshot.failed === true
-                      }
-                      onRetryBranches={loadBranches}
-                      checked={false}
-                      branchSourceSelected
-                      branchInteractive={!disabled}
-                      onPick={selection.setSourceBranch}
-                      onOpenRequested={loadBranches}
-                      onToggle={() => {}}
-                    />
+                    {worktreePicker}
                     <span>{t('orca.workerProject.fromSuffix')}</span>
                   </div>
                   {sameProject && (
@@ -451,14 +514,10 @@ export function WorkerProjectField({
             </>
           ) : (
             <div className="break-words">
-              {t(
-                sameProject && context.dialogue
-                  ? 'orca.workerProject.dialogue'
-                  : context.selected.headState === 'unborn'
-                    ? 'orca.workerProject.emptyRepo'
-                    : 'orca.workerProject.notGit',
-                { directory: context.selected.directory },
-              )}
+              {currentDialogue ? t('orca.workerProject.dialogue')
+                : t(context.selected.headState === 'unborn' ? 'orca.workerProject.emptyRepo' : 'orca.workerProject.notGit', {
+                  directory: context.selected.directory,
+                })}
             </div>
           )}
           </>}

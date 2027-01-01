@@ -162,9 +162,19 @@ describe('billing response projection', () => {
     ).toThrow();
   });
 
+  it('keeps debt separate from spendable promotional credit, including zero and unknown debt', () => {
+    const balance = { planCredits: '0', purchasedCredits: '0', promotionalCredits: '10', available: '10', scale: 9, observedAt: now };
+    expect(projectModelAccessBalance(balance)).not.toHaveProperty('debtCredits');
+    for (const debtCredits of ['0', '25.000000001']) {
+      expect(projectModelAccessBalance({ ...balance, debtCredits })).toEqual({ ...balance, debtCredits });
+    }
+    expect(() => projectModelAccessBalance({ ...balance, debtCredits: '-1' })).toThrow();
+  });
+
   it('projects exact pool usage and independent promotional grant states', () => {
     expect(
       projectModelAccessCreditUsage({
+        debtCredits: '7.14596',
         available: '6',
         plan: { remaining: '3', used: '7', total: '10' },
         purchased: { remaining: '2', used: '3', total: '5' },
@@ -209,6 +219,7 @@ describe('billing response projection', () => {
         serviceKey: 'must not cross IPC',
       }),
     ).toEqual({
+      debtCredits: '7.14596',
       available: '6',
       plan: { remaining: '3', used: '7', total: '10' },
       purchased: { remaining: '2', used: '3', total: '5' },
@@ -481,6 +492,12 @@ describe('billing response projection', () => {
                   merchantId: 'hidden',
                 },
                 {
+                  id: 'listing_wechat_pay',
+                  provider: 'wechat_pay',
+                  capability: 'ONE_TIME_PAYMENT',
+                  paymentAction: 'QR_CODE',
+                },
+                {
                   id: 'listing_future',
                   provider: 'future_provider',
                   capability: 'ONE_TIME_PAYMENT',
@@ -537,6 +554,12 @@ describe('billing response projection', () => {
                 {
                   id: 'listing_alipay',
                   provider: 'alipay',
+                  capability: 'ONE_TIME_PAYMENT',
+                  paymentAction: 'QR_CODE',
+                },
+                {
+                  id: 'listing_wechat_pay',
+                  provider: 'wechat_pay',
                   capability: 'ONE_TIME_PAYMENT',
                   paymentAction: 'QR_CODE',
                 },
@@ -832,11 +855,15 @@ describe('billing response projection', () => {
     });
   });
 
-  it('accepts the provider-neutral Alipay subscription response without exposing mandate data', () => {
+  it.each([
+    ['alipay', 'https://qr.alipay.example/session_fixture'],
+    ['wechat_pay', 'weixin://wxpay/bizpayurl?pr=fixture'],
+  ])('projects the %s subscription provider and QR code without exposing mandate data', (provider, value) => {
     const projected = projectBillingCurrentSubscription({
       subscription: {
         subscriptionId: 'subscription_1',
         status: 'INCOMPLETE',
+        provider,
         currentPeriodStartAt: null,
         currentPeriodEndAt: null,
         entitlementValidUntil: null,
@@ -850,7 +877,7 @@ describe('billing response projection', () => {
         },
         paymentAction: {
           type: 'QR_CODE',
-          value: 'https://qr.alipay.example/session_fixture',
+          value,
           expiresAt: now,
         },
       },
@@ -859,9 +886,10 @@ describe('billing response projection', () => {
     expect(projected.subscription).toMatchObject({
       subscriptionId: 'subscription_1',
       status: 'INCOMPLETE',
+      provider,
       paymentAction: {
         type: 'QR_CODE',
-        value: 'https://qr.alipay.example/session_fixture',
+        value,
         expiresAt: now,
       },
     });

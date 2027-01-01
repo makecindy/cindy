@@ -16,9 +16,11 @@ import {
   isDataOwnerPushCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
+import { invokeWebviewAsync } from '@/lib/webviewCall';
 import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
 import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
 import { GithubPluginReleaseSettings } from './GithubPluginReleaseSettings';
+import { trackIndependentPluginView } from './pluginViewUsage';
 import {
   installedGhostLogicalIdentity,
   installedGhostStoragePart,
@@ -47,6 +49,9 @@ const RESPONSIVE_GUEST_CSS =
 const RESPONSIVE_STYLE_SCRIPT = `(function(){if(document.getElementById('__xdt_settings_w'))return;var s=document.createElement('style');s.id='__xdt_settings_w';s.textContent=${JSON.stringify(RESPONSIVE_GUEST_CSS)};(document.head||document.documentElement).appendChild(s)})()`;
 const AUTO_HEIGHT_GUEST_CSS = 'html,body{height:auto !important;min-height:0 !important;}';
 const AUTO_HEIGHT_STYLE_SCRIPT = `(function(){if(document.getElementById('__xdt_auto_h'))return;var s=document.createElement('style');s.id='__xdt_auto_h';s.textContent=${JSON.stringify(AUTO_HEIGHT_GUEST_CSS)};(document.head||document.documentElement).appendChild(s)})()`;
+const HOST_ACCOUNT_GUEST_CSS =
+  '#legacy-account,#host-account,body>.label-row,body>.hint,#test{display:none!important}';
+const HOST_ACCOUNT_STYLE_SCRIPT = `(function(){if(document.getElementById('__xdt_host_account'))return;var s=document.createElement('style');s.id='__xdt_host_account';s.textContent=${JSON.stringify(HOST_ACCOUNT_GUEST_CSS)};(document.head||document.documentElement).appendChild(s)})()`;
 
 const AUTO_HEIGHT_MEASURE_SCRIPT = `(function(){var de=document.documentElement,b=document.body;if(!b)return de?de.scrollHeight:0;var sy=window.scrollY||(de?de.scrollTop:0)||0;var r=b.getBoundingClientRect();var bottom=r.bottom+(parseFloat(getComputedStyle(b).marginBottom)||0);var kids=b.children;for(var i=0;i<kids.length;i++){var kr=kids[i].getBoundingClientRect();if(kr.height<=0)continue;var kb=kr.bottom+(parseFloat(getComputedStyle(kids[i]).marginBottom)||0);if(kb>bottom)bottom=kb}var h=sy+bottom;if(de)de.style.overflowY=h>${AUTO_HEIGHT_MAX}?'auto':'hidden';return h})()`;
 
@@ -191,8 +196,7 @@ function SettingsWebviewBody({
     };
     const measure = () => {
       if (disposed || fixedHeight !== undefined) return;
-      void webview
-        .executeJavaScript(AUTO_HEIGHT_MEASURE_SCRIPT)
+      void invokeWebviewAsync(() => webview.executeJavaScript(AUTO_HEIGHT_MEASURE_SCRIPT))
         .then((h: unknown) => {
           if (disposed || typeof h !== 'number' || !Number.isFinite(h)) return;
           const clamped = Math.max(AUTO_HEIGHT_MIN, Math.min(AUTO_HEIGHT_MAX, Math.ceil(h)));
@@ -215,32 +219,29 @@ function SettingsWebviewBody({
     const onDomReady = () => {
       injector.onDomReady();
       if (fixedHeight !== undefined) {
-        void webview.executeJavaScript('void 0').then(reveal, reveal);
+        void invokeWebviewAsync(() => webview.executeJavaScript('void 0')).then(reveal, reveal);
         return;
       }
-      const prepareResponsiveLayout = webview
-        .executeJavaScript(RESPONSIVE_STYLE_SCRIPT)
+      const prepareResponsiveLayout = invokeWebviewAsync(() =>
+        webview.executeJavaScript(RESPONSIVE_STYLE_SCRIPT),
+      )
         .then(() => {
           if (!hostAccount || manifest.id !== 'cindy-github') return;
-          return webview.executeJavaScript(`(() => {
-            const style = document.createElement('style');
-            style.textContent = '#legacy-account,#host-account,body>.label-row,body>.hint,#test{display:none!important} #other-methods>summary{display:none!important}';
-            document.head.appendChild(style);
-            const methods = document.getElementById('other-methods');
-            if (methods) methods.open = true;
-          })()`);
+          return invokeWebviewAsync(() =>
+            webview.executeJavaScript(HOST_ACCOUNT_STYLE_SCRIPT),
+          );
         })
         .catch(() => {});
       void prepareResponsiveLayout
-        .then(() => webview.executeJavaScript(AUTO_HEIGHT_STYLE_SCRIPT))
+        .then(() => invokeWebviewAsync(() => webview.executeJavaScript(AUTO_HEIGHT_STYLE_SCRIPT)))
         .catch(() => {})
         .then(measure);
       measureTimers.push(setTimeout(measure, 250), setTimeout(measure, 1000));
-      void webview
-        .executeJavaScript(
+      void invokeWebviewAsync(() =>
+        webview.executeJavaScript(
           `(function(){if(window.__xdtGhostResizeObserver)return;try{var o=new ResizeObserver(function(){console.log(${JSON.stringify(GHOST_SETTINGS_RESIZE_PING)})});o.observe(document.body);window.__xdtGhostResizeObserver=o}catch(e){}})()`,
-        )
-        .catch(() => {});
+        ),
+      ).catch(() => {});
     };
     const onGone = (event: Electron.RenderProcessGoneEvent) => {
       if (disposed) return;
@@ -304,6 +305,7 @@ function SettingsWebviewBody({
           if (!disposed) setFailure('unavailable');
         });
     } else host.appendChild(webview);
+    const release = remoteDeviceId ? undefined : trackIndependentPluginView(instanceId);
     return () => {
       disposed = true;
       remoteView.current = null;
@@ -321,6 +323,7 @@ function SettingsWebviewBody({
       webview.removeEventListener('render-process-gone', onGone);
       if (remoteDeviceId) webview.removeEventListener('did-fail-load', onFailLoad);
       webview.remove();
+      release?.();
       if (remoteViewId)
         void window.electronAPI.ghosts.closeRemoteSettings(remoteViewId).catch(() => {});
     };
@@ -482,10 +485,10 @@ export function GhostSettingsWebview({
         )}
       {ghost.enabled && <Fragment key={`account:${ownerKey}`}>{account}</Fragment>}
       {ghost.enabled && account ? (
-        <details key={`methods:${ownerKey}`} className="group">
-          <summary className="w-fit cursor-pointer rounded-full py-2 text-12 text-[var(--text-secondary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
-            {t('ccAgent.gitContext.pr.setup.account.otherMethods')}
-          </summary>
+        <div
+          key={`settings:${ownerKey}`}
+          className="flex min-w-0 max-w-full flex-col gap-3 border-t border-[var(--border-default)] pt-3"
+        >
           <SettingsWebviewBody
             key={JSON.stringify([ownerKey, settingsHeightKey, manifest.version, reloadKey])}
             ghost={ghost}
@@ -494,7 +497,7 @@ export function GhostSettingsWebview({
             hostAccount
             remoteDeviceId={remoteDeviceId}
           />
-        </details>
+        </div>
       ) : ghost.enabled ? (
         <SettingsWebviewBody
           key={JSON.stringify([ownerKey, settingsHeightKey, manifest.version, reloadKey])}

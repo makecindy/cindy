@@ -6,7 +6,8 @@ import { cleanup, render as renderUI, screen } from '@testing-library/react';
 import { SystemCard } from '../SystemCard';
 import { CindyMakeCompleteCard } from '@/components/cindy-make/CindyMakeCompleteCard';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
       opts && Object.keys(opts).length > 0 ? `${key}:${JSON.stringify(opts)}` : key,

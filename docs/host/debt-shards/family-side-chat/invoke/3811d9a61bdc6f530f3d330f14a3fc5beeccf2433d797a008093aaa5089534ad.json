@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:side-chat:v1",
+  "row": "| `maker:side-chat:v1` | invoke | contract | — | 0 | `maker-ipc/fork.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

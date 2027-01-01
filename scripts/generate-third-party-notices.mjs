@@ -11,36 +11,217 @@ import yaml from "js-yaml";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DESKTOP_DIR = path.join(REPO_ROOT, "apps", "desktop");
+const REMOTE_DAEMON_DIR = path.join(REPO_ROOT, "apps", "remote-daemon");
 const MOBILE_DIR = path.join(REPO_ROOT, "apps", "mobile");
+const PACKAGES_DIR = path.join(REPO_ROOT, "packages");
 const NOTICES_DIR = path.join(REPO_ROOT, "docs", "legal", "notices");
 const SBOM_DIR = path.join(NOTICES_DIR, "sbom");
-const CARGO_MANIFESTS = [
-  path.join(DESKTOP_DIR, "native", "windows-taskbar", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "native", "xbox-gamepad", "windows-gamepad-helper", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "native", "worklouder", "windows-micro-helper", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "native", "remote-desktop", "windows-input", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "native", "remote-desktop", "windows-host", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "cindy-updater", "src-tauri", "Cargo.toml"),
-  path.join(
-    DESKTOP_DIR,
-    "native",
-    "voice-input",
-    "windows-function-key-listener",
-    "Cargo.toml",
+export const WINDOWS_CARGO_TARGETS = [
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+];
+export const MACOS_CARGO_TARGETS = [
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+];
+export const LINUX_CARGO_TARGETS = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+];
+export const IOS_CARGO_TARGETS = ["aarch64-apple-ios"];
+export const ANDROID_CARGO_TARGETS = [
+  "aarch64-linux-android",
+  "armv7-linux-androideabi",
+  "i686-linux-android",
+  "x86_64-linux-android",
+];
+export const WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS = [
+  "win32-x64",
+  "win32-arm64",
+];
+const DEFAULT_WINDOWS_ANDROID_PLATFORM_TOOLS_TARGET = "win32-x64";
+
+const REMOTE_DAEMON_NATIVE_MEDIA_MANIFEST = path.join(
+  REMOTE_DAEMON_DIR,
+  "native-media",
+  "Cargo.toml",
+);
+const REMOTE_DAEMON_NATIVE_WINDOWS_MANIFEST = path.join(
+  REMOTE_DAEMON_DIR,
+  "native-windows",
+  "Cargo.toml",
+);
+const AGENT_NET_NODE_MANIFEST = path.join(
+  PACKAGES_DIR,
+  "agent-net-native",
+  "node",
+  "Cargo.toml",
+);
+const AGENT_NET_NATIVE_MANIFEST = path.join(
+  PACKAGES_DIR,
+  "agent-net-native",
+  "Cargo.toml",
+);
+const WINDOWS_SNAPSHOT_MANIFEST = path.join(
+  DESKTOP_DIR,
+  "native",
+  "region-screenshot",
+  "windows-snapshot",
+  "Cargo.toml",
+);
+
+export const ARTIFACT_CARGO_CONFIGS = {
+  "desktop-win": {
+    targets: WINDOWS_CARGO_TARGETS,
+    manifests: [
+      path.join(DESKTOP_DIR, "native", "windows-taskbar", "Cargo.toml"),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "xbox-gamepad",
+        "windows-gamepad-helper",
+        "Cargo.toml",
+      ),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "worklouder",
+        "windows-micro-helper",
+        "Cargo.toml",
+      ),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "remote-desktop",
+        "windows-input",
+        "Cargo.toml",
+      ),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "remote-desktop",
+        "windows-host",
+        "Cargo.toml",
+      ),
+      path.join(DESKTOP_DIR, "cindy-updater", "src-tauri", "Cargo.toml"),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "voice-input",
+        "windows-function-key-listener",
+        "Cargo.toml",
+      ),
+      WINDOWS_SNAPSHOT_MANIFEST,
+      REMOTE_DAEMON_NATIVE_MEDIA_MANIFEST,
+      REMOTE_DAEMON_NATIVE_WINDOWS_MANIFEST,
+      AGENT_NET_NODE_MANIFEST,
+    ],
+  },
+  "desktop-macos": {
+    targets: MACOS_CARGO_TARGETS,
+    manifests: [REMOTE_DAEMON_NATIVE_MEDIA_MANIFEST, AGENT_NET_NODE_MANIFEST],
+  },
+  "desktop-linux": {
+    targets: LINUX_CARGO_TARGETS,
+    manifests: [REMOTE_DAEMON_NATIVE_MEDIA_MANIFEST, AGENT_NET_NODE_MANIFEST],
+  },
+  "mobile-ios": {
+    targets: IOS_CARGO_TARGETS,
+    manifests: [AGENT_NET_NATIVE_MANIFEST],
+  },
+  "mobile-android": {
+    targets: ANDROID_CARGO_TARGETS,
+    manifests: [AGENT_NET_NATIVE_MANIFEST],
+  },
+};
+
+export const CARGO_MANIFESTS = [
+  ...new Set(
+    Object.values(ARTIFACT_CARGO_CONFIGS).flatMap((config) => config.manifests),
   ),
 ];
 
-function discoverWorkspaceDirs() {
-  const dirs = [];
-  for (const parentName of ["apps", "packages"]) {
-    const parentDir = path.join(REPO_ROOT, parentName);
-    for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const dir = path.join(parentDir, entry.name);
-      if (fs.existsSync(path.join(dir, "package.json"))) dirs.push(dir);
-    }
+const REQUIRED_SHIPPED_CARGO_MANIFESTS = {
+  "desktop-win": [
+    "apps/desktop/native/windows-taskbar/Cargo.toml",
+    "apps/desktop/native/xbox-gamepad/windows-gamepad-helper/Cargo.toml",
+    "apps/desktop/native/worklouder/windows-micro-helper/Cargo.toml",
+    "apps/desktop/native/remote-desktop/windows-input/Cargo.toml",
+    "apps/desktop/native/remote-desktop/windows-host/Cargo.toml",
+    "apps/desktop/cindy-updater/src-tauri/Cargo.toml",
+    "apps/desktop/native/voice-input/windows-function-key-listener/Cargo.toml",
+    "apps/desktop/native/region-screenshot/windows-snapshot/Cargo.toml",
+    "apps/remote-daemon/native-media/Cargo.toml",
+    "apps/remote-daemon/native-windows/Cargo.toml",
+    "packages/agent-net-native/node/Cargo.toml",
+  ],
+  "desktop-macos": [
+    "apps/remote-daemon/native-media/Cargo.toml",
+    "packages/agent-net-native/node/Cargo.toml",
+  ],
+  "desktop-linux": [
+    "apps/remote-daemon/native-media/Cargo.toml",
+    "packages/agent-net-native/node/Cargo.toml",
+  ],
+  "mobile-ios": ["packages/agent-net-native/Cargo.toml"],
+  "mobile-android": ["packages/agent-net-native/Cargo.toml"],
+};
+
+function normalizeWorkspacePattern(pattern) {
+  return String(pattern)
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/\/+$/, "");
+}
+
+export function discoverWorkspaceDirs(repoRoot = REPO_ROOT) {
+  const workspaceConfig = yaml.load(
+    fs.readFileSync(path.join(repoRoot, "pnpm-workspace.yaml"), "utf8"),
+  );
+  const patterns = workspaceConfig?.packages;
+  if (!Array.isArray(patterns) || patterns.length === 0) {
+    throw new Error("pnpm-workspace.yaml must declare a non-empty packages list");
   }
-  return dirs.sort();
+  const included = new Set();
+  const excluded = new Set();
+  for (const rawPattern of patterns) {
+    const pattern = normalizeWorkspacePattern(rawPattern);
+    if (!pattern) continue;
+    if (/^![^!*?{}\[\]]+$/.test(pattern)) {
+      excluded.add(pattern.slice(1));
+      continue;
+    }
+    if (pattern.startsWith("!")) {
+      throw new Error(`Unsupported workspace exclusion pattern: ${rawPattern}`);
+    }
+    if (pattern.endsWith("/*") && !pattern.slice(0, -2).includes("*")) {
+      const base = pattern.slice(0, -2);
+      const absBase = path.join(repoRoot, ...base.split("/"));
+      if (!fs.existsSync(absBase)) continue;
+      for (const entry of fs.readdirSync(absBase, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const rel = `${base}/${entry.name}`;
+        if (fs.existsSync(path.join(repoRoot, ...rel.split("/"), "package.json"))) {
+          included.add(rel);
+        }
+      }
+      continue;
+    }
+    if (!/[*?{}\[\]]/.test(pattern)) {
+      if (
+        fs.existsSync(path.join(repoRoot, ...pattern.split("/"), "package.json"))
+      ) {
+        included.add(pattern);
+      }
+      continue;
+    }
+    throw new Error(`Unsupported workspace pattern: ${rawPattern}`);
+  }
+  return [...included]
+    .filter((rel) => !excluded.has(rel))
+    .sort()
+    .map((rel) => path.join(repoRoot, ...rel.split("/")));
 }
 
 const PACKAGE_POLICIES = {
@@ -106,12 +287,47 @@ function normalizeNoticeText(text) {
     .trim();
 }
 
-function resolvePkgDir(name, fromDir) {
-  let dir = fromDir;
+function normalizePathForCompare(filePath) {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isSameOrInside(candidate, root) {
+  const normalizedCandidate = normalizePathForCompare(candidate);
+  const normalizedRoot = normalizePathForCompare(root);
+  return (
+    normalizedCandidate === normalizedRoot ||
+    normalizedCandidate.startsWith(`${normalizedRoot}${path.sep}`)
+  );
+}
+
+function rootForPackage(root, pkgDir) {
+  if (!root || isSameOrInside(pkgDir, root) || !fs.existsSync(root)) return root;
+  const realRoot = fs.realpathSync.native(root);
+  if (isSameOrInside(pkgDir, realRoot)) return realRoot;
+
+  let dir = path.resolve(pkgDir);
+  const normalizedRoot = normalizePathForCompare(realRoot);
+  for (;;) {
+    if (normalizePathForCompare(fs.realpathSync.native(dir)) === normalizedRoot) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return root;
+    dir = parent;
+  }
+}
+
+function resolvePkgDir(name, fromDir, stopDir = REPO_ROOT) {
+  const start = path.resolve(fromDir);
+  const normalizedStop = stopDir ? normalizePathForCompare(stopDir) : null;
+  const enforceStop = normalizedStop !== null && isSameOrInside(start, stopDir);
+  let dir = start;
   for (;;) {
     const candidate = path.join(dir, "node_modules", ...name.split("/"));
     if (fs.existsSync(path.join(candidate, "package.json"))) {
       return fs.realpathSync(candidate);
+    }
+    if (enforceStop && normalizePathForCompare(dir) === normalizedStop) {
+      return null;
     }
     const parent = path.dirname(dir);
     if (parent === dir) return null;
@@ -254,7 +470,106 @@ function matchesTarget(pkgJson, target) {
   );
 }
 
-function collectClosure(entryDirs, target) {
+function formatTarget(target) {
+  return target.libc
+    ? `${target.os}/${target.cpu}/${target.libc}`
+    : `${target.os}/${target.cpu}`;
+}
+
+function resolveLockedPackageKey(depName, rawVersion) {
+  const clean = String(rawVersion).split("(")[0].replace(/^npm:/, "");
+  return clean.indexOf("@", 1) > 0 ? clean : `${depName}@${clean}`;
+}
+
+export function buildLockfileIndex(lockfile) {
+  const packages = lockfile?.packages || {};
+  const importers = lockfile?.importers || {};
+  const snapshotsByPkgVersion = new Map();
+  for (const [snapshotKey, snapshot] of Object.entries(
+    lockfile?.snapshots || {},
+  )) {
+    const baseKey = snapshotKey.split("(")[0];
+    let list = snapshotsByPkgVersion.get(baseKey);
+    if (!list) {
+      list = [];
+      snapshotsByPkgVersion.set(baseKey, list);
+    }
+    list.push(snapshot);
+  }
+  return { packages, importers, snapshotsByPkgVersion };
+}
+
+let cachedDefaultLockfileIndex;
+function getDefaultLockfileIndex() {
+  if (!cachedDefaultLockfileIndex) {
+    cachedDefaultLockfileIndex = buildLockfileIndex(
+      yaml.load(fs.readFileSync(path.join(REPO_ROOT, "pnpm-lock.yaml"), "utf8")),
+    );
+  }
+  return cachedDefaultLockfileIndex;
+}
+
+function isSupportedTarget(target, supportedArchitectures) {
+  if (!supportedArchitectures) return false;
+  if (!supportedArchitectures.os.includes(target.os)) return false;
+  if (!supportedArchitectures.cpu.includes(target.cpu)) return false;
+  if (
+    target.os === "linux" &&
+    !supportedArchitectures.libc.includes(target.libc)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function assertOptionalDependencyAllowedMissing({
+  depName,
+  pkgDir,
+  pkgJson,
+  target,
+  repoRoot,
+  lockfileIndex,
+  supportedArchitectures,
+}) {
+  if (!lockfileIndex || !isSupportedTarget(target, supportedArchitectures)) {
+    return;
+  }
+  const lockedVersions = new Set();
+  const relDir = path
+    .relative(repoRoot, pkgDir)
+    .split(path.sep)
+    .join("/");
+  const importerKey = relDir === "" ? "." : relDir;
+  const importer = lockfileIndex.importers[importerKey];
+  if (importer) {
+    const optionalEntry = importer.optionalDependencies?.[depName];
+    const optionalVersion =
+      typeof optionalEntry === "string"
+        ? optionalEntry
+        : optionalEntry?.version;
+    if (optionalVersion) lockedVersions.add(optionalVersion);
+  } else if (pkgJson.name && pkgJson.version) {
+    const snapshots =
+      lockfileIndex.snapshotsByPkgVersion.get(
+        `${pkgJson.name}@${pkgJson.version}`,
+      ) || [];
+    for (const snapshot of snapshots) {
+      const lockedVersion = snapshot?.optionalDependencies?.[depName];
+      if (lockedVersion) lockedVersions.add(lockedVersion);
+    }
+  }
+  for (const rawVersion of lockedVersions) {
+    const pkgKey = resolveLockedPackageKey(depName, rawVersion);
+    const meta = lockfileIndex.packages[pkgKey];
+    if (meta && matchesTarget(meta, target)) {
+      throw new Error(
+        `locked optional production dependency for ${formatTarget(target)} is not installed: ${pkgKey} (from ${pkgJson.name})`,
+      );
+    }
+  }
+}
+
+export function collectClosure(entryDirs, target, options) {
   const requiredAxes =
     target?.os === "linux" ? ["os", "cpu", "libc"] : ["os", "cpu"];
   for (const axis of requiredAxes) {
@@ -264,6 +579,17 @@ function collectClosure(entryDirs, target) {
       );
     }
   }
+  const repoRoot = options?.repoRoot ?? REPO_ROOT;
+  const stopDir = options?.stopDir ?? repoRoot;
+  const lockfileIndex =
+    options?.lockfileIndex !== undefined
+      ? options.lockfileIndex
+      : getDefaultLockfileIndex();
+  const supportedArchitectures =
+    options?.supportedArchitectures ?? SUPPORTED_ARCHITECTURES;
+  const projectPackageDirs =
+    options?.projectPackageDirs ??
+    (repoRoot === REPO_ROOT ? PROJECT_PACKAGE_DIRS : new Map());
   const collected = new Map();
   const visitedDirs = new Set();
   const missing = new Set();
@@ -274,6 +600,7 @@ function collectClosure(entryDirs, target) {
     const pkgDir = queue.shift();
     if (visitedDirs.has(pkgDir)) continue;
     visitedDirs.add(pkgDir);
+    const searchRoot = rootForPackage(stopDir, pkgDir);
 
     const pkgJson = readJson(path.join(pkgDir, "package.json"));
     const deps = new Map();
@@ -285,19 +612,30 @@ function collectClosure(entryDirs, target) {
     }
 
     for (const [depName, depMeta] of deps) {
-      const depDir = resolvePkgDir(depName, pkgDir);
+      const depDir = resolvePkgDir(depName, pkgDir, searchRoot);
       if (!depDir) {
         const label = `${depName} (from ${pkgJson.name})`;
-        if (depMeta.optional) missing.add(label);
-        else
+        if (depMeta.optional) {
+          assertOptionalDependencyAllowedMissing({
+            depName,
+            pkgDir,
+            pkgJson,
+            target,
+            repoRoot: rootForPackage(repoRoot, pkgDir),
+            lockfileIndex,
+            supportedArchitectures,
+          });
+          missing.add(label);
+        } else {
           throw new Error(
             `required production dependency is not installed: ${label}`,
           );
+        }
         continue;
       }
       const depJson = readJson(path.join(depDir, "package.json"));
       if (!matchesTarget(depJson, target)) continue;
-      const internalSourceDir = PROJECT_PACKAGE_DIRS.get(depJson.name);
+      const internalSourceDir = projectPackageDirs.get(depJson.name);
       const isWorkspacePkg =
         Boolean(internalSourceDir) ||
         !depDir.split(path.sep).includes("node_modules");
@@ -401,9 +739,10 @@ function mergeClosures(...closures) {
   };
 }
 
-function readSupportedTargets() {
-  const declared = yaml.load(fs.readFileSync(path.join(REPO_ROOT, "pnpm-workspace.yaml"), "utf8"))
-    ?.supportedArchitectures;
+function readSupportedArchitectures(repoRoot = REPO_ROOT) {
+  const declared = yaml.load(
+    fs.readFileSync(path.join(repoRoot, "pnpm-workspace.yaml"), "utf8"),
+  )?.supportedArchitectures;
   for (const axis of ["os", "cpu", "libc"]) {
     const values = declared?.[axis];
     if (!Array.isArray(values) || values.length === 0) {
@@ -417,10 +756,18 @@ function readSupportedTargets() {
       );
     }
   }
+  return declared;
+}
+
+const SUPPORTED_ARCHITECTURES = readSupportedArchitectures();
+
+function readSupportedTargets() {
   const targets = [];
-  for (const os of declared.os) {
-    for (const cpu of declared.cpu) {
-      for (const libc of declared.libc) targets.push({ os, cpu, libc });
+  for (const os of SUPPORTED_ARCHITECTURES.os) {
+    for (const cpu of SUPPORTED_ARCHITECTURES.cpu) {
+      for (const libc of SUPPORTED_ARCHITECTURES.libc) {
+        targets.push({ os, cpu, libc });
+      }
     }
   }
   return targets;
@@ -441,16 +788,33 @@ function cargoExecutable() {
   return candidate && fs.existsSync(candidate) ? candidate : "cargo";
 }
 
-function collectCargoClosure(manifest) {
+function isInternalFirstPartyCargoPackage(pkg, repoRoot = REPO_ROOT) {
+  if (pkg.source !== null) return false;
+  if (!Array.isArray(pkg.publish) || pkg.publish.length > 0) return false;
+  const pkgDir = path.dirname(pkg.manifest_path);
+  const effectiveRoot = rootForPackage(repoRoot, pkgDir);
+  if (!isSameOrInside(pkgDir, effectiveRoot)) return false;
+  const relParts = path.relative(effectiveRoot, pkgDir).split(/[\\/]/);
+  return !relParts.includes("vendor");
+}
+
+export function collectCargoClosure(manifest, target, options) {
+  if (typeof target !== "string" || target.length === 0) {
+    throw new Error(
+      "collectCargoClosure() requires an explicit target: license notices would otherwise depend on the generating machine",
+    );
+  }
+  const [command, ...prefixArgs] = options?.cargoCommand || [cargoExecutable()];
   const raw = execFileSync(
-    cargoExecutable(),
+    command,
     [
+      ...prefixArgs,
       "metadata",
       "--locked",
       "--format-version",
       "1",
       "--filter-platform",
-      "x86_64-pc-windows-msvc",
+      target,
       "--manifest-path",
       manifest,
     ],
@@ -477,7 +841,7 @@ function collectCargoClosure(manifest) {
   for (const id of includedIds) {
     if (id === rootId) continue;
     const pkg = packageById.get(id);
-    if (!pkg) continue;
+    if (!pkg || isInternalFirstPartyCargoPackage(pkg, options?.repoRoot)) continue;
     const pkgDir = path.dirname(pkg.manifest_path);
     const texts = findLicenseFiles(pkgDir);
     let licenseText = texts.licenseText;
@@ -505,6 +869,21 @@ function collectCargoClosure(manifest) {
       a.name.localeCompare(b.name) || a.version.localeCompare(b.version),
   );
   return { packages, excluded: [], missing: [] };
+}
+
+export function collectArtifactCargoClosure(artifactName, options) {
+  const configs = options?.configs ?? ARTIFACT_CARGO_CONFIGS;
+  const config = configs[artifactName];
+  if (!config) {
+    throw new Error(`Unknown Cargo artifact config: ${artifactName}`);
+  }
+  return mergeClosures(
+    ...config.manifests.flatMap((manifest) =>
+      config.targets.map((target) =>
+        collectCargoClosure(manifest, target, options),
+      ),
+    ),
+  );
 }
 
 const MIT_TEXT = (copyright) => `${copyright}
@@ -535,16 +914,33 @@ function readToolVersion(tool) {
   }
 }
 
-function readAndroidPlatformToolsVersion() {
+export function resolveAndroidPlatformToolsDir(
+  target = DEFAULT_WINDOWS_ANDROID_PLATFORM_TOOLS_TARGET,
+  repoRoot = REPO_ROOT,
+) {
+  const requested = path.join(
+    repoRoot,
+    "apps",
+    "android-platform-tools-bin",
+    target,
+  );
+  if (fs.existsSync(path.join(requested, "NOTICE.txt"))) {
+    return path.posix.join("apps", "android-platform-tools-bin", target);
+  }
+  return path.posix.join(
+    "apps",
+    "android-platform-tools-bin",
+    DEFAULT_WINDOWS_ANDROID_PLATFORM_TOOLS_TARGET,
+  );
+}
+
+export function readAndroidPlatformToolsVersion(
+  relativeDir = resolveAndroidPlatformToolsDir(),
+  repoRoot = REPO_ROOT,
+) {
   try {
     const properties = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "apps",
-        "android-platform-tools-bin",
-        "win32-x64",
-        "source.properties",
-      ),
+      path.join(repoRoot, relativeDir, "source.properties"),
       "utf8",
     );
     return /^Pkg\.Revision=(.+)$/m.exec(properties)?.[1]?.trim() || "bundled";
@@ -553,21 +949,67 @@ function readAndroidPlatformToolsVersion() {
   }
 }
 
-function readWindowsUpdaterRuntimeVersion() {
-  try {
-    return readJson(
-      path.join(
-        REPO_ROOT,
-        "apps",
-        "desktop",
-        "resources",
-        "cindy-updater-runtime",
-        "manifest.json",
-      ),
-    ).version;
-  } catch {
-    return "bundled";
+const WINDOWS_UPDATER_RUNTIME_MANIFEST_PATHS = [
+  "apps/desktop/resources/cindy-updater-runtime/manifest.json",
+  "apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/manifest.json",
+];
+
+export function readWindowsUpdaterRuntimeManifest(repoRoot = REPO_ROOT) {
+  const manifests = [];
+  for (const relativePath of WINDOWS_UPDATER_RUNTIME_MANIFEST_PATHS) {
+    const manifestPath = path.join(repoRoot, ...relativePath.split("/"));
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      const manifest = readJson(manifestPath);
+      manifests.push({
+        relativePath,
+        version: manifest.version || "bundled",
+        architecture: manifest.architecture || "x64",
+      });
+    } catch {
+      return {
+        version: "bundled",
+        architecture: "x64",
+        architectures: ["x64"],
+        manifestPaths: [WINDOWS_UPDATER_RUNTIME_MANIFEST_PATHS[0]],
+        manifests: [],
+      };
+    }
   }
+  if (manifests.length === 0) {
+    return {
+      version: "bundled",
+      architecture: "x64",
+      architectures: ["x64"],
+      manifestPaths: [WINDOWS_UPDATER_RUNTIME_MANIFEST_PATHS[0]],
+      manifests: [],
+    };
+  }
+  const versions = [...new Set(manifests.map((entry) => entry.version))];
+  const architectures = [
+    ...new Set(manifests.map((entry) => entry.architecture)),
+  ];
+  return {
+    version: versions.join(" / "),
+    architecture: architectures.join("/"),
+    architectures,
+    manifestPaths: manifests.map((entry) => entry.relativePath),
+    manifests,
+  };
+}
+
+export function formatWindowsUpdaterRuntimeNote(runtime) {
+  const archLabel =
+    runtime.architectures.length > 1
+      ? `${runtime.architectures.join(" and ")} updaters`
+      : `${runtime.architecture} updater`;
+  const manifestList =
+    runtime.manifests.length > 0
+      ? runtime.manifests
+          .map((entry) => `${entry.relativePath} (${entry.architecture})`)
+          .join(" and ")
+      : runtime.manifestPaths.join(" and ");
+  return `Bundled only with the Windows ${archLabel}; not covered by Cindy's Apache-2.0 license. Exact Microsoft source, hashes, sizes and signer identities are recorded in ${manifestList}.`;
 }
 
 function bundledComponent(component) {
@@ -637,6 +1079,28 @@ function onnxRuntimeEntry(version) {
     license: "MIT",
     url: "https://github.com/microsoft/onnxruntime",
     licenseText: MIT_TEXT("Copyright (c) Microsoft Corporation"),
+  });
+}
+
+function drawioViewerNotice() {
+  const drawioDir = path.join(DESKTOP_DIR, "src", "renderer", "vendor", "drawio");
+  const drawioLicense = normalizeNoticeText(
+    fs.readFileSync(path.join(drawioDir, "LICENSE"), "utf8"),
+  );
+  const drawioVersion =
+    /VERSION:"([\d.]+)"/.exec(
+      fs.readFileSync(path.join(drawioDir, "viewer-static.min.js"), "utf8"),
+    )?.[1] || "vendored";
+  return bundledComponent({
+    name: "drawio viewer (vendored)",
+    version: drawioVersion,
+    license: "Apache-2.0",
+    url: "https://github.com/jgraph/drawio",
+    licenseText:
+      drawioLicense +
+      "\n\nOnly the viewer JavaScript (viewer-static.min.js) is redistributed. " +
+      "Upstream icon sets / stencils / templates carry an additional no-Atlassian-use " +
+      "restriction; none of those assets are redistributed by this product.",
   });
 }
 
@@ -782,30 +1246,7 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
   } catch {
   }
 
-  try {
-    const drawioDir = path.join(DESKTOP_DIR, "src", "renderer", "vendor", "drawio");
-    const drawioLicense = normalizeNoticeText(
-      fs.readFileSync(path.join(drawioDir, "LICENSE"), "utf8"),
-    );
-    const drawioVersion =
-      /VERSION:"([\d.]+)"/.exec(
-        fs.readFileSync(path.join(drawioDir, "viewer-static.min.js"), "utf8"),
-      )?.[1] || "vendored";
-    entries.push(
-      bundledComponent({
-        name: "drawio viewer (vendored)",
-        version: drawioVersion,
-        license: "Apache-2.0",
-        url: "https://github.com/jgraph/drawio",
-        licenseText:
-          drawioLicense +
-          "\n\nOnly the viewer JavaScript (viewer-static.min.js) is redistributed. " +
-          "Upstream icon sets / stencils / templates carry an additional no-Atlassian-use " +
-          "restriction; none of those assets are redistributed by this product.",
-      }),
-    );
-  } catch {
-  }
+  entries.push(drawioViewerNotice());
 
   entries.push(
     bundledComponent({
@@ -940,18 +1381,75 @@ function buildMacEntries() {
   ];
 }
 
-function buildWindowsEntries() {
-  return [
-    bundledComponent({
-      name: "Android SDK Platform-Tools (bundled binaries)",
-      version: readAndroidPlatformToolsVersion(),
+export function buildWindowsEntries(repoRoot = REPO_ROOT) {
+  const dirs = [
+    ...new Set(
+      WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS.map((target) =>
+        resolveAndroidPlatformToolsDir(target, repoRoot),
+      ),
+    ),
+  ];
+  return dirs.map((relativeDir) => {
+    const name =
+      dirs.length === 1
+        ? "Android SDK Platform-Tools (bundled binaries)"
+        : `Android SDK Platform-Tools (${path.posix.basename(relativeDir)} bundled binaries)`;
+    return bundledComponent({
+      name,
+      version: readAndroidPlatformToolsVersion(relativeDir, repoRoot),
       license: "LicenseRef-Android-Platform-Tools-Notice",
       url: "https://developer.android.com/tools/releases/platform-tools",
-      licenseText: readBundledLicense(
-        "apps/android-platform-tools-bin/win32-x64/NOTICE.txt",
+      licenseText: normalizeNoticeText(
+        fs.readFileSync(path.join(repoRoot, relativeDir, "NOTICE.txt"), "utf8"),
       ),
-    }),
-  ];
+    });
+  });
+}
+
+function buildHarmonyArtifact() {
+  const inventory = readJson(path.join(REPO_ROOT, "docs/legal/vendor/harmony-asset-licenses.json"));
+  const source = fs.readFileSync(path.join(MOBILE_DIR, "src/session/richContentAssets.generated.ts"), "utf8").replace(/\r\n/g, "\n");
+  if (createHash("sha256").update(source).digest("hex") !== inventory.assetSha256) {
+    throw new Error("Mobile rich-content assets changed. Refresh and review the Harmony asset license inventory.");
+  }
+  const packages = inventory.packages.map((entry) => {
+    const policy = PACKAGE_POLICIES[entry.name];
+    if (FORBIDDEN_PACKAGE_POLICIES[entry.name] || policy?.category) {
+      throw new Error(`Review distribution terms for bundled ${entry.name}@${entry.version}`);
+    }
+    const override = policy && (!policy.verifiedVersion || entry.version === policy.verifiedVersion);
+    return {
+      ...entry, ecosystem: "npm",
+      license: normalizeLicenseExpression((override && policy.license) || entry.license),
+      licenseText: normalizeNoticeText(entry.licenseText),
+    };
+  });
+  const katex = packages.find((entry) => entry.name === "katex" &&
+    source.includes(`MOBILE_KATEX_VERSION = "${entry.version}"`));
+  if (!katex) throw new Error("Missing KaTeX runtime version in the Harmony distribution");
+  const ofl = readBundledLicense("apps/mobile/assets/fonts/JetBrainsMono-OFL.txt");
+  const licenseStart = ofl.indexOf("SIL OPEN FONT LICENSE Version 1.1");
+  if (licenseStart < 0) throw new Error("Missing SIL Open Font License 1.1 text");
+  return {
+    closure: { packages, excluded: [], missing: [] },
+    manual: [
+      ...buildProviderBrandingEntries(),
+      drawioViewerNotice(),
+      ...inventory.icons.map((icon) => bundledComponent({
+        ...icon, name: `${icon.name} SVG paths`, licenseText: normalizeNoticeText(icon.licenseText),
+      })),
+      bundledComponent({
+        name: "KaTeX WOFF2 fonts", version: katex.version, license: "OFL-1.1",
+        url: katex.url, licenseText: inventory.fontNotices + "\n\n" + ofl.slice(licenseStart),
+      }),
+    ],
+    productName: "Cindy native phone application — HarmonyOS",
+    description: ["原生鸿蒙 HAP 的共享协议、离线公式与图表，以及随包字体、图标的许可声明。"],
+    notes: [
+      "KaTeX、Mermaid、兼容层及 SVG 路径按实际随包素材披露。系统 Kit 由设备提供，DevEco 与 esbuild 用于构建。",
+      "提供商标识用于标明对应服务；图形著作权许可与商标使用条件分别适用。",
+    ],
+  };
 }
 
 function buildMobileEntries(apacheText, platform) {
@@ -1424,6 +1922,8 @@ function assertTrackedBinariesRegistered() {
   const registeredFiles = new Set([
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140.dll",
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140_1.dll",
+    "apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/vcruntime140.dll",
+    "apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/vcruntime140_1.dll",
     "apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf",
     "packages/agent-net-core/prebuilt/core.wasm",
   ]);
@@ -1447,287 +1947,353 @@ function assertTrackedBinariesRegistered() {
   }
 }
 
-assertNativeDeclarations();
-assertProjectPodspecLicenses();
-assertTrackedBinariesRegistered();
-for (const manifest of CARGO_MANIFESTS) {
-  if (!fs.existsSync(path.join(path.dirname(manifest), "Cargo.lock"))) {
+export function assertShippedCargoManifestsRegistered(
+  configs = ARTIFACT_CARGO_CONFIGS,
+  repoRoot = REPO_ROOT,
+) {
+  const missing = [];
+  for (const [artifact, requiredManifests] of Object.entries(
+    REQUIRED_SHIPPED_CARGO_MANIFESTS,
+  )) {
+    const config = configs[artifact];
+    if (
+      !config ||
+      !Array.isArray(config.targets) ||
+      config.targets.length === 0
+    ) {
+      missing.push(`${artifact}: missing target triples`);
+      continue;
+    }
+    const registered = new Set(
+      (config.manifests || []).map((manifest) =>
+        path.relative(repoRoot, manifest).split(path.sep).join("/"),
+      ),
+    );
+    for (const relManifest of requiredManifests) {
+      if (!registered.has(relManifest)) {
+        missing.push(`${artifact}: ${relManifest}`);
+      }
+      if (!fs.existsSync(path.join(repoRoot, ...relManifest.split("/")))) {
+        missing.push(`${artifact}: ${relManifest} (file not found)`);
+      }
+    }
+  }
+  if (missing.length) {
     throw new Error(
-      `${path.relative(REPO_ROOT, manifest)} requires Cargo.lock for deterministic license generation`,
+      `shipped Cargo manifests must be registered for license generation:\n${missing.join("\n")}`,
     );
   }
 }
 
-const projectNpm = collectClosureForSupportedTargets([
-  REPO_ROOT,
-  ...discoverWorkspaceDirs(),
-]);
-const desktopWinNpm = collectClosure([DESKTOP_DIR], {
-  os: "win32",
-  cpu: "x64",
-});
-const desktopMacNpm = mergeClosures(
-  collectClosure([DESKTOP_DIR], { os: "darwin", cpu: "x64" }),
-  collectClosure([DESKTOP_DIR], { os: "darwin", cpu: "arm64" }),
-);
-const desktopLinuxNpm = mergeClosures(
-  collectClosure([DESKTOP_DIR], { os: "linux", cpu: "x64", libc: "glibc" }),
-  collectClosure([DESKTOP_DIR], { os: "linux", cpu: "arm64", libc: "glibc" }),
-);
-const mobileIosNpm = collectClosure([MOBILE_DIR], { os: "ios", cpu: "arm64" });
-const mobileAndroidNpm = collectClosure([MOBILE_DIR], {
-  os: "android",
-  cpu: "arm64",
-});
-const cargoClosure = mergeClosures(
-  ...CARGO_MANIFESTS.map((manifest) => collectCargoClosure(manifest)),
-);
+function generateThirdPartyNotices() {
+  assertNativeDeclarations();
+  assertProjectPodspecLicenses();
+  assertTrackedBinariesRegistered();
+  assertShippedCargoManifestsRegistered();
+  for (const manifest of CARGO_MANIFESTS) {
+    if (!fs.existsSync(path.join(path.dirname(manifest), "Cargo.lock"))) {
+      throw new Error(
+        `${path.relative(REPO_ROOT, manifest)} requires Cargo.lock for deterministic license generation`,
+      );
+    }
+  }
 
-const apacheText =
-  projectNpm.packages.find(
-    (component) =>
-      component.license === "Apache-2.0" &&
-      component.licenseText?.includes("Version 2.0, January 2004"),
-  )?.licenseText ||
-  "Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0";
+  const projectNpm = collectClosureForSupportedTargets([
+    REPO_ROOT,
+    ...discoverWorkspaceDirs(),
+  ]);
+  const desktopWinNpm = mergeClosures(
+    collectClosure([DESKTOP_DIR], { os: "win32", cpu: "x64" }),
+    collectClosure([DESKTOP_DIR], { os: "win32", cpu: "arm64" }),
+  );
+  const desktopMacNpm = mergeClosures(
+    collectClosure([DESKTOP_DIR], { os: "darwin", cpu: "x64" }),
+    collectClosure([DESKTOP_DIR], { os: "darwin", cpu: "arm64" }),
+  );
+  const desktopLinuxNpm = mergeClosures(
+    collectClosure([DESKTOP_DIR], { os: "linux", cpu: "x64", libc: "glibc" }),
+    collectClosure([DESKTOP_DIR], { os: "linux", cpu: "arm64", libc: "glibc" }),
+  );
+  const mobileIosNpm = collectClosure([MOBILE_DIR], { os: "ios", cpu: "arm64" });
+  const mobileAndroidNpm = collectClosure([MOBILE_DIR], {
+    os: "android",
+    cpu: "arm64",
+  });
+  const desktopWinCargo = collectArtifactCargoClosure("desktop-win");
+  const desktopMacCargo = collectArtifactCargoClosure("desktop-macos");
+  const desktopLinuxCargo = collectArtifactCargoClosure("desktop-linux");
+  const mobileIosCargo = collectArtifactCargoClosure("mobile-ios");
+  const mobileAndroidCargo = collectArtifactCargoClosure("mobile-android");
 
-const artifactDefinitions = {
-  "desktop-win": {
-    closure: mergeClosures(desktopWinNpm, cargoClosure),
-    manual: [
-      ...buildDesktopCommonEntries(apacheText, "@img/sharp-win32-x64"),
-      ...buildWindowsEntries(),
-    ],
-    productName: "Cindy desktop application — Windows x64",
-    description: ["Windows x64 桌面安装包的第三方开源组件声明。"],
-    notes: [
-      "包含 Rust/Tauri updater、Windows 功能键监听器的运行时 crate 闭包和随包 Android Platform-Tools。",
-    ],
-  },
-  "desktop-macos": {
-    closure: desktopMacNpm,
-    manual: [
-      ...buildDesktopCommonEntries(apacheText, [
-        "@img/sharp-libvips-darwin-x64",
-        "@img/sharp-libvips-darwin-arm64",
+  const apacheText =
+    projectNpm.packages.find(
+      (component) =>
+        component.license === "Apache-2.0" &&
+        component.licenseText?.includes("Version 2.0, January 2004"),
+    )?.licenseText ||
+    "Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0";
+
+  const artifactDefinitions = {
+    "mobile-harmony": buildHarmonyArtifact(),
+    "desktop-win": {
+      closure: mergeClosures(desktopWinNpm, desktopWinCargo),
+      manual: [
+        ...buildDesktopCommonEntries(apacheText, [
+          "@img/sharp-win32-x64",
+          "@img/sharp-win32-arm64",
+        ]),
+        ...buildWindowsEntries(),
+      ],
+      productName: "Cindy desktop application — Windows x64/arm64",
+      description: ["Windows x64 与 arm64 桌面安装包的第三方开源组件声明。"],
+      notes: [
+        "合并 x64 与 arm64 原生可选包及对应 Windows Cargo 目标闭包;包含 Rust/Tauri updater、Windows 原生辅助程序、远程桌面媒体与启动器、Agent-Net 原生模块的运行时 crate 闭包和随包 Android Platform-Tools(win32-arm64 复用 win32-x64 官方包)。",
+      ],
+    },
+    "desktop-macos": {
+      closure: mergeClosures(desktopMacNpm, desktopMacCargo),
+      manual: [
+        ...buildDesktopCommonEntries(apacheText, [
+          "@img/sharp-libvips-darwin-x64",
+          "@img/sharp-libvips-darwin-arm64",
+        ]),
+        ...buildMacEntries(),
+      ],
+      productName: "Cindy desktop application — macOS x64/arm64",
+      description: [
+        "macOS Intel 与 Apple Silicon 桌面安装包的第三方开源组件声明。",
+      ],
+      notes: [
+        "合并 x64 与 arm64 原生可选包及对应 macOS Cargo 目标闭包(远程桌面媒体服务与 Agent-Net 原生模块);不包含运行时按需下载的 Android Platform-Tools。",
+      ],
+    },
+    "desktop-linux": {
+      closure: mergeClosures(desktopLinuxNpm, desktopLinuxCargo),
+      manual: buildDesktopCommonEntries(apacheText, [
+        "@img/sharp-libvips-linux-x64",
+        "@img/sharp-libvips-linux-arm64",
       ]),
-      ...buildMacEntries(),
-    ],
-    productName: "Cindy desktop application — macOS x64/arm64",
-    description: [
-      "macOS Intel 与 Apple Silicon 桌面安装包的第三方开源组件声明。",
-    ],
-    notes: [
-      "合并 x64 与 arm64 原生可选包;不包含运行时按需下载的 Android Platform-Tools。",
-    ],
-  },
-  "desktop-linux": {
-    closure: desktopLinuxNpm,
-    manual: buildDesktopCommonEntries(apacheText, [
-      "@img/sharp-libvips-linux-x64",
-      "@img/sharp-libvips-linux-arm64",
+      productName: "Cindy desktop application — Linux x64/arm64 glibc",
+      description: ["Linux x64 与 arm64 glibc 桌面安装包的第三方开源组件声明。"],
+      notes: [
+        "合并 x64 与 arm64 原生可选包及对应 Linux glibc Cargo 目标闭包(远程桌面媒体服务与 Agent-Net 原生模块);不包含运行时按需下载的 Android Platform-Tools。",
+      ],
+    },
+    "mobile-ios": {
+      closure: mergeClosures(mobileIosNpm, mobileIosCargo),
+      manual: buildMobileEntries(apacheText, "ios"),
+      productName: "Cindy mobile application — iOS",
+      description: ["iOS JS 生产依赖、随包 Rust 原生组件闭包及仓库显式声明的原生 SDK/字体组件。"],
+      notes: [
+        "包含随包静态链接的 Agent-Net Rust 原生组件(aarch64-apple-ios)Cargo 依赖闭包。",
+        "Expo managed 工程的完整 Pod 闭包在构建时生成;本文件不声称替代具体构建产物的 Podfile.lock 审计。",
+        "不含只在开发机构建期使用、不随 app 分发的平台可选原生包(其 JS 包自身仍已声明)。",
+      ],
+    },
+    "mobile-android": {
+      closure: mergeClosures(mobileAndroidNpm, mobileAndroidCargo),
+      manual: buildMobileEntries(apacheText, "android"),
+      productName: "Cindy mobile application — Android",
+      description: ["Android JS 生产依赖、随包 Rust 原生组件闭包及仓库显式声明的原生 SDK/字体组件。"],
+      notes: [
+        "包含随包链接的 Agent-Net Rust 原生组件(arm64-v8a/armeabi-v7a/x86/x86_64)Cargo 依赖闭包。",
+        "Expo managed 工程的完整 Gradle 闭包在构建时生成;本文件不声称替代具体 APK/AAB 的依赖报告。",
+        "不含只在开发机构建期使用、不随 app 分发的平台可选原生包(其 JS 包自身仍已声明)。",
+      ],
+    },
+  };
+
+  for (const [name, artifact] of Object.entries(artifactDefinitions)) {
+    auditArtifact(name, artifact.closure, artifact.manual);
+  }
+
+  const projectClosure = mergeClosures(
+    projectNpm,
+    ...Object.values(artifactDefinitions).map((artifact) => artifact.closure),
+  );
+  const projectManual = mergeComponents(
+    ...Object.values(artifactDefinitions).map((artifact) => artifact.manual),
+  );
+  auditArtifact("project-aggregate", projectClosure, projectManual);
+
+  const windowsUpdaterRuntime = readWindowsUpdaterRuntimeManifest();
+  const restrictedManualEntries = [
+    {
+      ecosystem: "bundled",
+      name: "Microsoft Visual C++ Runtime (Windows updater app-local DLLs)",
+      version: windowsUpdaterRuntime.version,
+      license: "LicenseRef-Microsoft-Visual-Studio-Distributable-Code",
+      category: "proprietary",
+      url: "https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution",
+      note: formatWindowsUpdaterRuntimeNote(windowsUpdaterRuntime),
+      artifacts: ["desktop-win"],
+    },
+    {
+      ecosystem: "bundled",
+      name: "Claude Code CLI",
+      version: readToolVersion("claude"),
+      license: "LicenseRef-Anthropic-Commercial-Terms",
+      category: "proprietary",
+      url: "https://www.anthropic.com/legal/commercial-terms",
+      artifacts: ["desktop-win", "desktop-macos", "desktop-linux"],
+    },
+    {
+      ecosystem: "bundled",
+      name: "SenseVoice-Small int8 by FunAudioLLM (runtime-downloaded model)",
+      version: "sha256:c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+      license: "LicenseRef-FunASR-Model-License-1.1",
+      category: "restricted-review-required",
+      url: "https://github.com/FunAudioLLM/SenseVoice",
+      note: "离线语音识别模型，不随安装包分发，用户开启后从 Cindy CDN 下载。FunASR 模型许可 v1.1 要求保留模型名并注明来源（设置页与帮助文档已注明）；其第 3 条「仅供参考和学习」是否限制商用尚待许可方确认（https://github.com/QwenAudio/SenseVoice/issues/334）。",
+      licenseText: readBundledLicense("apps/desktop/src/main/voice-input/local-asr/FUNASR-MODEL-LICENSE.txt"),
+      artifacts: ["desktop-win", "desktop-macos", "desktop-linux"],
+    },
+    {
+      ecosystem: "bundled",
+      name: "WeChat OpenSDK for iOS",
+      version: "2.0.5",
+      license: "NOASSERTION",
+      category: "restricted-review-required",
+      url: "https://developers.weixin.qq.com/doc/oplatform/Mobile_App/Access_Guide/iOS.html",
+      note: "上游 CocoaPod 声明为 Copyright 且未提供标准开源许可证；按 docs/legal/wechat-open-sdk-compliance.md 完成条款、隐私披露和用户同意复核。官方合规指南：https://developers.weixin.qq.com/doc/oplatform/Mobile_App/agreement/sdk.html",
+      artifacts: ["mobile-ios"],
+    },
+    {
+      ecosystem: "bundled",
+      name: "WeChat OpenSDK for Android",
+      version: "6.8.38",
+      license: "NOASSERTION",
+      category: "restricted-review-required",
+      url: "https://developers.weixin.qq.com/doc/oplatform/Mobile_App/Access_Guide/Android.html",
+      note: "上游 Maven SDK 未提供标准开源许可证；按 docs/legal/wechat-open-sdk-compliance.md 完成条款、隐私披露和用户同意复核。官方合规指南：https://developers.weixin.qq.com/doc/oplatform/Mobile_App/agreement/sdk.html",
+      artifacts: ["mobile-android"],
+    },
+  ];
+
+  function restrictedForArtifact(name, artifact) {
+    return mergeComponents(
+      artifact.closure.excluded,
+      restrictedManualEntries.filter((component) =>
+        component.artifacts.includes(name),
+      ),
+    );
+  }
+
+  const restrictedByArtifact = Object.fromEntries(
+    Object.entries(artifactDefinitions).map(([name, artifact]) => [
+      name,
+      restrictedForArtifact(name, artifact),
     ]),
-    productName: "Cindy desktop application — Linux x64/arm64 glibc",
-    description: ["Linux x64 与 arm64 glibc 桌面安装包的第三方开源组件声明。"],
-    notes: [
-      "合并 x64 与 arm64 原生可选包;不包含运行时按需下载的 Android Platform-Tools。",
-    ],
-  },
-  "mobile-ios": {
-    closure: mobileIosNpm,
-    manual: buildMobileEntries(apacheText, "ios"),
-    productName: "Cindy mobile application — iOS",
-    description: ["iOS JS 生产依赖及仓库显式声明的原生 SDK/字体组件。"],
-    notes: [
-      "Expo managed 工程的完整 Pod 闭包在构建时生成;本文件不声称替代具体构建产物的 Podfile.lock 审计。",
-      "不含只在开发机构建期使用、不随 app 分发的平台可选原生包(其 JS 包自身仍已声明)。",
-    ],
-  },
-  "mobile-android": {
-    closure: mobileAndroidNpm,
-    manual: buildMobileEntries(apacheText, "android"),
-    productName: "Cindy mobile application — Android",
-    description: ["Android JS 生产依赖及仓库显式声明的原生 SDK/字体组件。"],
-    notes: [
-      "Expo managed 工程的完整 Gradle 闭包在构建时生成;本文件不声称替代具体 APK/AAB 的依赖报告。",
-      "不含只在开发机构建期使用、不随 app 分发的平台可选原生包(其 JS 包自身仍已声明)。",
-    ],
-  },
-};
-
-for (const [name, artifact] of Object.entries(artifactDefinitions)) {
-  auditArtifact(name, artifact.closure, artifact.manual);
-}
-
-const projectClosure = mergeClosures(
-  projectNpm,
-  cargoClosure,
-  ...Object.values(artifactDefinitions).map((artifact) => artifact.closure),
-);
-const projectManual = mergeComponents(
-  ...Object.values(artifactDefinitions).map((artifact) => artifact.manual),
-);
-auditArtifact("project-aggregate", projectClosure, projectManual);
-
-const restrictedManualEntries = [
-  {
-    ecosystem: "bundled",
-    name: "Microsoft Visual C++ Runtime (Windows updater app-local DLLs)",
-    version: readWindowsUpdaterRuntimeVersion(),
-    license: "LicenseRef-Microsoft-Visual-Studio-Distributable-Code",
-    category: "proprietary",
-    url: "https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution",
-    note: "Bundled only with the Windows x64 updater; not covered by Cindy's Apache-2.0 license. Exact Microsoft source, hashes, sizes and signer identities are recorded in apps/desktop/resources/cindy-updater-runtime/manifest.json.",
-    artifacts: ["desktop-win"],
-  },
-  {
-    ecosystem: "bundled",
-    name: "Claude Code CLI",
-    version: readToolVersion("claude"),
-    license: "LicenseRef-Anthropic-Commercial-Terms",
-    category: "proprietary",
-    url: "https://www.anthropic.com/legal/commercial-terms",
-    artifacts: ["desktop-win", "desktop-macos", "desktop-linux"],
-  },
-  {
-    ecosystem: "bundled",
-    name: "SenseVoice-Small int8 by FunAudioLLM (runtime-downloaded model)",
-    version: "sha256:c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
-    license: "LicenseRef-FunASR-Model-License-1.1",
-    category: "restricted-review-required",
-    url: "https://github.com/FunAudioLLM/SenseVoice",
-    note: "离线语音识别模型，不随安装包分发，用户开启后从 Cindy CDN 下载。FunASR 模型许可 v1.1 要求保留模型名并注明来源（设置页与帮助文档已注明）；其第 3 条「仅供参考和学习」是否限制商用尚待许可方确认（https://github.com/QwenAudio/SenseVoice/issues/334）。",
-    licenseText: readBundledLicense("apps/desktop/src/main/voice-input/local-asr/FUNASR-MODEL-LICENSE.txt"),
-    artifacts: ["desktop-win", "desktop-macos", "desktop-linux"],
-  },
-  {
-    ecosystem: "bundled",
-    name: "WeChat OpenSDK for iOS",
-    version: "2.0.5",
-    license: "NOASSERTION",
-    category: "restricted-review-required",
-    url: "https://developers.weixin.qq.com/doc/oplatform/Mobile_App/Access_Guide/iOS.html",
-    note: "上游 CocoaPod 声明为 Copyright 且未提供标准开源许可证；按 docs/legal/wechat-open-sdk-compliance.md 完成条款、隐私披露和用户同意复核。官方合规指南：https://developers.weixin.qq.com/doc/oplatform/Mobile_App/agreement/sdk.html",
-    artifacts: ["mobile-ios"],
-  },
-  {
-    ecosystem: "bundled",
-    name: "WeChat OpenSDK for Android",
-    version: "6.8.38",
-    license: "NOASSERTION",
-    category: "restricted-review-required",
-    url: "https://developers.weixin.qq.com/doc/oplatform/Mobile_App/Access_Guide/Android.html",
-    note: "上游 Maven SDK 未提供标准开源许可证；按 docs/legal/wechat-open-sdk-compliance.md 完成条款、隐私披露和用户同意复核。官方合规指南：https://developers.weixin.qq.com/doc/oplatform/Mobile_App/agreement/sdk.html",
-    artifacts: ["mobile-android"],
-  },
-];
-
-function restrictedForArtifact(name, artifact) {
-  return mergeComponents(
-    artifact.closure.excluded,
-    restrictedManualEntries.filter((component) =>
-      component.artifacts.includes(name),
-    ),
   );
-}
-
-const restrictedByArtifact = Object.fromEntries(
-  Object.entries(artifactDefinitions).map(([name, artifact]) => [
-    name,
-    restrictedForArtifact(name, artifact),
-  ]),
-);
-const restricted = mergeComponents(
-  projectClosure.excluded,
-  ...Object.values(restrictedByArtifact),
-);
-
-fs.mkdirSync(SBOM_DIR, { recursive: true });
-const outputs = [];
-for (const [name, artifact] of Object.entries(artifactDefinitions)) {
-  outputs.push([
-    path.join(NOTICES_DIR, `${name}.txt`),
-    buildOutput({
-      packages: artifact.closure.packages,
-      manualEntries: artifact.manual,
-      productName: artifact.productName,
-      description: artifact.description,
-      coverageNotes: artifact.notes,
-    }),
-  ]);
-  const sbomComponents = mergeComponents(
-    artifact.closure.packages,
-    artifact.manual,
+  const restricted = mergeComponents(
+    projectClosure.excluded,
+    ...Object.values(restrictedByArtifact),
   );
-  outputs.push([
-    path.join(SBOM_DIR, `${name}.spdx.json`),
-    `${JSON.stringify(buildSpdxDocument(name, sbomComponents), null, 2)}\n`,
-  ]);
-  outputs.push([
-    path.join(NOTICES_DIR, `${name}-restricted.txt`),
-    buildRestrictedOutput(restrictedByArtifact[name], artifact.productName),
-  ]);
-}
 
-const desktopCombined = mergeClosures(
-  artifactDefinitions["desktop-win"].closure,
-  artifactDefinitions["desktop-macos"].closure,
-  artifactDefinitions["desktop-linux"].closure,
-);
-const desktopManual = mergeComponents(
-  artifactDefinitions["desktop-win"].manual,
-  artifactDefinitions["desktop-macos"].manual,
-  artifactDefinitions["desktop-linux"].manual,
-);
-const desktopRestricted = mergeComponents(
-  restrictedByArtifact["desktop-win"],
-  restrictedByArtifact["desktop-macos"],
-  restrictedByArtifact["desktop-linux"],
-);
-outputs.push(
-  [
-    path.join(NOTICES_DIR, "THIRD-PARTY-NOTICES.txt"),
-    buildOutput({
-      packages: projectClosure.packages,
-      manualEntries: projectManual,
-      productName: "Cindy project aggregate",
-      description: ["全工程各已定义分发产物的第三方开源组件聚合声明。"],
-      coverageNotes: [
-        "各产物精确范围见 docs/legal/notices/*.txt;受限组件见独立清单。",
-      ],
-    }),
-  ],
-  [
-    path.join(DESKTOP_DIR, "resources", "THIRD-PARTY-NOTICES.txt"),
-    buildOutput({
-      packages: desktopCombined.packages,
-      manualEntries: desktopManual,
-      productName: "Cindy desktop application — all supported platforms",
-      description: ["Windows、macOS 与 Linux 桌面产物的保守合并声明。"],
-      coverageNotes: [
-        "发布包可按 docs/legal/notices/desktop-<platform>.txt 使用平台精确版本。",
-      ],
-    }),
-  ],
-  [
-    path.join(NOTICES_DIR, "THIRD-PARTY-RESTRICTED.txt"),
-    buildRestrictedOutput(restricted),
-  ],
-  [
-    path.join(DESKTOP_DIR, "resources", "THIRD-PARTY-RESTRICTED.txt"),
-    buildRestrictedOutput(
-      desktopRestricted,
-      "Cindy desktop application — all supported platforms",
-    ),
-  ],
-);
+  fs.mkdirSync(SBOM_DIR, { recursive: true });
+  const outputs = [];
+  for (const [name, artifact] of Object.entries(artifactDefinitions)) {
+    outputs.push([
+      path.join(NOTICES_DIR, `${name}.txt`),
+      buildOutput({
+        packages: artifact.closure.packages,
+        manualEntries: artifact.manual,
+        productName: artifact.productName,
+        description: artifact.description,
+        coverageNotes: artifact.notes,
+      }),
+    ]);
+    const sbomComponents = mergeComponents(
+      artifact.closure.packages,
+      artifact.manual,
+    );
+    outputs.push([
+      path.join(SBOM_DIR, `${name}.spdx.json`),
+      `${JSON.stringify(buildSpdxDocument(name, sbomComponents), null, 2)}\n`,
+    ]);
+    outputs.push([
+      path.join(NOTICES_DIR, `${name}-restricted.txt`),
+      buildRestrictedOutput(restrictedByArtifact[name], artifact.productName),
+    ]);
+  }
 
-for (const [target, output] of outputs) {
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, output, "utf8");
-  console.log(
-    `written: ${path.relative(REPO_ROOT, target)} (${(output.length / 1024).toFixed(0)} KB)`,
+  const desktopCombined = mergeClosures(
+    artifactDefinitions["desktop-win"].closure,
+    artifactDefinitions["desktop-macos"].closure,
+    artifactDefinitions["desktop-linux"].closure,
   );
+  const desktopManual = mergeComponents(
+    artifactDefinitions["desktop-win"].manual,
+    artifactDefinitions["desktop-macos"].manual,
+    artifactDefinitions["desktop-linux"].manual,
+  );
+  const desktopRestricted = mergeComponents(
+    restrictedByArtifact["desktop-win"],
+    restrictedByArtifact["desktop-macos"],
+    restrictedByArtifact["desktop-linux"],
+  );
+  outputs.push(
+    [
+      path.join(NOTICES_DIR, "THIRD-PARTY-NOTICES.txt"),
+      buildOutput({
+        packages: projectClosure.packages,
+        manualEntries: projectManual,
+        productName: "Cindy project aggregate",
+        description: ["全工程各已定义分发产物的第三方开源组件聚合声明。"],
+        coverageNotes: [
+          "各产物精确范围见 docs/legal/notices/*.txt;受限组件见独立清单。",
+        ],
+      }),
+    ],
+    [
+      path.join(DESKTOP_DIR, "resources", "THIRD-PARTY-NOTICES.txt"),
+      buildOutput({
+        packages: desktopCombined.packages,
+        manualEntries: desktopManual,
+        productName: "Cindy desktop application — all supported platforms",
+        description: ["Windows、macOS 与 Linux 桌面产物的保守合并声明。"],
+        coverageNotes: [
+          "发布包可按 docs/legal/notices/desktop-<platform>.txt 使用平台精确版本。",
+        ],
+      }),
+    ],
+    [
+      path.join(NOTICES_DIR, "THIRD-PARTY-RESTRICTED.txt"),
+      buildRestrictedOutput(restricted),
+    ],
+    [
+      path.join(DESKTOP_DIR, "resources", "THIRD-PARTY-RESTRICTED.txt"),
+      buildRestrictedOutput(
+        desktopRestricted,
+        "Cindy desktop application — all supported platforms",
+      ),
+    ],
+  );
+
+  for (const [target, output] of outputs) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, output, "utf8");
+    console.log(
+      `written: ${path.relative(REPO_ROOT, target)} (${(output.length / 1024).toFixed(0)} KB)`,
+    );
+  }
+
+  console.log(`restricted/proprietary components: ${restricted.length}`);
 }
 
-console.log(`restricted/proprietary components: ${restricted.length}`);
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    const entry = fs.realpathSync(path.resolve(process.argv[1]));
+    const self = fs.realpathSync(fileURLToPath(import.meta.url));
+    return process.platform === "win32"
+      ? entry.toLowerCase() === self.toLowerCase()
+      : entry === self;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  generateThirdPartyNotices();
+}

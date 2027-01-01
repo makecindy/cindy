@@ -36,6 +36,7 @@ export interface AuthorizedKeyLine {
 export interface AuthorizedKeysSnapshot {
   target: AuthorizedKeysTarget;
   profileKey: string;
+  replaced: readonly string[];
   content: string | null;
   unmanaged: boolean;
   importable: Array<{ publicKey: string; comment: string | null }>;
@@ -101,8 +102,13 @@ async function readExact(filePath: string): Promise<string | null> {
   }
 }
 
-export async function readAuthorizedKeys(target: AuthorizedKeysTarget, profileKey: string): Promise<AuthorizedKeysSnapshot> {
-  if (!PROFILE_KEY.test(profileKey)) throw new Error('invalid SSH access profile key');
+export async function readAuthorizedKeys(
+  target: AuthorizedKeysTarget,
+  profileKey: string,
+  retiredProfileKeys: readonly string[] = [],
+): Promise<AuthorizedKeysSnapshot> {
+  const replaced = [profileKey, ...retiredProfileKeys];
+  if (!replaced.every((key) => PROFILE_KEY.test(key))) throw new Error('invalid SSH access profile key');
   const content = await readExact(target.filePath);
   const lines = content === null ? [] : segments(content);
   const unmanaged = target.kind === 'cloud-guest' && content !== null && content.length > 0
@@ -117,13 +123,13 @@ export async function readAuthorizedKeys(target: AuthorizedKeysTarget, profileKe
       if (key) importable.push(key);
       else unimportable += 1;
     }
-    return { target, profileKey, content, unmanaged, importable, unimportable, current: [] };
+    return { target, profileKey, replaced, content, unmanaged, importable, unimportable, current: [] };
   }
-  const own = blocks(lines).find((block) => block.profileKey === profileKey);
-  const current = own ? lines.slice(own.from + 1, own.to)
+  const current = blocks(lines).filter((block) => replaced.includes(block.profileKey))
+    .flatMap((block) => lines.slice(block.from + 1, block.to))
     .map((segment) => parseSshEd25519PublicKey(text(segment))?.publicKey)
-    .filter((key): key is string => !!key) : [];
-  return { target, profileKey, content, unmanaged, importable, unimportable, current };
+    .filter((key): key is string => !!key);
+  return { target, profileKey, replaced, content, unmanaged, importable, unimportable, current };
 }
 
 function renderBlock(profileKey: string, lines: readonly AuthorizedKeyLine[]): string {
@@ -140,7 +146,7 @@ export function renderAuthorizedKeys(
     if (!parseSshEd25519PublicKey(line.publicKey) || !/^cindy-(?:device|manual):[A-Za-z0-9._:@-]{1,128}$/.test(line.comment))
       throw new Error('invalid derived authorized key line');
   }
-  const { profileKey } = snapshot;
+  const { profileKey, replaced } = snapshot;
   const block = renderBlock(profileKey, lines);
   let next: string;
   if (snapshot.target.kind === 'cloud-guest') {
@@ -149,7 +155,11 @@ export function renderAuthorizedKeys(
     const kept: string[] = [];
     let placed = false;
     for (const item of blocks(existing)) {
-      if (item.profileKey === profileKey) { kept.push(block); placed = true; continue; }
+      if (replaced.includes(item.profileKey)) {
+        if (!placed) kept.push(block);
+        placed = true;
+        continue;
+      }
       const verbatim = existing.slice(item.from, item.to + 1).join('');
       kept.push(verbatim.endsWith('\n') ? verbatim : `${verbatim}\n`);
     }
@@ -157,9 +167,12 @@ export function renderAuthorizedKeys(
     next = `${CLOUD_GUEST_FILE_MARKER}\n${kept.join('')}`;
   } else {
     const existing = snapshot.content === null ? [] : segments(snapshot.content);
-    const own = blocks(existing).find((item) => item.profileKey === profileKey);
-    if (own) {
-      next = existing.slice(0, own.from).join('') + block + existing.slice(own.to + 1).join('');
+    const old = blocks(existing).filter((item) => replaced.includes(item.profileKey));
+    if (old.length) {
+      next = existing.map((segment, index) => {
+        if (index === old[0]!.from) return block;
+        return old.some((item) => index >= item.from && index <= item.to) ? '' : segment;
+      }).join('');
     } else {
       if (!block) return null;
       next = block + (snapshot.content ?? '');
@@ -168,18 +181,22 @@ export function renderAuthorizedKeys(
   return next === snapshot.content ? null : next;
 }
 
-export async function writeAuthorizedKeys(snapshot: AuthorizedKeysSnapshot, next: string): Promise<void> {
+export async function writeAuthorizedKeys(snapshot: AuthorizedKeysSnapshot, next: string, assertCurrent?: () => void): Promise<void> {
   const { target } = snapshot;
+  assertCurrent?.();
   await fs.mkdir(target.sshDir, { recursive: true, mode: 0o700 });
-  await withCrossProcessLock(`${target.filePath}.cindy.lock`, { label: 'ssh-authorized-keys', waitMs: 12_000 }, async (lock) => {
+  await withCrossProcessLock(`${target.filePath}.cindy.lock`, { label: 'ssh-authorized-keys', waitMs: 12_000, beforeAttempt: assertCurrent }, async (lock) => {
     if (!lock.held) throw new AuthorizedKeysError('CONFLICT', 'authorized keys file is busy in another process');
     const temp = path.join(target.sshDir, `.${path.basename(target.filePath)}.cindy-${process.pid}-${randomBytes(6).toString('hex')}`);
     try {
+      assertCurrent?.();
       await fs.writeFile(temp, Buffer.from(next, 'latin1'), { flag: 'wx', mode: 0o600 });
+      assertCurrent?.();
       await fs.chmod(temp, 0o600);
       if (await readExact(target.filePath) !== snapshot.content) {
         throw new AuthorizedKeysError('CONFLICT', 'authorized keys file changed while Cindy was updating it');
       }
+      assertCurrent?.();
       await fs.rename(temp, target.filePath);
     } catch (error) {
       await fs.unlink(temp).catch(() => undefined);
@@ -188,7 +205,7 @@ export async function writeAuthorizedKeys(snapshot: AuthorizedKeysSnapshot, next
   });
 }
 
-export async function removeHeldCloudGuestFile(homeDir: string): Promise<boolean> {
+export async function removeHeldCloudGuestFile(homeDir: string, assertCurrent?: () => void): Promise<boolean> {
   const held = authorizedKeysTarget(homeDir, 'cloud-guest').filePath + CLOUD_GUEST_HELD_SUFFIX;
   let content: string | null;
   try {
@@ -198,6 +215,7 @@ export async function removeHeldCloudGuestFile(homeDir: string): Promise<boolean
     throw error;
   }
   if (content === null || text(segments(content)[0] ?? '') !== CLOUD_GUEST_FILE_MARKER) return false;
+  assertCurrent?.();
   await fs.unlink(held);
   return true;
 }

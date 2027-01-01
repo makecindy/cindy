@@ -3,8 +3,9 @@ import type {
   MentionedResource,
   SerializedAttachedFile,
 } from '@/lib/fileTypes';
-import type { FileRef, ImageRef } from '@/lib/imageRef';
-import { getAgentInputAttachmentBlockType } from '../../shared/agentInputQueue';
+import type { FileRef, ImageRef, PersistedImageRef } from '@/lib/imageRef';
+import { persistAnnotationMarks } from '@cindy/maker-shared/image-annotation-marks';
+import { getAgentInputAttachmentBlockType, LOCAL_IMAGE_EXTENSIONS } from '../../shared/agentInputQueue';
 
 export type InlineImageAttachment = {
   base64: string;
@@ -41,7 +42,7 @@ export interface UserMessageAttachmentPayload {
   serializedFiles?: SerializedAttachedFile[];
   imageAttachments?: RenderImageAttachment[];
   fileAttachments?: FileRef[];
-  persistImageRefs: ImageRef[];
+  persistImageRefs: PersistedImageRef[];
   persistFileRefs: FileRef[];
 }
 
@@ -78,6 +79,28 @@ export function isRemoteMaterializationValid(
   return true;
 }
 
+function fallsBackToLocalImagePath(file: SerializedAttachedFile): boolean {
+  return getAgentInputAttachmentBlockType(file.category, file.ext) === 'image' &&
+    !/^(?:xdt-image|cindy-media):\/\//.test(file.url ?? '') &&
+    LOCAL_IMAGE_EXTENSIONS.has(/\.[^./\\]+$/.exec(file.path)?.[0].toLowerCase() ?? '');
+}
+
+export function countPathsFromOtherDevice(
+  sent: readonly SerializedAttachedFile[] | undefined,
+  sources: readonly AttachedFile[] | undefined,
+  target: 'device' | 'local' | 'ssh',
+): number {
+  if (!sent || !sources || target === 'ssh') return 0;
+  return sent.filter((file, index) => {
+    const source = sources[index];
+    return Boolean(source?.remoteTargetDeviceId && file.path) &&
+      file.path === source?.remoteStagedPath &&
+      !file.remoteMaterializedOnTarget &&
+      !readLegacyInlineFields(file).base64 &&
+      (!file.url || (target === 'local' && fallsBackToLocalImagePath(file)));
+  }).length;
+}
+
 function remoteInlineImageKey(file: AttachedFile, targetRemoteDeviceId?: string | null): string | undefined {
   if (targetRemoteDeviceId && file.category === 'image' && !file.url && file.base64) {
     return `clipboard://${file.id}`;
@@ -88,14 +111,16 @@ function remoteInlineImageKey(file: AttachedFile, targetRemoteDeviceId?: string 
 export function serializeAttachedFiles(
   files?: readonly AttachedFile[],
   targetRemoteDeviceId?: string | null,
+  imageTargetRemoteDeviceId = targetRemoteDeviceId,
 ): SerializedAttachedFile[] | undefined {
   return files?.map((file) => {
     const legacy = readLegacyInlineFields(file);
-    const materializedOnTarget = isRemoteMaterializationValid(file, targetRemoteDeviceId);
+    const deviceId = file.category === 'image' ? imageTargetRemoteDeviceId : targetRemoteDeviceId;
+    const materializedOnTarget = isRemoteMaterializationValid(file, deviceId);
     const effectiveUrl = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
     const effectivePath = materializedOnTarget
       ? (file.remoteStagedPath ?? file.remoteMediaUrl ?? file.path)
-      : remoteInlineImageKey(file, targetRemoteDeviceId) ?? file.path;
+      : remoteInlineImageKey(file, deviceId) ?? file.path;
     return {
       id: file.id,
       name: file.name,
@@ -107,10 +132,13 @@ export function serializeAttachedFiles(
       originalName: file.originalName ?? file.name,
       ...(effectiveUrl ? { url: effectiveUrl } : {}),
       ...(materializedOnTarget ? { remoteMaterializedOnTarget: true } : {}),
+      ...(file.cacheUrlShared && effectiveUrl === file.url ? { cacheUrlShared: true } : {}),
+      ...(file.stagedPathShared && effectivePath === file.path ? { stagedPathShared: true } : {}),
       ...(file.annotated || file.baseAnnotated ? { annotated: true } : {}),
       ...(file.annotated && file.annotationRegions?.length
         ? { annotationRegions: file.annotationRegions }
         : {}),
+      ...(file.annotated && file.annotationCrop ? { annotationCrop: file.annotationCrop } : {}),
       ...(legacy.base64 && !materializedOnTarget ? { base64: legacy.base64 } : {}),
       ...(legacy.textContent !== undefined ? { textContent: legacy.textContent } : {}),
       ...(legacy.truncated !== undefined ? { truncated: legacy.truncated } : {}),
@@ -146,8 +174,9 @@ function buildImageAttachment(file: AttachedFile): RenderImageAttachment | null 
 export function buildUserMessageAttachmentPayload(
   files?: readonly AttachedFile[],
   targetRemoteDeviceId?: string | null,
+  imageTargetRemoteDeviceId = targetRemoteDeviceId,
 ): UserMessageAttachmentPayload {
-  const serializedFiles = serializeAttachedFiles(files, targetRemoteDeviceId)?.map((file) => (
+  const serializedFiles = serializeAttachedFiles(files, targetRemoteDeviceId, imageTargetRemoteDeviceId)?.map((file) => (
     getAgentInputAttachmentBlockType(file.category, file.ext) === 'image'
       ? { ...file, pathOrigin: 'desktop-host' as const }
       : file
@@ -158,11 +187,11 @@ export function buildUserMessageAttachmentPayload(
   const fileAttachments = files
     ?.filter((file) => file.category !== 'image')
     .map((file) => ({ name: file.name, path: file.path }));
-  const persistImageRefs = (files ?? []).flatMap((file): ImageRef[] => {
+  const persistImageRefs = (files ?? []).flatMap((file): PersistedImageRef[] => {
     if (file.category !== 'image') return [];
-    const url = isRemoteMaterializationValid(file, targetRemoteDeviceId)
+    const url = isRemoteMaterializationValid(file, imageTargetRemoteDeviceId)
       ? (file.remoteMediaUrl ?? file.url)
-      : file.url || remoteInlineImageKey(file, targetRemoteDeviceId);
+      : file.url || remoteInlineImageKey(file, imageTargetRemoteDeviceId);
     if (!url) return [];
     return [{
       url,
@@ -171,7 +200,7 @@ export function buildUserMessageAttachmentPayload(
       ...(file.annotated && file.annotationSourceUrl && file.annotationStrokes?.length
         ? {
             annotationSourceUrl: file.annotationSourceUrl,
-            annotationStrokes: file.annotationStrokes,
+            ...persistAnnotationMarks(file.annotationStrokes),
           }
         : {}),
     }];

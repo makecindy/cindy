@@ -1,13 +1,18 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
+import { archiveRequestSchema, executeArchiveRequest } from '../commands/remoteTaskCommandsCore.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
-import { z } from 'zod';
 import { activeDataOwnerId, ownerGeneration } from '../ownerContext.js';
 import { onAppSessionInvalidated } from '../appSessionState.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
 } from '../security/trustedAppRenderer.js';
-import { getKnownControllerIds } from '../device-link/subscriptions.js';
+import {
+  getRemoteArchiveProtection,
+  onRemoteArchiveProtectionRelaxed,
+} from '../device-link/subscriptions.js';
+import { getDesktopProtectedComposerDraftSessionKeysSync } from '../maker-ipc/composerDraftSync.js';
 import { isResourceUsageWebContentsId } from '../resource-usage-window/registry.js';
 import { isRemoteDesktopViewer } from '../remote-desktop-viewer/registry.js';
 import { isDeviceTerminalWindow } from '../device-terminal-window/registry.js';
@@ -20,6 +25,7 @@ import {
   TASK_ARCHIVE_NOTICE,
   type TaskArchiveProtection,
 } from '../../shared/taskManagement.js';
+import { mergeRemoteArchiveProtection } from './remoteProtectionCore.js';
 import {
   configureTaskArchivePlatform,
   refreshTaskArchiveReadiness,
@@ -29,30 +35,10 @@ import {
 } from './service.js';
 import { taskManagementScope, taskManagementStore } from './store.js';
 
-const ids = z.array(z.string().min(1).max(512)).max(20_000);
 const log = createLogger('task-management');
-const days = z.number().int().min(1).max(365);
-const owner = z.strictObject({
-  ownerId: z.string().min(1).max(512),
-  ownerGeneration: z.number().int().nonnegative(),
-});
-const requestSchema = z.discriminatedUnion('operation', [
-  z.strictObject({ operation: z.literal('read') }),
-  z.strictObject({ operation: z.literal('reset'), owner }),
-  z.strictObject({ operation: z.literal('preview'), days: days.optional() }),
-  z.strictObject({
-    operation: z.literal('update'),
-    owner,
-    patch: z.strictObject({ enabled: z.boolean().optional(), days: days.optional() }),
-  }),
-  z.strictObject({ operation: z.literal('undo'), owner, batchId: z.string().uuid() }),
-  z.strictObject({
-    operation: z.literal('protect'),
-    value: owner.extend({ viewed: ids, drafts: ids }),
-  }),
-]);
 
 let disposeResumeListener: (() => void) | null = null;
+let disposeRemoteProtectionListener: (() => void) | null = null;
 
 export function registerTaskManagementIpc(): void {
   const reports = new Map<number, { scope: string; value: TaskArchiveProtection }>();
@@ -86,7 +72,13 @@ export function registerTaskManagementIpc(): void {
         report.value.viewed.forEach((id) => viewed.add(id));
         report.value.drafts.forEach((id) => drafts.add(id));
       }
-      return { ready, viewed, drafts, remoteUnknown: getKnownControllerIds().length > 0 };
+      return mergeRemoteArchiveProtection(
+        { ready, viewed, drafts },
+        {
+          readRemoteSubscriptionProtection: getRemoteArchiveProtection,
+          readHostDraftSessionKeys: getDesktopProtectedComposerDraftSessionKeysSync,
+        },
+      );
     },
     notice: (value) => broadcast(TASK_ARCHIVE_NOTICE, value),
     settingsChanged: () => broadcast(TASK_MANAGEMENT_CHANGED, { ownerId: activeDataOwnerId() }),
@@ -100,12 +92,22 @@ export function registerTaskManagementIpc(): void {
   disposeResumeListener = onPowerMonitorEvent('resume', () => {
     requestTaskArchiveCheck();
   });
+  disposeRemoteProtectionListener?.();
+  disposeRemoteProtectionListener = onRemoteArchiveProtectionRelaxed(() => {
+    requestTaskArchiveCheck(false);
+  });
   ipcMain.handle(TASK_MANAGEMENT_CHANNEL, async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const parsed = requestSchema.safeParse(raw);
+    const parsed = archiveRequestSchema.safeParse(raw);
     if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid task management request');
     const request = parsed.data;
     const scope = taskManagementScope();
+    const frame = event.senderFrame;
+    const assertOperation = () => {
+      if (scope !== taskManagementScope() || event.senderFrame !== frame)
+        throwIpcError('PRECONDITION_FAILED', 'Task owner changed');
+      assertTrustedAppRendererEvent(event);
+    };
     const stamp =
       'owner' in request ? request.owner : request.operation === 'protect' ? request.value : null;
     if (
@@ -115,25 +117,17 @@ export function registerTaskManagementIpc(): void {
       throwIpcError('PRECONDITION_FAILED', 'Task owner changed');
     }
     try {
-      switch (request.operation) {
-        case 'read':
-          return taskManagementStore.read();
-        case 'preview':
-          return await taskArchiveEngine.preview(request.days);
-        case 'undo': {
-          const result = await taskArchiveEngine.undo(request.batchId);
-          if (scope !== taskManagementScope())
-            throwIpcError('PRECONDITION_FAILED', 'Task owner changed');
-          broadcast(TASK_MANAGEMENT_CHANGED, { ownerId: activeDataOwnerId() });
-          return result;
-        }
-        case 'protect': {
-          if (request.value.ownerId !== activeDataOwnerId())
-            throwIpcError('PRECONDITION_FAILED', 'Task owner changed');
+      return await executeArchiveRequest(request, assertOperation, {
+        read: taskManagementStore.read,
+        preview: taskArchiveEngine.preview,
+        undo: taskArchiveEngine.undo,
+        settings: updateTaskArchiveSettings,
+        changed: () => broadcast(TASK_MANAGEMENT_CHANGED, { ownerId: activeDataOwnerId() }),
+        protect(value) {
           const id = event.sender.id;
           if (!watched.has(id)) {
             watched.add(id);
-            event.sender.once('destroyed', () => {
+            onceWebContentsEvent(event.sender, 'destroyed', () => {
               reports.delete(id);
               watched.delete(id);
               refreshTaskArchiveReadiness();
@@ -143,17 +137,11 @@ export function registerTaskManagementIpc(): void {
               refreshTaskArchiveReadiness();
             });
           }
-          reports.set(id, { scope, value: request.value });
+          assertOperation();
+          reports.set(id, { scope, value });
           refreshTaskArchiveReadiness();
-          return;
-        }
-        case 'reset':
-        case 'update': {
-          return await updateTaskArchiveSettings(
-            request.operation === 'reset' ? null : request.patch,
-          );
-        }
-      }
+        },
+      });
     } catch (error) {
       const code = (error as { code?: string })?.code;
       if (code === 'PRECONDITION_FAILED' || code === 'INVALID_PARAMS') throw error;

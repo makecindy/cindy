@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import { LayoutAnimation, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight, Circle, CircleCheck, Clock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -17,10 +17,18 @@ import {
   spacing,
   typeScale,
   useTheme,
-  useThemedStyles,
   type ThemeColors,
 } from '@/theme';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { useWallpaper } from '@/theme/wallpaper';
 import { useMinuteNow } from '@/utils/useMinuteNow';
+import {
+  EMPTY_HOME_ACTIVE_SELECTION, isNestedTaskActive, resolveSidebarActiveFill, useHighlightedHomeSelection, type HomeActiveSelection,
+} from './HomeActiveSelectionContext';
+import { DimmingPressable } from './HomeReadingRow';
+import { PendingOpenFill } from './PendingOpenFill';
+import { useShownSelection } from './pendingOpen';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import type {
   MobileTeammateTaskItem,
@@ -29,16 +37,50 @@ import type {
 } from './teammateWorkspaceTasks';
 import type { RemoteSession } from './types';
 
-const MAX_NESTED_PREVIEW = 4;
-const MAX_NESTED_EXPANDED = 20;
-const TASK_ROW_MIN_HEIGHT = 44;
+const MAX_NESTED_PREVIEW = 3;
+const TASK_ROW_MIN_HEIGHT = 34;
+const TASK_SUMMARY_MIN_HEIGHT = 32;
 const MINI_AVATAR_SIZE = iconSize.lg;
 const GLYPH_SLOT_SIZE = iconSize.md;
 const PARTNER_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
 
-function animateExpandToggle() {
+function taskGroupName(session: RemoteSession): string | undefined {
+  return session.createdBySession?.botId ? session.createdBySession.groupName?.trim() || undefined : undefined;
+}
+
+export function animateExpandToggle() {
   if (typeof LayoutAnimation?.configureNext === 'function' && LayoutAnimation.Presets?.easeInEaseOut) {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+  }
+}
+
+export function mobileTaskStatusLabelKey(
+  status: Exclude<MobileTeammateTaskStatus, null>,
+  unread?: boolean,
+): string;
+export function mobileTaskStatusLabelKey(
+  status: MobileTeammateTaskStatus,
+  unread?: boolean,
+): string | null;
+export function mobileTaskStatusLabelKey(
+  status: MobileTeammateTaskStatus,
+  unread = false,
+): string | null {
+  switch (status) {
+    case 'error':
+      return 'devices.companions.status.failed';
+    case 'awaiting':
+      return 'devices.companions.avatarStatus.awaiting';
+    case 'running':
+      return 'devices.list.a11y.running';
+    case 'pending':
+      return unread ? 'devices.glance.unread' : 'devices.glance.canContinue';
+    case 'snoozed':
+      return 'devices.list.menu.inbox.snoozed';
+    case 'done':
+      return 'devices.companions.avatarStatus.done';
+    case null:
+      return null;
   }
 }
 
@@ -53,7 +95,7 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   if (status === 'error') {
     return (
       <View style={styles.glyphSlot} testID="mobile.taskGlyph.error">
@@ -118,8 +160,8 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
   );
 });
 
-const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: number }) {
-  const styles = useThemedStyles(makeStyles);
+export const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: number }) {
+  const styles = useReadingThemedStyles(makeStyles);
   const { t } = useTranslation();
   const now = useMinuteNow();
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) return null;
@@ -134,13 +176,14 @@ const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: numb
   );
 });
 
-const MOBILE_PARTNER_BUCKETS = ['inbox', 'working'] as const;
-type MobilePartnerBucket = (typeof MOBILE_PARTNER_BUCKETS)[number];
+export function useTeammateTaskStyles() {
+  return useReadingThemedStyles(makeStyles);
+}
 
-function resolveMobilePartnerBucket(item: Pick<MobileTeammateTaskItem, 'bucket' | 'status'>): MobilePartnerBucket {
-  if (item.bucket === 'working') return 'working';
-  if (item.bucket === 'inbox') return 'inbox';
-  return item.status === 'running' ? 'working' : 'inbox';
+function useShownTaskSelection(selection: HomeActiveSelection, tasks: readonly MobileTeammateTaskItem[]): HomeActiveSelection {
+  const current = tasks.find(({ session }) => isNestedTaskActive(selection, session))?.session;
+  const shown = useShownSelection(!!current, { kind: 'task', id: current?.id ?? '', deviceId: current?.deviceLinkDeviceId });
+  return shown ? selection : EMPTY_HOME_ACTIVE_SELECTION;
 }
 
 export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
@@ -149,125 +192,101 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   expanded,
   lastPartner,
   onOpenTask,
+  children,
 }: {
   teammateKey: string;
-  summary: MobileTeammateTasksSummary;
+  summary?: MobileTeammateTasksSummary;
   expanded: boolean;
   lastPartner: boolean;
-  onOpenTask(session: RemoteSession): void;
+  onOpenTask?(session: RemoteSession): void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  const [showAllByBucket, setShowAllByBucket] = useState<Record<MobilePartnerBucket, boolean>>({
-    inbox: false,
-    working: false,
-  });
-  const [collapsedByBucket, setCollapsedByBucket] = useState<Record<MobilePartnerBucket, boolean>>({
-    inbox: false,
-    working: false,
-  });
+  const { colors, mode } = useTheme();
+  const styles = useReadingThemedStyles(makeStyles);
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
+  const activeSelection = useHighlightedHomeSelection();
+  const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
+  const [showAll, setShowAll] = useState(false);
 
-  const tasks = summary.sidebarTasks;
-  if (tasks.length === 0 || !expanded) return null;
+  const tasks = onOpenTask && summary ? summary.sidebarTasks : [];
+  const selection = useShownTaskSelection(activeSelection, tasks);
+  if ((!tasks.length && !children) || !expanded) return null;
 
-  const bucketedTasks: Record<MobilePartnerBucket, MobileTeammateTaskItem[]> = {
-    inbox: tasks.filter((item) => resolveMobilePartnerBucket(item) === 'inbox'),
-    working: tasks.filter((item) => resolveMobilePartnerBucket(item) === 'working'),
-  };
+  const visibleTasks = showAll ? tasks : tasks.slice(0, MAX_NESTED_PREVIEW);
+  const hiddenCount = tasks.length - visibleTasks.length;
+  const canToggleMore = tasks.length > MAX_NESTED_PREVIEW;
 
   return (
     <View
       testID={`home.teammateTasks.${teammateKey}`}
-      style={[styles.nestedContainer, !lastPartner && styles.nestedDivider]}
+      style={[readingSurface, styles.nestedContainer, !lastPartner && styles.nestedDivider]}
     >
-      {MOBILE_PARTNER_BUCKETS.map((bucket) => {
-        const items = bucketedTasks[bucket];
-        if (items.length === 0) return null;
-        const collapsed = collapsedByBucket[bucket];
-        const showAll = showAllByBucket[bucket];
-        const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
-        const visibleTasks = items.slice(0, limit);
-        const hiddenCount = Math.max(0, Math.min(items.length, MAX_NESTED_EXPANDED) - visibleTasks.length);
-        const canToggleMore = items.length > MAX_NESTED_PREVIEW;
-        const label = t(`devices.list.menu.inbox.${bucket}`);
-
+      {visibleTasks.map((item) => {
+        const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+        const groupName = taskGroupName(item.session);
+        const statusLabelKey = mobileTaskStatusLabelKey(item.status, item.unreadDone);
+        const statusLabel = statusLabelKey ? t(statusLabelKey) : null;
+        const active = isNestedTaskActive(selection, item.session);
         return (
-          <View key={bucket} testID={`home.teammateTasksSection.${teammateKey}.${bucket}`}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: !collapsed }}
-              accessibilityLabel={`${label} ${items.length}`}
-              onPress={() => {
-                animateExpandToggle();
-                setCollapsedByBucket((prev) => ({ ...prev, [bucket]: !prev[bucket] }));
-              }}
-              style={({ pressed }) => [styles.bucketHeaderRow, pressed && mobileInteractionStyles.pressed]}
-              testID={`home.teammateTasksSectionToggle.${teammateKey}.${bucket}`}
+          <DimmingPressable
+            key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={[title, groupName, statusLabel].filter(Boolean).join(', ')}
+            accessibilityState={activeSelection.highlightSidebarSelection ? { selected: isNestedTaskActive(activeSelection, item.session) } : undefined}
+            onPress={() => onOpenTask?.(item.session)}
+            style={[
+              styles.nestedRow,
+              activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
+              active && { backgroundColor: activeFill },
+            ]}
+            testID={`home.teammateTask.${item.session.id}`}
+          >
+            <PendingOpenFill kind="task" id={item.session.id} deviceId={item.session.deviceLinkDeviceId} hidden={active} style={styles.pendingFill} />
+            <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.taskTitle,
+                item.bucket === 'archived' && !active && styles.taskTitleDone,
+                active && styles.taskTitleActive,
+              ]}
             >
-              <Text style={styles.bucketHeaderLabel} numberOfLines={1}>
-                {label}
+              {title}
+            </Text>
+            {groupName ? (
+              <Text numberOfLines={1} style={styles.groupName}>
+                {groupName}
               </Text>
-              {collapsed ? (
-                <ChevronRight size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.medium} />
-              ) : (
-                <ChevronDown size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.medium} />
-              )}
-              <Text style={styles.bucketHeaderCount} numberOfLines={1}>
-                {items.length}
-              </Text>
-            </Pressable>
-            {!collapsed ? (
-              <View>
-                {visibleTasks.map((item) => {
-                  const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
-                  return (
-                    <Pressable
-                      key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={title}
-                      onPress={() => onOpenTask(item.session)}
-                      style={({ pressed }) => [styles.nestedRow, pressed && mobileInteractionStyles.pressed]}
-                      testID={`home.teammateTask.${item.session.id}`}
-                    >
-                      <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
-                      <Text
-                        numberOfLines={1}
-                        style={[styles.taskTitle, item.bucket === 'archived' && styles.taskTitleDone]}
-                      >
-                        {title}
-                      </Text>
-                      <TaskRowAge timestampMs={item.activityAtMs} />
-                    </Pressable>
-                  );
-                })}
-                {canToggleMore ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      showAll
-                        ? t('devices.glance.showLess')
-                        : `${t('devices.glance.showMore')} (${hiddenCount})`
-                    }
-                    onPress={() => {
-                      animateExpandToggle();
-                      setShowAllByBucket((prev) => ({ ...prev, [bucket]: !prev[bucket] }));
-                    }}
-                    style={({ pressed }) => [styles.moreTasksRow, pressed && mobileInteractionStyles.pressed]}
-                    testID={`home.teammateTasksMore.${teammateKey}`}
-                  >
-                    <Text style={styles.moreTasksText} numberOfLines={1}>
-                      {showAll
-                        ? t('devices.glance.showLess')
-                        : `${t('devices.glance.showMore')} (${hiddenCount})`}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
             ) : null}
-          </View>
+            <TaskRowAge timestampMs={item.activityAtMs} />
+          </DimmingPressable>
         );
       })}
+      {canToggleMore ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            showAll
+              ? t('devices.glance.showLess')
+              : `${t('devices.glance.showMore')} (${hiddenCount})`
+          }
+          onPress={() => {
+            animateExpandToggle();
+            setShowAll((value) => !value);
+          }}
+          style={({ pressed }) => [styles.moreTasksRow, pressed && mobileInteractionStyles.pressed]}
+          testID={`home.teammateTasksMore.${teammateKey}`}
+        >
+          <Text style={styles.moreTasksText} numberOfLines={1}>
+            {showAll
+              ? t('devices.glance.showLess')
+              : `${t('devices.glance.showMore')} (${hiddenCount})`}
+          </Text>
+        </Pressable>
+      ) : null}
+      {children}
     </View>
   );
 });
@@ -293,48 +312,44 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
   onOpenTask(session: RemoteSession): void;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  const [showAllByBucket, setShowAllByBucket] = useState<Record<MobilePartnerBucket, boolean>>({
-    inbox: false,
-    working: false,
-  });
-  const [collapsedByBucket, setCollapsedByBucket] = useState<Record<MobilePartnerBucket, boolean>>({
-    inbox: false,
-    working: false,
-  });
+  const { colors, mode } = useTheme();
+  const styles = useReadingThemedStyles(makeStyles);
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
+  const activeSelection = useHighlightedHomeSelection();
+  const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
+  const [showAll, setShowAll] = useState(false);
+  const selection = useShownTaskSelection(activeSelection, entries.map(({ item }) => item));
 
   if (entries.length === 0) return null;
 
   const uniquePartnerCount = new Set(entries.map((entry) => entry.teammateKey)).size;
-  const bucketedEntries: Record<MobilePartnerBucket, MobileStripPartnerTaskEntry[]> = {
-    inbox: entries.filter((entry) => resolveMobilePartnerBucket(entry.item) === 'inbox'),
-    working: entries.filter((entry) => resolveMobilePartnerBucket(entry.item) === 'working'),
-  };
-  const inboxCount = bucketedEntries.inbox.length;
-  const workingCount = bucketedEntries.working.length;
+  const workingCount = entries.filter((entry) => entry.item.status === 'running').length;
   const hasError = entries.some((entry) => entry.item.status === 'error');
-  const hasAwaiting = entries.some((entry) => entry.item.status === 'awaiting');
+  const awaitingCount = entries.filter((entry) => entry.item.status === 'awaiting').length;
+  const hasAwaiting = awaitingCount > 0;
   const hasUnreadDone = entries.some((entry) => entry.item.unreadDone);
 
-  const summaryParts: string[] = [];
-  if (inboxCount > 0) {
-    summaryParts.push(`${t('devices.list.menu.inbox.inbox')} ${inboxCount}`);
-  }
-  if (workingCount > 0) {
-    summaryParts.push(`${t('devices.list.menu.inbox.working')} ${workingCount}`);
-  }
-  const summaryLabel =
-    summaryParts.length > 0
-      ? summaryParts.join(' · ')
-      : `${t('devices.list.menu.inbox.inbox')} ${entries.length}`;
+  const summaryLabel = hasAwaiting
+    ? t('devices.companions.needsResponse', { count: awaitingCount })
+    : '';
+  const toggleAccessibilityLabel = [
+    summaryLabel || (expanded ? t('devices.companions.collapseNested') : t('devices.companions.expandNested')),
+    hasError && t(mobileTaskStatusLabelKey('error')),
+    workingCount > 0 && t(mobileTaskStatusLabelKey('running')),
+    hasUnreadDone && t(mobileTaskStatusLabelKey('pending', true)),
+  ].filter(Boolean).join(', ');
+
+  const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_PREVIEW);
+  const hiddenCount = entries.length - visibleEntries.length;
+  const canToggleMore = entries.length > MAX_NESTED_PREVIEW;
 
   return (
-    <View testID="home.teammatesStripTasks" style={styles.stripTasksContainer}>
+    <View testID="home.teammatesStripTasks" style={[readingSurface, styles.stripTasksContainer]}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={summaryLabel}
+        accessibilityLabel={toggleAccessibilityLabel}
         onPress={onToggleExpand}
         style={({ pressed }) => [styles.stripHeaderRow, pressed && mobileInteractionStyles.pressed]}
         testID="home.teammatesStripTasksToggle"
@@ -363,103 +378,79 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
 
       {expanded ? (
         <View>
-          {MOBILE_PARTNER_BUCKETS.map((bucket) => {
-            const bucketItems = bucketedEntries[bucket];
-            if (bucketItems.length === 0) return null;
-            const collapsed = collapsedByBucket[bucket];
-            const showAll = showAllByBucket[bucket];
-            const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
-            const visibleEntries = bucketItems.slice(0, limit);
-            const hiddenCount = Math.max(0, Math.min(bucketItems.length, MAX_NESTED_EXPANDED) - visibleEntries.length);
-            const canToggleMore = bucketItems.length > MAX_NESTED_PREVIEW;
-            const label = t(`devices.list.menu.inbox.${bucket}`);
-
+          {visibleEntries.map((entry) => {
+            const { item } = entry;
+            const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+            const groupName = taskGroupName(item.session);
+            const statusLabelKey = mobileTaskStatusLabelKey(item.status, item.unreadDone);
+            const statusLabel = statusLabelKey ? t(statusLabelKey) : null;
+            const active = isNestedTaskActive(selection, item.session);
             return (
-              <View key={bucket} testID={`home.teammatesStripTasksSection.${bucket}`}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: !collapsed }}
-                  accessibilityLabel={`${label} ${bucketItems.length}`}
-                  onPress={() => {
-                    animateExpandToggle();
-                    setCollapsedByBucket((prev) => ({ ...prev, [bucket]: !prev[bucket] }));
-                  }}
-                  style={({ pressed }) => [styles.bucketHeaderRow, pressed && mobileInteractionStyles.pressed]}
-                  testID={`home.teammatesStripTasksSectionToggle.${bucket}`}
-                >
-                  <Text style={styles.bucketHeaderLabel} numberOfLines={1}>
-                    {label}
-                  </Text>
-                  {collapsed ? (
-                    <ChevronRight size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.medium} />
-                  ) : (
-                    <ChevronDown size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.medium} />
-                  )}
-                  <Text style={styles.bucketHeaderCount} numberOfLines={1}>
-                    {bucketItems.length}
-                  </Text>
-                </Pressable>
-                {!collapsed ? (
-                  <View>
-                    {visibleEntries.map((entry) => {
-                      const { item } = entry;
-                      const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
-                      return (
-                        <Pressable
-                          key={`strip-task:${entry.teammateKey}:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${entry.teammateName}, ${title}`}
-                          onPress={() => onOpenTask(item.session)}
-                          style={({ pressed }) => [styles.stripTaskRow, pressed && mobileInteractionStyles.pressed]}
-                          testID={`home.teammatesStripTask.${item.session.id}`}
-                        >
-                          <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
-                          {uniquePartnerCount > 1 ? (
-                            <RemoteCompanionAvatar
-                              avatar={entry.avatar}
-                              deviceId={entry.deviceId}
-                              name={entry.teammateName}
-                              online={entry.online}
-                              size={MINI_AVATAR_SIZE}
-                            />
-                          ) : null}
-                          <Text
-                            numberOfLines={1}
-                            style={[styles.taskTitle, item.bucket === 'archived' && styles.taskTitleDone]}
-                          >
-                            {title}
-                          </Text>
-                          <TaskRowAge timestampMs={item.activityAtMs} />
-                        </Pressable>
-                      );
-                    })}
-                    {canToggleMore ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={
-                          showAll
-                            ? t('devices.glance.showLess')
-                            : `${t('devices.glance.showMore')} (${hiddenCount})`
-                        }
-                        onPress={() => {
-                          animateExpandToggle();
-                          setShowAllByBucket((prev) => ({ ...prev, [bucket]: !prev[bucket] }));
-                        }}
-                        style={({ pressed }) => [styles.stripMoreRow, pressed && mobileInteractionStyles.pressed]}
-                        testID="home.teammatesStripTasksMore"
-                      >
-                        <Text style={styles.moreTasksText} numberOfLines={1}>
-                          {showAll
-                            ? t('devices.glance.showLess')
-                            : `${t('devices.glance.showMore')} (${hiddenCount})`}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
+              <DimmingPressable
+                key={`strip-task:${entry.teammateKey}:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={[entry.teammateName, title, groupName, statusLabel].filter(Boolean).join(', ')}
+                accessibilityState={activeSelection.highlightSidebarSelection ? { selected: isNestedTaskActive(activeSelection, item.session) } : undefined}
+                onPress={() => onOpenTask(item.session)}
+                style={[
+                  styles.stripTaskRow,
+                  activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
+                  active && { backgroundColor: activeFill },
+                ]}
+                testID={`home.teammatesStripTask.${item.session.id}`}
+              >
+                <PendingOpenFill kind="task" id={item.session.id} deviceId={item.session.deviceLinkDeviceId} hidden={active} style={styles.pendingFill} />
+                <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
+                {uniquePartnerCount > 1 ? (
+                  <RemoteCompanionAvatar
+                    avatar={entry.avatar}
+                    deviceId={entry.deviceId}
+                    name={entry.teammateName}
+                    online={entry.online}
+                    size={MINI_AVATAR_SIZE}
+                  />
                 ) : null}
-              </View>
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.taskTitle,
+                    item.bucket === 'archived' && !active && styles.taskTitleDone,
+                    active && styles.taskTitleActive,
+                  ]}
+                >
+                  {title}
+                </Text>
+                {groupName ? (
+                  <Text numberOfLines={1} style={styles.groupName}>
+                    {groupName}
+                  </Text>
+                ) : null}
+                <TaskRowAge timestampMs={item.activityAtMs} />
+              </DimmingPressable>
             );
           })}
+          {canToggleMore ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                showAll
+                  ? t('devices.glance.showLess')
+                  : `${t('devices.glance.showMore')} (${hiddenCount})`
+              }
+              onPress={() => {
+                animateExpandToggle();
+                setShowAll((value) => !value);
+              }}
+              style={({ pressed }) => [styles.stripMoreRow, pressed && mobileInteractionStyles.pressed]}
+              testID="home.teammatesStripTasksMore"
+            >
+              <Text style={styles.moreTasksText} numberOfLines={1}>
+                {showAll
+                  ? t('devices.glance.showLess')
+                  : `${t('devices.glance.showMore')} (${hiddenCount})`}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -486,7 +477,8 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.statusDone,
     },
     nestedContainer: {
-      marginLeft: spacing.lg + PARTNER_ROW_AVATAR_SIZE + spacing.md,
+      gap: spacing.xs,
+      paddingLeft: spacing.lg + PARTNER_ROW_AVATAR_SIZE + spacing.md,
       paddingRight: spacing.lg,
       paddingBottom: spacing.xs,
     },
@@ -494,6 +486,7 @@ const makeStyles = (colors: ThemeColors) =>
       borderBottomColor: colors.border,
       borderBottomWidth: StyleSheet.hairlineWidth,
     },
+    pendingFill: { left: -spacing.sm, right: -spacing.sm, borderRadius: radius.control },
     nestedRow: {
       minHeight: TASK_ROW_MIN_HEIGHT,
       flexDirection: 'row',
@@ -509,8 +502,24 @@ const makeStyles = (colors: ThemeColors) =>
       lineHeight: lineHeight.bodySmall,
       fontWeight: fontWeight.regular,
     },
+    sidebarTaskRow: {
+      paddingHorizontal: spacing.sm,
+      marginHorizontal: -spacing.sm,
+    },
+    taskTitleActive: {
+      color: colors.textPrimary,
+      fontWeight: fontWeight.medium,
+    },
     taskTitleDone: {
       color: colors.textSecondary,
+    },
+    groupName: {
+      maxWidth: '45%',
+      flexShrink: 1,
+      color: colors.textTertiary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
     },
     age: {
       color: colors.textTertiary,
@@ -535,7 +544,7 @@ const makeStyles = (colors: ThemeColors) =>
       paddingBottom: spacing.sm,
     },
     stripHeaderRow: {
-      minHeight: TASK_ROW_MIN_HEIGHT,
+      minHeight: TASK_SUMMARY_MIN_HEIGHT,
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.sm,
@@ -566,26 +575,5 @@ const makeStyles = (colors: ThemeColors) =>
       minHeight: TASK_ROW_MIN_HEIGHT,
       justifyContent: 'center',
       paddingLeft: GLYPH_SLOT_SIZE + spacing.sm,
-    },
-    bucketHeaderRow: {
-      minHeight: TASK_ROW_MIN_HEIGHT,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs,
-      borderRadius: radius.control,
-    },
-    bucketHeaderLabel: {
-      color: colors.textTertiary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-    },
-    bucketHeaderCount: {
-      marginLeft: 'auto',
-      color: colors.textTertiary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-      fontVariant: ['tabular-nums'],
     },
   });

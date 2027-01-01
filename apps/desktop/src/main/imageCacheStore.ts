@@ -1,3 +1,4 @@
+import { removePinnedMediaPath } from './cindy-media/stagedAttachmentCore.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { existsSync, readdirSync } from 'node:fs';
@@ -139,11 +140,16 @@ function isMetaFilename(filename: string): boolean {
 }
 
 function parseSessionImageUrl(url: string): { sessionId: string; filename: string } | null {
-  if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`)) return null;
+  if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`) || url.includes('?') || url.includes('#')) {
+    return null;
+  }
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
     return null;
   }
 
@@ -157,6 +163,7 @@ function parseSessionImageUrl(url: string): { sessionId: string; filename: strin
   } catch {
     return null;
   }
+  if (isMetaFilename(filename)) return null;
 
   try {
     assertSafeSessionId(host);
@@ -307,6 +314,15 @@ async function writeBufferStable(params: {
   }
   await writeImageMeta({ absPath: dest, sessionId, filename, lifecycle });
   return { url: buildUrl(sessionId, filename), filename };
+}
+
+function isReservedImageUrl(url: string): boolean {
+  if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`)) return false;
+  try {
+    return Object.hasOwn(RESERVED_HOSTS, decodeURIComponent(new URL(url).hostname));
+  } catch {
+    return false;
+  }
 }
 
 function toSessionImageCacheKey(url: string): string | null {
@@ -484,14 +500,20 @@ async function sweepDraftImages(params: {
   return result;
 }
 
-function resolveSafe(url: string): { absPath: string; mimeType: string } {
+function resolveSafeInternal(url: string): { absPath: string; mimeType: string; rootDir: string } {
   if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`)) {
     throw new Error('xdt-image: invalid url');
+  }
+  if (url.includes('?') || url.includes('#')) {
+    throw new Error('xdt-image: malformed url');
   }
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
+    throw new Error('xdt-image: malformed url');
+  }
+  if (parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
     throw new Error('xdt-image: malformed url');
   }
   let host: string;
@@ -512,7 +534,8 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
     filename.includes('..') ||
     filename.includes('\0') ||
     filename.includes('/') ||
-    filename.includes('\\')
+    filename.includes('\\') ||
+    isMetaFilename(filename)
   ) {
     throw new Error('xdt-image: path out of bounds');
   }
@@ -526,7 +549,7 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
     }
     const ext = path.extname(filename).toLowerCase();
     const mimeType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
-    return { absPath, mimeType };
+    return { absPath, mimeType, rootDir: baseDir };
   }
 
   const sessionId = host;
@@ -544,7 +567,16 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
 
   const ext = path.extname(filename).toLowerCase();
   const mimeType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
+  return { absPath, mimeType, rootDir: cacheRoot };
+}
+
+function resolveSafe(url: string): { absPath: string; mimeType: string } {
+  const { absPath, mimeType } = resolveSafeInternal(url);
   return { absPath, mimeType };
+}
+
+function resolveRootForUrl(url: string): string {
+  return resolveSafeInternal(url).rootDir;
 }
 
 function resolveSessionImageLenient(input: string): { absPath: string; mimeType: string } {
@@ -610,22 +642,23 @@ async function readAsBase64(url: string): Promise<{ base64: string; mimeType: st
   return { base64: buffer.toString('base64'), mimeType };
 }
 
-async function removeFile(url: string): Promise<void> {
+async function removeFile(url: string, assertWritable: () => void = () => {}): Promise<void> {
   let absPath: string;
   try {
     absPath = resolveSafe(url).absPath;
   } catch {
     return;
   }
-  await fs.rm(absPath, { force: true });
-  await fs.rm(`${absPath}.contents`, { recursive: true, force: true });
-  await fs.rm(metaPathFor(absPath), { force: true });
+  const profile = getUserDataDir();
+  await removePinnedMediaPath(profile, absPath, false, assertWritable);
+  await removePinnedMediaPath(profile, `${absPath}.contents`, true, assertWritable);
+  await removePinnedMediaPath(profile, metaPathFor(absPath), false, assertWritable);
 }
 
-async function removeSession(sessionId: string): Promise<void> {
+async function removeSession(sessionId: string, assertWritable: () => void = () => {}): Promise<void> {
   assertSafeSessionId(sessionId);
   try {
-    await fs.rm(getSessionDir(sessionId), { recursive: true, force: true });
+    await removePinnedMediaPath(getUserDataDir(), getSessionDir(sessionId), true, assertWritable);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') return;
@@ -633,5 +666,5 @@ async function removeSession(sessionId: string): Promise<void> {
   }
 }
 
-return { getCacheRoot, getSessionDir, copyFromPath, writeBuffer, writeBufferStable, toSessionImageCacheKey, collectSessionImageUrls, markFilesCommitted, sweepDraftImages, resolveSafe, resolveSessionImageLenient, readFile, readAsBase64, removeFile, removeSession };
+return { parseSessionImageUrl, getCacheRoot, getSessionDir, copyFromPath, writeBuffer, writeBufferStable, isReservedImageUrl, toSessionImageCacheKey, collectSessionImageUrls, markFilesCommitted, sweepDraftImages, resolveSafe, resolveRootForUrl, resolveSessionImageLenient, readFile, readAsBase64, removeFile, removeSession };
 }

@@ -11,14 +11,22 @@ export interface RemoteBot {
   preview: string;
   activityAt: number;
   sessionId: string | null;
+  status?: 'active' | 'paused' | 'archived' | 'deleting' | 'error';
   online: boolean;
   connectionKnown?: boolean;
   teammateActivity?: { phase: string };
+  hasPendingChoice?: boolean;
   needsAttention?: boolean;
   generation?: { phase: WorkingPhase; startedAt: number | null };
   lastReplyAt?: number;
   readAt?: number;
   hostReadAt?: number;
+  unreadCount?: number;
+  topicUnreadCount?: number;
+  topicPreview?: string;
+  topicTimestamp?: number;
+  pinned?: boolean;
+  pinnedAt?: number | null;
   followingSessionIds?: string[];
   delegatedSessionIds?: string[];
 }
@@ -34,6 +42,19 @@ function text(value: unknown): string {
     : typeof record(value).fallback === 'string'
       ? (record(value).fallback as string)
       : '';
+}
+
+export function remoteMessageCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function remoteBotReplyFields(source: Record<string, unknown>): Pick<RemoteBot, 'unreadCount' | 'topicUnreadCount' | 'topicPreview' | 'topicTimestamp'> {
+  return {
+    unreadCount: remoteMessageCount(source.unreadCount),
+    topicUnreadCount: remoteMessageCount(source.topicUnreadCount),
+    topicPreview: typeof source.topicPreview === 'string' && source.topicPreview ? source.topicPreview : undefined,
+    topicTimestamp: remoteMessageCount(source.topicTimestamp) || undefined,
+  };
 }
 
 export function remoteBotTaskIds(links: unknown, rel: string): string[] {
@@ -55,6 +76,24 @@ export function remoteBotCreatedTaskIds(value: unknown, botId: string): string[]
     return row.requestingBotId === botId && typeof row.childSessionId === 'string' && row.childSessionId
       ? [row.childSessionId] : [];
   }))];
+}
+
+const REMOTE_BOT_STATUS_BY_LABEL: Readonly<Record<string, NonNullable<RemoteBot['status']>>> = {
+  Available: 'active',
+  active: 'active',
+  Paused: 'paused',
+  paused: 'paused',
+  Archived: 'archived',
+  archived: 'archived',
+  Deleting: 'deleting',
+  deleting: 'deleting',
+  'Needs attention': 'error',
+  error: 'error',
+};
+
+function parseRemoteBotStatus(status: Record<string, unknown>): RemoteBot['status'] {
+  const label = text(status.label);
+  return label ? REMOTE_BOT_STATUS_BY_LABEL[label] : undefined;
 }
 
 export function parseRemoteBots(value: unknown, deviceId: string, deviceName: string): RemoteBot[] {
@@ -83,6 +122,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
         })
       : undefined;
     const sessionId = record(record(link).target).sessionId;
+    const status = parseRemoteBotStatus(record(display.status));
     return {
       id: ref.id,
       deviceId,
@@ -94,9 +134,15 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       preview: text(display.preview),
       activityAt: typeof display.timestamp === 'number' ? display.timestamp : 0,
       sessionId: typeof sessionId === 'string' && sessionId ? sessionId : null,
+      ...(status ? { status } : {}),
       lastReplyAt: typeof display.lastReplyAt === 'number' && Number.isFinite(display.lastReplyAt) && display.lastReplyAt >= 0 ? display.lastReplyAt : undefined,
       hostReadAt: typeof display.lastReadAt === 'number' && Number.isFinite(display.lastReadAt) && display.lastReadAt >= 0 ? display.lastReadAt : undefined,
+      ...remoteBotReplyFields(display),
+      ...(typeof display.pinned === 'boolean' ? { pinned: display.pinned } : {}),
+      ...(display.pinned === true && typeof display.pinnedAt === 'number' && Number.isFinite(display.pinnedAt) && display.pinnedAt > 0
+        ? { pinnedAt: display.pinnedAt } : {}),
       followingSessionIds: remoteBotTaskIds(item.links, 'following'),
+      hasPendingChoice: record(display.teammateActivity).hasPendingChoice === true,
       teammateActivity: typeof record(display.teammateActivity).phase === 'string'
         ? { phase: record(display.teammateActivity).phase as string } : undefined,
       needsAttention: ['warning', 'critical'].includes(String(record(display.status).tone)),
@@ -116,6 +162,20 @@ export function remoteBotKey(bot: Pick<RemoteBot, 'deviceId' | 'id'>): string {
 
 export function isRemoteBotUnread(bot: RemoteBot): boolean {
   return bot.lastReplyAt !== undefined && bot.readAt !== undefined && bot.lastReplyAt > bot.readAt;
+}
+
+export function remoteBotUnread(bot: RemoteBot): { unread: boolean; count?: number } {
+  const mainUnread = isRemoteBotUnread(bot);
+  const { unreadCount, topicUnreadCount } = bot;
+  if (unreadCount === undefined && topicUnreadCount === undefined) return { unread: mainUnread };
+  const main = !mainUnread ? 0 : unreadCount === undefined || (!unreadCount && !bot.hostReadAt) ? 1 : unreadCount;
+  const count = main + (topicUnreadCount ?? 0);
+  return { unread: count > 0, count };
+}
+
+export function withLatestRemoteTopic(bot: RemoteBot): RemoteBot {
+  return bot.topicPreview && bot.topicTimestamp !== undefined
+    ? { ...bot, preview: bot.topicPreview, activityAt: bot.topicTimestamp } : bot;
 }
 
 export function taskBotKey(bot: { id: string; deviceId?: string }): string {

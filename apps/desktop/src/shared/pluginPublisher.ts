@@ -1,48 +1,28 @@
-import type { AuthorMemberReference, AuthorVisibilityAudience } from './pluginAuthor';
-
-export interface PublisherAudienceUnresolved {
-  kind: 'department' | 'member' | 'email';
-  text: string;
-  reason: 'not_found' | 'ambiguous';
-}
-
-export type PublisherDeniedReason = 'forbidden' | 'archived' | 'commonManaged' | 'repositoryManaged';
-
-export type PublisherAudienceContext =
-  | { kind: 'locked'; reason?: 'legacyRoles' }
-  | { kind: 'blocked'; reason: 'locked' | 'legacyRoles' }
-  | { kind: 'denied'; reason: PublisherDeniedReason }
-  | {
-      kind: 'editable';
-      isNew: boolean;
-      current: AuthorVisibilityAudience;
-      initial: AuthorVisibilityAudience | { type: 'matchAny' };
-      members: AuthorMemberReference[];
-      unresolved: PublisherAudienceUnresolved[];
-    };
-
-export interface PluginPublisherConfirmFacts {
-  orgSlug: string;
-  orgName: string | null;
-  ghostId: string;
-  name: string;
-  version: string;
-  sizeBytes: number;
-}
+import type { DataOwnerPushStamp } from './dataOwnerPush';
+import type { AuthorVisibilityAudience } from './pluginAuthor';
+import type { PluginPublisherConfirmFacts, PublisherAudienceContext } from '@cindy/device-link';
+export type { PluginPublisherConfirmFacts, PublisherAudienceContext, PublisherAudienceUnresolved, PublisherDeniedReason } from '@cindy/device-link';
 
 export interface PluginPublisherConfirmPayload {
   requestId: string;
-  ownerStamp: { dataOwnerId: string; ownerGeneration: number };
-  facts: PluginPublisherConfirmFacts;
+  ownerStamp: DataOwnerPushStamp;
+  facts: PluginPublisherConfirmFacts | {
+    kind: 'visibility';
+    orgSlug: string;
+    orgName: string | null;
+    ghostId: string;
+  };
   audience: PublisherAudienceContext;
 }
 
 export interface PluginPublisherConfirmDecision {
   confirmed: boolean;
+  cancelled?: boolean;
   visibilityAudience?: AuthorVisibilityAudience;
 }
 
 export interface PublisherAudienceHint {
+  mode?: 'all' | 'edit';
   departments?: string[];
   members?: string[];
   emails?: string[];

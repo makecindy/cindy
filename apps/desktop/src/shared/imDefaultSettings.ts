@@ -2,7 +2,7 @@ export type ImDefaultBuiltinAgentKind = 'claude-code' | 'codex' | 'pi';
 export type ImDefaultAgentKind = ImDefaultBuiltinAgentKind | 'acp';
 export type ImDefaultPermissionMode =
   'ask' | 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
-export type ImDefaultEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type ImDefaultEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 export type ImDefaultSettingsChannel =
   'feishu' | 'slack' | 'discord' | 'wechat' | 'telegram' | 'dingtalk' | 'wecom' | 'imessage';
 
@@ -98,6 +98,7 @@ const EFFORTS = new Set<ImDefaultEffort>([
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ]);
 const PERMISSION_MODES = new Set<ImDefaultPermissionMode>([
   'ask',
@@ -110,13 +111,27 @@ const PERMISSION_MODES = new Set<ImDefaultPermissionMode>([
 
 export const WECHAT_UNSUPPORTED_PERMISSION_MODES: readonly ImDefaultPermissionMode[] = [
   'acceptEdits',
-  'bypassPermissions',
 ];
 
-export const UNCONDITIONAL_TURN_POLICY_CHANNELS: readonly ImDefaultSettingsChannel[] = ['wechat'];
+export const UNCONDITIONAL_TURN_POLICY_CHANNELS: readonly ImDefaultSettingsChannel[] = [];
+
+export const OWNER_BYPASS_OPTIONAL_TURN_POLICY_CHANNELS: readonly ImDefaultSettingsChannel[] = [
+  'wechat',
+];
 
 export function isUnconditionalTurnPolicyChannel(channel: ImDefaultSettingsChannel): boolean {
   return UNCONDITIONAL_TURN_POLICY_CHANNELS.includes(channel);
+}
+
+export function channelEnforcesTurnPolicyForMode(
+  channel: ImDefaultSettingsChannel,
+  permissionMode?: ImDefaultPermissionMode,
+): boolean {
+  if (isUnconditionalTurnPolicyChannel(channel)) return true;
+  return (
+    OWNER_BYPASS_OPTIONAL_TURN_POLICY_CHANNELS.includes(channel) &&
+    permissionMode !== 'bypassPermissions'
+  );
 }
 
 export function isImDefaultBuiltinAgentKind(value: unknown): value is ImDefaultBuiltinAgentKind {

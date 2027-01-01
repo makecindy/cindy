@@ -9,7 +9,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostSessionRowPorts, makerSessionLifecycleFamily } from '../assembly/maker-session-lifecycle.js';
-import { createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
+import { consumeHostReviewerStart, createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
 import { reconcilePrivateReview } from './private-review-run.js';
 import type { ReviewStartReceipt } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewStartReceiptTx.js';
 import { createHostMessageStore } from '../message-store.js';
@@ -26,6 +26,8 @@ import { buildDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dia
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { HostTurnErrorReceipts } from './turn-error-receipts.js';
 import { createHostEventPersistence } from './event-persistence.js';
+import { createHostMakerLifecycleHooks } from './runtime.js';
+import { createHostProviderExecutionCheck } from './send-preflight.js';
 
 async function fixture(t: TestContext) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'host-create-receipt-'));
@@ -53,7 +55,7 @@ async function fixture(t: TestContext) {
       if (existing) return existing;
       const session = { id: opts.id, agentKind: opts.agentKind, workDir: opts.workingDir, capabilities: {} } as Session;
       live.set(session.id, session);
-      observer?.onCreated(session);
+      observer?.onCreated?.(session);
       state.spawns++;
       state.afterStart();
       return session;
@@ -316,6 +318,24 @@ test('private reviewer creation distinguishes the four locked row outcomes and p
   assert.equal(f.state.spawns, 0);
 });
 
+test('a private reviewer startup grant matches one local child row once', async t => {
+  const f = await fixture(t);
+  const graph = f.ports.getAgentGraph()!;
+  const row = { source: 'review', parentSessionId: 'source', status: 'active' };
+  const createSession: Maker['createSession'] = async (opts, ...rest) => {
+    const consume = (facts: Parameters<typeof consumeHostReviewerStart>[2]) => consumeHostReviewerStart(f.input.id, opts, facts);
+    assert.throws(() => consumeHostReviewerStart(f.input.id, JSON.parse(JSON.stringify(opts)), row), /UNSUPPORTED_CAPABILITY/);
+    for (const change of [{ parentSessionId:'other' }, { status:'archived' }, { remoteHostId:'ssh' }, { agentDeviceId:'device' },
+      { orcaRole:'worker' }, { orcaRemoteLead:'lead' }, { botId:'bot' }, { source:'cindy-make' }, { source:'cindy-make-merge' }])
+      assert.throws(() => consume({ ...row, ...change }), /UNSUPPORTED_CAPABILITY/);
+    assert.equal(consume(row), true);
+    assert.throws(() => consume(row), /UNSUPPORTED_CAPABILITY/);
+    return graph.maker.createSession(opts, ...rest);
+  };
+  await createHostSessionUnderLock({ ...f.ports, getAgentGraph: () => ({ maker:{ createSession } }) },
+    { ...f.input, workingDir:f.profile }, f.input.id, { assertCurrent() {} }, { parentId:'source', readPaths:[] });
+});
+
 test('same-process account retirement requires proof the original instance has drained', async t => {
   const f = await fixture(t);
   await f.create({ deferRuntimeStart: true });
@@ -355,4 +375,74 @@ test('the child insert verifies the original token inside its SQLite transaction
   await insert();
   assert.deepEqual(await f.db.query("SELECT source,parent_session_id,permission_mode FROM sessions WHERE id='child'"),
     [{ source: 'review', parent_session_id: f.input.id, permission_mode: 'ask' }]);
+});
+
+test('Host create places a task on another computer or a shared model, and keeps that place when the create is repeated', async t => {
+  for (const agentDeviceId of ['device-b', 'share:abc']) {
+    const f = await fixture(t);
+    const events: string[] = [];
+    let access = true;
+    f.ports.prepareDeviceAgentAccess = async id => {
+      events.push('prepare:' + id);
+      return () => { events.push('check'); if (!access) throw new Error('[PERMISSION_DENIED] access revoked'); };
+    };
+    f.ports.admitLocalRoute = async () => { events.push('local-route'); };
+    f.ports.assertProviderExecutionSupported = (_id, _provider, _native, device) => { events.push(device ? 'group:' + device : 'local-provider'); };
+    const request = { agentKind: 'codex', providerId: 'remote-provider', agentDeviceId, deferRuntimeStart: true };
+    access = false;
+    await assert.rejects(f.create(request), /access revoked/);
+    assert.equal((await f.db.drizzle.select().from(sessions)).length, 0, agentDeviceId);
+    access = true;
+    events.length = 0;
+    await f.create(request);
+    const [row] = await f.db.drizzle.select().from(sessions);
+    assert.deepEqual([row.agentDeviceId, row.providerId, row.agentKind], [agentDeviceId, 'remote-provider', 'codex']);
+    await f.create(request);
+    assert.equal((await f.db.drizzle.select().from(sessions)).length, 1);
+    assert.deepEqual([...new Set(events)], ['group:' + agentDeviceId, 'prepare:' + agentDeviceId, 'check']);
+    await assert.rejects(f.create({ ...request, agentDeviceId: 'device-c' }), /different task/);
+  }
+});
+
+for (const agentDeviceId of ['device-b', 'share:abc']) {
+  test(`a task in a provider group is not created or started on ${agentDeviceId}, and one outside it is`, async t => {
+    const f = await fixture(t);
+    const bound = new Set(['grouped']);
+    const readProviderGroupBinding = (id: string) => bound.has(id) ? { providerId: 'group', memberKey: 'member', at: 1 } : null;
+    const prepared: string[] = [];
+    f.ports.prepareDeviceAgentAccess = async id => { prepared.push(id); return () => {}; };
+    f.ports.assertProviderExecutionSupported = createHostProviderExecutionCheck({
+      hostProviderBindings: { readProviderGroupBinding }, hostProviderGroups: { readProviderGroup: () => ({}) },
+    });
+    const request = { agentKind: 'codex', providerId: 'remote-provider', agentDeviceId, deferRuntimeStart: true };
+    await assert.rejects(f.create({ ...request, id: 'grouped' }), /does not yet support provider groups/);
+    assert.deepEqual([prepared, (await f.db.drizzle.select().from(sessions)).length], [[], 0]);
+    await f.create({ ...request, id: 'ordinary' });
+    assert.deepEqual([prepared, (await f.db.drizzle.select().from(sessions)).map(row => row.id)], [[agentDeviceId], ['ordinary']]);
+
+    const starting: string[] = [];
+    const reserved = new Set<string>();
+    const hooks = (providerGroupDevices?: object) => createHostMakerLifecycleHooks(
+      { prepareStartOptions: async (id: string) => { starting.push(id); } } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+      { deviceLink: () => null, readSessionForRun: async (id: string) => ({ id, source: 'desktop', agentDeviceId, status: 'active' }),
+        readProviderGroupBinding, providerGroupDevices } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[1]);
+    const start = (id: string, owner = hooks()) => owner!.prepareStartOptions!(id,
+      { id, agentKind: 'codex', workingDir: f.profile, agentDeviceId } as Parameters<NonNullable<NonNullable<ReturnType<typeof hooks>>['prepareStartOptions']>>[1]);
+    await assert.rejects(async () => start('grouped'), /does not yet support provider groups/);
+    await start('ordinary');
+    const groups = hooks({ admitsDevice: (id: string, device: string) => device === agentDeviceId && reserved.has(id) });
+    await assert.rejects(async () => start('grouped', groups), /does not yet support provider groups/);
+    reserved.add('grouped');
+    await start('grouped', groups);
+    assert.deepEqual(starting, ['ordinary', 'grouped']);
+  });
+}
+
+test('Host create refuses plugin engines and SSH on a remote target before any task is written', async t => {
+  const f = await fixture(t);
+  f.ports.prepareDeviceAgentAccess = async () => assert.fail('no access is prepared for an unsupported target');
+  await assert.rejects(f.create({ agentKind: 'acp', providerId: 'acp-plugin:sample:sample', agentDeviceId: 'device-b' }), /Remote target unavailable \(device\)/);
+  await assert.rejects(f.create({ agentKind: 'codex', remoteHostId: 'ssh' }), /Remote target unavailable \(ssh\)/);
+  assert.equal((await f.db.drizzle.select().from(sessions)).length, 0);
+  assert.equal(f.state.starts, 0);
 });

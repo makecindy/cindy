@@ -49,6 +49,24 @@ describe('workingDir normalization', () => {
     expect(normalizeWorkingDirForGrouping('/repo/.xdt-worktrees/old-one/src')).toBe('/repo');
   });
 
+  it('keeps distinct raw paths independent when revisiting many project directories', () => {
+    const cases = [
+      ['\\\\?\\UNC\\Server\\Share\\Repo\\.CINDY-WORKTREES\\a', '//Server/Share/Repo'],
+      ['D:\\Repo\\.worktrees\\feature', 'D:/Repo'],
+      ['/Repo/.worktrees/feature', '/Repo'],
+      ['/repo /.worktrees/feature', '/repo '],
+      ['/repo/.WORKTREES/feature', '/repo/.WORKTREES/feature'],
+      [' \t', null],
+    ] as const;
+    const checkPaths = () => {
+      for (const [raw, grouped] of cases) expect(normalizeWorkingDirForGrouping(raw)).toBe(grouped);
+    };
+    checkPaths();
+    checkPaths();
+    for (let i = 0; i < 1024; i++) normalizeWorkingDirForGrouping('/repo/' + i);
+    checkPaths();
+  });
+
   it('keeps user-managed worktrees on their runtime path for project settings', () => {
     expect(
       normalizeWorkingDirForProjectSettings('/repo/.cindy-worktrees/managed/src'),

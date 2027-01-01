@@ -1,3 +1,5 @@
+export const PARTNER_TASK_DONE_VISIT_PARAM = 'partnerTaskDoneVisit';
+
 export function companionChatTarget(pathname: string, search = ''): string | null {
   if (!pathname.startsWith('/bots/')) return null;
   try {
@@ -45,7 +47,17 @@ export function companionWindowBootRoute(target: string): string | null {
 
   const incoming = new URLSearchParams(search);
   const [basePath, baseSearch = ''] = base.split('?');
-  if (!basePath.startsWith('/bots/groups/')) return null;
+  if (!basePath.startsWith('/bots/groups/')) {
+    const values = incoming.getAll(PARTNER_TASK_DONE_VISIT_PARAM);
+    if (values.length !== 1 || [...incoming.keys()].some(key => key !== PARTNER_TASK_DONE_VISIT_PARAM)) return null;
+    try {
+      const owner = JSON.parse(values[0]!);
+      if (owner !== null && (typeof owner !== 'string' || owner.length > 256)) return null;
+    } catch {
+      return null;
+    }
+    return `${basePath}?${incoming}`;
+  }
 
   const out = new URLSearchParams(baseSearch);
   const messageId = incoming.get('messageId');

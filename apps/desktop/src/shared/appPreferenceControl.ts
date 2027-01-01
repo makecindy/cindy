@@ -19,6 +19,7 @@ export const appPreferenceSchema = z.strictObject({
   showIgnoredDirectories: z.boolean().optional(),
   homeUsageDashboard: z.boolean().optional(),
   promptRecommendations: z.boolean().optional(),
+  sessionRecap: z.boolean().optional(),
   worktreeModelNaming: z.boolean().optional(),
   sidebarPinned: z.enum(['text', 'card', 'list']).optional(),
   sidebarTasks: z.enum(['text', 'list']).optional(),
@@ -35,6 +36,7 @@ export interface AppPreferenceRequest {
   modelVisibility?: { target: { providerId: string; agent: 'claude-code' | 'codex' | 'pi'; modelId: string }; visible: boolean | null; defaultEnabled?: boolean };
   modelEngine?: { providerId: string; modelId: string; agent: 'cc' | 'codex' | 'pi' | null };
   userPrompt?: string;
+  expectedUserPrompt?: string;
   modelEffort?: { agent: 'claude-code' | 'codex' | 'pi'; providerId: string; modelId: string; effort: string | null };
   patch?: AppPreferencePatch;
   expected?: AppPreferencePatch;

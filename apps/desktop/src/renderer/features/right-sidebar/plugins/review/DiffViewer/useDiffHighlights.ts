@@ -3,11 +3,11 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FileDiff } from '@/lib/gitReview.types';
 import type { DiffRenderRow } from './diffRows';
 import {
-  collectHighlightLines,
+  collectHighlightPlan,
   getCachedHighlight,
-  highlightLine,
+  highlightLines,
   languageFromPath,
-  shouldSkipHighlightDiff,
+  type HighlightLineEntry,
 } from './highlight';
 
 interface HighlightState {
@@ -19,56 +19,61 @@ const EMPTY_HIGHLIGHTS = new Map<string, string>();
 
 export function useDiffHighlights(diff: FileDiff, rows: readonly DiffRenderRow[]): ReadonlyMap<string, string> {
   const language = useMemo(() => languageFromPath(diff.path), [diff.path]);
-  const signature = useMemo(
-    () => `${diff.id}:${language}:${hashRowsForHighlight(rows)}`,
-    [diff.id, language, rows],
-  );
+  const plan = useMemo(() => {
+    const { lines, skip } = collectHighlightPlan(rows);
+    const signature = skip
+      ? `${diff.id}:${language}:skip`
+      : `${diff.id}:${language}:${hashHighlightLines(lines)}`;
+    return { lines, skip, signature };
+  }, [diff.id, language, rows]);
   const [state, setState] = useState<HighlightState>({ signature: '', values: EMPTY_HIGHLIGHTS });
   const cachedHighlights = useMemo(() => {
-    if (shouldSkipHighlightDiff(rows)) return EMPTY_HIGHLIGHTS;
+    if (plan.skip) return EMPTY_HIGHLIGHTS;
     const values = new Map<string, string>();
-    for (const line of collectHighlightLines(rows)) {
+    for (const line of plan.lines) {
       const html = getCachedHighlight(language, line.content);
       if (html !== undefined) values.set(line.key, html);
     }
     return values;
-  }, [language, rows]);
+  }, [language, plan]);
 
   useEffect(() => {
-    if (typeof Worker === 'undefined' || shouldSkipHighlightDiff(rows)) return;
-
-    const lines = collectHighlightLines(rows);
-    if (lines.length === 0) return;
-    if (cachedHighlights.size === lines.length) {
-      setState((current) => current.signature === signature ? current : { signature, values: cachedHighlights });
+    if (typeof Worker === 'undefined' || plan.skip) return;
+    if (plan.lines.length === 0) return;
+    if (cachedHighlights.size === plan.lines.length) {
+      setState((current) =>
+        current.signature === plan.signature
+          ? current
+          : { signature: plan.signature, values: cachedHighlights },
+      );
       return;
     }
 
     let cancelled = false;
     void (async () => {
-      const entries = await Promise.all(lines.map(async (line) => {
-        const html = await highlightLine(language, line.content);
-        return html ? [line.key, html] as const : null;
-      }));
+      const byContent = await highlightLines(
+        language,
+        plan.lines.map((line) => line.content),
+      );
       if (cancelled) return;
       const values = new Map<string, string>();
-      for (const entry of entries) {
-        if (entry) values.set(entry[0], entry[1]);
+      for (const line of plan.lines) {
+        const html = byContent.get(line.content);
+        if (html) values.set(line.key, html);
       }
-      setState({ signature, values });
+      setState({ signature: plan.signature, values });
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [cachedHighlights, language, rows, signature]);
+  }, [cachedHighlights, language, plan]);
 
-  return state.signature === signature ? state.values : cachedHighlights;
+  return state.signature === plan.signature ? state.values : cachedHighlights;
 }
 
-function hashRowsForHighlight(rows: readonly DiffRenderRow[]): string {
+function hashHighlightLines(lines: readonly HighlightLineEntry[]): string {
   let hash = 5381;
-  const lines = collectHighlightLines(rows);
   for (const line of lines) {
     for (let i = 0; i < line.key.length; i += 1) {
       hash = ((hash << 5) + hash) ^ line.key.charCodeAt(i);

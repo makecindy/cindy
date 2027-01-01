@@ -50,7 +50,16 @@ function MotionRail() {
 
 void mountPage({
   route: '/apps/workspace0',
-  host: { ghosts: { listSync: () => ({ ghosts: ctx.case.startsWith('motion') ? motionGhosts : ghosts }), onChanged: subscription('ghosts.onChanged') } },
+  host: { ghosts: {
+    listSync: () => ({ ghosts: ctx.case.startsWith('motion') ? motionGhosts : ghosts }),
+    onChanged: subscription('ghosts.onChanged'),
+    unreadSync: () => ({
+      entries: ctx.case === 'unread' ? [
+        { ghostId: 'workspace0', summary: '2 条新更新', at: 2 },
+        { ghostId: 'workspace1', at: 1 },
+      ] : [],
+    }),
+  } },
   render: ctx => <div style={ctx.case === 'custom' ? {
     '--sidebar-item-active': ctx.theme === 'dark' ? '0 0% 95%' : '0 0% 10%',
     '--chat-input-chip-bg': ctx.theme === 'dark' ? '#eee' : '#181818',

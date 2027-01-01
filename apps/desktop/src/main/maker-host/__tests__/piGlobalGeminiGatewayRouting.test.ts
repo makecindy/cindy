@@ -102,7 +102,7 @@ describe('Gemini Gateway execution protocol (#9288)', () => {
     expect(after.providers.filter((p) => p.id !== 'xd')).toEqual(before);
     expect(after.providers.find((p) => p.id === 'xd')?.models.pi?.[0]).toMatchObject({
       id: modelId, piApi: 'openai-responses', nativeApi: 'google-generative-ai',
-      efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+      efforts: ['low', 'medium', 'high'], defaultEffort: 'high',
       modalities: { input: ['text', 'image'], output: ['text'] },
       defaultEnabled: true, contextWindow: 1_048_576,
     });

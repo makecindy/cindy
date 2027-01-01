@@ -179,7 +179,7 @@ export function splitShellSegments(command: string): string[] {
   return segments;
 }
 
-function shellWords(segment: string): string[] {
+export function shellWords(segment: string): string[] {
   const words: string[] = [];
   let current = "";
   let quote: "'" | '"' | null = null;
@@ -251,15 +251,24 @@ function substitutionBodies(segment: string): string[] {
   return bodies;
 }
 
-export function isShellDesktopInputCommand(command: string): boolean {
-  if (typeof command !== "string" || command.length === 0) return false;
-  command = command.replace(/\\\r?\n/g, "");
+export function extractExecutedShellSegments(command: string): string[] {
+  if (typeof command !== "string" || command.length === 0) return [];
+  const normalized = command.replace(/\\\r?\n/g, "");
   const executedParts: string[] = [];
-  for (const segment of splitShellSegments(command)) {
+  for (const segment of splitShellSegments(normalized)) {
     if (!isReadOnlySegment(segment)) executedParts.push(segment);
     else executedParts.push(...substitutionBodies(segment));
   }
-  const executed = executedParts.join(" ; ");
+  return executedParts;
+}
+
+export function extractExecutedShellText(command: string): string {
+  return extractExecutedShellSegments(command).join(" ; ");
+}
+
+export function isShellDesktopInputCommand(command: string): boolean {
+  const executed = extractExecutedShellText(command);
+  if (executed.length === 0) return false;
   return SHELL_DESKTOP_INPUT_PATTERNS.some((pattern) => pattern.test(executed));
 }
 

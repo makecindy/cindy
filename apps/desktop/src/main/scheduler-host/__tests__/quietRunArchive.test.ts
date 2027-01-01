@@ -14,27 +14,32 @@ function setup(
   archivedAt: number | null = null,
 ) {
   const archiveIfUntouched = vi.fn(async () => {});
+  const archivePerRoundIfUntouched = vi.fn(async () => {});
   const deleteUnusedIfUntouched = vi.fn(async () => {});
   const warn = vi.fn();
-  const wrapped = withQuietRunArchive({ fire: vi.fn(async () => result) }, {
-    targetStatus: async () => status,
-    targetArchivedAt: async () => archivedAt,
+  const wrapped = withQuietRunArchive({ fire: async (_schedule, context) => {
+    if (status === 'archived') context.onTargetRestoredFromArchive?.('task', archivedAt);
+    return result;
+  } }, {
     isRunSilenced: () => silenced,
     archiveIfUntouched,
+    archivePerRoundIfUntouched,
     deleteUnusedIfUntouched,
     warn,
   });
-  return { wrapped, archiveIfUntouched, deleteUnusedIfUntouched, warn };
+  return { wrapped, archiveIfUntouched, archivePerRoundIfUntouched, deleteUnusedIfUntouched, warn };
 }
 
 it('returns an archived target to archived only after a skipped or silenced round', async () => {
   const skipped = setup('archived', { sessionId: '', skipped: true }, false, 500);
   expect(await skipped.wrapped.fire(schedule, ctx())).toEqual({ sessionId: '', skipped: true });
-  expect(skipped.archiveIfUntouched).toHaveBeenCalledWith('task', 1000, 500);
+  expect(skipped.archiveIfUntouched).toHaveBeenCalledWith('task', 1000, 500, 'r1');
+  expect(skipped.archivePerRoundIfUntouched).not.toHaveBeenCalled();
 
   const silenced = setup('archived', { sessionId: 'task' }, true);
   await silenced.wrapped.fire(schedule, ctx());
-  expect(silenced.archiveIfUntouched).toHaveBeenCalledWith('task', 1000, null);
+  expect(silenced.archiveIfUntouched).toHaveBeenCalledWith('task', 1000, null, 'r1');
+  expect(silenced.archivePerRoundIfUntouched).not.toHaveBeenCalled();
 
   for (const [status, result, quiet, runCtx] of [
     ['archived', { sessionId: 'task' }, false, ctx()],
@@ -47,7 +52,24 @@ it('returns an archived target to archived only after a skipped or silenced roun
     const s = setup(status, result as FireResult, quiet);
     await s.wrapped.fire(schedule, runCtx);
     expect(s.archiveIfUntouched).not.toHaveBeenCalled();
+    expect(s.archivePerRoundIfUntouched).not.toHaveBeenCalled();
   }
+});
+
+it('uses only the last restore of the bound task and forwards restore receipts', async () => {
+  const archiveIfUntouched = vi.fn();
+  const archivePerRoundIfUntouched = vi.fn();
+  const onTargetRestoredFromArchive = vi.fn();
+  const wrapped = withQuietRunArchive({ fire: async (_schedule, context) => {
+    context.onTargetRestoredFromArchive?.('task', 500);
+    context.onTargetRestoredFromArchive?.('task', 1_005);
+    context.onTargetRestoredFromArchive?.('other', 1_010);
+    return { sessionId: 'task' };
+  } }, { isRunSilenced: () => true, archiveIfUntouched, archivePerRoundIfUntouched, warn: vi.fn() });
+  await wrapped.fire(schedule, ctx({ onTargetRestoredFromArchive }));
+  expect(onTargetRestoredFromArchive).toHaveBeenCalledTimes(3);
+  expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith('task', 1000, 1_005, 'r1');
+  expect(archivePerRoundIfUntouched).not.toHaveBeenCalled();
 });
 
 it('keeps the round result when re-archiving fails, and lets runner failures propagate', async () => {
@@ -57,30 +79,38 @@ it('keeps the round result when re-archiving fails, and lets runner failures pro
   expect(s.warn).toHaveBeenCalledOnce();
 
   const archiveIfUntouched = vi.fn();
-  const failing = withQuietRunArchive({ fire: async () => { throw new Error('agent failed'); } }, {
-    targetStatus: async () => 'archived', isRunSilenced: () => true, isRunQuietFailure: () => false, archiveIfUntouched, warn: vi.fn(),
+  const archivePerRoundIfUntouched = vi.fn();
+  const failing = withQuietRunArchive({ fire: async (_schedule, context) => {
+    context.onTargetRestoredFromArchive?.('task', 500);
+    throw new Error('agent failed');
+  } }, {
+    isRunSilenced: () => true, isRunQuietFailure: () => false, archiveIfUntouched, archivePerRoundIfUntouched, warn: vi.fn(),
   });
   await expect(failing.fire(schedule, ctx())).rejects.toThrow('agent failed');
   expect(archiveIfUntouched).not.toHaveBeenCalled();
+  expect(archivePerRoundIfUntouched).not.toHaveBeenCalled();
 
   const quietArchive = vi.fn(async () => {});
-  const quietFailing = withQuietRunArchive({ fire: async () => { throw new Error('pre-run hook failed: rate limit'); } }, {
-    targetStatus: async () => 'archived',
-    targetArchivedAt: async () => 500,
+  const quietFailing = withQuietRunArchive({ fire: async (_schedule, context) => {
+    context.onTargetRestoredFromArchive?.('task', 500);
+    throw new Error('pre-run hook failed: rate limit');
+  } }, {
     isRunSilenced: () => false,
     isRunQuietFailure: () => true,
     archiveIfUntouched: quietArchive,
+    archivePerRoundIfUntouched: vi.fn(async () => {}),
     warn: vi.fn(),
   });
   await expect(quietFailing.fire(schedule, ctx())).rejects.toThrow('pre-run hook failed: rate limit');
-  expect(quietArchive).toHaveBeenCalledWith('task', 1000, 500);
+  expect(quietArchive).toHaveBeenCalledWith('task', 1000, 500, 'r1');
 });
 
-it('archives the task a quiet round of an unbound automation created, but keeps notified rounds', async () => {
+it('archives the task a quiet round of an unbound automation created via archivePerRoundIfUntouched, but keeps notified rounds', async () => {
   const unbound = { id: 's2' } as unknown as Schedule;
   const silent = setup(null, { sessionId: 'run-task' }, true);
   await silent.wrapped.fire(unbound, ctx());
-  expect(silent.archiveIfUntouched).toHaveBeenCalledWith('run-task', 1000, null);
+  expect(silent.archivePerRoundIfUntouched).toHaveBeenCalledExactlyOnceWith('run-task', 1000, null, 'r1');
+  expect(silent.archiveIfUntouched).not.toHaveBeenCalled();
 
   const notified = setup(null, { sessionId: 'run-task' }, false);
   await notified.wrapped.fire(unbound, ctx());
@@ -88,19 +118,23 @@ it('archives the task a quiet round of an unbound automation created, but keeps 
   await persistent.wrapped.fire({ id: 's3', persistentSession: true } as unknown as Schedule, ctx());
   const noTask = setup(null, { sessionId: '', skipped: true });
   await noTask.wrapped.fire(unbound, ctx());
-  for (const s of [notified, persistent, noTask]) expect(s.archiveIfUntouched).not.toHaveBeenCalled();
+  for (const s of [notified, persistent, noTask]) {
+    expect(s.archiveIfUntouched).not.toHaveBeenCalled();
+    expect(s.archivePerRoundIfUntouched).not.toHaveBeenCalled();
+  }
 });
 
 it('discards an unused per-round session when deferred or aborted, but preserves bound, persistent and usage-limit-wait sessions', async () => {
   const unbound = { id: 's2' } as unknown as Schedule;
   const deferred = setup(null, { sessionId: 'orphan-1', deferred: true, deferRetryMs: 90_000, deferReason: 'queue-wait-timeout' });
   expect(await deferred.wrapped.fire(unbound, ctx())).toMatchObject({ sessionId: 'orphan-1', deferred: true });
-  expect(deferred.deleteUnusedIfUntouched).toHaveBeenCalledWith('orphan-1', 1000);
+  expect(deferred.deleteUnusedIfUntouched).toHaveBeenCalledWith('orphan-1', 1000, 'r1');
   expect(deferred.archiveIfUntouched).not.toHaveBeenCalled();
+  expect(deferred.archivePerRoundIfUntouched).not.toHaveBeenCalled();
 
   const abortedReturn = setup(null, { sessionId: 'orphan-2' });
   await abortedReturn.wrapped.fire(unbound, ctx({ signal: AbortSignal.abort() }));
-  expect(abortedReturn.deleteUnusedIfUntouched).toHaveBeenCalledWith('orphan-2', 1000);
+  expect(abortedReturn.deleteUnusedIfUntouched).toHaveBeenCalledWith('orphan-2', 1000, 'r1');
 
   const deleteUnusedOnAbortThrow = vi.fn(async () => {});
   const onSessionBound = vi.fn(async () => {});
@@ -112,15 +146,15 @@ it('discards an unused per-round session when deferred or aborted, but preserves
       throw new Error('aborted');
     },
   }, {
-    targetStatus: async () => null,
     isRunSilenced: () => false,
     archiveIfUntouched: vi.fn(async () => {}),
+    archivePerRoundIfUntouched: vi.fn(async () => {}),
     deleteUnusedIfUntouched: deleteUnusedOnAbortThrow,
     warn: vi.fn(),
   });
   await expect(abortThrowing.fire(unbound, ctx({ signal: abortController.signal, onSessionBound }))).rejects.toThrow('aborted');
   expect(onSessionBound).toHaveBeenCalledWith('orphan-3');
-  expect(deleteUnusedOnAbortThrow).toHaveBeenCalledWith('orphan-3', 1000);
+  expect(deleteUnusedOnAbortThrow).toHaveBeenCalledWith('orphan-3', 1000, 'r1');
 
   const deleteUnusedOnQueueInterrupt = vi.fn(async () => {});
   const queueInterrupted = withQuietRunArchive({
@@ -129,14 +163,14 @@ it('discards an unused per-round session when deferred or aborted, but preserves
       throw new ScheduleQueueInterruptedError('dropped before dispatch');
     },
   }, {
-    targetStatus: async () => null,
     isRunSilenced: () => false,
     archiveIfUntouched: vi.fn(async () => {}),
+    archivePerRoundIfUntouched: vi.fn(async () => {}),
     deleteUnusedIfUntouched: deleteUnusedOnQueueInterrupt,
     warn: vi.fn(),
   });
   await expect(queueInterrupted.fire(unbound, ctx())).rejects.toBeInstanceOf(ScheduleQueueInterruptedError);
-  expect(deleteUnusedOnQueueInterrupt).toHaveBeenCalledWith('orphan-interrupted', 1000);
+  expect(deleteUnusedOnQueueInterrupt).toHaveBeenCalledWith('orphan-interrupted', 1000, 'r1');
 
   const warnDeferred = setup(null, { sessionId: 'orphan-4', deferred: true, deferRetryMs: 1 });
   warnDeferred.deleteUnusedIfUntouched.mockRejectedValueOnce(new Error('db busy'));

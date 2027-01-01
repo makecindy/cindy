@@ -85,7 +85,8 @@ export function parseOptions(argv) {
   options.themes = list(raw.theme ?? 'light', THEMES, 'theme');
   options.locales = list(raw.locale ?? 'zh-CN', LOCALES, 'locale');
   const host = PLATFORMS.includes(process.platform) ? process.platform : 'linux';
-  options.platform = list(raw.platform ?? host, PLATFORMS, 'platform')[0];
+  options.platforms = list(raw.platform ?? host, PLATFORMS, 'platform');
+  options.platformExplicit = raw.platform !== undefined;
   if (raw.viewport && (raw.width || raw.height))
     throw new Error('Use either --viewport or --width/--height');
   options.viewports = raw.viewport
@@ -131,16 +132,19 @@ export function variantsFor(definition, options) {
     ])
       for (const theme of options.themes)
         for (const locale of options.locales)
-          variants.push({
-            page: definition.name,
-            case: name,
-            theme,
-            locale,
-            platform: options.platform,
-            viewport,
-            id: `${definition.name}.${name}.${theme}.${locale}.${viewport.width}x${viewport.height}`,
-          });
+          for (const platform of options.platforms) {
+            const id = `${definition.name}.${name}.${theme}.${locale}.${viewport.width}x${viewport.height}`;
+            variants.push({
+              page: definition.name,
+              case: name,
+              theme,
+              locale,
+              platform,
+              viewport,
+              id: options.platforms.length > 1 ? `${id}.${platform}` : id,
+            });
+          }
   if (options.mode === 'preview' && variants.length > 1)
-    throw new Error('--preview keeps one window: pick a single case, theme, locale and viewport');
+    throw new Error('--preview keeps one window: pick a single case, theme, locale, viewport and platform');
   return variants;
 }

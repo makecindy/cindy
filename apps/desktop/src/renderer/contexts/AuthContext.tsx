@@ -51,6 +51,7 @@ import {
 import { sessionsStore } from '@/lib/sessionsStore';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { setLastWorkingDir } from '@/state/lastWorkingDir';
 import { setModelEnginePrefsOwner } from '@/state/modelEnginePrefs';
 import { setModelFavoritesOwner } from '@/state/modelFavorites';
 import { setRecentModelsOwner } from '@/state/recentModels';
@@ -70,7 +71,8 @@ import { setDeferredUiAssignmentOwner } from '@/features/cc-agent/deferredUiAssi
 import { invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { preloadLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
 import { invalidateRemoteCatalogSnapshots } from '@/lib/remoteCatalogSnapshot';
-import { awaitDesktopLoginStateLoad, type DesktopLoginState } from '../../shared/authIpc';
+import { runAccountLeave } from '@/lib/accountLeaveNotice';
+import { awaitDesktopLoginStateLoad, type DesktopLoginState, type SharedExecutionConfirmation } from '../../shared/authIpc';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from './dataOwnerGeneration';
 
 function presentLoginResult(result: DesktopLoginActionResult): DesktopLoginState | null {
@@ -100,10 +102,11 @@ export interface AuthContextValue {
   loginState: DesktopLoginState | null;
   loadLoginState: () => Promise<DesktopLoginActionResult>;
   dispatchLoginAction: (action: DesktopLoginAction) => Promise<DesktopLoginActionResult>;
-  logout: () => Promise<void>;
+  logout: (options?: SharedExecutionConfirmation) => Promise<void>;
   listAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
   syncAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
-  switchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }) => Promise<void>;
+  switchAccount: (accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }) => Promise<void>;
+  prepareAddAccount: (options: SharedExecutionConfirmation) => Promise<void>;
   beginAddAccount: () => Promise<DesktopLoginActionResult>;
   cancelAddAccount: () => Promise<void>;
   enterLocalMode: (() => Promise<void>) | null;
@@ -112,7 +115,9 @@ export interface AuthContextValue {
   accountDeletionRestored: boolean;
   credentialStoreUnavailable: boolean;
   recoveringSession: boolean;
+  localSessionBlock?: AuthState['localSessionBlock'];
   hostUnavailableReason: HostStartFailureReason | null;
+  hostUnavailableHasMultipleAccounts: boolean;
   getAccountDeletionAvailability: ReturnType<
     typeof createAuthService
   >['getAccountDeletionAvailability'];
@@ -130,6 +135,32 @@ export interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 const log = createLogger('AuthContext');
+
+type RestoredNoticeSession = {
+  userId: string;
+  dataOwnerId: string;
+  ownerGeneration: number;
+  passportId: string | null;
+};
+
+type RestoredNoticeFlight = {
+  boundary: number;
+  session: RestoredNoticeSession;
+};
+
+function sameRestoredNoticeSession(
+  a: RestoredNoticeSession | null,
+  b: RestoredNoticeSession | null,
+): boolean {
+  return (
+    a !== null
+    && b !== null
+    && a.userId === b.userId
+    && a.dataOwnerId === b.dataOwnerId
+    && a.ownerGeneration === b.ownerGeneration
+    && a.passportId === b.passportId
+  );
+}
 
 function publishDataOwnerGeneration(
   dataOwnerId: string | null,
@@ -177,10 +208,13 @@ export function AuthProvider({
   const [hasAccountDeletionReceipt, setHasAccountDeletionReceipt] = useState(false);
   const [accountDeletionRestored, setAccountDeletionRestored] = useState(false);
   const [credentialStoreUnavailable, setCredentialStoreUnavailable] = useState(false);
+  const [localSessionBlock, setLocalSessionBlock] = useState<AuthState['localSessionBlock']>();
   const [recoveringSession, setRecoveringSession] = useState(false);
   const [hostUnavailableReason, setHostUnavailableReason] = useState<HostStartFailureReason | null>(null);
+  const [hostUnavailableHasMultipleAccounts, setHostUnavailableHasMultipleAccounts] = useState(false);
   const [loginState, setLoginState] = useState<DesktopLoginState | null>(null);
   const loginOperationRef = useRef(0);
+  const preparedAdd = useRef<{ operation: number; owner: ReturnType<typeof getDataOwnerGeneration>; result: DesktopLoginActionResult } | null>(null);
   const { confirm } = useConfirmDialog();
   const { t } = useTranslation();
 
@@ -195,9 +229,32 @@ export function AuthProvider({
   const authStateVersionRef = useRef(0);
   const hasAppliedAuthStateRef = useRef(false);
   const pendingOwnerProjectionRef = useRef(false);
+  const sessionExpiredRef = useRef(false);
+  const mountedRef = useRef(true);
+  const tRef = useRef(t);
+  tRef.current = t;
+  const restoredNoticeSessionRef = useRef<RestoredNoticeSession | null>(null);
+  const restoredNoticeBoundaryRef = useRef(0);
+  const restoredNoticeInFlightRef = useRef<RestoredNoticeFlight | null>(null);
+
+  const invalidateRestoredNotice = useCallback((clearSession = true) => {
+    if (clearSession) restoredNoticeSessionRef.current = null;
+    restoredNoticeBoundaryRef.current += 1;
+    restoredNoticeInFlightRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      invalidateRestoredNotice(false);
+    };
+  }, [invalidateRestoredNotice]);
 
   const runDataOwnerBoundary = useCallback(async <T,>(operation: () => Promise<T>): Promise<T> => {
+    preparedAdd.current = null;
     publishDataOwnerGeneration(null, undefined, { finalizeSessions: false });
+    invalidateRestoredNotice();
     try {
       const result = await operation();
       return result;
@@ -216,7 +273,7 @@ export function AuthProvider({
       void preloadLocalCatalogSnapshot();
       throw error;
     }
-  }, []);
+  }, [invalidateRestoredNotice]);
 
   const applyIncomingUser = useCallback((incoming: User) => {
     if (activeUserIdRef.current !== incoming.id) {
@@ -228,6 +285,7 @@ export function AuthProvider({
 
   const applyIncomingState = useCallback(
     (state: AuthState) => {
+      if (state.isAuthenticated || state.mode === 'local') sessionExpiredRef.current = false;
       const rendererOwnerGeneration = getDataOwnerGeneration();
       const signedOutProjection =
         state.dataOwnerId === null
@@ -295,15 +353,43 @@ export function AuthProvider({
         { finalizeSessions: ownerBoundaryCommitted && !initialOwnerHydration },
       );
       if (ownerBoundaryCommitted) {
+        preparedAdd.current = null;
         pendingOwnerProjectionRef.current = false;
         sessionsStore.reset();
         clearWorkersCache();
+        setLastWorkingDir(null);
       }
-      if (ownerRollbackProjection) void reconcileSessionsAfterDataOwnerRollback();
+      if (ownerRollbackProjection) {
+        preparedAdd.current = null;
+        void reconcileSessionsAfterDataOwnerRollback();
+      }
       if (!pendingSignedOutProjection) {
         activeDataOwnerIdRef.current = state.dataOwnerId;
         activeDataOwnerGenerationRef.current = state.ownerGeneration;
         hasAppliedAuthStateRef.current = true;
+      }
+      const nextRestoredSession: RestoredNoticeSession | null =
+        state.isAuthenticated
+        && state.mode === 'cloud'
+        && state.user?.id
+        && state.dataOwnerId
+        && !state.ownerBoundaryPending
+        && !pendingSignedOutProjection
+          ? {
+            userId: state.user.id,
+            dataOwnerId: state.dataOwnerId,
+            ownerGeneration: state.ownerGeneration,
+            passportId: state.user.passportId ?? null,
+          }
+          : null;
+      if (
+        ownerBoundaryCommitted
+        || ownerRollbackProjection
+        || !sameRestoredNoticeSession(restoredNoticeSessionRef.current, nextRestoredSession)
+      ) {
+        restoredNoticeSessionRef.current = nextRestoredSession;
+        restoredNoticeBoundaryRef.current += 1;
+        restoredNoticeInFlightRef.current = null;
       }
       setDataOwnerGenerationState(state.ownerGeneration);
       setNewMakerDraftOwner(state.dataOwnerId);
@@ -344,8 +430,10 @@ export function AuthProvider({
       setHasAccountDeletionReceipt(state.hasAccountDeletionReceipt);
       setAccountDeletionRestored(state.accountDeletionRestored);
       setCredentialStoreUnavailable(state.credentialStoreUnavailable);
+      setLocalSessionBlock(state.localSessionBlock);
       setRecoveringSession(state.recoveringSession === true);
       setHostUnavailableReason(state.hostUnavailable?.reason ?? null);
+      setHostUnavailableHasMultipleAccounts(state.hostUnavailable?.hasMultipleAccounts === true);
       setOwnerBoundaryPending(state.ownerBoundaryPending === true);
       if (!state.ownerBoundaryPending) setIsInitializing(false);
       if (state.user) {
@@ -387,6 +475,7 @@ export function AuthProvider({
       .catch((error: unknown) => {
         if (disposed || authStateVersionRef.current !== initializeVersion) return;
         log.error('auth initialize failed, fall back to unauthenticated', error);
+        invalidateRestoredNotice();
         setIsAuthenticated(false);
         setIsCanary(false);
         setCanEnterApp(false);
@@ -399,42 +488,87 @@ export function AuthProvider({
         clearWorkersCache();
         setUser(null);
         setCredentialStoreUnavailable(false);
-        setRecoveringSession(false);
+        const blocked = error instanceof Error &&
+          error.message.endsWith('Ghost skill projection boundary lock is busy or unavailable');
+        setLocalSessionBlock(blocked ? 'unavailable' : undefined);
+        setRecoveringSession(blocked);
         setOwnerBoundaryPending(false);
         setIsInitializing(false);
       });
 
     return () => {
       disposed = true;
+      loginOperationRef.current++;
       unsubscribe();
     };
-  }, [applyIncomingState]);
+  }, [applyIncomingState, invalidateRestoredNotice]);
 
   useEffect(() => {
-    if (!isAuthenticated || !accountDeletionRestored) return;
+    if (!isAuthenticated || mode !== 'cloud' || ownerBoundaryPending || !accountDeletionRestored) return;
     setAccountDeletionRestored(false);
     if (isSecondaryWindow() || isSidebarWindow()) return;
-    let disposed = false;
+    const session = restoredNoticeSessionRef.current;
+    if (
+      !mountedRef.current
+      || !session
+      || !user?.id
+      || !dataOwnerId
+      || session.userId !== user.id
+      || session.dataOwnerId !== dataOwnerId
+      || session.ownerGeneration !== dataOwnerGeneration
+      || session.passportId !== (user.passportId ?? null)
+    ) {
+      return;
+    }
+    const liveOwner = getDataOwnerGeneration();
+    if (liveOwner.dataOwnerId !== session.dataOwnerId || liveOwner.generation !== session.ownerGeneration) {
+      return;
+    }
+    if (restoredNoticeInFlightRef.current !== null) return;
+    const flight: RestoredNoticeFlight = {
+      boundary: restoredNoticeBoundaryRef.current,
+      session,
+    };
+    restoredNoticeInFlightRef.current = flight;
     void authServiceRef
       .current!.consumeAccountDeletionRestoredNotice()
       .then((shouldShow) => {
-        if (!disposed && shouldShow) {
-          toast.success(t('accountDeletion.restoredNotice'), { duration: 5000 });
+        const currentFlight = restoredNoticeInFlightRef.current === flight;
+        if (currentFlight) restoredNoticeInFlightRef.current = null;
+        if (!currentFlight || !shouldShow || !mountedRef.current || isSecondaryWindow() || isSidebarWindow()) {
+          return;
         }
+        if (
+          restoredNoticeBoundaryRef.current !== flight.boundary
+          || !sameRestoredNoticeSession(restoredNoticeSessionRef.current, flight.session)
+        ) {
+          return;
+        }
+        const currentOwner = getDataOwnerGeneration();
+        if (
+          currentOwner.dataOwnerId !== flight.session.dataOwnerId
+          || currentOwner.generation !== flight.session.ownerGeneration
+        ) {
+          return;
+        }
+        toast.success(tRef.current('accountDeletion.restoredNotice'), { duration: 5000 });
       })
-      .catch(() => undefined);
-    return () => {
-      disposed = true;
-    };
-  }, [accountDeletionRestored, isAuthenticated, t]);
+      .catch(() => {
+        if (restoredNoticeInFlightRef.current === flight) {
+          restoredNoticeInFlightRef.current = null;
+        }
+      });
+  }, [accountDeletionRestored, dataOwnerGeneration, dataOwnerId, isAuthenticated, mode, ownerBoundaryPending, user]);
 
   useEffect(() => {
     if (!enableSessionExpiredPrompt) return;
     let handling = false;
     return window.electronAPI.onAuthSessionExpired((payload) => {
+      sessionExpiredRef.current = true;
+      publishDataOwnerGeneration(null);
+      invalidateRestoredNotice();
       if (handling) return;
       handling = true;
-      publishDataOwnerGeneration(null);
       const descriptionKey =
         payload.reason && payload.reason !== 'unknown' && payload.reason !== 'expired'
           ? `logic.confirm.sessionExpiredReason.${payload.reason}`
@@ -446,6 +580,8 @@ export function AuthProvider({
         showCancel: false,
         blocking: true,
       }).then(() => {
+        handling = false;
+        if (!sessionExpiredRef.current) return;
         activeUserIdRef.current = null;
         sessionsStore.reset();
         clearWorkersCache();
@@ -458,10 +594,9 @@ export function AuthProvider({
         setIsCanary(false);
         setLoginState(null);
         setCredentialStoreUnavailable(false);
-        handling = false;
       });
     });
-  }, [confirm, enableSessionExpiredPrompt, t]);
+  }, [confirm, enableSessionExpiredPrompt, invalidateRestoredNotice, t]);
 
   const loadLoginState = useCallback(async (): Promise<DesktopLoginActionResult> => {
     const operation = ++loginOperationRef.current;
@@ -473,15 +608,40 @@ export function AuthProvider({
     return result;
   }, []);
 
+  const retryAddAccount = useCallback(async (operation: number, previous: DesktopLoginState | null = null): Promise<DesktopLoginActionResult> => {
+    let result: DesktopLoginActionResult = { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: previous };
+    const current = () => operation === loginOperationRef.current;
+    await runAccountLeave({
+      action: { leaveAction: 'add-account' }, confirm, t, current, onlyIfShared: true,
+      commit: async options => {
+        if (!options || !current()) return;
+        result = await authServiceRef.current!.beginAddAccount(options);
+      },
+    });
+    if (current()) setLoginState(presentLoginResult(result));
+    return result;
+  }, [confirm, t]);
+
   const dispatchLoginAction = useCallback(
     async (action: DesktopLoginAction): Promise<DesktopLoginActionResult> => {
       const operation = ++loginOperationRef.current;
       if (action.type === 'start-browser') {
         setLoginState({ step: 'browser-redirect', label: action.label });
       }
+      const stateVersion = authStateVersionRef.current;
       const result = await authServiceRef.current!.dispatchLoginAction(action);
       if (operation !== loginOperationRef.current) {
         return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      }
+      if (!result.success && result.code === 'RUNNING_TURNS_CONFIRMATION_REQUIRED') return retryAddAccount(operation, result.state);
+      if (
+        (action.type === 'back' || action.type === 'reset') &&
+        result.success &&
+        localSessionBlock &&
+        authStateVersionRef.current === stateVersion
+      ) {
+        setLocalSessionBlock(undefined);
+        setRecoveringSession(false);
       }
       if (action.type === 'discover-sso-org' && result.success) {
         rememberSsoOrgIdentifier(action.org);
@@ -517,11 +677,11 @@ export function AuthProvider({
       setLoginState(presentLoginResult(result));
       return result;
     },
-    [],
+    [localSessionBlock, retryAddAccount],
   );
 
-  const logout = useCallback(async () => {
-    await runDataOwnerBoundary(() => authServiceRef.current!.logout());
+  const logout = useCallback(async (options?: SharedExecutionConfirmation) => {
+    await runDataOwnerBoundary(() => options ? authServiceRef.current!.logout(options) : authServiceRef.current!.logout());
     sessionsStore.reset();
     clearWorkersCache();
   }, [runDataOwnerBoundary]);
@@ -531,7 +691,7 @@ export function AuthProvider({
   const syncAccounts = useCallback(() => authServiceRef.current!.syncAccounts(), []);
 
   const switchAccount = useCallback(
-    (accountKey: string, options?: { interruptConfirmed?: boolean }) =>
+    (accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }) =>
       runDataOwnerBoundary(() =>
         options === undefined
           ? authServiceRef.current!.switchAccount(accountKey)
@@ -540,21 +700,44 @@ export function AuthProvider({
     [runDataOwnerBoundary],
   );
 
-  const beginAddAccount = useCallback(async () => {
+  const prepareAddAccount = useCallback(async (options: SharedExecutionConfirmation) => {
     const operation = ++loginOperationRef.current;
-    const result = await authServiceRef.current!.beginAddAccount();
+    const owner = getDataOwnerGeneration();
+    const result = await authServiceRef.current!.beginAddAccount(options);
+    if (operation !== loginOperationRef.current || owner !== getDataOwnerGeneration() || !result.success) throw new Error('AUTH_FLOW_SUPERSEDED');
+    preparedAdd.current = { operation, owner, result };
+  }, []);
+
+  const beginAddAccount = useCallback(async () => {
+    const prepared = preparedAdd.current;
+    preparedAdd.current = null;
+    const operation = ++loginOperationRef.current;
+    const owner = getDataOwnerGeneration();
+    let result: DesktopLoginActionResult;
+    try {
+      result = prepared?.operation === operation - 1 && prepared.owner === owner
+        ? prepared.result
+        : await authServiceRef.current!.beginAddAccount();
+    } catch (error) {
+      if (extractIpcError(error)?.code !== 'RUNNING_TURNS_CONFIRMATION_REQUIRED') throw error;
+      return retryAddAccount(operation);
+    }
     if (operation !== loginOperationRef.current) {
       return { success: false as const, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     }
     setLoginState(presentLoginResult(result));
     return result;
-  }, []);
+  }, [retryAddAccount]);
 
   const cancelAddAccount = useCallback(async () => {
+    preparedAdd.current = null;
     const operation = ++loginOperationRef.current;
     await authServiceRef.current!.cancelAddAccount();
     if (operation === loginOperationRef.current) setLoginState(null);
   }, []);
+
+  const nativeLocalMode = !!window.electronAPI && (window.electronAPI.hostConnection?.client === undefined ||
+    window.electronAPI.hostConnection.client === 'desktop');
 
   const enterLocalMode = useCallback(async () => {
     const operation = ++loginOperationRef.current;
@@ -564,7 +747,9 @@ export function AuthProvider({
     } catch (error) {
       if (operation === loginOperationRef.current) {
         const ipcCode = extractIpcError(error)?.code;
-        if (ipcCode === 'SUBAGENT_BOUNDARY_BLOCKED') {
+        if (ipcCode === 'UNSUPPORTED_CAPABILITY') {
+          toast.error(t('logic.errors.remoteCapabilityUnavailable'));
+        } else if (ipcCode === 'SUBAGENT_BOUNDARY_BLOCKED') {
           setLoginState({
             step: 'error',
             code: 'SUBAGENT_BOUNDARY_BLOCKED',
@@ -578,12 +763,24 @@ export function AuthProvider({
       }
       throw error;
     }
-  }, [applyIncomingState, runDataOwnerBoundary]);
+  }, [applyIncomingState, runDataOwnerBoundary, t]);
 
   const exitLocalMode = useCallback(async () => {
-    const state = await runDataOwnerBoundary(() => authServiceRef.current!.exitLocalMode());
+    const delegated = window.electronAPI?.hostClientMode === true;
+    const operation = delegated ? ++loginOperationRef.current : undefined;
+    const generation = activeDataOwnerGenerationRef.current;
+    const service = authServiceRef.current;
+    if (!service || !nativeLocalMode) throw new Error('Native window required');
+    const state = await runDataOwnerBoundary(async () => {
+      const reply = await service.exitLocalMode();
+      if (service !== authServiceRef.current ||
+          (delegated && (operation !== loginOperationRef.current || reply.mode !== 'signed-out' || reply.dataOwnerId !== null || reply.ownerBoundaryPending ||
+          reply.ownerGeneration <= generation || reply.ownerGeneration < activeDataOwnerGenerationRef.current)))
+        throw new Error('Local mode exit was not confirmed');
+      return reply;
+    });
     applyIncomingState(state);
-  }, [applyIncomingState, runDataOwnerBoundary]);
+  }, [applyIncomingState, runDataOwnerBoundary, nativeLocalMode]);
 
   const getAccountDeletionAvailability = useCallback(
     () => authServiceRef.current!.getAccountDeletionAvailability(),
@@ -641,15 +838,18 @@ export function AuthProvider({
       listAccounts,
       syncAccounts,
       switchAccount,
+      prepareAddAccount,
       beginAddAccount,
       cancelAddAccount,
-      enterLocalMode: window.electronAPI?.hostConnection?.client === 'browser' ? null : enterLocalMode,
+      enterLocalMode: nativeLocalMode ? enterLocalMode : null,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,
       credentialStoreUnavailable,
       recoveringSession,
+      localSessionBlock,
       hostUnavailableReason,
+      hostUnavailableHasMultipleAccounts,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,
       confirmAccountDeletion,
@@ -676,15 +876,19 @@ export function AuthProvider({
       listAccounts,
       syncAccounts,
       switchAccount,
+      prepareAddAccount,
       beginAddAccount,
       cancelAddAccount,
       enterLocalMode,
+      nativeLocalMode,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,
       credentialStoreUnavailable,
       recoveringSession,
+      localSessionBlock,
       hostUnavailableReason,
+      hostUnavailableHasMultipleAccounts,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,
       confirmAccountDeletion,

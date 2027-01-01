@@ -1,12 +1,23 @@
 import {
   persistAskUserQuestionAttachments,
   sanitizeAskUserDecisionForBroadcast,
+  validateAskUserQuestionAttachments,
 } from '../askUserQuestionAttachments';
-import { channelQuestionAnswerOrigin, hasChannelQuestionRoute, hasTelegramQuestionRoute, telegramQuestionOrigin, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
-import { stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin';
+import {
+  channelQuestionAnswerOrigin,
+  guestImQuestionOrigin,
+  hasChannelQuestionRoute,
+  hasTelegramQuestionRoute,
+  inheritTelegramQuestionRetry,
+  ownerDirectImOrigin,
+  telegramQuestionAnswerOrigin,
+  telegramQuestionOrigin,
+} from '../telegramQuestionReply';
+import { queuedDeviceInputOrigin, stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import type { SendOrigin } from '@cindy/maker-core';
-import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
+import { createAsyncQuestionInputDispatcher, submitIpcQuestionAnswer } from '../asyncQuestionInput';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { expect, it, vi } from 'vitest';
 import {
   ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
@@ -32,14 +43,15 @@ function harness() {
     steerControlInput: vi.fn(async () => 'not-attempted'),
     enqueue: vi.fn(), resume: vi.fn(),
   };
-  const build = vi.fn(async (params: unknown) => params);
+  const build = vi.fn(async (params: { message: string }) => ({ ...params, text: params.message }));
   const noteAsyncQuestionReplyClientId = vi.fn();
+  const noteUserAnswer = vi.fn();
   const run = createAsyncQuestionInputDispatcher({
     maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
     inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
-    stampOrigin: item => item, noteAsyncQuestionReplyClientId,
+    noteAsyncQuestionReplyClientId, noteUserAnswer,
   });
-  return { coordinator, build, noteAsyncQuestionReplyClientId, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
+  return { session, coordinator, build, noteAsyncQuestionReplyClientId, noteUserAnswer, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
 }
 
@@ -47,12 +59,80 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
   const h = harness();
   h.coordinator.steerControlInput.mockImplementation(async () => { h.pause(); return outcome; });
   await h.run();
+  expect(h.coordinator.steerControlInput).toHaveBeenCalledWith(
+    'task', expect.objectContaining({ touchUserSend: true }), expect.anything(),
+  );
   expect(h.coordinator.enqueue).not.toHaveBeenCalled();
   expect(h.coordinator.resume).not.toHaveBeenCalled();
   expect(h.noteAsyncQuestionReplyClientId).toHaveBeenCalledWith(
     'q1',
     expect.stringMatching(/^question-reply:answered:q1:/),
   );
+  expect(h.noteUserAnswer).toHaveBeenCalledWith('task', expect.stringMatching(/^question-reply:answered:q1:/));
+});
+
+type AnswerSource = 'desktop window' | 'phone' | 'channel card' | 'shared-task guest';
+const taskOrigins: Record<string, () => SendOrigin | null> = {
+  'desktop': () => null,
+  'IM owner private chat': () => ownerDirectImOrigin({ kind: 'user', surface: 'im' }),
+  'IM group chat': () => ({ kind: 'user', surface: 'im' }),
+  'IM guest': () => guestImQuestionOrigin(),
+  'Telegram private chat': () => telegramQuestionOrigin(() => {}),
+  'Telegram group chat': () => telegramQuestionOrigin(() => {}, undefined, { group: true }),
+  'Feishu official private chat': () => channelQuestionAnswerOrigin({ kind: 'user' }, () => {}, true),
+  'Feishu official group chat': () => channelQuestionAnswerOrigin({ kind: 'user' }, () => {}, false),
+};
+const ownerPrivateChats = new Set(['IM owner private chat', 'Telegram private chat', 'Feishu official private chat']);
+
+async function answerFrom(source: AnswerSource, origin: SendOrigin | null) {
+  const session = { id: 'task', getTurnGeneration: () => 3, getCurrentTurnOrigin: () => null } as Record<string, unknown>;
+  const noteUserAnswer = vi.fn();
+  const delivered = vi.fn();
+  const run = createAsyncQuestionInputDispatcher({
+    maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
+    inputCoordinator: {
+      ensureQueueRestored: async () => {}, isExecutionPaused: () => false, getProjection: () => ({ queuePaused: false }),
+      getGeneration: () => 1, getInputAbortSignal: () => new AbortController().signal, isPausedForUncertainDelivery: () => false,
+      steerControlInput: async () => 'queued', enqueue: vi.fn(), resume: vi.fn(),
+    } as never,
+    buildSessionControlInputItem: (async (params: { message: string }) => ({ ...params, text: params.message, createOpts: { workingDir: '/repo' } })) as never,
+    noteAsyncQuestionReplyClientId: delivered, noteUserAnswer,
+  });
+  const answer = () => run(session as never, 'Answer', new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin);
+  session.submitAsyncQuestionAnswer = answer;
+  const decision = { kind: 'ask_user_question', answers: { 'Q?': 'Answer' } } as never;
+  if (source === 'desktop window') await submitIpcQuestionAnswer(session as never, 'q1', decision, true);
+  else if (source === 'phone') await runDeviceLinkInvokeContext({ controllerDeviceId: 'own-phone', channel: 'maker', controllerPlatform: 'ios' }, answer);
+  else if (source === 'shared-task guest') await runDeviceLinkInvokeContext({ controllerDeviceId: 'guest-phone', channel: 'maker', controllerPlatform: 'ios',
+    sharedTask: { isCurrent: () => true, authorize: () => true, author: { sessionId: 'task', sharedTaskId: 'shared' } } as never }, answer);
+  else await answer();
+  expect(delivered).toHaveBeenCalledTimes(1);
+  return noteUserAnswer.mock.calls.length > 0;
+}
+
+it.each((['desktop window', 'phone', 'channel card', 'shared-task guest'] as const).flatMap(source => Object.keys(taskOrigins)
+  .filter(task => !(source === 'channel card' && task === 'desktop'))
+  .map(task => [source, task, source === 'shared-task guest' ? false : source === 'channel card' ? ownerPrivateChats.has(task) : true] as const),
+))('clears the restored reminder for an answer from the %s to a task started from %s: %s', async (source, task, clears) => {
+  expect(await answerFrom(source, taskOrigins[task]())).toBe(clears);
+});
+
+it('tracks the owner\'s answer for its task before delivery, and never a guest IM answer', async () => {
+  const own = harness();
+  await own.run();
+  expect(own.noteUserAnswer.mock.calls).toEqual([['task', own.coordinator.enqueue.mock.calls[0][1].clientId]]);
+  const telegramOwner = harness();
+  await telegramOwner.run('Answer', telegramQuestionOrigin(() => {}));
+  expect(telegramOwner.noteUserAnswer).toHaveBeenCalledTimes(1);
+  const guest = harness();
+  await guest.run('Answer', guestImQuestionOrigin());
+  expect(guest.noteUserAnswer).not.toHaveBeenCalled();
+  const channel = harness();
+  await channel.run('Answer', channelQuestionAnswerOrigin({ kind: 'user', surface: 'im' }, () => {}));
+  expect(channel.noteUserAnswer).not.toHaveBeenCalled();
+  const feishuOwner = harness();
+  await feishuOwner.run('Answer', channelQuestionAnswerOrigin({ kind: 'user', surface: 'im' }, () => {}, true));
+  expect(feishuOwner.noteUserAnswer).toHaveBeenCalledTimes(1);
 });
 
 it('enqueues an idle answer with stable identity and the task execution settings', async () => {
@@ -83,7 +163,7 @@ it('keeps the protective pause of an ACK-uncertain steer when another answer is 
 
 it.each(['restore', 'build'])('does not override a newer Stop during %s', async (stage) => {
   const h = harness(); h.pause();
-  if (stage === 'build') h.build.mockImplementation(async (params) => { h.stop(); return params; });
+  if (stage === 'build') h.build.mockImplementation(async (params) => { h.stop(); return { ...params, text: params.message }; });
   else h.coordinator.ensureQueueRestored.mockImplementation(async () => { h.stop(); });
   await expect(h.run()).rejects.toThrow('Question session changed');
   expect(h.coordinator.enqueue).not.toHaveBeenCalled();
@@ -115,11 +195,30 @@ it.each(['telegram', 'feishu'])('queues late %s answers with host-only provenanc
   await h.run('Answer', origin);
   expect(h.coordinator.steerControlInput).not.toHaveBeenCalled();
   const item = h.coordinator.enqueue.mock.calls[0][1];
+  expect(queuedDeviceInputOrigin(item)).toBe('unknown');
   const queuedOrigin = telegramQuestionAnswerOrigin(item);
   expect(hasChannelQuestionRoute(queuedOrigin)).toBe(true);
   expect(hasTelegramQuestionRoute(queuedOrigin)).toBe(channel === 'telegram');
+  expect(item.channelGuestInput).toBeUndefined();
   expect(telegramQuestionAnswerOrigin({ ...item, text: 'unrelated' })).toBeUndefined();
   expect(telegramQuestionAnswerOrigin(JSON.parse(JSON.stringify(item)))).toBeUndefined();
+});
+
+it.each(['telegram-guest', 'other-im-guest'] as const)('marks %s async question answers as non-account-scoped, blocks steering unrelated turns, and preserves taint across retry', async kind => {
+  const h = harness();
+  const origin = kind === 'telegram-guest'
+    ? telegramQuestionOrigin(() => {}, undefined, { guest: true })
+    : guestImQuestionOrigin();
+  await h.run('Guest answer', origin);
+  expect(h.coordinator.steerControlInput).not.toHaveBeenCalled();
+  const item = h.coordinator.enqueue.mock.calls[0][1] as AgentInputQueuedMessage;
+  expect(item.channelGuestInput).toBe(true);
+  const queuedOrigin = telegramQuestionAnswerOrigin(item);
+  expect(hasChannelQuestionRoute(queuedOrigin)).toBe(true);
+  expect(hasTelegramQuestionRoute(queuedOrigin)).toBe(kind === 'telegram-guest');
+  const retry = { ...item, clientId: 'retry-1', channelGuestInput: undefined } as unknown as AgentInputQueuedMessage;
+  inheritTelegramQuestionRetry(item, retry);
+  expect(retry.channelGuestInput).toBe(true);
 });
 
 it('forwards question image attachments as files with attachment-aware clientId digest', async () => {
@@ -132,6 +231,33 @@ it('forwards question image attachments as files with attachment-aware clientId 
   expect(h.build.mock.calls[1][0]).toMatchObject({ files: [imgB] });
   expect(isAnsweredAsyncQuestionClientId(h.coordinator.enqueue.mock.calls[0][1].clientId)).toBe(true);
   expect(h.coordinator.enqueue.mock.calls[0][1].clientId).not.toBe(h.coordinator.enqueue.mock.calls[1][1].clientId);
+});
+
+it('keeps shapes and the crop on question images, in the fields each client version can read', () => {
+  const image = {
+    id: 'marked', name: 'marked.png', path: 'clipboard://1', ext: '.png', size: 4, category: 'image',
+    mimeType: 'image/png', url: `cindy-media://blobs/${'a'.repeat(64)}.png`, annotated: true,
+    annotationSourceUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`,
+  };
+  const pen = { points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] };
+  const arrow = { kind: 'arrow', points: pen.points };
+  const annotationCrop = { x0: 0.1, y0: 0.1, x1: 0.6, y1: 0.6 };
+  const [shapes, strokes, broken] = validateAskUserQuestionAttachments([
+    { ...image, annotationMarks: [pen, arrow], annotationCrop },
+    { ...image, annotationStrokes: [pen] },
+    { ...image, annotationMarks: [{ kind: 'sticker', points: pen.points }], annotationCrop: 'all' },
+  ]);
+  expect(shapes).toMatchObject({ annotationMarks: [pen, arrow], annotationCrop });
+  expect(shapes).not.toHaveProperty('annotationStrokes');
+  expect(strokes).toMatchObject({ annotationStrokes: [pen] });
+  expect(broken).not.toHaveProperty('annotationMarks');
+  expect(broken).not.toHaveProperty('annotationCrop');
+
+  const { images } = sanitizeAskUserDecisionForBroadcast({
+    kind: 'ask_user_question', answers: {}, attachments: [shapes, broken],
+  }) as { images: Array<Record<string, unknown>> };
+  expect(images[0]).toMatchObject({ annotationMarks: [pen, arrow] });
+  expect(images[1]).not.toHaveProperty('annotationSourceUrl');
 });
 
 it('strips caller images in broadcast sanitizer and promotes base64 fallback to durable URL before acceptance', async () => {

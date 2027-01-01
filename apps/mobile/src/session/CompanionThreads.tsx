@@ -2,15 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Alert, AppState, StyleSheet, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import type { BotDmThreadSummary } from '@cindy/maker-shared';
+import { BOT_DM_THREAD_ANCHOR_PREFIX, type BotDmThreadSummary } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { Text } from '@/components/AppText';
 import { fontWeight, lineHeight, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { companionChatScope, recallCompanionChat, rememberCompanionChat } from './companionChatMemory';
+import { isSessionDeniedError } from './coldStartSessionDeviceResolver';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { ChatThreadSummary } from './ChatThreadSummary';
 import { BotGroupMarkdownText } from './BotGroupMessageText';
 import { normalizeRemoteMessages, type NormalizedRemoteMessage } from './messageNormalize';
+import { companionThreadRoute } from './companionThreadRoute';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteMessage, RemoteSession } from './types';
 
@@ -23,30 +27,60 @@ export interface CompanionThreads {
 
 const CONTROLS_UNREADY_DISPLAY_DELAY_MS = 1_500;
 
-export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, enabled, avatar, controlsReady = true, active = true }: {
+function isCachedTopicList(value: unknown): value is BotDmThreadSummary[] {
+  return Array.isArray(value) && value.every(topic => topic && typeof topic === 'object'
+    && typeof topic.sessionId === 'string' && typeof topic.rootClientId === 'string' && typeof topic.replyCount === 'number');
+}
+
+export function useCompanionThreads({ deviceId, deviceName, botId: loadedBotId, sessionId, enabled, avatar: loadedAvatar, controlsReady = true, active = true }: {
   deviceId: string; deviceName: string; botId: string; sessionId: string; enabled: boolean; avatar: ReactNode; controlsReady?: boolean; active?: boolean;
 }): CompanionThreads | undefined {
   const { accountGeneration } = useAuth();
-  const { invoke, connectionEpoch } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
+  const { connectionEpoch } = useDeviceLinkPeerConnection();
   const focused = useIsFocused();
   const router = useRouter();
   const { t } = useTranslation();
+  const chatScope = companionChatScope(accountGeneration, deviceId, sessionId);
+  const botId = loadedBotId || (enabled ? recallCompanionChat(chatScope).botId ?? '' : '');
+  const lastLoaded = useRef({ botId: loadedBotId, avatar: loadedAvatar });
+  if (loadedBotId) lastLoaded.current = { botId: loadedBotId, avatar: loadedAvatar };
+  const avatar = !loadedBotId && lastLoaded.current.botId === botId ? lastLoaded.current.avatar : loadedAvatar;
   const profile = useRemoteCompanionQuery<{ dmThreadsSupported?: boolean; canonicalSessionId?: string }>(
     deviceId, 'local-db:bots:get', [botId], { enabled: enabled && !!botId, active });
-  const supported = enabled && profile.value?.dmThreadsSupported === true && profile.value.canonicalSessionId === sessionId;
+  const denied = enabled && isSessionDeniedError(profile.cause);
+  const supported = enabled && !denied && profile.value?.dmThreadsSupported === true && profile.value.canonicalSessionId === sessionId;
+  useEffect(() => {
+    const rememberedBotId = recallCompanionChat(chatScope).botId;
+    if (supported) rememberCompanionChat(chatScope, { botId });
+    else if (rememberedBotId && (denied || (loadedBotId && rememberedBotId !== loadedBotId))) rememberCompanionChat(chatScope, { botId: undefined });
+  }, [supported, denied, chatScope, botId, loadedBotId]);
   const query = useRemoteCompanionQuery<BotDmThreadSummary[]>(deviceId, 'local-db:bots:dm-thread:list', [{ botId, rootSessionId: sessionId }],
-    { enabled: supported, active, refreshIntervalMs: 10_000 });
-  const scope = JSON.stringify([accountGeneration, connectionEpoch, deviceId, botId, sessionId, enabled, controlsReady, query.online, focused, active]);
+    { enabled: enabled && !!botId && !!sessionId && !denied && (supported || profile.value === null), active: active && supported, refreshIntervalMs: 10_000,
+      persist: { key: `dm-topics:${sessionId}:${botId}`, validate: isCachedTopicList } });
+  const known = supported || (enabled && !denied && profile.value === null && query.value !== null);
+  const companionLoaded = !!loadedBotId;
+  const threads = useMemo(() => new Map((query.value ?? []).map(thread => [thread.rootClientId, thread])), [query.value]);
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const listScope = JSON.stringify([accountGeneration, connectionEpoch, deviceId, botId, sessionId]);
+  const listCheck = useRef({ scope: listScope, settled: 0, confirmed: false });
+  if (listCheck.current.scope !== listScope) listCheck.current = { scope: listScope, settled: query.settledRevision, confirmed: false };
+  if (listCheck.current.settled !== query.settledRevision) {
+    listCheck.current = { scope: listScope, settled: query.settledRevision, confirmed: listCheck.current.confirmed || !query.error };
+  }
+  const scope = JSON.stringify([accountGeneration, connectionEpoch, deviceId, botId, sessionId, companionLoaded, enabled, controlsReady, query.online, focused, active]);
   const current = useRef(scope); current.current = scope;
   const pending = useRef<string | null>(null);
   const attempt = useRef(0);
   const [busyScope, setBusyScope] = useState<string | null>(null);
   useEffect(() => { pending.current = null; setBusyScope(null); return () => { attempt.current += 1; }; }, [scope]);
   const open = useCallback((message: NormalizedRemoteMessage) => {
-    if (!supported || !controlsReady || !focused || !active || !query.online || pending.current === scope) return;
+    if (!supported || !companionLoaded || !controlsReady || !focused || !active || !query.online || pending.current === scope) return;
+    const rootClientId = message.source.clientId || message.source.id;
+    if (!listCheck.current.confirmed && threadsRef.current.has(rootClientId)) return;
     pending.current = scope; setBusyScope(scope);
     const request = ++attempt.current;
-    const rootClientId = message.source.clientId || message.source.id;
     const valid = () => current.current === scope && attempt.current === request && AppState.currentState === 'active';
     void (async () => {
       try {
@@ -59,18 +93,15 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
         if (!valid()) return;
         if (!task || task.id !== result.sessionId || task.source !== 'bot') throw new Error('Topic unavailable');
         remoteSessionStore.upsertDeviceSession(deviceId, deviceName, task);
-        router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: task.id, deviceId, deviceName,
-          resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: botId,
-          resourceThreadRootSessionId: sessionId, resourceThreadRootClientId: rootClientId } });
+        router.push(companionThreadRoute(deviceId, deviceName, botId, task.id, sessionId, rootClientId));
       } catch {
         if (valid()) Alert.alert(t('groupChat.thread.title'), t('groupChat.thread.openFailed'));
       } finally {
-        if (pending.current === scope) pending.current = null;
-        if (valid()) setBusyScope(null);
+        if (pending.current === scope && attempt.current === request) pending.current = null;
+        if (current.current === scope && attempt.current === request) setBusyScope(null);
       }
     })();
-  }, [active, botId, controlsReady, deviceId, deviceName, focused, invoke, query.online, router, scope, sessionId, supported, t]);
-  const threads = useMemo(() => new Map((query.value ?? []).map(thread => [thread.rootClientId, thread])), [query.value]);
+  }, [active, botId, companionLoaded, controlsReady, deviceId, deviceName, focused, invoke, query.online, router, scope, sessionId, supported, t]);
   const openRef = useRef(open);
   openRef.current = open;
   const stableOpen = useCallback((message: NormalizedRemoteMessage) => openRef.current(message), []);
@@ -87,15 +118,15 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
     return () => clearTimeout(timer);
   }, [controlsReady]);
   const shownReady = controlsReady || (recentlyReady && validatedScopeRef.current === readyScope);
-  const busy = busyScope === scope || !query.online || !shownReady || !active;
-  return useMemo(() => supported ? { threads, avatar, busy, open: stableOpen } : undefined,
-    [supported, threads, avatar, busy, stableOpen]);
+  const busy = busyScope === scope || !supported || !companionLoaded || !query.online || !shownReady || !active;
+  return useMemo(() => known ? { threads, avatar, busy, open: stableOpen } : undefined,
+    [known, threads, avatar, busy, stableOpen]);
 }
 
 export function CompanionThreadSummary({ message, topics }: { message: NormalizedRemoteMessage; topics: CompanionThreads }) {
   const thread = topics.threads.get(message.source.clientId || message.source.id);
   return thread ? <ChatThreadSummary avatars={topics.avatar ? [topics.avatar] : []} replyCount={thread.replyCount}
-    lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} /> : null;
+    lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} showEmpty={thread.rootClientId.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)} /> : null;
 }
 
 export function CompanionThreadRoot({ deviceId, rootSessionId, rootClientId, companionName, enabled }: {

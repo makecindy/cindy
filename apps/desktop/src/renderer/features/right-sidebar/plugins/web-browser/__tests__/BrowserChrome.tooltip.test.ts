@@ -18,7 +18,7 @@ const actions: Array<[string, Partial<BrowserChromeProps>]> = [
   ['goBack', {}], ['goBackUnavailable', { canGoBack: false }],
   ['goForward', {}], ['goForwardUnavailable', { canGoForward: false }],
   ['reload', {}], ['stop', { isLoading: true }], ['screenshot', {}],
-  ['comment', {}], ['exitCommentMode', { commentActive: true }], ['moreTools', {}],
+  ['comment', {}], ['exitCommentMode', { commentActive: true }], ['moreTools', {}], ['bookmarks.add', {}], ['bookmarks.edit', {}],
 ];
 const cases = actions.flatMap(([label, overrides]) =>
   (['focus', 'hover', 'pending hover'] as const).map((interaction) => ({ label, overrides, interaction })),
@@ -30,9 +30,14 @@ async function tick(ms: number) {
 
 describe('BrowserChrome tooltip lifecycle', () => {
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => { cleanup(); vi.useRealTimers(); });
+  afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); });
 
   it.each(cases)('clears $label $interaction on inactivity and allows a new interaction', async ({ label, overrides, interaction }) => {
+    if (label === 'bookmarks.edit') {
+      localStorage.setItem('xdt:browserBookmarks:v1:none', JSON.stringify([
+        { url: base.url, title: 'Example', favicon: null },
+      ]));
+    }
     const props = { ...base, ...overrides };
     const view = render(createElement(BrowserChrome, props));
     const trigger = () => screen.getByRole('button', { name: `rightSidebar.browser.${label}` });

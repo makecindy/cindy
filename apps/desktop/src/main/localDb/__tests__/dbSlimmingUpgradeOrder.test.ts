@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 describe('database cleanup and upgrade startup order', () => {
   it('derives both the cleanup database path and request owner from the same user id', () => {
     const source = readFileSync(path.resolve(__dirname, '..', 'index.ts'), 'utf8');
-    const pathBinding = source.indexOf('const filePath = dbPath(userId)');
+    const pathBinding = source.indexOf('filePath = dbPath(userId)');
     const cleanup = source.indexOf('? await runSlimming({', pathBinding);
     const cleanupBlock = source.slice(cleanup, source.indexOf('})', cleanup) + 2);
 
@@ -20,10 +20,11 @@ describe('database cleanup and upgrade startup order', () => {
     const source = readFileSync(path.resolve(__dirname, '..', 'index.ts'), 'utf8');
     const cleanup = source.indexOf('maintenance = runSlimming');
     const recoveryGuard = source.indexOf('if (!maintenance.originalDatabaseReady)', cleanup);
-    const open = source.indexOf('_db = openWithPragmas(filePath)', recoveryGuard);
+    const firstOpen = source.indexOf('await openWithStartupRetry(filePath');
+    const backupRestore = source.indexOf('tryRestoreWithFallback(filePath', recoveryGuard);
     const schemaStartup = source.indexOf(
       'const schemaStartup = await runSchemaStartupPolicy',
-      open,
+      firstOpen,
     );
     const migration = source.indexOf(
       'runMigrations: () => whileAvailable(() => runMigrations(db, filePath,',
@@ -32,8 +33,9 @@ describe('database cleanup and upgrade startup order', () => {
 
     expect(cleanup).toBeGreaterThanOrEqual(0);
     expect(recoveryGuard).toBeGreaterThan(cleanup);
-    expect(open).toBeGreaterThan(recoveryGuard);
-    expect(schemaStartup).toBeGreaterThan(open);
+    expect(firstOpen).toBeGreaterThan(recoveryGuard);
+    expect(backupRestore).toBeGreaterThan(firstOpen);
+    expect(schemaStartup).toBeGreaterThan(backupRestore);
     expect(migration).toBeGreaterThan(schemaStartup);
   });
 });

@@ -83,9 +83,37 @@ describe('Codex resolvers', () => {
     expect(resolvers.resolveModelContextLimit(null, 'shared-model')).toBe(90_000);
     expect(resolvers.resolveCodexThreadContextWindow(null, 'shared-model')).toBe(90_000);
   });
+
+  it('resolves Codex audio input capability from supportsAudioInput and modalities.input', () => {
+    const catalog = catalogFor('codex');
+    const xdModel = catalog.providers.find((provider) => provider.id === 'xd')!.models.codex![0];
+    const resolvers = createCodexModelResolvers({
+      getCatalog: () => catalog, resolveContextProviderId: xdOnly,
+      getCodexHome: () => '/nonexistent/codex-home', getCodexBinaryPath: () => '/nonexistent/codex',
+    });
+    expect(resolvers.resolveCodexModelSupportsAudioInput(null, 'shared-model')).toBeNull();
+    xdModel.modalities = { input: ['text', 'image', 'audio'], output: ['text'] };
+    expect(resolvers.resolveCodexModelSupportsAudioInput(null, 'shared-model')).toBe(true);
+    xdModel.supportsAudioInput = false;
+    expect(resolvers.resolveCodexModelSupportsAudioInput(null, 'shared-model')).toBe(false);
+  });
 });
 
 describe('Pi resolvers', () => {
+  it('caps hosted guest overrides at the shared catalog maximum', () => {
+    const catalog = catalogFor('pi', 200_000);
+    catalog.providers.find((provider) => provider.id === 'xd')!.models.pi![0].contextWindowMax = 262_144;
+    const resolvers = createPiModelResolvers({ getCatalog: () => catalog, resolveContextProviderId: xdOnly });
+    const read = resolvers.resolveModelContextLimit;
+    const guest = { hostedGuest: true } as const;
+    expect(read('xd', 'shared-model', guest)).toBe(200_000);
+    state.limits.set('pi:xd:shared-model', 524_288);
+    expect(read('xd', 'shared-model', guest)).toBe(262_144);
+    expect(read('xd', 'shared-model')).toBe(524_288);
+    state.limits.set('pi:xd:shared-model', 190_000);
+    expect(read('xd', 'shared-model', guest)).toBe(190_000);
+  });
+
   it('resolve with the plain route resolver: an unnamed provider is the gateway descriptor', () => {
     const catalog = catalogFor('pi');
     const second = catalog.providers.find((provider) => provider.id !== 'xd')!.id;

@@ -11,6 +11,8 @@ import {
   removeOfflineInboxIntent,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { sessionRowKey } from '../sidebar/sessionRowKey';
+import { releaseProjectOrderHold } from './projectOrderHold';
 import { isDeviceLinkWriteBlocked } from './remoteSessionWriteGuard';
 
 const log = createLogger('offlineSessionArchive');
@@ -66,6 +68,8 @@ export async function undoQueuedOfflineArchive(
         if (isDataOwnerGenerationCurrent(owner)) {
           await unarchive(sessionId, { kind: 'device-link', deviceId });
         }
+      } else if (isDataOwnerGenerationCurrent(owner)) {
+        releaseProjectOrderHold(sessionRowKey({ id: sessionId, deviceLinkDeviceId: deviceId }));
       }
       resolve(true);
     } catch (err) {

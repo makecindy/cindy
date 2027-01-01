@@ -60,6 +60,8 @@ interface SeedConfigEntry {
 }
 
 export interface ProvisionDeps {
+  onlyId?: string;
+  assertCurrent?: () => void;
   seedRootDirs: string[];
   repoRootDir: string;
   identity?: ProvisionIdentity | null;
@@ -626,6 +628,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
       continue;
     }
     for (const id of ids) {
+      if (deps.onlyId && deps.onlyId !== id) continue;
       const ownedBeforeAttempt = seeded.has(id);
       let ownershipClaimPersisted = false;
       if (processed.has(id)) {
@@ -662,6 +665,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
             } else if (seeded.has(id) && installedExists) {
               markApplyStart();
               await deps.beforeRemove?.(id, installedRelId);
+              deps.assertCurrent?.();
               await fs.promises.rm(installedDir, { recursive: true, force: true });
               seeded.delete(id);
               outcome.removed.push(id);
@@ -712,6 +716,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
             })();
             markApplyStart();
             seeded.add(id);
+            deps.assertCurrent?.();
             if (!writeState(repoRootDir, { removed: [...tombstones], seeded: [...seeded].sort() }, log)) {
               seeded.delete(id);
               throw new Error('builtin seeded ledger could not be persisted before replacement');
@@ -739,6 +744,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
 
           markApplyStart();
           seeded.add(id);
+          deps.assertCurrent?.();
           if (!writeState(repoRootDir, { removed: [...tombstones], seeded: [...seeded].sort() }, log)) {
             seeded.delete(id);
             throw new Error('builtin seeded ledger could not be persisted before install');
@@ -778,6 +784,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
     );
   } else {
     for (const id of [...seeded]) {
+      if (deps.onlyId && deps.onlyId !== id) continue;
       if (!isValidGhostId(id)) {
         log?.warn('builtin ghost orphan id is invalid; skipped', { id });
         continue;
@@ -803,6 +810,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
         try {
           markApplyStart();
           await deps.beforeRemove?.(id, path.relative(repoRootDir, installedDir).split(path.sep).join('/'));
+          deps.assertCurrent?.();
           await fs.promises.rm(installedDir, { recursive: true, force: true });
           outcome.removed.push(id);
           log?.info('builtin ghost removed: seed no longer bundled', { id });
@@ -820,6 +828,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
   }
 
   if (!setsEqual(seeded, seededBefore)) {
+    deps.assertCurrent?.();
     if (!writeState(repoRootDir, { removed: [...tombstones], seeded: [...seeded].sort() }, log)) {
       outcome.retryPending = true;
     }

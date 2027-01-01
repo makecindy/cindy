@@ -3,7 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Eye, EyeOff, Power, MoreHorizontal } from 'lucide-react';
 import { toast } from '@/lib/toast';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { ProviderView } from '@cindy/model-providers';
@@ -31,12 +31,15 @@ import { RemoteProviderGroupMembers } from '@/features/provider-group/RemoteProv
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { useOwnedProviderShares } from '@/features/provider-share/useOwnedProviderShares';
 import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { subscribeDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useControllableDevices, type ControllableDevice } from '@/hooks/useControllableDevices';
 import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
 import { useDevicesProviders, type DeviceProvidersSnapshot } from '@/hooks/useDevicesProviders';
 import { remotePluginEngineChoices } from '@/lib/pluginEngineSelection';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
+import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
 import { collectRemoteProviderGroups, remoteProviderEntryKey, type RemoteProviderGroups } from '@/lib/remoteProviderGroups';
 import {
   formatClaudeSubscriptionPlanLabel,
@@ -256,7 +259,36 @@ export function OwnRemoteProviderDetail({ entry, taskUsage, pendingShareRequests
     () => readOnlyProviderModels(entry.provider, entry.modelVisibilityOverrides),
     [entry.provider, entry.modelVisibilityOverrides],
   );
-  const taskHeader = useProviderTaskHeader(taskUsage, { provider: entry.provider });
+  const pending = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setRefreshing(true);
+    const owner = getDataOwnerGeneration();
+    let failed = false;
+    const unsubscribe = subscribeDeviceProviders(entry.deviceId, (event) => {
+      failed = event.status === 'error';
+    }, { observeOnly: true });
+    try {
+      await refreshRemoteCatalogSnapshot(entry.deviceId);
+    } catch {
+      failed = true;
+    } finally {
+      unsubscribe();
+      pending.current = false;
+      setRefreshing(false);
+    }
+    if (failed && isDataOwnerGenerationCurrent(owner)) {
+      toast.error(t('settings.providers.models.refreshFailed'), {
+        action: {
+          label: t('settings.providers.button.retry'),
+          onClick: () => { if (isDataOwnerGenerationCurrent(owner)) void refresh(); },
+        },
+      });
+    }
+  };
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: name });
   return (
     <div ref={taskHeader.rootRef} data-testid="own-remote-provider-detail" className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader icon={<RemoteProviderIcon provider={entry.provider} size={18}/>} title={name} titleMuted={entry.provider.suspended} subtitle={entry.deviceName}
@@ -349,6 +381,8 @@ export function OwnRemoteProviderDetail({ entry, taskUsage, pendingShareRequests
           title={t('settings.providers.remote.modelsTitle')}
           models={models}
           note={models.length === 0 ? t('settings.providers.remote.modelsEmpty') : null}
+          onRefresh={() => void refresh()}
+          refreshing={refreshing}
           testId="own-remote-provider-models"
         />}
       </div>

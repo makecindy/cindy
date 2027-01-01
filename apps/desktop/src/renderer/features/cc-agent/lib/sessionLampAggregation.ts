@@ -1,16 +1,17 @@
 import { useSyncExternalStore } from 'react';
 import {
   getRemoteSessionActivity,
-  getRemoteSessionActivityRevision,
+  getRemoteSessionPhaseRevision,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { type AttentionKind } from '@/lib/sessionAttentionStore';
+import { isRestoredAwaitingQuestion } from '@/lib/restoredAwaitingQuestions';
 
 const TONE_RANK: Record<AttentionKind, number> = { error: 3, awaiting: 2, done: 1 };
 
-let cachedWorkerRows: ReturnType<typeof remoteProjectsStore.getMergedRemoteSessions> | undefined;
+let cachedWorkerLinks: ReturnType<typeof remoteProjectsStore.getActiveWorkerLinks> | undefined;
 let cachedWorkerActivityRevision = -1;
 let runningRemoteLeads = new Set<string>();
 
@@ -18,19 +19,16 @@ function remoteLeadKey(id: string, deviceId: string): string {
   return JSON.stringify([deviceId, id]);
 }
 
-function remoteLeadHasRunningWorker(id: string, deviceId: string): boolean {
-  const rows = remoteProjectsStore.getMergedRemoteSessions();
-  const revision = getRemoteSessionActivityRevision();
-  if (rows !== cachedWorkerRows || revision !== cachedWorkerActivityRevision) {
-    cachedWorkerRows = rows;
+export function remoteLeadHasRunningWorker(id: string, deviceId: string): boolean {
+  const workers = remoteProjectsStore.getActiveWorkerLinks();
+  const revision = getRemoteSessionPhaseRevision();
+  if (workers !== cachedWorkerLinks || revision !== cachedWorkerActivityRevision) {
+    cachedWorkerLinks = workers;
     cachedWorkerActivityRevision = revision;
     runningRemoteLeads = new Set();
-    for (const row of rows) {
-      const owner = row.deviceLinkDeviceId;
-      if (!row.orcaLeadSessionId || row.status !== 'active' || !owner
-        || row.deviceLinkConnectionStatus === 'disconnected' || row.deviceLinkConnectionStatus === 'connecting') continue;
-      if (getRemoteSessionActivity(row.id, owner)?.phase === 'running') {
-        runningRemoteLeads.add(remoteLeadKey(row.orcaLeadSessionId, owner));
+    for (const { workerId, deviceId: owner, leadId } of workers) {
+      if (getRemoteSessionActivity(workerId, owner)?.phase === 'running') {
+        runningRemoteLeads.add(remoteLeadKey(leadId, owner));
       }
     }
   }
@@ -68,10 +66,11 @@ export function dotToneOf(
   attentionKinds: ReadonlyMap<string, AttentionKind>,
   urgentSessionIds: ReadonlySet<string>,
 ): AttentionKind | null {
-  if (!notifications.has(id)) return null;
+  const restored = isRestoredAwaitingQuestion(id);
+  if (!notifications.has(id)) return restored ? 'awaiting' : null;
   const kind = attentionKinds.get(id);
   if (kind === 'error' || urgentSessionIds.has(id)) return 'error';
-  if (kind === 'awaiting') return 'awaiting';
+  if (kind === 'awaiting' || restored) return 'awaiting';
   return 'done';
 }
 
@@ -83,9 +82,21 @@ export interface SessionLampContext {
 }
 
 export interface SessionLampAggregate {
-  running: boolean;
-  dotTone: AttentionKind | null;
+  readonly running: boolean;
+  readonly dotTone: AttentionKind | null;
 }
+
+function lampStates(running: boolean) {
+  return {
+    none: Object.freeze({ running, dotTone: null }),
+    done: Object.freeze({ running, dotTone: 'done' }),
+    awaiting: Object.freeze({ running, dotTone: 'awaiting' }),
+    error: Object.freeze({ running, dotTone: 'error' }),
+  };
+}
+
+const runningLamps = lampStates(true);
+const idleLamps = lampStates(false);
 
 export function aggregateSessionLamps(
   rows: Iterable<{ id: string; deviceLinkDeviceId?: string | null }>,
@@ -107,5 +118,5 @@ export function aggregateSessionLamps(
       consider(remote.tone);
     }
   }
-  return { running, dotTone: best };
+  return (running ? runningLamps : idleLamps)[best ?? 'none'];
 }

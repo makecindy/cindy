@@ -27,10 +27,10 @@
     "acorn": "^8.19.0",
     "cli-table3": "^0.6.5",
     "commander": "^14.0.3",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "turndown": "^7.2.2",
     "turndown-plugin-gfm": "^1.0.2",
-    "undici": "7.29.1",
+    "undici": "^7.30.5",
     "ws": "^8.18.0",
     "@cindy/browser-control-runtime": "workspace:*"
   },

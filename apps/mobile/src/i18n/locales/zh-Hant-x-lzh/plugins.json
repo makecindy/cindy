@@ -102,6 +102,7 @@
   "computerAuthorization": "須機上之回呼",
   "oauthUpdateRequired": "請更新此手機上之 Cindy，以竟瀏覽器授權。",
   "computerAuthorizationHint": "此名籍連接之法用機上之本機回呼。請以此卡之機上入口竟其連接，再歸此觀其狀。",
+  "authorizationDisconnected": "與電腦之聯已斷，授權未可知。復聯後請再試。",
   "authorizationCheckHint": "請察此設定之步之狀；未確之舉不自重遣。",
   "connectionHost": "連接地址（HTTPS 網域）",
   "connectionToken": "連接之鑰",
@@ -127,6 +128,9 @@
   "automationBoundModelSelectionUnsupported": "此裝置尚不可覆寫所繫差事之模型、供方及思之設定",
   "automationUnconfirmed": "存之結果尚未確認。請於機上察自運錄；此處不重立。",
   "returnToPlugin": "歸法器",
+  "minimizePlay": "收之，歸於敘談",
+  "resumePlay": "續玩 · {{title}}",
+  "endPlay": "止試玩",
   "computerPreview": "來自機上之網頁先覽",
   "previewFailed": "先覽載入未成，請察機之連線與網頁服務。",
   "unsupportedOperation": "今版不支此舉。請於機上法器詳情中察可為之舉。",
@@ -148,6 +152,10 @@
     "computerSettings": "請於機上 Cindy 之「法器」中啟此法器詳情，以竟其設。",
     "computerSettingsTitle": "當於電腦設之",
     "runtimeIssue": "法器前次行之有異，可重啟或於差事中再試。",
+    "accountReconnect": {
+      "here": "請於「{{device}}」之 Cindy 啟此法器重連，亦可稍後再試。",
+      "source": "此名籍由他法器所供。請於「{{device}}」之 Cindy 至彼法器重連，亦可稍後再試。"
+    },
     "runtimeFused": "法器屢止。關之再啟，然後再試。",
     "status": {
       "offline": "機未連線，連後可用法器。",
@@ -187,6 +195,8 @@
   "mailAttaching": "方增附件…",
   "mailAttachFailed": "附件未能增，請察連線後再試。",
   "mailAttachTooLarge": "單件郵件附件不得逾 16 MB。",
+  "mailBodyTooLong": "正文逾限，請刪減後再遣。",
+  "mailBodyInvalidCharacter": "正文含不支援之控制字元，請移除後再遣。",
   "mailRemoveAttachment": "除 {{name}}",
   "management": {
     "checkResult": "核實之果",
@@ -293,6 +303,7 @@
       "networkSecretGhCliDetail": "主機按需讀本機 gh 登入令牌，且唯注入 GitHub API 請求；法器程式碼不能讀取或儲存令牌。若 gh 不可用，可於法器規制中設備用之 Personal Access Token。",
       "networkSecretOrganizationIdentity": "將以君之 Cindy 企業身分為憑證「{{name}}」",
       "networkSecretOrganizationIdentityDetail": "Cindy 將按需簽發短時之身分斷言，唯由主機遣予明列之服務域名；法器程式碼不能讀取或儲存令牌。",
+      "networkSecretPublicIdentity": "用 Cindy 身分：予法器後端此法器專屬之固定 ID（不含郵箱、手機號等聯絡之方）",
       "networkSecretOauth": "將導君於 {{host}} 竟 OAuth 授權({{name}})",
       "networkSecretOauthDetail": "授權流程與一切令牌由主機代管，法器程式碼不能讀；客戶端憑證由君於本法器詳情頁自填。下為其所請權柄範圍(scopes)之原文，請確認後再許。",
       "networkConnections": "可連君所增之 {{label}}",
@@ -364,6 +375,7 @@
       "resultUnknown": "結果待確",
       "writeFailed": "設定之舉未竟",
       "readFailed": "設定讀取未成",
+      "accountReconnect": "名籍或須重連",
       "managementFailed": "此舉未成",
       "confirmation": "確認法器權柄"
     },

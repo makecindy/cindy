@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { markDefaultBotOffered, provisionDefaultBot } from '../botDefaultProvisioning.js';
+import { markDefaultBotOffered, provisionDefaultBot, withDefaultBotProvisioningLock } from '../botDefaultProvisioning.js';
 
 let root: string;
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-initial-bot-')); });
@@ -27,6 +27,15 @@ describe('default companion provisioning', () => {
     const create = vi.fn();
     await markDefaultBotOffered(root);
     await provisionDefaultBot({ ownerRoot: root, assertOwner: () => {}, hasBotHistory: async () => false, create });
+    expect(create).not.toHaveBeenCalled();
+  });
+  it('answers an already offered companion without waiting for a busy initialization lock', async () => {
+    await markDefaultBotOffered(root);
+    const create = vi.fn();
+    const hasBotHistory = vi.fn(async () => false);
+    await withDefaultBotProvisioningLock(root, () => {}, () =>
+      provisionDefaultBot({ ownerRoot: root, assertOwner: () => {}, hasBotHistory, create }));
+    expect(hasBotHistory).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
   });
   it('retries a failed creation without claiming it was provisioned', async () => {

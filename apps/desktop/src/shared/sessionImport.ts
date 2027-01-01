@@ -51,7 +51,7 @@ export interface ImportCandidate {
   updatedAt: number;
   archived: boolean;
   sizeBytes: number;
-  missingDir: boolean;
+  missingDir: boolean | null;
   hidden: HiddenCategory | null;
   unsupportedVersion: string | null;
 }
@@ -64,10 +64,15 @@ export interface ImportScanResult {
   scannedAt: number;
 }
 
+export function canQuickImport(candidate: ImportCandidate): boolean {
+  return !candidate.hidden && !candidate.unsupportedVersion && candidate.missingDir === false;
+}
+
 export type ImportItemStatus = 'queued' | 'running' | 'ready' | 'action' | 'failed' | 'cancelled';
 
 export type ImportItemIssue =
   | 'missing-dir'
+  | 'directory-unconfirmed'
   | 'read-failed'
   | 'native-unloadable'
   | 'unsupported-version'
@@ -97,6 +102,40 @@ export interface ImportJobView {
   items: ImportItemView[];
   startedAt: number;
   finishedAt: number | null;
+}
+
+export interface OriginalSession {
+  id: string;
+  title: string | null;
+  cwd: string;
+  updatedAt: number | null;
+  taskId: string | null;
+  copied: boolean;
+}
+
+export type OriginalSessionIssue =
+  | 'engine-unavailable'
+  | 'signed-out'
+  | 'timeout'
+  | 'not-listed'
+  | 'missing-dir'
+  | 'directory-unconfirmed'
+  | 'other-account'
+  | 'cannot-continue'
+  | 'failed';
+
+export interface OriginalSessionList {
+  listable: boolean;
+  canContinue: boolean;
+  sessions: OriginalSession[];
+  truncated: boolean;
+  issue: OriginalSessionIssue | null;
+}
+
+export interface OriginalSessionOpening {
+  taskId: string | null;
+  history: 'shown' | 'unavailable' | null;
+  issue: OriginalSessionIssue | null;
 }
 
 export const IMPORT_CONFIRM_COUNT = 50;

@@ -3,13 +3,17 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import { resolveClientEndpointsStrict } from '@cindy/maker-shared/client-endpoints';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
+import { desktopRuntimeKind } from '../hostDelegationEnv.js';
 import { createLogger } from '../logger.js';
 import { t } from '../i18n.desktop.js';
 import { observeDesktopStartupResult } from '../devStartupStatus.js';
-import { defaultPtySpawn } from '../terminal/ptyFactory.js';
+import { hasManagedRetirement } from '../profileHandoverLauncher.js';
+import { spawnCommandPty } from '../terminal/ptyFactory.js';
 import { makeTestEnvironment } from './testRunner.js';
 import { getMakeRuntimeSourceIdentity } from './runtimeVersion.js';
 import { cleanupPersonalVersions } from './personalVersionCleanup.js';
@@ -84,6 +88,13 @@ const bufferFile = (event: { preventDefault(): void }, file: string) => {
   event.preventDefault();
   if (bufferedFiles.length < 16) bufferedFiles.push(file);
 };
+
+export function bufferCindyVersionOpenEvents(): void {
+  app.removeListener('open-url', bufferUrl);
+  app.removeListener('open-file', bufferFile);
+  app.on('open-url', bufferUrl);
+  app.on('open-file', bufferFile);
+}
 
 export function deliverCindyVersionOpenEvents(): void {
   app.removeListener('open-url', bufferUrl);
@@ -213,7 +224,7 @@ function targetExecutable(item: VersionLaunchRequest): string {
   const target = readPersonalVersion(item.profile.userData, item.targetId);
   return path.join(versionDirectory(item.profile.userData, target.id), target.executable);
 }
-export function prepareCindyVersionStartup(): void {
+export function prepareCindyVersionStartup(beforeClaim?: (profile: string) => void): void {
   const profilePath = argvValue(FLAGS.profile) ?? process.env.CINDY_VERSION_PROFILE;
   const id =
     argvValue(FLAGS.helper) ?? argvValue(FLAGS.request) ?? process.env.CINDY_VERSION_LAUNCH;
@@ -249,6 +260,7 @@ export function prepareCindyVersionStartup(): void {
       if (!expectedApp || !sameVersionPath(app.getAppPath(), expectedApp))
         throw versionError('unavailable');
     }
+    beforeClaim?.(item.profile.userData);
     request = devRestart ? undefined : item;
     if (devRestart) applyProfile(item.profile);
     if (helper) {
@@ -305,8 +317,7 @@ export function prepareCindyVersionStartup(): void {
       } else if (!bufferedUrls.includes(arg)) bufferedUrls.push(arg);
     }
   }
-  app.on('open-url', bufferUrl);
-  app.on('open-file', bufferFile);
+  bufferCindyVersionOpenEvents();
   process.argv = process.argv.filter(
     (arg) => !Object.values(FLAGS).some((prefix) => arg.startsWith(prefix)),
   );
@@ -386,9 +397,18 @@ export async function rememberOriginalVersion(node?: string): Promise<OriginalVe
   recordCindyVersionActive();
   return original;
 }
+function isPersonalVersionBlockedByHost(profile: string): boolean {
+  const businessProfile = resolveBusinessUserDataDir(profile);
+  return (
+    hasManagedRetirement() ||
+    desktopRuntimeKind(process.env) === 'client' ||
+    isHostProfileAdopted(businessProfile)
+  );
+}
+
 export function recordCindyVersionActive(): void {
   const profile = app.getPath('userData');
-  if (helper || !fs.existsSync(versionsRoot(profile))) return;
+  if (helper || isPersonalVersionBlockedByHost(profile) || !fs.existsSync(versionsRoot(profile))) return;
   assertVersionDirectory(profile, versionsRoot(profile));
   const scope =
     getCindyVersionLockScope() ??
@@ -400,9 +420,12 @@ export function recordCindyVersionActive(): void {
   });
 }
 export function finishCindyVersionStartup(): void {
-  recordCindyVersionActive();
-  if (helper) return;
   const profile = app.getPath('userData');
+  if (helper || isPersonalVersionBlockedByHost(profile)) {
+    deferredSelection = undefined;
+    return;
+  }
+  recordCindyVersionActive();
   const selection = deferredSelection;
   deferredSelection = undefined;
   void (async () => {
@@ -426,6 +449,9 @@ export async function startVersionHandoff(
 ): Promise<void> {
   if (switching) throw versionError('busy');
   const profile = currentVersionProfile();
+  if (targetId !== 'original' && isPersonalVersionBlockedByHost(profile.userData)) {
+    throw versionError('incompatible');
+  }
   const original =
     currentId === 'original' ? describeOriginalVersion() : readOriginalVersion(profile.userData);
   if (!original) throw versionError('unavailable');
@@ -535,7 +561,7 @@ async function launchTarget(
   if (item.targetId === 'original' && original.development) {
     const dev = original.development;
     if (!path.isAbsolute(dev.node)) throw versionError('unavailable');
-    const child = defaultPtySpawn(
+    const child = spawnCommandPty(
       dev.node,
       [path.join(dev.root, 'scripts', 'desktop-dev-runner.mjs'), dev.mode],
       {
@@ -679,6 +705,7 @@ export async function dispatchCindyVersionStartup(): Promise<boolean> {
     return true;
   }
   const profile = app.getPath('userData');
+  if (isPersonalVersionBlockedByHost(profile)) return false;
   const restoreOriginal = !CINDY_MAKE_ENABLED || process.argv.includes(RESTORE_ORIGINAL_FLAG);
   if (restoreOriginal && fs.existsSync(versionsRoot(profile))) deferredSelection = 'original';
   if (fs.existsSync(versionsRoot(profile))) {

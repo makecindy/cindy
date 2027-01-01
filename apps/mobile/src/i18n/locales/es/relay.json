@@ -10,7 +10,13 @@
     "refused": "Agent-Net rechazó este teléfono, así que por ahora se conecta sin Agent-Net. Vuelve a unirte para conectarte otra vez por Agent-Net.",
     "rejoin": "Volver a unirse a Agent-Net",
     "rejoining": "Volviendo a unirse a Agent-Net…",
-    "rejoinFailed": "No se pudo volver a unir el teléfono a Agent-Net. Comprueba la red e inténtalo de nuevo."
+    "rejoinFailed": "No se pudo volver a unir el teléfono a Agent-Net. Comprueba la red e inténtalo de nuevo.",
+    "refusedNeedsApproval": "La identidad de Agent-Net de este teléfono no coincide con el registro en la nube y volvió a Device Link, por lo que otros dispositivos con Agent-Net no pueden conectarse. Intenta volver a unirte abajo o elimina primero este teléfono en Mis dispositivos desde otro dispositivo.",
+    "refusedRejoinRequiresRemoval": "Aún hay una identidad anterior de Agent-Net activa para este teléfono. Elimínalo primero en Mis dispositivos desde otro dispositivo y luego toca Volver a unirse a Agent-Net aquí.",
+    "bannerTitle": "Error de verificación de Agent-Net",
+    "bannerHint": "Otros dispositivos pueden rechazar la conexión. Abre los ajustes para volver a unirte a Agent-Net.",
+    "bannerNeedsApprovalHint": "La identidad no coincide con la nube. Abre los ajustes para volver a unirte.",
+    "openSettings": "Ajustes"
   },
   "settings": {
     "sectionTitle": "Servicio de retransmisión",

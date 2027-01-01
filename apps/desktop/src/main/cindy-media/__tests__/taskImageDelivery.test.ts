@@ -15,6 +15,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from '../../localDb/schema';
 import type { DbClient } from '../../localDb/client/DbClient';
+import { DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../localDb/client/DbTransport';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current';
 import {
   claudeScratchpadPath,
@@ -692,6 +693,30 @@ describe('task image delivery', () => {
     },
   );
 
+  it.each(['definite-error', 'outcome-unknown'] as const)(
+    'guarded restore %s rolls back refs only when SQLite did not accept the update',
+    async (kind) => {
+      const source = path.join(work, 'shot.png');
+      await fs.writeFile(source, PNG);
+      const row = insert(`![image](${source})`);
+      const guardedClient: DbClient = {
+        ...client,
+        exec: async (_sql, _params, preSend) => {
+          preSend?.();
+          if (kind === 'outcome-unknown') {
+            throw Object.assign(new Error('lost reply'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+          }
+          throw Object.assign(new Error('sqlite busy'), { code: 'SQLITE_BUSY' });
+        },
+      };
+      setCurrentDbClient(guardedClient, 'test-owner');
+      expect(await restoreTaskImageRows(guardedClient, [row], () => {})).toEqual([row]);
+      expect(raw.prepare('SELECT count(*) AS n FROM media_refs').get()).toEqual({
+        n: kind === 'outcome-unknown' ? 1 : 0,
+      });
+    },
+  );
+
   it('refuses a scratchpad redirected through a symlink', async () => {
     const scope = {
       id: 's',
@@ -710,6 +735,30 @@ describe('task image delivery', () => {
 
   it('reads only ordinary image files inside validated roots', async () => {
     await expect(readTaskImage(work, [await fs.realpath(work)])).rejects.toThrow();
+  });
+
+  it('falls back to percent-decoded task image path on ENOENT while enforcing task root containment', async () => {
+    const spaceDir = path.join(work, 'Application Support');
+    await fs.mkdir(spaceDir, { recursive: true });
+    const actualFile = path.join(spaceDir, 'preview 1.png');
+    await fs.writeFile(actualFile, PNG);
+    const encodedFile = path.join(work, 'Application%20Support', 'preview%201.png');
+    const realRoot = await fs.realpath(work);
+
+    const result = await readTaskImage(encodedFile, [realRoot]);
+    expect(result.mimeType).toBe('image/png');
+    expect(result.buffer).toEqual(PNG);
+
+    const outsideDir = path.join(path.dirname(work), 'Outside Space');
+    await fs.mkdir(outsideDir, { recursive: true });
+    try {
+      const outsideActual = path.join(outsideDir, 'secret.png');
+      await fs.writeFile(outsideActual, PNG);
+      const outsideEncoded = path.join(path.dirname(work), 'Outside%20Space', 'secret.png');
+      await expect(readTaskImage(outsideEncoded, [realRoot])).rejects.toThrow('task-image: outside task');
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it.each([

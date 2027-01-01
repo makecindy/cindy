@@ -15,12 +15,14 @@ import { onScreenshotTranslationPreferenceChanged, readScreenshotTranslationPref
 import { isScreenshotTranslationLanguage, resolveScreenshotTranslationLanguage, type ScreenshotTranslationLanguage } from '../../shared/screenshotTranslation';
 import { acquireOverlayEscape } from '../overlayEscape';
 import { throwIpcError } from '../utils/ipcValidate';
-import { recordingControlsBounds, scrollCaptureLayout, scrollPreviewBounds, validRecordingBytes, type ScrollCaptureLayout, type RegionCaptureBegin, type RegionCaptureCapabilities, type RegionCaptureFrame, type RegionCaptureMode } from '../../shared/regionCapture';
+import { recordingControlsBounds, scrollCaptureLayout, scrollPreviewBounds, validRecordingBytes, type ScrollCaptureLayout, type RegionCaptureBegin, type RegionCaptureCapabilities, type RegionCaptureFrame, type RegionCaptureMode, type RegionRecordingFormat } from '../../shared/regionCapture';
 import { captureLiveRegion, RegionVideoCapture } from './liveCapture';
+import { crossDisplayPlan, cropCrossDisplayFrame } from './crossDisplay';
 import { saveRegionRecording } from './save';
 import { RecordingAudioHost } from './recordingAudio';
 import { isRecordingAudioOptions, type RecordingAudioError } from '../../shared/recordingAudio';
 import {
+  displayUnion,
   intersectRegion,
   isRegionScreenshotAction,
   normalizeRegionSelection,
@@ -31,18 +33,22 @@ import {
   type RegionRect,
   type RegionScreenshotAction,
   type RegionScreenshotBegin,
+  type CrossDisplayFrame,
   type RegionScreenshotBitmap,
   type RegionScreenshotComposeTarget,
   type RegionScreenshotWindow,
   type RegionScreenshotHit,
 } from '../../shared/regionScreenshot';
 import { hideScreenshotOverlay, showScreenshotOverlay, type OverlayPool, type OverlayWindow } from './overlays';
-import type { SnapshotHelper, SnapshotWindow } from './snapshotHost';
+import { x11CoordinateMapping, type SnapshotHelper, type SnapshotWindow, type X11CoordinateMapping } from './snapshotHost';
+
+export { x11CoordinateMapping, type X11CoordinateMapping };
 
 const log = createLogger('region-screenshot:session');
 
 const REVEAL_FALLBACK_MS = 1500;
 const MAX_COLOR_TEXT = 64;
+const MAX_CROSS_DISPLAY_EDIT_LENGTH = 8_388_608;
 
 export interface DisplayCapture {
   display: Display;
@@ -73,30 +79,12 @@ export interface RegionScreenshotSessionDeps {
   windows: readonly SnapshotWindow[];
   lastRegions: ReadonlyMap<number, RegionRect>;
   topInsets?: ReadonlyMap<number, number>;
+  onBeforeResultClose?: (action: RegionScreenshotAction) => void;
   onResult: (result: RegionScreenshotResult) => void;
   openEditor?: (image: RegionScreenshotBitmap, display: Display, selection: RegionRect) => boolean;
-  openRecording?: (bytes: Uint8Array<ArrayBuffer>, format: 'webm' | 'gif', display: Display) => boolean;
+  openRecording?: (bytes: Uint8Array<ArrayBuffer>, format: RegionRecordingFormat, display: Display) => boolean;
   onClosed: () => void;
   onRevealed?: () => void;
-}
-
-export interface X11CoordinateMapping {
-  scale: number;
-  x: number;
-  y: number;
-}
-
-export function x11CoordinateMapping(
-  displays: readonly Pick<Display, 'scaleFactor' | 'bounds'>[],
-): X11CoordinateMapping | null {
-  const scale = displays[0]?.scaleFactor;
-  if (scale === undefined || !Number.isFinite(scale) || scale <= 0) return null;
-  if (displays.some((display) => display.scaleFactor !== scale)) return null;
-  return {
-    scale,
-    x: Math.min(...displays.map(({ bounds }) => bounds.x)),
-    y: Math.min(...displays.map(({ bounds }) => bounds.y)),
-  };
 }
 
 function toGlobalDip(
@@ -138,11 +126,14 @@ export class RegionScreenshotSession {
   private releaseTranslationPreference: (() => void) | null = null;
   private handedToEditor = false;
   private exporting = false;
+  private selectionOwner: Member | null = null;
+  private crossSelection: ReturnType<typeof crossDisplayPlan> = null;
+  private crossFrameOwner: Member | null = null;
   private videoCapture: RegionVideoCapture | null = null;
   private audioCapture: RecordingAudioHost | null = null;
   private recordingControls: RegionRect | null = null;
   private draggingControls = false;
-  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; editing: boolean; layout: ScrollCaptureLayout | null; autoScrollAvailable: boolean; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; targetLookup: Promise<SnapshotWindow | null> | null; ignoring: boolean; previewHeight: number } | null = null;
+  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; recordingStarted: boolean; editing: boolean; layout: ScrollCaptureLayout | null; autoScrollAvailable: boolean; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; targetLookup: Promise<SnapshotWindow | null> | null; ignoring: boolean; previewHeight: number } | null = null;
   private scrollPointerTimer: ReturnType<typeof setInterval> | null = null;
   private revealTimer: ReturnType<typeof setTimeout> | null = null;
   private revealed = false;
@@ -233,7 +224,7 @@ export class RegionScreenshotSession {
   }
 
   private holdEscape(): void {
-    if (this.closed || this.releaseEscapeShortcut) return;
+    if (this.closed || this.releaseEscapeShortcut || this.live?.recordingStarted) return;
     try {
       this.releaseEscapeShortcut = acquireOverlayEscape(() => {
         const focused = [...this.members.values()].find(
@@ -280,6 +271,10 @@ export class RegionScreenshotSession {
       locale,
       translationPreference: readScreenshotTranslationPreference(),
       viewport,
+      displayBounds: this.members.size > 1 ? display.bounds : undefined,
+      desktopBounds: this.members.size > 1
+        ? toLocal(displayUnion([...this.members.values()].map(m => m.capture.display.bounds)), display)
+        : undefined,
       previewProfile: capture.previewProfile,
       scaleFactor: display.scaleFactor,
       frame: {
@@ -336,12 +331,96 @@ export class RegionScreenshotSession {
 
   selectionStarted(sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown): void {
     const member = this.member(sender, frame, token);
-    if (!member) return;
+    if (!member || this.live || this.exporting) return;
+    this.selectOnly(member);
+  }
+
+  private selectOnly(member: Member): void {
+    this.selectionOwner = member;
+    this.crossSelection = null;
+    this.crossFrameOwner = null;
     for (const other of this.members.values()) {
       if (other !== member && !other.overlay.window.isDestroyed()) {
         other.overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CLEAR);
       }
     }
+  }
+
+  crossDisplay(
+    sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown, update: unknown,
+  ): boolean | CrossDisplayFrame {
+    const member = this.member(sender, frame, token);
+    if (!member || this.live || this.exporting || !this.revealed || !update || typeof update !== 'object') return false;
+    const { kind, rect, data } = update as Record<string, unknown>;
+    const current = this.crossSelection;
+    const participant = current?.parts.some(part => part.capture === member.capture);
+    if (member !== this.selectionOwner && !participant) return false;
+    if (kind === 'frame') {
+      if (!current || !participant) return false;
+      try {
+        const image = cropCrossDisplayFrame(current);
+        if (!image) return false;
+        this.crossFrameOwner = member;
+        return image;
+      } catch {
+        log.warn('cross-display screenshot failed');
+        return false;
+      }
+    }
+    if ((kind === 'select' || kind === 'edits') &&
+      (typeof data !== 'string' || !data.length || data.length > MAX_CROSS_DISPLAY_EDIT_LENGTH)) return false;
+    const origin = member.capture.display.bounds;
+    const editsFor = ({ display }: DisplayCapture) => ({
+      data, offset: { x: origin.x - display.bounds.x, y: origin.y - display.bounds.y },
+    });
+    const members = [...this.members.values()].filter(m => m.painted && !m.overlay.window.isDestroyed());
+    if (kind === 'edits') {
+      if (!participant) return false;
+      for (const { overlay, capture } of members) {
+        if (capture === member.capture || !current?.parts.some(part => part.capture === capture)) continue;
+        overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, { token, kind, ...editsFor(capture) });
+      }
+      return true;
+    }
+    if (kind === 'clear') {
+      this.selectOnly(member);
+      return true;
+    }
+    if (kind !== 'preview' && kind !== 'select') return false;
+    const plan = crossDisplayPlan(member.capture, members.map(m => m.capture), rect);
+    if (!plan) return false;
+    const primary = plan.parts.reduce((a, b) =>
+      a.local.width * a.local.height >= b.local.width * b.local.height ? a : b);
+    const transfer = kind === 'select' && !plan.parts.some(part => part.capture === member.capture);
+    const owner = transfer ? members.find(m => m.capture === primary.capture) : member;
+    if (!owner) return false;
+    if (kind === 'select' && plan.parts.length === 1) {
+      owner.overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, {
+        token, kind: 'single', rect: primary.local, ...editsFor(owner.capture),
+      });
+      this.selectOnly(owner);
+      owner.overlay.window.focus();
+      return true;
+    }
+    this.crossSelection = kind === 'select' ? plan : null;
+    this.crossFrameOwner = null;
+    this.selectionOwner = owner;
+    for (const { overlay, capture } of members) {
+      if (!plan.parts.some(part => part.capture === capture)) {
+        if (capture !== member.capture) overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CLEAR);
+        continue;
+      }
+      overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, {
+        token, kind, rect: toLocal(plan.rect, capture.display), size: plan.size,
+        controls: primary.capture === capture, local: member.capture === capture,
+        ...(kind === 'select' && member.capture !== capture && editsFor(capture)),
+      });
+    }
+    if (transfer) {
+      member.overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CLEAR);
+      owner.overlay.window.focus();
+    }
+    return true;
   }
 
   private excludedOverlayIds(): number[] {
@@ -439,7 +518,7 @@ export class RegionScreenshotSession {
       autoScroll: mode === 'scroll' && helperReady && Boolean(target),
       keys: mode !== 'scroll' && helperReady,
     };
-    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, editing: false, layout, autoScrollAvailable: capabilities.autoScroll, automatic: false, target, targetResolved: process.platform !== 'darwin' && process.platform !== 'linux', targetLookup: null, ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
+    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, recordingStarted: false, editing: false, layout, autoScrollAvailable: capabilities.autoScroll, automatic: false, target, targetResolved: process.platform !== 'darwin' && process.platform !== 'linux', targetLookup: null, ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
     if (process.platform === 'linux' && capabilities.autoScroll) {
       const excluded = this.excludedOverlayIds();
       this.live.targetLookup = this.deps.helper.scrollTarget(
@@ -482,9 +561,12 @@ export class RegionScreenshotSession {
   previewRecording(sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown, bytes: unknown, format: unknown): boolean {
     const member = this.member(sender, frame, token), live = this.live;
     if (!member || !live || live.member !== member || this.exporting || live.mode === 'scroll') return false;
-    const expected = live.mode === 'gif' ? 'gif' : 'webm';
+    const expected = live.mode === 'gif' ? 'gif' : 'mp4';
     if (format !== expected || !validRecordingBytes(bytes, format)) return false;
-    if (!this.deps.openRecording?.(new Uint8Array(bytes), expected, member.capture.display)) return false;
+    const clip = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? new Uint8Array(bytes.buffer)
+      : new Uint8Array(bytes);
+    if (!this.deps.openRecording?.(clip, expected, member.capture.display)) return false;
     this.handedToEditor = true;
     this.close();
     return true;
@@ -530,10 +612,14 @@ export class RegionScreenshotSession {
   async liveFrame(sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown, showKeys: unknown, previewHeight?: unknown): Promise<RegionCaptureFrame | null> {
     const member = this.member(sender, frame, token);
     const live = this.live;
-    if (!member || !live || live.member !== member || live.editing || live.sampling || this.exporting || Date.now() - live.lastSample < 80) return null;
+    if (!member || !live || live.member !== member || live.editing || live.sampling || this.exporting || Date.now() - live.lastSample < (live.mode === 'video' ? 25 : 80)) return null;
     if (live.layout && typeof previewHeight === 'number' && Number.isFinite(previewHeight)) live.previewHeight = Math.max(1, Math.min(live.layout.preview.height, Math.ceil(previewHeight)));
     live.sampling = true;
     live.lastSample = Date.now();
+    if (live.mode !== 'scroll') {
+      live.recordingStarted = true;
+      this.releaseEscape();
+    }
     try {
       const [image, keys] = await Promise.all([
         live.mode === 'scroll'
@@ -644,7 +730,7 @@ export class RegionScreenshotSession {
   async saveRecording(sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown, bytes: unknown, format: unknown): Promise<boolean> {
     const member = this.member(sender, frame, token);
     if (!member || !this.live || this.live.member !== member || this.exporting) return false;
-    const expected = this.live.mode === 'gif' ? 'gif' : this.live.mode === 'video' ? 'webm' : null;
+    const expected = this.live.mode === 'gif' ? 'gif' : this.live.mode === 'video' ? 'mp4' : null;
     if (!expected || format !== expected || !validRecordingBytes(bytes, format)) return false;
     this.exporting = true;
     this.releaseEscape();
@@ -679,7 +765,9 @@ export class RegionScreenshotSession {
     if (translationLanguage !== undefined && !isScreenshotTranslationLanguage(translationLanguage)) return false;
     const { display } = member.capture;
     const { width, height } = display.bounds;
-    const selection = normalizeRegionSelection(
+    const cross = this.crossSelection;
+    if (cross && this.crossFrameOwner !== member) return false;
+    const selection = cross ? toLocal(cross.rect, display) : normalizeRegionSelection(
       rawSelection,
       { width, height },
       display.scaleFactor,
@@ -691,8 +779,8 @@ export class RegionScreenshotSession {
       height: Math.ceil(Math.max(height * display.scaleFactor, frameSize.height)) + 2,
     };
     const isLong = this.live?.mode === 'scroll' && this.live.member === member;
-    const bitmap = validateRegionBitmap(rawImage, isLong ? { width: limit.width, height: 32768 } : limit);
-    if (!bitmap) return false;
+    const bitmap = validateRegionBitmap(rawImage, cross?.size ?? (isLong ? { width: limit.width, height: 32768 } : limit));
+    if (!bitmap || (cross && (bitmap.width !== cross.size.width || bitmap.height !== cross.size.height))) return false;
     if (bitmap.width * bitmap.height > 32_000_000) return false;
     const image = nativeImage.createFromBitmap(
       Buffer.from(bitmap.data.buffer, bitmap.data.byteOffset, bitmap.data.byteLength),
@@ -703,6 +791,7 @@ export class RegionScreenshotSession {
       ? resolveScreenshotTranslationLanguage(readScreenshotTranslationPreference(), getResolvedMainLocale()) : undefined;
     this.exporting = true;
     log.info('screenshot exported', { action, width: bitmap.width, height: bitmap.height });
+    this.deps.onBeforeResultClose?.(action);
     this.close();
     this.deps.onResult({ action, image, display, selection, ...(target ? { translationLanguage: target } : {}) });
     return true;
@@ -778,6 +867,9 @@ export class RegionScreenshotSession {
       if (!window.isDestroyed()) window.webContents.send(REGION_SCREENSHOT_CHANNEL.END);
       this.deps.pool.release(overlay);
     }
+    this.selectionOwner = null;
+    this.crossSelection = null;
+    this.crossFrameOwner = null;
     this.members.clear();
     this.deps.onClosed();
   }

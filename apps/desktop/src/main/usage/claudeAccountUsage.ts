@@ -11,6 +11,7 @@ import {
   createOrganizationQuotaReader,
   type ClaudeAccountUsageSnapshot,
 } from './organizationAccountUsageCore.js';
+import { createOrganizationQuotaPersistence } from './usageSnapshotPersistenceCore.js';
 
 import { BrowserWindow } from 'electron';
 import { isProviderDisabled } from '@cindy/model-providers';
@@ -49,6 +50,7 @@ const reader = createOrganizationQuotaReader({
   currentOwner: currentQuotaOwner,
   readQuota: () => readOrganizationAccountUsage(),
   broadcast,
+  persistence: createOrganizationQuotaPersistence(),
   readCredentialGeneration: quotaCredentialGeneration,
   beforeFetch: refreshQuotaCredentialOwner,
   idlePollIntervalMs: IDLE_POLL_INTERVAL_MS,

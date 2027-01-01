@@ -1,7 +1,9 @@
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
+import { isUnattendedTurn } from '../mcp-integrations/unattendedTurn.js';
 import type { SharedPermission } from './sharedPermission.js';
 
 const PERMISSION_INTERACTION_TIMEOUT_MS = 10 * 60 * 1000;
+const UNATTENDED_PERMISSION_INTERACTION_TIMEOUT_MS = 2 * 60 * 1000;
 
 export interface PendingInteractionTimeoutEntry {
   sharedPermission?: SharedPermission;
@@ -35,7 +37,12 @@ export function schedulePendingInteractionTimeout<Entry extends PendingInteracti
     || entry.timeoutId !== undefined || deps.getPending(requestId) !== entry
     || deps.isExecutionPaused(entry.sessionId)) return;
 
-  const remaining = entry.timeoutRemainingMs ?? (entry.kind === 'ask_user_question' ? 120_000 : PERMISSION_INTERACTION_TIMEOUT_MS);
+  const defaultTimeoutMs = entry.kind === 'ask_user_question'
+    ? 120_000
+    : isUnattendedTurn(entry.sessionId)
+      ? UNATTENDED_PERMISSION_INTERACTION_TIMEOUT_MS
+      : PERMISSION_INTERACTION_TIMEOUT_MS;
+  const remaining = entry.timeoutRemainingMs ?? defaultTimeoutMs;
   entry.timeoutDeadlineAt = Date.now() + remaining;
   entry.timeoutId = setTimeout(() => {
     if (deps.getPending(requestId) !== entry) return;

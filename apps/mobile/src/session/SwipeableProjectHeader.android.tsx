@@ -1,11 +1,12 @@
-import { memo, useCallback, useEffect, useRef, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { List, Search, Settings, SquarePen, type LucideIcon } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { ClassicSwipeable, type ClassicSwipeableMethods } from '@/platform/gestureHandler';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
-import { usePaneEdgeInset } from './SessionPaneDivider';
+import { useWallpaper } from '@/theme/wallpaper';
+import { useHomeSwipeHitSlop } from './homeDrawerEdge';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
 
@@ -33,13 +34,17 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   const styles = useThemedStyles(makeStyles);
   const trailingWidth = onSettings ? TWO_ACTION_TRAILING_WIDTH : TRAILING_WIDTH;
   const { fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
-  const edgeInset = usePaneEdgeInset();
+  const hitSlop = useHomeSwipeHitSlop(spacing.xl);
   const methods = useRef<ClassicSwipeableMethods | null>(null);
   const translation = useRef<ReadableTranslation | null>(null);
   const rowKey = `project:${projectKey}`;
+  const { selected } = useWallpaper();
+  const [swipingKey, setSwipingKey] = useState<string | null>(null);
+  const surface = selected === 'none' || swipingKey === rowKey ? styles.surface : undefined;
   const close = useCallback(() => methods.current?.close(), []);
   useEffect(() => {
     methods.current?.reset();
+    setSwipingKey(null);
     return () => registry.onRowClose(rowKey);
   }, [registry, rowKey]);
   const run = (action: () => void) => {
@@ -69,11 +74,17 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
     </Animated.View>;
   };
   return <ClassicSwipeable ref={methods} testID={`home.projectSwipe.${projectKey}`}
-    containerStyle={styles.surface} childrenContainerStyle={styles.surface}
-    hitSlop={{ left: -spacing.xl, right: -edgeInset }} overshootLeft={false}
+    containerStyle={surface} childrenContainerStyle={surface}
+    hitSlop={hitSlop} overshootLeft={false}
     useNativeAnimations={false}
-    onSwipeableOpenStartDrag={() => registry.onRowOpen(rowKey, close)}
-    onSwipeableClose={() => registry.onRowClose(rowKey)}
+    onSwipeableOpenStartDrag={() => {
+      if (selected !== 'none') setSwipingKey(rowKey);
+      registry.onRowOpen(rowKey, close);
+    }}
+    onSwipeableClose={() => {
+      setSwipingKey(null);
+      registry.onRowClose(rowKey);
+    }}
     onSwipeableWillOpen={direction => {
       const value = translation.current?.__getValue?.();
       if (direction === 'right' && typeof value === 'number' && -value >= fullSwipeThreshold) run(onNewTask);

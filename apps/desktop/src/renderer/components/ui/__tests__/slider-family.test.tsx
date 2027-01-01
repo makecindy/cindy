@@ -104,8 +104,8 @@ describe('Slider family behavior', () => {
     pointer(document, 'pointerup', 100);
     expect(change).toHaveBeenCalledExactlyOnceWith('high');
   });
-  it.each(['pointercancel', 'blur', 'disable', 'stops'])(
-    'cancels effort when %s occurs',
+  it.each(['pointercancel', 'blur', 'Escape', 'disable', 'stops'])(
+    'cancels effort and restores body drag styles when %s occurs',
     (cause) => {
       const change = vi.fn();
       const props = {
@@ -118,14 +118,19 @@ describe('Slider family behavior', () => {
       const slider = screen.getByRole('slider');
       slider.getBoundingClientRect = () => ({ left: 0, width: 100 }) as DOMRect;
       pointer(slider, 'pointerdown', 100);
+      expect(document.body.style.cursor).toBe('ew-resize');
+      expect(document.body.style.userSelect).toBe('none');
       if (cause === 'pointercancel') pointer(document, cause, 100);
       if (cause === 'blur') fireEvent(window, new Event('blur'));
+      if (cause === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
       if (cause === 'disable') rerender(<EffortSlider {...props} disabled />);
       if (cause === 'stops')
         rerender(<EffortSlider {...props} stops={['low', 'medium', 'high']} />);
       pointer(document, 'pointerup', 100);
       expect(change).not.toHaveBeenCalled();
       expect(slider.hasAttribute('data-dragging')).toBe(false);
+      expect(document.body.style.cursor).toBe('');
+      expect(document.body.style.userSelect).toBe('');
     },
   );
 });

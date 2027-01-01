@@ -79,7 +79,7 @@ const BOT_READ_STATE_UPDATE: HostIpcSchema = {
 
 const IM_EFFORT: HostIpcSchema = {
   type: 'string',
-  enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
 };
 
 const IM_PERMISSION_MODE: HostIpcSchema = {
@@ -103,7 +103,7 @@ const IM_PLUGIN_ENGINE_SETTINGS: HostIpcSchema = {
     agentDeviceId: { type: 'string', maxLength: 128, nullable: true, optional: true },
     providerId: { type: 'string', nullable: true },
     model: { type: 'string' },
-    effort: { type: 'string', enum: ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+    effort: { type: 'string', enum: ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] },
   },
 };
 
@@ -164,7 +164,7 @@ const IM_PLUGIN_ENGINE_PATCH: HostIpcSchema = {
     model: { type: 'string', optional: true },
     effort: {
       type: 'string',
-      enum: ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
       optional: true,
     },
   },
@@ -192,7 +192,7 @@ const IM_SETTINGS_PATCH: HostIpcSchema = {
     model: { type: 'string', optional: true },
     effort: {
       type: 'string',
-      enum: ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
       optional: true,
     },
   },

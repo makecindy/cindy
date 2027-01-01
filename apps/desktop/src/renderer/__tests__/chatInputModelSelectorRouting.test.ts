@@ -14,6 +14,16 @@ describe('ChatInput model source switching wiring', () => {
     expect(chatInputSource).toContain('providerId: sendProviderId');
     expect(chatInputSource).not.toContain('effectiveSourceIdForModel(sendProviders, activeProviderId');
   });
+
+  it('fills an omitted composer snapshot provider from the resolved local source', () => {
+    const snapshot = chatInputSource.slice(
+      chatInputSource.indexOf('<PluginComposerSnapshot'),
+      chatInputSource.indexOf('permissionMode: activePermissionMode,', chatInputSource.indexOf('<PluginComposerSnapshot')),
+    );
+    expect(snapshot).toMatch(
+      /providerId: pluginEngineSwitchIntent\s*\? pluginEngineSwitchIntent\.providerId\s*:\s*composerSelection\.display\.providerId\s*\?\?\s*\(!catalogDeviceId \|\| catalogDeviceId === selfDeviceId \? effectiveSourceId : null\)/,
+    );
+  });
   it('normalizes Windows checkout line endings before matching guard order', () => {
     const windowsCheckoutSource = chatInputSource.replace(/\n/g, '\r\n');
     expect(normalizeSourceText(windowsCheckoutSource)).toBe(chatInputSource);
@@ -243,6 +253,7 @@ describe('ChatInput model source switching wiring', () => {
     const catalogTargetResolution = guard.indexOf('const targetRouteProviderId =');
     const remoteGuard = guard.indexOf('const hasVerifiedWindows =');
     const legacyPiGuard = guard.indexOf('shouldBlockLegacyRemotePiModelWindowSwitch({');
+    const runningGuard = guard.indexOf('if (remoteHostId && agentStatus.isRunning)');
     const sshHostGuard = guard.indexOf("if (remoteHostId && runtimeAgentKind === 'codex' && !requireDestructiveConfirmation) return true;");
     const zeroUsagePass = guard.indexOf(
       'if (!requireDestructiveConfirmation && (!trustedContextTokens || trustedContextTokens <= 0))',
@@ -264,9 +275,19 @@ describe('ChatInput model source switching wiring', () => {
     expect(legacyPiGuard).toBeGreaterThan(remoteGuard);
     expect(legacyPiGuard).toBeLessThan(zeroUsagePass);
     expect(guard.slice(legacyPiGuard, zeroUsagePass)).toContain('return false;');
+    expect(runningGuard).toBeGreaterThan(legacyPiGuard);
+    expect(runningGuard).toBeLessThan(zeroUsagePass);
+    expect(guard).toMatch(
+      /if \(remoteHostId && agentStatus\.isRunning\) \{\s*toast\.error\(t\('ipcError\.MODEL_SWITCH_TASK_RUNNING'\), \{ duration: 5000 \}\);\s*return false;\s*\}/,
+    );
     expect(sshHostGuard).toBeGreaterThan(-1);
     expect(sshHostGuard).toBeLessThan(catalogTargetResolution);
-    expect(guard).toContain('if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;');
+    expect(guard).toMatch(
+      /if \(remoteHostId && \(!hasVerifiedWindows \|\| !hasVerifiedUsage\)\) \{\s*showUnverifiedWindowReason\(\);\s*return false;\s*\}/,
+    );
+    expect(guard).toContain('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    expect(guard).toContain('ipcError.MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN');
+    expect(guard).toContain('ipcError.MODEL_CONTEXT_USAGE_UNKNOWN');
     expect(remoteGuard).toBeLessThan(remoteBlock);
     const shrinkGate = guard.slice(remoteGuard, remoteBlock);
     expect(shrinkGate).toContain('targetContextWindow >= currentContextWindow');
@@ -294,7 +315,7 @@ describe('ChatInput model source switching wiring', () => {
     expect(guard.slice(confirmPath)).toContain('return targetContextWindow ?? true;');
   });
 
-  it('lets a disconnected session or unavailable draft explicitly reselect the highlighted provider', () => {
+  it('lets a moved Codex account, disconnected session, unavailable draft or Pi session reselect the highlighted provider', () => {
     const selectorStart = chatInputSource.lastIndexOf('<ModelSelector');
     expect(selectorStart).toBeGreaterThanOrEqual(0);
 
@@ -304,7 +325,8 @@ describe('ChatInput model source switching wiring', () => {
     const selectorBlock = chatInputSource.slice(selectorStart, selectorEnd + 2);
 
     expect(selectorBlock).toContain('sourceDisconnected={selectedSourceDisconnected}');
-    expect(selectorBlock).toContain("reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}");
+    expect(selectorBlock).toContain("reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed' || runtimeAgentKind === 'pi'}");
+    expect(chatInputSource).toContain('isMovedCodexSubscriptionAccount(activeProviderId, taskAccount)');
   });
 
   it('routes unknown target-window failures through the provider-aware settings action', () => {
@@ -386,8 +408,8 @@ describe('ChatInput model source switching wiring', () => {
     expect(chatInputSource).toContain(
       'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported || hasRemoteAgentRail;',
     );
-    expect(chatInputSource).toContain(
-      'const catalogDeviceId = modelCatalogKey(effectiveAgentDeviceId ?? deviceLinkDeviceId ?? undefined, catalogHostDeviceId);',
+    expect(chatInputSource).toMatch(
+      /const catalogDeviceId = modelCatalogKey\(\s*\(pluginEngineShareCatalogSkipped \? undefined : effectiveAgentDeviceId\) \?\? deviceLinkDeviceId \?\? undefined,\s*catalogHostDeviceId,\s*\);/,
     );
   });
 
@@ -453,7 +475,7 @@ describe('ChatInput model source switching wiring', () => {
     const draftBlock = chatInputSource.slice(
       draftStart,
       chatInputSource.indexOf(
-        '[sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId]',
+        'const showModelSwitchFailure = useCallback(',
         draftStart,
       ),
     );
@@ -477,7 +499,7 @@ describe('ChatInput model source switching wiring', () => {
   it('keeps a new conversation model pick on the draft path', () => {
     const draftStart = chatInputSource.indexOf('const handleUnifiedDraftSelect = useCallback(');
     const draftEnd = chatInputSource.indexOf(
-      '[sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId]',
+      'const showModelSwitchFailure = useCallback(',
       draftStart,
     );
     const draftHandler = chatInputSource.slice(draftStart, draftEnd);
@@ -492,8 +514,8 @@ describe('ChatInput model source switching wiring', () => {
       selectorStart,
       chatInputSource.indexOf('/>', selectorStart) + 2,
     );
-    expect(selectorBlock).toContain(
-      '!sessionId && unifiedPanelActive && onUnifiedDraftSelect\n                        ? handleUnifiedDraftSelect',
+    expect(selectorBlock.replace(/\s+/g, ' ')).toContain(
+      'onUnifiedSelect={ !sessionId && unifiedPanelActive && onUnifiedDraftSelect ? handleUnifiedDraftSelect : undefined }',
     );
   });
 

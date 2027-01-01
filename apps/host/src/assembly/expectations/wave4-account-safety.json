@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["auth:account-deletion:get-availability", "auth:contact-change:get-availability"]
+}

@@ -4,14 +4,18 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { SessionSubscriptionAccountProvider, useSessionSubscriptionAccount, sessionSubscriptionPoolProvider } from '../components/new-chat/SessionSubscriptionAccount';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { ProviderView } from '@cindy/model-providers';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => getDataOwnerGeneration() }));
-vi.mock('@/hooks/useWindowVisible', () => ({ useDocumentVisible: () => false }));
-const connection = vi.hoisted(() => ({ epoch: 0 }));
+const connection = vi.hoisted(() => ({ epoch: 0, visible: false, nativeHidden: false }));
+vi.mock('@/hooks/useWindowVisible', () => ({ useDocumentVisible: () => connection.visible }));
 vi.mock('@/features/device-link/useDeviceLinkReconnectEpoch', () => ({ useDeviceLinkReconnectEpoch: () => connection.epoch }));
+vi.mock('@/lib/hiddenAnimationGate', () => ({ isWindowHidden: () => connection.nativeHidden }));
 const invoke = vi.fn();
 beforeEach(() => {
   invoke.mockReset();
   connection.epoch = 0;
+  connection.visible = false;
+  connection.nativeHidden = false;
   setDataOwnerGeneration('owner-10111');
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { deviceLink: { invoke } } });
 });
@@ -31,6 +35,23 @@ it.each([true, false])('requires the host to confirm the independent route (conf
   expect(output).toContain(confirmed ? 'right@example.test' : 'loading');
   if (!confirmed) expect(output).not.toContain('right@example.test');
 });
+it('keeps a shared-task host account loading without asking the host on mount, focus or reconnect', async () => {
+  const peer = sharedTaskHostPeer('shared-task', 'host-device');
+  function SharedProbe() {
+    return <div data-testid="shared-account">{JSON.stringify(useSessionSubscriptionAccount('openai', peer))}</div>;
+  }
+  const view = render(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId="openai" deviceId={peer}
+    sessionId="shared-session" nativeSessionId="native"><SharedProbe /></SessionSubscriptionAccountProvider>);
+  await act(async () => {});
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  connection.epoch = 1;
+  view.rerender(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId="openai" deviceId={peer}
+    sessionId="shared-session" nativeSessionId="native"><SharedProbe /></SessionSubscriptionAccountProvider>);
+  await act(async () => {});
+  expect(screen.getByTestId('shared-account').textContent).toBe(JSON.stringify({ providerId: 'openai', state: 'loading' }));
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 it('uses pool metadata for independent sources, never another catalog entry or SSH', () => {
   const provider = { id: 'openai-sub-own', subscriptionAccountPool: 'openai' } as ProviderView;
   expect(sessionSubscriptionPoolProvider('codex', provider.id, null, provider)).toBe('openai');
@@ -150,4 +171,111 @@ it.each([
   await act(async () => {});
   expect(invoke).not.toHaveBeenCalled();
   expect(screen.getByTestId('implicit-account').textContent).not.toContain('wrong@example.test');
+});
+
+it('pauses local Claude binding reads while its chat rail is collapsed', async () => {
+  vi.useFakeTimers();
+  connection.visible = true;
+  const sessionAccount = vi.fn(async () => ({
+    providerId: 'anthropic', state: 'bound',
+    account: { isDefault: false, number: 2, paused: false, status: 'ready' },
+  }));
+  const listeners = new Set<(event: { providerId: string }) => void>();
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    subscriptionAccounts: { sessionAccount, onChanged: (listener: (event: { providerId: string }) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    } },
+  } });
+  const view = (viewVisible: boolean) => (
+    <SessionSubscriptionAccountProvider providerId="anthropic" routeProviderId={null} deviceId={null}
+      sessionId="claude-file-rail" nativeSessionId="rail-native" viewVisible={viewVisible}>
+      <div />
+    </SessionSubscriptionAccountProvider>
+  );
+  const { rerender, unmount } = render(view(true));
+  try {
+    await act(async () => {});
+    expect(sessionAccount).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(1);
+    rerender(view(false));
+    expect(listeners.size).toBe(0);
+    await act(async () => {
+      for (const listener of listeners) listener({ providerId: 'anthropic' });
+      window.dispatchEvent(new Event('focus'));
+      vi.advanceTimersByTime(61_000);
+    });
+    expect(sessionAccount).toHaveBeenCalledTimes(1);
+    rerender(view(true));
+    await act(async () => {});
+    expect(sessionAccount).toHaveBeenCalledTimes(2);
+    expect(listeners.size).toBe(1);
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+});
+
+it('handles initial native hiding, reveal and cleanup for local Claude binding reads', async () => {
+  vi.useFakeTimers();
+  connection.visible = true;
+  connection.nativeHidden = true;
+  const sessionAccount = vi.fn(async () => ({
+    providerId: 'anthropic', state: 'bound',
+    account: { isDefault: false, number: 2, paused: false, status: 'ready' },
+  }));
+  const nativeListeners = new Set<(hidden: boolean) => void>();
+  const accountListeners = new Set<(event: { providerId: string }) => void>();
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      nativeListeners.add(listener);
+      return () => nativeListeners.delete(listener);
+    },
+    subscriptionAccounts: { sessionAccount, onChanged: (listener: (event: { providerId: string }) => void) => {
+      accountListeners.add(listener);
+      return () => accountListeners.delete(listener);
+    } },
+  } });
+  const view = (providerId: 'anthropic' | 'openai' = 'anthropic') => (
+    <SessionSubscriptionAccountProvider providerId={providerId} routeProviderId={null} deviceId={null}
+      sessionId="native-window-visibility" nativeSessionId="native-window-task">
+      <div />
+    </SessionSubscriptionAccountProvider>
+  );
+  const setHidden = (hidden: boolean) => act(async () => {
+    connection.nativeHidden = hidden;
+    for (const listener of nativeListeners) listener(hidden);
+  });
+  const { rerender, unmount } = render(view());
+  try {
+    expect(sessionAccount).not.toHaveBeenCalled();
+    expect(nativeListeners.size).toBe(1);
+    await setHidden(false);
+    expect(sessionAccount).toHaveBeenCalledTimes(1);
+    await setHidden(true);
+    expect(accountListeners.size).toBe(0);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      vi.advanceTimersByTime(61_000);
+    });
+    expect(sessionAccount).toHaveBeenCalledTimes(1);
+    await setHidden(false);
+    expect(sessionAccount).toHaveBeenCalledTimes(2);
+
+    connection.visible = false;
+    rerender(view());
+    expect(accountListeners.size).toBe(0);
+    await setHidden(true);
+    await setHidden(false);
+    expect(sessionAccount).toHaveBeenCalledTimes(2);
+
+    rerender(view('openai'));
+    expect(nativeListeners.size).toBe(0);
+    expect(sessionAccount).toHaveBeenCalledTimes(3);
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+  expect(nativeListeners.size).toBe(0);
+  expect(accountListeners.size).toBe(0);
 });

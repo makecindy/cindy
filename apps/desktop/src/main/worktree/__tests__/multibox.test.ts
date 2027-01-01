@@ -188,12 +188,22 @@ describe('multibox config parsing & zero-regression routing', () => {
       filesTotal: 1097082,
       bytesText: '29.7/95.9 GiB',
     });
+    expect(parseMultiboxProgressLine('multibox: scanning files (5s)')).toEqual({
+      phase: 'cloning',
+    });
     expect(parseMultiboxProgressLine('multibox: checking out ...')).toEqual({
       phase: 'checkout',
     });
-    expect(parseMultiboxProgressLine('multibox: refreshing index ...')).toEqual({
+    expect(parseMultiboxProgressLine('multibox: running post-checkout hook (5s)')).toEqual({
+      phase: 'checkout',
+    });
+    expect(parseMultiboxProgressLine('multibox: refreshing index (15s)')).toEqual({
       phase: 'refreshing',
     });
+    expect(parseMultiboxProgressLine('multibox: checking untracked files (10s)')).toEqual({
+      phase: 'refreshing',
+    });
+    expect(parseMultiboxProgressLine('multibox: warning: cache stale')).toBeNull();
     expect(parseMultiboxProgressLine('unrelated git output')).toBeNull();
 
     const parsed = parseMultiboxAddResult(

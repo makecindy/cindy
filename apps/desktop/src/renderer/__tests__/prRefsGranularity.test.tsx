@@ -95,7 +95,7 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
     } finally { unmount(); focus.mockRestore(); hidden.mockRestore(); vi.useRealTimers(); }
   });
 
-  it('polls every unresolved reference and rechecks merged references on focus and reconnect', async () => {
+  it('refreshes every unmerged reference on polls, focus and reconnect', async () => {
     vi.useFakeTimers();
     const api = installElectronApi();
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
@@ -125,12 +125,12 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
       for (const trigger of [() => window.dispatchEvent(new Event('focus')), reconnect]) {
         api.gitContext.getPrStatuses.mockClear();
         await act(async () => { trigger(); });
-        expect(queried()).toEqual([1, 2, 3, 4, 5, 11]);
+        expect(queried()).toEqual([2, 3, 4, 5]);
       }
       api.gitContext.getPrStatuses.mockClear();
       api.gitContext.listPrRefs.mockResolvedValue([terminal, makeRef('terminal', 12)]);
       await act(async () => { api.emitPrRefsChanged('terminal'); });
-      expect(queried()).toEqual([11, 12]);
+      expect(queried()).toEqual([12]);
     } finally { unmount(); vi.useRealTimers(); }
   });
 
@@ -140,8 +140,11 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     const ref = makeRef('remote', 1);
-    api.invoke.mockImplementation(async (_device, channel) => channel === 'git-context:pr-refs:list'
-      ? [{ ...ref, lastSeenAt: Date.now() }] : [{ ...ref, ok: true, status: 'merged' }]);
+    const newRef = makeRef('remote', 2);
+    let refs = [ref];
+    api.invoke.mockImplementation(async (_device, channel, args) => channel === 'git-context:pr-refs:list'
+      ? refs.map(row => ({ ...row, lastSeenAt: Date.now() }))
+      : args[0].queries.map((query: SessionPrRef) => ({ ...query, ok: true, status: 'merged' })));
     const { result, unmount } = renderHook(() => usePrActions(), { wrapper });
     try {
       await act(async () => { result.current.registerPrConsumer('remote', 'host'); });
@@ -149,12 +152,13 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
       api.invoke.mockClear();
       await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
       expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list']);
-      api.invoke.mockResolvedValueOnce([]);
-      await act(async () => { window.dispatchEvent(new Event('focus')); });
-      expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
       api.invoke.mockClear();
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(api.invoke).not.toHaveBeenCalled();
+      refs = [ref, newRef];
       await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
       expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+      expect(api.invoke.mock.calls[1][2][0].queries.map((query: SessionPrRef) => query.prNumber)).toEqual([2]);
     } finally { unmount(); vi.useRealTimers(); }
   });
 
@@ -182,6 +186,40 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
       await act(async () => { finishStatuses([]); });
     } finally { unmount(); focus.mockRestore(); }
   });
+
+  it('本机补拉最多并发 8 次，成功和失败都按登记顺序放行仍有订阅的会话', async () => {
+    const { gitContext } = installElectronApi();
+    const success = Promise.withResolvers<SessionPrRef[]>();
+    const failure = Promise.withResolvers<SessionPrRef[]>();
+    const rest = Promise.withResolvers<SessionPrRef[]>();
+    gitContext.listPrRefs
+      .mockReturnValueOnce(success.promise)
+      .mockReturnValueOnce(failure.promise)
+      .mockReturnValue(rest.promise);
+    const started = () => gitContext.listPrRefs.mock.calls.map(([sessionId]) => sessionId);
+    const initial = Array.from({ length: 8 }, (_, i) => `local-${i}`);
+    const { result } = renderHook(() => usePrActions(), { wrapper });
+
+    await act(async () => {
+      const { registerPrConsumer } = result.current;
+      for (const id of initial) registerPrConsumer(id);
+      const release = registerPrConsumer('released');
+      const releaseFirst = registerPrConsumer('first');
+      registerPrConsumer('second');
+      registerPrConsumer('first');
+      releaseFirst();
+      release();
+    });
+    expect(started()).toEqual(initial);
+
+    await act(async () => { success.resolve([]); });
+    expect(started()).toEqual([...initial, 'first']);
+    await act(async () => { failure.reject(new Error('read failed')); });
+    expect(started()).toEqual([...initial, 'first', 'second']);
+    await act(async () => { rest.resolve([]); });
+    expect(started()).toEqual([...initial, 'first', 'second']);
+  });
+
   it('某会话 refs 更新只重渲染该会话的订阅行,其它行不醒', async () => {
     const api = installElectronApi();
     api.gitContext.listPrRefs.mockImplementation(async (sessionId: string) =>
@@ -218,6 +256,37 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
 });
 
 describe('PrRefsProvider owner 切换的在飞隔离', () => {
+  it('切换账号后旧查询释放名额给同 ID 的新查询，迟到的旧结果不会覆盖新值', async () => {
+    const { gitContext } = installElectronApi();
+    const old = Promise.withResolvers<SessionPrRef[]>();
+    const others = Promise.withResolvers<SessionPrRef[]>();
+    gitContext.listPrRefs.mockReturnValueOnce(old.promise).mockReturnValue(others.promise);
+    const { result, rerender } = renderHook(() => ({
+      register: usePrActions().registerPrConsumer,
+      refs: usePrRefsForSession('shared'),
+    }), { wrapper });
+    await act(async () => {
+      result.current.register('shared');
+      for (let i = 0; i < 7; i++) {
+        const release = result.current.register(`old-${i}`);
+        release();
+      }
+    });
+
+    const current = makeRef('shared', 42);
+    gitContext.listPrRefs.mockResolvedValue([current]);
+    mockOwner = 'owner-2';
+    await act(async () => { rerender(); });
+    expect(gitContext.listPrRefs).toHaveBeenCalledTimes(8);
+
+    await act(async () => { others.resolve([]); });
+    expect(gitContext.listPrRefs).toHaveBeenCalledTimes(9);
+    expect(gitContext.listPrRefs).toHaveBeenLastCalledWith('shared');
+    expect(result.current.refs).toEqual([current]);
+    await act(async () => { old.resolve([makeRef('shared', 1)]); });
+    expect(result.current.refs).toEqual([current]);
+  });
+
   it('旧 owner 的远程 refs 响应在 owner 切换后被整体丢弃', async () => {
     const api = installElectronApi();
     let resolveInvoke: ((value: SessionPrRef[]) => void) | null = null;

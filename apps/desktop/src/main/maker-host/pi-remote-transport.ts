@@ -38,20 +38,11 @@ export interface SshPiTransportOptions {
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
 const MAX_STDERR_LINE_CHARS = 16 * 1024;
 
-const SENSITIVE_KEY_RE =
-  /(^|[\s,{[])("?)([A-Za-z0-9_-]*)(token|secret|api[_-]?key|authorization|password|credential|CINDY_PI_MCP_BRIDGE|CINDY_PI_REMOTE_MCP_SECRET)([A-Za-z0-9_-]*)(\s*["]?\s*[:=]\s*)([^,\s}\]]+)/gi;
-
-export function redactCredentialText(text: string): string {
-  let out = text.replace(
-    /(?<![A-Za-z0-9])(sk-(?:ant|or|proj|admin|svcacct)-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|LTAI[A-Za-z0-9]{16,}|A(?:KIA|SIA)[A-Z0-9]{16}|Bearer\s+[A-Za-z0-9._~+/=-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|-----BEGIN OPENSSH PRIVATE KEY-----|[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,})/g,
-    '[REDACTED]',
-  );
-  out = out.replace(SENSITIVE_KEY_RE, (_m, pre: string, quote: string, _k1: string, _k2: string, _k3: string, sep: string) =>
-    `${pre}${quote}[REDACTED]${sep}[REDACTED]`);
-  return out;
-}
+export { redactCredentialText } from './piCredentialRedaction.js';
+import { redactCredentialText } from './piCredentialRedaction.js';
 const SSH_JSONL_MAX_BUFFER_CHARS = 16 * 1024 * 1024;
 const MAX_PENDING_WRITES = 256;
+const BACKPRESSURE_TIMEOUT_MS = 30_000;
 
 const remotePiBinaryPathCache = new Map<string, string>();
 
@@ -259,8 +250,14 @@ function createSshPiChannelTransport(
     stderrBuffer = '';
     if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
     clearBackpressureTimer();
-    drainListenerAttached = false;
+    clearDrainListener();
+    waitingDrain = false;
     const err = new Error(`pi ssh transport closed: ${info.reason}`);
+    if (drainingWrite) {
+      const active = drainingWrite;
+      drainingWrite = null;
+      active.reject(err);
+    }
     for (const w of pendingWrites.splice(0)) w.reject(err);
     try { channel?.kill(); } catch { }
     channel = null;
@@ -312,51 +309,85 @@ function createSshPiChannelTransport(
   };
 
   let backpressureTimer: NodeJS.Timeout | null = null;
-  let drainListenerAttached = false;
+  let unsubscribeDrain: (() => void) | null = null;
   let waitingDrain = false;
+  let drainingWrite: { resolve: () => void; reject: (err: Error) => void } | null = null;
   const clearBackpressureTimer = (): void => {
     if (backpressureTimer) { clearTimeout(backpressureTimer); backpressureTimer = null; }
   };
+  const clearDrainListener = (): void => {
+    if (unsubscribeDrain) {
+      const off = unsubscribeDrain;
+      unsubscribeDrain = null;
+      try {
+        if (typeof off === 'function') off();
+      } catch { }
+    }
+  };
+  const isTransportClosed = (): boolean => closed;
   const drainPending = (): void => {
-    if (waitingDrain) return;
-    const next = pendingWrites[0];
-    if (!next) return;
-    if (!channel || closed) return;
-    let ok = false;
-    try {
-      ok = channel.write(next.line + '\n');
-    } catch (err) {
-      pendingWrites.shift();
-      next.reject(err instanceof Error ? err : new Error(String(err)));
-      drainPending();
-      return;
-    }
-    if (ok) {
-      pendingWrites.shift();
-      next.resolve();
-      drainPending();
-      return;
-    }
-    waitingDrain = true;
-    if (backpressureTimer) clearTimeout(backpressureTimer);
-    backpressureTimer = setTimeout(() => {
-      backpressureTimer = null;
-      waitingDrain = false;
-      fireClose({
-        code: null,
-        signal: null,
-        reason: 'pi ssh write backpressure timeout (channel stuck?)',
-      });
-    }, 30_000);
-    backpressureTimer.unref?.();
-    if (!drainListenerAttached) {
-      drainListenerAttached = true;
-      channel.onDrain(() => {
-        drainListenerAttached = false;
+    while (!waitingDrain && !closed && channel && pendingWrites.length > 0) {
+      const next = pendingWrites[0]!;
+      let ok = false;
+      try {
+        ok = channel.write(next.line + '\n');
+      } catch (err) {
+        if (pendingWrites[0] === next) pendingWrites.shift();
+        next.reject(err instanceof Error ? err : new Error(String(err)));
+        continue;
+      }
+      if (isTransportClosed()) return;
+      if (pendingWrites[0] === next) pendingWrites.shift();
+      if (ok) {
+        next.resolve();
+        continue;
+      }
+      waitingDrain = true;
+      drainingWrite = { resolve: next.resolve, reject: next.reject };
+      clearBackpressureTimer();
+      backpressureTimer = setTimeout(() => {
+        backpressureTimer = null;
+        waitingDrain = false;
+        clearDrainListener();
+        fireClose({
+          code: null,
+          signal: null,
+          reason: 'pi ssh write backpressure timeout (channel stuck?)',
+        });
+      }, BACKPRESSURE_TIMEOUT_MS);
+      backpressureTimer.unref?.();
+      clearDrainListener();
+      let off: (() => void) | null = null;
+      let drainedSync: boolean = false;
+      const onChannelDrain = (): void => {
+        if (off) {
+          if (unsubscribeDrain === off) unsubscribeDrain = null;
+          const unsub = off;
+          off = null;
+          try {
+            if (typeof unsub === 'function') unsub();
+          } catch { }
+        } else {
+          drainedSync = true;
+        }
+        if (closed || !waitingDrain) return;
         waitingDrain = false;
         clearBackpressureTimer();
+        const settled = drainingWrite;
+        drainingWrite = null;
+        settled?.resolve();
         drainPending();
-      });
+      };
+      off = channel.onDrain(onChannelDrain);
+      if (drainedSync || isTransportClosed()) {
+        const unsub = off;
+        off = null;
+        try {
+          if (typeof unsub === 'function') unsub();
+        } catch { }
+      } else {
+        unsubscribeDrain = off;
+      }
     }
   };
 

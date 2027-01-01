@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "desktop-cmd:run",
+  "row": "| `desktop-cmd:run` | invoke | C-设备互联（两半已接通）（仅配对控制器通过 Device Link 调用，device-link.ts 注册后由 workerCollaborationCore.ts 校验并执行，无普通渲染器调用方） | — | 0 | `commands/remoteCmdIpc.ts` |",
+  "retiredDebt": true
+}

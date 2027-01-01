@@ -7,6 +7,7 @@ import {
 } from '../../shared/githubSetup.js';
 import { resolveGhBinary } from './ghBinary.js';
 import { checkGhAccount, ghAccountEnv } from './ghCliTokenSource.js';
+import { duringPluginSignIn } from '../pluginSignInActivity.js';
 
 export interface GithubLoginOptions {
   mode?: GithubSetupMode;
@@ -81,7 +82,9 @@ export class GithubSetup {
     signal?.addEventListener('abort', abort, { once: true });
     this.controller = controller;
     this.setState({ phase: 'checking', ...meta });
-    this.operation = this.run(controller, { mode, organization, allowInstall, meta }, beforeDispatch).finally(() => {
+    this.operation = duringPluginSignIn(
+      () => this.run(controller, { mode, organization, allowInstall, meta }, beforeDispatch),
+    ).finally(() => {
       signal?.removeEventListener('abort', abort);
     });
     return controller;

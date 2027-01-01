@@ -87,6 +87,12 @@ describe('history window backfill wiring', () => {
   });
 });
 
+it('marks companion replies as read through the gate that closes while the topic list covers the chat', () => {
+  expect(readSource('app/sessions/[sessionId].tsx')).toContain(
+    'onCompanionReadThrough={companionReadThrough(companionChat, companionTopicsCovering, companionEntry.markReadThrough)}',
+  );
+});
+
 describe('live stream interruption wiring', () => {
   const source = readSource('src/device-link/DeviceLinkContext.tsx');
 
@@ -199,5 +205,14 @@ it('applies coordinator context and task changes after render commits', () => {
       '  taskRef.current = task;\n  const coordinatorRef =',
     );
     expect(source).not.toContain('coordinatorRef.current.setContext(contextKey);');
+  });
+
+it('forwards captured completionToken from the normal mobile conversation read ack and replay', () => {
+    const source = readSessionScreenSource();
+    expect(source).toContain('const liveActivityAtAck = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId);');
+    expect(source).toContain('maker.clearSessionAttention(sessionId, \'explicit\', expectedCompletionToken)');
+    expect(source).toMatch(
+      /enqueueMobileRemoteAttentionReplay\(\s*deviceId,\s*sessionId,\s*'explicit',\s*incomingEpoch,\s*receiptVersion,\s*expectedCompletionToken,\s*\)/,
+    );
   });
 });

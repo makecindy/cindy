@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAutoReviewUnavailableNotice, getAutoReviewDelegateHardCeilingMs, resolveAutoReviewDecision } from '@cindy/maker-core';
 import { createAutoPermissionReviewer } from '../auto-permission-reviewer.js';
+import { createAutoReviewAskText } from '../autoReviewAskText.js';
 
 import type { UtilityTextResult } from '../../../shared/utilityTextResult.js';
 import { DEDICATED_AUTO_REVIEW_CANDIDATES, type AutoReviewAuxiliaryFallback } from '../../utility-model/oneShotCandidates.js';
 import {
   AUTO_REVIEW_CANDIDATE_TIMEOUT_MS,
+  AUTO_REVIEW_HANDOFF_TIMEOUT_MS,
   AUTO_REVIEW_CHAIN_TIMEOUT_MS,
   AUTO_REVIEW_AUXILIARY_TIMEOUT_MS,
   AUTO_REVIEW_TOTAL_TIMEOUT_MS,
@@ -13,7 +15,9 @@ import {
   createAutoReviewModelRouter,
 } from '../auto-review-model-router.js';
 
-const logger = () => ({ debug: vi.fn(), warn: vi.fn() });
+const hostAskText = createAutoReviewAskText((key) => key);
+
+const logger = () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() });
 
 function failed(
   candidate: (typeof DEDICATED_AUTO_REVIEW_CANDIDATES)[number],
@@ -72,7 +76,7 @@ describe('dedicated Auto-review candidate policy', () => {
         model: candidate.model, transport: candidate.transport, status: 'skipped', reason: 'not_authenticated' }] } as UtilityTextResult);
     const route = createAutoReviewModelRouter({ logger: log, requestCandidate,
       createAuxiliaryFallback: () => phase === 'auxiliary' ? async () => quota : undefined });
-    const reviewer = createAutoPermissionReviewer({ logger: log, managesRetries: true,
+    const reviewer = createAutoPermissionReviewer({ hostAskText, logger: log, managesRetries: true,
       requestText: (_request, prompt, { signal }) => route(prompt, signal) });
     const decision = await resolveAutoReviewDecision({ agentKind: 'pi', model: 'task-model',
       providerId: 'task-provider', userIntent: 'Run the build', action: { kind: 'exec', command: 'npm run build' },
@@ -103,6 +107,7 @@ describe('dedicated Auto-review candidate policy', () => {
       createAuxiliaryFallback: () => undefined,
     });
     const reviewer = createAutoPermissionReviewer({
+      hostAskText,
       logger: log, managesRetries: true, requestText: (_request, prompt, { signal }) => route(prompt, signal),
     });
     const decision = await resolveAutoReviewDecision({
@@ -143,6 +148,7 @@ describe('dedicated Auto-review candidate policy', () => {
         },
       });
       const reviewer = createAutoPermissionReviewer({
+        hostAskText,
         logger: log, managesRetries: true, requestText: (_request, prompt, { signal }) => route(prompt, signal),
       });
       const decision = await resolveAutoReviewDecision({
@@ -323,7 +329,7 @@ describe('dedicated Auto-review candidate policy', () => {
     ]);
   });
 
-  it('moves to the next provider after a full candidate timeout instead of starving fallback', async () => {
+  it('hands a silent candidate over to the next one after the short handoff timeout', async () => {
     vi.useFakeTimers();
     const calls: string[] = [];
     const requestCandidate = vi.fn((_prompt, candidate) => {
@@ -336,7 +342,7 @@ describe('dedicated Auto-review candidate policy', () => {
     const route = createAutoReviewModelRouter({ logger: logger(), requestCandidate });
 
     const pending = route('classify');
-    await vi.advanceTimersByTimeAsync(12_000);
+    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_HANDOFF_TIMEOUT_MS);
 
     await expect(pending).resolves.toBe('{"verdict":"allow"}');
     expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review']);
@@ -358,7 +364,7 @@ describe('dedicated Auto-review candidate policy', () => {
     const route = createAutoReviewModelRouter({ logger: log, requestCandidate });
 
     const pending = route('classify');
-    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_CANDIDATE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_HANDOFF_TIMEOUT_MS);
 
     await expect(pending).resolves.toBe('{"verdict":"allow"}');
     expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna', 'cindy-gateway']);
@@ -385,7 +391,7 @@ describe('dedicated Auto-review candidate policy', () => {
     const route = createAutoReviewModelRouter({ logger: logger(), requestCandidate });
 
     const pending = route('classify');
-    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_CANDIDATE_TIMEOUT_MS * 2);
+    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_HANDOFF_TIMEOUT_MS * 2);
 
     await expect(pending).resolves.toBe('{"verdict":"allow"}');
     expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna', 'cindy-gateway']);
@@ -405,11 +411,13 @@ describe('dedicated Auto-review candidate policy', () => {
     await vi.advanceTimersByTimeAsync(AUTO_REVIEW_CHAIN_TIMEOUT_MS);
 
     await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
-    expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna']);
+    expect(calls).toEqual([
+      'cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna', 'cindy-gateway', 'chatgpt-auto-review',
+    ]);
     const skipped = log.warn.mock.calls
       .filter(([message]) => message === 'auto-review model candidate retry skipped')
       .map(([, fields]) => fields.candidateId);
-    expect(skipped).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna']);
+    expect(skipped).toEqual(['chatgpt-luna']);
   });
 
   it('aborts the in-flight request at the total deadline without starting another chain', async () => {
@@ -433,10 +441,55 @@ describe('dedicated Auto-review candidate policy', () => {
     await vi.advanceTimersByTimeAsync(AUTO_REVIEW_CHAIN_TIMEOUT_MS);
 
     await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
-    const attempts = Math.ceil(AUTO_REVIEW_CHAIN_TIMEOUT_MS / AUTO_REVIEW_CANDIDATE_TIMEOUT_MS);
+    const attempts = Math.ceil(AUTO_REVIEW_CHAIN_TIMEOUT_MS / AUTO_REVIEW_HANDOFF_TIMEOUT_MS);
     expect(requestCandidate).toHaveBeenCalledTimes(attempts);
     expect(observedSignals).toHaveLength(attempts);
     expect(observedSignals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it('retries a malformed primary candidate after unavailable fallbacks skip', async () => {
+    const log = logger();
+    const calls: string[] = [];
+    const requestCandidate = vi.fn(async (_prompt, candidate) => {
+      calls.push(candidate.id);
+      if (candidate.id === 'cindy-gateway') {
+        return calls.length === 1
+          ? succeeded(candidate, 'not valid json')
+          : succeeded(candidate, '{"verdict":"allow"}');
+      }
+      return { ok: false as const, reason: 'no_candidate' as const, attempts: [] };
+    });
+    const route = createAutoReviewModelRouter({ logger: log, sleep: async () => {}, requestCandidate });
+
+    await expect(route('classify')).resolves.toBe('{"verdict":"allow"}');
+    expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna', 'cindy-gateway']);
+    expect(log.warn).toHaveBeenCalledWith('auto-review model candidate returned malformed decision', expect.objectContaining({
+      candidateId: 'cindy-gateway',
+      attempt: 1,
+      retrying: 'deferred',
+    }));
+  });
+
+  it('retries a single malformed candidate in place once when budget remains', async () => {
+    const log = logger();
+    const candidate = DEDICATED_AUTO_REVIEW_CANDIDATES[0];
+    const requestCandidate = vi.fn()
+      .mockResolvedValueOnce(succeeded(candidate, '{"verdict":"maybe"}'))
+      .mockResolvedValueOnce(succeeded(candidate, '{"verdict":"allow"}'));
+    const route = createAutoReviewModelRouter({
+      logger: log,
+      candidates: [candidate],
+      sleep: async () => {},
+      requestCandidate,
+    });
+
+    await expect(route('classify')).resolves.toBe('{"verdict":"allow"}');
+    expect(requestCandidate).toHaveBeenCalledTimes(2);
+    expect(log.warn).toHaveBeenCalledWith('auto-review model candidate returned malformed decision', expect.objectContaining({
+      candidateId: candidate.id,
+      attempt: 1,
+      retrying: 'in_place',
+    }));
   });
 
   it('stops immediately when the owning reviewer aborts', async () => {

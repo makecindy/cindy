@@ -47,6 +47,7 @@ export const REMOTE_DESKTOP_NETWORK = {
   disconnectedMs: 5_000,
   answerMs: REMOTE_DESKTOP_INVOKE_MS + 2_000,
   connectMs: 15_000,
+  autoDirectConnectMs: 6_000,
   legacyGatherMs: 5_000,
   stableMs: 30_000,
   retryMs: [1_000, 3_000, 8_000],

@@ -13,11 +13,16 @@ import { withLocalProjectContext } from './createProject.js';
 import {
   createHibernateTaskWorktreeService,
   type HibernateTaskWorktree,
+  type HibernateTaskWorktreePorts,
   type HibernateTaskWorktreeResult,
 } from './hibernateTaskWorktreeCore.js';
 
 export function createHibernateTaskWorktreeHost(): HibernateTaskWorktree {
-  return createHibernateTaskWorktreeService({
+  return createHibernateTaskWorktreeService(desktopHibernationPorts());
+}
+
+export function desktopHibernationPorts(): HibernateTaskWorktreePorts {
+  return {
     fsOps: originalFs.promises,
     withAccountContext: (callerSessionId, run) =>
       withLocalProjectContext<Omit<Extract<HibernateTaskWorktreeResult, { ok: true }>, 'ok'>>(
@@ -59,5 +64,5 @@ export function createHibernateTaskWorktreeHost(): HibernateTaskWorktree {
         params.options,
       ),
     onWorktreeChanged: (sessionId) => broadcastWorktreeChanged(sessionId),
-  });
+  };
 }

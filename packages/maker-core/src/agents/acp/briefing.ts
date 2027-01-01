@@ -1,15 +1,20 @@
+import path from 'node:path';
+import { formatDirectoryGrants, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
+
 export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
 export const CINDY_SCHEDULER_MCP_SERVER = 'cindy_scheduler';
 
 const CINDY_SCHEDULER_TURN_GUIDANCE =
-  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
+  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Before finishing a turn, stop any leftover non-daemon background commands you no longer need so they do not keep the turn open. Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
 
 export interface PluginEngineBriefingSkill {
   name: string;
+  aliases?: readonly string[];
   description?: string;
   path?: string;
   scope?: 'user' | 'repo';
   managed?: boolean;
+  builtin?: boolean;
 }
 
 const SKILL_LIST_MAX_ITEMS = 120;
@@ -114,11 +119,13 @@ export function isLeadingSlashCommand(text: string): boolean {
 export function collectPluginEngineSkillNames(skills: readonly PluginEngineBriefingSkill[]): string[] {
   const names = new Set<string>();
   for (const skill of skills) {
-    const name = oneLine(skill.name).replace(/^\/+/, '').toLowerCase();
-    if (!name) continue;
-    names.add(name);
-    const colon = name.indexOf(':');
-    if (colon > 0 && colon < name.length - 1) names.add(name.slice(colon + 1));
+    for (const raw of [skill.name, ...(skill.aliases ?? [])]) {
+      const name = oneLine(raw).replace(/^\/+/, '').toLowerCase();
+      if (!name) continue;
+      names.add(name);
+      const colon = name.indexOf(':');
+      if (colon > 0 && colon < name.length - 1) names.add(name.slice(colon + 1));
+    }
   }
   return [...names];
 }
@@ -273,32 +280,82 @@ export function defusePluginEngineWireEnvelope(
   return changed ? { ...outgoing, content } : outgoing;
 }
 
-export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefingSkill[]): string {
+function skillListPriority(skill: PluginEngineBriefingSkill): number {
+  if (skill.managed) return 0;
+  if (skill.scope === 'repo') return 1;
+  return 2;
+}
+
+function normalizeBriefingSkillPathKey(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  const hadBackslash = trimmed.includes('\\');
+  const isUnc = trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+  const slashes = trimmed.replace(/\\/g, '/');
+  let normalized = path.posix.normalize(isUnc ? slashes.slice(2) : slashes);
+  if (isUnc) normalized = `//${normalized.replace(/^\/+/, '')}`;
+  while (normalized.length > 1 && normalized.endsWith('/') && !(isUnc && normalized === '//')) {
+    normalized = normalized.slice(0, -1);
+  }
+  if (path.posix.basename(normalized).toLowerCase() === 'skill.md') {
+    normalized = path.posix.dirname(normalized);
+  }
+  if (/^[A-Za-z]:$/.test(normalized)) normalized = `${normalized}/`;
+  const isWindowsPath = /^[A-Za-z]:(?:\/|$)/.test(normalized) || (isUnc && hadBackslash);
+  return isWindowsPath ? normalized.toLowerCase() : normalized;
+}
+
+function formatSkillListTruncationNotice(omittedCount: number): string {
+  const noun = omittedCount === 1 ? 'Skill' : 'Skills';
+  return `... (${omittedCount} more ${noun} omitted due to list limit; Cindy-managed and current-project Skills are shown first.)`;
+}
+
+export interface PluginEngineSkillListRender {
+  text: string;
+  builtinBytes: number;
+}
+
+export function renderPluginEngineSkillList(skills: readonly PluginEngineBriefingSkill[]): PluginEngineSkillListRender {
   const skillNames = collectPluginEngineSkillNames(skills);
   const seen = new Set<string>();
-  const lines: string[] = [];
+  const lines: Array<{ text: string; builtin: boolean; bytes: number }> = [];
   const ordered = [...skills].sort((a, b) => {
-    const priorityDiff = Number(Boolean(b.managed)) - Number(Boolean(a.managed));
+    const priorityDiff = skillListPriority(a) - skillListPriority(b);
     if (priorityDiff !== 0) return priorityDiff;
     return a.name.localeCompare(b.name);
   });
+  let totalUnique = 0;
   for (const skill of ordered) {
     const name = oneLine(skill.name);
     const file = skill.path?.trim();
-    if (!name || !file || seen.has(file)) continue;
-    seen.add(file);
+    if (!name || !file) continue;
+    const key = normalizeBriefingSkillPathKey(file);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    totalUnique += 1;
+    if (lines.length >= SKILL_LIST_MAX_ITEMS) continue;
     const rawDescription = skill.description
       ? defusePluginEngineSlashMentions(oneLine(skill.description), skillNames)
       : '';
     const description = rawDescription
       ? defusePluginEngineSlashMentions(rawDescription.slice(0, SKILL_DESCRIPTION_MAX_CHARS), skillNames)
       : '';
-    lines.push(`- ${name}${description ? `: ${description}` : ''} (${JSON.stringify(file)})`);
-    if (lines.length >= SKILL_LIST_MAX_ITEMS) break;
+    const line = `- ${name}${description ? `: ${description}` : ''} (${JSON.stringify(file)})`;
+    lines.push({ text: line, builtin: skill.builtin === true, bytes: Buffer.byteLength(line, 'utf8') + 1 });
   }
-  const render = (): string => ['<cindy-skills>', SKILL_LIST_INTRO, ...lines, '</cindy-skills>'].join('\n');
+  const render = (): string => {
+    const omitted = totalUnique - lines.length;
+    const body = omitted > 0 ? [...lines.map((line) => line.text), formatSkillListTruncationNotice(omitted)] : lines.map((line) => line.text);
+    return ['<cindy-skills>', SKILL_LIST_INTRO, ...body, '</cindy-skills>'].join('\n');
+  };
   while (lines.length > 0 && render().length > SKILL_LIST_CHAR_BUDGET) lines.pop();
-  return lines.length > 0 ? render() : '';
+  return {
+    text: lines.length > 0 ? render() : '',
+    builtinBytes: lines.reduce((sum, line) => sum + (line.builtin ? line.bytes : 0), 0),
+  };
+}
+
+export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefingSkill[]): string {
+  return renderPluginEngineSkillList(skills).text;
 }
 
 export interface PluginEngineCapabilityBriefingInput {
@@ -316,32 +373,12 @@ export function formatPluginEngineDirectoryGrants(
   libraryRoot?: string | null,
   options?: PluginEngineDirectoryGrantFormatOptions,
 ): string {
-  const bypassPermissions = options?.bypassPermissions === true;
-  const sections: string[] = [];
-  const dedupReadOnly = [...new Set(readOnlyDirs.map((dir) => dir.trim()).filter(Boolean))];
-  if (dedupReadOnly.length > 0) {
-    const userDirs = typeof libraryRoot === 'string'
-      ? dedupReadOnly.filter((dir) => dir !== libraryRoot)
-      : dedupReadOnly;
-    sections.push(
-      '<cindy-extra-reference-directories>',
-      'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
-      ...userDirs.map((dir) => `- ${dir}`),
-      '</cindy-extra-reference-directories>',
-    );
-  }
-  const dedupWritable = [...new Set(writableDirs.map((dir) => dir.trim()).filter(Boolean))];
-  if (dedupWritable.length > 0) {
-    sections.push(
-      '<cindy-extra-writable-directories>',
-      bypassPermissions
-        ? 'The user also listed additional writable locations for this task. Full access is enabled, so writes outside the task working directory are not restricted to this list; do not write the plugin library root.'
-        : 'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
-      ...dedupWritable.map((dir) => `- ${dir}`),
-      '</cindy-extra-writable-directories>',
-    );
-  }
-  return sections.join('\n');
+  return formatDirectoryGrants(
+    readOnlyDirs.map((dir) => dir.trim()),
+    writableDirs.map((dir) => dir.trim()),
+    libraryRoot,
+    options?.bypassPermissions,
+  );
 }
 
 export function formatPluginEngineDirectoryGrantsUpdate(
@@ -355,10 +392,9 @@ export function formatPluginEngineDirectoryGrantsUpdate(
   if (!formatted) {
     return [
       '<cindy-directory-grants-update>',
-      'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
-      bypassPermissions
-        ? 'No extra reference directories are currently listed. Full access is enabled, so writes outside the task working directory are allowed.'
-        : 'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
+      'Updated task permissions and directory grants replace all earlier declarations.',
+      FULL_ACCESS_DISABLED_GUIDANCE,
+      'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
       '</cindy-directory-grants-update>',
     ].join('\n');
   }
@@ -366,13 +402,12 @@ export function formatPluginEngineDirectoryGrantsUpdate(
   const dedupWritable = writableDirs.some((dir) => dir.trim().length > 0);
   const notes: string[] = [
     '<cindy-directory-grants-update>',
-    'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
+    'Updated task permissions and directory grants replace all earlier declarations.',
+    ...(bypassPermissions ? [] : [FULL_ACCESS_DISABLED_GUIDANCE]),
     ...(dedupReadOnly ? [] : ['No extra reference directories are currently authorized.']),
-    ...(bypassPermissions
-      ? ['Full access is enabled; writes outside the task working directory are not restricted to extra writable directory grants.']
-      : dedupWritable
-        ? []
-        : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
+    ...(bypassPermissions || dedupWritable
+      ? []
+      : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
     '</cindy-directory-grants-update>',
   ];
   return `${notes.join('\n')}\n${formatted}`;
@@ -553,18 +588,38 @@ export function fitAcpPromptBlocksToUtf8Budget<T extends { type: string; text?: 
   return { blocks: nextBlocks, trimmed: true, beforeBytes, afterBytes };
 }
 
+export interface PluginEngineCapabilityBriefingRender {
+  text: string;
+  ghostRoster: string;
+  skills: string;
+  builtinDevSkillsBytes: number;
+  schedulerHint: string;
+}
+
+export function renderPluginEngineCapabilityBriefingWithFootprint(
+  input: PluginEngineCapabilityBriefingInput,
+  acceptedMcpServers: readonly string[],
+): PluginEngineCapabilityBriefingRender {
+  const skillNames = collectPluginEngineSkillNames(input.skills);
+  const ghostRoster = acceptedMcpServers.includes(CINDY_PLUGIN_GATEWAY_MCP_SERVER)
+    ? defusePluginEngineSlashMentions(input.pluginRoster.trim(), skillNames)
+    : '';
+  const skills = renderPluginEngineSkillList(input.skills);
+  const schedulerHint = acceptedMcpServers.includes(CINDY_SCHEDULER_MCP_SERVER)
+    ? CINDY_SCHEDULER_TURN_GUIDANCE
+    : '';
+  return {
+    text: [ghostRoster, skills.text, schedulerHint].filter(Boolean).join('\n\n'),
+    ghostRoster,
+    skills: skills.text,
+    builtinDevSkillsBytes: skills.builtinBytes,
+    schedulerHint,
+  };
+}
+
 export function renderPluginEngineCapabilityBriefing(
   input: PluginEngineCapabilityBriefingInput,
   acceptedMcpServers: readonly string[],
 ): string {
-  const skillNames = collectPluginEngineSkillNames(input.skills);
-  return [
-    acceptedMcpServers.includes(CINDY_PLUGIN_GATEWAY_MCP_SERVER)
-      ? defusePluginEngineSlashMentions(input.pluginRoster.trim(), skillNames)
-      : '',
-    formatPluginEngineSkillList(input.skills),
-    acceptedMcpServers.includes(CINDY_SCHEDULER_MCP_SERVER)
-      ? CINDY_SCHEDULER_TURN_GUIDANCE
-      : '',
-  ].filter(Boolean).join('\n\n');
+  return renderPluginEngineCapabilityBriefingWithFootprint(input, acceptedMcpServers).text;
 }

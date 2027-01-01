@@ -1,0 +1,3 @@
+[data-radix-popper-content-wrapper]:has(> [data-model-selector-popover][data-state='closed']) {
+  pointer-events: none;
+}

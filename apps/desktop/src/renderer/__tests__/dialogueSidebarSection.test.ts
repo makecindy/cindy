@@ -65,11 +65,11 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
 
   it('holds the current priority rank before click-path attention clear', () => {
     const clickHandler = extractHandlerBlock(sidebarSource, 'handleSessionClick');
-    expect(clickHandler).toContain('const target = sessionsByIdRef.current.get(id)');
+    expect(clickHandler).toContain('const target = modifiers?.session ?? sessionsByIdRef.current.get(id)');
     expect(clickHandler).toContain('target ? [target] : []');
     expect(clickHandler.indexOf('holdSidebarViewedPriority')).toBeGreaterThan(-1);
     expect(clickHandler.indexOf('holdSidebarViewedPriority')).toBeLessThan(
-      clickHandler.indexOf('clearNotification(id)'),
+      clickHandler.indexOf('clearNotification(id'),
     );
   });
 

@@ -220,6 +220,7 @@ test("planScopedDesktopUnitFiles falls back to full on unsafe paths, deleted fil
 
 	for (const unsafe of [
 		"apps/desktop/src/main/index.ts",
+		"apps/desktop/src/renderer/index.tsx",
 		"apps/desktop/src/renderer/main.tsx",
 		"apps/desktop/src/renderer/App.tsx",
 		"apps/desktop/src/main/localDb/schema.ts",

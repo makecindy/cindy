@@ -1,7 +1,9 @@
+import { EventEmitter, getEventListeners } from 'node:events';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +14,7 @@ vi.mock('../../logger', () => ({
 vi.mock('../remote-deps.js', () => ({ getRemoteFileBrowser: vi.fn() }));
 
 import { downloadChatEntry, type ChatDownloadDeps } from '../chat-download';
+import { downloadSshDirectory, sshTarStream } from '../sshDirectoryDownloadCore';
 import { packDirectory } from '../dir-archive';
 import { isWorkdirRoot } from '../../../shared/workdirPath';
 
@@ -87,6 +90,54 @@ describe('downloadChatEntry', () => {
     });
     expect(second).toMatchObject({ ok: true, path: path.join(downloads, 'report (1).txt') });
     expect(await fsp.readFile(path.join(downloads, 'report (1).txt'), 'utf8')).toBe('data');
+  });
+
+  it.each([
+    ['报'.repeat(83) + '.pdf', '报'.repeat(82) + ' (1).pdf'],
+    ['文'.repeat(84) + '.md', '文'.repeat(82) + ' (1).md'],
+    ['文'.repeat(83) + '📄', '文'.repeat(83) + ' (1)'],
+    ['文'.repeat(83) + '.txt', '文'.repeat(82) + ' (1).txt'],
+    ['文'.repeat(82) + '📄.txt', '文'.repeat(82) + ' (1).txt'],
+    ['文'.repeat(85), '文'.repeat(83) + ' (1)'],
+    ['a.' + '文'.repeat(84), 'a.' + '文'.repeat(83) + ' (1)'],
+    ['报'.repeat(90) + '.pdf', '报'.repeat(82) + ' (1).pdf', '报'.repeat(83) + '.pdf'],
+    ['a.' + '文'.repeat(85), 'download (1)', 'download'],
+  ])('文件:首次保存和重名时按完整字符为编号留出空间 (%#)', async (name, numbered, first = name) => {
+    const cache = path.join(tmp, 'cache.bin');
+    const deps = makeDeps({
+      fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 3 }),
+    });
+    const args = { origin: device, workdir: '/w', absPath: `/w/${name}` };
+    await fsp.writeFile(cache, 'old');
+    expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
+      ok: true, path: path.join(downloads, first),
+    });
+    await fsp.writeFile(cache, 'new');
+    expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
+      ok: true, path: path.join(downloads, numbered),
+    });
+    expect(await fsp.readFile(path.join(downloads, first), 'utf8')).toBe('old');
+    expect(await fsp.readFile(path.join(downloads, numbered), 'utf8')).toBe('new');
+    expect(await fsp.readdir(downloads)).toHaveLength(2);
+  });
+
+  it('文件:同名编号从 9 到 10 时只缩短多出的一个字节', async () => {
+    const cache = path.join(tmp, 'cache.bin');
+    await fsp.writeFile(cache, 'data');
+    const deps = makeDeps({
+      fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 4 }),
+    });
+    const stem = '文'.repeat(82);
+    const args = { origin: ssh, workdir: '/w', absPath: `/w/${stem}a.txt` };
+    for (let n = 0; n <= 10; n++) {
+      const suffix = n === 0 ? '' : ` (${n})`;
+      const name = `${stem}${n < 10 ? 'a' : ''}${suffix}.txt`;
+      expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
+        ok: true, path: path.join(downloads, name),
+      });
+      expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255);
+    }
+    expect(await fsp.readdir(downloads)).toHaveLength(11);
   });
 
   it('文件:取回链路的失败 code 原样返回', async () => {
@@ -345,6 +396,232 @@ describe('downloadChatEntry', () => {
       sha256: 'c'.repeat(64),
     });
     expect(await fsp.readdir(downloads)).toEqual([]);
+  });
+
+  it.each(['directory', 'file'] as const)(
+    'keeps a directory name reserved during a concurrent %s download',
+    async (kind) => {
+      const archive = await buildTar();
+      const cache = path.join(tmp, 'cache.bin');
+      await fsp.writeFile(cache, 'second');
+      const deps = makeDeps({
+        sshStat: async () => ({ type: 'directory', size: 0, mtimeMs: 1 }),
+        sshTar: async () => {
+          const stream = new PassThrough();
+          stream.end(archive);
+          return { stream, done: Promise.resolve(0), stderr: () => '', kill: vi.fn() };
+        },
+      });
+      const secondName = process.platform === 'win32' ? '数据 a' : '数据 A';
+      const secondPath = path.join(downloads, `${secondName} (1)`);
+      const rename = fsp.rename;
+      let second: Awaited<ReturnType<typeof downloadChatEntry>> | undefined;
+      const publish = vi.spyOn(fsp, 'rename').mockImplementationOnce(async (from, to) => {
+        second = await downloadChatEntry(
+          { origin: ssh, workdir: '/work', absPath: `/work/${secondName}` },
+          () => undefined,
+          {
+            ...deps,
+            sshStat: async () => ({ type: kind, size: 6, mtimeMs: 1 }),
+            fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 6 }),
+          },
+        );
+        await rename(from, to);
+      });
+      try {
+        const first = await downloadChatEntry(
+          { origin: ssh, workdir: '/work', absPath: '/work/数据 A' }, () => undefined, deps,
+        );
+        const firstPath = path.join(downloads, '数据 A');
+        expect(first).toMatchObject({ ok: true, path: firstPath });
+        expect(second).toMatchObject({ ok: true, path: secondPath });
+        expect(await fsp.readFile(path.join(firstPath, 'Contents', 'a.txt'), 'utf8')).toBe('hello');
+        if (kind === 'file') expect(await fsp.readFile(secondPath, 'utf8')).toBe('second');
+        else expect(await fsp.readFile(path.join(secondPath, 'Contents', 'a.txt'), 'utf8')).toBe('hello');
+        expect(await fsp.readdir(downloads)).toHaveLength(2);
+      } finally {
+        publish.mockRestore();
+      }
+    },
+  );
+
+  describe('SSH directory download lifecycle', () => {
+    const request = { origin: ssh, workdir: '/demo', absPath: '/demo' };
+    const cancelled = { ok: false, code: 'FETCH_FAILED', message: 'Error: DOWNLOAD_CANCELLED' };
+
+    function openChannel() {
+      const channel = new EventEmitter();
+      const kill = vi.fn();
+      const subscribe = (name: string) => <T>(listener: (value: T) => void) => {
+        channel.on(name, listener);
+        return () => { channel.off(name, listener); };
+      };
+      const tar = sshTarStream({
+        onStdoutBytes: subscribe('bytes'),
+        onStderr: subscribe('stderr'),
+        onClose: subscribe('close'),
+        onError: subscribe('failure'),
+        kill,
+      });
+      return { channel, kill, tar };
+    }
+
+    async function expectCancelled(result: ReturnType<typeof downloadChatEntry>) {
+      expect(await result).toMatchObject(cancelled);
+    }
+
+    it.each([0, 1])('preserves files, progress and skip counts for remote exit %i', async (code) => {
+      const archive = await buildTar();
+      const { channel, kill, tar } = openChannel();
+      const progress = vi.fn();
+      const deps = makeDeps({
+        sshTar: async () => {
+          channel.emit('bytes', archive);
+          channel.emit('close', { code, signal: null });
+          return tar;
+        },
+      });
+      const result = await downloadChatEntry(request, progress, deps);
+      expect(result).toMatchObject({ ok: true, skipped: code });
+      expect(await fsp.readFile(path.join(downloads, 'demo', 'Contents', 'a.txt'), 'utf8')).toBe('hello');
+      expect(progress).toHaveBeenCalledWith(archive.length, 0, 'download');
+      expect(kill).not.toHaveBeenCalled();
+      expect(channel.eventNames()).toEqual([]);
+    });
+
+    it('returns before SSH setup finishes and stops a late handle', async () => {
+      const controller = new AbortController();
+      const stream = new PassThrough();
+      const kill = vi.fn();
+      const archive = await buildTar();
+      const gate = Promise.withResolvers<void>();
+      const opening = Promise.withResolvers<void>();
+      const sshTar = vi.fn(async () => {
+        opening.resolve();
+        await gate.promise;
+        stream.end(archive);
+        return { stream, kill, done: Promise.resolve(0), stderr: () => '' };
+      });
+      const result = downloadChatEntry(request, vi.fn(), makeDeps({ sshTar }), controller.signal);
+      await opening.promise;
+      controller.abort();
+      try {
+        await expectCancelled(result);
+        expect(sshTar).toHaveBeenCalledWith('host-1', '/demo', controller.signal);
+        expect(await fsp.readdir(downloads)).toEqual([]);
+      } finally {
+        gate.resolve();
+        await result;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+      expect(stream.destroyed).toBe(true);
+    });
+
+    it('reports a connection error delivered before the stream reaches the unpacker', async () => {
+      const { channel, kill, tar } = openChannel();
+      const deps = makeDeps({
+        sshTar: async () => {
+          channel.emit('failure', new Error('SSH lost during setup'));
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          return tar;
+        },
+      });
+      const result = await downloadChatEntry(request, vi.fn(), deps);
+      expect(result).toMatchObject({ ok: false, code: 'FETCH_FAILED', message: 'Error: SSH lost during setup' });
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(channel.eventNames()).toEqual([]);
+      expect(await fsp.readdir(downloads)).toEqual([]);
+    });
+
+    it.each(['cancel', 'disconnect'])('drains pending file writes on %s and leaves no partial folder', async (reason) => {
+      const archive = await buildTar();
+      const stream = new PassThrough();
+      const kill = vi.fn();
+      const controller = new AbortController();
+      const deps = makeDeps({
+        sshTar: async () => {
+          stream.write(archive.subarray(0, archive.length - 1024));
+          return { stream, kill, done: Promise.resolve(null), stderr: () => '' };
+        },
+      });
+      const result = await downloadChatEntry(request, () => {
+        if (reason === 'cancel') controller.abort();
+        else stream.destroy(new Error('SSH disconnected'));
+      }, deps, controller.signal);
+      expect(result).toMatchObject(reason === 'cancel' ? cancelled : {
+        ok: false, code: 'FETCH_FAILED', message: 'Error: SSH disconnected',
+      });
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+      expect(stream.destroyed).toBe(true);
+      expect(await fsp.readdir(downloads)).toEqual([]);
+    });
+
+    it('rejects an otherwise readable archive when SSH closes without an exit status', async () => {
+      const archive = await buildTar();
+      const deps = makeDeps({
+        sshTar: async () => ({
+          stream: new PassThrough().end(archive.subarray(0, archive.length - 1024)),
+          done: Promise.resolve(undefined),
+          stderr: () => '',
+          kill: vi.fn(),
+        }),
+      });
+      expect(await downloadChatEntry(request, vi.fn(), deps)).toMatchObject({ ok: false, code: 'FETCH_FAILED' });
+      expect(await fsp.readdir(downloads)).toEqual([]);
+    });
+
+    it('does not wait for a remote exit after cancellation at EOF', async () => {
+      const archive = await buildTar();
+      const controller = new AbortController();
+      const kill = vi.fn();
+      const done = Promise.withResolvers<number>();
+      const atExit = Promise.withResolvers<void>();
+      const deps = makeDeps({
+        sshTar: async () => ({
+          stream: new PassThrough().end(archive),
+          get done() { atExit.resolve(); return done.promise; },
+          stderr: () => '',
+          kill,
+        }),
+      });
+      const result = downloadChatEntry(request, vi.fn(), deps, controller.signal);
+      await atExit.promise;
+      controller.abort();
+      try {
+        await expectCancelled(result);
+      } finally {
+        done.resolve(0);
+        await result;
+      }
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(await fsp.readdir(downloads)).toEqual([]);
+    });
+
+    it('stops an idle SSH source immediately when extraction destroys the input', async () => {
+      const { channel, kill, tar } = openChannel();
+      await expect(
+        downloadSshDirectory(
+          async () => tar,
+          async (input) => {
+            const sink = new Writable({
+              write(_chunk, _enc, cb) {
+                cb();
+              },
+            });
+            setImmediate(() => sink.destroy(new Error('staging disappeared')));
+            await pipeline(input, sink);
+            return 0;
+          },
+          vi.fn(),
+        ),
+      ).rejects.toThrow('staging disappeared');
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(tar.stream.destroyed).toBe(true);
+      expect(channel.eventNames()).toEqual([]);
+    });
   });
 
   it('文件夹(ssh):远端 tar 流直接解包', async () => {

@@ -1,3 +1,4 @@
+import type { VideoSettlementDisplay } from '../shared/videoSettlementDisplay.js';
 import { mayRecordTurnUsage, turnUsageBroadcastScope } from './usage/turnUsageAdmission.js';
 
 import { BrowserWindow } from './usageBroadcastPorts.js';
@@ -46,8 +47,12 @@ export interface TurnCostDeps {
     next: Record<string, unknown>,
   ): Promise<void>;
   readPriorUserRoundCost(sessionId: string, clientId: string): Promise<{
+    targetCost?: RegionalMoney;
+    targetUsage?: TurnUsageDetails;
     amounts?: RegionalMoney[];
+    conversationAmounts?: RegionalMoney[];
     additionalCosts?: RegionalMoney[];
+    videoSettlements?: VideoSettlementDisplay[];
     money: RegionalMoney | null;
     costUsd: number;
     hasEstimatedValue: boolean;
@@ -164,11 +169,12 @@ export async function recordTurnCostOnMessage(
     const patched = await deps.enqueue(`turn-cost:${sessionId}:${clientId}`, async () => {
       const prior = await deps.readPriorUserRoundCost(sessionId, clientId);
       const round = userRoundCostProjection(prior, normalized, turnUsageDetails);
-      const roundDetails = round?.userTurnAmounts
-        ? buildTurnUsageDetails({ ...turnUsageDetails, userTurnAmounts: round.userTurnAmounts }) : turnUsageDetails;
-      const detailsWithAdditional = withFirstUserRound(prior.additionalCosts?.length
+      const roundDetails = round?.userTurnAmounts || round?.userTurnConversationAmounts
+        ? buildTurnUsageDetails({ ...turnUsageDetails, userTurnAmounts: round.userTurnAmounts,
+            userTurnConversationAmounts: round.userTurnConversationAmounts }) : turnUsageDetails;
+      const detailsWithAdditional = withFirstUserRound(prior.additionalCosts?.length || prior.videoSettlements?.length
         ? { ...(roundDetails ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
-            cacheCreateTokens: 0, totalTokens: 0, cacheHitRate: null }), additionalCosts: prior.additionalCosts }
+            cacheCreateTokens: 0, totalTokens: 0, cacheHitRate: null }), additionalCosts: prior.additionalCosts, videoSettlements: prior.videoSettlements }
         : roundDetails, prior.isFirstUserRound);
       userTurnMoney = round?.money ?? normalized;
       userTurnCostIsEstimate = round?.isEstimate ?? (normalized.kind === 'value-estimate');
@@ -260,21 +266,39 @@ export async function recordTurnUsageOnMessage(
     let persistedTurnUsageDetails = turnUsageDetails;
     const outcome = await deps.enqueue(`turn-usage:${sessionId}:${clientId}`, async () => {
       const prior = await deps.readPriorUserRoundCost(sessionId, clientId);
+      const previous = prior.targetUsage;
+      const usage = previous && !turnUsageDetails.perModelCost
+        ? {
+            ...(previous.actualAmounts && { actualAmounts: previous.actualAmounts }),
+            ...(previous.estimatedAmounts && { estimatedAmounts: previous.estimatedAmounts }),
+            ...turnUsageDetails,
+          }
+        : turnUsageDetails;
+      const round = prior.targetCost
+        ? userRoundCostProjection(prior, prior.targetCost, {
+            perModelCost: previous?.perModelCost,
+            ...usage,
+          })
+        : null;
+      const amounts = round?.userTurnAmounts ?? prior.amounts;
+      const conversationAmounts = round?.userTurnConversationAmounts ?? prior.conversationAmounts;
+      const userTurnCostIsEstimate = round?.isEstimate ?? prior.hasEstimatedValue;
       const detailsWithAdditional = withFirstUserRound({
-        ...turnUsageDetails,
+        ...usage,
         ...(prior.additionalCosts?.length && { additionalCosts: prior.additionalCosts }),
-        ...(prior.amounts && { userTurnAmounts: prior.amounts }),
+        ...(prior.videoSettlements?.length && { videoSettlements: prior.videoSettlements }),
+        ...(amounts && { userTurnAmounts: amounts }),
+        ...(conversationAmounts && { userTurnConversationAmounts: conversationAmounts }),
       },
       prior.isFirstUserRound) ?? turnUsageDetails;
-      const userTurnMoney =
-        prior.money && prior.money.amount > 0 ? prior.money : null;
+      const userTurnMoney = round?.money ?? (prior.money && prior.money.amount > 0 ? prior.money : null);
       const patch: Record<string, unknown> = { turnUsageDetails: detailsWithAdditional };
       if (turnOrigin?.kind === 'scheduler' && turnOrigin.runId) {
         patch.origin = turnOrigin;
       }
       if (userTurnMoney) {
         patch.userTurnCost = userTurnMoney;
-        patch.userTurnCostIsEstimate = prior.hasEstimatedValue;
+        patch.userTurnCostIsEstimate = userTurnCostIsEstimate;
         if (userTurnMoney.currency === 'USD') {
           patch.userTurnCostUsd = userTurnMoney.amount;
         }
@@ -288,7 +312,7 @@ export async function recordTurnUsageOnMessage(
       );
       if (!patchedMeta) return null;
       persistedTurnUsageDetails = patchedMeta.turnUsageDetails ?? turnUsageDetails;
-      return { userTurnMoney, userTurnCostIsEstimate: prior.hasEstimatedValue };
+      return { userTurnMoney, userTurnCostIsEstimate };
     });
     if (!outcome) return false;
     ownerScope = turnUsageBroadcastScope(ownerScope, captureOwnerScope);

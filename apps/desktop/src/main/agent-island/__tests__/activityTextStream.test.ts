@@ -329,4 +329,60 @@ describe('Agent Island activity text stream', () => {
       Math.ceil(Math.log2(retainedText.length)) + 1,
     );
   });
+
+  it('does not split surrogate pairs at the 280-code-point or 4096-source boundaries during streaming', () => {
+    const singleChunk = `${'a'.repeat(279)}😀 trailing`;
+    expect(normalizeActivityText(singleChunk)).toBe(`${'a'.repeat(279)}😀`);
+
+    const splitPairStream = createActivityTextStreamState();
+    expect(appendActivityTextStream(splitPairStream, `${'a'.repeat(279)}\ud83d`)).toBe(`${'a'.repeat(279)}\ud83d`);
+    expect(appendActivityTextStream(splitPairStream, '')).toBe(`${'a'.repeat(279)}\ud83d`);
+    expect(appendActivityTextStream(splitPairStream, '\ude00')).toBe(`${'a'.repeat(279)}😀`);
+    expect(appendActivityTextStream(splitPairStream, ' trailing')).toBe(`${'a'.repeat(279)}😀`);
+
+    const manyEmojiStream = createActivityTextStreamState();
+    const emojiPrefix = '😀'.repeat(150);
+    expect(appendActivityTextStream(manyEmojiStream, emojiPrefix)).toBe(emojiPrefix);
+    expect(appendActivityTextStream(manyEmojiStream, ' tail')).toBe(`${emojiPrefix} tail`);
+    expect(normalizeActivityText(`${emojiPrefix} tail`)).toBe(`${emojiPrefix} tail`);
+
+    const parseSpy = vi.spyOn(previewText, 'streamingMarkdownPreviewText');
+    try {
+      const loneHighStream = createActivityTextStreamState();
+      const first = `**ok** ${'a'.repeat(276)}\ud83d`;
+      const visible = appendActivityTextStream(loneHighStream, first);
+      expect(visible).toBe(`ok ${'a'.repeat(276)}\ud83d`);
+      expect(appendActivityTextStream(loneHighStream, ' ')).toBe(visible);
+      expect(appendActivityTextStream(loneHighStream, '\ude00')).toBe(visible);
+      const callsAfterClose = parseSpy.mock.calls.length;
+      for (let index = 0; index < 128; index += 1) {
+        expect(appendActivityTextStream(loneHighStream, ' more')).toBe(visible);
+      }
+      expect(parseSpy.mock.calls.length).toBe(callsAfterClose);
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    const longCommentStream = createActivityTextStreamState();
+    const invisiblePrefix = `<!--${'x'.repeat(4_086)}-->`;
+    appendActivityTextStream(longCommentStream, `${invisiblePrefix}ab`);
+    appendActivityTextStream(longCommentStream, '😀');
+    expect(longCommentStream.rawPreview.isWellFormed()).toBe(true);
+    expect(longCommentStream.displayText.isWellFormed()).toBe(true);
+  });
+
+  it('normalizes oversized single-paragraph logs and plain text within bounded work', () => {
+    const logLine = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b?k=1 | msg=ok';
+    const oversizedLog = Array.from({ length: 6_000 }, (_, index) => `${logLine}_${index}`).join('\n');
+    expect(oversizedLog.length).toBeGreaterThan(500_000);
+
+    const normalizedLog = normalizeActivityText(oversizedLog);
+    expect(normalizedLog).toBe(
+      `${logLine}_0 ${logLine}_1 ${logLine}_2 ${logLine}_3`.slice(0, AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH).trim(),
+    );
+    expect(normalizedLog.isWellFormed()).toBe(true);
+
+    const oversizedPlain = `${'a'.repeat(279)}😀${'b'.repeat(600_000)}`;
+    expect(normalizeActivityText(oversizedPlain)).toBe(`${'a'.repeat(279)}😀`);
+  });
 });

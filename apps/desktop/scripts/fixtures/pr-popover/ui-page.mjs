@@ -1,5 +1,19 @@
 import assert from 'node:assert/strict';
-const state = `const status = {ok:true,status:'open',title:'build(mobile): 升级 Expo SDK 并适配原生依赖',checks:{total:21,passed:11,pending:9,failed:0,skipped:1},unresolvedCount:0,conflicts:false}; const statuses = new Map([['github:github.com/makecindy/cindy#9261',status]]);`;
+const prStatus = {
+  ok: true,
+  owner: 'makecindy',
+  repo: 'cindy',
+  prNumber: 9261,
+  status: 'open',
+  title: 'build(mobile): 升级 Expo SDK 并适配原生依赖',
+  htmlUrl: 'https://github.com/makecindy/cindy/pull/9261',
+  branch: 'build/mobile-expo',
+  baseBranch: 'main',
+  checks: { total: 21, passed: 11, pending: 9, failed: 0, skipped: 1 },
+  unresolvedCount: 0,
+  conflicts: false,
+};
+const state = `const statuses = new Map([['github:github.com/makecindy/cindy#9261',${JSON.stringify(prStatus)}]]);`;
 export default {
   name: 'pr-popover',
   entry: './fixture.tsx',
@@ -49,6 +63,7 @@ export default {
       // real-wait: browser-level check that pointer leave cannot expire a clicked summary.
       await page.waitForTimeout(400);
       assert.equal(await panel.isVisible(), true);
+      assert.equal(await panel.locator('[data-pr-branch]').getAttribute('title'), 'build/mobile-expo → main');
       assert.deepEqual(await page.evaluate(() => window.__prOpenedUrls), []);
       await panel.getByRole('link').click();
       assert.deepEqual(await page.evaluate(() => window.__prOpenedUrls), [

@@ -1,5 +1,5 @@
 import { mountPage, subscription } from '../../ui-page/harness';
-import { MailPreviewBody } from '../../../src/renderer/features/right-sidebar/plugins/mail-preview';
+import { MailPreviewBody } from '../../../src/renderer/features/right-sidebar/plugins/mail-preview/MailPreviewTabBody';
 import { GhostInstallConsentHost } from '../../../src/renderer/cindy-brain/GhostInstallConsentHost';
 import { GhostCardForm } from '../../../src/renderer/components/chat/GhostCardForm';
 import { MailHtmlPreview } from '../../../src/renderer/components/chat/MailHtmlPreview';

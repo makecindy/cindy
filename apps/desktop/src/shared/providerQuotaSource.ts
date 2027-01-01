@@ -3,7 +3,8 @@ import { hasStepFunPlanRoute } from './stepFunPlanUsage';
 import { isCommandCodeProviderView } from './commandCodeUsage';
 import { isKimiCodingProviderView } from './kimiCodingUsage';
 import { hasMimoTokenPlanRoute } from './mimoTokenPlanUsage';
-import { isSourceRouteProviderId } from './modelGroups';
+import { isSourceRouteProviderId, type ModelGroupAgentKind, type ModelGroupResolveResult } from './modelGroups';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { isOpenCodeGoProviderView } from './opencodeGoUsage';
 import { isZhipuCodingPlanRoute } from './providerAccountUsage';
 import { isProviderShareAgentDeviceId } from './providerShare';
@@ -15,6 +16,27 @@ import {
   type AgentKind,
   type ProviderView,
 } from '@cindy/model-providers';
+
+export function isSameAccountRemoteOpenAiSubscription(
+  deviceId: string | null | undefined,
+  provider: Parameters<typeof isOpenAiSubscriptionProvider>[0],
+): boolean {
+  return !!deviceId && !isProviderShareAgentDeviceId(deviceId) && !isSharedTaskPeer(deviceId)
+    && isOpenAiSubscriptionProvider(provider);
+}
+
+export function isExhaustedRemoteOpenAiFallback(
+  result: ModelGroupResolveResult | null | undefined,
+  provider: ProviderView | undefined,
+  fallback: { agentDeviceId?: string | null; agentKind: ModelGroupAgentKind; model: string },
+): boolean {
+  return result?.outcome === 'unavailable'
+    && !!provider
+    && isSameAccountRemoteOpenAiSubscription(fallback.agentDeviceId, provider)
+    && result.trace.some(entry => entry.why === 'limited'
+      && entry.agentDeviceId === fallback.agentDeviceId && entry.providerId === provider.id
+      && entry.agentKind === fallback.agentKind && entry.model === fallback.model);
+}
 
 export function providerWeeklyQuotaSource(
   provider: ProviderView,

@@ -9,6 +9,7 @@ import {
 import {
   codexLimitBucketKey,
   GENERIC_BUCKET_KEYS,
+  isCodexBucketStale,
   matchCodexBucketEntryForModel,
   resolveCodexBucketTable,
 } from '@cindy/maker-shared/codex-usage-buckets';
@@ -36,6 +37,12 @@ function fiveHourTight(usedPercent: number | undefined, resetAtMs: number | null
 function fiveHourLeft(usedPercent: number | undefined, resetAtMs: number | null, now: number): number | null {
   if (usedPercent === undefined || !Number.isFinite(usedPercent)) return null;
   if (resetAtMs !== null && (resetAtMs <= now || resetAtMs - now <= PROVIDER_GROUP_FIVE_HOUR_RESET_SOON_MS)) return null;
+  return Math.max(0, Math.min(100, 100 - usedPercent));
+}
+
+function liveWindowLeft(usedPercent: number | undefined, resetAtMs: number | null, now: number): number | null {
+  if (usedPercent === undefined || !Number.isFinite(usedPercent)) return null;
+  if (resetAtMs !== null && resetAtMs <= now) return null;
   return Math.max(0, Math.min(100, 100 - usedPercent));
 }
 
@@ -109,25 +116,36 @@ function paceState(
   windows: readonly ProviderGroupMemberQuota[] | null,
   now: number,
   creditExpiries: readonly number[] = [],
+  headroomWindows: readonly ProviderGroupMemberQuota[] | null = windows,
 ) {
   const pace = windows ? paceOf(windows, now, creditExpiries) : null;
   return {
     urgency: pace?.urgency ?? null, quota: pace?.window ?? null,
-    headroom: windows && windows.length > 0 ? Math.max(0, 100 - Math.max(...windows.map((w) => w.usedPercent))) : null,
+    headroom: headroomWindows && headroomWindows.length > 0
+      ? Math.max(0, 100 - Math.max(...headroomWindows.map((w) => w.usedPercent)))
+      : null,
   };
+}
+
+function isShortWindowMs(windowMs: number): boolean {
+  return windowMs > 0 && windowMs <= FIVE_HOURS_MS;
 }
 
 export function quotaWindowsScheduleState(windows: readonly ProviderGroupMemberQuota[], now: number) {
   const live = windows.filter((w) => w.resetAtMs === null || w.resetAtMs > now);
   const full = live.filter((w) => w.usedPercent >= 100);
-  const long = live.filter((w) => w.windowMs > FIVE_HOURS_MS);
-  const paced = long.length > 0 ? long : live;
+  const long = live.filter((w) => !isShortWindowMs(w.windowMs));
+  const timedLong = long.filter((w) => w.windowMs > 0);
+  const paced = timedLong.length > 0 ? timedLong : long.length > 0 ? long : live;
+  const headroomWindows = long.length > 0 ? long : live;
+  const minWindowLeft = tightestLeft(live.map((w) => liveWindowLeft(w.usedPercent, w.resetAtMs, now)));
   return {
     limited: full.length > 0,
     resetAtMs: full.length > 0 && full.every((w) => w.resetAtMs !== null) ? Math.max(...full.map((w) => w.resetAtMs!)) : null,
-    fiveHourTight: live.some((w) => w.windowMs <= FIVE_HOURS_MS && fiveHourTight(w.usedPercent, w.resetAtMs, now)),
-    fiveHourLeft: tightestLeft(live.filter((w) => w.windowMs <= FIVE_HOURS_MS).map((w) => fiveHourLeft(w.usedPercent, w.resetAtMs, now))),
-    ...paceState(paced.length > 0 ? paced : null, now),
+    fiveHourTight: live.some((w) => isShortWindowMs(w.windowMs) && fiveHourTight(w.usedPercent, w.resetAtMs, now)),
+    fiveHourLeft: tightestLeft(live.filter((w) => isShortWindowMs(w.windowMs)).map((w) => fiveHourLeft(w.usedPercent, w.resetAtMs, now))),
+    ...(minWindowLeft !== null ? { minWindowLeft } : {}),
+    ...paceState(paced.length > 0 ? paced : null, now, [], headroomWindows.length > 0 ? headroomWindows : null),
   };
 }
 
@@ -216,6 +234,31 @@ export function providerGroupCodexUsageFromReads(account: unknown, rateLimits: u
   });
 }
 
+function codexBucketFor(snapshot: ProviderGroupCodexUsageSnapshot, model: string | null | undefined, now: number, agentKind?: string) {
+  const web = !snapshot.nativeAccountPool
+    && ((agentKind !== undefined && agentKind !== 'codex') || model?.startsWith('chatgpt/') === true);
+  const entry = web ? null : matchCodexBucketEntryForModel(snapshot.appServerBuckets,
+    snapshot.nativeAccountPool ? model?.replace(/^chatgpt\//, '') : model, now);
+  return { entry, bucket: web ? snapshot.webSnapshot : entry?.[1] ?? null };
+}
+
+export function providerGroupCodexUsageReadable(
+  usage: ProviderGroupCodexUsageSnapshot | null | undefined, model: string | null | undefined, now: number,
+): boolean {
+  if (!usage) return usage === null;
+  const { bucket } = codexBucketFor(usage, model, now, 'codex');
+  if (bucket) return currentSnapshot(bucket.updatedAt, now);
+  return [...Object.values(usage.appServerBuckets ?? {}), usage.webSnapshot]
+    .some(other => currentSnapshot(other?.updatedAt, now));
+}
+
+export function providerGroupCodexUsageCurrent(usage: ProviderGroupCodexUsageSnapshot | null | undefined, now: number): boolean {
+  if (!usage) return usage === null;
+  const buckets = Object.values(usage.appServerBuckets ?? {}).filter(bucket => !isCodexBucketStale(bucket, now));
+  return buckets.length > 0 ? buckets.every(bucket => currentSnapshot(bucket.updatedAt, now))
+    : currentSnapshot(usage.webSnapshot?.updatedAt, now);
+}
+
 function codexUsageState(
   snapshot: ProviderGroupCodexUsageSnapshot,
   model: string | null | undefined,
@@ -223,11 +266,7 @@ function codexUsageState(
   agentKind?: string,
   resetCreditExpiries: readonly number[] = [],
 ) {
-  const web = !snapshot.nativeAccountPool
-    && ((agentKind !== undefined && agentKind !== 'codex') || model?.startsWith('chatgpt/') === true);
-  const entry = web ? null : matchCodexBucketEntryForModel(snapshot.appServerBuckets,
-    snapshot.nativeAccountPool ? model?.replace(/^chatgpt\//, '') : model, now);
-  const bucket = web ? snapshot.webSnapshot : entry?.[1] ?? null;
+  const { entry, bucket } = codexBucketFor(snapshot, model, now, agentKind);
   if (!bucket || !currentSnapshot(bucket.updatedAt, now)) return providerGroupUsageState(null, model, now);
   const credits = entry && GENERIC_BUCKET_KEYS.has(entry[0]) ? resetCreditExpiries : [];
   const windows = [bucket.primary, bucket.secondary].filter((w): w is CodexUsageWindow => w !== null);
@@ -239,12 +278,15 @@ function codexUsageState(
   const paced = long.length > 0 ? long : timed;
   const tight = timed.some((w) => w.windowMinutes! * 60_000 <= FIVE_HOURS_MS
     && fiveHourTight(w.usedPercent, w.resetsAt ? w.resetsAt * 1000 : null, now));
+  const minWindowLeft = tightestLeft(windows.map((w) =>
+    liveWindowLeft(w.usedPercent, w.resetsAt ? w.resetsAt * 1000 : null, now)));
   return {
     ...(snapshot.nativeAccountPool ? { limited: false, resetAtMs: null } : limit),
     ...(snapshot.nativeAccountPool && limit?.limited === true ? { quotaSpent: true as const } : {}),
     fiveHourTight: tight,
     fiveHourLeft: tightestLeft(timed.filter((w) => w.windowMinutes! * 60_000 <= FIVE_HOURS_MS)
       .map((w) => fiveHourLeft(w.usedPercent, w.resetsAt ? w.resetsAt * 1000 : null, now))),
+    ...(minWindowLeft !== null ? { minWindowLeft } : {}),
     ...paceState(paced.length > 0 && paced.every(current)
       ? paced.map((w) => ({
         usedPercent: w.usedPercent!, resetAtMs: w.resetsAt ? w.resetsAt * 1000 : null, windowMs: w.windowMinutes! * 60_000,
@@ -320,7 +362,11 @@ export function providerGroupShareQuotaSnapshot(raw: unknown, now: number): Prov
   if (!best) return null;
   const providerKind = value.providerKind === 'claude' || value.providerKind === 'openai' || value.providerKind === 'other'
     ? value.providerKind : undefined;
-  return { ...best, ...(rest.length > 0 ? { otherAccounts: rest } : {}), ...(providerKind ? { providerKind } : {}) };
+  return {
+    ...best,
+    ...(rest.length > 0 ? { otherAccounts: rest } : {}),
+    ...(providerKind ? { providerKind } : {}),
+  };
 }
 
 function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShareQuotaAccount | null {
@@ -351,6 +397,37 @@ function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShar
     : null;
 }
 
+function sharedClaudeAccountState(account: ProviderGroupShareQuotaAccount, model: string | null | undefined, now: number) {
+  const scoped = matchScopedWindowForModel(account.scoped, model);
+  const limit = accountUsageLimitFromWindows([
+    ...account.windows.map(window => ({ usedPercent: window.usedPercent,
+      resetsAtSec: window.resetAtMs === null ? null : window.resetAtMs / 1000 })),
+    ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
+  ], now);
+  const state = quotaWindowsScheduleState(account.windows, now);
+  const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
+  const minWindowLeft = tightestLeft([state.minWindowLeft ?? null, scopedLeft]);
+  return {
+    state: { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit },
+    scopedAvailable: !scoped || (scopedLeft ?? 0) > 0,
+  };
+}
+
+export function sharedClaudeQuotaAvailableSince(
+  raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, reportedAt: number,
+): boolean {
+  const snapshot = providerGroupShareQuotaSnapshot(raw, now);
+  if (snapshot?.providerKind !== 'claude' || !claudeModelFamily(model)) return false;
+  return [snapshot, ...(snapshot.otherAccounts ?? [])].some(account => {
+    if (account.updatedAt <= reportedAt || account.updatedAt > now) return false;
+    const hasWindow = (duration: number) => account.windows.some(w => w.windowMs === duration
+      && (w.resetAtMs === null || w.resetAtMs > now));
+    if (!hasWindow(FIVE_HOURS_MS) || !hasWindow(WEEK_MS)) return false;
+    const { state, scopedAvailable } = sharedClaudeAccountState(account, model, now);
+    return !state.limited && (state.minWindowLeft ?? 0) > 0 && scopedAvailable;
+  });
+}
+
 export function providerGroupMemberUsageState(
   member: {
     claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
@@ -369,17 +446,16 @@ export function providerGroupMemberUsageState(
       || (snapshot?.providerKind !== 'openai' && (agentKind === 'claude-code' || claudeModelFamily(model) !== null));
     if (!isClaudeShare || !snapshot) return { ...state, limited: false, resetAtMs: null };
     let nextReset: number | null = null;
+    let best: typeof state | undefined;
     for (const account of [snapshot, ...(snapshot.otherAccounts ?? [])]) {
-      const scoped = matchScopedWindowForModel(account.scoped, model);
-      const limit = accountUsageLimitFromWindows([
-        ...account.windows.map(window => ({ usedPercent: window.usedPercent,
-          resetsAtSec: window.resetAtMs === null ? null : window.resetAtMs / 1000 })),
-        ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
-      ], now);
-      if (!limit.limited) return { ...quotaWindowsScheduleState(account.windows, now), ...limit };
-      if (limit.resetAtMs !== null) nextReset = Math.min(nextReset ?? limit.resetAtMs, limit.resetAtMs);
+      const candidate = sharedClaudeAccountState(account, model, now).state;
+      if (!candidate.limited) {
+        if (!best || (candidate.minWindowLeft ?? -1) > (best.minWindowLeft ?? -1)) best = candidate;
+      } else if (candidate.resetAtMs !== null) {
+        nextReset = Math.min(nextReset ?? candidate.resetAtMs, candidate.resetAtMs);
+      }
     }
-    return { ...state, limited: true, resetAtMs: nextReset };
+    return best ?? { ...state, limited: true, resetAtMs: nextReset };
   }
   return member.codexUsage
     ? codexUsageState(member.codexUsage, model, now, agentKind, member.codexResetCreditExpiries ?? [])
@@ -423,11 +499,17 @@ export function providerGroupUsageState(raw: unknown, model: string | null | und
   const scoped = matchScopedWindowForModel(snapshot?.scoped, model);
   const scopedWeek = current(scoped);
   const fiveHour = snapshot?.fiveHour;
+  const minWindowLeft = tightestLeft([
+    fiveHour ? liveWindowLeft(fiveHour.utilization, fiveHour.resetsAt ? fiveHour.resetsAt * 1000 : null, now) : null,
+    sevenDay ? liveWindowLeft(sevenDay.utilization, sevenDay.resetsAt ? sevenDay.resetsAt * 1000 : null, now) : null,
+    scopedWeek ? liveWindowLeft(scopedWeek.utilization, scopedWeek.resetsAt ? scopedWeek.resetsAt * 1000 : null, now) : null,
+  ]);
   return {
     limited: limit?.limited ?? false,
     resetAtMs: limit?.resetAtMs ?? null,
     fiveHourTight: fiveHour ? fiveHourTight(fiveHour.utilization, fiveHour.resetsAt ? fiveHour.resetsAt * 1000 : null, now) : false,
     fiveHourLeft: fiveHour ? fiveHourLeft(fiveHour.utilization, fiveHour.resetsAt ? fiveHour.resetsAt * 1000 : null, now) : null,
+    ...(minWindowLeft !== null ? { minWindowLeft } : {}),
     ...paceState(sevenDay && (!scoped || scopedWeek)
       ? [sevenDay, ...(scopedWeek ? [scopedWeek] : [])].map((w) => ({
         usedPercent: w.utilization, resetAtMs: w.resetsAt ? w.resetsAt * 1000 : null, windowMs: WEEK_MS,
@@ -487,7 +569,7 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
       return previous?.current() && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS
         ? deps.parseSnapshot(previous.snapshot, deps.now()) : null;
     },
-    async read(member: ProviderGroupMember): Promise<T | null> {
+    async read(member: ProviderGroupMember, accept?: (member: ProviderGroupMember, snapshot: T | null) => boolean): Promise<T | null> {
       if (!deps.isCurrent() || !readable(member)) return null;
       const key = JSON.stringify([member.agentDeviceId, member.providerId]);
       const previous = cached.get(key);
@@ -512,6 +594,11 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
           if (pending.get(key) !== request) return null;
           pending.delete(key);
           if (deps.isCurrent() && current() && (member.kind !== 'local' || deps.cacheLocal)) {
+            if (accept && previous?.current() && cached.get(key) === previous
+              && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS && !accept(member, snapshot)) {
+              previous.refresh = entry.refresh;
+              return previous.snapshot;
+            }
             if (cached.size >= MAX_CACHED_ACCOUNTS) cached.delete(cached.keys().next().value!);
             cached.set(key, { at: deps.now(), snapshot, refresh: entry.refresh, current });
           }

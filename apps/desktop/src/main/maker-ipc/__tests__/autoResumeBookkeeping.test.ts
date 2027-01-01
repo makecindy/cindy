@@ -122,6 +122,16 @@ describe('被压住的错误详情:必有人补落', () => {
     expect(h.persisted[0]?.detail).toEqual({ message: 'boom' });
   });
 
+  it('retains the ACP quota attribution when a fallback error is released', () => {
+    const h = createHarness();
+    const detail = { message: 'Individual quota reached.', reason: 'acp-usage-limit',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', usageResetAt: 1_900_000_000_000 };
+    h.book.stashSuppressedError('s1', detail);
+    expect(h.book.surfaceSuppressedError('s1')).toBe(true);
+    expect(h.persisted).toEqual([{ sessionId: 's1', detail }]);
+    expect(h.surfaced).toEqual([{ sessionId: 's1', detail }]);
+  });
+
   it('自愈成功 → discard 丢弃详情,历史里只留活动行', () => {
     const h = createHarness();
     h.book.stashSuppressedError('s1', { message: 'boom' });

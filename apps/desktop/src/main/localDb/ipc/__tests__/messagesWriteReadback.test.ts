@@ -69,9 +69,14 @@ import { GoalController } from '../../../goal-host/controller';
 import { GoalStorage } from '../../../goal-host/storage';
 import type { SessionLike } from '../../../goal-host/types';
 import * as previews from '../../latestMessageText';
-import { broadcastMessageRow, commitDesktopGoalEdit, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
+import { broadcastMessageRow, commitDesktopGoalEdit, createMessage, patchMessageAgentMetaWithResult, readMessagesList, updateMessageContent } from '../messages';
+import { mapServerMessages } from '../../../../renderer/lib/makerChatStore';
+import { projectMobileMessagePage } from '../../../device-link/mobileToolProjection';
+import { buildMessageToolResultPairing } from '@cindy/maker-shared/message-normalize';
 import { messageToCamel } from '../../mapper';
 import { getMessagesForHistory } from '../../chatHistoryReader';
+import { readPluginTaskMessages } from '../../../maker-ipc/pluginTaskMessagesCore.js';
+import type { PluginTaskService } from '../../../maker-ipc/pluginTaskService.js';
 import { setTaskChangeListener } from '../../taskEvents';
 import { GhostTaskEventIndex } from '../../../cindy-brain/taskEventIndex';
 import type { GhostSubscriptionGateway } from '../../../cindy-brain/subscriptionGateway';
@@ -431,6 +436,47 @@ describe('message write paths avoid large-content readback', () => {
     expect(page.nextCursor).toBeNull();
   });
 
+  it('pages a completed canonical run through the task history handler without returning unrelated messages', async () => {
+    const ref = { botId: 'bot', routeKey: 'paired' };
+    const admission = { ...ref, bindingId: 'binding', generation: 'current', target: 'canonical', restricted: false } as const;
+    const binding = { id: admission.bindingId, generation: admission.generation, botId: ref.botId, pluginId: 'relay', ownerSenderId: 'sender', ownerRouteKey: ref.routeKey };
+    const acceptedConfig = { agentKind: 'pi', model: 'model', providerId: 'provider', effort: '', fastMode: false } as const;
+    const run = { runId: 'run', taskId: 's1', status: 'completed', acceptedAt: 1000, acceptedConfig,
+      inputMessageId: 'plugin-task:run', outputMessageId: 'final', usage: { status: 'unavailable', reason: 'fixture' } } as const;
+    const readLaneTask = vi.fn<PluginTaskService['readLaneTask']>().mockResolvedValue({ taskId: 's1', title: 'Canonical',
+      status: 'active', revision: 1, resolvedConfig: acceptedConfig });
+    const getRun = vi.fn<PluginTaskService['getRun']>().mockResolvedValue(run);
+    const deps = {
+      service: { captureImAdmission: vi.fn<PluginTaskService['captureImAdmission']>().mockResolvedValue({ admission,
+        lane: { ...ref, binding, sessionId: 's1', target: 'canonical', chatType: 'direct', isOwnerLane: true, revision: 1 } }),
+        readLaneTask, get: vi.fn<PluginTaskService['get']>(), getRun },
+      assertAccountCurrent: vi.fn(), drainPersistQueue: vi.fn(async () => {}), readHistory: getMessagesForHistory,
+    };
+    const progressMeta = { pluginProgressInputId: run.inputMessageId };
+    await createMessage('s1', { clientId: 'before', role: 'assistant', content: 'before', createdAt: 999, agentMeta: progressMeta });
+    await createMessage('s1', { clientId: 'progress', role: 'assistant', content: 'progress', createdAt: 1001, agentMeta: progressMeta });
+    await createMessage('s1', { clientId: 'input', role: 'user', content: 'input', createdAt: 1001, agentMeta: progressMeta });
+    await createMessage('s1', { clientId: 'someone-else', role: 'assistant', content: 'private', createdAt: 1002 });
+    await createMessage('s1', { clientId: 'other-progress', role: 'assistant', content: 'private', createdAt: 1002,
+      agentMeta: { pluginProgressInputId: 'plugin-task:someone-else' } });
+    await createMessage('s1', { clientId: 'final', role: 'assistant', content: 'reply', createdAt: 1003 });
+    const request = { type: 'tasks-request', kind: 'readMessages', taskId: 's1', lane: ref, progressForRun: run.runId } as const;
+    await expect(readPluginTaskMessages('relay', { ...request, progressForRun: undefined }, deps)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    const first = await readPluginTaskMessages('relay', { ...request, limit: 1 }, deps);
+    expect(first.items.map(item => item.id)).toEqual(['progress']);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    await expect(readPluginTaskMessages('relay', { ...request, after: first.nextCursor!, limit: 1 }, deps)).resolves.toMatchObject({
+      progressForRun: 'run', items: [{ id: 'final', role: 'assistant', content: 'reply' }], nextCursor: null,
+    });
+    await patchMessageAgentMetaWithResult('s1', 'final', progressMeta);
+    const deduped = await readPluginTaskMessages('relay', request, deps);
+    expect(deduped.items.map(item => item.id)).toEqual(['progress', 'final']);
+    expect(getRun).toHaveBeenCalledWith('relay', run.runId, ref);
+    getRun.mockResolvedValueOnce({ ...run, taskId: 'other-task' });
+    await expect(readPluginTaskMessages('relay', request, deps)).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    expect(readLaneTask).toHaveBeenCalledWith('relay', 's1', admission);
+  });
+
   it('keeps View-only MCP App data out of create, reload and owner broadcasts', async () => {
     const { tapWindowBroadcast } = await import('../../../device-link/broadcast-tap');
     vi.mocked(tapWindowBroadcast).mockClear();
@@ -663,7 +709,7 @@ describe('message write paths avoid large-content readback', () => {
         role: 'user',
         content: '123',
       });
-      expect(numericLike.content).toBe(123);
+      expect(numericLike.content).toEqual({ text: '123' });
 
       const objectContent = await createMessage('s1', {
         clientId: 'c-obj',
@@ -752,5 +798,48 @@ describe('message write paths avoid large-content readback', () => {
         .get('u3') as { content: string };
       expect(JSON.parse(stored.content)).toEqual({ status: 'answered', answers: { q: 'a' } });
     });
+  });
+});
+
+describe('tool output after reopening a task', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupDb();
+  });
+
+  const reopen = async (content: unknown, role: 'tool_result' | 'assistant' = 'tool_result') => {
+    await createMessage('s1', { clientId: 'call', role: 'tool_use', toolUseId: 'tool', createdAt: 1,
+      content: { toolUseId: 'tool', toolName: 'exec', input: { command: 'print' } } });
+    await createMessage('s1', { clientId: 'row', role, content, createdAt: 2,
+      ...(role === 'tool_result' ? { toolUseId: 'tool' } : {}) });
+    const rows = await readMessagesList('s1', {}, true);
+    const wire: typeof rows = JSON.parse(JSON.stringify(projectMobileMessagePage(rows, {})));
+    return {
+      read: rows.find((row) => row.clientId === 'row')?.content,
+      desktop: mapServerMessages(rows).find((row) => row.clientId === 'row')?.content,
+      phone: buildMessageToolResultPairing(wire).resultByToolUseId.get('tool'),
+    };
+  };
+
+  it.each([
+    '3', '3\n', '0', '-0', '1.0', '1.10\n', '1e3', '1e400', '12345678901234567890', '0.1000000000000000055',
+    'true', 'false\n', 'null', 'null\n', '"1.0.0"\n', ' "x"', 'main', '007', 'a\nb',
+  ])('shows %j unchanged on the computer and phone', async (output) => {
+    expect(await reopen(output)).toEqual({ read: output, desktop: output, phone: output });
+  });
+
+  it.each([
+    { value: { ok: true, count: 1e3 } }, { value: [{ type: 'text', text: 'hello' }] }, { value: {} }, { value: [] },
+    { value: { type: 'tool_result_compacted', version: 1, originalBytes: 90_000 } },
+  ])('still reads structured result $value', async ({ value }) => {
+    expect((await reopen(value)).read).toEqual(value);
+  });
+
+  it.each(['ok', '1e3', 'null', '', 'a\nb', '"x"'])('still unwraps imported output %j', async (output) => {
+    expect((await reopen(JSON.stringify(output))).read).toBe(output);
+  });
+
+  it('also keeps assistant numeric literal unchanged after reopening', async () => {
+    expect((await reopen('1e3', 'assistant')).read).toBe('1e3');
   });
 });

@@ -6,6 +6,7 @@ import {
   Feather,
   Gamepad2,
   Hash,
+  Joystick,
   MessageCircle,
   Plus,
   Send,
@@ -39,6 +40,8 @@ import {
   type HookConnectionsShow,
   type OfficialImSummary,
 } from './HookConnectionsSection';
+import { ImChangeAllModelsPanel } from './ImChangeAllModelsPanel';
+import { imExistingTasksSupported } from './ImExistingTasksNote';
 import { ImBotNavProvider, ImBotStatusText, ImCompanionBotRows, type ImBotNav, type ImBotStatusTone } from './ImBotPageParts';
 import { ImPluginEntrancesCard, useImEntrancePlugins } from './ImPluginEntrances';
 import { useImReplyTarget } from './ImReplyTargetField';
@@ -63,7 +66,7 @@ export function isImBotSettingsApp(value: string | null): value is ImBotSettings
 }
 
 type ImBotApp = DeepLinkImBotApp;
-type PersonalApp = Exclude<ImBotApp, 'slack' | 'x'>;
+type PersonalApp = Exclude<ImBotApp, 'slack' | 'taptap' | 'x'>;
 
 interface AppDef {
   id: ImBotApp;
@@ -75,17 +78,19 @@ interface AppDef {
 const APPS: readonly AppDef[] = [
   { id: 'wechat', icon: MessageCircle, personal: true },
   { id: 'feishu', icon: Feather, official: 'feishu', personal: true },
-  { id: 'wecom', icon: Briefcase, personal: true },
-  { id: 'dingtalk', icon: Zap, personal: true },
+  { id: 'wecom', icon: Briefcase, official: 'wecom', personal: true },
+  { id: 'dingtalk', icon: Zap, official: 'dingtalk', personal: true },
   { id: 'telegram', icon: Send, official: 'telegram', personal: true },
   { id: 'slack', icon: Hash, official: 'slack', personal: false },
   { id: 'discord', icon: Gamepad2, official: 'discord', personal: true },
+  { id: 'taptap', icon: Joystick, official: 'taptap', personal: false },
   { id: 'x', icon: AtSign, official: 'x', personal: false },
 ];
 
 type Nav =
   | { app: ImBotApp; page: string | null }
   | { app: 'projects'; page: null; returnApp?: ImBotApp; returnPage?: string | null }
+  | { app: 'change-all'; page: null }
   | null;
 
 const TOP_PAGES = new Set(['personal', 'official', 'add', 'setup']);
@@ -93,6 +98,7 @@ const TOP_PAGES = new Set(['personal', 'official', 'add', 'setup']);
 function navForTarget(targetId: string | undefined): Nav {
   if (!targetId) return null;
   if (targetId === imBotSettings.projects.targetId) return { app: 'projects', page: null };
+  if (targetId === imBotSettings.changeAll.targetId) return { app: 'change-all', page: null };
   if (targetId === 'personal-im-feishu-groups') return { app: 'feishu', page: 'personal' };
   if (targetId === 'personal-im-discord-channels') return { app: 'discord', page: 'channels' };
   if (targetId === 'cindy-im-feishu-working-device') return { app: 'feishu', page: 'official' };
@@ -135,10 +141,12 @@ function AppIcon({ icon: Icon }: { icon: LucideIcon }) {
 export function ImBotSection({
   targetGroup,
   targetApp = null,
+  targetConnectionId = null,
   onConsumeTarget,
 }: {
   targetGroup: ImBotSettingsGroup | null;
   targetApp?: ImBotSettingsApp | null;
+  targetConnectionId?: string | null;
   onConsumeTarget?: () => void;
 }) {
   const { mode, dataOwnerId, isInitializing, ownerBoundaryPending } = useAuth();
@@ -148,6 +156,7 @@ export function ImBotSection({
       cindyGroupAvailable={showCindyGroup({ mode })}
       targetGroup={targetGroup}
       targetApp={targetApp}
+      targetConnectionId={targetConnectionId}
       onConsumeTarget={onConsumeTarget}
       isInitializing={isInitializing}
       ownerBoundaryPending={ownerBoundaryPending}
@@ -159,6 +168,7 @@ function ImBotPages({
   cindyGroupAvailable,
   targetGroup,
   targetApp,
+  targetConnectionId,
   onConsumeTarget,
   isInitializing,
   ownerBoundaryPending,
@@ -166,6 +176,7 @@ function ImBotPages({
   cindyGroupAvailable: boolean;
   targetGroup: ImBotSettingsGroup | null;
   targetApp: ImBotSettingsApp | null;
+  targetConnectionId: string | null;
   onConsumeTarget?: () => void;
   isInitializing: boolean;
   ownerBoundaryPending: boolean;
@@ -176,6 +187,7 @@ function ImBotPages({
   const bots = useBotProfiles();
   const [official, setOfficial] = useState<OfficialImSummary>({});
   const [companionConnections, setCompanionConnections] = useState<BotImConnectionView[]>([]);
+  const [pendingConnectionId, setPendingConnectionId] = useState<string | null>(targetConnectionId);
   const [nav, setNav] = useState<Nav>(
     () => navForTarget(entry?.targetId) ?? navForTarget(entry?.fallbackTargetId) ?? navForDeepLink(targetApp, targetGroup, cindyGroupAvailable),
   );
@@ -240,11 +252,12 @@ function ImBotPages({
     const target = navForDeepLink(targetApp, targetGroup, cindyGroupAvailable);
     if (!target) return;
     setNav(target);
-    onConsumeTarget?.();
-  }, [targetApp, targetGroup, cindyGroupAvailable, onConsumeTarget, isInitializing, ownerBoundaryPending]);
+    if (targetConnectionId) setPendingConnectionId(targetConnectionId);
+    if (onConsumeTarget) queueMicrotask(onConsumeTarget);
+  }, [targetApp, targetGroup, targetConnectionId, cindyGroupAvailable, onConsumeTarget, isInitializing, ownerBoundaryPending]);
 
   useEffect(() => {
-    if (!nav || nav.app === 'projects' || nav.page !== 'official') return;
+    if (!nav || nav.app === 'projects' || nav.app === 'change-all' || nav.page !== 'official') return;
     const def = APPS.find((item) => item.id === nav.app);
     if (!def?.official) {
       setNav({ app: nav.app, page: null });
@@ -261,36 +274,42 @@ function ImBotPages({
     rootRef.current?.scrollIntoView({ block: 'start' });
   }, [navKey]);
 
-  const openApp = (app: ImBotApp | 'projects') =>
-    setNav(app === 'projects' ? { app: 'projects', page: null } : { app, page: null });
+  const openApp = (app: ImBotApp | 'projects' | 'change-all') => {
+    setPendingConnectionId(null);
+    setNav({ app, page: null });
+  };
   const appName = useCallback((id: ImBotApp) => t(`settings.imBot.apps.${id}`), [t]);
   const stepBack = useCallback(() => {
+    setPendingConnectionId(null);
     setNav((current) => {
       if (!current) return null;
       if (current.app === 'projects') {
         return current.returnApp ? { app: current.returnApp, page: current.returnPage ?? null } : null;
       }
-      if (!current.page) return null;
+      if (current.app === 'change-all' || !current.page) return null;
       return TOP_PAGES.has(current.page) ? { ...current, page: null } : { ...current, page: 'personal' };
     });
   }, []);
   useSettingsSubpageBack(nav ? stepBack : null);
 
   const appNav: ImBotNav = useMemo(() => {
-    const def = nav && nav.app !== 'projects' ? APPS.find((app) => app.id === nav.app) : undefined;
+    const def = nav && nav.app !== 'projects' && nav.app !== 'change-all' ? APPS.find((app) => app.id === nav.app) : undefined;
     return {
       page: nav?.page ?? null,
-      open: (page) => setNav((current) => (current && current.app !== 'projects' ? { ...current, page } : current)),
+      open: (page) => setNav((current) => (current && current.app !== 'projects' && current.app !== 'change-all' ? { ...current, page } : current)),
       openProjects: () => setNav((current) => ({
         app: 'projects',
         page: null,
-        ...(current && current.app !== 'projects' ? { returnApp: current.app, returnPage: current.page } : {}),
+        ...(current && current.app !== 'projects' && current.app !== 'change-all' ? { returnApp: current.app, returnPage: current.page } : {}),
       })),
       back: stepBack,
       appName: def ? appName(def.id) : undefined,
       companionConnections,
+      initialConnectionId: pendingConnectionId,
+      consumeConnectionId: () => setPendingConnectionId(null),
+      applyCompanionConnections: (next) => setCompanionConnections(next.connections ?? []),
     };
-  }, [nav, officialVisible, stepBack, appName, companionConnections]);
+  }, [nav, officialVisible, stepBack, appName, companionConnections, pendingConnectionId]);
 
   const companionName = (id: string | null | undefined) =>
     id ? bots.find((bot) => bot.id === id)?.name ?? t('settings.imBot.replyTarget.missingCompanion') : null;
@@ -331,7 +350,7 @@ function ImBotPages({
       }));
     }
     if (parts.length > 0) return { inUse: true, hint: <ImBotStatusText tone={tone}>{parts.join(' · ')}</ImBotStatusText> };
-    const hintKey = app.id === 'slack' || app.id === 'x' || app.id === 'wechat'
+    const hintKey = app.id === 'slack' || app.id === 'x' || app.id === 'taptap' || app.id === 'wechat'
       ? `settings.imBot.list.hint.${app.id}`
       : officialVisible(app) ? 'settings.imBot.list.hint.both' : 'settings.imBot.list.hint.personal';
     return { inUse: false, hint: t(hintKey) };
@@ -378,6 +397,10 @@ function ImBotPages({
             <SettingsCard>
               <SettingsRow title={t(imBotSettings.projects.titleKey)} hint={t(imBotSettings.projects.descriptionKey)}
                 chevron onClick={() => openApp('projects')} />
+              {imExistingTasksSupported() ? (
+                <SettingsRow title={t(imBotSettings.changeAll.titleKey)} hint={t(imBotSettings.changeAll.descriptionKey)}
+                  chevron onClick={() => openApp('change-all')} data-im-change-all="" />
+              ) : null}
             </SettingsCard>
           </SettingsSection>
           {imPlugins.length > 0 ? (
@@ -398,6 +421,23 @@ function ImBotPages({
       <SettingsPageHeader titleId={imBotSettings.projects.targetId} title={t(imBotSettings.projects.titleKey)} description={t(imBotSettings.projects.descriptionKey)}
         onBack={appNav.back} backLabel={backLabel} backProps={{ title: backLabel }} />
     );
+  } else if (nav.app === 'change-all') {
+    const backLabel = t('settings.imBot.nav.backTo', { page: rootTitle });
+    const personalBots = availableApps.filter((app) => app.personal && personal[app.id as PersonalApp].configured);
+    content = (
+      <>
+        <SettingsPageHeader titleId={imBotSettings.changeAll.targetId} title={t(imBotSettings.changeAll.titleKey)}
+          description={t(imBotSettings.changeAll.descriptionKey)}
+          onBack={appNav.back} backLabel={backLabel} backProps={{ title: backLabel }} />
+        <ImChangeAllModelsPanel
+          bots={personalBots.map((app) => ({ channel: app.id as PersonalApp, name: appName(app.id) }))}
+          botNames={availableApps
+            .filter((app) => (app.personal && personal[app.id as PersonalApp].configured)
+              || !!(app.official && officialVisible(app) && official[app.official]?.enabled))
+            .map((app) => appName(app.id))}
+          onDone={stepBack} />
+      </>
+    );
   } else {
     const def = APPS.find((app) => app.id === nav.app)!;
     const backLabel = t('settings.imBot.nav.backTo', { page: nav.page ? appName(def.id) : rootTitle });
@@ -408,9 +448,19 @@ function ImBotPages({
     const mine = def.personal ? personal[def.id as PersonalApp] : null;
     const theirs = def.official && officialVisible(def) ? official[def.official] : undefined;
     const officialAdded = !!theirs && (theirs.enabled || theirs.linked);
-    const companionRows = def.id === 'wechat' || def.id === 'x' || def.id === 'slack' ? null : def.id;
+    const companionRows = def.id === 'wechat' || def.id === 'x' || def.id === 'taptap' || def.id === 'slack' ? null : def.id;
     const hasCompanionBots = companionConnections.some((conn) => conn.channel === def.id);
     const personalName = mine?.name ?? t('settings.imBot.ways.personal');
+    const personalSetupHint = () => {
+      if (!mine?.configured) return t(`settings.imBot.ways.personalSetupHint.${def.id}`);
+      if (def.id === 'wechat') {
+        return t('settings.imBot.ways.wechatOnlyOne', {
+          bot: personalName,
+          target: t('settings.imBot.replyTarget.label'),
+        });
+      }
+      return t('settings.imBot.ways.personalOnlyOne');
+    };
     const replySummary = (companionId: string | null | undefined) => {
       const name = companionName(companionId);
       return name ? t('settings.imBot.replyTarget.summary', { name }) : t('settings.imBot.list.cindyReplies');
@@ -432,7 +482,7 @@ function ImBotPages({
           <SettingsRow
             wrap
             title={t('settings.imBot.ways.personalSetupTitle')}
-            hint={mine?.configured ? t('settings.imBot.ways.personalOnlyOne') : t(`settings.imBot.ways.personalSetupHint.${def.id}`)}
+            hint={personalSetupHint()}
             value={mine?.configured ? t('settings.imBot.ways.added') : undefined}
             chevron={!mine?.configured}
             disabled={mine?.configured}
@@ -504,7 +554,8 @@ function ImBotPages({
         </>
       );
     } else if (nav.page === 'official') {
-      content = appHeader(t('settings.imBot.ways.official'), <OfficialBadge />);
+      const officialTitle = t('settings.imBot.ways.official');
+      content = appHeader(def.id === 'taptap' ? `${appName(def.id)} · ${officialTitle}` : officialTitle, <OfficialBadge />);
       if (def.official && officialVisible(def)) officialShow = def.official;
     } else {
       if (nav.page === 'personal') {
@@ -525,7 +576,7 @@ function ImBotPages({
     }
   }
 
-  const appHeaderShown = !!nav && nav.app !== 'projects' && content !== null;
+  const appHeaderShown = !!nav && nav.app !== 'projects' && nav.app !== 'change-all' && content !== null;
 
   return (
     <ImBotNavProvider value={appNav}>

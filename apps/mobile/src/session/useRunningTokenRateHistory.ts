@@ -72,7 +72,6 @@ export function useRunningTokenRateHistory(input: {
   useEffect(() => {
     const timestamp = history.latestSampleAt;
     if (timestamp === undefined || history.latestRate === null) return;
-    setNow(Date.now());
     const timer = setTimeout(
       () => setNow(Date.now()),
       Math.max(0, timestamp + RATE_SAMPLE_FRESH_MS - Date.now()),

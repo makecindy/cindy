@@ -17,7 +17,7 @@ import { createLogger, maskPath } from '../../logger.js';
 import { getImDefaultEffortFor, type ResolvedImSessionDefaults } from '../defaultSessionSettings.js';
 import { listProjectsForControl } from './controlProjects.js';
 import { readPersonalChannelChoice, type PersonalChannel } from './personalChannelStore.js';
-import type { ImLaneProjectDefaults } from './types.js';
+import type { ImDefaultResolutionOptions, ImLaneProjectDefaults } from './types.js';
 
 const log = createLogger('im/project-ports');
 
@@ -27,19 +27,21 @@ export interface ImSharedProjectResolution {
   effort?: string | null;
   providerId: string | null;
   agentDeviceId?: string | null;
+  permissionMode?: string;
   fingerprint: string;
   modelGroupStart?: string;
 }
 
 export interface ImProjectPorts {
   projectWorkspaces(): Readonly<Record<string, string>>;
+  removedProjects?(): Readonly<Record<string, string>>;
   syncProjectWorkspaces(): Promise<void>;
   projectPermissionMode(alias: string): string | null;
   projectFingerprint(alias: string): string;
   resolveProject(
     alias: string,
     providers?: ProviderView[],
-    options?: { dryRun?: boolean },
+    options?: ImDefaultResolutionOptions,
   ): Promise<ImSharedProjectResolution>;
   listProviders(): Promise<ProviderView[] | null>;
 }

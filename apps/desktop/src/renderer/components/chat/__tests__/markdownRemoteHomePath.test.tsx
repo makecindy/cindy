@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { Tooltip } from '@/components/ui/tooltip';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
@@ -354,6 +355,26 @@ describe('remote home references', () => {
     expect(view.container.querySelector('code[role="button"]')).not.toBeNull();
     expect(chatStat).toHaveBeenCalledWith({ origin, workdir: '/remote/project', absPath: expected });
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('leaves a shared-task guest\'s home references plain without asking the host, SSH or this computer', async () => {
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    const view = render(reply(undefined, peer));
+    await act(async () => {});
+    await act(async () => {
+      emit('onResponsivenessChanged', { deviceId: peer, unresponsive: false, recovered: true });
+      emit('onPeerLinkReopened', { deviceId: peer });
+      emit('onPresenceChanged', { deviceId: peer, online: true });
+      emit('onStatusChanged', { status: 'online' });
+      fireEvent.focus(window);
+    });
+    fireEvent.click(view.container.querySelector('code')!);
+    await act(async () => {});
+    expect(view.container.querySelector('code[role="button"]')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(chatResolveHome).not.toHaveBeenCalled();
+    expect(localResolve).not.toHaveBeenCalled();
+    expect(openHtmlFileByPreference).not.toHaveBeenCalled();
   });
 
   it('keeps local home resolution on the local batch service', async () => {

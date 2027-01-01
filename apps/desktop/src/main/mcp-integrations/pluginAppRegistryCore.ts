@@ -70,6 +70,7 @@ function refreshPluginApps(
         (hasUi ? !hasGhostUiPermission(latest) : !getApprovedGhostHostUi(latest)) ||
         latest.approval.state !== 'approved' ||
         latest.approval.revision !== revision ||
+        latest.approvedMessageActions !== ghost.approvedMessageActions ||
         path.resolve(latest.dir) !== directory ||
         latestSha256 !== packageSha256
       )
@@ -94,6 +95,7 @@ function refreshPluginApps(
           const page = getPluginToolUi(ghost.manifest)?.resources.find(resource => resource.uri === uri);
           return page?.assetRoot ? { file: page.file, assetRoot: page.assetRoot } : undefined;
         },
+        isLocalOnly: uri => ui.resources.some(page => page.uri === uri && page.localOnly === true),
         browserFeatures: uri => ui.resources.find(page => page.uri === uri)?.browserFeatures,
         domains: pluginUiDomains(ghost.manifest),
         assertCurrent,
@@ -132,7 +134,7 @@ function refreshPluginApps(
       return config;
     });
     if (host) {
-      const fingerprint = JSON.stringify([revision, packageSha256, directory, hasUi]);
+      const fingerprint = JSON.stringify([revision, packageSha256, directory, hasUi, ghost.approvedMessageActions]);
       const previous = previousHostEntries.get(instance);
       hostEntries.set(instance, previous?.owner === owner && previous.fingerprint === fingerprint
         ? previous : { ghost, host, config, owner, fingerprint });

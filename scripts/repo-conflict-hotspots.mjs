@@ -148,11 +148,11 @@ function run(command, args, options = {}) {
 
 function mergeTree(base, ref) {
   try {
-    run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', base, ref]);
+    run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', base, ref]);
     return null;
   } catch (error) {
     if (error.status !== 1 || typeof error.stdout !== 'string') throw error;
-    const [tree, ...files] = error.stdout.split('\n').filter(Boolean);
+    const [tree, ...files] = error.stdout.split('\0').filter(Boolean);
     return { tree, files };
   }
 }
@@ -162,6 +162,12 @@ function deleteTempRefs() {
   if (refs.length) run('git', ['update-ref', '--stdin'], { input: refs.map((ref) => `delete ${ref}\n`).join(''), stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
+function terminalPath(file) {
+  const quoted = JSON.stringify(file).replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, (char) =>
+    '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  return quoted === `"${file}"` ? file : quoted;
+}
+
 function formatReport(summary, meta) {
   const percent = (share) => `${(share * 100).toFixed(1)}%`;
   const lines = [
@@ -169,12 +175,12 @@ function formatReport(summary, meta) {
     `基线 ${meta.base}(${meta.baseSha.slice(0, 10)})。`,
     '',
     '冲突最集中的文件(命中的 PR 数 / 占冲突 PR 的比例):',
-    ...summary.files.map(({ file, prs, share }) => `${String(prs).padStart(5)}  ${percent(share).padStart(6)}  ${file}`),
+    ...summary.files.map(({ file, prs, share }) => `${String(prs).padStart(5)}  ${percent(share).padStart(6)}  ${terminalPath(file)}`),
     '',
     '文件内的冲突位置(命中的 PR 数):',
   ];
   for (const entry of summary.located) {
-    lines.push(`  ${entry.file} — ${entry.prs} 个 PR,${entry.distinctSpots} 处位置${entry.sharedAppendPoint ? '  ← 共享追加点' : ''}`);
+    lines.push(`  ${terminalPath(entry.file)} — ${entry.prs} 个 PR,${entry.distinctSpots} 处位置${entry.sharedAppendPoint ? '  ← 共享追加点' : ''}`);
     for (const { spot, prs } of entry.spots) lines.push(`${String(prs).padStart(7)}  ${spot}`);
   }
   if (meta.failed.length) lines.push('', `未能分析的 PR(取不到 head 或合并出错):${meta.failed.join(', ')}`);

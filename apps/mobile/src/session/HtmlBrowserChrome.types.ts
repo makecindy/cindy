@@ -6,6 +6,7 @@ export interface FilePreviewChromeProps {
   bottom: number;
   left: number;
   right: number;
+  bottomRight?: number;
   standalone?: boolean;
   source?: boolean;
   busy: boolean;
@@ -14,9 +15,11 @@ export interface FilePreviewChromeProps {
   onCancelNotice?: () => void;
   onClose(): void;
   onShare(): void;
+  onSave?(): void;
   onCopyPath(): void;
   onAddToTask(): void;
   onToggleSource?: () => void;
+  onMenuOpenChange?: (open: boolean, source?: 'rail') => void;
 }
 
 export interface HtmlBrowserChromeProps extends FilePreviewChromeProps {

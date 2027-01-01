@@ -9,6 +9,10 @@ const fixtures = vi.hoisted(() => ({
   workdirs: [] as Array<{ path: string; exists: boolean }>,
   aliases: [] as Array<{ projectKey: string; alias: string }>,
   aliasError: null as Error | null,
+  shadowedBots: new Set<string>(),
+}));
+vi.mock('../../companion-cloud/homes.js', () => ({
+  companionHomes: { isShadowed: (botId: string) => fixtures.shadowedBots.has(botId) },
 }));
 vi.mock('../../localDb/ipc/recentWorkdirs.js', () => ({ listRecentWorkdirs: async () => fixtures.workdirs }));
 vi.mock('../../localDb/ipc/projectAliases.js', () => ({
@@ -27,7 +31,7 @@ beforeAll(() => {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, working_dir TEXT,
       status TEXT NOT NULL DEFAULT 'active', source TEXT NOT NULL DEFAULT 'desktop',
-      orca_role TEXT, remote_host_id TEXT, agent_device_id TEXT, hidden_at INTEGER,
+      orca_role TEXT, orca_remote_lead TEXT, remote_host_id TEXT, agent_device_id TEXT, hidden_at INTEGER,
       user_send_at INTEGER, updated_at INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE bot_profiles (
@@ -50,6 +54,7 @@ beforeEach(() => {
   fixtures.workdirs = [];
   fixtures.aliases = [];
   fixtures.aliasError = null;
+  fixtures.shadowedBots.clear();
   setCurrentDbClient({ drizzle: drizzle(db) } as unknown as DbClient, 'test-owner');
 });
 afterAll(() => { clearCurrentDbClient(); db.close(); });
@@ -95,6 +100,7 @@ it.each([
   'UPDATE sessions SET hidden_at = 1',
   "UPDATE sessions SET remote_host_id = 'ssh'",
   "UPDATE sessions SET orca_role = 'worker'",
+  `UPDATE sessions SET orca_remote_lead = '{"leadDeviceId":"other","leadSessionId":"lead","workerLabel":"developer"}'`,
   "UPDATE sessions SET source = 'review'",
   "UPDATE sessions SET source = 'bot'",
 ])('keeps the existing task availability boundary: %s', async change => {
@@ -134,6 +140,15 @@ it('names a project the way the sidebar does and keeps the alias for plugins', a
     { kind: 'project', id: '/work/repo', label: 'My Project', detail: '/work/repo', alias: 'My Project' },
     { kind: 'project', id: '/work/plain', label: 'plain', detail: '/work/plain' },
   ] });
+});
+
+it('excludes shadowed companions hosted on another device from candidates and session resolution', async () => {
+  bot();
+  fixtures.shadowedBots.add('bot');
+  expect(await listPluginTargetCandidates('bot')).toEqual([]);
+  await expect(resolve('main')).rejects.toThrow('TARGET_UNAVAILABLE');
+  await expect(slot.handle('plugin', { kind: 'resolve', target: { kind: 'bot', id: 'bot' } }, () => {})).rejects.toThrow('TARGET_UNAVAILABLE');
+  await expect(resolvePluginTargetSession('bot', 'bot')).rejects.toThrow('TARGET_UNAVAILABLE');
 });
 
 it('falls back to the directory name when project aliases cannot be read', async () => {

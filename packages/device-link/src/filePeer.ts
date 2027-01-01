@@ -2,6 +2,7 @@ import { RPC_BODY_MAX_BYTES } from "./filePeerRuntime.js";
 
 export const FILE_PEER_CHANNEL = "device-link:file-peer";
 export const FILE_PEER_VERSION = 1;
+export const FILE_PEER_START_BYTES = 128 * 1024;
 export const FILE_PEER_RANGE_BYTES = 1024 * 1024;
 export interface FilePeerRange { start: number; end: number; version: string; }
 export function parseFilePeerRange(value: unknown): FilePeerRange {
@@ -21,6 +22,10 @@ export const FILE_PEER_PREVIEW_MIN_WIDTH = 128;
 export const FILE_PEER_PREVIEW_MAX_WIDTH = 1600;
 export const FILE_PEER_PREVIEW_DEFAULT_WIDTH = 1024;
 export type FilePeerPreviewFormat = "webp";
+export type FilePeerVideoCompat = "mp4";
+export function parseFilePeerVideoCompat(value: unknown): FilePeerVideoCompat | undefined {
+  return value === "mp4" ? "mp4" : undefined;
+}
 export interface FilePeerPreview {
   maxWidth?: number;
   format?: FilePeerPreviewFormat;
@@ -51,23 +56,30 @@ export function parseFilePeerPreview(value: unknown): NormalizedFilePeerPreview 
 }
 
 export type FilePeerRequest =
-  | { action: "caps" }
+  | { action: "caps"; purpose?: "task-copy" }
   | { action: "offer"; sdp: string; sessionBound?: boolean; purpose?: "plugin-package" }
-  | { action: "open"; connection: string; url: string; range?: FilePeerRange; preview?: NormalizedFilePeerPreview }
+  | { action: "open"; connection: string; url: string; range?: FilePeerRange; preview?: NormalizedFilePeerPreview; videoCompat?: FilePeerVideoCompat }
   | { action: "attachment"; connection: string; request: Record<string, unknown> }
   | { action: "close"; connection: string }
-  | { action: "stream-open"; sessionBound?: boolean }
+  | { action: "stream-open"; sessionBound?: boolean; purpose?: "task-copy" }
   | { action: "stream-rpc"; connection: string; payload: string; body?: string; timeoutMs?: number }
   | { action: "stream-read"; connection: string; ticket: string; offset: number; maxBytes: number };
 
+export function isMediaPlaybackRead(payload: { channel?: unknown; args?: unknown }): boolean {
+  if (payload.channel !== "device-link:media:fetch" || !Array.isArray(payload.args)) return false;
+  const request = payload.args[0];
+  return request?.prepareOnly === true && request.metadataOnly === true && request.playbackRange != null
+    && !request.thumbnail && request.fileExport === undefined;
+}
+
 export function isFilePeerStreamRead(payload: { channel?: unknown; args?: unknown }): boolean {
   const request = Array.isArray(payload.args) ? payload.args[0] as { action?: unknown } | undefined : undefined;
-  return payload.channel === FILE_PEER_CHANNEL && request?.action === "stream-read";
+  return isMediaPlaybackRead(payload) || (payload.channel === FILE_PEER_CHANNEL && request?.action === "stream-read");
 }
 
 export function isFilePeerStreamTransfer(payload: { channel?: unknown; args?: unknown }): boolean {
   const request = Array.isArray(payload.args) ? payload.args[0] as { action?: unknown } | undefined : undefined;
-  return payload.channel === FILE_PEER_CHANNEL && (request?.action === "stream-read" || request?.action === "stream-rpc");
+  return isMediaPlaybackRead(payload) || (payload.channel === FILE_PEER_CHANNEL && (request?.action === "stream-read" || request?.action === "stream-rpc"));
 }
 
 export const FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS = 60 * 60_000;
@@ -86,7 +98,7 @@ export function parseFilePeerRequest(value: unknown): FilePeerRequest {
   if (!value || typeof value !== "object")
     throw new Error("INVALID_FILE_PEER_REQUEST");
   const v = value as Record<string, unknown>;
-  if (v.action === "caps") return { action: "caps" };
+  if (v.action === "caps") return { action: "caps", ...(v.purpose === "task-copy" ? { purpose: v.purpose } : {}) };
   if (
     v.action === "offer" &&
     typeof v.sdp === "string" &&
@@ -97,7 +109,10 @@ export function parseFilePeerRequest(value: unknown): FilePeerRequest {
       ...(v.sessionBound === true ? { sessionBound: true } : {}),
       ...(v.purpose === "plugin-package" ? { purpose: v.purpose } : {}),
     };
-  if (v.action === "stream-open") return { action: "stream-open", ...(v.sessionBound === true ? { sessionBound: true } : {}) };
+  if (v.action === "stream-open") return { action: "stream-open",
+    ...(v.sessionBound === true ? { sessionBound: true } : {}),
+    ...(v.purpose === "task-copy" ? { purpose: v.purpose } : {}),
+  };
   if (typeof v.connection !== "string" || !/^[a-f0-9-]{36}$/.test(v.connection))
     throw new Error("INVALID_FILE_PEER_REQUEST");
   if (v.action === "stream-rpc" && typeof v.payload === "string" && v.payload.length > 0 && v.payload.length <= STREAM_RPC_MAX_PAYLOAD
@@ -122,12 +137,14 @@ export function parseFilePeerRequest(value: unknown): FilePeerRequest {
   ) {
     const range = v.range !== undefined ? parseFilePeerRange(v.range) : undefined;
     const preview = range === undefined ? parseFilePeerPreview(v.preview) : undefined;
+    const videoCompat = parseFilePeerVideoCompat(v.videoCompat);
     return {
       action: "open",
       connection: v.connection,
       url: v.url,
       ...(range !== undefined ? { range } : {}),
       ...(preview !== undefined ? { preview } : {}),
+      ...(videoCompat !== undefined ? { videoCompat } : {}),
     };
   }
   throw new Error("INVALID_FILE_PEER_REQUEST");

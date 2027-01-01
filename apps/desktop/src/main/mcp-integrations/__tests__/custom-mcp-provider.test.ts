@@ -56,6 +56,21 @@ describe('CustomMcpProvider', () => {
     expect(out.headers.Authorization).toBe('Bearer mine');
   });
 
+  it.each(['aUtHoRiZaTiOn', 'AUTHORIZATION', undefined])(
+    'uses the same auth precedence for Claude, the app proxy and Codex with header %s',
+    (name) => {
+      const headers = name ? { [name]: 'custom' } : undefined;
+      const provider = make({ headers }, 'fallback');
+      const expected = headers ?? { Authorization: 'Bearer fallback' };
+      expect.soft(provider.toClaudeSdkConfig(ctx)).toHaveProperty('headers', expected);
+      expect.soft(provider.appServerConfig().headers).toEqual(expected);
+      const codex = provider.toCodexMcpConfig(ctx)!;
+      expect(Boolean(codex.bearerTokenEnvVar)).toBe(!name);
+      expect(Object.keys(codex.envHttpHeaders ?? {})).toEqual(name ? [name] : []);
+      expect(Object.values(provider.getExtraEnv(ctx)!)).toEqual([name ? 'custom' : 'fallback']);
+    },
+  );
+
   it('toCodexMcpConfig returns null for sse transport (Codex only supports Streamable HTTP)', () => {
     expect(make({ transport: 'sse' }).toCodexMcpConfig(ctx)).toBeNull();
   });
@@ -161,4 +176,16 @@ describe('CustomMcpProvider', () => {
 
 it('carries the configured display name into the App server snapshot', () => {
   expect(make({ name: 'Team reports', id: 'private-slug' }).appServerConfig()).toMatchObject({ name: 'Team reports', id: 'private-slug' });
+});
+
+it('getConfigFingerprint stays stable for identical config and changes on URL, header, or token edits', () => {
+  const baseA = make({ url: 'https://example.com/mcp', headers: { 'X-A': '1' } }, 'tok-1').getConfigFingerprint(ctx);
+  const baseB = make({ url: 'https://example.com/mcp', headers: { 'X-A': '1' } }, 'tok-1').getConfigFingerprint(ctx);
+  const urlChanged = make({ url: 'https://example.com/v2', headers: { 'X-A': '1' } }, 'tok-1').getConfigFingerprint(ctx);
+  const tokenChanged = make({ url: 'https://example.com/mcp', headers: { 'X-A': '1' } }, 'tok-2').getConfigFingerprint(ctx);
+  const headerChanged = make({ url: 'https://example.com/mcp', headers: { 'X-A': '2' } }, 'tok-1').getConfigFingerprint(ctx);
+  expect(baseA).toBe(baseB);
+  expect(urlChanged).not.toBe(baseA);
+  expect(tokenChanged).not.toBe(baseA);
+  expect(headerChanged).not.toBe(baseA);
 });

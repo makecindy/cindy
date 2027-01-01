@@ -1,96 +1,84 @@
-import type { ManualCompactResult } from '@cindy/maker-core';
+import type { Maker, Session } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { closeBotRuntimeIfIdle, isFailedRuntimeRefresh } from './botCompactRuntimeRefresh.js';
+import { compactAcpSessionNatively, type AcpNativeCompactionDeps } from './manualSessionCompactionCore.js';
 
-export class NativeSessionUnrecoverableError extends Error {
-  constructor(readonly sdkSessionId: string, options?: ErrorOptions) {
-    super('The native session cannot be recovered', options);
-  }
-}
+export { compactAcpSessionNatively, NativeSessionUnrecoverableError } from './manualSessionCompactionCore.js';
+export type { AcpCompactableSession, AcpCompactionRow, AcpNativeCompactionDeps } from './manualSessionCompactionCore.js';
 
-export interface AcpCompactionRow {
-  status: string;
-  remoteHostId: string | null;
-  agentDeviceId: string | null;
-  sdkSessionId: string | null;
-  contextTokens: number | null;
-}
-
-export interface AcpCompactableSession {
-  agentKind: string;
-  isTurnRunning(): boolean;
-  compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
-}
-
-export interface AcpNativeCompactionDeps {
-  restorePolicy?: 'host';
-  readRow(sessionId: string): Promise<AcpCompactionRow | undefined>;
-  getLive(sessionId: string): AcpCompactableSession | undefined;
-  hasPendingHandoff(sessionId: string): Promise<boolean>;
-  restore(sessionId: string): Promise<AcpCompactableSession | null>;
-  release(sessionId: string): Promise<void>;
-  log: { info(message: string, fields?: Record<string, unknown>): void; warn(message: string, fields?: Record<string, unknown>): void };
-}
-
-function isManualCompactUnsupported(error: unknown): boolean {
-  return error instanceof Error && error.name === 'NotSupportedError'
-    && (error as { capability?: unknown }).capability === 'manualCompact';
-}
-
-export async function compactAcpSessionNatively(
+export async function compactAcpSessionBeforeRebuild(
   sessionId: string,
   instructions: string | undefined,
-  hooks: { beforeMutation?: () => Promise<void>; beforeDelivery?: () => Promise<void> },
-  deps: AcpNativeCompactionDeps,
-): Promise<{ result: ManualCompactResult } | null> {
-  const row = await deps.readRow(sessionId);
-  if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId) {
-    if (deps.restorePolicy === 'host') throwIpcError(row ? 'PRECONDITION_FAILED' : 'NOT_FOUND', 'Task unavailable for local compaction');
-    return null;
+  hooks: Parameters<typeof compactAcpSessionNatively>[2],
+  deps: Omit<AcpNativeCompactionDeps, 'getLive'> & { maker: Maker; retryFailedClose?: boolean },
+) {
+  const { maker, retryFailedClose, ...nativeDeps } = deps;
+  const live = retryFailedClose ? maker.getSession(sessionId) : undefined;
+  if (live?.agentKind === 'acp' && isFailedRuntimeRefresh(maker, live)) {
+    return { native: null, failedRefresh: live };
   }
-  const live = deps.getLive(sessionId);
-  if (live?.isTurnRunning()) {
-    if (deps.restorePolicy === 'host') throwIpcError('PRECONDITION_FAILED', 'Task is running');
-    return null;
-  }
-  if (await deps.hasPendingHandoff(sessionId)) return null;
-  if (!live && (!row.sdkSessionId || row.sdkSessionId === '<pending>')) return null;
+  const native = await compactAcpSessionNatively(sessionId, instructions, hooks, {
+    ...nativeDeps,
+    getLive: (id) => maker.getSession(id),
+  });
+  return { native, failedRefresh: undefined };
+}
 
-  let session: AcpCompactableSession | null;
-  try {
-    session = await deps.restore(sessionId);
-  } catch (error) {
-    if (deps.restorePolicy === 'host' && !(error instanceof NativeSessionUnrecoverableError &&
-        error.sdkSessionId === row.sdkSessionId)) {
-      try { await deps.release(sessionId); } finally { throw error; }
+export interface AcpRebuildSession {
+  isTurnRunning(): boolean;
+  getTurnGeneration(): number;
+  hasLiveBackgroundWork(): Promise<boolean>;
+}
+
+export interface AcpRebuildPorts<Live extends AcpRebuildSession, Prepared, Result> {
+  getLive(): Live | undefined;
+  failedRefresh?: Live;
+  beforeMutation?: () => Promise<void>;
+  prepare(live: Live | undefined): Promise<Prepared | null>;
+  close(live: Live): Promise<'closed' | 'deferred' | void>;
+  beforeDelivery?: () => Promise<void>;
+  commit(prepared: Prepared): Promise<Result>;
+}
+
+export async function closeAcpSessionForRebuild(
+  maker: Maker, live: Session, opts?: { retryFailedClose?: boolean },
+): Promise<'closed' | 'deferred' | void> {
+  if (opts?.retryFailedClose) return await closeBotRuntimeIfIdle(maker, live) ? 'closed' : undefined;
+  return maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true });
+}
+
+export async function rebuildIdleAcpSession<Live extends AcpRebuildSession, Prepared, Result>(
+  ports: AcpRebuildPorts<Live, Prepared, Result>,
+): Promise<Result | { noop: true }> {
+  const live = ports.getLive();
+  if (ports.failedRefresh && ports.failedRefresh !== live) throwIpcError('PRECONDITION_FAILED', 'The active task changed');
+  if (live?.isTurnRunning()) throwIpcError('PRECONDITION_FAILED', 'Cannot compact while a turn is running');
+  const generation = live?.getTurnGeneration();
+  const assertCurrent = () => {
+    if (ports.getLive() !== live || live?.getTurnGeneration() !== generation) {
+      throwIpcError('PRECONDITION_FAILED', 'The active task changed');
     }
-    deps.log.warn('plugin engine compaction: native session not restored; rebuilding from the handoff', {
-      sessionId, error: error instanceof Error ? error.message : String(error),
-    });
-    await deps.release(sessionId);
-    return null;
+    if (live?.isTurnRunning()) throwIpcError('PRECONDITION_FAILED', 'The task is busy');
+  };
+  const assertIdle = async () => {
+    assertCurrent();
+    if (await live?.hasLiveBackgroundWork()) throwIpcError('PRECONDITION_FAILED', 'The task is busy');
+    assertCurrent();
+  };
+  const assertClosed = () => {
+    if (ports.getLive()) throwIpcError('PRECONDITION_FAILED', 'Could not close the original task');
+  };
+  await assertIdle();
+  await ports.beforeMutation?.();
+  const prepared = await ports.prepare(live);
+  if (prepared === null) return { noop: true };
+  await assertIdle();
+  assertCurrent();
+  if (live && await ports.close(live) !== 'closed') {
+    throwIpcError('PRECONDITION_FAILED', 'Could not close the original task');
   }
-  try {
-    if (deps.restorePolicy === 'host' && session?.agentKind !== 'acp') {
-      throwIpcError('PRECONDITION_FAILED', 'The native session restore result is unknown');
-    }
-    if (session?.agentKind !== 'acp') return null;
-    await hooks.beforeMutation?.();
-    let result: ManualCompactResult;
-    try {
-      result = await session.compactSession(instructions, hooks.beforeDelivery);
-    } catch (error) {
-      if (isManualCompactUnsupported(error)) return null;
-      if ((error as { code?: unknown } | null)?.code === 'UNSUPPORTED_CAPABILITY') {
-        throwIpcError('UNSUPPORTED_CAPABILITY', (error as Error).message);
-      }
-      throw error;
-    }
-    deps.log.info('plugin engine compacted in its own session', { sessionId, ...result });
-    const savedBefore = row.contextTokens && row.contextTokens > 0 ? row.contextTokens : undefined;
-    return { result: !result.noop && result.tokensBefore === undefined && savedBefore !== undefined
-      ? { ...result, tokensBefore: savedBefore }
-      : result };
-  } finally {
-    await deps.release(sessionId);
-  }
+  assertClosed();
+  await ports.beforeDelivery?.();
+  assertClosed();
+  return ports.commit(prepared);
 }

@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 
 export function ProjectDirectoriesEditor({
+  importLocation,
   mainDirectory,
   automatic = false,
   onMainDirectoryChange,
@@ -22,6 +23,7 @@ export function ProjectDirectoriesEditor({
   onBrowse,
   projectGrantScope,
 }: {
+  importLocation?: { source: string; openSettings(): void };
   mainDirectory: string;
   automatic?: boolean;
   onMainDirectoryChange?: (path: string) => void;
@@ -61,8 +63,13 @@ export function ProjectDirectoriesEditor({
                   {mainDirectory}
                 </p>
                 <p className="text-12 text-[var(--text-secondary)]">
-                  {label(automatic ? 'automaticMain' : 'mainDirectory')}
+                  {importLocation ? importLocation.source : label(automatic ? 'automaticMain' : 'mainDirectory')}
                 </p>
+                {importLocation && (
+                  <Button variant="secondary" tone="quiet" disabled={disabled} onClick={importLocation.openSettings}>
+                    {t('settings.tabs.storage')} · {t('settings.about.storage.projectsRootTitle')}
+                  </Button>
+                )}
               </div>
               {onChooseMainDirectory && (
                 <Button
@@ -72,7 +79,7 @@ export function ProjectDirectoriesEditor({
                   disabled={disabled}
                   onClick={onChooseMainDirectory}
                 >
-                  {label(automatic ? 'chooseExistingFolder' : 'changeMainDirectory')}
+                  {label(importLocation ? 'chooseImportParent' : automatic ? 'chooseExistingFolder' : 'changeMainDirectory')}
                 </Button>
               )}
               {!automatic && (
@@ -135,6 +142,7 @@ export function ProjectDirectoriesEditor({
                   aria-label={label('directoryPath')}
                   disabled={disabled}
                   onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                     if (event.key === 'Enter') {
                       event.preventDefault();
                       add(path);

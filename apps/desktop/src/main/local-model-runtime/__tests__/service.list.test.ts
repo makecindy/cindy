@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CustomProviderConfig } from '@cindy/model-providers';
+import { buildUserProvider, type CustomProviderConfig } from '@cindy/model-providers';
 
 vi.mock('../../maker-host/custom-provider-store.js', () => ({
   createCustomProvider: vi.fn(),
@@ -8,6 +8,7 @@ vi.mock('../../maker-host/custom-provider-store.js', () => ({
 }));
 vi.mock('../localConnectDetect.js', () => ({ detectLocalConnectPresets: async () => [] }));
 
+import { resolveConfiguredContextWindowValue } from '../../../shared/sessionContextWindow.js';
 import { getCustomProvider, updateCustomProvider } from '../../maker-host/custom-provider-store.js';
 import {
   buildEmptyManagedOllamaProvider,
@@ -17,6 +18,8 @@ import { createLocalModelService } from '../service.js';
 
 describe('Ollama list refresh convergence', () => {
   let provider: CustomProviderConfig;
+  let thinking: unknown;
+  let showFailed: boolean;
   let toolsSupported: boolean;
   let tagsFail: boolean;
   let offline: boolean;
@@ -30,7 +33,7 @@ describe('Ollama list refresh convergence', () => {
     remove: async () => null,
     clear: async () => undefined,
   };
-  const makeService = () =>
+  const makeService = (show: Record<string, unknown> = {}) =>
     createLocalModelService({
       platform: 'darwin',
       arch: 'arm64',
@@ -43,7 +46,8 @@ describe('Ollama list refresh convergence', () => {
           return new Response(JSON.stringify({ models: [{ name: model, size: 1024 }] }));
         }
         if (String(url).endsWith('/api/show')) {
-          return new Response(JSON.stringify({ capabilities: toolsSupported ? ['tools'] : [] }));
+          if (showFailed) throw new Error('show unavailable');
+          return new Response(JSON.stringify({ ...show, thinking, capabilities: toolsSupported ? ['tools'] : [] }));
         }
         return new Response(JSON.stringify({ version: '0.32.14' }));
       },
@@ -57,6 +61,8 @@ describe('Ollama list refresh convergence', () => {
     vi.clearAllMocks();
     provider = buildEmptyManagedOllamaProvider();
     toolsSupported = true;
+    thinking = undefined;
+    showFailed = false;
     tagsFail = false;
     offline = false;
     vi.mocked(getCustomProvider).mockImplementation(async () => provider);
@@ -75,6 +81,41 @@ describe('Ollama list refresh convergence', () => {
       provider = reorder(next) as CustomProviderConfig;
       return provider;
     });
+  });
+
+  it('refreshes the Pi budget from the serving window and respects a smaller user limit', async () => {
+    const model_info = { 'qwen35.context_length': 262_144 };
+    await makeService({ model_info }).list();
+    expect(provider.runtimes.pi?.models[0]?.contextWindow).toBe(262_144);
+
+    const service = makeService({ model_info, serving_context_length: 32_768 });
+    await service.list();
+    const local = buildUserProvider(provider);
+    const route = {
+      catalog: { providers: [local] },
+      agent: 'pi' as const,
+      sourceProviderId: local.id,
+      modelId: model,
+    };
+    expect(resolveConfiguredContextWindowValue(route)).toBe(32_768);
+    expect(resolveConfiguredContextWindowValue({ ...route, modelLimit: 16_384 })).toBe(16_384);
+    expect(resolveConfiguredContextWindowValue({ ...route, sessionBudget: 65_536 })).toBe(32_768);
+    expect((await service.list()).catalogDirty).toBe(false);
+  });
+
+  it('keeps declared reasoning through a temporary show failure and accepts an explicit removal', async () => {
+    const service = makeService();
+    thinking = { values: ['low', 'high'], default: 'high' };
+    await service.list();
+    expect(provider.runtimes.codex?.models[0]).toMatchObject({ reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'high' });
+    showFailed = true;
+    expect((await service.list()).catalogDirty).toBe(false);
+    expect(provider.runtimes.pi?.models[0]?.reasoningEfforts).toEqual(['low', 'high']);
+    showFailed = false;
+    thinking = { values: [false] };
+    await service.list();
+    expect(provider.runtimes.pi?.models[0]?.discoveredMetadata?.supportsReasoning).toBe(false);
+    expect(provider.runtimes.codex?.models[0]?.reasoningEfforts).toBeUndefined();
   });
 
   it('settles after one import instead of broadcasting changes forever', async () => {

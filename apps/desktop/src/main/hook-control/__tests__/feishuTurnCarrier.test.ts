@@ -247,4 +247,56 @@ describe('官方飞书 / Lark 轮次载体(msg.op)', () => {
     await advance(THROTTLE_MS);
     expect(rawId.elements(0)).toEqual([{ tag: 'markdown', content: '无可读名' }]);
   });
+
+  it('进度帧带结构化任务清单时输出展开的独立边框面板，终稿并入折叠过程记录', async () => {
+    const h = harness();
+    const plan = {
+      title: '1/2 · 执行核对',
+      items: [
+        { content: '拉取数据', status: 'completed' as const },
+        { content: '执行核对', status: 'in_progress' as const },
+      ],
+    };
+    h.carrier.update('⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts', { plan });
+    await advance(THROTTLE_MS);
+    const runningEls = h.elements(0);
+    expect(runningEls).toHaveLength(2);
+    expect(runningEls[0]).toMatchObject({
+      tag: 'collapsible_panel',
+      expanded: true,
+      header: { title: { content: '1/2 · 执行核对' } },
+    });
+    expect(runningEls[1]).toEqual({ tag: 'markdown', content: '⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts' });
+    h.reply({ ok: true, messageId: 'om_card' });
+    await flushMicrotasks();
+
+    const published = h.carrier.publishFinal({
+      status: 'ok',
+      finalText: '已完成',
+      process: {
+        title: '过程记录 · 2/2 · 1 项 · 8s',
+        lines: ['✓ 读取 a.ts'],
+        plan: {
+          title: '2/2 · 执行核对',
+          items: [
+            { content: '拉取数据', status: 'completed' },
+            { content: '执行核对', status: 'completed' },
+          ],
+        },
+      },
+    });
+    await flushMicrotasks();
+    const [finalPanel, finalBody] = h.elements(1) as Array<
+      CardElement & { elements?: Array<{ tag: string; content?: string }> }
+    >;
+    expect(finalPanel).toMatchObject({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { content: '过程记录 · 2/2 · 1 项 · 8s' } },
+    });
+    expect(finalPanel?.elements?.map((el) => el.tag)).toEqual(['markdown', 'hr', 'markdown']);
+    expect(finalBody).toEqual({ tag: 'markdown', content: '已完成' });
+    h.reply({ ok: true, messageId: 'om_final' });
+    await expect(published).resolves.toBe(true);
+  });
 });

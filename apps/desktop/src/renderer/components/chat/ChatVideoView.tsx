@@ -13,10 +13,13 @@ import {
 import { Tooltip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
+import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
+import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useVideoContextMenu } from './useVideoContextMenu';
 import { VideoLightbox } from './VideoLightbox';
 import { PreviewButton } from './PreviewChrome';
+import { MediaSidebarAction } from './MediaSidebarAction';
 
 export type ChatVideoVariant = 'tool-output';
 
@@ -44,16 +47,13 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
   const { t } = useTranslation();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [previewTime, setPreviewTime] = useState<number | null>(null);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const displaySrc = useRemoteMediaUrl(src, sessionId);
+  const isRemote = isRemoteMediaUrl(displaySrc);
+  const { errored: isFailed, onLoadError, retry, mediaSrc } = useRemoteMediaErrorRetry(displaySrc);
   const { menuPos, setMenuPos, portalContainer, restoreVideoFocus } = useVideoContextMenu(
     videoRef,
     displaySrc,
   );
-  useEffect(() => {
-    setFailedSrc(null);
-  }, [displaySrc]);
-
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -83,18 +83,17 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
       document.removeEventListener('visibilitychange', onVisibility);
       video.pause();
     };
-  }, [displaySrc, failedSrc]);
+  }, [displaySrc, isFailed]);
 
   useEffect(() => {
-    if (failedSrc !== displaySrc) return;
-    const retry = () => setFailedSrc(null);
+    if (isRemote || !isFailed) return;
     window.addEventListener('online', retry);
     window.addEventListener('focus', retry);
     return () => {
       window.removeEventListener('online', retry);
       window.removeEventListener('focus', retry);
     };
-  }, [displaySrc, failedSrc]);
+  }, [isFailed, isRemote, retry]);
 
   const canRevealInFolder =
     displaySrc.startsWith('xdt-video://') || displaySrc.startsWith('cindy-media://');
@@ -107,11 +106,11 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
     setMenuPos(null);
   }
 
-  if (failedSrc === displaySrc) {
+  if (isFailed) {
     return (
       <VideoUnavailablePlaceholder
         filename={filename}
-        onRetry={() => setFailedSrc(null)}
+        onRetry={retry}
         onReveal={canRevealInFolder ? handleRevealInFolder : undefined}
       />
     );
@@ -145,7 +144,7 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
         <video
           key={displaySrc}
           ref={videoRef}
-          src={displaySrc}
+          src={mediaSrc}
           aria-label={filename}
           tabIndex={0}
           preload="metadata"
@@ -154,9 +153,10 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
           playsInline
           style={style}
           className={cn(className, 'block', CHAT_FOCUS_CLASS)}
-          onError={() => setFailedSrc(displaySrc)}
+          onError={onLoadError}
         />
-      <div className="absolute right-2 top-2 flex rounded-full bg-[var(--surface-elevated)]">
+        <div className="absolute right-2 top-2 flex rounded-full bg-[var(--surface-elevated)]">
+          <MediaSidebarAction kind="video" src={displaySrc} filename={filename} sessionId={sessionId} mediaRef={videoRef} />
           <PreviewButton label={t('chat.media.saveAs')} onClick={() => {
             void window.electronAPI.saveMediaAs({ url: displaySrc })
               .catch(() => toast.error(t('chat.userMessage.attachmentSaveFailed')));
@@ -177,8 +177,10 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
       {previewTime !== null ? (
         <VideoLightbox
           src={displaySrc}
+          sessionId={sessionId}
           filename={filename}
           initialTime={previewTime}
+          forceModal
           onClose={(time) => {
             setPreviewTime(null);
             if (videoRef.current) {

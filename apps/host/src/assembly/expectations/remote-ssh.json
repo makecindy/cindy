@@ -1,3 +1,4 @@
 {
-  "replyChannels": ["maker:remote-ssh:install-agent", "maker:remote-ssh:prepare-codex-daemon"]
+  "replyChannels": ["maker:remote-ssh:install-agent", "maker:remote-ssh:prepare-codex-daemon"],
+  "nativeOwnerPush": ["maker:remote-ssh:status-changed", "maker:remote-ssh:cc-mgr-upgrade-available"]
 }

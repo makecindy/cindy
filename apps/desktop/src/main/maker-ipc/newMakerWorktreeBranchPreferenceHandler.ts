@@ -33,14 +33,18 @@ function requireBaseRepo(value: unknown): string {
   if (typeof value !== 'string') {
     throwIpcError('INVALID_PARAMS', 'baseRepo must be string');
   }
-  const baseRepo = value.trim();
-  if (!baseRepo || baseRepo.length > MAX_BASE_REPO_LENGTH || baseRepo.includes('\0')) {
+  const baseRepo = value.startsWith('/') ? value : value.trim();
+  if (!baseRepo.trim() || baseRepo.length > MAX_BASE_REPO_LENGTH || baseRepo.includes('\0')) {
     throwIpcError('INVALID_PARAMS', 'baseRepo is invalid');
   }
   if (!path.isAbsolute(baseRepo)) {
     throwIpcError('INVALID_PARAMS', 'baseRepo must be absolute');
   }
   return baseRepo;
+}
+
+export function requireBranchPreferenceBaseRepo(request: unknown): string {
+  return requireBaseRepo(requireRequest(request).baseRepo);
 }
 
 function requireSourceBranch(value: unknown): string {
@@ -68,8 +72,7 @@ export function registerNewMakerWorktreeBranchPreferenceHandler(
 
   registry.handle(MAKER_INVOKE.GET_NEW_MAKER_WORKTREE_BRANCH_PREF, (event, request: unknown) => {
     assertOrigin(event);
-    const baseRepo = requireBaseRepo(requireRequest(request).baseRepo);
-    return deps.getPreference(baseRepo);
+    return deps.getPreference(requireBranchPreferenceBaseRepo(request));
   });
 
   registry.handle(MAKER_INVOKE.APPLY_NEW_MAKER_WORKTREE_BRANCH_PREF, async (event, request: unknown) => {

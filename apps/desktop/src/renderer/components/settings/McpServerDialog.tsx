@@ -70,8 +70,9 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
   const [name, setName] = useState(initial?.name ?? proposal?.name ?? '');
   const [transport, setTransport] = useState<McpTransport>(initial?.transport ?? proposal?.transport ?? 'http');
   const [url, setUrl] = useState(initial?.url ?? proposal?.url ?? '');
-  const [token, setToken] = useState('');
-  const [hasToken, setHasToken] = useState(false);
+  const [storedToken, setStoredToken] = useState<string | null>(null);
+  const [tokenDraft, setTokenDraft] = useState<string | null>(null);
+  const hasToken = storedToken != null;
   const headerKeyRef = useRef(0);
   const [headers, setHeaders] = useState<HeaderRow[]>(() => {
     const initRows =
@@ -99,17 +100,14 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     void (async () => {
       const k = await readCustomMcpToken(initial.id);
       if (cancelled) return;
-      if (k) {
-        setHasToken(true);
-        setToken(k);
-      }
+      setStoredToken(k);
     })();
     return () => {
       cancelled = true;
     };
   }, [editing, initial, persistence]);
 
-  const handleSave = useCallback(async () => {
+  const handleSave = useCallback(async (authorize = false) => {
     if (savingRef.current) return;
     const trimmedName = name.trim();
     const trimmedUrl = url.trim();
@@ -138,27 +136,43 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     }
     const configId =
       editing && initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []));
+    const keepUnreadableHeaders =
+      editing && initial?.headersUnreadable === true && Object.keys(headerMap).length === 0;
+    const clearReadableHeaders =
+      editing &&
+      initial?.headersUnreadable !== true &&
+      Object.keys(initial?.headers ?? {}).length > 0 &&
+      Object.keys(headerMap).length === 0;
     const config: CustomMcpConfig = {
       id: configId,
       name: trimmedName,
       transport,
       url: trimmedUrl,
       headers: headerMap,
+      ...(keepUnreadableHeaders ? { headersUnreadable: true } : {}),
+      ...(clearReadableHeaders ? { headersUnreadable: false } : {}),
     };
     savingRef.current = true;
     setSaving(true);
     try {
+      const token = tokenDraft ?? '';
       if (persistence) {
         if (editing) await persistence.update(config);
         else await persistence.create(config);
         toast.success(t(editing ? 'settings.mcp.toast.updated' : 'settings.mcp.toast.created'));
       } else if (editing) {
-        const clearToken = hasToken && !token.trim();
+        const clearToken = hasToken && tokenDraft != null && !token.trim();
         await updateCustomMcpServer(config, token, clearToken);
         toast.success(t('settings.mcp.toast.updated'));
       } else {
         await createCustomMcpServer(config, token);
         toast.success(t('settings.mcp.toast.created'));
+      }
+      if (authorize && !persistence) {
+        const ok = await window.electronAPI.maker.authorizeCustomMcp({
+          id: configId, url: trimmedUrl, transport,
+        }).catch(() => false);
+        if (!ok) toast.error(t('settings.mcp.oauthFailed'));
       }
       onSaved(configId);
     } catch (e) {
@@ -172,7 +186,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     name,
     url,
     transport,
-    token,
+    tokenDraft,
     hasToken,
     headers,
     editing,
@@ -266,15 +280,30 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
               {persistence ? persistence.credentialsNote : <>
               <McpTokenField
                 id={`${id}-token`}
-                value={token}
-                onChange={setToken}
+                value={tokenDraft ?? storedToken ?? ''}
+                onChange={setTokenDraft}
                 hasToken={hasToken}
                 placeholder={tokenPlaceholder}
               />
+              {!(tokenDraft ?? storedToken)?.trim() && !(initial?.headersUnreadable && headers.every(h => !h.name.trim())) && !headers.some(h => h.name.trim().toLowerCase() === 'authorization') && (
+                <Button
+                  variant="secondary"
+                  disabled={saving}
+                  data-settings-search-action="Save the MCP server being edited and start OAuth sign-in"
+                  onClick={() => void handleSave(true)}
+                >
+                  {t('settings.mcp.oauthSave')}
+                </Button>
+              )}
               <fieldset className="flex min-w-0 flex-col gap-2">
                 <legend className="mb-2 text-13 font-medium text-[var(--settings-section-title)]">
                   {t('settings.mcp.fields.headers')}
                 </legend>
+                {initial?.headersUnreadable && (
+                  <p role="status" className="text-13 leading-relaxed text-[var(--text-danger)]">
+                    {t('settings.mcp.fields.headersUnreadableHelp')}
+                  </p>
+                )}
                 {headers.map((h, i) => (
                   <div key={h._key} className="flex min-w-0 items-center gap-2">
                     <FormField

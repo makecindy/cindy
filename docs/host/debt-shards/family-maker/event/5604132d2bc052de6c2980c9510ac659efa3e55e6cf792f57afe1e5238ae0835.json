@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "maker:sync-session-model-pref",
+  "row": "| `maker:sync-session-model-pref` | event | W（可信窗口回执会话模型偏好的准备与保存结果） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `host-platform/session-model-preference.desktop.ts` |",
+  "retiredDebt": true
+}

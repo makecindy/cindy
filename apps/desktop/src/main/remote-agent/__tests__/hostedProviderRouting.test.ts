@@ -90,7 +90,7 @@ function setup(hooks: {
   const routes: unknown[] = [];
   const switches = vi.fn(async (_input: HostedStartInput) => {});
   const closed = vi.fn();
-  host = createRemoteAgentHost({
+  host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
     isControllerAuthorized: () => true,
     controllerTrust: () => hooks.trust ?? 'owner',

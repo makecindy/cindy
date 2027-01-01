@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 
 import { Session, markSessionSendTerminal } from './session.js';
 import {
@@ -1798,6 +1799,45 @@ describe('Session per-turn origin 打标', () => {
     ).toBe('Authorization: [REDACTED]');
   });
 
+  it('retains only validated diagnostic codes when redaction breaks a structured tool error', async () => {
+    const { handle, emit } = createControllableHandle();
+    const session = makeSession(handle);
+    const seen: string[] = [];
+    session.onEvent(event => {
+      if (event.type === 'tool_result_full') seen.push((event.data as { fullText: string }).fullText);
+    });
+    await session.send('go');
+    const error = JSON.stringify({
+      ok: false, errorCode: 'INVALID_ARGS', data: {
+        message: 'Unrecognized key: "active"', token: 'fake-private-value',
+        schema: { properties: { key: { type: 'string' } } },
+      },
+    });
+    const wrapped = (text: string) => `<tool_use_error>${text}</tool_use_error>`;
+    const reminder = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: "
+      + '{"type":"object","properties":{"key":{"type":"string"}}}'
+      + '\nIf your input does not match this schema, correct it and call the tool again. If it matches, the error above has another cause. If the corrected call fails the same way, call ToolSearch with query "select:mcp__cindy_browser__call_tool" to load the tool, then call it again.';
+    const screenshot = JSON.stringify({
+      ok: false, action: 'screenshot', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      data: { error: 'CHROME_OPERATION_FAILED', cause: 'FRAME_NOT_READY', password: 'fake-private-value' },
+    });
+    const replies = [error, wrapped(error), wrapped(error + reminder), screenshot, error + ' invalid trailer', error.replace('INVALID_ARGS', 'OTHER')];
+    for (const fullText of replies) {
+      await emit({ type: 'tool_result_full', data: { toolUseId: 'args', fullText, isError: true } });
+    }
+    expect(seen).toHaveLength(replies.length);
+    expect(seen.join('')).not.toContain('fake-private-value');
+    expect(seen.map(text => extractToolResultDiagnostics(text.includes('<tool_use_error>') ? text : wrapped(text)))).toEqual([
+      { isError: true, ok: false, errorCode: 'INVALID_ARGS' },
+      { isError: true, ok: false, errorCode: 'INVALID_ARGS' },
+      { isError: true, ok: false, errorCode: 'INVALID_ARGS' },
+      { isError: true, ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+        browserError: 'CHROME_OPERATION_FAILED', browserCause: 'FRAME_NOT_READY' },
+      { isError: true },
+      { isError: true },
+    ]);
+  });
+
   it('redacts failed tool result full text before listener fan-out', async () => {
     const { handle, emit } = createControllableHandle();
     const session = makeSession(handle);
@@ -2431,6 +2471,48 @@ describe("Host per-turn settings refresh", () => {
         { turnGeneration: 2, isCurrentGeneration: true },
       ]);
       expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: "done", generation: 2 });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("suppresses trailing text and thinking events after cindy_request_worktree until activated", async () => {
+    const h = createControllableHandle({ agentKind: "claude-code" });
+    const imProjectQuery = { requested: false };
+    const session = new Session({
+      id: "sess-worktree-suppress",
+      agentKind: "claude-code",
+      handle: h.handle,
+      workDir: "/tmp/scratch",
+      permissionMode: "ask",
+      capabilities: {} as never,
+      logger: createLogger() as never,
+      imProjectQuery,
+    });
+    const seen: AgentEvent[] = [];
+    session.onEvent((ev) => seen.push(ev));
+
+    try {
+      await expect(session.send("edit repo")).resolves.toEqual({ accepted: true });
+      await h.emit({ type: "text", data: { text: "before request" }, source: "claude-code" });
+
+      imProjectQuery.requested = true;
+      await h.emit({ type: "thinking", data: { thinking: "should be dropped" }, source: "claude-code" });
+      await h.emit({ type: "text", data: { text: "placeholder promise" }, source: "claude-code" });
+      await h.emit({
+        type: "text",
+        data: { text: "background note" },
+        source: "claude-code",
+        turnScope: "background",
+      });
+      await h.emit({ type: "done", data: { turn: 1 }, source: "claude-code" });
+
+      expect(seen.filter((ev) => ev.type === "thinking")).toHaveLength(0);
+      expect(seen.filter((ev) => ev.type === "text").map((ev) => (ev.data as { text: string }).text)).toEqual([
+        "before request",
+        "background note",
+      ]);
+      expect(seen.filter((ev) => ev.type === "done")).toHaveLength(1);
     } finally {
       await session.close();
     }

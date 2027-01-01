@@ -1,40 +1,32 @@
 import fs from 'node:fs/promises';
-import fsSync from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
-import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import path from 'node:path';
 import os from 'node:os';
 import { app } from 'electron';
-import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
+import { createMediaPublicationLock } from './mediaPublicationLock.js';
+import { composerDraftMediaUrls } from '../maker-host/composerDraftsCore.js';
 import { outboxMediaUrls } from '../maker-host/remoteOutboxStoreCore.js';
 import { getBlobsRoot, hasContainedBlobSync, parseBlobUrl } from './blobStore.desktop.js';
+import {
+  assertNoConcurrentOutboxWriters,
+  captureOutboxWriterFence,
+  enrollOutboxBlobRoot,
+  getEnrolledOutboxRootAssertion,
+} from './outboxEnrollmentCore.js';
+export { enrollOutboxBlobRoot, getEnrolledOutboxRootAssertion };
 
 const filename = 'desktop-remote-outbox.json';
 const batchSize = 8;
 
-let pending: Promise<void> = Promise.resolve();
-function withRootLock<T>(work: () => Promise<T>): Promise<T> {
-  const result = pending.then(() => withCrossProcessLock(path.join(app.getPath('userData'), '.outbox-media.lock'),
-    { label: 'outbox-media', waitMs: 12000 }, async status => {
-      if (!status.held) throw new Error('Outbox media is busy');
-      return work();
-    }));
-  pending = result.then(() => {}, () => {});
-  return result;
-}
+const publication = createMediaPublicationLock(() => resolveBusinessUserDataDir(app.getPath('userData')));
+const { withRootLock, revisionPath } = publication;
+export const withOutboxMediaLock = publication.withMediaLock;
 
-function revisionPath(): string {
-  return path.join(app.getPath('userData'), '.outbox-media-revision');
-}
+let activeWriterFenceCheck: (() => void) | undefined;
 
-export function withOutboxMediaLock<T>(work: (beforePublish: () => void) => Promise<T>): Promise<T> {
-  return withRootLock(() => work(() => {
-    const file = revisionPath();
-    const temporary = stageExclusiveFileSync(file, randomUUID(), 0o600);
-    try { fsSync.renameSync(temporary, file); }
-    finally { fsSync.rmSync(temporary, { force: true }); }
-  }));
+export function assertActiveOutboxWriterFence(): void {
+  activeWriterFenceCheck?.();
 }
 
 async function readRevision(): Promise<string | undefined> {
@@ -57,19 +49,20 @@ async function lstatBigintIfPresent(file: string) {
 }
 
 async function sources(): Promise<Map<string, string>> {
-  const profile = app.getPath('userData');
-  const files = [path.join(profile, filename)];
+  const profile = resolveBusinessUserDataDir(app.getPath('userData'));
+  const roots = [profile];
   for (const root of [path.join(profile, 'owners'), path.join(os.tmpdir(), 'cindy-no-session')]) {
     const info = await lstatBigintIfPresent(root);
     if (!info) continue;
     if (!info.isDirectory()) throw new Error('Unknown outbox directory');
     for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+      if (entry.isFile()) continue;
       if (!entry.isDirectory()) throw new Error('Unknown outbox source');
-      files.push(path.join(root, entry.name, filename));
+      roots.push(path.join(root, entry.name));
     }
   }
   const result = new Map<string, string>();
-  for (const file of files) {
+  for (const file of roots.flatMap(root => [path.join(root, filename), path.join(root, 'composer-drafts.json')])) {
     const info = await lstatBigintIfPresent(file);
     if (!info) continue;
     if (!info.isFile()) throw new Error('Unreadable outbox source');
@@ -89,6 +82,7 @@ export async function filterOutboxCandidates(
   if (process.env.XDT_OFFICIAL_SHARED_PROFILE === '1' || process.env.XDT_SCHEDULER_PASSIVE === '1') return hashes.length;
   const cache = new Map<string, { stamp: string; hashes: Set<string> }>();
   let previous: Map<string, string> | undefined;
+  let verifiedWriterFence: string | undefined;
   let protectedHashes = new Set<string>();
   let skipped = 0;
   for (let i = 0; i < hashes.length; i += batchSize) {
@@ -96,7 +90,14 @@ export async function filterOutboxCandidates(
     let completed = false;
     for (let attempt = 0; attempt < 2 && !completed; attempt++) {
       try {
+        const profile = resolveBusinessUserDataDir(app.getPath('userData'));
         assertEnrolledRoot(getBlobsRoot());
+        const writerFence = captureOutboxWriterFence(profile);
+        if (verifiedWriterFence !== writerFence) {
+          await assertNoConcurrentOutboxWriters(profile);
+          if (captureOutboxWriterFence(profile) !== writerFence) continue;
+          verifiedWriterFence = writerFence;
+        }
         const revision = await withRootLock(readRevision);
         const before = await sources();
         if (!previous || !sameSources(previous, before)) {
@@ -104,7 +105,8 @@ export async function filterOutboxCandidates(
           for (const [file, stamp] of before) {
             let entry = cache.get(file);
             if (entry?.stamp !== stamp) {
-              const urls = outboxMediaUrls(JSON.parse(await fs.readFile(file, 'utf8')));
+              const extract = path.basename(file) === filename ? outboxMediaUrls : composerDraftMediaUrls;
+              const urls = extract(JSON.parse(await fs.readFile(file, 'utf8')));
               const referenced = new Set<string>();
               for (const url of urls) {
                 const blob = parseBlobUrl(url);
@@ -118,15 +120,52 @@ export async function filterOutboxCandidates(
           previous = before;
         }
         if (!sameSources(before, await sources())) continue;
+        let abortedByFence = false;
         completed = await withRootLock(async () => {
           if (revision !== await readRevision()) return false;
           assertEnrolledRoot(getBlobsRoot());
-          for (const hash of batch) {
-            if (protectedHashes.has(hash)) skipped++;
-            else await consume(hash);
+          if (captureOutboxWriterFence(profile) !== writerFence) return false;
+          let fenceChanged = false;
+          const assertWriterFence = () => {
+            if (fenceChanged) throw new Error('Outbox writer fence changed');
+            let currentFence: string;
+            try {
+              currentFence = captureOutboxWriterFence(profile);
+            } catch (error) {
+              fenceChanged = true;
+              throw error;
+            }
+            if (currentFence !== writerFence) {
+              fenceChanged = true;
+              throw new Error('Outbox writer fence changed');
+            }
+          };
+          activeWriterFenceCheck = assertWriterFence;
+          try {
+            for (let j = 0; j < batch.length; j++) {
+              const hash = batch[j];
+              if (protectedHashes.has(hash)) {
+                skipped++;
+                continue;
+              }
+              if (fenceChanged || captureOutboxWriterFence(profile) !== writerFence) {
+                skipped += hashes.length - i - j;
+                abortedByFence = true;
+                return true;
+              }
+              await consume(hash);
+              if (fenceChanged) {
+                skipped += hashes.length - i - j - 1;
+                abortedByFence = true;
+                return true;
+              }
+            }
+          } finally {
+            activeWriterFenceCheck = undefined;
           }
           return true;
         });
+        if (abortedByFence) return skipped;
       } catch {
         return skipped + hashes.length - i;
       }

@@ -5,7 +5,7 @@ export type EndpointManifestDialogLocale = SupportedLocale;
 export type EndpointManifestFailureKind = 'network' | 'config';
 
 export type EndpointManifestDialogChoice = 'retry' | 'offline' | 'exit';
-export type EndpointManifestDialogAction = EndpointManifestDialogChoice | 'copy-diagnostics';
+export type EndpointManifestDialogAction = EndpointManifestDialogChoice | 'copy-diagnostics' | 'recover-stable';
 export type EndpointManifestDialogCopyStatus = 'idle' | 'success' | 'failed';
 
 export interface EndpointManifestDialogCopy {
@@ -22,6 +22,7 @@ export interface EndpointManifestDialogCopy {
   offlineHint: string;
   retryButton: string;
   offlineButton: string;
+  recoverStableButton: string;
   quitButton: string;
 }
 
@@ -45,6 +46,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
       '也可以用上次成功获取的配置离线启动（获取于 {{savedAt}}），需要联网的功能会不可用。',
     retryButton: '重试启动 Cindy',
     offlineButton: '用上次配置启动',
+    recoverStableButton: '恢复正式版',
     quitButton: '退出 Cindy',
   },
   'zh-TW': {
@@ -62,6 +64,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     offlineHint: '也可以使用上次成功取得的設定離線啟動（取得時間：{{savedAt}}），需要網路的功能將無法使用。',
     retryButton: '再次嘗試啟動 Cindy',
     offlineButton: '使用上次的設定',
+    recoverStableButton: '恢復正式版',
     quitButton: '結束 Cindy',
   },
   en: {
@@ -82,6 +85,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
       'You can also start offline with the configuration Cindy last fetched ({{savedAt}}). Features that need a network connection will be unavailable.',
     retryButton: 'Try Starting Cindy Again',
     offlineButton: 'Use Last Configuration',
+    recoverStableButton: 'Restore Stable Version',
     quitButton: 'Quit Cindy',
   },
   "id": {
@@ -98,6 +102,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     "offlineHint": "Kamu juga bisa memulai offline dengan konfigurasi terakhir yang diambil Cindy ({{savedAt}}). Fitur yang butuh jaringan tidak akan tersedia.",
     "retryButton": "Coba mulai Cindy lagi",
     "offlineButton": "Pakai konfigurasi terakhir",
+    "recoverStableButton": "Pulihkan versi stabil",
     "quitButton": "Keluar dari Cindy"
   },
   ja: {
@@ -118,6 +123,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
       '前回取得できた設定でオフライン起動することもできます（取得日時: {{savedAt}}）。ネットワークが必要な機能は利用できません。',
     retryButton: 'Cindy の起動を再試行',
     offlineButton: '前回の設定で起動',
+    recoverStableButton: '正式版に戻す',
     quitButton: 'Cindy を終了',
   },
   ko: {
@@ -138,6 +144,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
       '마지막으로 가져온 설정으로 오프라인 시작할 수도 있습니다({{savedAt}} 기준). 네트워크가 필요한 기능은 사용할 수 없습니다.',
     retryButton: 'Cindy 시작 다시 시도',
     offlineButton: '지난 설정으로 시작',
+    recoverStableButton: '정식 버전으로 복구',
     quitButton: 'Cindy 종료',
   },
 
@@ -155,6 +162,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     "offlineHint": "También puedes iniciar sin conexión con la última configuración que Cindy obtuvo ({{savedAt}}). Las funciones que requieren conexión no estarán disponibles.",
     "retryButton": "Reintentar inicio de Cindy",
     "offlineButton": "Usar la última configuración",
+    "recoverStableButton": "Restaurar la versión estable",
     "quitButton": "Salir de Cindy"
   },
   "fr": {
@@ -171,6 +179,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     "offlineHint": "Vous pouvez aussi démarrer hors ligne avec la dernière configuration récupérée par Cindy ({{savedAt}}). Les fonctionnalités qui nécessitent une connexion réseau seront indisponibles.",
     "retryButton": "Relancer Cindy",
     "offlineButton": "Utiliser la dernière configuration",
+    "recoverStableButton": "Rétablir la version stable",
     "quitButton": "Quitter Cindy"
   },
   "de": {
@@ -187,6 +196,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     "offlineHint": "Du kannst auch mit Cindys zuletzt abgerufener Konfiguration ({{savedAt}}) offline starten. Funktionen mit Netzwerkzugriff sind dann nicht verfügbar.",
     "retryButton": "Cindy erneut starten",
     "offlineButton": "Letzte Konfiguration verwenden",
+    "recoverStableButton": "Stabile Version wiederherstellen",
     "quitButton": "Cindy beenden"
   },
   "pt-PT": {
@@ -203,6 +213,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     "offlineHint": "Também pode iniciar sem ligação à Internet com a última configuração obtida pela Cindy ({{savedAt}}). As funcionalidades que precisam de rede ficarão indisponíveis.",
     "retryButton": "Tentar iniciar a Cindy novamente",
     "offlineButton": "Utilizar a última configuração",
+    "recoverStableButton": "Restaurar a versão estável",
     "quitButton": "Sair de Cindy"
   },
   "pt-BR": {
@@ -219,6 +230,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     "offlineHint": "Você também pode iniciar sem conexão com a Internet usando a última configuração obtida pela Cindy ({{savedAt}}). Os recursos que precisam de rede ficarão indisponíveis.",
     "retryButton": "Tentar iniciar a Cindy novamente",
     "offlineButton": "Usar a última configuração",
+    "recoverStableButton": "Restaurar a versão estável",
     "quitButton": "Sair de Cindy"
   },
   'zh-Hant-x-lzh': {
@@ -236,6 +248,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     offlineHint: '亦可用上回所得之設離線而啟（所得之時：{{savedAt}}），需網路之功能將不可用。',
     retryButton: '再啟 Cindy',
     offlineButton: '用上回之設',
+    recoverStableButton: '復正式版',
     quitButton: '退 Cindy',
   },
   'zh-Hans-x-lzh': {
@@ -253,6 +266,7 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     offlineHint: '亦可用上回所得之设离线而启（所得之时：{{savedAt}}），需网络之功能将不可用。',
     retryButton: '再启 Cindy',
     offlineButton: '用上回之设',
+    recoverStableButton: '复正式版',
     quitButton: '退 Cindy',
   },
 };
@@ -266,6 +280,7 @@ export interface EndpointManifestDialogInput {
   logPath?: string | null;
   copyStatus?: EndpointManifestDialogCopyStatus;
   offlineSavedAt?: string | null;
+  recoveryAvailable?: boolean;
 }
 
 export interface EndpointManifestDialogContent {
@@ -330,6 +345,10 @@ export function buildEndpointManifestDialogContent(
   if (offlineAvailable) {
     buttons.push(copy.offlineButton);
     choices.push('offline');
+  }
+  if (input.recoveryAvailable) {
+    buttons.push(copy.recoverStableButton);
+    choices.push('recover-stable');
   }
   buttons.push(copy.quitButton);
   choices.push('exit');

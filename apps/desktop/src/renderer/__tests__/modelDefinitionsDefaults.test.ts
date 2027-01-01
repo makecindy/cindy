@@ -127,7 +127,7 @@ describe('getDefaultModelForVendor', () => {
     stubCapabilities({ 'claude-code': [], codex: [] });
     const { BUNDLED_CATALOG } = await import('@cindy/model-providers');
     const md = await import('@/lib/modelDefinitions');
-    const first = Object.entries(bundledMeta(BUNDLED_CATALOG))
+    const first = Object.entries(bundledMeta(BUNDLED_CATALOG, 'anthropic'))
       .filter(([, v]) => v.modelRef?.startsWith('anthropic/') &&
         v.agents?.includes('claude-code') && v.defaultEnabled !== false)
       .sort(
@@ -144,7 +144,7 @@ describe('getDefaultModelForVendor', () => {
     stubCapabilities({ 'claude-code': [], codex: [] });
     const { BUNDLED_CATALOG } = await import('@cindy/model-providers');
     const md = await import('@/lib/modelDefinitions');
-    const meta = bundledMeta(BUNDLED_CATALOG);
+    const meta = bundledMeta(BUNDLED_CATALOG, 'openai');
     const placeholder = md.coldStartModelIdForVendor('codex');
     const entry = meta[placeholder];
 
@@ -282,12 +282,12 @@ describe('newSessionDefault（专用默认种子标记）', () => {
     expect(md.newSessionDefaultModelId('pi')).toBeNull();
   });
 
-  it('pi 未标记时冷启动占位是 claude-sonnet-5（不再错落到 cc 的 opus-5）', async () => {
+  it('pi 未标记时冷启动占位是 claude-sonnet-5-5（不再错落到 cc 的 opus-5）', async () => {
     stubCapabilities({});
     const md = await import('@/lib/modelDefinitions');
 
-    expect(md.coldStartModelIdForVendor('pi')).toBe('claude-sonnet-5');
-    expect(md.getDefaultModelForVendor('pi').id).toBe('claude-sonnet-5');
+    expect(md.coldStartModelIdForVendor('pi')).toBe('claude-sonnet-5-5');
+    expect(md.getDefaultModelForVendor('pi').id).toBe('claude-sonnet-5-5');
   });
 });
 
@@ -300,11 +300,11 @@ interface BundledMetaEntry {
   defaultEnabled?: boolean;
 }
 
-function bundledMeta(catalog: { modelRegistry?: ModelRegistry }): Record<string, BundledMetaEntry> {
+function bundledMeta(catalog: { modelRegistry?: ModelRegistry }, providerId: string): Record<string, BundledMetaEntry> {
   const models: Record<string, BundledMetaEntry> = {};
   for (const entry of catalog.modelRegistry?.models ?? []) {
     for (const route of entry.routes) {
-      if (route.providerId !== 'xd') continue;
+      if (route.providerId !== providerId) continue;
       models[route.modelId] = {
         modelRef: entry.modelRef,
         agents: route.agents,

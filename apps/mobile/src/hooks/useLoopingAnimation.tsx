@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { AppState } from 'react-native';
+import { isLowPowerModeEnabled, subscribeLowPowerMode } from '@/platform/lowPowerMode';
 import { useReduceMotionEnabled } from './useReduceMotion';
 
 const AnimationVisibility = createContext(true);
@@ -44,5 +45,6 @@ export function useLoopingAnimation(enabled = true): boolean {
   const visible = useContext(AnimationVisibility);
   const foreground = useSyncExternalStore(subscribeForeground, isForeground, serverForeground);
   const reduceMotion = useReduceMotionEnabled();
-  return enabled && visible && foreground && reduceMotion === false;
+  const lowPower = useSyncExternalStore(subscribeLowPowerMode, isLowPowerModeEnabled, isLowPowerModeEnabled);
+  return enabled && visible && foreground && reduceMotion === false && !lowPower;
 }

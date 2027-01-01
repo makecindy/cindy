@@ -14,6 +14,7 @@ import { __resetForTest, isModelEnabled, migrateModelVisibilityDefaults, setMode
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn() }),
 }));
 vi.mock('../hooks/useModelPricing', () => ({

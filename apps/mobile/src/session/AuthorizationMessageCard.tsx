@@ -4,7 +4,7 @@ import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { buildRemotePluginSetupPresentation, buildPluginSetupCancelDecision } from '@cindy/maker-shared/interaction';
 import { Text } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { PluginSetupMessageContent } from './InteractionPanel';
@@ -18,7 +18,7 @@ export function AuthorizationMessageCard({ message }: { message: NormalizedRemot
   const storedDeviceId = useSyncExternalStore(remoteSessionStore.subscribe,
     () => remoteSessionStore.getSessionDeviceId(sessionId));
   const deviceId = (Array.isArray(params.deviceId) ? params.deviceId[0] : params.deviceId) ?? storedDeviceId;
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const styles = useThemedStyles(makeStyles);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);

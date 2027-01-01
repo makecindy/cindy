@@ -10,6 +10,7 @@ import {
   type SpeakerGateStrictness,
 } from '@cindy/voice-input-core';
 
+import { resolveBusinessUserDataDir } from '../../attachedClientDataCore.js';
 import { createLogger } from '../../logger.js';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
@@ -28,9 +29,16 @@ import { SpeakerProfileStorageUnavailableError, SpeakerProfileStore } from './sp
 
 const log = createLogger('voice-speaker');
 
-const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64']);
+const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64']);
 const PROFILE_FILE_NAME = 'voice-speaker-profile.json';
 const MODEL_DIR_NAME = 'voice-models';
+
+export function isSpeakerFilterPlatformSupported(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): boolean {
+  return SUPPORTED_PLATFORMS.has(`${platform}-${arch}`);
+}
 
 export type SpeakerGateSettings = {
   speakerFilterEnabled: boolean;
@@ -38,9 +46,14 @@ export type SpeakerGateSettings = {
 };
 
 class SpeakerFilterService {
-  readonly supported = SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`);
+  readonly supported = isSpeakerFilterPlatformSupported();
   private readonly models = new SpeakerModelStore({
     dir: () => path.join(app.getPath('userData'), MODEL_DIR_NAME),
+    fallbackDirs: () => {
+      const current = app.getPath('userData');
+      const business = resolveBusinessUserDataDir(current);
+      return business !== current ? [path.join(business, MODEL_DIR_NAME)] : [];
+    },
     cdnBaseUrl: () => {
       try {
         return getClientEndpoint('cdnBaseUrl');

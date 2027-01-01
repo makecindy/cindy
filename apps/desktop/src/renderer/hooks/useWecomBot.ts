@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 
 const log = createLogger('useWecomBot');
@@ -14,6 +15,9 @@ interface CachedState {
 }
 
 let cachedState: CachedState | null = null;
+subscribeDataOwnerGeneration(() => {
+  cachedState = null;
+});
 
 export function useWecomBot() {
   const { t } = useTranslation();

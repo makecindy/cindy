@@ -177,6 +177,10 @@ function Fixture() {
 
 mountPage({
   host: () => {
+    localStorage.setItem(
+      'cc-agent.sidebar.filter.taskInfo',
+      JSON.stringify({ version: 4, fields: ['time', 'teammate'] }),
+    );
     setDataOwnerGeneration('fixture', 1);
     return {
       authHasPersistedSessionHintSync: () => false,

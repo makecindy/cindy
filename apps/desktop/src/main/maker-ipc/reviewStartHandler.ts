@@ -165,6 +165,7 @@ export interface ReviewRunnerHandle {
 }
 
 export interface ReviewCardWrite {
+  needsDelivery?: boolean;
   sourceSessionId: string;
   sourceCardClientId: string;
   sourceAgentKind: PreparedReviewRun['sourceAgentKind'];
@@ -454,6 +455,7 @@ export function createReviewStartHandler(deps: ReviewStartHandlerDeps, cardKey =
       result: string,
       error?: string,
       failureCode?: ReviewFailureCode,
+      needsDelivery?: boolean,
     ): Promise<void> => {
       const currentSourceAgentKind = sourceAgentKind;
       if (!runningMeta || !currentSourceAgentKind) {
@@ -475,6 +477,7 @@ export function createReviewStartHandler(deps: ReviewStartHandlerDeps, cardKey =
         sourceCardClientId,
         sourceAgentKind: currentSourceAgentKind,
         meta: nextMeta,
+        ...(needsDelivery && { needsDelivery }),
         result,
       });
     };
@@ -562,7 +565,7 @@ export function createReviewStartHandler(deps: ReviewStartHandlerDeps, cardKey =
             await closeReviewer();
             return;
           }
-          await updateSourceCard('completed', result);
+          await updateSourceCard('completed', result, undefined, undefined, parsed.findingsCount !== 0);
           if (parsed.findingsCount !== 0 && terminalCardPersisted && deps.forwardResultToSource) {
             await deps
               .forwardResultToSource({

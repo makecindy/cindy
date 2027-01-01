@@ -12,7 +12,9 @@ const examples = [
   ['Cindy', null, ['完善项目设置界面，让桌面和手机保持一致', '检查手机端交互']],
   ['移动客户端', ctx.data.gradient ? 'symbol:Smartphone:gradient-ocean' : 'symbol:Smartphone:blue', ['适配窄屏布局']],
   ['设计规范', '🎨', ['整理组件与间距规范']],
-  ['品牌网站', ctx.data.gradient ? 'text:CY:peach' : 'text:CY:blue', ['更新首页文案']],
+  ['品牌网站', ctx.data.gradient ? 'text:CY:peach' : 'text:CY:blue', [
+    ctx.data.narrow ? '更新首页文案并检查窄栏里的项目图标、自动化入口和拉取请求编号是否都能看清' : '更新首页文案',
+  ]],
   ['工具库', null, ['整理开发脚本']],
 ] as const;
 const projects = examples.map(([name, icon, tasks], i) => ({

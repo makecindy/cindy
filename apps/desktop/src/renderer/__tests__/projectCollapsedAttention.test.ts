@@ -127,6 +127,21 @@ describe('collapsed project attention tone', () => {
       }),
     ).toBeNull();
   });
+
+  it('isolates remote manual unread across devices sharing the same sessionId', () => {
+    const devA = [{ id: 'shared', deviceLinkDeviceId: 'dev-a' }];
+    const devB = [{ id: 'shared', deviceLinkDeviceId: 'dev-b' }];
+    const base = {
+      runningSessionIds: new Set<string>(),
+      notifications: new Set<string>(['shared']),
+      attentionKinds: new Map<string, AttentionKind>([['shared', 'done']]),
+      urgentSessionIds: new Set<string>(),
+      remotePhaseOf: (_sessionId: string, deviceId?: string | null) =>
+        deviceId === 'dev-a' ? ('completed' as const) : undefined,
+    };
+    expect(resolveCollapsedProjectAttentionTone({ ...base, sessions: devA })).toBe('done');
+    expect(resolveCollapsedProjectAttentionTone({ ...base, sessions: devB })).toBeNull();
+  });
 });
 
 describe('collapsed attention alert ids', () => {
@@ -215,8 +230,8 @@ describe('collapsed project attention wiring', () => {
     expect(sessionItemSource).toContain(slotChrome);
     expect(projectNodeSource).toContain(gridChrome);
     expect(sessionItemSource).toContain(gridChrome);
-    const nameSpan = projectNodeSource.indexOf(
-      '<span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>',
+    const nameSpan = projectNodeSource.search(
+      /<span\b[^>]*\bclassName="min-w-0 max-w-full shrink truncate"[^>]*>\s*\{project\.displayName\}\s*<\/span>/,
     );
     const trailingSlot = projectNodeSource.indexOf(slotChrome);
     const indicator = projectNodeSource.indexOf(

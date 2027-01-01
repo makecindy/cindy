@@ -252,6 +252,49 @@ describe('RsbWebviewAutomation act', () => {
     expect(harness.sendCommand).not.toHaveBeenCalled();
   });
 
+  it('scrolls the page by the resolved delta and reports the landing position', async () => {
+    const expressions: string[] = [];
+    const harness = debuggerHarness(async (method, params) => {
+      if (method === 'Runtime.evaluate') {
+        expressions.push(String(params?.expression));
+        return { result: { value: { scrolled: true, target: 'page', scroll: { x: 0, y: 900, movedY: -300, atTop: false } } } };
+      }
+      return {};
+    });
+
+    const result = await automation().act('tab-1', harness.wc, {
+      kind: 'scroll',
+      direction: 'up',
+      pixels: 300,
+    });
+
+    expect(result).toMatchObject({
+      tabId: 'tab-1',
+      kind: 'scroll',
+      direction: 'up',
+      deltaX: 0,
+      deltaY: -300,
+      scrolled: true,
+      target: 'page',
+      scroll: { y: 900, movedY: -300 },
+    });
+    expect(expressions).toHaveLength(1);
+    expect(expressions[0]).toContain('(null, null, 0, -300)');
+  });
+
+  it('surfaces page scroll exceptions instead of reporting success', async () => {
+    const harness = debuggerHarness(async (method) => {
+      if (method === 'Runtime.evaluate') {
+        return { exceptionDetails: { text: 'Uncaught', exception: { description: 'Error: blocked' } } };
+      }
+      return {};
+    });
+
+    await expect(
+      automation().act('tab-1', harness.wc, { kind: 'scroll', deltaY: 200 }),
+    ).rejects.toThrow('Error: blocked');
+  });
+
   it('uses native keyboard input for browser-default navigation keys', async () => {
     const harness = debuggerHarness(async () => {
       throw new Error('unexpected debugger command');
@@ -739,5 +782,215 @@ describe('RsbWebviewAutomation act', () => {
       automation().act('tab-1', harness.wc, { kind: 'click', ref: 'e999' }),
     ).rejects.toThrow(/unknown or stale snapshot ref/);
     expect(harness.detach).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects drag before dispatching mouse events when guest viewport is zero-sized', async () => {
+    const harness = debuggerHarness(async (method) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'button' }, name: { value: 'Start' }, backendDOMNodeId: 11 },
+            { nodeId: '2', role: { value: 'button' }, name: { value: 'End' }, backendDOMNodeId: 12 },
+          ],
+        };
+      }
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: { resources: [] } } };
+      }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: 'obj-drag' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        return { result: { value: { ok: true } } };
+      }
+      if (method === 'DOM.getBoxModel') {
+        return { model: { content: [10, 10, 50, 10, 50, 50, 10, 50] } };
+      }
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 0, clientHeight: 0 } };
+      }
+      return {};
+    });
+
+    const auto = automation();
+    await auto.snapshot('tab-1', harness.wc, { action: 'snapshot' });
+    harness.sendCommand.mockClear();
+
+    await expect(
+      auto.act('tab-1', harness.wc, { kind: 'drag', startRef: 'e1', endRef: 'e2' }),
+    ).rejects.toThrow(/viewport has zero size \(0x0\)/);
+    expect(harness.sendCommand).not.toHaveBeenCalledWith(
+      'Input.dispatchMouseEvent',
+      expect.anything(),
+    );
+  });
+
+  it('emits zoom-scaled cursor signals for click, clickCoords, hover, type, and drag', async () => {
+    const harness = debuggerHarness(async (method) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'button' }, name: { value: 'Action' }, backendDOMNodeId: 11 },
+            { nodeId: '2', role: { value: 'textbox' }, name: { value: 'Query' }, backendDOMNodeId: 12 },
+          ],
+        };
+      }
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: { resources: [] } } };
+      }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: 'obj-cursor' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        return { result: { value: { ok: true } } };
+      }
+      if (method === 'DOM.getBoxModel') {
+        return { model: { content: [20, 40, 60, 40, 60, 80, 20, 80] } };
+      }
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+      }
+      return {};
+    });
+    (harness.wc as unknown as { getZoomFactor?: () => number }).getZoomFactor = () => 1.5;
+
+    const auto = automation();
+    await auto.snapshot('tab-1', harness.wc, { action: 'snapshot' });
+
+    const clickSignals: unknown[] = [];
+    await auto.act('tab-1', harness.wc, { kind: 'click', ref: 'e1' }, {
+      onCursor: (signal) => clickSignals.push(signal),
+    });
+    expect(clickSignals).toEqual([
+      { x: 60, y: 90, action: 'click', pressed: true },
+      { x: 60, y: 90, action: 'click', pressed: false },
+    ]);
+
+    const coordsSignals: unknown[] = [];
+    await auto.act('tab-1', harness.wc, { kind: 'clickCoords', x: 100, y: 200 }, {
+      onCursor: (signal) => coordsSignals.push(signal),
+    });
+    expect(coordsSignals).toEqual([
+      { x: 150, y: 300, action: 'click', pressed: true },
+      { x: 150, y: 300, action: 'click', pressed: false },
+    ]);
+
+    const hoverSignals: unknown[] = [];
+    await auto.act('tab-1', harness.wc, { kind: 'hover', ref: 'e1' }, {
+      onCursor: (signal) => hoverSignals.push(signal),
+    });
+    expect(hoverSignals).toEqual([{ x: 60, y: 90, action: 'hover', pressed: false }]);
+
+    const dragSignals: unknown[] = [];
+    await auto.act('tab-1', harness.wc, { kind: 'drag', startRef: 'e1', endRef: 'e2' }, {
+      onCursor: (signal) => dragSignals.push(signal),
+    });
+    expect(dragSignals[0]).toEqual({ x: 60, y: 90, action: 'drag', pressed: true });
+    expect(dragSignals[dragSignals.length - 1]).toEqual({
+      x: 60,
+      y: 90,
+      action: 'drag',
+      pressed: false,
+    });
+  });
+
+  it('converts cursor coordinates using guestZoom / ownerZoom for host window zoom', async () => {
+    const harness = debuggerHarness(async (method) => {
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+      }
+      return {};
+    });
+    (harness.wc as unknown as {
+      getZoomFactor?: () => number;
+      hostWebContents?: { getZoomFactor: () => number; isDestroyed: () => boolean };
+    }).getZoomFactor = () => 1;
+    (harness.wc as unknown as {
+      hostWebContents?: { getZoomFactor: () => number; isDestroyed: () => boolean };
+    }).hostWebContents = {
+      getZoomFactor: () => 1.5,
+      isDestroyed: () => false,
+    };
+
+    const auto = automation();
+    const hostScaledSignals: Array<{ x: number; y: number }> = [];
+    await auto.act('tab-1', harness.wc, { kind: 'clickCoords', x: 300, y: 150 }, {
+      onCursor: (signal) => hostScaledSignals.push({ x: signal.x, y: signal.y }),
+    });
+    expect(hostScaledSignals).toEqual([
+      { x: 200, y: 100 },
+      { x: 200, y: 100 },
+    ]);
+
+    (harness.wc as unknown as { getZoomFactor?: () => number }).getZoomFactor = () => 1.5;
+    const ownerOverrideSignals: Array<{ x: number; y: number }> = [];
+    await auto.act('tab-1', harness.wc, { kind: 'clickCoords', x: 100, y: 200 }, {
+      ownerWebContents: {
+        getZoomFactor: () => 1.25,
+        isDestroyed: () => false,
+      } as unknown as WebContents,
+      onCursor: (signal) => ownerOverrideSignals.push({ x: signal.x, y: signal.y }),
+    });
+    expect(ownerOverrideSignals).toEqual([
+      { x: 120, y: 240 },
+      { x: 120, y: 240 },
+    ]);
+  });
+
+  it('releases drag cursor pressed state when initial mouse dispatch rejects', async () => {
+    for (const failOnType of ['mouseMoved', 'mousePressed'] as const) {
+      const harness = debuggerHarness(async (method, params) => {
+        if (method === 'Accessibility.getFullAXTree') {
+          return {
+            nodes: [
+              { nodeId: '1', role: { value: 'button' }, name: { value: 'Start' }, backendDOMNodeId: 10 },
+              { nodeId: '2', role: { value: 'button' }, name: { value: 'End' }, backendDOMNodeId: 11 },
+            ],
+          };
+        }
+        if (method === 'Runtime.evaluate') {
+          return { result: { value: { resources: [] } } };
+        }
+        if (method === 'DOM.resolveNode') {
+          return { object: { objectId: `obj-${String(params?.backendNodeId ?? '1')}` } };
+        }
+        if (method === 'Runtime.callFunctionOn') {
+          return { result: { value: { ok: true } } };
+        }
+        if (method === 'DOM.getBoxModel') {
+          return {
+            model: {
+              content:
+                params?.backendNodeId === 10
+                  ? [20, 40, 60, 40, 60, 80, 20, 80]
+                  : [120, 140, 160, 140, 160, 180, 120, 180],
+            },
+          };
+        }
+        if (method === 'Page.getLayoutMetrics') {
+          return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+        }
+        if (method === 'Input.dispatchMouseEvent' && params?.type === failOnType) {
+          throw new Error(`debugger detached during ${failOnType}`);
+        }
+        return {};
+      });
+      (harness.wc as unknown as { getZoomFactor?: () => number }).getZoomFactor = () => 1.5;
+
+      const auto = automation();
+      await auto.snapshot('tab-1', harness.wc, { action: 'snapshot' });
+
+      const dragSignals: unknown[] = [];
+      await expect(
+        auto.act('tab-1', harness.wc, { kind: 'drag', startRef: 'e1', endRef: 'e2' }, {
+          onCursor: (signal) => dragSignals.push(signal),
+        }),
+      ).rejects.toThrow(`debugger detached during ${failOnType}`);
+
+      expect(dragSignals).toEqual([
+        { x: 60, y: 90, action: 'drag', pressed: true },
+        { x: 60, y: 90, action: 'drag', pressed: false },
+      ]);
+    }
   });
 });

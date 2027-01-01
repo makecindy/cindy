@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type RenderItem } from '@/components/chat/messageWorkGroups';
 import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
+import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
 import { collectBotMessageTimeGroups, findFirstUnreadBotReplyClientId } from '../botConversationTimeline';
 
 const message = (id: string, role: ChatMessage['role'], content = id,
@@ -35,6 +35,13 @@ it('shows a historical scheduled final result so opening the chat can mark it re
   expect(proseIds(project([previous, { ...scheduled, message: {
     ...scheduled.message, turnCompleted: false,
   } }], false))).toEqual(['previous']);
+});
+
+it('still reaches a newer reply when an interrupted one was left marked as streaming', () => {
+  const at = (id: string, createdAt: string, extra: Partial<ChatMessage> = {}) => message(id, 'assistant', id, { createdAt, ...extra });
+  expect(latestSettledAssistantMs([
+    at('interrupted', '2026-11-10T10:01:00.000Z', { isStreaming: true }), at('newer', '2026-11-10T10:02:00.000Z'),
+  ])).toBe(Date.parse('2026-11-10T10:02:00.000Z'));
 });
 
 it('keeps working prose through streaming metadata and tools, folding only after the answer', () => {
@@ -770,6 +777,23 @@ describe('companion closing reply and read position', () => {
     const withoutResume = rows.filter(item => item.key !== 'msg-resume');
     expect(proseIds(projectBot(withoutResume, messages.filter(m => m.clientId !== 'resume'))))
       .toEqual(['progress', 'final']);
+  });
+});
+
+describe('latestBotAvatarItemKey', () => {
+  it('picks the newest reply head and skips continuation rows', () => {
+    const items = [message('ask', 'user'), message('first', 'assistant'), message('more', 'assistant')];
+    expect(latestBotAvatarItemKey(items, new Set(['msg-more']))).toBe('msg-first');
+    expect(latestBotAvatarItemKey(items, new Set())).toBe('msg-more');
+  });
+
+  it('has no live row while the user message is still the latest turn', () => {
+    expect(latestBotAvatarItemKey([message('first', 'assistant'), message('ask', 'user')], new Set())).toBeNull();
+  });
+
+  it('ignores system cards when looking for the reply head', () => {
+    const card = message('card', 'assistant', 'card', { systemCardType: 'bot-session-task' });
+    expect(latestBotAvatarItemKey([message('ask', 'user'), message('reply', 'assistant'), card], new Set())).toBe('msg-reply');
   });
 });
 

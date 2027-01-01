@@ -136,12 +136,18 @@ describe('personal contribution authority', () => {
     await expect(new Api().list(listInput)).rejects.toThrow('OWNER_CHANGED');
     expect(harness.refresh).not.toHaveBeenCalled();
   });
+  it('requires a scoped refresh on 401', async () => {
+    harness.fetch.mockRejectedValueOnce(new ServerApiError('TOKEN_EXPIRED', 401, 'expired'));
+    await expect(new Api().list(listInput)).rejects.toThrow('ACCOUNT_REAUTH_REQUIRED');
+    expect(harness.refresh).not.toHaveBeenCalled();
+    expect(harness.fetch).toHaveBeenCalledTimes(1);
+  });
   it('rechecks the captured owner after refresh and does not send a retry under another identity', async () => {
     harness.fetch.mockRejectedValueOnce(new ServerApiError('TOKEN_EXPIRED', 401, 'expired'));
-    harness.refresh.mockImplementationOnce(async () => {
-      harness.owner = 'B:2';
-    });
-    await expect(new Api().list(listInput)).rejects.toThrow('OWNER_CHANGED');
+    const refresh = vi.fn(async () => { harness.owner = 'B:2'; return true; });
+    await expect(new Api(undefined, { assertCurrent() {}, refresh }).list(listInput)).rejects.toThrow('OWNER_CHANGED');
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(harness.refresh).not.toHaveBeenCalled();
     expect(harness.fetch).toHaveBeenCalledTimes(1);
   });
 });

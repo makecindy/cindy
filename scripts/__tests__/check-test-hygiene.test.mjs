@@ -418,6 +418,45 @@ test("scanTestSource counts only unjustified hits for each rule", () => {
 	);
 });
 
+test("scanTestSource keeps justification lines and timer state across rules", () => {
+	const source = [
+		"const identity = <T>(value: T) => value;",
+		"const { statSync } = await import('node:fs');",
+		"const label = '🔍'; /* vi.resetModules(); sleep(500); */",
+		"// reset-modules: restart",
+		"vi.resetModules();",
+		"vi.resetModules();",
+		"vi.useFakeTimers();",
+		"setTimeout(done, 200);",
+		"vi.useRealTimers();",
+		"// real-wait: native timer",
+		"setTimeout(done, 250);",
+		"setTimeout(done, 20);",
+		"setTimeout(done, 100);",
+		"expect(statSync(p).ino).toBe(1);",
+	].join("\r\n");
+	assert.deepEqual(scanTestSource(source), {
+		resetModules: 1,
+		realWaits: 1,
+		shortRealWaits: 1,
+		sourceReads: 0,
+		nonBigintInode: 1,
+	});
+});
+
+test("executed paths use matching offsets with and without source read rewrites", () => {
+	for (const read of ["readFileSync", "read"]) {
+		const source = [
+			`import { readFileSync${read === "read" ? " as read" : ""} } from 'node:fs';`,
+			"const base = resolve(__dirname, '..');",
+			`const script = ${read}(join(base, 'run.ts'), 'utf8');`,
+			"new Function(script)();",
+			`expect(${read}(join(base, 'text.ts'), 'utf8')).toContain('ok');`,
+		].join("\n");
+		assert.equal(scanTestSource(source).sourceReads, 1, read);
+	}
+});
+
 test("repository scan grants source exemptions only to explicit script contracts", async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-hygiene-scan-"));
 	try {

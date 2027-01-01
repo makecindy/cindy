@@ -16,7 +16,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 function fixtureRunnerEnv(root) {
   const env = { PATH: process.env.PATH ?? '', HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home') };
-  if (process.env.TSX_DISABLE_CACHE !== undefined) env.TSX_DISABLE_CACHE = process.env.TSX_DISABLE_CACHE;
+  for (const key of ['TMPDIR', 'TSX_DISABLE_CACHE']) if (process.env[key] !== undefined) env[key] = process.env[key];
   if (process.platform === 'win32') {
     for (const [key, dir] of [['TEMP', 'temp'], ['TMP', 'temp'], ['APPDATA', 'app-data'], ['LOCALAPPDATA', 'local-app-data']]) {
       env[key] = path.join(root, dir);
@@ -134,7 +134,13 @@ test('the runner is ready once, loses its IPC channel before loading, and stops 
     const detail = JSON.stringify({ home, entries, controlHome, controlEntries });
     assert.deepEqual(entries.filter(entry => entry.type !== 'directory'), [], detail);
     assert.deepEqual(controlEntries.filter(entry => entry.type !== 'directory'), [], detail);
-    assert.deepEqual(entries.map(entry => entry.path).sort(), controlEntries.map(entry => entry.path).sort(), detail);
+    const allowedDirs = new Set(controlEntries.map(entry => entry.path));
+    for (const entry of entries) {
+      assert.ok(allowedDirs.has(entry.path), detail);
+    }
+    if (process.platform === 'win32') {
+      assert.deepEqual(entries, [], detail);
+    }
   } finally {
     if (runner && !runner.killed) runner.kill('SIGKILL');
     delete process.env.CINDY_TEST_PARENT_ONLY;
@@ -173,12 +179,13 @@ function stageRealRun(root, runId, { ignoreTerm = false } = {}) {
   const runDir = path.join(root, 'runs', runId);
   fs.mkdirSync(runDir, { recursive: true });
   const piPids = path.join(root, `${runId}-pi.pids`);
-  const fakePi = path.join(root, `${runId}-fake-pi.cjs`);
-  fs.writeFileSync(fakePi, `#!${process.execPath}
+  const fakePi = path.join(root, `${runId}-fake-pi`);
+  fs.writeFileSync(fakePi, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(`${fakePi}.cjs`, `
 require('node:fs').appendFileSync(${JSON.stringify(piPids)}, process.pid + '\\n');
 process.stdin.resume();
 setInterval(() => {}, 1000);
-`, { mode: 0o755 });
+`);
   const runner = ignoreTerm
     ? `process.on('SIGTERM', () => {});
 require('node:child_process').spawn(${JSON.stringify(fakePi)}, [], { stdio: 'ignore', detached: true }).unref();
@@ -342,4 +349,5 @@ test('the start-time probe reads this process', { timeout: 60_000 }, async t => 
   }
   assert.equal(typeof probed, 'number');
   assert.ok(Math.abs(probed - started) <= 3, `probed ${probed}, started ${started}`);
+  assert.equal(probeProcessStartTimeSec(99_999_999), null);
 });

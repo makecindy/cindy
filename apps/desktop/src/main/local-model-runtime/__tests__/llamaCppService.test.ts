@@ -60,6 +60,7 @@ vi.mock('../llamaCppDownloads.js', async (importOriginal) => ({
 }));
 import { LlamaCppResumeReadError } from '../llamaCppDownloads.js';
 import { createLlamaCppService, managedModelId } from '../llamaCppService.js';
+import { windowsTarBin } from '../windowsTarBin.js';
 
 const downloadPorts = { fetch: vi.fn<typeof fetch>(), transfer: vi.fn() };
 let root: string;
@@ -146,7 +147,7 @@ describe('managed llama.cpp model lifecycle', () => {
       await writeFile(path.join(source, binary), 'stub');
       mocks.release.mockResolvedValue({ name: 'runtime.tar', version: 'test', size: 10 });
       mocks.download.mockImplementation(async (_asset, dest) => {
-        execFileSync(process.platform === 'win32' ? 'tar.exe' : '/usr/bin/tar', [
+        execFileSync(process.platform === 'win32' ? windowsTarBin() : '/usr/bin/tar', [
           '-cf',
           dest,
           '-C',
@@ -1339,5 +1340,98 @@ describe('managed llama.cpp model lifecycle', () => {
     await expect(running).rejects.toThrow('cancelled');
     expect((await service.snapshot()).models).toEqual([]);
     expect((await service.snapshot()).operation).toBeUndefined();
+  });
+  it('downloads and extracts companion CUDA runtime archives beside llama-server and records backend', async () => {
+    const tar = process.platform === 'win32' ? windowsTarBin() : '/usr/bin/tar';
+    const binary = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+    const primarySrc = path.join(root, 'primary-src');
+    const nestedDir = path.join(primarySrc, 'bin');
+    const companionSrc = path.join(root, 'companion-src');
+    await mkdir(nestedDir, { recursive: true });
+    await mkdir(companionSrc, { recursive: true });
+    await writeFile(path.join(nestedDir, binary), 'server-bin');
+    await writeFile(path.join(companionSrc, 'cudart64_13.dll'), 'cudart-dll');
+    await writeFile(path.join(companionSrc, 'cublas64_13.dll'), 'cublas-dll');
+
+    mocks.release.mockResolvedValue({
+      version: 'b13171',
+      name: 'llama-b13171-bin-win-cuda-13.5-arm64.tar',
+      url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cuda-13.5-arm64.zip',
+      sha256: 'a'.repeat(64),
+      size: 200,
+      backend: 'cuda',
+      companions: [
+        {
+          name: 'cudart-llama-bin-win-cuda-13.5-arm64.tar',
+          url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-13.5-arm64.zip',
+          sha256: 'b'.repeat(64),
+          size: 300,
+        },
+      ],
+    });
+    const service = createLlamaCppService(root);
+    const seenProgress: Array<{ completed: number; total: number }> = [];
+    mocks.download.mockImplementation(async (item, dest, _source, _signal, onProgress) => {
+      if (item.size === 200) {
+        onProgress(100, { loaded: 100, total: 200, speedBps: 50 });
+        const snap = await service.snapshot();
+        seenProgress.push({
+          completed: snap.operation!.completed,
+          total: snap.operation!.total,
+        });
+        execFileSync(tar, ['-cf', dest, '-C', primarySrc, 'bin']);
+      } else {
+        onProgress(150, { loaded: 150, total: 300, speedBps: 75 });
+        const snap = await service.snapshot();
+        seenProgress.push({
+          completed: snap.operation!.completed,
+          total: snap.operation!.total,
+        });
+        execFileSync(tar, ['-cf', dest, '-C', companionSrc, 'cudart64_13.dll', 'cublas64_13.dll']);
+      }
+    });
+
+    await service.install(downloadPorts);
+    expect(mocks.download).toHaveBeenCalledTimes(2);
+    expect(seenProgress).toEqual([
+      { completed: 100, total: 500 },
+      { completed: 350, total: 500 },
+    ]);
+    expect((await service.snapshot()).installed).toBe(true);
+    const runtimeRoot = path.join(root, 'llamacpp-runtime');
+    const manifest = JSON.parse(await readFile(path.join(runtimeRoot, 'current.json'), 'utf8'));
+    expect(manifest.version).toBe('b13171');
+    expect(manifest.backend).toBe('cuda');
+    const binDir = path.dirname(path.join(runtimeRoot, manifest.binary));
+    expect((await readdir(binDir)).sort()).toEqual([
+      'cublas64_13.dll',
+      'cudart64_13.dll',
+      binary,
+    ]);
+  });
+  it('cleans staging completely when a companion archive download fails', async () => {
+    mocks.release.mockResolvedValue({
+      version: 'b13171',
+      name: 'llama-b13171-bin-win-cuda-13.5-arm64.tar',
+      url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cuda-13.5-arm64.zip',
+      sha256: 'a'.repeat(64),
+      size: 200,
+      backend: 'cuda',
+      companions: [
+        {
+          name: 'cudart-llama-bin-win-cuda-13.5-arm64.tar',
+          url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-13.5-arm64.zip',
+          sha256: 'b'.repeat(64),
+          size: 300,
+        },
+      ],
+    });
+    mocks.download
+      .mockImplementationOnce(async (_asset, dest) => writeFile(dest, 'primary'))
+      .mockRejectedValueOnce(new Error('DOWNLOAD_CHECKSUM'));
+    const service = createLlamaCppService(root);
+    await expect(service.install(downloadPorts)).rejects.toThrow('DOWNLOAD_CHECKSUM');
+    expect((await service.snapshot()).installed).toBe(false);
+    expect(await readdir(path.join(root, 'llamacpp-runtime'))).toEqual([]);
   });
 });

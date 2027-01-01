@@ -249,6 +249,22 @@ describe('listBotSkills / deleteBotSkill — 取与删', () => {
     expect(await listBotSkills(userDataDir, 'bot-1')).toEqual([]);
   });
 
+  it('distinguishes failed metadata reads from missing skill files during config sync', async () => {
+    await saveBotSkill(userDataDir, 'bot-1', SAMPLE);
+    const dir = botSkillsDir(userDataDir, 'bot-1');
+    await fs.mkdir(path.join(dir, 'without-manifest'));
+    const unreadable = new Set<string>();
+    const stat = vi.spyOn(fs, 'lstat').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    try {
+      const skills = await listBotSkills(userDataDir, 'bot-1', true, true, { projectMode: false }, unreadable);
+      expect(skills).toEqual([]);
+      expect([...unreadable]).toEqual(['weekly-report']);
+    } finally { stat.mockRestore(); }
+    unreadable.clear();
+    await listBotSkills(userDataDir, 'bot-1', true, true, { projectMode: false }, unreadable);
+    expect(unreadable.size).toBe(0);
+  });
+
   it('lists metadata without reading bodies, sorted by name', async () => {
     await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, name: 'zeta-flow' });
     await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, name: 'alpha-flow' });

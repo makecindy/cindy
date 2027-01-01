@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   isLoopbackProviderUrl,
   mergeDiscoveredRuntimeModels,
+  openRouterDiscoveryCatalogUrl,
   runtimeCustomProviderId,
   type AgentKind,
   type CustomProviderConfig,
@@ -261,6 +262,8 @@ export async function manageProviderConnection(
         : mergeDiscoveredRuntimeModels(
           fetched?.glmFlashProbe === 'unavailable' ? runtime.models.map(clearGlmFlashDiscovery) : runtime.models,
           fetched?.models ?? [],
+          false,
+          !!openRouterDiscoveryCatalogUrl(runtime.baseUrl, runtime.modelsUrl ?? current.auth?.oauth?.modelsDiscoveryUrl),
         );
     return {
       ...current,

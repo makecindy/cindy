@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import type { ScheduleBinding } from '@/features/scheduler/lib/scheduleBindingIndex';
 
-const { navigate, ensure, localSchedules } = vi.hoisted(() => ({
+const { navigate, ensure, localSchedules, localIndex } = vi.hoisted(() => ({
   navigate: vi.fn(),
+  localIndex: { value: new Map<string, unknown>() },
   ensure: vi.fn(async () => []),
   localSchedules: [
     {
@@ -23,6 +24,10 @@ const { navigate, ensure, localSchedules } = vi.hoisted(() => ({
 vi.mock('@/features/scheduler/lib/schedulesStore', () => ({
   useSchedulesSnapshot: () => localSchedules,
   schedulesStore: { ensure },
+}));
+vi.mock('@/features/cc-agent/hooks/useAutomationScheduleSessionIndex', async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  usePublishedAutomationScheduleSessionIndex: () => localIndex.value,
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
 vi.mock('react-i18next', () => ({
@@ -43,9 +48,13 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useActiveFollowUpSessions, useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import { ScheduleBindingBadge } from '@/features/cc-agent/sidebar/ScheduleBindingBadge';
 import {
   remoteProjectsStore,
+  useRemoteScheduleIndex,
+  useRemoteUnreadScheduleRows,
+  useRemoteFailedScheduleRows,
   useRemoteSessionScheduleInfo,
 } from '@/features/device-link/remoteProjectsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -73,6 +82,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   invoke.mockReset();
   remoteProjectsStore.clear();
+  localIndex.value = new Map();
   window.electronAPI = { deviceLink: { invoke } } as unknown as typeof window.electronAPI;
 });
 afterEach(() => {
@@ -185,7 +195,7 @@ describe('remote schedule binding badges', () => {
       await vi.waitFor(() =>
         expect(invoke).toHaveBeenCalledWith('A', 'maker:schedule:list', [
           null,
-          { sessionBindings: true },
+          { summaryOnly: true },
         ]),
       );
       if (action === 'clear') remoteProjectsStore.clear();
@@ -195,6 +205,45 @@ describe('remote schedule binding badges', () => {
       expect(remoteProjectsStore.getSessionScheduleBindings('A', 'task')).toEqual([]);
     },
   );
+
+  it('gives the inbox local and remote next-run times and follows skipped checks', () => {
+    seed('A');
+    const nextFireAt = Date.now() + 300_000;
+    remoteProjectsStore.setDeviceScheduleBindings('A', parseScheduleBindings([
+      { ...binding(), nextFireAt },
+      { ...binding(), id: 'manual', manual: true, nextFireAt },
+      { ...binding(), id: 'paused', status: 'paused', nextFireAt },
+    ]));
+    const { result } = renderHook(() => useInboxAutoRuns());
+    const remote = () => result.current({ id: 'task', deviceLinkDeviceId: 'A' });
+    expect(remote()?.map((run) => run.nextFireAt)).toEqual([nextFireAt]);
+    expect(result.current({ id: 'task' })).toHaveLength(1);
+    expect(result.current({ id: 'other', deviceLinkDeviceId: 'A' })).toEqual([]);
+    act(() => { remoteProjectsStore.patchDeviceScheduleTiming('A', { scheduleId: 'remote', nextFireAt: nextFireAt + 60_000 }); });
+    expect(remote()?.map((run) => run.nextFireAt)).toEqual([nextFireAt + 60_000]);
+    act(() => { remoteProjectsStore.patchDeviceScheduleTiming('A', { scheduleId: 'remote', nextFireAt }); });
+    expect(remote()?.map((run) => run.nextFireAt)).toEqual([nextFireAt + 60_000]);
+    act(() => {
+      const read = remoteProjectsStore.beginDeviceScheduleIndexRead('A');
+      read.commit(new Map([['task', {
+        scheduleId: 'remote', scheduleName: 'Remote', unreadRunIds: [], hasUnreadRun: false,
+        unreadFailedRunIds: [], hasFailedRun: true, hasUnreadFailedRun: false,
+      }]]));
+      read.release();
+    });
+    expect(remote()).toBeUndefined();
+  });
+
+  it('does not hold a local task whose automation failure was read but is still unrecovered', () => {
+    const { result, rerender } = renderHook(() => useInboxAutoRuns());
+    expect(result.current({ id: 'task' })).toHaveLength(1);
+    localIndex.value = new Map([['task', {
+      scheduleId: 'local', scheduleName: 'Local', unreadRunIds: [], hasUnreadRun: false,
+      unreadFailedRunIds: [], hasFailedRun: true, hasUnreadFailedRun: false,
+    }]]);
+    rerender();
+    expect(result.current({ id: 'task' })).toBeUndefined();
+  });
 
   it('projects only display fields and rejects malformed responses', () => {
     expect(parseScheduleBindings([{ ...binding(), prompt: 'private execution prompt' }])).toEqual([
@@ -343,6 +392,97 @@ it('marks an Orca Lead as following when its active local or remote Worker has a
     cleanup();
     setCurrentAuthDeviceId(null);
   }
+});
+
+it('leaves the schedule index untouched on session updates and drops the right rows on device removal', () => {
+  const rows = [{ id: 'task', status: 'active', title: 'before' } as Session];
+  const schedule = (device: string) => ({
+    scheduleId: device, scheduleName: device, hasUnreadRun: true, unreadRunIds: [device],
+    hasUnreadFailedRun: true, unreadFailedRunIds: [device], latestUnreadFailedRunId: device,
+  });
+  const indexes = ['A', 'B'].map(device => {
+    remoteProjectsStore.setDeviceSessions(device, device, rows);
+    const index = new Map([['task', schedule(device)]]);
+    const read = remoteProjectsStore.beginDeviceScheduleIndexRead(device);
+    read.commit(index);
+    read.release();
+    return index;
+  });
+  function Snapshot() {
+    const merged = useRemoteScheduleIndex();
+    const unread = useRemoteUnreadScheduleRows();
+    const failed = useRemoteFailedScheduleRows();
+    return <div data-testid="remote-index">{merged.get('task')?.scheduleId ?? 'empty'}-{unread.size}-{failed.size}</div>;
+  }
+  render(<Snapshot />);
+  expect(screen.getByTestId('remote-index').textContent).toBe('B-2-2');
+  const scans = indexes.map(index => vi.spyOn(index, Symbol.iterator));
+  try {
+    act(() => {
+      remoteProjectsStore.applyPatch('A', 'task', { title: 'patched' });
+      remoteProjectsStore.setDeviceSessions('B', 'B', [{ ...rows[0], title: 'snapshot' }]);
+    });
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions().map(row => row.title)).toEqual(['patched', 'snapshot']);
+    for (const scan of scans) expect(scan).not.toHaveBeenCalled();
+  } finally {
+    for (const scan of scans) scan.mockRestore();
+  }
+  act(() => remoteProjectsStore.removeDevice('B'));
+  expect(screen.getByTestId('remote-index').textContent).toBe('A-1-1');
+  act(() => remoteProjectsStore.clear());
+  expect(screen.getByTestId('remote-index').textContent).toBe('empty-0-0');
+});
+
+it('updates schedule timing and read state without rescanning other devices or replacing a shadowed row', () => {
+  setDataOwnerGeneration('schedule-test', 1);
+  const store = remoteProjectsStore;
+  const schedule = (id: string) => ({
+    scheduleId: id, scheduleName: id, nextFireAt: 10,
+    hasUnreadRun: true, unreadRunIds: [id], hasUnreadFailedRun: true, unreadFailedRunIds: [id],
+  });
+  const a = new Map([['shared', schedule('a')], ['other', schedule('other')]]);
+  const b = new Map([['shared', schedule('b')]]);
+  for (const [device, index] of [['A', a], ['B', b]] as const) {
+    seed(device);
+    const read = store.beginDeviceScheduleIndexRead(device);
+    read.commit(index);
+    read.release();
+  }
+  const renders = vi.fn();
+  function Merged() {
+    const rows = useRemoteScheduleIndex();
+    renders();
+    return <span>{Array.from(rows.values(), row => row.scheduleId + '-' + row.nextFireAt).join(',')}</span>;
+  }
+  function Badges() {
+    const unread = useRemoteUnreadScheduleRows();
+    const failed = useRemoteFailedScheduleRows();
+    return <span>{[...unread].join(',')} / {[...failed].join(',')}</span>;
+  }
+  render(<><Merged /><Badges /></>);
+  const initial = renders.mock.calls.length;
+  const scan = vi.spyOn(b, Symbol.iterator);
+  try {
+    act(() => {
+      store.patchDeviceScheduleTiming('A', { scheduleId: 'a', nextFireAt: 20 });
+      store.markScheduleRunsReadOptimistically('A', ['a'], { pendingReplay: true });
+    });
+    expect(store.getSessionScheduleInfo('shared', 'A')).toMatchObject({ nextFireAt: 20, hasUnreadRun: false });
+    expect(screen.getByText('b-10,other-10')).toBeTruthy();
+    expect(screen.getByText('A:other,B:shared / A:other,B:shared')).toBeTruthy();
+    act(() => store.revertScheduleRunRead('A', 'a'));
+    expect(screen.getByText('A:shared,A:other,B:shared / A:shared,A:other,B:shared')).toBeTruthy();
+    expect(renders).toHaveBeenCalledTimes(initial);
+    const refreshed = store.beginDeviceScheduleIndexRead('A');
+    act(() => { refreshed.commit(new Map([['other', schedule('other')], ['shared', schedule('a')]])); });
+    refreshed.release();
+    expect(screen.getByText('other-10,b-10')).toBeTruthy();
+    expect(scan).not.toHaveBeenCalled();
+  } finally {
+    scan.mockRestore();
+  }
+  act(() => store.removeDevice('B'));
+  expect(screen.getByText('other-10,a-10')).toBeTruthy();
 });
 
 it('keeps useRemoteSessionScheduleInfo snapshot referentially stable after optimistic schedule run reads', () => {

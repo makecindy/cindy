@@ -619,3 +619,20 @@ it.each([true, false])('projects local image input %s onto existing models witho
   expect(result.modalities?.input).toContain('audio');
   expect(result.modalities?.output).toEqual(['text']);
 });
+
+it('syncs stale supportsImageInput and supportsAudioInput when a local override replaces modalities', () => {
+  const model = buildUserProvider({ id: 'relay', name: 'Relay', runtimes: { pi: {
+    baseUrl: 'https://relay.example/v1', models: [{ id: 'mm', name: 'MM' }],
+  } } }).models.pi![0];
+  const overrides = sanitizeModelCatalogOverrides({ version: 1, patches: {
+    'relay:mm': { base: { modalities: { input: ['text'], output: ['text'] } } },
+  } }).overrides;
+  const result = applyExistingModelLocalPatch('relay', 'pi', {
+    ...model,
+    supportsImageInput: true,
+    supportsAudioInput: true,
+    modalities: { input: ['text', 'image', 'audio'], output: ['text'] },
+  }, overrides);
+  expect(result.supportsImageInput).toBe(false);
+  expect(result.supportsAudioInput).toBe(false);
+});

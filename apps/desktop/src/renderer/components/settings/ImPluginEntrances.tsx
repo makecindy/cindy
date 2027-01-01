@@ -19,6 +19,14 @@ export function useImEntrancePlugins(): InstalledGhost[] {
   return useMemo(() => ghosts.filter(isImEntrancePlugin), [ghosts]);
 }
 
+export function imEntrancePluginName(plugin: InstalledGhost): string {
+  return plugin.manifest.imEntranceMetadata?.name ?? plugin.manifest.name;
+}
+
+export function imEntrancePluginSettingsRoute(pluginId: string): string {
+  return `/plugins?ghost=${encodeURIComponent(pluginId)}`;
+}
+
 export function ImPluginEntrancesCard({ plugins }: { plugins: InstalledGhost[] }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -32,14 +40,14 @@ export function ImPluginEntrancesCard({ plugins }: { plugins: InstalledGhost[] }
             media
             wrap
             lead={<GhostPluginIcon iconId={plugin.manifest.id} iconName={plugin.manifest.name} iconDataUrl={plugin.iconDataUrl} size="sm" />}
-            title={plugin.manifest.name}
+            title={imEntrancePluginName(plugin)}
             hint={t('settings.imBot.plugins.rowHint')}
             trailing={
               <Button
                 data-settings-search-action="Open this IM plugin's own page for sign-in, linking and per-chat settings"
                 variant="secondary"
                 size="sm"
-                onClick={() => navigate(`/plugins?ghost=${encodeURIComponent(storagePart)}`)}
+                onClick={() => navigate(imEntrancePluginSettingsRoute(storagePart))}
               >
                 {t('settings.imBot.plugins.open')}
               </Button>

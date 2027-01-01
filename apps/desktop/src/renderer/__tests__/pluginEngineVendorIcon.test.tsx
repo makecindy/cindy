@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -27,14 +27,18 @@ import { resetProviderShareStoreForTests } from '@/features/provider-share/provi
 import {
   DEVICE_PLUGIN_ENGINES_REREAD_MS,
   evictRemotePluginEngines,
+  hasRemotePluginEngineInterest,
   markRemotePluginEnginesStale,
+  notifyRemotePluginEnginesChanged,
   prefetchRemotePluginEngines,
+  revalidateRemotePluginEngines,
   resetPluginEnginesStoreForTests,
+  useDevicesPluginEngines,
   usePluginEngineIdentity,
   usePluginEngines,
 } from '@/hooks/usePluginEngines';
 import type { Session } from '@/lib/ccAgent.types';
-import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../shared/controlledModelCatalog';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL, modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../shared/pluginEngines';
 
 afterEach(() => {
@@ -169,6 +173,44 @@ function acpSession(overrides: Partial<Session>): Session {
 }
 
 describe('remote plugin engine icons in sidebar SessionStatusIcon', () => {
+  it('limits a refused share to its task host and ignores a late refusal after an account change', async () => {
+    const before = getDataOwnerGeneration();
+    const engine = remoteEngine('dsh:dsh', 'Shared');
+    const share = 'share:team';
+    const first = modelCatalogKey(share, 'host-a')!;
+    const second = modelCatalogKey(share, 'host-b')!;
+    const peer = modelCatalogKey('device-c', 'host-a')!;
+    const invoke = vi.fn().mockResolvedValue([engine]);
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    const denial = new Error('[REMOTE_AGENT_SHARE_REMOVED] removed');
+    setDataOwnerGeneration('first');
+    try {
+      const { result, rerender } = renderHook(() => useDevicesPluginEngines([first, second, peer, share]));
+      await act(async () => { result.current.read(); });
+      invoke.mockRejectedValue(denial);
+      await act(async () => { await revalidateRemotePluginEngines(first); });
+      expect(result.current.catalogues.get(first)).toEqual([]);
+      expect(result.current.catalogues.get(second)).toEqual([engine]);
+      await act(async () => { await revalidateRemotePluginEngines(peer); });
+      await act(async () => { await revalidateRemotePluginEngines(share); });
+      expect(result.current.catalogues.get(peer)).toEqual([engine]);
+      expect(result.current.catalogues.get(share)).toEqual([engine]);
+      let rejectRead!: (error: Error) => void;
+      invoke.mockReturnValueOnce(new Promise((_, reject) => { rejectRead = reject; }));
+      const pending = revalidateRemotePluginEngines(second);
+      await waitFor(() => expect(invoke).toHaveBeenLastCalledWith('host-b', CONTROLLED_MODEL_CATALOG_CHANNEL, expect.anything()));
+      setDataOwnerGeneration('second');
+      rerender();
+      invoke.mockResolvedValue([engine]);
+      await act(async () => { await revalidateRemotePluginEngines(second); });
+      await act(async () => { rejectRead(denial); expect(await pending).toEqual({ kind: 'superseded' }); });
+      expect(result.current.catalogues.get(second)).toEqual([engine]);
+      expect(result.current.catalogues.get(first)).toBeNull();
+    } finally {
+      setDataOwnerGeneration(before.dataOwnerId, before.generation);
+    }
+  });
+
   it('shares one remote catalogue read across multiple sidebar rows and switches from puzzle to plugin icon', async () => {
     const before = getDataOwnerGeneration();
     const icon = 'data:image/png;base64,remote-whale';
@@ -203,6 +245,29 @@ describe('remote plugin engine icons in sidebar SessionStatusIcon', () => {
       });
       expect(invoke.mock.calls).toEqual([['device-a', PLUGIN_ENGINES_INVOKE.LIST, []]]);
       expect(view.getAllByTitle('DeepSeek Harness')).toHaveLength(2);
+    } finally {
+      setDataOwnerGeneration(before.dataOwnerId, before.generation);
+    }
+  });
+
+  it('uses the loaded plugin catalogue for task rows without demanding remote refreshes', async () => {
+    const before = getDataOwnerGeneration();
+    const deviceId = 'share:task-list';
+    const invoke = vi.fn(async () => [remoteEngine('dsh-plugin:dsh', 'DeepSeek Harness')]);
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    setDataOwnerGeneration('acct-1');
+    function TaskEngine() {
+      const { catalogues } = useDevicesPluginEngines([deviceId], 'observe');
+      return <span>{catalogues.get(deviceId)?.[0]?.name ?? 'Unknown engine'}</span>;
+    }
+    try {
+      const view = render(<TaskEngine />);
+      expect(view.getByText('Unknown engine')).toBeTruthy();
+      await act(() => prefetchRemotePluginEngines(deviceId));
+      expect(view.getByText('DeepSeek Harness')).toBeTruthy();
+      expect(hasRemotePluginEngineInterest(deviceId)).toBe(false);
+      act(() => notifyRemotePluginEnginesChanged(deviceId));
+      expect(invoke).toHaveBeenCalledTimes(1);
     } finally {
       setDataOwnerGeneration(before.dataOwnerId, before.generation);
     }

@@ -43,6 +43,7 @@ import {
   resetOutboundProxyResolverStateForTest,
   resolveDesktopOutboundProxy,
 } from '../outbound-proxy-resolver.js';
+import { createOutboundProxyResolver } from '../outboundProxyResolverCore.js';
 
 const snapshotFor = (origin: string) => getOutboundPathSnapshotFor([origin]);
 
@@ -177,6 +178,45 @@ describe('resolveDesktopOutboundProxy', () => {
     expect(electronState.resolveProxy).toHaveBeenCalledTimes(2);
   });
 
+  it('coalesces concurrent system proxy lookups for the same upstream URL', async () => {
+    let resolvePending!: (value: string) => void;
+    electronState.resolveProxy.mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolvePending = resolve; }),
+    );
+
+    const calls = Promise.all([
+      resolveDesktopOutboundProxy('https://chatgpt.com:443'),
+      resolveDesktopOutboundProxy('https://chatgpt.com:443'),
+      resolveDesktopOutboundProxy('https://chatgpt.com:443'),
+    ]);
+    await vi.waitFor(() => expect(electronState.resolveProxy).toHaveBeenCalledTimes(1));
+
+    resolvePending('PROXY 127.0.0.1:7890');
+    await expect(calls).resolves.toEqual([
+      'http://127.0.0.1:7890',
+      'http://127.0.0.1:7890',
+      'http://127.0.0.1:7890',
+    ]);
+    expect(electronState.resolveProxy).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not populate stale cache after reset while a lookup is in flight', async () => {
+    let resolveStale!: (value: string) => void;
+    electronState.resolveProxy
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { resolveStale = resolve; }))
+      .mockResolvedValueOnce('DIRECT');
+
+    const staleCall = resolveDesktopOutboundProxy('https://chatgpt.com:443');
+    await vi.waitFor(() => expect(electronState.resolveProxy).toHaveBeenCalledTimes(1));
+
+    resetOutboundProxyResolverStateForTest();
+    resolveStale('PROXY 127.0.0.1:7890');
+    await expect(staleCall).resolves.toBe('http://127.0.0.1:7890');
+
+    await expect(resolveDesktopOutboundProxy('https://chatgpt.com:443')).resolves.toBe(null);
+    expect(electronState.resolveProxy).toHaveBeenCalledTimes(2);
+  });
+
   it('fails open to direct when system resolution throws or app is not ready', async () => {
     electronState.resolveProxy.mockRejectedValue(new Error('boom'));
     await expect(resolveDesktopOutboundProxy('https://chatgpt.com:443')).resolves.toBe(null);
@@ -186,6 +226,27 @@ describe('resolveDesktopOutboundProxy', () => {
     electronState.resolveProxy.mockReset();
     await expect(resolveDesktopOutboundProxy('https://chatgpt.com:443')).resolves.toBe(null);
     expect(electronState.resolveProxy).not.toHaveBeenCalled();
+  });
+});
+
+describe('CLI route reporting', () => {
+  it.each([
+    ['failed PAC', async (): Promise<string> => { throw new Error('synthetic detail'); }, 'unknown'],
+    ['empty PAC', async (): Promise<string> => '', 'unsupported'],
+    ['unsupported PAC', async (): Promise<string> => 'HTTPS proxy.example.test:443', 'unsupported'],
+  ] as const)('does not report a direct connection for a rejected %s', async (_label, resolveProxy, kind) => {
+    const resolver = createOutboundProxyResolver({
+      isAppReady: () => true,
+      getProxySession: () => ({ resolveProxy }),
+      systemProxyFailureDetail: () => undefined,
+    });
+    const url = 'https://cli.example.test/';
+    await expect(resolver.resolveDesktopOutboundProxy.resolveCliProxyRoute(url)).rejects.toThrow('route resolution failed');
+    expect(resolver.getOutboundPathSnapshotFor([url])?.kind).toBe(kind);
+    const messages = JSON.stringify([...loggerState.info.mock.calls, ...loggerState.warn.mock.calls]);
+    expect(messages).not.toContain('using direct connection');
+    expect(messages).not.toContain('"proxy":"direct"');
+    expect(messages).not.toContain('synthetic detail');
   });
 });
 

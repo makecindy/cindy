@@ -1,6 +1,7 @@
 import { useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
 
 import {
@@ -12,7 +13,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import type { Session } from '@/lib/ccAgent.types';
 import type * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
-import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
+import { archivesWithoutWorktreeNotice, resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import { readBindingActionState } from '../lib/sessionBindingAction';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
@@ -59,6 +60,11 @@ export function usePartnerInboxTaskAction() {
           }
           if (isRemoteSessionWriteBlocked(session)) {
             toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+            return;
+          }
+          if (isHandledCompletedTask(session)) {
+            if (await markCompletedTaskHandled(session.id, session, true)) return 'handled' as const;
+            toast.error(t('ccAgent.sidebar.unarchiveFailed'));
             return;
           }
           await unarchiveSession(session.id, statusWriteTarget);
@@ -123,9 +129,9 @@ export function usePartnerInboxTaskAction() {
               session.deviceLinkDeviceId,
             );
             if (!isCurrent()) return false;
-            const confirmed = preflight === 'clean'
+            const confirmed = archivesWithoutWorktreeNotice(preflight)
               ? true
-              : await confirmTaskArchive(preflight, []);
+              : await confirmTaskArchive(preflight, [], { session });
             if (!confirmed || !isCurrent()) return false;
             if (archiveBlockedByRunning(session.id, session.deviceLinkDeviceId)) return false;
             return confirmed;

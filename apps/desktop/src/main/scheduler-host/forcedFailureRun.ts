@@ -1,4 +1,5 @@
 import type { Logger, Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import { imText } from '../im/shared/imText.js';
 
 export function buildForcedFailureRun(input: {
   scheduleId: string;
@@ -6,9 +7,19 @@ export function buildForcedFailureRun(input: {
   errorMsg: string;
   run: ScheduleRun | undefined;
   now: number;
+  autoPaused?: boolean;
 }): ScheduleRun {
   const { scheduleId, runId, errorMsg, run, now } = input;
-  if (run !== undefined && run.status !== 'running') return run;
+  if (run !== undefined && run.status !== 'running') {
+    if (!input.autoPaused) return run;
+    return {
+      ...run,
+      id: `${run.id}:auto-paused`,
+      completionNotificationRequested: true,
+      errorMsg,
+      resultText: [run.resultText?.trim(), errorMsg].filter(Boolean).join('\n\n'),
+    };
+  }
   return {
     ...(run ?? { id: runId, scheduleId, firedAt: now }),
     status: 'failed',
@@ -59,16 +70,26 @@ export async function deliverForcedFailureNotification(input: {
   errorMsg: string;
   run: ScheduleRun | undefined;
   now: number;
+  autoPaused?: boolean;
+  permissionBlocks?: { count: number; tools: string[] };
   notifier: Notifier;
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
   logger?: Logger;
 }): Promise<ScheduleRun> {
+  const blocks = input.permissionBlocks;
+  const errorMsg = input.autoPaused && blocks
+    ? imText('scheduler.permissionAutoPaused', {
+        runs: blocks.count,
+        tools: blocks.tools.length ? ` (${blocks.tools.join(', ')})` : '',
+      })
+    : input.errorMsg;
   const forcedRun = buildForcedFailureRun({
     scheduleId: input.schedule.id,
     runId: input.runId,
-    errorMsg: input.errorMsg,
+    errorMsg,
     run: input.run,
     now: input.now,
+    ...(input.autoPaused ? { autoPaused: true } : {}),
   });
   return deliverScheduleRunNotification({
     schedule: input.schedule,

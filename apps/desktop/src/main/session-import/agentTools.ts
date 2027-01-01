@@ -37,7 +37,7 @@ export const sessionImportCallbacks: SessionImportCallbacks = {
         updatedAt: c.updatedAt,
         archived: c.archived,
         sizeBytes: c.sizeBytes,
-        missingDir: c.missingDir,
+        missingDir: c.missingDir === true,
         hidden: c.hidden,
         unsupportedVersion: c.unsupportedVersion,
       })),

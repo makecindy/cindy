@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { afterEach, expect, it, vi } from 'vitest';
+import { bindDelegatedMigrationAttachmentAuth, shouldResetMigrationAttachment } from '../delegatedHostAuth.js';
 import { createHostClient } from '../host-delegation.js';
 import { createHostRosterSync } from '../host-roster-sync.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
@@ -136,6 +137,8 @@ it('reconnects the real event callback to the new instance and replays after app
     ? Promise.resolve(auth) : f.client.request(route, body)) };
   const applyAuth = vi.fn(() => f.move('one', 0));
   const attachRoster = vi.fn<(stamp: typeof auth) => void>();
+  const invalidateIpcProxy = vi.fn();
+  const resetHostAppearanceProjection = vi.fn();
   const replayPinnedMode = vi.fn(async () => {});
   const replayTerminal = vi.fn(async () => {});
   const rosterSync = {
@@ -146,13 +149,19 @@ it('reconnects the real event callback to the new instance and replays after app
   };
   const callback = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
     confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
-    ipcProxy: { invalidate() {} }, delegation: { instanceId: 'original' }, hostClient: f.client,
+    bindDelegatedMigrationAttachmentAuth, connectedInstance: 'original', migrationAttachment: new AbortController(),
+    shouldResetMigrationAttachment, resetHostAppearanceProjection,
+    ipcProxy: { invalidate: invalidateIpcProxy }, delegation: { instanceId: 'original' }, hostClient: f.client,
     createHostClient: () => replacement, rosterSync, projectWindowOwnerStamp: f.ports.owner,
     matchesHostIpcOwnerStamp: () => false, applyHostAuthStateImpl: applyAuth,
     pinnedCardMode: { replay: replayPinnedMode }, hostTerminalLifecycle: { replay: replayTerminal },
   });
   await callback(new AbortController().signal, 'replacement');
   await nextTurn();
+  expect(resetHostAppearanceProjection).toHaveBeenCalledOnce();
+  expect(resetHostAppearanceProjection).toHaveBeenCalledBefore(invalidateIpcProxy);
+  expect(resetHostAppearanceProjection).toHaveBeenCalledBefore(applyAuth);
+  expect(resetHostAppearanceProjection).toHaveBeenCalledBefore(attachRoster);
   expect(attachRoster).toHaveBeenCalledWith(auth);
   expect(applyAuth).toHaveBeenCalledBefore(attachRoster);
   expect(attachRoster).toHaveBeenCalledBefore(replayPinnedMode);
@@ -161,6 +170,32 @@ it('reconnects the real event callback to the new instance and replays after app
     ownerId: 'one', ownerGeneration: 0, reason: 'reattach', instanceIds: ['first'],
   }, expect.anything());
   expect(f.marker()).toBeNull();
+});
+
+it('keeps the appearance projection when reconnecting to the same Host instance', async () => {
+  const f = fixture();
+  const auth = { dataOwnerId: 'one', ownerGeneration: 4 };
+  const client = { request: vi.fn((route: string, body?: unknown) => route === '/api/auth/state'
+    ? Promise.resolve(auth) : f.client.request(route, body)) };
+  const resetHostAppearanceProjection = vi.fn();
+  const invalidateIpcProxy = vi.fn();
+  const applyAuth = vi.fn();
+  const attachRoster = vi.fn();
+  const callback = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
+    confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
+    bindDelegatedMigrationAttachmentAuth, connectedInstance: 'original', migrationAttachment: new AbortController(),
+    shouldResetMigrationAttachment, resetHostAppearanceProjection,
+    ipcProxy: { invalidate: invalidateIpcProxy }, delegation: { instanceId: 'original' }, hostClient: client,
+    createHostClient: () => client, rosterSync: { beginAttach: () => attachRoster },
+    projectWindowOwnerStamp: f.ports.owner, matchesHostIpcOwnerStamp: () => true,
+    applyHostAuthStateImpl: applyAuth, ghostsSync: null, ghostMirrors: null,
+    pinnedCardMode: { replay: vi.fn(async () => {}) }, hostTerminalLifecycle: { replay: vi.fn(async () => {}) },
+  });
+  await callback(new AbortController().signal, 'original');
+  expect(resetHostAppearanceProjection).not.toHaveBeenCalled();
+  expect(invalidateIpcProxy).toHaveBeenCalledOnce();
+  expect(applyAuth).toHaveBeenCalledOnce();
+  expect(attachRoster).toHaveBeenCalledWith(auth);
 });
 
 it.each(['during', 'after'])('replays a saved change when the capability is confirmed %s a failed probe', async when => {
@@ -249,8 +284,11 @@ it.each(['discovered', 'pinned', 'replaced'])('delivers a late capability reply 
     const sync = createHostRosterSync({ ...f.ports, client });
     const startup = sync.readStartupCapabilities();
     await opened.promise;
+    const resetHostAppearanceProjection = vi.fn();
     const beforeEvents = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
       confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
+      bindDelegatedMigrationAttachmentAuth, connectedInstance: delegation.instanceId,
+      migrationAttachment: new AbortController(), shouldResetMigrationAttachment, resetHostAppearanceProjection,
       ipcProxy: { invalidate() {} }, delegation, hostClient: client, createHostClient: () => eventClient,
       rosterSync: sync, projectWindowOwnerStamp: f.ports.owner, matchesHostIpcOwnerStamp: () => true,
       applyHostAuthStateImpl: () => {}, ghostsSync: null, ghostMirrors: null, hostTerminalLifecycle: { replay() {} },
@@ -259,6 +297,7 @@ it.each(['discovered', 'pinned', 'replaced'])('delivers a late capability reply 
     const attach = beforeEvents(new AbortController().signal, 'active-host');
     sync.changed('install', ['example'], owner.dataOwnerId);
     await attach;
+    expect(resetHostAppearanceProjection).not.toHaveBeenCalled();
     const probe = request.mock.calls.findLastIndex(([route]) => route === '/control/attachment');
     expect(probe).toBeGreaterThanOrEqual(0);
     await expect(request.mock.results[probe]!.value).rejects.toThrow('503');

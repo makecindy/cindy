@@ -5,7 +5,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, websiteUrl?: string, cloudInstanceApiBaseUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, slackHookWsUrl?: string, xHookWsUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string, wecomHookWsUrl?: string, dingtalkHookWsUrl?: string, taptapHookWsUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
@@ -19,7 +19,7 @@ function parseAuthEndpoints(text, file) {
   if (typeof base !== 'string' || !/^https:\/\//.test(base)) {
     throw new Error(`endpoint manifest has no usable authApiBaseUrl: ${file}`);
   }
-  const callback = manifest.authDesktopCallbackUrl;
+  const websiteUrl = trustedServiceUrl(manifest.websiteUrl);
   const readHookUrl = value => {
     if (typeof value !== 'string' || !value) return undefined;
     try {
@@ -30,14 +30,27 @@ function parseAuthEndpoints(text, file) {
     } catch { }
     return undefined;
   };
+  const slackHookWsUrl = readHookUrl(manifest.slackHookWsUrl);
+  const xHookWsUrl = readHookUrl(manifest.xHookWsUrl);
   const telegramHookWsUrl = readHookUrl(manifest.telegramHookWsUrl);
   const feishuHookWsUrl = readHookUrl(manifest.feishuHookWsUrl);
   const discordHookWsUrl = readHookUrl(manifest.discordHookWsUrl);
+  const wecomHookWsUrl = readHookUrl(manifest.wecomHookWsUrl);
+  const dingtalkHookWsUrl = readHookUrl(manifest.dingtalkHookWsUrl);
+  const taptapHookWsUrl = readHookUrl(manifest.taptapHookWsUrl);
   return {
     authApiBaseUrl: base,
+    ...(websiteUrl ? { websiteUrl } : {}),
+    ...(typeof manifest.cloudInstanceApiBaseUrl === 'string' && manifest.cloudInstanceApiBaseUrl
+      ? { cloudInstanceApiBaseUrl: manifest.cloudInstanceApiBaseUrl } : {}),
+    ...(slackHookWsUrl ? { slackHookWsUrl } : {}),
+    ...(xHookWsUrl ? { xHookWsUrl } : {}),
     ...(telegramHookWsUrl ? { telegramHookWsUrl } : {}),
     ...(feishuHookWsUrl ? { feishuHookWsUrl } : {}),
     ...(discordHookWsUrl ? { discordHookWsUrl } : {}),
+    ...(wecomHookWsUrl ? { wecomHookWsUrl } : {}),
+    ...(dingtalkHookWsUrl ? { dingtalkHookWsUrl } : {}),
+    ...(taptapHookWsUrl ? { taptapHookWsUrl } : {}),
     ...(typeof manifest.cindySkillHubApiBaseUrl === 'string' && /^https:\/\//.test(manifest.cindySkillHubApiBaseUrl)
       ? { cindySkillHubApiBaseUrl: manifest.cindySkillHubApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.pluginApiBaseUrl === 'string' && /^https:\/\//.test(manifest.pluginApiBaseUrl)
@@ -60,7 +73,6 @@ function parseAuthEndpoints(text, file) {
       ? { shareBaseUrl: manifest.shareBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.agentNetApiBaseUrl === 'string' && /^https:\/\//.test(manifest.agentNetApiBaseUrl)
       ? { agentNetApiBaseUrl: manifest.agentNetApiBaseUrl.replace(/\/+$/, '') } : {}),
-    ...(typeof callback === 'string' && callback ? { authDesktopCallbackUrl: callback } : {}),
   };
 }
 
@@ -83,4 +95,14 @@ export function createModelMarketEndpointReader(region, configDir) {
       } finally { fs.closeSync(fd); }
     } catch { return ''; }
   };
+}
+
+export function trustedServiceUrl(value) {
+  if (typeof value !== 'string' || !value.startsWith('https://')) return undefined;
+  try {
+    const url = new URL(value);
+    if (!url.username && !url.password && !url.search && !url.hash)
+      return url.href.replace(/\/+$/, '');
+  } catch {}
+  return undefined;
 }

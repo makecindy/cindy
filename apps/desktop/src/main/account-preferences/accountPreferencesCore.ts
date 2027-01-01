@@ -22,11 +22,31 @@ export interface AccountPreferenceRow {
 export interface AccountPreferences {
   read(key: string, assertCurrent?: () => void): Promise<AccountPreferenceRow>;
   write(key: string, value: unknown, expectedRevision: number, assertCurrent?: () => void): Promise<number>;
-  update(key: string, update: (value: unknown) => unknown): Promise<void>;
+  update(key: string, update: (value: unknown) => unknown, assertCurrent?: () => void): Promise<void>;
 }
 
 export function isAccountPreferenceConflict(error: unknown): boolean {
   return error instanceof AccountPreferenceError && error.code === 'REVISION_CONFLICT';
+}
+
+export function invalidAccountPreferenceResponse(): AccountPreferenceError {
+  return new AccountPreferenceError('INVALID_RESPONSE');
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPreferenceRow(row: unknown): row is AccountPreferenceRow & { key: string } {
+  return isRecord(row) && typeof row.key === 'string' && row.key.length > 0 && row.value !== undefined
+    && Number.isSafeInteger(row.revision) && (row.revision as number) >= 0;
+}
+
+function selectPreferenceRow(response: unknown, key: string): AccountPreferenceRow {
+  const rows = isRecord(response) && Object.keys(response).length === 0 ? [] : response;
+  if (!Array.isArray(rows) || !rows.every(isPreferenceRow)) throw invalidAccountPreferenceResponse();
+  const row = rows.find((item) => item.key === key);
+  return row ? { value: row.value, revision: row.revision } : { value: null, revision: 0 };
 }
 
 export function createAccountPreferences(ports: {
@@ -34,11 +54,8 @@ export function createAccountPreferences(ports: {
   operationPrefix: string;
 }): AccountPreferences {
   async function read(key: string, assertCurrent?: () => void): Promise<AccountPreferenceRow> {
-    const rows = await ports.request(`/preferences?key=${encodeURIComponent(key)}`, { method: 'GET', assertCurrent });
-    const row = Array.isArray(rows)
-      ? (rows as Array<{ key?: unknown; value?: unknown; revision?: unknown } | null>).find((item) => item?.key === key)
-      : undefined;
-    return { value: row?.value ?? null, revision: typeof row?.revision === 'number' ? row.revision : 0 };
+    const response = await ports.request(`/preferences?key=${encodeURIComponent(key)}`, { method: 'GET', assertCurrent });
+    return selectPreferenceRow(response, key);
   }
 
   async function write(key: string, value: unknown, expectedRevision: number, assertCurrent?: () => void): Promise<number> {
@@ -51,13 +68,14 @@ export function createAccountPreferences(ports: {
     return typeof revision === 'number' ? revision : expectedRevision + 1;
   }
 
-  async function update(key: string, change: (value: unknown) => unknown): Promise<void> {
+  async function update(key: string, change: (value: unknown) => unknown, assertCurrent?: () => void): Promise<void> {
     for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
-      const { value, revision } = await read(key);
+      const { value, revision } = await read(key, assertCurrent);
+      assertCurrent?.();
       const next = change(value);
       if (next === undefined) return;
       try {
-        await write(key, next, revision);
+        await write(key, next, revision, assertCurrent);
         return;
       } catch (error) {
         if (isAccountPreferenceConflict(error)) continue;

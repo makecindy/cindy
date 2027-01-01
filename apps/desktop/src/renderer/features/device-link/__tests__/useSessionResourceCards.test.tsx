@@ -336,3 +336,18 @@ it.each(['accept', 'cancel', 'changed', 'disconnect', 'account', 'unmount'])(
     );
   },
 );
+
+it('does not re-fetch manifest or cards when running toggles', async () => {
+  const view = mount({ ...options, running: false });
+  await tick();
+  const manifestsBefore = invoke.mock.calls.filter((call) => call[1] === MANIFEST).length;
+  const getsBefore = invoke.mock.calls.filter((call) => call[1] === GET).length;
+
+  view.rerender({ ...options, running: true });
+  await tick();
+  view.rerender({ ...options, running: false });
+  await tick();
+
+  expect(invoke.mock.calls.filter((call) => call[1] === MANIFEST)).toHaveLength(manifestsBefore);
+  expect(invoke.mock.calls.filter((call) => call[1] === GET)).toHaveLength(getsBefore);
+});

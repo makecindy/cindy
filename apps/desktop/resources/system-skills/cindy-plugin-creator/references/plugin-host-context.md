@@ -41,7 +41,8 @@ if (!organizationId) {
   选择入口**（例如向自己的服务查询“这个组织是否提供了共享应用”）。服务端不得凭它授予权限、
   返回组织私有数据或代替登录；真正的准入必须由后续的用户授权把关（例如第三方 OAuth 登录）。
 - 需要服务端可验签的组织成员身份时，使用组织范围插件的 `source: "oidc-token"`
-  （见 plugin-network.md），不要在公开插件里用本字段冒充。
+  （见 plugin-network.md），不要在公开插件里用本字段冒充。公共插件的 `oidc-token`
+  只给出插件专属的固定 ID，不含组织信息，同样不能用来证明组织归属。
 - 只发给 manifest `network.hosts` 已声明、且确实需要它的自有服务；不要写入日志、卡片或发给
   无关的第三方。
 - 同一份插件安装始终属于同一个登录身份，切换身份后宿主会换成另一套插件数据，所以运行中
@@ -133,6 +134,7 @@ const caps = typeof cindy.host?.capabilities === 'function'
 //     'card.liveSlots': true,
 //     'card.taskArchive': true,
 //     'card.copyLink': true,
+//     'card.taskPr': true,
 //   },
 //   hostTools: [{ group: 'scheduler', server: 'cindy_scheduler', available: true, tools: [...] }],
 // }
@@ -140,4 +142,10 @@ const caps = typeof cindy.host?.capabilities === 'function'
 
 - **免声明、零用户数据**：不要求声明 `agent.hostTools: ["discovery"]`；`hostTools` 仅列出**本插件 manifest 已声明**的分组，不暴露用户是否启用了其他未声明的宿主服务。
 - **按特性分别判断**：无头 Node Host 即使接入了调度器，`features['scheduler.prTrigger']` 仍为 `false`；不要根据调度服务可用或其他调度特性为 `true` 推断它支持 PR/MR 事件触发。
+- **桌面任务列表评审链接**：`features['card.taskPr'] === true` 表示执行宿主是支持
+  [卡片评审声明](plugin-chat-cards.md)的 Desktop 且本插件声明了 `card.externalLinks: true`。
+  声明 `sessionContext: true` 后，可用 `msg.args.session_context` 中的 `session_id` 非空、
+  `task_kind === 'chat'`、无 `device_id`、`hidden === false` 和 `archived === false` 限定本机普通任务。
+  能力标记不反映用户在不同列表里选择的 PR 显示开关，也不保证当前卡片已显示。
+  旧宿主、查询失败、上下文不全或必须确保编号可见时，在标题中保留编号。
 - **旧宿主兼容**：旧宿主没有 `cindy.host.capabilities` 或不识别 `{ type: 'host-request', kind: 'capabilities' }` 时返回错误／缺失；插件应先检查 `typeof cindy.host?.capabilities === 'function'` 并在失败时走既有兼容降级。

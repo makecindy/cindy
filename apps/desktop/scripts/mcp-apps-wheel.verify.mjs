@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { _electron } from 'playwright-core';
 import { build } from 'esbuild';
 import { buildPage, root, desktop } from './ui-page/build.mjs';
-import { pageResponse } from './ui-page/run.mjs';
+import { origin, pageResponse } from './ui-page/run.mjs';
 
 const ref = process.argv.includes('--compare')
   ? process.argv[process.argv.indexOf('--compare') + 1]
@@ -80,7 +80,7 @@ const bundle = await buildPage(
   overlay,
 );
 const server = http.createServer((req, res) => {
-  const result = pageResponse('http://cindy-ui.test' + req.url, bundle, {
+  const result = pageResponse(origin + req.url, bundle, {
     case: 'default',
     theme: 'light',
     locale: 'zh-CN',

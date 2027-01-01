@@ -13,7 +13,10 @@ import { extractIpcError } from '@/utils/ipcError';
 import { turnChangeReadApiFor } from '@/lib/gitReviewTransport';
 import { buildCappedDiffData } from '../../../../../shared/gitReviewCapped';
 import type { ReviewSourceDescriptor } from '../../../../../shared/reviewSource';
-import type { TurnChangeSetDetail } from '../../../../../shared/turnChangeSet';
+import type {
+  TurnChangeIncompleteReason,
+  TurnChangeSetDetail,
+} from '../../../../../shared/turnChangeSet';
 import { useLastTurnFilter } from './useLastTurnFilter';
 import {
   useReviewBranchDiff,
@@ -32,6 +35,8 @@ export interface ReviewSourceData {
   error: string | null;
   refresh: () => void;
   isPartial: boolean;
+  partialReasons: TurnChangeIncompleteReason[];
+  lastTurnOutsideWorkspace: boolean;
   rawDiffCount: number;
   lastTurnCount: number;
   reviewData: ReviewData | null;
@@ -103,9 +108,10 @@ export function useReviewSource(
     remoteHostId: string | null;
     workdir?: string | null;
     enabled?: boolean;
+    repoPath?: string | null;
   },
 ): ReviewSourceData {
-  const { hideWhitespace, deviceLinkDeviceId, remoteHostId, workdir = null, enabled = true } = opts;
+  const { hideWhitespace, deviceLinkDeviceId, remoteHostId, workdir = null, enabled = true, repoPath = null } = opts;
   const gitDeviceLinkDeviceId = deviceLinkDeviceId ?? null;
   const gitSessionId = descriptor.kind === 'turn-set' ? null : sessionId;
   const branchBaseRef = descriptor.kind === 'branch' ? descriptor.baseRef : null;
@@ -115,7 +121,8 @@ export function useReviewSource(
     hideWhitespace,
     gitDeviceLinkDeviceId,
     workdir,
-    ...(enabled ? ([] as const) : ([false] as const)),
+    enabled,
+    repoPath,
   );
   const commitState = useReviewCommitDiff(
     gitSessionId,
@@ -123,7 +130,8 @@ export function useReviewSource(
     hideWhitespace,
     gitDeviceLinkDeviceId,
     workdir,
-    ...(enabled ? ([] as const) : ([false] as const)),
+    enabled,
+    repoPath,
   );
   const branchState = useReviewBranchDiff(
     gitSessionId,
@@ -132,9 +140,17 @@ export function useReviewSource(
     descriptor.kind === 'branch' && enabled,
     gitDeviceLinkDeviceId,
     workdir,
+    repoPath,
   );
   const currentBranchData = getCurrentBranchDiffData(branchState.data, branchBaseRef);
-  const lastTurnPaths = useLastTurnFilter(gitSessionId, gitState.data?.scope.repoRoot ?? null);
+  const lastTurnFilter = useLastTurnFilter(
+    gitSessionId,
+    gitState.data?.scope.repoRoot ?? null,
+    remoteHostId,
+    enabled && deviceLinkDeviceId !== undefined,
+    gitDeviceLinkDeviceId,
+  );
+  const { paths: lastTurnPaths, refresh: refreshLastTurn } = lastTurnFilter;
   const rawUnstaged = gitState.data?.diffs.unstaged ?? [];
   const rawStaged = gitState.data?.diffs.staged ?? [];
   const worktreeCapped = gitState.data?.diffs.capped ?? null;
@@ -200,7 +216,8 @@ export function useReviewSource(
     lastTurnHydrationRequests,
     gitDeviceLinkDeviceId,
     workdir,
-    ...(enabled ? ([] as const) : ([false] as const)),
+    enabled,
+    repoPath,
   );
   const hydratedLastTurnDiffs = useMemo(
     () =>
@@ -233,7 +250,7 @@ export function useReviewSource(
     error: null,
   });
   useEffect(() => {
-    if (descriptor.kind !== 'turn-set' || !turnKey) return;
+    if (!enabled || descriptor.kind !== 'turn-set' || !turnKey) return;
     let cancelled = false;
     if (!sessionId || remoteHostId !== null || deviceLinkDeviceId === undefined) {
       setTurnState({
@@ -244,12 +261,16 @@ export function useReviewSource(
       });
       return;
     }
-    setTurnState((current) => ({
-      key: turnKey,
-      changeSets: current.key === turnKey ? current.changeSets : [],
-      loading: true,
-      error: null,
-    }));
+    setTurnState((current) => {
+      const sameKey = current.key === turnKey;
+      const keepExisting = sameKey && current.changeSets.length > 0;
+      return {
+        key: turnKey,
+        changeSets: sameKey ? current.changeSets : [],
+        loading: !keepExisting,
+        error: null,
+      };
+    });
     const reviewSessionId = turnTargetSessionId ?? sessionId;
     void turnChangeReadApiFor(deviceLinkDeviceId)
       .getTurnChangeSets(reviewSessionId, turnChangeSetIdsKey.split('\0'))
@@ -273,6 +294,7 @@ export function useReviewSource(
   }, [
     descriptor.kind,
     deviceLinkDeviceId,
+    enabled,
     remoteHostId,
     sessionId,
     turnChangeSetIdsKey,
@@ -292,15 +314,25 @@ export function useReviewSource(
     gitState.refresh();
     if (descriptor.kind === 'commit') commitState.refresh();
     if (descriptor.kind === 'branch') branchState.refresh();
-    if (descriptor.kind === 'last-turn') lastTurnHydratedState.refresh();
-  }, [branchState, commitState, descriptor.kind, gitState, lastTurnHydratedState]);
+    if (descriptor.kind === 'last-turn') {
+      lastTurnHydratedState.refresh();
+      if (lastTurnFilter.partial) refreshLastTurn();
+    }
+  }, [branchState, commitState, descriptor.kind, gitState, lastTurnHydratedState, lastTurnFilter.partial, refreshLastTurn]);
 
   if (descriptor.kind === 'turn-set') {
     const currentTurnState =
       turnState.key === turnKey
         ? turnState
-        : { key: turnKey, changeSets: [], loading: true, error: null };
+        : { key: turnKey, changeSets: [], loading: enabled, error: null };
     const rawDiffs = currentTurnState.changeSets.flatMap((changeSet) => changeSet.diffs);
+    const partialReasons = Array.from(
+      new Set(
+        currentTurnState.changeSets.flatMap((changeSet) =>
+          Array.isArray(changeSet.incompleteReasons) ? changeSet.incompleteReasons : [],
+        ),
+      ),
+    );
     return {
       diffs: filterWhitespaceHiddenDiffs(rawDiffs, hideWhitespace),
       turnFileRoots: turnState.key === turnKey ? turnFileRoots : undefined,
@@ -309,6 +341,8 @@ export function useReviewSource(
       error: currentTurnState.error,
       refresh: refreshTurn,
       isPartial: currentTurnState.changeSets.some((changeSet) => changeSet.state === 'partial'),
+      partialReasons,
+      lastTurnOutsideWorkspace: false,
       rawDiffCount: rawDiffs.length,
       lastTurnCount: 0,
       reviewData: null,
@@ -348,7 +382,7 @@ export function useReviewSource(
       : descriptor.kind === 'branch'
         ? branchState.loading
         : descriptor.kind === 'last-turn'
-          ? lastTurnHydratedState.loading
+          ? lastTurnFilter.loading || lastTurnHydratedState.loading
           : gitState.loading;
   const error =
     descriptor.kind === 'commit'
@@ -375,7 +409,13 @@ export function useReviewSource(
     loading,
     error,
     refresh: refreshGitSource,
-    isPartial: false,
+    isPartial: descriptor.kind === 'last-turn' && lastTurnFilter.partial,
+    partialReasons: [],
+    lastTurnOutsideWorkspace:
+      descriptor.kind === 'last-turn' &&
+      Boolean(lastTurnFilter.outsideWorkspace) &&
+      rawLastTurnDiffs.length === 0 &&
+      lastTurnCappedEntries.length === 0,
     rawDiffCount,
     lastTurnCount:
       lastTurnCapped?.stats.fileCount ??

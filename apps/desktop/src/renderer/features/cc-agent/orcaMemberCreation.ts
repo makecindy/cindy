@@ -5,9 +5,11 @@ import type { CollabDispatchOutcome } from '../../../main/maker-ipc/collabSendOu
 import type { IpcErrorCode } from '../../../shared/ipc-errors';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
-import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
+import { getSessionOnDevice, orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
 import * as sessionService from '@/lib/sessionService';
 import { extractIpcError } from '@/utils/ipcError';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { isRemoteFirstTeamLead } from './collabEntryPolicy';
 import { RemoteWorkerProjectCapabilityError } from './collaborationErrors';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
 import {
@@ -46,10 +48,11 @@ export type OrcaMemberCreationResult =
       dispatched: boolean | undefined;
       dispatchOutcome?: CollabDispatchOutcome;
       softLimitExceeded?: boolean;
+      uiAssignmentSnapshotBeforeMs?: number;
     }
   | OrcaMemberCreationFailure;
 
-type CreationStage = 'preflight' | 'local-write' | 'remote-write';
+type CreationStage = 'preflight' | 'local-write' | 'local-enable' | 'remote-write';
 
 class OrcaCreationCancelled extends Error {}
 
@@ -75,6 +78,8 @@ function failedCreation(
     error: { code, cause, ...(ipcCode && ipcCode !== code ? { ipcCode } : {}) },
   });
   switch (ipcCode) {
+    case 'ORCA_ENABLE_ROLLED_BACK':
+      return failure(stage === 'local-enable' ? 'not-created' : 'uncertain', 'OTHER');
     case 'DUPLICATE_LABEL':
     case 'WORKER_CREATION_IN_PROGRESS':
     case 'WORKER_LIMIT_HARD_EXCEEDED':
@@ -128,15 +133,18 @@ function creationReceipt(
     ok?: boolean;
     workerId?: string;
     workerSessionId?: string;
+    label?: string;
     dispatched?: boolean;
     dispatchOutcome?: CollabDispatchOutcome;
     softLimitExceeded?: boolean;
+    uiAssignmentSnapshotBeforeMs?: number;
   } | undefined;
   if (receipt?.ok === false || typeof receipt?.workerId !== 'string' || !receipt.workerId
       || typeof receipt.workerSessionId !== 'string' || !receipt.workerSessionId) {
     return failedCreation(new Error('Missing Orca member creation receipt'), leadSessionId, 'local-write');
   }
-  const normalizedLabel = normalizeOrcaWorkerLabel(label);
+  const reportedLabel = typeof receipt.label === 'string' ? normalizeOrcaWorkerLabel(receipt.label) : undefined;
+  const normalizedLabel = reportedLabel?.ok ? reportedLabel : normalizeOrcaWorkerLabel(label);
   return {
     status: 'created',
     leadSessionId,
@@ -146,6 +154,9 @@ function creationReceipt(
     dispatched: typeof receipt.dispatched === 'boolean' ? receipt.dispatched : undefined,
     ...(receipt.dispatchOutcome ? { dispatchOutcome: receipt.dispatchOutcome } : {}),
     ...(typeof receipt.softLimitExceeded === 'boolean' ? { softLimitExceeded: receipt.softLimitExceeded } : {}),
+    ...(receipt.dispatched === false && typeof receipt.uiAssignmentSnapshotBeforeMs === 'number'
+      && Number.isFinite(receipt.uiAssignmentSnapshotBeforeMs)
+      ? { uiAssignmentSnapshotBeforeMs: receipt.uiAssignmentSnapshotBeforeMs } : {}),
   };
 }
 
@@ -155,6 +166,11 @@ interface OrcaMemberInput {
   form: CreateWorkerForm;
   label: string;
   shouldProceed?: () => boolean;
+  remoteFirstTeam?: boolean;
+}
+
+interface OrcaAppendMemberInput extends OrcaMemberInput {
+  confirmTeamAfterRemotePreflight?: () => Promise<boolean>;
 }
 
 function workerProjectAndModelFields(form: CreateWorkerForm) {
@@ -163,6 +179,7 @@ function workerProjectAndModelFields(form: CreateWorkerForm) {
     ...(form.botId ? { botId: form.botId } : {}),
     model: form.model,
     ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
+    ...(form.modelGroup && form.routeTaskEffort !== undefined ? { routeTaskEffort: form.routeTaskEffort } : {}),
     fast: form.fast,
     providerId: form.providerId ?? undefined,
     workerPermissionMode: form.workerPermissionMode,
@@ -193,15 +210,26 @@ export function invokeCreateOrcaMember(
   });
 }
 
-export async function requestCreateOrcaMember(input: OrcaMemberInput): Promise<OrcaMemberCreationResult> {
+export async function requestCreateOrcaMember(
+  input: OrcaAppendMemberInput,
+  mode: 'single' | 'team' = 'team',
+): Promise<OrcaMemberCreationResult> {
   const { leadSessionId, form, label } = input;
-  const deviceId = input.deviceId ?? getSessionDeviceId(leadSessionId);
+  const deviceId = input.remoteFirstTeam ? input.deviceId : (input.deviceId ?? getSessionDeviceId(leadSessionId));
   let stage: CreationStage = 'preflight';
   try {
-    if (deviceId) await assertRemoteWorkerCreationSupported(deviceId, form);
+    if (input.remoteFirstTeam && (!deviceId || isSharedTaskPeer(deviceId) || window.electronAPI.hostClientMode)) {
+      throw new OrcaCreationCancelled('Remote Lead route unavailable');
+    }
+    if (deviceId && await assertRemoteWorkerCreationSupported(deviceId, form, input.remoteFirstTeam) && input.confirmTeamAfterRemotePreflight) {
+      assertCreationMayProceed(input.shouldProceed);
+      if (!await input.confirmTeamAfterRemotePreflight()) {
+        throw new OrcaCreationCancelled('Could not confirm the active Orca team before writing');
+      }
+    }
     assertCreationMayProceed(input.shouldProceed);
     stage = deviceId ? 'remote-write' : 'local-write';
-    return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, 'team'), leadSessionId, label);
+    return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, mode), leadSessionId, label);
   } catch (cause) {
     return failedCreation(cause, leadSessionId, stage);
   }
@@ -217,6 +245,8 @@ interface CompanionLaunch {
 
 interface OrcaEnableMemberInput extends OrcaMemberInput {
   companion?: CompanionLaunch;
+  deferredLeadInput?: string;
+  onRemoteDeferredAssignmentSupport?: (supported: boolean) => void;
 }
 
 function createCompanionLead(form: CreateWorkerForm, companion: CompanionLaunch) {
@@ -264,6 +294,9 @@ export function createOrcaEnableRequest() {
     const shouldProceed = beforeSingleRequest ? undefined : input.shouldProceed;
     let leadSessionId = companion ? null : sourceSessionId;
     let stage: CreationStage = 'preflight';
+    if (input.remoteFirstTeam && (!deviceId || companion || isSharedTaskPeer(deviceId) || window.electronAPI.hostClientMode)) {
+      return { status: 'not-created', leadSessionId, error: { code: 'CANCELLED', cause: new OrcaCreationCancelled('Remote Lead route unavailable') } };
+    }
     if (enabling) {
       return { status: 'not-created', leadSessionId, error: { code: 'BUSY', cause: new Error('Orca enable is in progress') } };
     }
@@ -277,6 +310,7 @@ export function createOrcaEnableRequest() {
         label,
         effort: form.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
         delegateTask: form.initialTask || undefined,
+        ...(input.deferredLeadInput !== undefined && form.initialTask.trim() ? { deferDelegateTask: true as const } : {}),
       };
       if (companion) {
         assertCreationMayProceed(shouldProceed);
@@ -291,21 +325,32 @@ export function createOrcaEnableRequest() {
       }
 
       if (deviceId && !companion) {
-        const remote = { deviceId, leadSessionId: targetLeadId, options, logTag: 'session enable collab' };
+        const remote = {
+          deviceId, leadSessionId: targetLeadId, options,
+          pendingLeadInput: input.deferredLeadInput,
+          logTag: 'session enable collab',
+        };
         if (beforeSingleRequest) {
           stage = 'remote-write';
           await enableRemoteCollabForSession(remote);
           return { status: 'single-complete', leadSessionId: targetLeadId };
         }
-        const receipt = await requestRemoteCollabForSession(remote, () => {
+        const receipt = await requestRemoteCollabForSession(remote, supportsDeferredAssignment => {
           assertCreationMayProceed(shouldProceed);
+          input.onRemoteDeferredAssignmentSupport?.(supportsDeferredAssignment);
           stage = 'remote-write';
-        });
+        }, input.remoteFirstTeam ? async () => {
+          assertCreationMayProceed(shouldProceed);
+          const lead = await getSessionOnDevice(targetLeadId, deviceId);
+          if (!isRemoteFirstTeamLead(lead, targetLeadId, deviceId)) {
+            throw new OrcaCreationCancelled('Remote Lead is no longer eligible for first team creation');
+          }
+        } : undefined);
         return creationReceipt(receipt, targetLeadId, label);
       }
 
       assertCreationMayProceed(shouldProceed);
-      stage = 'local-write';
+      stage = companion || beforeSingleRequest ? 'local-write' : 'local-enable';
       const receipt = await window.electronAPI.maker.enableOrca(targetLeadId, options);
       if (beforeSingleRequest) return { status: 'single-complete', leadSessionId: targetLeadId };
       return creationReceipt(receipt, targetLeadId, label);

@@ -57,6 +57,7 @@ export function useImChannelSettingsSummary(
 
 export function ImChannelSettingsCard({
   id,
+  ariaLabel,
   title,
   description,
   status,
@@ -68,6 +69,7 @@ export function ImChannelSettingsCard({
   children,
 }: {
   id: string;
+  ariaLabel?: string;
   title: string;
   description: string;
   status: ReactNode;
@@ -84,6 +86,7 @@ export function ImChannelSettingsCard({
   return (
     <section
       id={id}
+      aria-label={ariaLabel}
       className={cn(
         'overflow-hidden rounded-xl [container-type:inline-size]',
         'border border-[var(--settings-theme-card-border)]',

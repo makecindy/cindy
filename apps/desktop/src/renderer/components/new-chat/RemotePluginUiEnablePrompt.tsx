@@ -42,6 +42,7 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
   const operationKind = useRef<'approve-ui' | 'defer-ui'>('approve-ui');
   const answered = useRef(new Set<string>());
   const operationRef = useRef<string | undefined>(undefined);
+  const begunOperation = useRef<string | undefined>(undefined);
   const current = () => live.current.active && isDataOwnerGenerationCurrent(owner.current);
   const invoke = (action: string, input: Record<string, unknown> = {}, instance?: string) => {
     if (!current() || !live.current.online) throw new Error('PRECONDITION_FAILED');
@@ -71,13 +72,28 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
       if (current()) setSnapshot(value);
     });
   }, [deviceId, directory.online]);
+  const queryOperation = async (id: string) => {
+    const begun = begunOperation.current === id;
+    try {
+      return await invoke('operation', { operationId: id });
+    } catch (error) {
+      if (!begun || extractIpcError(error)?.code !== 'NOT_FOUND') throw error;
+      if (!current() || !live.current.online || operationRef.current !== id) return undefined;
+      operationRef.current = undefined;
+      begunOperation.current = undefined;
+      setOperation(undefined);
+      setUnknown(false);
+      setReady(false);
+      toast.warning(t('settings.ghosts.remote.receiptLost'));
+      await refresh();
+      return undefined;
+    }
+  };
   const reconcile = async (id: string) => {
     try {
-      const receipt = parsePluginManagementReceipt(
-        await invoke('operation', { operationId: id }),
-        id,
-      );
+      const response = await queryOperation(id);
       if (!current() || operationRef.current !== id) return;
+      const receipt = parsePluginManagementReceipt(response, id);
       setUnknown(false);
       if (
         receipt.phase === 'confirmation' &&
@@ -128,6 +144,7 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
         if (receipt.phase === 'failed') toast.error(t(`settings.ghosts.remote.${receipt.errorCode === 'NOT_FOUND' ? 'changed' : 'actionFailed'}`));
         setReady(receipt.phase === 'succeeded' && operationKind.current !== 'defer-ui');
         operationRef.current = undefined;
+        begunOperation.current = undefined;
         setOperation(undefined);
         await refresh();
       }
@@ -166,11 +183,13 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
         },
         item.instanceKey,
       );
+      begunOperation.current = id;
     } catch (error) {
       if (!current() || operationRef.current !== id) return;
       const code = extractIpcError(error)?.code;
       if (['INVALID_PARAMS', 'NOT_FOUND', 'PRECONDITION_FAILED', 'UNSUPPORTED_CAPABILITY', 'PERMISSION_DENIED'].includes(code ?? '')) {
         operationRef.current = undefined;
+        begunOperation.current = undefined;
         setOperation(undefined);
         setUnknown(false);
         toast.error(t(`settings.ghosts.remote.${code === 'NOT_FOUND' ? 'changed' : 'actionFailed'}`));

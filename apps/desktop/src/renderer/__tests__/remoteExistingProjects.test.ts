@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import {
+  recentProjectsSnapshot,
   recentWorkdirsToProjects,
   sshExistingProjects,
   loadDeviceLinkExistingProjects,
   removeDeviceLinkExistingProject,
 } from '@/components/new-chat/remoteExistingProjects';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 
 const sess = (partial: Partial<Session>): Session =>
   ({
@@ -149,5 +151,19 @@ describe('loadDeviceLinkExistingProjects', () => {
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:recent-workdirs:remove', [
       { path: '/remote/app' },
     ]);
+  });
+
+  it('seeds recentProjectsSnapshot synchronously from bootstrapped remoteProjectsStore workdirs', () => {
+    remoteProjectsStore.setDeviceSessions('dev-seeded', 'Seeded Mac', []);
+    remoteProjectsStore.setRecentWorkdirs('dev-seeded', [
+      { path: '/remote/seeded-app', lastUsedAt: '2026-12-12T00:00:00.000Z', exists: true },
+    ]);
+    try {
+      expect(recentProjectsSnapshot('dev-seeded').rows).toEqual([
+        { path: '/remote/seeded-app', name: 'seeded-app', exists: true },
+      ]);
+    } finally {
+      remoteProjectsStore.removeDevice('dev-seeded');
+    }
   });
 });

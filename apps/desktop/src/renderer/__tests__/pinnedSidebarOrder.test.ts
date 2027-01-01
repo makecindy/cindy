@@ -6,6 +6,7 @@ import {
   isPinnedProjectEntryId,
   pinnedProjectEntryId,
   pinnedProjectDisplaySessions,
+  pinnedProjectRow,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
   sortPinnedSidebarEntries,
@@ -20,6 +21,29 @@ import {
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
 describe('pinned sidebar mixed project/conversation order', () => {
+  it('restores a hidden pinned project as soon as a child can be displayed', () => {
+    const task = {
+      id: 'new', workingDir: '/repo', workspaceKind: 'project', status: 'active',
+      updatedAt: '2026-12-09T00:00:00Z', _count: { messages: 1 },
+    } as Session;
+    const pin = { ...task, id: 'own-pin', pinnedAt: task.updatedAt };
+    const archived = { ...task, id: 'old', status: 'archived' as const };
+    const groups = groupSessions([pin], { includePinnedInProjects: true });
+    const project = groups.projects[0];
+    const empty = { ...project, sessions: [] };
+    for (const mode of ['tasks', 'inbox'] as const) {
+      expect(pinnedProjectRow(empty, mode, false)).toEqual({ project: empty, displaySessions: [] });
+      expect(pinnedProjectRow(empty, mode, true)).toBeNull();
+      expect(pinnedProjectRow(project, mode, true)).toBeNull();
+      const restored = { ...project, sessions: [pin, task] };
+      expect(pinnedProjectRow(restored, mode, true)).toEqual({ project: restored, displaySessions: [task] });
+    }
+    const history = { ...project, sessions: [archived] };
+    expect(pinnedProjectRow(history, 'inbox', true)).toBeNull();
+    expect(pinnedProjectRow(history, 'tasks', true)?.displaySessions).toEqual([archived]);
+    expect(groups.pinned).toEqual([pin]);
+  });
+
   it('shows only active non-Worker project children in inbox mode without losing archived history or explicit pins', () => {
     const task = (id: string, patch: Partial<Session> = {}): Session => ({
       id,
@@ -44,9 +68,27 @@ describe('pinned sidebar mixed project/conversation order', () => {
     const ids = (rows: readonly Session[]) => rows.map(({ id }) => id).sort();
 
     expect(ids(pinnedProjectDisplaySessions(project.sessions, 'inbox'))).toEqual(['lead', 'ordinary']);
-    expect(ids(pinnedProjectDisplaySessions(project.sessions, 'tasks'))).toEqual(['archived', 'archived-worker', 'lead', 'ordinary']);
+    expect(ids(pinnedProjectDisplaySessions(project.sessions, 'tasks'))).toEqual(['archived', 'lead', 'ordinary']);
     expect(ids(groups.pinned)).toEqual(['archived-pin', 'explicit-pin']);
-    expect(ids(project.sessions)).toEqual(['archived', 'archived-pin', 'archived-worker', 'explicit-pin', 'lead', 'ordinary']);
+    expect(ids(project.sessions)).toEqual(['archived', 'archived-pin', 'explicit-pin', 'lead', 'ordinary']);
+  });
+
+  it('never creates project nodes from archived Orca Workers even when passed directly to groupSessions', () => {
+    const archivedEvalWorker = {
+      id: 'eval-worker',
+      workspaceKind: 'project',
+      workingDir: '/tmp/eval-runs/59514941-05d1-41bc-aba4-421148d5525f/workspace',
+      status: 'archived',
+      orcaRole: 'worker',
+      updatedAt: '2026-12-09T00:00:00Z',
+      _count: { messages: 1 },
+    } as Session;
+    const pinnedWorker = { ...archivedEvalWorker, id: 'pinned-worker', pinnedAt: '2026-12-09T00:00:00Z' } as Session;
+    const groups = groupSessions([archivedEvalWorker, pinnedWorker], { includePinnedInProjects: true });
+    expect(groups.projects).toEqual([]);
+    expect(groups.pinned).toEqual([]);
+    expect(groups.dialogues).toEqual([]);
+    expect(groups.unclassified).toEqual([]);
   });
 
   it('excludes a live Worker from pinned project children even if supplied directly', () => {

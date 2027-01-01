@@ -11,14 +11,18 @@ export async function initializeOrcaAcrossDesktopRelease(
   await fs.writeFile(preferencePath, '"bypassPermissions"\n');
   const sampled = Promise.withResolvers<void>();
   const finishRead = Promise.withResolvers<void>();
-  const readFile = fs.readFile;
-  const readLatch = context.mock.method(fs, 'readFile', async (...args: Parameters<typeof readFile>) => {
-    const text = await readFile(...args);
-    if (args[0] === preferencePath) {
+  const open = fs.open;
+  const readLatch = context.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (args[0] !== preferencePath) return handle;
+    const readFile = handle.readFile.bind(handle) as (encoding: BufferEncoding) => Promise<string>;
+    Object.defineProperty(handle, 'readFile', { value: async (encoding: BufferEncoding) => {
+      const text = await readFile(encoding);
       sampled.resolve();
       await finishRead.promise;
-    }
-    return text;
+      return text;
+    } });
+    return handle;
   });
 
   const initializing = initialize();

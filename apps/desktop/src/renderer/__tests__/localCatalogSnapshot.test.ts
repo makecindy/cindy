@@ -46,6 +46,7 @@ vi.mock('@/state/modelVisibilityPrefs', () => ({
 import { preloadLocalCatalogSnapshot, refreshLocalCatalogSnapshot, startLocalCatalogRecovery, withSubscriptionDisplayModels } from '@/lib/localCatalogSnapshot';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getLocalCatalogFailure, setLocalCatalogFailure } from '@/lib/localCatalogLoadState';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -63,7 +64,7 @@ describe('local catalog recovery lifecycle', () => {
   const snapshot = { dataOwnerId: 'owner-a', ownerGeneration: 7, providers: [], providerOrder: [] };
 
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     vi.clearAllMocks();
     setDataOwnerGeneration('owner-a', 7);
     setLocalCatalogFailure(getDataOwnerGeneration(), null);
@@ -78,7 +79,10 @@ describe('local catalog recovery lifecycle', () => {
     mocks.cachedProviders.mockReturnValue(null);
     events = new EventTarget();
     vi.stubGlobal('window', events);
-    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    vi.stubGlobal('document', Object.assign(new EventTarget(), {
+      visibilityState: 'visible',
+      documentElement: { hasAttribute: () => false, setAttribute: vi.fn(), removeAttribute: vi.fn() },
+    }));
     stop = startLocalCatalogRecovery();
   });
 
@@ -156,6 +160,155 @@ describe('local catalog recovery lifecycle', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.loadProviders).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['locked', 'expired'])('recovers the ordinary list only for a retryable %s snapshot', async initial => {
+    const { createByokProjection } = await import('../../../../host/src/agent/byok-projection');
+    const hostCatalog = '../../../../host/src/agent/providers.mjs';
+    const { createProviderCatalog } = await import(hostCatalog);
+    const store = await vi.importActual<typeof import('@/lib/providersSnapshotStore')>('@/lib/providersSnapshotStore');
+    const ordinary = { id: 'custom' } as ProviderView;
+    const org = 'org-a';
+    const saved = JSON.stringify({
+      scope: JSON.stringify(['owner-a', 'cn', org]), organizationId: org, savedAt: Date.now() - (initial === 'expired' ? 86_400_001 : 0),
+      catalog: { schemaVersion: 1, revision: '1', organizationId: org, providers: [{
+        id: 'byok-a', name: 'Fixture', connectionRevision: 1, models: [{
+          id: 'byok/a/chat', name: 'Chat', agents: ['pi'], mode: 'chat', currency: 'CNY', contextWindow: 128000,
+          perAgent: { pi: { wireProtocol: 'openai-completions' } },
+        }],
+      }] },
+      credentials: { schemaVersion: 1, organizationId: org, credentials: [] },
+    });
+    let locked = initial === 'locked';
+    const readSnapshot = vi.fn(async () => {
+      if (locked) throw new Error('locked');
+      return saved;
+    });
+    const projection = createByokProjection('owner-a', { readSnapshot, observeSnapshot: () => () => {} });
+    projection.setOwner('owner-a', 'cn', org, 7);
+    const list = createProviderCatalog({
+      readProviders: async (_connected: boolean, unavailable?: () => void) =>
+        [ordinary, ...await projection.getDisplayProviders(unavailable)],
+      fetchModels: async () => [], applyModels() {}, readModels: () => [],
+    });
+    const listProviders = vi.fn(() => list({ ownerId: 'owner-a', ownerGeneration: 7 }));
+    Object.assign(events, { electronAPI: { maker: { listProviders } } });
+    mocks.loadProviders.mockImplementation(store.loadProvidersSnapshot);
+    mocks.initializeVisibility.mockResolvedValue(true);
+    let visible: ProvidersSnapshot | null = null;
+    mocks.commitProviders.mockImplementation((_generation, next) => { visible = next; });
+    mocks.cachedProviders.mockImplementation(() => visible);
+    const ids = () => visible?.providers.map(provider => provider.id);
+    const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+    await refreshLocalCatalogSnapshot();
+    expect(ids()).toEqual(['custom']);
+    if (initial === 'expired') {
+      await advance(16 * 60_000);
+      expect([listProviders.mock.calls.length, readSnapshot.mock.calls.length, mocks.loadCapabilities.mock.calls.length])
+        .toEqual([1, 1, 1]);
+      expect(ids()).toEqual(['custom']);
+      return;
+    }
+    for (let i = 0; i < 4; i++) events.dispatchEvent(new Event('focus'));
+    await advance(59_999);
+    expect(listProviders).toHaveBeenCalledTimes(1);
+    locked = false;
+    await advance(5_001);
+    events.dispatchEvent(new Event('focus'));
+    await advance(0);
+    expect(readSnapshot).toHaveBeenCalledTimes(2);
+    expect(ids()).toEqual(['custom', 'byok-a']);
+    await advance(120_000);
+    expect(listProviders).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['visible', 'hidden'])('shares in-flight recovery across focus and completes while %s', async visibility => {
+    const partial = { ...snapshot, byokReadUnavailable: true };
+    const inflight = deferred<ProvidersSnapshot>();
+    mocks.initializeVisibility.mockResolvedValue(true);
+    mocks.cachedProviders.mockReturnValue(partial);
+    mocks.loadProviders.mockResolvedValueOnce(partial).mockReturnValueOnce(inflight.promise).mockResolvedValue(snapshot);
+    await refreshLocalCatalogSnapshot();
+    await vi.advanceTimersByTimeAsync(60_000);
+    events.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(1);
+    Object.assign(document, { visibilityState: visibility });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect([mocks.loadProviders.mock.calls.length, mocks.loadCapabilities.mock.calls.length]).toEqual([2, 2]);
+    inflight.resolve(snapshot);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([mocks.loadProviders.mock.calls.length, mocks.loadCapabilities.mock.calls.length]).toEqual([2, 2]);
+    expect(mocks.commitProviders).toHaveBeenLastCalledWith(1, snapshot);
+  });
+
+  it('checks visibility before a queued automatic read starts', async () => {
+    mocks.initializeVisibility.mockResolvedValue(true);
+    mocks.cachedProviders.mockReturnValue(null);
+    events.dispatchEvent(new Event('focus'));
+    Object.assign(document, { visibilityState: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.loadProviders).not.toHaveBeenCalled();
+    expect(mocks.loadCapabilities).not.toHaveBeenCalled();
+  });
+
+  it('keeps retrying a partial list while visible, and resumes when visible after the delay', async () => {
+    const partial = { ...snapshot, byokReadUnavailable: true };
+    mocks.cachedProviders.mockReturnValue(partial);
+    mocks.initializeVisibility.mockResolvedValue(true);
+    mocks.loadProviders.mockResolvedValue(partial);
+    await refreshLocalCatalogSnapshot();
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    expect(mocks.loadProviders).toHaveBeenCalledTimes(17);
+    Object.assign(document, { visibilityState: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mocks.loadProviders).toHaveBeenCalledTimes(17);
+    Object.assign(document, { visibilityState: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    mocks.loadProviders.mockResolvedValue(snapshot);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.commitProviders).toHaveBeenLastCalledWith(1, snapshot);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('pauses BYOK recovery on native hide even when the document stays visible', async () => {
+    stop();
+    const listeners = new Set<(hidden: boolean) => void>();
+    const emitHidden = (hidden: boolean) => listeners.forEach(listener => listener(hidden));
+    Object.assign(events, { electronAPI: { onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    } } });
+    const disposeGate = installHiddenAnimationGate();
+    try {
+      const partial = { ...snapshot, byokReadUnavailable: true };
+      mocks.cachedProviders.mockReturnValue(partial);
+      mocks.initializeVisibility.mockResolvedValue(true);
+      mocks.loadProviders.mockResolvedValue(partial);
+      stop = startLocalCatalogRecovery();
+      await refreshLocalCatalogSnapshot();
+      expect(vi.getTimerCount()).toBe(1);
+      emitHidden(true);
+      events.dispatchEvent(new Event('focus'));
+      events.dispatchEvent(new Event('online'));
+      expect(document.visibilityState).toBe('visible');
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(mocks.loadProviders).toHaveBeenCalledTimes(1);
+      expect(mocks.loadCapabilities).toHaveBeenCalledTimes(1);
+      mocks.loadProviders.mockResolvedValue(snapshot);
+      emitHidden(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.loadProviders).toHaveBeenCalledTimes(2);
+      expect(mocks.loadCapabilities).toHaveBeenCalledTimes(2);
+      stop();
+      stop = () => {};
+      expect(listeners.size).toBe(1);
+    } finally {
+      disposeGate();
+    }
   });
 
   it('does not subscribe catalog recovery to ordinary account activity', async () => {

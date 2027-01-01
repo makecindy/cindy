@@ -10,7 +10,13 @@
     "refused": "Agent-Net menolak ponsel ini, jadi untuk sementara terhubung tanpa Agent-Net. Gabung lagi untuk terhubung lewat Agent-Net.",
     "rejoin": "Gabung lagi ke Agent-Net",
     "rejoining": "Bergabung lagi ke Agent-Net…",
-    "rejoinFailed": "Tidak dapat bergabung lagi ke Agent-Net. Periksa jaringanmu lalu coba lagi."
+    "rejoinFailed": "Tidak dapat bergabung lagi ke Agent-Net. Periksa jaringanmu lalu coba lagi.",
+    "refusedNeedsApproval": "Identitas Agent-Net ponsel ini tidak cocok dengan catatan cloud sehingga beralih kembali ke Device Link dan perangkat Agent-Net lain tidak dapat terhubung. Coba gabung ulang di bawah, atau hapus ponsel ini di Perangkat Saya dari perangkat lain terlebih dahulu.",
+    "refusedRejoinRequiresRemoval": "Identitas Agent-Net lama untuk ponsel ini masih aktif. Hapus ponsel ini terlebih dahulu dari Perangkat Saya di perangkat lain, lalu ketuk Gabung ulang ke Agent-Net di sini.",
+    "bannerTitle": "Verifikasi Agent-Net gagal",
+    "bannerHint": "Perangkat lain mungkin menolak koneksi. Buka pengaturan untuk gabung ulang ke Agent-Net.",
+    "bannerNeedsApprovalHint": "Identitas tidak cocok dengan cloud. Buka pengaturan untuk gabung ulang.",
+    "openSettings": "Pengaturan"
   },
   "settings": {
     "sectionTitle": "Layanan relay",

@@ -1,8 +1,8 @@
+import { engineRoot } from './managed-root.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
-import { app } from 'electron';
 import { extract as extractTar } from 'tar';
 
 import {
@@ -29,7 +29,7 @@ import {
 } from '../manifestService.js';
 
 function getInstallRoot(installSubdir: string): string {
-  const dir = path.join(app.getPath('userData'), installSubdir);
+  const dir = path.join(engineRoot(installSubdir), installSubdir);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -196,8 +196,17 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
     install: () => ReturnType<BinaryProvisioner['prepare']>,
   ): ReturnType<BinaryProvisioner['prepare']> {
     if (preparing) return preparing;
+    let root: string;
+    try {
+      root = getInstallRoot(config.installSubdir);
+    } catch (error) {
+      if (config.installSubdir === 'pi') throw error;
+      const code = 'engine_directory_unavailable';
+      emit({ status: 'failed', error: { code, message: code } }, opts?.onProgress);
+      return Promise.resolve({ ready: false, binaryPath: '', error: code });
+    }
     const task = withCrossProcessLock(
-      path.join(getInstallRoot(config.installSubdir), 'install.lock'),
+      path.join(root, 'install.lock'),
       { label: 'agent-binary-install', waitMs: 0 },
       async status => {
         if (status.held) return install();
@@ -263,7 +272,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           }
           opts = { ...opts, allowDownload: false, checkForUpdates: false };
         }
-        let manifest = getCachedManifest();
+        let manifest = opts?.manifest ?? getCachedManifest();
         if (!manifest) manifest = await fetchManifest(undefined, opts?.signal);
         
         if (!manifest) {
@@ -342,7 +351,11 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         }
 
         const versionDir = getVersionDir(config.installSubdir, asset.version);
-        if (!fs.existsSync(getVerifiedMarker(config.installSubdir, asset.version))) failedInstallDirectory = versionDir;
+        const alreadyVerified = fs.existsSync(getVerifiedMarker(config.installSubdir, asset.version));
+        if (opts?.preserveExistingVersions && alreadyVerified) {
+          throw new Error('existing_version_dir_protected');
+        }
+        if (!alreadyVerified) failedInstallDirectory = versionDir;
         fs.mkdirSync(versionDir, { recursive: true });
 
         const url = resolveVendorAssetUrl(getBaseUrl(), asset);
@@ -409,10 +422,21 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         if (process.platform !== 'win32') {
           try { fs.chmodSync(finalBinPath, 0o755); } catch { }
         }
+        if (opts?.verifyBinary) {
+          const valid = await opts.verifyBinary(finalBinPath, opts.signal);
+          if (!valid) {
+            if (!opts.signal?.aborted) {
+              await clearPreparedBinaryDownloads(config.vendorKey).catch(() => undefined);
+            }
+            throw new Error('extracted_binary_verification_failed');
+          }
+        }
         fs.writeFileSync(getVerifiedMarker(config.installSubdir, asset.version), '', 'utf-8');
         failedInstallDirectory = undefined;
 
-        cleanupOldVersions(config.installSubdir, asset.version);
+        if (!opts?.preserveExistingVersions) {
+          cleanupOldVersions(config.installSubdir, asset.version);
+        }
 
         emit({
           status: 'ready',
@@ -471,7 +495,15 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
     },
 
     async cleanup(keepVersion: string): Promise<void> {
-      cleanupOldVersions(config.installSubdir, keepVersion);
+      if (preparing) return;
+      await withCrossProcessLock(
+        path.join(getInstallRoot(config.installSubdir), 'install.lock'),
+        { label: 'agent-binary-install', waitMs: 0 },
+        async (status) => {
+          if (!status.held || preparing) return;
+          cleanupOldVersions(config.installSubdir, keepVersion);
+        },
+      );
     },
   };
 }

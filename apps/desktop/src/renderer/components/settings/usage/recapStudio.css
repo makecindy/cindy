@@ -1,0 +1,266 @@
+.recap-studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 288px;
+  gap: 24px;
+}
+.recap-viewer {
+  min-width: 0;
+  align-self: center;
+}
+.recap-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: clamp(280px, calc(100dvh - 230px), 600px);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  background: var(--surface-chip);
+}
+.recap-frame {
+  display: block;
+  max-height: 100%;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  border-radius: var(--radius-xl);
+}
+.recap-frame:active {
+  cursor: grabbing;
+}
+.recap-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.recap-gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 4px;
+}
+.recap-gallery canvas {
+  height: clamp(46px, calc((100dvh - 418px) / 4), 78px);
+  object-fit: cover;
+}
+.recap-tools {
+  display: grid;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-default);
+}
+.recap-audio-check {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: var(--radius-default);
+  border: 1px solid var(--border-default);
+}
+[aria-pressed='true'] > .recap-audio-check {
+  background: var(--text-primary);
+  color: var(--surface);
+  border-color: var(--text-primary);
+}
+.recap-strips {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  gap: 4px;
+}
+.recap-chapter {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  width: 100%;
+  cursor: pointer;
+}
+.recap-chapter > span,
+.recap-scrubber .cindy-slider-track {
+  display: block;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-default);
+  background: var(--border-default);
+}
+.recap-chapter:hover > span {
+  background: var(--text-tertiary);
+}
+.recap-chapter > span > span,
+.recap-scrubber .cindy-slider-fill {
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  background: var(--text-primary);
+}
+.recap-scrubber .cindy-slider {
+  height: 28px;
+  --slider-size: 13px;
+  --slider-hover-size: 15px;
+}
+.recap-studio[data-focused] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.recap-studio[data-focused] .recap-side {
+  display: none;
+}
+.recap-studio[data-focused] .recap-stage {
+  height: max(220px, calc(100dvh - 228px));
+}
+@media (min-width: 716px) and (max-width: 851px) {
+  .recap-studio {
+    grid-template-columns: minmax(0, 1fr) 244px;
+    gap: 16px;
+  }
+  .recap-gallery canvas {
+    height: clamp(46px, calc((100dvh - 438px) / 4), 66px);
+  }
+  .recap-exports button {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 715px) {
+  .recap-studio {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .recap-stage {
+    height: clamp(240px, calc(100dvh - 458px), 495px);
+  }
+  .recap-gallery {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .recap-gallery canvas {
+    height: clamp(40px, 8vw, 55px);
+  }
+  .recap-side {
+    gap: 8px;
+  }
+  .recap-tools {
+    padding-top: 8px;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    align-items: center;
+  }
+  .recap-tools > :nth-child(n + 3) {
+    grid-column: 1/-1;
+  }
+}
+@media (max-height: 655px) and (min-width: 716px) {
+  .recap-side {
+    gap: 6px;
+  }
+  .recap-gallery {
+    gap: 6px 12px;
+  }
+  .recap-gallery canvas {
+    height: 42px;
+  }
+  .recap-tools {
+    padding-top: 6px;
+    gap: 3px;
+  }
+}
+
+.recap-exports button {
+  min-height: 36px;
+  height: auto;
+  white-space: normal;
+  padding: 6px 9px;
+  line-height: 1.25;
+}
+.recap-exports button > span {
+  overflow-wrap: anywhere;
+}
+.recap-gallery button:focus-visible,
+.recap-chapter:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@media (max-width: 515px) {
+  .recap-tools {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding-top: 5px;
+  }
+  .recap-stage {
+    height: clamp(240px, calc(100dvh - 493px), 420px);
+  }
+  .recap-side {
+    gap: 5px;
+  }
+  .recap-gallery {
+    gap: 5px 8px;
+  }
+  .recap-gallery canvas {
+    height: 36px;
+  }
+  .recap-gallery button span {
+    margin-top: 3px;
+  }
+  .recap-viewer .recap-feedback {
+    flex: 1.4;
+  }
+  .recap-viewer .recap-buttons {
+    flex: 0 0 auto;
+  }
+  .recap-viewer .recap-focus {
+    flex: 0 0 auto;
+  }
+}
+
+.recap-locator {
+  position: absolute;
+  pointer-events: none;
+  left: -11px;
+  top: -11px;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  outline: 1px solid var(--text-primary);
+  border: 2px solid var(--surface);
+  background: color-mix(in srgb, var(--surface) 38%, transparent);
+}
+.recap-viewer:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+  border-radius: var(--radius-xl);
+}
+
+@media (max-width: 515px) and (max-height: 760px) {
+  .recap-stage {
+    height: clamp(206px, calc(100dvh - 474px), 320px);
+  }
+  .recap-tools {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px;
+  }
+  .recap-tools .recap-audio-label {
+    display: none;
+  }
+  .recap-tools .recap-music {
+    padding-inline: 6px;
+  }
+  .recap-tools > div:first-child button {
+    padding-inline: 4px;
+  }
+}
+@media (max-width: 380px) and (max-height: 760px) {
+  .recap-tools > div:first-child svg {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .recap-gallery button canvas {
+    transition:
+      transform 170ms ease-out,
+      box-shadow 170ms ease-out;
+  }
+  .recap-gallery button:not(:disabled):not([aria-pressed='true']):hover canvas {
+    transform: translateY(-2px);
+  }
+}

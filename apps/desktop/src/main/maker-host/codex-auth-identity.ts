@@ -6,6 +6,7 @@ export function codexAccountDisplayKey(email: string, workspaceId: string): stri
 }
 interface ChatgptIdTokenClaims {
   chatgpt_account_id?: unknown;
+  email?: unknown;
   sub?: unknown;
   'https://api.openai.com/auth'?: { chatgpt_account_id?: unknown };
 }

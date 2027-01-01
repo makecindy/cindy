@@ -72,9 +72,10 @@ export async function uploadEncryptedMedia(api: AgentNetClient, recipient: strin
     id = created.id; check();
     if (!Number.isSafeInteger(created.chunkBytes) || created.chunkBytes < BLOCK + tagBytes || created.chunkBytes > MAX_MEDIA_BINARY_CHUNK_BYTES) throw new Error('MEDIA_STREAM_UNSUPPORTED');
     let batch: Buffer[] = [header], bytes = header.length, queued = 0, written = 0;
-    const flush = async () => {
+    const flush = async (plaintextEnd: number) => {
       await drainInFlight();
       check();
+      if (!queued && size) options.onProgress?.(0);
       const body = Buffer.concat(batch, bytes);
       const offset = queued;
       queued += bytes;
@@ -84,6 +85,7 @@ export async function uploadEncryptedMedia(api: AgentNetClient, recipient: strin
         check();
         written += body.length;
         if (result.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
+        if (plaintextEnd) options.onProgress?.(plaintextEnd);
       })();
       inFlight = pending.catch((error) => { inFlightError = error; });
     };
@@ -98,10 +100,10 @@ export async function uploadEncryptedMedia(api: AgentNetClient, recipient: strin
       const limit = api.directUploadChunkLimit
         ? api.directUploadChunkLimit(id, created.chunkBytes, totalEncrypted, queued)
         : created.chunkBytes;
-      if (bytes + encrypted.length > limit) await flush();
-      batch.push(encrypted); bytes += encrypted.length; options.onProgress?.(Math.min(size, offset + plain.length));
+      if (bytes + encrypted.length > limit) await flush(offset);
+      batch.push(encrypted); bytes += encrypted.length;
     }
-    if (bytes) await flush();
+    if (bytes) await flush(size);
     await drainInFlight();
     if (written !== totalEncrypted) throw new Error('MEDIA_SIZE_MISMATCH');
     return { id, sha256: hash.digest('hex'), headerSha256 };

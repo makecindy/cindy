@@ -110,6 +110,13 @@ test('a failed or competing publication never advances the Git cursor', t => {
   assert.equal(store('read'), 'parent=' + parent);
   assert.equal(fs.readFileSync(path.join(dir, 'reviewed'), 'utf8').trim(), head);
   assert.equal(git('ls-tree', '--name-only', parent), 'guides.json\nreviewed\nthrough');
+  const publishedParents = commit => git('--git-dir', remote, 'show', '-s', '--format=%P', commit);
+  assert.equal(publishedParents(parent), '');
+  fs.writeFileSync(path.join(dir, 'through'), today + 'T11:30:00Z\n');
+  store('publish', parent);
+  const next = store('read').slice('parent='.length);
+  assert.equal(publishedParents(next), parent);
+  assert.equal(fs.readFileSync(path.join(dir, 'last-through'), 'utf8').trim(), today + 'T11:30:00Z');
 });
 
 test('release lookup crosses pages full of prereleases and returns stable records', async () => {

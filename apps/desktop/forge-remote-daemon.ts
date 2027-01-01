@@ -23,3 +23,11 @@ export async function stageRemoteDaemonExtraResource(
     throw new Error('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
   }
 }
+
+export async function refreshWindowsDaemonDigest(buildPath: string): Promise<void> {
+  const root = path.join(buildPath, 'resources', 'remote-daemon');
+  const file = path.join(root, 'release-manifest.json');
+  const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+  manifest.sha256 = await computeDirectorySha256(path.join(root, 'release'));
+  await fs.writeFile(file, JSON.stringify(manifest, null, 2) + '\n');
+}

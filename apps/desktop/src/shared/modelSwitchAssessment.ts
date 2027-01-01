@@ -67,6 +67,14 @@ export function shouldHandoffAfterContextAssessment(
   return assessment.level === 'danger' || assessment.level === 'overflow';
 }
 
+export function modelSwitchPreservesContextWindow(
+  currentWindow: number | null | undefined,
+  targetWindow: number | null | undefined,
+): boolean {
+  return typeof currentWindow === 'number' && Number.isFinite(currentWindow) && currentWindow > 0
+    && typeof targetWindow === 'number' && Number.isFinite(targetWindow) && targetWindow >= currentWindow;
+}
+
 export function agentSwitchKeepsContextHeadroom(input: {
   contextTokens: number | null;
   currentContextWindow: number | null | undefined;

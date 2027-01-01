@@ -653,7 +653,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
       return onEffortChangeLive(effort);
     }
     if ((!modelMemory || modelMemory.supportsAgent?.(config.agent) === false) && onConfigure) {
-      return selectRow(anchor, { ...config, effort }, undefined, undefined, true);
+      return selectRow(anchor, { ...config, effort }, undefined, undefined, 'effort');
     }
     if (entry.aliasEntries) return modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
       kind: 'set-effort' as const, agent: config.agent, providerId: anchor.providerId, model, effort,
@@ -715,7 +715,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
       return onFastModeChangeLive(enabled);
     }
     if ((!modelMemory || modelMemory.supportsAgent?.(config.agent) === false) && onConfigure) {
-      return selectRow(anchor, { ...config, fast: enabled }, undefined, undefined, true);
+      return selectRow(anchor, { ...config, fast: enabled }, undefined, undefined, 'fast');
     }
     if (entry.aliasEntries) return modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
       kind: 'set-fast' as const, agent: config.agent, providerId: anchor.providerId, model, enabled,
@@ -925,7 +925,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     config: UnifiedRowConfig,
     favorite?: ModelFavoriteItem,
     entry?: UnifiedModelEntry,
-    configuring = false,
+    configuring?: 'effort' | 'fast',
   ): ActionResult => {
     if (interactionDisabled) return;
     const effort = config.effort ?? '';
@@ -953,6 +953,8 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
               fast: config.fast,
               favoriteUid: favorite ? favorite.uid : null,
               rowModelId: anchor.modelId,
+              ...(configuring === 'effort' || config.rememberedEffort === effort ? { effortChosen: true as const } : {}),
+              ...(anchor.kind === 'recent' ? { fromRecent: true as const } : {}),
             },
           );
     return rememberRecentModel(result, entry, config);

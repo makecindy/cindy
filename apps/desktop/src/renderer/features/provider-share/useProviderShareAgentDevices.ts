@@ -6,7 +6,7 @@ import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { providerShareAgentDeviceId } from './providerShareFormat';
 import { useProviderShareDisplayNames } from './providerShareNames';
-import { useProviderShareReceived } from './providerShareStore';
+import { useProviderShareReceived, type ReceivedSnapshot } from './providerShareStore';
 import { useControlledShareIds } from './useControlledShareIds';
 
 export interface ProviderShareAgentDevice {
@@ -26,9 +26,11 @@ export interface ProviderShareAgentDevices {
 export function useProviderShareAgentDevices(
   keepDeviceIds: readonly (string | null | undefined)[] = [],
   controlledDeviceId?: string | null,
+  shares?: ReceivedSnapshot,
 ): ProviderShareAgentDevices {
   const { t } = useTranslation();
-  const { received, loaded } = useProviderShareReceived();
+  const own = useProviderShareReceived();
+  const { received, loaded } = shares ?? own;
   const keepKey = keepDeviceIds.filter(isProviderShareAgentDeviceId).join('\n');
   const controlledShareIds = useControlledShareIds(controlledDeviceId, received);
 

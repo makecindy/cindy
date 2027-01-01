@@ -12,11 +12,13 @@ import {
 import { fixNodePtyExecutables } from './fix-node-pty-perms.mjs';
 import { buildDesktopBlur } from '../apps/desktop/native/desktop-blur/build.mjs';
 import { buildTrackpad } from '../apps/desktop/native/trackpad/build.mjs';
+import { buildMacGpuCapture } from '../apps/desktop/native/remote-desktop/build-macos-gpu.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 if (process.platform === 'darwin') {
   buildDesktopBlur(path.join(ROOT, 'apps/desktop/resources/tools/desktop-blur/cindy-desktop-blur.node'));
   buildTrackpad(path.join(ROOT, 'apps/desktop/resources/tools/trackpad/cindy-trackpad.node'));
+  buildMacGpuCapture(path.join(ROOT, 'apps/desktop/resources/tools/remote-desktop/cindy-macos-gpu.node'));
 }
 const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
 const MIN_EXPECTED_BYTES = 1024;
@@ -141,7 +143,7 @@ async function ensureAgentBinaries() {
   const platform = currentPlatformKey();
   for (const kind of AGENT_KINDS) {
     try {
-      await ensureBinary(kind, platform);
+      await ensureBinary(kind, platform, { dirDistCdnFallback: true });
     } catch (e) {
       err(`无法准备 ${kind} 的 dev 二进制（${platform}）：${e.message}`);
       err(`请检查网络 / 上游可用性，或手动运行 "pnpm update:${updateScriptForKind(kind)}"。`);

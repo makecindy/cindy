@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { access, realpath } from 'node:fs/promises';
-import { gitExec, GitExecError, type GitExecOpts, type GitExecResult } from './gitExec';
+import { gitExec, GitExecError, readCommittedGitResult, type GitExecOpts, type GitExecResult } from './gitExec';
 import {
   assertMergeTreeRunsNoProgram,
   assertReadOnlyGitReady,
@@ -23,7 +23,6 @@ const writeOpts = { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
 const MAX_DIVERGED_CONFLICT_FILES = 6;
 const GIT_IN_PROGRESS_MARKERS = [
   'MERGE_HEAD',
-  'REBASE_HEAD',
   'rebase-merge',
   'rebase-apply',
   'CHERRY_PICK_HEAD',
@@ -108,11 +107,7 @@ async function hasGitOperationInProgressWith(git: SyncGit, checkoutPath: string)
 }
 
 export function parseMergeTreeConflictFiles(stdout: string): string[] {
-  const lines = stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return [];
+  const lines = stdout.split('\0');
   const start = /^[0-9a-f]{40,64}$/i.test(lines[0]) ? 1 : 0;
   const seen = new Set<string>();
   const files: string[] = [];
@@ -126,7 +121,7 @@ export function parseMergeTreeConflictFiles(stdout: string): string[] {
   return files;
 }
 
-const MERGE_TREE_ARGS = ['merge-tree', '--write-tree', '--name-only', '--no-messages'] as const;
+export const MERGE_TREE_ARGS = ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z'] as const;
 
 export async function preflightDivergedMergeTree(
   baseRepo: string,
@@ -413,6 +408,7 @@ async function fetchTrackingRef(
 }
 
 async function syncBranchOnce(req: BranchSyncRequest): Promise<BranchSyncResult> {
+  const committedStatus = () => readCommittedGitResult(readOnly => readBranchSyncStatus(req, { readOnly }));
   let status = await readBranchSyncStatus(req);
   if (status.blocked && !canRebaseDivergedStatus(req, status)) return { status, updated: 0 };
   const { remote, remoteBranch, remoteRef } = status;
@@ -421,7 +417,7 @@ async function syncBranchOnce(req: BranchSyncRequest): Promise<BranchSyncResult>
   if (fetched === 'missing-remote') {
     return { status: { ...status, blocked: 'missing-remote' }, updated: 0 };
   }
-  status = await readBranchSyncStatus(req);
+  status = await committedStatus();
   if (status.blocked) {
     if (!canRebaseDivergedStatus(req, status)) return { status, updated: 0 };
     const checkoutPath = status.checkoutPath!;
@@ -441,7 +437,7 @@ async function syncBranchOnce(req: BranchSyncRequest): Promise<BranchSyncResult>
       if (refreshed.blocked) return { status: refreshed, updated: 0 };
       throw error;
     }
-    return { status: await readBranchSyncStatus(req), updated, syncedMode: 'rebase' };
+    return { status: await committedStatus(), updated, syncedMode: 'rebase' };
   }
   if (status.remoteOnly) {
     const updated = Number(
@@ -490,7 +486,7 @@ async function syncBranchOnce(req: BranchSyncRequest): Promise<BranchSyncResult>
       throw error;
     }
   }
-  return { status: await readBranchSyncStatus(req), updated, syncedMode: 'ff-only' };
+  return { status: await committedStatus(), updated, syncedMode: 'ff-only' };
 }
 
 export type AutoFastForwardResult =

@@ -61,6 +61,10 @@ vi.mock('@/components/chat/ThinkingCard', () => ({
   formatDuration: (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`,
 }));
 
+vi.mock('@/components/chat/ChatImageView', () => ({
+  ChatImageView: ({ src }: { src: string }) => createElement('img', { 'data-testid': 'fold-image', src }),
+}));
+
 import {
   WorkGroupBlock,
   collectLiveWorkActivities,
@@ -365,6 +369,20 @@ describe('WorkGroupBlock — running latest-three preview', () => {
     expect(setVisible).toHaveBeenLastCalledWith(true, false);
     fireEvent.click(screen.getByText('chat.errorBanner.retry'));
     expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, 'Worked'])('refreshes loaded details in place (teammate process: %s)', (journalTitle) => {
+    const props = (loading: boolean, awaitingDetails: boolean) => ({ pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:refresh', durationMs: 1000, journalTitle, childItems: [tools('tools', [mkTool('t1')])],
+      deferred: { owner: 'host' as unknown as object, key: 'range', expanded: true, loading, awaitingDetails, failed: false,
+        toggle: vi.fn(), retry: vi.fn(), setVisible: () => () => undefined } });
+    const { container, rerender } = render(createElement(WorkGroupBlock, props(true, true)));
+    fireEvent.click(container.querySelector('button')!);
+    expect(container.querySelector('.animate-spinner')).not.toBeNull();
+    rerender(createElement(WorkGroupBlock, props(false, false)));
+    const settled = container.innerHTML;
+    rerender(createElement(WorkGroupBlock, props(true, false)));
+    expect(container.innerHTML).toBe(settled);
   });
 
   it('rebinds visible detail interest when the Host changes without changing the group key', () => {
@@ -947,5 +965,215 @@ describe('WorkGroupBlock — Host-projected running lines', () => {
       blockId: 'work:remote-old', isStreaming: true, childItems: [placeholder], deferred: remote,
     }));
     expect(remote.setVisible).toHaveBeenLastCalledWith(false, true);
+  });
+});
+
+describe('WorkGroupBlock — running background tools inside a collapsed active-turn work group', () => {
+  it('pins only still-running tools below the collapsed header and marks them running when expanded', () => {
+    const settled = mkTool('t-done', 'cat main.js');
+    const running = mkTool('t-bg', 'grep -rn "Cindy could not approve"');
+    const childItems: WorkGroupChild[] = [
+      {
+        kind: 'tools',
+        key: 'seg-1',
+        toolCalls: [settled, running],
+        resultMap: new Map([['t-done', 'ok']]),
+        settledIds: new Set(['t-done']),
+      },
+    ];
+
+    const { container } = render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:bg-tool',
+      durationMs: 488_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      childItems,
+    }));
+
+    const preview = container.querySelector('[data-running-tools-preview="true"]');
+    expect(preview).not.toBeNull();
+    const previewRows = Array.from(preview!.querySelectorAll('[data-testid="direct-tool"]'));
+    expect(previewRows.map((row) => [row.textContent, row.getAttribute('aria-label')])).toEqual([
+      ['grep -rn "Cindy could not approve"', 'chat.agentActionRow.status.running'],
+    ]);
+
+    fireEvent.click(container.querySelector('[data-scroll-disclosure-header]')!);
+    expect(container.querySelector('[data-running-tools-preview="true"]')).toBeNull();
+    const expandedRows = screen.getAllByTestId('direct-tool');
+    expect(expandedRows.map((row) => [row.textContent, row.getAttribute('aria-label')])).toEqual([
+      ['cat main.js', 'chat.agentActionRow.status.done'],
+      ['grep -rn "Cindy could not approve"', 'chat.agentActionRow.status.running'],
+    ]);
+  });
+
+  it('surfaces a running background tool nested inside a folded multi-phase summary', () => {
+    const running = mkTool('t-nested', 'grep -rn "timeout"');
+    const nestedGroup: WorkGroupChild = {
+      kind: 'group',
+      key: 'work-t-nested',
+      blockId: 'work:t-nested',
+      isStreaming: false,
+      hasRunningTools: true,
+      childItems: [{
+        kind: 'tools',
+        key: 'seg-nested',
+        toolCalls: [running],
+        resultMap: new Map(),
+        settledIds: new Set(),
+      }],
+    };
+    const { container } = render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:summary-nested',
+      isStreaming: true,
+      hasRunningTools: true,
+      summary: true,
+      openTail: 0,
+      childItems: [nestedGroup],
+    }));
+
+    const preview = container.querySelector('[data-running-tools-preview="true"]');
+    expect(preview).not.toBeNull();
+    expect(preview!.querySelector('[data-testid="direct-tool"]')?.textContent).toBe('grep -rn "timeout"');
+    expect(preview!.querySelector('[data-testid="direct-tool"]')?.getAttribute('aria-label')).toBe(
+      'chat.agentActionRow.status.running',
+    );
+  });
+
+  it('pins folded running tools above openTail without duplicating running tools already shown in the tail', () => {
+    const foldedRunning = mkTool('t-folded-bg', 'grep -rn "folded"');
+    const tailRunning = mkTool('t-tail-live', 'pnpm test');
+    const foldedPhase: WorkGroupChild = {
+      kind: 'group',
+      key: 'work-t-folded-bg',
+      blockId: 'work:t-folded-bg',
+      isStreaming: false,
+      hasRunningTools: true,
+      childItems: [{
+        kind: 'tools',
+        key: 'seg-folded',
+        toolCalls: [foldedRunning],
+        resultMap: new Map(),
+        settledIds: new Set(),
+      }],
+    };
+    const tailPhase: WorkGroupChild = {
+      kind: 'group',
+      key: 'work-t-tail-live',
+      blockId: 'work:t-tail-live',
+      isStreaming: true,
+      childItems: [{
+        kind: 'tools',
+        key: 'seg-tail',
+        toolCalls: [tailRunning],
+        resultMap: new Map(),
+        settledIds: new Set(),
+      }],
+    };
+    const { container } = render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:summary-open-tail',
+      isStreaming: true,
+      hasRunningTools: true,
+      summary: true,
+      openTail: 1,
+      childItems: [foldedPhase, tailPhase],
+    }));
+
+    const preview = container.querySelector('[data-running-tools-preview="true"]');
+    expect(preview).not.toBeNull();
+    const previewRows = Array.from(preview!.querySelectorAll('[data-testid="direct-tool"]'));
+    expect(previewRows.map((row) => row.textContent)).toEqual(['grep -rn "folded"']);
+    const allDirectTools = screen.getAllByTestId('direct-tool').map((row) => row.textContent);
+    expect(allDirectTools).toEqual(['grep -rn "folded"', 'pnpm test']);
+  });
+
+  it('renders deferred host running tool lines when history details are not loaded yet', () => {
+    const runningLine = {
+      kind: 'tool' as const,
+      key: 'c-bg',
+      toolName: 'Bash',
+      descriptor: { kind: 'command' as const, toolName: 'Bash', command: 'grep -rn "timeout" .' },
+      status: 'running' as const,
+    };
+    const deferred = {
+      key: 'work-c-bg',
+      revision: 'r1:running:0',
+      hasRunningTools: true,
+      lines: [runningLine],
+      expanded: false,
+      loading: false,
+      failed: false,
+      toggle: vi.fn(),
+      retry: vi.fn(),
+    };
+    const { container } = render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:c-bg',
+      isStreaming: false,
+      hasRunningTools: true,
+      durationMs: 4000,
+      deferred,
+      childItems: [],
+    }));
+
+    const preview = container.querySelector('[data-running-tools-preview="true"]');
+    expect(preview).not.toBeNull();
+    const row = preview!.querySelector('[data-testid="direct-tool"]');
+    expect(row?.textContent).toBe('c-bg');
+    expect(row?.getAttribute('data-descriptor')).toBe('command');
+    expect(row?.getAttribute('aria-label')).toBe('chat.agentActionRow.status.running');
+  });
+});
+
+describe('command images under folded work', () => {
+  const url = (letter: string) => `cindy-media://blobs/${letter.repeat(64)}.png`;
+  const media = (...letters: string[]) => letters.map((letter) => ({ kind: 'image' as const, url: url(letter), source: 'command' as const }));
+  const tools = (tool: ChatMessage, letters: string[], images: object[] = media(...letters)): WorkGroupChild => ({
+    kind: 'tools', key: tool.clientId, toolCalls: [tool], settledIds: new Set([tool.clientId]),
+    resultMap: new Map([[tool.clientId, JSON.stringify({ text: 'ok', cindy_process_media: images })]]),
+  });
+  const shown = () => screen.queryAllByTestId('fold-image').map((image) => image.getAttribute('src'));
+  const block = (props: Partial<Parameters<typeof WorkGroupBlock>[0]>) => createElement(WorkGroupBlock, {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, blockId: 'work:images', durationMs: 5_000, childItems: [], ...props,
+  });
+
+  it('shows the newest four while folded and leaves them to their steps once expanded', () => {
+    const childItems = [
+      tools(mkTool('draw'), ['a', 'b', 'c']),
+      tools(mkTool('capture'), [], [{ kind: 'image', url: url('d') }]),
+      tools(mkTool('redraw'), ['e', 'f']),
+    ];
+    const { rerender } = render(block({ childItems }));
+    expect(shown()).toEqual(['b', 'c', 'e', 'f'].map(url));
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(shown()).toEqual([]);
+    expandMemory.reset();
+    rerender(block({ blockId: 'work:running', childItems, isStreaming: true }));
+    expect(shown()).toEqual([]);
+    rerender(block({ blockId: 'work:compact', childItems, compact: true }));
+    expect(shown()).toEqual([]);
+  });
+
+  it('shows the images named by a summary whose steps are not loaded', () => {
+    const group: WorkGroupChild = {
+      kind: 'group', key: 'phase', blockId: 'work:phase', isStreaming: false, childItems: [],
+      deferred: { owner: {}, key: 'phase', expanded: false, loading: false, failed: false, images: media('a', 'b'),
+        toggle: vi.fn(), retry: vi.fn(), setVisible: () => () => undefined },
+    };
+    render(block({ childItems: [group, tools(mkTool('live'), ['c'])], summary: true }));
+    expect(shown()).toEqual(['a', 'b', 'c'].map(url));
+  });
+
+  it('keeps the summary images newest when only the older steps have loaded', () => {
+    const deferred = { owner: {}, key: 'range', expanded: false, loading: false, failed: false,
+      images: media('c', 'd', 'e', 'f'), imageCallIds: new Set(['first']),
+      toggle: vi.fn(), retry: vi.fn(), setVisible: () => () => undefined };
+    const older = tools(mkTool('first'), ['a', 'b', 'c', 'd']);
+    const { rerender } = render(block({ childItems: [older], deferred }));
+    expect(shown()).toEqual(['c', 'd', 'e', 'f'].map(url));
+    rerender(block({ childItems: [older, tools(mkTool('live'), ['0'])], deferred }));
+    expect(shown()).toEqual(['d', 'e', 'f', '0'].map(url));
   });
 });

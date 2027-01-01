@@ -1,4 +1,35 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const textContentFailurePages = vi.hoisted(() => new Set<number>());
+
+vi.mock('pdfjs-dist/legacy/build/pdf.mjs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('pdfjs-dist/legacy/build/pdf.mjs')>();
+  return {
+    ...actual,
+    getDocument: (...args: Parameters<typeof actual.getDocument>) => {
+      const task = actual.getDocument(...args);
+      task.promise
+        .then((document) => {
+          const getPage = document.getPage.bind(document);
+          document.getPage = async (pageNumber: number) => {
+            const page = await getPage(pageNumber);
+            if (textContentFailurePages.has(pageNumber)) {
+              page.getTextContent = async () => {
+                throw new TypeError('text content unavailable');
+              };
+            }
+            return page;
+          };
+        })
+        .catch(() => undefined);
+      return task;
+    },
+  };
+});
+
+afterEach(() => {
+  textContentFailurePages.clear();
+});
 
 import {
   inspectPdfPages,
@@ -132,7 +163,8 @@ describe('inspectPdfPages', () => {
   });
 
   it('单页文字提取失败只把该页标为未验证,其余页照常检查', async () => {
-    const pdf = buildPdf(['before', { raw: 'BT /F1 0 Tf (mark) Tj ET' }, 'after']);
+    textContentFailurePages.add(2);
+    const pdf = buildPdf(['before', 'mark', 'after']);
     const result = await inspectPdfPages(pdf, [], 10, 100);
     expect(result.pages.map((p) => p.page)).toEqual([1, 2, 3]);
     expect(result.pages[0]).toMatchObject({ textPreview: 'before', visibilityUnverified: false });
@@ -141,7 +173,7 @@ describe('inspectPdfPages', () => {
       blank: false,
       visibilityUnverified: true,
     });
-    expect(result.pages[1]!.textError).toContain("reading 'name'");
+    expect(result.pages[1]!.textError).toContain('text content unavailable');
     expect(result.pages[1]!.drawOps).toBeGreaterThan(0);
     expect(result.pages[2]).toMatchObject({ textPreview: 'after', visibilityUnverified: false });
   });

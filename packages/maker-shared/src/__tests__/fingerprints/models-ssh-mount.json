@@ -1,0 +1,9 @@
+{
+  "maker:remote-ssh:cc-mgr-force-upgrade": "0b0142fc377c8b0a",
+  "maker:remote-ssh:cc-mgr-list-pending-upgrades": "1b86f6db302d6674",
+  "maker:remote-ssh:list": "6f0667615fc34ff9",
+  "maker:remote-ssh:probe-agent": "43f992c308a0eba8",
+  "maker:remote-ssh:reload-config": "b232fda6f62d5c7f",
+  "maker:remote-ssh:run-agent-one-shot": "f3533f89946fd33e",
+  "maker:remote-ssh:uninstall-agent": "dbcd5977d6d3b20e"
+}

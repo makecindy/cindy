@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "discordBot:get-channel-access",
+  "row": "| `discordBot:get-channel-access` | invoke | contract | — | 0 | `packages/lizi-im/src/discord/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

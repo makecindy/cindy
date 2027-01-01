@@ -140,6 +140,9 @@ test('production input restores an archived task only for an admitted new client
     for (const [id, source, status, hiddenAt, clearedAt, offered, options, message] of [
       ['deleted', 'desktop', 'deleted', null, null, item, {}, /NOT_FOUND/],
       ['hidden', 'desktop', 'archived', 2, null, item, {}, /NOT_FOUND/],
+      ['reviewer', 'review', 'active', null, null, item, {}, /UNSUPPORTED_CAPABILITY/],
+      ['maker', 'cindy-make', 'active', null, null, item, {}, /UNSUPPORTED_CAPABILITY/],
+      ['merger', 'cindy-make-merge', 'active', null, null, item, {}, /UNSUPPORTED_CAPABILITY/],
       ['managed', 'bot', 'archived', null, null, item, {}, /UNSUPPORTED_CAPABILITY/],
       ['invalid', 'desktop', 'archived', null, null, { clientId: 'empty' }, {}, /message text is required/],
       ['cleared', 'desktop', 'archived', null, 42, item, { expectedClearBoundaryMs: null }, /REMOTE_OPTIMISTIC_INPUT_CLEARED/],
