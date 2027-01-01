@@ -1,6 +1,19 @@
 import type { Session } from './ccAgent.types';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
+import { providerLimitFromMessage } from '@/utils/quotaError';
 import type { ChatMessage } from './makerChatStore';
+import type { UsageLimitRecoveryHint } from './usageLimitRecovery';
+
+export function resolvePiGroupLiveUsageLimitRecovery(
+  boundFailure: ChatMessage | undefined,
+  usageLimitRecovery: UsageLimitRecoveryHint | null,
+): UsageLimitRecoveryHint | null {
+  if (boundFailure?.role !== 'error' || boundFailure.persistedAgentKind !== 'pi' ||
+    boundFailure.errorReason === 'acp-usage-limit' || boundFailure.modelGroupRecoveryStop?.stop !== 'candidates-exhausted' ||
+    providerLimitFromMessage(boundFailure.content) !== 'RATE_LIMITED') return usageLimitRecovery;
+  const resetAtMs = boundFailure.errorUsageResetAt;
+  return typeof resetAtMs === 'number' && resetAtMs > Date.now() ? { resetAtMs } : null;
+}
 
 export function findErrorTailMessage(
   messages: readonly ChatMessage[],

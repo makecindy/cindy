@@ -5,6 +5,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import { resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
+import { resolvePiGroupLiveUsageLimitRecovery } from '@/lib/errorTailMessage';
 import { UPSTREAM_OVERLOAD_REASON } from '@/utils/overloadError';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 import type { Message } from '@/lib/ccAgent.types';
@@ -144,6 +145,57 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
     );
     expect(screen.getAllByText(`请求受限 · 可在 ${resetAt} 后重试。`)).toHaveLength(2);
     expect(screen.queryByTestId('notice-explain-trigger')).toBeNull();
+  });
+
+  it('uses only the bound Pi model-group retry time in the live banner', async () => {
+    const i18n = await createZhI18n();
+    const t1 = Date.UTC(2030, 5, 1, 10, 30);
+    const t2 = t1 + 30 * 60_000;
+    const message = '429: ' + JSON.stringify({ error: { type: 'rate_limit_error',
+      message: `Too many requests, not asked again before ${new Date(t2).toISOString()}`,
+    } });
+    const row = {
+      id: 'live-failure', clientId: 'live-failure', sessionId: 'live-session', role: 'error', agentKind: 'pi',
+      createdAt: '2030-06-01T10:00:00Z', content: {
+        message, usageResetAt: t1, modelGroupRecoveryStop: { stop: 'candidates-exhausted', candidates: [] },
+      },
+    } as Message;
+    const format = (time: number) => `请求受限 · 可在 ${new Intl.DateTimeFormat('zh-CN', {
+      dateStyle: 'medium', timeStyle: 'short',
+    }).format(time)} 后重试。`;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(t1 - 1);
+    try {
+      const cached = handleStreamEvent(EMPTY_SESSION_STATE, {
+        sessionId: 'live-session', type: 'error', source: 'pi', data: { message, isTerminal: true },
+      }).usageLimitRecovery;
+      expect(cached?.resetAtMs).toBe(t2);
+      const saved = mapServerMessages([row])[0];
+      const view = (bound: typeof saved | undefined) => (
+        <I18nextProvider i18n={i18n}>
+          <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()}
+            usageLimitRecovery={resolvePiGroupLiveUsageLimitRecovery(bound, cached)} />
+        </I18nextProvider>
+      );
+      const { rerender } = render(view(saved));
+      expect(screen.queryAllByText(format(t1))).toHaveLength(1);
+      clock.mockReturnValue(t1);
+      rerender(view(saved));
+      expect(screen.queryAllByText(format(t2))).toHaveLength(0);
+      const generic = i18n.t('providerError.RATE_LIMITED');
+      expect(screen.queryAllByText(generic)).toHaveLength(1);
+      rerender(view(mapServerMessages([row])[0]));
+      expect(screen.queryAllByText(generic)).toHaveLength(1);
+      clock.mockReturnValue(t1 - 1);
+      rerender(view({ ...saved, errorUsageResetAt: undefined }));
+      expect(screen.queryAllByText(generic)).toHaveLength(1);
+      rerender(view(undefined));
+      expect(screen.queryAllByText(format(t2))).toHaveLength(1);
+      expect(resolvePiGroupLiveUsageLimitRecovery({ ...saved, persistedAgentKind: 'codex' }, cached)).toBe(cached);
+      expect(resolvePiGroupLiveUsageLimitRecovery({ ...saved, errorReason: 'acp-usage-limit' }, cached)).toBe(cached);
+      expect(resolvePiGroupLiveUsageLimitRecovery({ ...saved, content: '402: Payment required' }, cached)).toBe(cached);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('expires the saved Pi model-group retry time on redraw and reopen', async () => {

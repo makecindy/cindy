@@ -13,7 +13,7 @@ import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatSt
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
 import { isReroutedSwitch } from './lib/reroutedFailedTurn';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
-import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution, resolvePiGroupLiveUsageLimitRecovery } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { findStopIndex } from '@/components/new-chat/pendingQueueHold';
 import { findLatestEditableQueuedMessage } from '@/components/new-chat/pendingQueueRowPresentation';
@@ -2925,13 +2925,9 @@ function CCAgentSessionContent({
     && liveErrorPersistedRow?.clientId !== errorPersistId
     && liveErrorPersistedRowPending);
   const boundAcpResetAt = boundAcpQuota?.errorUsageResetAt;
-  const boundPiResetAt = boundFailure?.persistedAgentKind === 'pi' &&
-    boundFailure.modelGroupRecoveryStop?.stop === 'candidates-exhausted' &&
-    (boundFailure.errorUsageResetAt ?? 0) > Date.now()
-    ? boundFailure.errorUsageResetAt : undefined;
   const liveUsageLimitRecovery = boundAcpResetAt !== undefined && usageLimitRecovery?.resetAtMs !== boundAcpResetAt
     ? { ...usageLimitRecovery, isAccountUsageLimit: true, resetAtMs: boundAcpResetAt }
-    : boundPiResetAt !== undefined ? { ...usageLimitRecovery, resetAtMs: boundPiResetAt } : usageLimitRecovery;
+    : resolvePiGroupLiveUsageLimitRecovery(boundFailure, usageLimitRecovery);
   const dismissedErrorTailMsg = useMemo(
     () => findDismissedErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
