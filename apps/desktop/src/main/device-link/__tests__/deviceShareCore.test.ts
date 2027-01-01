@@ -6,12 +6,20 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { DeviceShareHost, type DeviceShareWorkspace, type DeviceShareAction } from '../deviceShareCore.js';
 import { deviceShareWorkspace, isolatedArguments } from '../deviceShareWorkspaceCore.js';
+import { createCommandAdmission, COMMAND_NOT_STARTED_MESSAGE } from '../../maker-host/command-admission.js';
+import { createCommandConcurrencyGate } from '../../maker-host/command-concurrency-gate.js';
+import { sharedCommandGate } from '../../maker-host/shared-command-gate.js';
+import { listTaskExecutorProcesses } from '../../process-monitor/codex-process-registry.js';
+import { resourceGovernor } from '../../resource-governor/index.js';
 import { resolveInstalledPowerShell } from '../../remote-agent/windowsPowerShell.js';
 import * as atomicFile from '../../utils/atomicWriteFile.js';
 import type { DeviceSharePolicy } from '../../../shared/deviceShare.js';
 
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
 const guest = { shareId: 'share', memberId: 'member', memberVersion: 1, guestSubject: 'user', isCurrent: () => true };
 const policy: DeviceSharePolicy = { directories: ['project'], worktree: 'optional', maxPermissionMode: 'ask' };
 const prepare = { op: 'prepare', shareId: 'share', clientId: randomUUID(), workingDir: 'project', useWorktree: false, permissionMode: 'ask' };
@@ -40,6 +48,219 @@ function setup(canExecute = () => true) {
 function execute(workspaceId: string, action: DeviceShareAction = read) {
   return { op: 'execute', workspaceId, action, requestId: randomUUID() };
 }
+
+const heavy: DeviceShareAction = { kind: 'shell', command: 'pnpm test' };
+const light: DeviceShareAction = { kind: 'shell', command: 'pwd' };
+
+function limited(limits: { total: number; heavy: number }, giveUpAfterMs = 0, canExecute = () => true) {
+  const shared = setup(canExecute);
+  const clock = { now: 0 };
+  const gate = createCommandConcurrencyGate({
+    readMaxConcurrent: () => limits, log: { info() {}, warn() {} }, repumpIntervalMs: 20, now: () => clock.now,
+  });
+  shared.workspace.admit = (scope, command, signal) => createCommandAdmission(gate, scope)({ command, signal, giveUpAfterMs });
+  const occupy = () => gate.acquire({ toolUseId: 'local', sessionId: 'local', heavy: true });
+  const approve = async (workspaceId: string, action: DeviceShareAction) =>
+    shared.call({ ...execute(workspaceId, action), approved: true });
+  return { ...shared, clock, gate, occupy, approve };
+}
+
+describe('shared commands follow the resource limits of the computer that runs them', () => {
+  it('reports a heavy command as not started while the limit is used up, then runs it once a slot frees', async () => {
+    const { workspace, allocate, approve, gate, occupy } = limited({ total: 0, heavy: 1 });
+    const workspaceId = await allocate();
+    await occupy();
+    expect(await approve(workspaceId, heavy)).toEqual({ text: COMMAND_NOT_STARTED_MESSAGE, exitCode: 75 });
+    expect(workspace.run).not.toHaveBeenCalled();
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+    gate.release('local', 'done');
+    expect(await approve(workspaceId, heavy)).toEqual({ text: 'output' });
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('keeps the place of a retried command so that it cannot be held back forever', async () => {
+    const { allocate, approve, occupy, clock } = limited({ total: 0, heavy: 1 });
+    const workspaceId = await allocate();
+    await occupy();
+    for (const now of [0, 70_000]) {
+      clock.now = now;
+      expect(await approve(workspaceId, heavy)).toMatchObject({ exitCode: 75 });
+    }
+    clock.now = 125_000;
+    expect(await approve(workspaceId, heavy)).toEqual({ text: 'output' });
+  });
+
+  it('clears queue credit once a retried command starts immediately so a later command still respects the limit', async () => {
+    const { workspace, allocate, approve, gate, occupy, clock } = limited({ total: 0, heavy: 1 });
+    const workspaceId = await allocate();
+    await occupy();
+    for (const now of [0, 70_000]) {
+      clock.now = now;
+      expect(await approve(workspaceId, heavy)).toMatchObject({ exitCode: 75 });
+    }
+    gate.release('local', 'done');
+    clock.now = 71_000;
+    expect(await approve(workspaceId, heavy)).toEqual({ text: 'output' });
+    await occupy();
+    clock.now = 125_000;
+    expect(await approve(workspaceId, heavy)).toEqual({ text: COMMAND_NOT_STARTED_MESSAGE, exitCode: 75 });
+    expect(workspace.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps small commands out of the limit in automatic mode and counts them under a fixed limit', async () => {
+    const automatic = limited({ total: 0, heavy: 1 });
+    await automatic.occupy();
+    expect(await automatic.approve(await automatic.allocate(), light)).toEqual({ text: 'output' });
+    const fixed = limited({ total: 1, heavy: 1 });
+    await fixed.occupy();
+    expect(await fixed.approve(await fixed.allocate(), light)).toMatchObject({ exitCode: 75 });
+  });
+
+  it('never holds back file operations', async () => {
+    const { workspace, allocate, approve, occupy } = limited({ total: 1, heavy: 1 });
+    const workspaceId = await allocate();
+    await occupy();
+    const files = [read, { kind: 'list', path: '.' } as const, ...mutations.filter(action => action.kind !== 'shell')];
+    for (const action of files) expect(await approve(workspaceId, action)).toEqual({ text: 'output' });
+    expect(workspace.run).toHaveBeenCalledTimes(files.length);
+  });
+
+  it('frees the slot when a command fails', async () => {
+    const { workspace, allocate, approve, gate } = limited({ total: 1, heavy: 1 });
+    vi.mocked(workspace.run).mockRejectedValueOnce(new Error('DEVICE_SHARE_INTERRUPTED'));
+    await expect(approve(await allocate(), heavy)).rejects.toThrow('INTERRUPTED');
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('does not mark the worktree as used by a command that was not started', async () => {
+    const { workspace, host, allocate, approve, occupy, call } = limited({ total: 0, heavy: 1 });
+    workspace.release = vi.fn(async () => undefined);
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    await occupy();
+    const pending = approve(workspaceId, heavy);
+    expect(host.hasSharedExecution()).toBe(false);
+    expect(await pending).toMatchObject({ exitCode: 75 });
+    expect(host.hasSharedExecution()).toBe(false);
+    await expect(call({ op: 'release', workspaceId })).resolves.toEqual({ released: true });
+  });
+
+  it('denies execution and releases the slot when leaving begins while waiting for admission', async () => {
+    let allowed = true;
+    const shared = limited({ total: 0, heavy: 1 }, 0, () => allowed);
+    const { workspace, host, allocate, approve, gate } = shared;
+    const workspaceId = await allocate();
+    const admit = shared.workspace.admit!;
+    shared.workspace.admit = async (...args) => {
+      expect(host.hasSharedExecution()).toBe(false);
+      const permit = await admit(...args);
+      expect(gate.snapshot().running).toBe(1);
+      allowed = false;
+      return permit;
+    };
+    await expect(approve(workspaceId, heavy)).rejects.toThrow('DEVICE_SHARE_DENIED');
+    expect(workspace.run).not.toHaveBeenCalled();
+    expect(host.hasSharedExecution()).toBe(false);
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it.each(['cancel', 'revoke', 'downgrade', 'account change', 'membership change'])(
+    'starts nothing and leaves the queue after a %s', async change => {
+      const { workspace, host, call, allocate, gate, occupy } = limited({ total: 0, heavy: 1 }, 60_000);
+      const workspaceId = await allocate();
+      await occupy();
+      let member = true;
+      const request = { ...execute(workspaceId, heavy), approved: true };
+      const pending = host.handle({ ...guest, isCurrent: () => member }, request);
+      const settled = expect(pending).rejects.toThrow();
+      await vi.waitFor(() => expect(gate.snapshot()).toEqual({ running: 1, queued: 1 }));
+      if (change === 'cancel') await call({ op: 'cancel', workspaceId, requestId: request.requestId });
+      else if (change === 'revoke') host.update('share', null);
+      else if (change === 'downgrade') host.update('share', { ...policy, maxPermissionMode: 'plan' });
+      else if (change === 'account change') host.close();
+      else member = false;
+      await settled;
+      expect(workspace.run).not.toHaveBeenCalled();
+      expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+    });
+
+  it.each(['cancel', 'revoke', 'downgrade', 'account change', 'membership change'])(
+    'starts nothing and frees the slot when a %s lands as the slot is granted', async change => {
+      const shared = limited({ total: 0, heavy: 1 });
+      const { workspace, host, call, allocate, gate } = shared;
+      const workspaceId = await allocate();
+      const admit = shared.workspace.admit!;
+      let member = true;
+      let request!: ReturnType<typeof execute> & { approved: true };
+      shared.workspace.admit = async (...args) => {
+        const permit = await admit(...args);
+        if (change === 'cancel') await call({ op: 'cancel', workspaceId, requestId: request.requestId });
+        else if (change === 'revoke') host.update('share', null);
+        else if (change === 'downgrade') host.update('share', { ...policy, maxPermissionMode: 'plan' });
+        else if (change === 'account change') host.close();
+        else member = false;
+        expect(gate.snapshot().running).toBe(1);
+        return permit;
+      };
+      request = { ...execute(workspaceId, heavy), approved: true };
+      await expect(host.handle({ ...guest, isCurrent: () => member }, request)).rejects.toThrow();
+      expect(workspace.run).not.toHaveBeenCalled();
+      expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+    });
+
+  it('uses the same gate as local commands and gives up without spending the remote call deadline', async () => {
+    vi.spyOn(resourceGovernor(), 'commandLimits').mockReturnValue({ total: 0, heavy: 1 });
+    const gate = sharedCommandGate();
+    await gate.acquire({ toolUseId: 'local', sessionId: 'local', heavy: true });
+    try {
+      const startedAt = Date.now();
+      const permit = await deviceShareWorkspace.admit!('shared', 'pnpm test', new AbortController().signal);
+      expect(permit.status).toBe('refused');
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+    } finally { gate.release('local', 'done'); }
+  });
+
+  it('caps build threads and registers the process for the priority setting', async () => {
+    const { root } = setup();
+    vi.spyOn(resourceGovernor(), 'commandThreadSettings').mockReturnValue({
+      capToolchainThreads: true, processPriority: 'low', keepProjectWorkers: true,
+    });
+    vi.stubEnv('CARGO_BUILD_JOBS', undefined);
+    vi.stubEnv('GOMAXPROCS', '3');
+    try {
+      const command = process.platform === 'win32'
+        ? 'Start-Sleep -Seconds 1; echo "$env:CARGO_BUILD_JOBS/$env:GOMAXPROCS"'
+        : 'sleep 1; echo "$CARGO_BUILD_JOBS/$GOMAXPROCS"';
+      const before = listTaskExecutorProcesses().length;
+      const running = deviceShareWorkspace.run(root, { kind: 'shell', command, timeout: 15 }, root, new AbortController().signal);
+      await vi.waitFor(() => expect(listTaskExecutorProcesses()).toHaveLength(before + 1));
+      expect((await running).text.trim()).toMatch(/^[1-9]\d*\/3$/);
+      expect(listTaskExecutorProcesses()).toHaveLength(before);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('keeps thread counts that the computer already sets explicitly', async () => {
+    const { root } = setup();
+    vi.spyOn(resourceGovernor(), 'commandThreadSettings').mockReturnValue({
+      capToolchainThreads: true, processPriority: 'low', keepProjectWorkers: true,
+    });
+    for (const name of ['CARGO_BUILD_JOBS', 'GOMAXPROCS', 'RAYON_NUM_THREADS']) vi.stubEnv(name, '3');
+    try {
+      const command = process.platform === 'win32'
+        ? 'echo "$env:CARGO_BUILD_JOBS/$env:GOMAXPROCS/$env:RAYON_NUM_THREADS"'
+        : 'echo "$CARGO_BUILD_JOBS/$GOMAXPROCS/$RAYON_NUM_THREADS"';
+      const result = await deviceShareWorkspace.run(root, { kind: 'shell', command, timeout: 15 }, root, new AbortController().signal);
+      expect(result.text.trim()).toBe('3/3/3');
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('passes thread limits into the isolated Linux environment', () => {
+    const args = isolatedArguments('/project', '/project', false, 'sh', [], { GOMAXPROCS: '3' });
+    const at = args.indexOf('GOMAXPROCS');
+    expect(args.slice(at - 1, at + 2)).toEqual(['--setenv', 'GOMAXPROCS', '3']);
+    expect(at).toBeGreaterThan(args.indexOf('--clearenv'));
+    expect(at).toBeLessThan(args.indexOf('--'));
+  });
+});
 
 describe('device sharing host', () => {
   it('blocks incoming execution during a reversible leave without reserving the request', async () => {

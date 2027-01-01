@@ -14044,6 +14044,7 @@
       },
       "failedTitle": "Não foi possível concluir",
       "failedDescription": "O conteúdo sem login não mudou. Você pode tentar novamente.",
+      "reselectCheckout": "Alguns itens dependem de um repositório Git, de um worktree ou de um script de tarefa agendada que a Cindy não pode transferir. Desmarque as opções afetadas e tente novamente.",
       "skip": "Não trazer",
       "retry": "Tentar novamente",
       "done": "Conteúdo criado sem login trazido"

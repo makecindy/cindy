@@ -6,6 +6,9 @@ import path from 'node:path';
 import { DEVICE_SHARE_SHELL_MAX_SECONDS, type DeviceSharePolicy } from '../../shared/deviceShare.js';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
 import { resolveInstalledPowerShell } from '../remote-agent/windowsPowerShell.js';
+import { admitThroughSharedGate } from '../maker-host/shared-command-gate.js';
+import { explicitToolchainThreads, localCommandThreadCapEnv } from '../maker-host/toolchain-thread-cap.js';
+import { trackTaskExecutionProcess } from '../process-monitor/codex-process-registry.js';
 import { gitPathOutput } from '../worktree/gitPathOutput.js';
 import { ensureManagedWorktreeExcluded } from '../worktree/managedWorktreeExclude.js';
 import type { DeviceShareAction, DeviceShareWorkspace } from './deviceShareCore.js';
@@ -34,12 +37,14 @@ function inside(root: string, value: string) {
   return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
 }
 
-export function isolatedArguments(root: string, cwd: string, readonly: boolean, program: string, args: string[]) {
+export function isolatedArguments(root: string, cwd: string, readonly: boolean, program: string, args: string[],
+  limits: Record<string, string> = {}) {
   if (!inside(root, cwd)) unavailable();
   return ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--clearenv',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib',
     '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8',
+    ...Object.entries(limits).flatMap(([name, value]) => ['--setenv', name, value]),
     readonly ? '--ro-bind' : '--bind', root, root, '--chdir', cwd, '--', program, ...args];
 }
 
@@ -47,12 +52,13 @@ async function execute(cwd: string, root: string, program: string, args: string[
   const linux = process.platform === 'linux';
   const file = action && action.kind !== 'shell' ? action : undefined;
   const seconds = action?.kind === 'shell' ? action.timeout : undefined;
+  const limits = action?.kind === 'shell' ? { ...localCommandThreadCapEnv(), ...explicitToolchainThreads() } : {};
   let input: string | undefined;
   if (linux) {
     if (!root || await directory(root) !== root) unavailable();
     if (file) input = JSON.stringify({ root, action: file });
     const readonly = !!file && ['read', 'stat', 'list'].includes(file.kind);
-    args = isolatedArguments(root, cwd, readonly, program, args);
+    args = isolatedArguments(root, cwd, readonly, program, args, limits);
     program = '/usr/bin/bwrap';
   }
   signal.throwIfAborted();
@@ -63,11 +69,13 @@ async function execute(cwd: string, root: string, program: string, args: string[
     'CARGO_HOME', 'RUSTUP_HOME', 'DOTNET_ROOT', 'VSINSTALLDIR', 'VCINSTALLDIR', 'INCLUDE', 'LIB', 'LIBPATH', 'SDKROOT', 'DEVELOPER_DIR']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  Object.assign(env, limits);
   return new Promise<{ code: number | null; output: string; timedOut?: true }>((resolve, reject) => {
     const options = { cwd, env, windowsHide: true, detached: process.platform !== 'win32' };
     const child = input === undefined
       ? spawn(program, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
       : spawn(program, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+    if (action?.kind === 'shell') trackTaskExecutionProcess(child, 'acp', 'device-share');
     let interrupted = false;
     let termination: Promise<boolean> | undefined;
     const abort = () => {
@@ -321,6 +329,7 @@ async function nativeFile(cwd: string, action: Exclude<DeviceShareAction, { kind
 
 export const deviceShareWorkspace: DeviceShareWorkspace = {
   isolatesShellDescendants: process.platform === 'linux',
+  admit: (scopeId, command, signal) => admitThroughSharedGate(scopeId)({ command, signal, giveUpAfterMs: 0 }),
   async release(root, workspaceId, signal) {
     if (!/^[a-f0-9]{64}$/.test(workspaceId) || await directory(root) !== root) unavailable();
     const target = path.join(root, MANAGED_WORKTREE_DIR_NAME, workspaceId);
