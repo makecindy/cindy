@@ -7,8 +7,16 @@ const additionalWork = {
 export const stallPhases = Object.freeze(Object.keys(additionalWork) as (keyof typeof additionalWork)[]);
 export type StallWork = typeof additionalWork & { frameHandleMs: number; messageBuildMs: number; cryptoMs: number };
 
+const localOnlyWork = { home_snapshot: 0, schedule_index: 0, direct_parse: 0 };
+type LocalOnlyPhase = keyof typeof localOnlyWork;
+const localPhases = [...stallPhases, ...Object.keys(localOnlyWork) as LocalOnlyPhase[]];
+
 function emptyWork(): StallWork {
   return { ...additionalWork, frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 };
+}
+
+function emptyLocalWork() {
+  return { ...emptyWork(), ...localOnlyWork };
 }
 
 let renderTimed = false;
@@ -17,11 +25,11 @@ export function markRenderTimed(): void {
   renderTimed = true;
 }
 
-let active: ReturnType<typeof createWindow> | undefined;
-let local: ReturnType<typeof createWindow> | undefined;
+let active: ReturnType<typeof createWindow<keyof StallWork>> | undefined;
+let local: ReturnType<typeof createWindow<keyof StallWork | LocalOnlyPhase>> | undefined;
 
-function createWindow(now: () => number, reportFailure?: () => void) {
-  const window = { now: readClock, totals: emptyWork(), parent: undefined as keyof StallWork | undefined, failed: false };
+function createWindow<K extends string>(now: () => number, totals: Record<K, number>, reportFailure?: () => void) {
+  const window = { now: readClock, totals, parent: undefined as K | undefined, failed: false };
   function readClock(): number {
     try {
       return now();
@@ -37,7 +45,7 @@ function createWindow(now: () => number, reportFailure?: () => void) {
 }
 
 export function startStallWork(now: () => number) {
-  const window = createWindow(now, () => {
+  const window = createWindow(now, emptyWork(), () => {
     mobileDebugLog('warn', 'performance', 'stall timing stopped', { reason: 'clock_failed' });
   });
   active = window;
@@ -56,16 +64,16 @@ export function startStallWork(now: () => number) {
 }
 
 export function startLocalStallWork(now: () => number) {
-  const window = createWindow(now);
+  const window = createWindow(now, emptyLocalWork());
   local = window;
   return {
     takePhase(stalled: boolean) {
       const totals = window.totals;
-      window.totals = emptyWork();
+      window.totals = emptyLocalWork();
       if (!stalled || window.failed) return undefined;
       let phase: string | undefined;
       let phaseMs = 0;
-      for (const key of stallPhases) {
+      for (const key of localPhases) {
         const ms = totals[key];
         if (Number.isFinite(ms) && ms > phaseMs) {
           phase = key;
@@ -85,9 +93,9 @@ export function startLocalStallWork(now: () => number) {
   };
 }
 
-function timeInWindow<A extends unknown[], T>(
-  window: ReturnType<typeof createWindow>,
-  key: keyof StallWork,
+function timeInWindow<K extends string, A extends unknown[], T>(
+  window: ReturnType<typeof createWindow<K>>,
+  key: K,
   work: (...args: A) => T,
   args: A,
 ): T {
@@ -102,6 +110,14 @@ function timeInWindow<A extends unknown[], T>(
     totals[key] += elapsed;
     if (parent) totals[parent] -= elapsed;
   }
+}
+
+export function timedLocalStallWork<A extends unknown[], T>(key: LocalOnlyPhase, work: (...args: A) => T) {
+  return (...args: A): T => {
+    const window = local;
+    if (!window || window.failed) return work(...args);
+    return timeInWindow(window, key, work, args);
+  };
 }
 
 export function timedStallWork<A extends unknown[], T>(key: keyof StallWork, work: (...args: A) => T) {
