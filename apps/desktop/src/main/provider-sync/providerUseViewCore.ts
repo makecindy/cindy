@@ -189,7 +189,9 @@ function lookupEntryKeyForProvider(
   local: ReadonlyMap<string, { localId: string }>,
   providerId: string,
   agentDeviceId?: string | null,
+  self?: string | null,
 ): string | null {
+  const pinnedElsewhere = Boolean(agentDeviceId) && agentDeviceId !== self;
   const live = (key: string) => {
     const entry = own(snapshot.index.entries, key);
     return entry && !entry.deleted ? key : null;
@@ -218,7 +220,7 @@ function lookupEntryKeyForProvider(
       `sub:${agentDeviceId}:${digest}`,
       digest,
     ];
-    for (const candidate of candidates) {
+    for (const candidate of pinnedElsewhere ? candidates.slice(0, 3) : candidates) {
       const found = live(candidate);
       if (found) return found;
     }
@@ -226,7 +228,7 @@ function lookupEntryKeyForProvider(
     const found = live(digest);
     if (found) return found;
   }
-  if (agentDeviceId) {
+  if (agentDeviceId && !pinnedElsewhere) {
     for (const [entryKey, item] of local) {
       if (item.localId === providerId) return live(entryKey);
     }
@@ -245,7 +247,7 @@ export function providerUseDecisionFor(
   if (!self) return null;
   const snapshot = ports.sync.snapshot();
   if (snapshot.phase !== 'ready' || snapshot.unsupported) return null;
-  const entryKey = lookupEntryKeyForProvider(snapshot, ports.recorder.local(), providerId, agentDeviceId);
+  const entryKey = lookupEntryKeyForProvider(snapshot, ports.recorder.local(), providerId, agentDeviceId, self);
   if (!entryKey) return null;
   const effective = effectiveProviderUse(factsOf(snapshot), entryKey, self);
   if (effective.mode === 'direct') return { mode: 'direct' };

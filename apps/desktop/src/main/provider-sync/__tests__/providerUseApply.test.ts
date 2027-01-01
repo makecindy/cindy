@@ -318,6 +318,13 @@ describe('what this computer offers to another one', () => {
     vi.useRealTimers();
   });
 
+  it('leaves a source pinned to another computer out of the table, and keeps following it for this computer and unpinned sources', async () => {
+    const { laptop } = await pair();
+    expect(laptop.decision('anthropic')).toEqual({ mode: 'direct' });
+    expect(laptop.decision('anthropic', LAPTOP)).toEqual({ mode: 'direct' });
+    expect(laptop.decision('anthropic', STUDIO)).toBeNull();
+  });
+
   it('hides its copy from a computer the table says uses it some other way, and from no one else', async () => {
     const { studio, laptop } = await pair();
     expect(studio.listing(LAPTOP)).toBe(false);
