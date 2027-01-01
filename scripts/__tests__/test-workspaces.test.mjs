@@ -89,6 +89,8 @@ import {
 	detectCiChanges,
 	docsOnlyCiChanges,
 	fullCiChanges,
+	HOST_MACOS_TAKEOVER_FILES,
+	HOST_SHARD_COUNTS,
 	hostMatrix,
 	hostTargetedMatrix,
 } from "../ci-changes.mjs";
@@ -442,6 +444,42 @@ test("Pull requests run macOS Host shards only for macOS-specific or dependency 
 	]) assert.equal(usesMacos(file), false, file);
 	assert.equal(usesMacos("apps/host/src/main.ts", "apps/desktop/scripts/benchmark-macos-live-capture.mjs"), false);
 	assert.equal(JSON.parse(fullCiChanges().host_matrix).include.some((leg) => leg.os === "macos-latest"), true);
+});
+
+test("Changes to takeover, profile checks, Host shutdown and the remote desktop service run macOS Host tests", () => {
+	const usesMacos = (...files) => {
+		const changes = classifyCiChanges(files);
+		assert.equal(changes.host_mode, "full", files.join());
+		return JSON.parse(changes.host_matrix).include.filter((leg) => leg.os === "macos-latest").length;
+	};
+	for (const file of [
+		"apps/host/src/agent/retirement-coordinator.ts", "apps/host/src/agent/production-cutover.ts",
+		"apps/host/src/agent/profile-coexistence.ts", "apps/host/src/finish-host-shutdown.ts",
+		"apps/desktop/src/main/host-cutover-launch.ts", "apps/desktop/src/main/profileHandoverLauncher.ts",
+		"apps/remote-daemon/src/service/macStandby.ts", "apps/host/src/agent/restart-without-exit-record.test.ts",
+	]) assert.ok(HOST_MACOS_TAKEOVER_FILES.has(file), file);
+	for (const file of HOST_MACOS_TAKEOVER_FILES) {
+		assert.ok(fs.existsSync(path.join(ROOT, file)), file);
+		assert.equal(usesMacos("apps/host/src/main.ts", file), HOST_SHARD_COUNTS["macos-latest"], file);
+		if (!file.endsWith(".test.ts")) {
+			assert.equal(usesMacos(file), HOST_SHARD_COUNTS["macos-latest"], file);
+			continue;
+		}
+		const alone = classifyCiChanges([file]);
+		assert.equal(alone.host_mode, "targeted", file);
+		assert.deepEqual(JSON.parse(alone.host_targeted_matrix).os, ["ubuntu-latest", "windows-latest", "macos-latest"], file);
+	}
+	const unrelated = [
+		"apps/host/src/agent/linux-production-cutover.ts", "apps/host/src/agent/windows-production-cutover.ts",
+		"apps/host/src/agent/hostStopCore.ts", "apps/desktop/src/main/host-ipc-proxy.ts",
+		"apps/desktop/src/main/hostWindowRoleCore.ts", "apps/remote-daemon/src/service/windowsStandby.ts",
+	];
+	for (const file of unrelated) assert.equal(usesMacos(file), 0, file);
+	assert.equal(usesMacos(...unrelated), 0);
+	assert.deepEqual(
+		JSON.parse(classifyCiChanges(["apps/host/src/agent/production-cutover-linux.test.ts"]).host_targeted_matrix).os,
+		["ubuntu-latest", "windows-latest"],
+	);
 });
 
 test("CI selection changes keep runner tests and guards without scheduling unrelated app suites", () => {

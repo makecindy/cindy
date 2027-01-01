@@ -1,3 +1,4 @@
+import { marked } from 'marked';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -26,13 +27,13 @@ import {
   __testing as dataOwnerTesting,
 } from '@/contexts/dataOwnerGeneration';
 import type { Message, Session } from '@/lib/ccAgent.types';
+import { closeUnclosedCodeFences } from '@/lib/markdownCodeFences';
 import {
   ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
   formatAsyncQuestionSupplement,
 } from '@cindy/maker-shared/interaction';
 import {
   buildExportableMarkdownSections,
-  closeUnclosedCodeFences,
   exportSessionMarkdown,
   formatExportableMarkdownSection,
 } from '../sessionMarkdownExport';
@@ -967,5 +968,38 @@ describe('exportSessionMarkdown', () => {
       '# Design Review\n\n## User\n\nPlease review\n\nshot\\[1\\].png · report.pdf\n',
     );
     expect(saved).not.toContain('\\\\[1');
+  });
+
+  it.each([
+    { scenario: 'no body', body: '', renderedBody: '' },
+    { scenario: 'plain body', body: 'Please review', renderedBody: '<p>Please review</p>\n' },
+    {
+      scenario: 'unclosed code fence',
+      body: '```ts\nconst x = 1;',
+      renderedBody: '<pre><code class="language-ts">const x = 1;\n</code></pre>\n',
+    },
+    {
+      scenario: 'a code fence ended by a list boundary',
+      body: '- Example:\n  ```ts\n  x\n\nOutside paragraph',
+      renderedBody: '<p>Outside paragraph</p>\n',
+    },
+  ])('renders entity-like attachment names in exported Markdown with $scenario', async ({ body, renderedBody }) => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      makeMessage({
+        role: 'user',
+        content: {
+          text: body,
+          files: [
+            { name: 'a&amp;b.txt', path: '/private/entity.txt' },
+            { name: 'a&b.txt', path: '/private/ordinary.txt' },
+          ],
+        },
+      }),
+    ]);
+
+    expect(await exportSessionMarkdown('session-1', t)).toBe('ok');
+    const saved = mocks.saveMarkdownFile.mock.calls[0][0].content;
+    expect(saved).toContain('a&amp;amp;b.txt · a&b.txt');
+    expect(await marked.parse(saved)).toContain(`${renderedBody}<p>a&amp;amp;b.txt · a&amp;b.txt</p>`);
   });
 });

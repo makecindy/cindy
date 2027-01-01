@@ -1,0 +1,15 @@
+// 渲染器测试分片之二：测试最多的几个功能目录与聊天输入组件。include 顺序要求见 tsconfig.renderer-tests.json。
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/renderer/**/*.d.ts",
+    "src/renderer/quota-tray-panel.tsx",
+    "*.d.ts",
+    "src/renderer/features/cc-agent/**/__tests__/**/*",
+    "src/renderer/features/bots/**/__tests__/**/*",
+    "src/renderer/features/right-sidebar/**/__tests__/**/*",
+    "src/renderer/features/plugin/**/__tests__/**/*",
+    "src/renderer/components/chat/**/__tests__/**/*",
+    "src/renderer/components/new-chat/**/__tests__/**/*"
+  ]
+}

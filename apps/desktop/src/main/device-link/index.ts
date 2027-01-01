@@ -1,3 +1,4 @@
+import type { NotificationAvatar } from '../notificationAvatar.js';
 import { logicalPoolShare, receivedHostPeer } from './agentNetPoolTarget.js';
 import { observeSleepDecision } from '../sleepAware.js';
 import { trackedNotification } from './notificationDismissal.js';
@@ -109,7 +110,6 @@ import {
   type Envelope,
   type PushOwnerStamp,
   type PushPayload,
-  type NotifySender,
   PROTOCOL_VERSION,
   DeviceLinkError,
   resolveRemoteInvokeTimeoutMs,
@@ -4412,6 +4412,16 @@ const mobileNotifyDeduper = new MobileNotifyDeduper();
 let notificationActivity: ((sessionId: string) => AgentIslandSessionSnapshot | undefined) | undefined;
 let notificationRequestIds: ((sessionId: string) => string[]) | undefined;
 
+function notificationAvatarOptions() {
+  if (isDelegatedToLiveDaemon()) return { avatarTransport: 'daemon' as const };
+  if (!primaryUsesEncryptedTransport) return { avatarTransport: 'device-link' as const };
+  const user = authManager.getCurrentUserId();
+  return {
+    avatarTransport: 'agent-net' as const,
+    avatarOwner: user ? JSON.stringify([authManager.getActiveAuthRealm(), user]) : undefined,
+  };
+}
+
 export function sendMobileSessionNotify(payload: {
   sessionId: string;
   title: string;
@@ -4421,7 +4431,7 @@ export function sendMobileSessionNotify(payload: {
   eventId?: string;
   requestId?: string;
   teammateBotId?: string;
-  teammateAvatar?: NotifySender['avatar'];
+  teammateAvatar?: NotificationAvatar;
   linkToTeammate?: boolean;
   threadRoot?: { rootSessionId: string; rootClientId: string };
   generation?: number;
@@ -4464,7 +4474,7 @@ export function sendMobileSessionNotify(payload: {
     detail: payload.detail,
     imageFallback: getNotificationImageLabel(),
     ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
-    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
+    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar, ...notificationAvatarOptions() } : {}),
     linkToTeammate: payload.linkToTeammate,
     ...(payload.threadRoot ? { threadRoot: payload.threadRoot } : {}),
     ...(payload.permission ? { permission: payload.permission } : {}),
@@ -4502,7 +4512,7 @@ export function sendMobileBotGroupNotify(payload: {
   eventId: string;
   generation?: number;
   teammateBotId?: string;
-  teammateAvatar?: NotifySender['avatar'];
+  teammateAvatar?: NotificationAvatar;
 }): boolean {
   if (!isDelegatedToLiveDaemon() && !client) return false;
   if (payload.generation !== undefined && payload.generation !== mobileNotifyGeneration) return false;
@@ -4518,7 +4528,7 @@ export function sendMobileBotGroupNotify(payload: {
     selfDeviceId,
     eventId: payload.eventId,
     ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
-    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
+    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar, ...notificationAvatarOptions() } : {}),
   });
   const sent = isDelegatedToLiveDaemon()
     ? sendNotifyViaRemoteDaemon(notifyPayload)

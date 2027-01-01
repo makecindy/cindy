@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
 import { TaskPetInput } from '@/cindy-brain/ComposerPetSlot';
@@ -157,6 +158,7 @@ import {
   clearDraft as clearComposerDraft,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
+  invalidateEditedComposerSuggestion,
   markComposerVoiceDictation,
   restoreRemoteOptimisticDraft,
   setComposerDraftImeComposing,
@@ -703,7 +705,7 @@ interface ChatInputProps {
   manualCompacting?: boolean;
   isStreaming?: boolean;
   isAgentBusy?: boolean;
-  onStop?: () => void;
+  onStop?: (trigger: TurnStopTrigger) => void;
   onBeforeVoiceInputStart?: () => boolean | Promise<boolean>;
   onStartVoiceConversation?: () => void;
   voiceConversationDisabled?: boolean;
@@ -1315,7 +1317,7 @@ export function ChatInput({
   const onStopRef = useRef(onStop);
   onStopRef.current = onStop;
   const handleStop = useCallback(() => {
-    onStop?.();
+    onStop?.('stop-button');
   }, [onStop]);
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
@@ -2509,7 +2511,7 @@ export function ChatInput({
           }
           if (showStopButtonRef.current && onStopRef.current) {
             event.preventDefault();
-            onStopRef.current();
+            onStopRef.current('escape-key');
             return true;
           }
           return false;
@@ -2733,6 +2735,7 @@ export function ChatInput({
         return;
       }
       if (transaction.docChanged && composerDocIsEmpty(ed.state.doc)) clearComposerVoiceDictation(sk);
+      if (transaction.docChanged) invalidateEditedComposerSuggestion(sk, transaction.before, ed.state.doc);
       const dataOwnerAtSchedule = editorDataOwnerRef.current;
       draftSaveSchedulerRef.current?.schedule(() => {
         if (storageKeyForDraftRef.current !== sk) return;

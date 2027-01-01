@@ -829,7 +829,8 @@ import {
 } from './voice-input/powerReleaseNotifier';
 import { reapClaudeOrphansSync, reapHistoricalClaudeOrphans } from './claude-orphan-reaper';
 import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
-import { registerEngineRootMarkers, startAgentProcessPriorityWatcher } from './agent-process-priority';
+import { registerEngineRootMarkers } from './agent-process-priority';
+import { startDesktopAgentProcessPriorityWatcher } from './agent-process-priority.desktop.js';
 import {
   listRegisteredLocalAgentProcesses,
   listDetachedCommandGroups,
@@ -1318,6 +1319,7 @@ import {
   withSendToSessionLock,
   pendingRequestForAlert,
   tryGetBotGroupChatService,
+  checkHostOutboundConnectivity,
 } from './maker-ipc/register.js';
 import { acceptBotReadStateHostPush } from './maker-ipc/botReadStateHostPush.js';
 import { buildPermissionAlert, buildQuestionAlert } from './device-link/mobileNotify.js';
@@ -4673,7 +4675,7 @@ function listLocalWindowsAgentProcesses(): RegisteredLocalAgentProcess[] {
 }
 
 try {
-  startAgentProcessPriorityWatcher({
+  startDesktopAgentProcessPriorityWatcher({
     listAcpHarnessPids: peekLivePluginHarnessPids,
     listLocalAgentProcesses: listLocalWindowsAgentProcesses,
     listTaskExecutorProcesses,
@@ -9407,6 +9409,7 @@ const registerIpcHandlers = () => {
     canRegisterPi: () => getMakerIfReady() === null || registerPiAgentIfAvailable(),
     createPiRecovery: () => createPiRuntimeRecovery({
       isOnline: () => net.isOnline(),
+      probeConnectivity: checkHostOutboundConnectivity,
       prepare: () => binaryPrepare('pi', {
         broadcastFailure: false,
         broadcastProgress: false,

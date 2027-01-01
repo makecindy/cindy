@@ -1778,6 +1778,22 @@ it('shortens long notification bodies before dropping sender.avatar when sealing
   const stripped = openSealed(f.notifications[1]!.ciphertext);
   expect(stripped.sender).toEqual({ id: 's'.repeat(64) });
   expect(stripped.body).toBe('完'.repeat(240));
+
+  const avatarKey = 'f'.repeat(32);
+  const input = { category: 'session-done' as const, title: 'Cindy', body: '完'.repeat(240),
+    deepLink: '/sessions/unit?deviceId=a-host', collapseId: 'e'.repeat(32),
+    sender: { id: 's'.repeat(64), avatarKey, avatar: { kind: 'jpeg' as const, value: 'C'.repeat(1800) } } };
+  expect(f.host.sendNotify(input)).toBe(true);
+  await vi.waitFor(() => expect(f.notifications).toHaveLength(3));
+  const keyed = openSealed(f.notifications[2]!.ciphertext);
+  expect(keyed.sender).toEqual({ id: input.sender.id, avatarKey });
+  expect(keyed.body).toBe(input.body);
+  expect(input.sender.avatar.value).toHaveLength(1800);
+  expect(f.host.sendNotify({ ...input, collapseId: 'f'.repeat(32),
+    sender: { ...input.sender, avatar: { kind: 'jpeg', value: 'D'.repeat(640) } } })).toBe(true);
+  await vi.waitFor(() => expect(f.notifications).toHaveLength(4));
+  expect(openSealed(f.notifications[3]!.ciphertext).sender).toEqual({ id: input.sender.id, avatarKey,
+    avatar: { kind: 'jpeg', value: 'D'.repeat(640) } });
 });
 
 it('calibrates production node-worker.mjs on cold-start WS 401, syncs offset to main thread, reuses it on renew, and clears on clock recovery', async () => {

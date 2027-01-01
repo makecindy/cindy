@@ -125,7 +125,7 @@ import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSe
 import { assembleHostCompanionImCleanup } from './assembly/companion-im-cleanup.js';
 import { publishRemovedTasks } from './agent/companion-removal.js';
 import { companionMcpProviders, createHostCompanionRecovery } from './assembly/companion-imports.js';
-import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
+import { recoverHostCompanionInvitations, type CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { restoreServicePath } from './service-path.js';
 import { resolveCompanionRuntimeEnvironment } from './agent/companion-connections.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
@@ -249,6 +249,7 @@ import { getHostComposerDraft, configureHostComposerDraftWrites, drainHostCompos
 import { createHostRemoteAttachmentAssembly } from './assembly/remote-attachments.js';
 import { assembleHostRemoteDesktop } from './assembly/remote-desktop.js';
 import { remoteDesktopCloseLimitMsForStop } from './device-link/remoteDesktopCore.js';
+import { createHostExitWrites } from './assembly/host-exit-writes.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -322,6 +323,7 @@ import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/lo
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
 import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { captureCutoverStartup, startHostProfileCutover } from './agent/production-cutover.js';
+import { observeProfileLoss } from './agent/profile-loss.js';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readMacLoginSessionId } from '../../desktop/src/main/macLoginSessionCore.js';
@@ -360,6 +362,7 @@ import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ip
 import { compactHostToolResults } from './agent/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
 import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.js';
+import { startHostProcessPriority } from './agent/process-priority.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, sealLogsForExit, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
@@ -1603,6 +1606,7 @@ let offMakerSessionClosed: (() => void) | null = null;
 let offOrcaLedgerSessionClosed: (() => void) | null = null;
 let gitSnapshot: HostGitSnapshot | null = null;
 const hostLog = createLogger('host');
+const reportProfileLoss = observeProfileLoss(cutoverSignal, loss => hostLog.warn('profile ownership lost', loss));
 const companionLog = createLogger('host-companion');
 const providerSyncLog = createLogger('host-provider-sync');
 let hostProviderUse: HostProviderUse | null = null;
@@ -1655,6 +1659,7 @@ const usageRecording = createHostUsageRecording({
   pricing: usagePricing,
   isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
   readGatewayKey: () => currentGateway()?.credential ?? null,
+  loadDeviceProviders: async deviceId => readRemoteContextWindowCatalog(deviceId),
   codexProxyAuthInjection: () => codexRuntime?.proxy.getCodexProxyAuthInjection() ?? 'env-key',
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   recordPartyUsage: partyUsage.recordSession,
@@ -4689,9 +4694,11 @@ function isHostCompanionModelVisible(provider: ProviderView, agent: AgentKind, m
   return !!model && isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })
     && isModelVisible(getModelVisibilityOverride(agent, provider.id, model.id), model.defaultEnabled);
 }
-const publishCompanionProfileChanged = (botId: string, change: 'created' | 'updated' = 'updated') =>
+const publishCompanionProfileChanged = (botId: string, change: 'created' | 'updated' = 'updated') => {
   eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.BOT_PROFILE_CHANGED,
     payload: { botId, change }, ownerStamp: getActiveDataOwnerPushStamp() });
+  eventHub.publish({ type: 'companion_roster_changed' });
+};
 const botDirectory = createHostBotProfiles({
   ...companionProfilePorts,
   canProvision: () => runtime.state === 'ready' && account.authenticated && !authClosed && !shuttingDown && !isHostProfileHeldSync(),
@@ -5001,6 +5008,10 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   getWorktreeLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
 };
 const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources(hostWiringServices));
+const hostExitWrites = createHostExitWrites({
+  closeLocalAgent: () => hostAssemblyContext.localAgent.closeForExit(),
+  warn: (unfinished, reason) => hostLog.warn('profile writers left open at exit', { unfinished, reason }),
+});
 const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
   { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     relaySettings: () => deviceLink?.readRelaySettings() ?? null });
@@ -5753,7 +5764,7 @@ const serverDeps = {
     await inputQueue.disposeSession(sessionId);
     runtimeSelection.clearIntent(sessionId);
     await sessionStorage.delete(sessionId);
-    void removeImSessionAttachmentDirs(sessionId, attachmentRoot).catch(() => {
+    void hostExitWrites.hold(removeImSessionAttachmentDirs(sessionId, attachmentRoot)).catch(() => {
       hostLog.warn('IM attachment cleanup failed', { sessionId });
     });
     void recoverGeneratedImagesForHistory(sessionId).catch(() => undefined);
@@ -7218,7 +7229,7 @@ function startDeviceLink(): void {
   }
   setSessionActivityTurnRunningLookup(inputQueue.isTurnRunning);
   if (!inputQueue.profileHoldReason()) {
-    void worktree.reconcilePendingSafeDirectoryCleanups().catch(error =>
+    void hostExitWrites.hold(worktree.reconcilePendingSafeDirectoryCleanups()).catch(error =>
       hostLog.warn('deferred Worktree safe.directory cleanup failed', { error }));
     startMultiboxAutoUpdate({
       getStateDir: () => profileDir,
@@ -7352,10 +7363,18 @@ function startDeviceLink(): void {
       eventHub.publish({ type: 'companion_roster_changed' });
       return pinnedAt;
     },
-    createCompanion: createHostRemoteCompanionCreator({
+    ...createHostRemoteCompanionCreator({
       route: ipcRoute, instance: instanceId, owner: getActiveDataOwnerPushStamp,
       rosterChanged: () => eventHub.publish({ type: 'companion_roster_changed' }),
     }),
+    resumeCompanionInvitation(botId) {
+      void servicePath
+        .then(() => (runtime.state === 'ready' && account.authenticated && !authClosed && !hostWriteRefusal()
+          ? recoverHostCompanionInvitations(profileDir, hostAssemblyContext.companionProfile, botId)
+          : undefined))
+        .catch(error => companionLog.warn('companion invitation recovery postponed',
+          { error: error instanceof Error ? error.name : typeof error }));
+    },
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
@@ -7586,6 +7605,7 @@ function startDeviceLink(): void {
     remotePluginCalls: () => pluginGateway,
     deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },
+    modelCatalog: sharedModelSource.modelCatalog,
     ...providerGroupCutover.linkPorts,
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
@@ -7861,7 +7881,10 @@ server.listen(PORT, '127.0.0.1', async () => {
   const baseUrl = `http://127.0.0.1:${address.port}`;
   try {
     if (profileOccupancy.admission || unattended) {
-      closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, stop);
+      closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, reason => {
+        reportProfileLoss(reason);
+        stop();
+      });
       if (shuttingDown) { closeCutoverSocket(); return; }
     }
     removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId, process.pid, undefined, await resolveHostMacLoginSession());
@@ -7973,6 +7996,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   void startSavedAccount();
 });
 
+const processPriority = startHostProcessPriority();
 const stopMemoryLog = startMemoryLog({
   memoryUsage: () => process.memoryUsage(),
   log: createLogger('memory-usage'),
@@ -8005,6 +8029,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
   linuxInstallWatch?.dispose();
   maintenanceLifecycle.onBoundary();
   stopMemoryLog();
+  processPriority.stop();
   authClosed = true;
   loginFlow.dispose();
   hostAssemblyContext.accountRestoredNotice.dispose();
@@ -8045,8 +8070,9 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       }
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
+      const exitWritesFinished = hostExitWrites.close(remoteDesktopCloseLimitMsForStop(owner));
       const errors: unknown[] = [];
-      for (const close of [disposeOwnerRuntime, providerGroupCutover.close]) {
+      for (const close of [disposeOwnerRuntime, providerGroupCutover.close, exitWritesFinished]) {
         try { await close(); } catch (error) { errors.push(error); }
       }
       if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Host runtime cleanup failed');
@@ -8085,7 +8111,10 @@ const hostStop = wireHostWindowsShutdown({
   removeEndpoint: () => { removeEndpoint?.(); },
   releaseService,
   runDrain,
-  onAfterClose: () => { void linuxInstallWatch?.cleanupAutostartIfUninstalled(); },
+  onAfterClose: async () => {
+    await linuxInstallWatch?.cleanupAutostartIfUninstalled();
+    hostExitWrites.endProcessIfLeftOpen();
+  },
 });
 const stop = hostStop.stop;
 if (!shuttingDown) {
