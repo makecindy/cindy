@@ -7623,6 +7623,7 @@ function startDeviceLink(): void {
       hasViewer,
       hasDesktopViewer: () => nativeEventConnections.size > 0,
       untitledAttachment: () => groupI18n.t('bots.groupChat.files.untitled'),
+      translate: key => groupI18n.t(key),
       profileHoldGeneration: inputQueue.profileHoldGeneration,
       profileHeld: inputQueue.isHeldForDesktop,
       endpoint: chatEndpoint,
