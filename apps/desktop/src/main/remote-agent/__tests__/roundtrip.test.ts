@@ -5980,7 +5980,8 @@ describe('shared startup lease budget', () => {
       startupEnd: undefined as { reason: string; idleReclaimed?: true } | undefined,
       switchAvailable: true, pauseSwitch: false, legacySwitch: false, closeLinkOnFailure: false,
       blockClose: false, failClose: false, blockCleanup: false, failCleanup: false, blockAgentCaps: false,
-      maxRuns: 10, idleReclaimMinutes: undefined as number | undefined,
+      maxRuns: 10, idleReclaimMinutes: undefined as number | undefined, extraMethods: [] as string[],
+      beforeAllocate: undefined as (() => Promise<void>) | undefined,
       blockPrepare: false, preparing: false, blockAllocation: false, ownerOffline: false, ownerPaused: false, loseGrantOnOpen: false,
       directStatusBatch: false, agentNetStandby: false, authorityOffline: false, localFirst: false, loseOpenAck: false, rejectHandoff: false };
     const emit = (run: Run, value: unknown) => run.onData(Buffer.from(JSON.stringify(value) + '\n'), false);
@@ -5996,7 +5997,7 @@ describe('shared startup lease budget', () => {
           body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).toString('base64') } });
         return;
       }
-      const item = { t: 'started', handle: { id: state.startedId ?? 'sdk-' + run.runId, model: 'm', shadowDir: '', methods: state.pluginEngine ? ['setModel', 'setVendorOptions'] : ['setModel'], state: {} } };
+      const item = { t: 'started', handle: { id: state.startedId ?? 'sdk-' + run.runId, model: 'm', shadowDir: '', methods: state.pluginEngine ? ['setModel', 'setVendorOptions'] : ['setModel', ...state.extraMethods], state: {} } };
       const end = state.startupEnd;
       if (end && end.reason !== 'missing') {
         run.onData(Buffer.from(`${JSON.stringify(item)}\n${JSON.stringify({ t: 'closed', ...end })}\n`), true);
@@ -6014,10 +6015,14 @@ describe('shared startup lease budget', () => {
       else if (state.ready || sessions.get(run.runId) === 'sibling') started(run);
     });
     vi.spyOn(RemoteAgentPoller.prototype, 'unregister').mockImplementation(() => {});
-    const remoteInvoke = vi.fn(async (device: string, _channel: string, args: unknown[]) => {
+    const remoteInvoke = vi.fn(async (device: string, _channel: string, args: unknown[], options?: { preSend?: () => void }) => {
       const request = args[0] as { op: string; method?: string; sessionId?: string; generation?: string; admissionId?: string; preferredExecutorDeviceId?: string;
         runId?: string; callId?: string; requestId?: string;
         payload?: { json?: { sessionId: string; requireGroupSwitchToken?: true; options?: Record<string, unknown> } } };
+      if (request.op === 'allocate' && state.beforeAllocate) {
+        await state.beforeAllocate();
+        options?.preSend?.();
+      }
       calls.push({ device, ...request });
       if (device === owner && state.ownerOffline) throw Object.assign(new Error('owner offline'), { code: 'NOT_CONNECTED' });
       if (device === owner && state.ownerPaused) throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
@@ -7321,8 +7326,9 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  async function resumeBeforeRenewal(online: boolean | undefined) {
-    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
+  async function resumeBeforeRenewal(online: boolean | undefined, agentKind: AgentKind = 'codex') {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000; f.state.agentKind = agentKind;
+    f.state.extraMethods = ['getContextUsage'];
     if (online !== undefined) guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true };
     const first = await f.open('history-renew');
     await first.close({ reason: 'navigation' });
@@ -7356,6 +7362,113 @@ describe('shared startup lease budget', () => {
       } finally { await resumed.close({ reason: 'account-boundary' }); }
     },
   );
+
+  async function resumeWithSession(agentKind: AgentKind = 'codex') {
+    const { f, resumed } = await resumeBeforeRenewal(true, agentKind);
+    const reading = deferred();
+    let paused = false;
+    const events = resumed.events.bind(resumed);
+    resumed.events = () => ({
+      [Symbol.asyncIterator]() {
+        const source = events()[Symbol.asyncIterator]();
+        return { next: async () => { if (paused) await reading.promise; return source.next(); } };
+      },
+    });
+    const session = new Session({ id: 'history-renew', agentKind, workDir: project,
+      handle: resumed, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    const run = () => [...f.runs.values()].at(-1)!;
+    const event = (value: Record<string, unknown>) => f.emit(run(), { t: 'event', event: { source: agentKind, data: {}, ...value } });
+    return { f, resumed, session, run, event,
+      pauseReading: () => { paused = true; },
+      resumeReading: () => { paused = false; reading.resolve(); },
+      allocations: () => f.calls.filter(call => call.op === 'allocate').length };
+  }
+
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind =>
+    (['done', 'terminal-error', 'stopped', 'reconnected', 'rejected-send', 'failed-send'] as const).map(end => ({ agentKind, end }))),
+  )('stops renewing a reused grant once its turn is over, even before the ending is read: $agentKind $end', async ({ agentKind, end }) => {
+    const t = await resumeWithSession(agentKind);
+    try {
+      t.pauseReading();
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      t.f.emit(t.run(), { t: 'state', state: { turnRunning: true } });
+      t.event({ type: 'text', data: { text: 'working' } });
+      if (end === 'stopped') await t.session.abort();
+      else if (end === 'reconnected') {
+        t.f.emit(t.run(), { t: 'closed', reason: 'provider-restarting' });
+        await t.resumed.getContextUsage!();
+        expect(t.f.calls.filter(call => call.op === 'open')).toHaveLength(3);
+      } else {
+        t.event(end === 'terminal-error' ? { type: 'error', data: { message: 'failed', isTerminal: true } } : { type: 'done' });
+        t.f.emit(t.run(), { t: 'state', state: { turnRunning: false } });
+      }
+      if (end === 'rejected-send' || end === 'failed-send') {
+        t.f.state.holdSend = true;
+        const sending = t.resumed.send({ type: 'user', content: 'not accepted' }).catch((error: unknown) => error);
+        await flush();
+        const callId = t.f.calls.filter(call => call.method === 'send').at(-1)!.callId;
+        t.f.emit(t.run(), { t: 'result', callId, ok: false, error: {
+          code: end === 'rejected-send' ? 'TURN_DISPATCH_REJECTED' : 'AGENT_ERROR', message: 'not accepted' } });
+        expect(await sending).toBeInstanceOf(Error);
+      }
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(t.allocations()).toBe(1);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(t.allocations()).toBe(1);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBeNull();
+    } finally { t.resumeReading(); await t.session.close(); }
+  });
+
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind =>
+    (['silent', 'idle-snapshot', 'rejected-send', 'failed-send', 'after-idle-stop'] as const).map(mode => ({ agentKind, mode }))),
+  )('keeps renewing a reused grant while its turn is still running: $agentKind $mode', async ({ agentKind, mode }) => {
+    const t = await resumeWithSession(agentKind);
+    try {
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      if (mode === 'after-idle-stop') {
+        t.event({ type: 'done' });
+        await flush();
+        await t.session.abort();
+        await t.resumed.abort();
+        t.event({ type: 'text', data: { text: 'background result' } });
+      }
+      if (mode === 'idle-snapshot') {
+        t.f.emit(t.run(), { t: 'state', state: { turnRunning: true } });
+        t.f.emit(t.run(), { t: 'state', state: { turnRunning: false } });
+      }
+      if (mode === 'rejected-send' || mode === 'failed-send') {
+        t.f.state.holdSend = true;
+        const sending = t.resumed.send({ type: 'user', content: 'not accepted' }).catch((error: unknown) => error);
+        await flush();
+        const callId = t.f.calls.filter(call => call.method === 'send').at(-1)!.callId;
+        t.f.emit(t.run(), { t: 'result', callId, ok: false, error: {
+          code: mode === 'rejected-send' ? 'TURN_DISPATCH_REJECTED' : 'AGENT_ERROR', message: 'not accepted' } });
+        expect(await sending).toBeInstanceOf(Error);
+      }
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(t.allocations()).toBe(2);
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+    } finally { t.resumeReading(); await t.session.close(); }
+  });
+
+  it.each(['ends', 'continues'] as const)('decides whether to renew when the request is written, not when it is queued: turn %s', async mode => {
+    const t = await resumeWithSession();
+    const writing = deferred();
+    try {
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      let queued = 0;
+      t.f.state.beforeAllocate = () => { queued += 1; return writing.promise; };
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(queued).toBe(1);
+      if (mode === 'ends') { t.event({ type: 'done' }); await flush(); }
+      writing.resolve();
+      await flush();
+      expect(t.allocations()).toBe(mode === 'ends' ? 1 : 2);
+      expect(t.f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+    } finally { writing.resolve(); await t.session.close(); }
+  });
 
   it('requests an overdue renewal as soon as a restored online turn starts', async () => {
     const { f, resumed } = await resumeBeforeRenewal(true);
