@@ -360,6 +360,7 @@ export class AcpAgent extends BaseAgent {
     const prepareAcpBridge = (vendorOpts: Record<string, unknown>, previewOnly: boolean) =>
       this.deps.preparePiExtraSpawnConfig!(this.deps.mcpProviders ?? [], {
         agentKind: 'pi',
+        ...(opts.providerId ? { providerId: opts.providerId } : {}),
         ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
         ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
         workingDir: opts.workingDir,

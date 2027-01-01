@@ -65,6 +65,7 @@
       "shareCrossRegion": "Pas encore disponible en mode service d’arrière-plan : modèles partagés d’une autre région",
       "ssh": "Pas encore disponible en mode service d’arrière-plan : projets distants SSH"
     },
+    "shareOut": "Pas encore disponible en mode service d’arrière-plan : le partage de modèles avec d’autres personnes. Les partages existants sont suspendus jusqu’à ce qu’une version ultérieure le permette.",
     "providerGroup": "Pas encore disponible en mode service d’arrière-plan : groupes d’ordinateurs"
   },
   "profileHandover": {
@@ -83,6 +84,9 @@
     "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
     "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous.",
     "SWITCH_POSTPONED": "Le passage au service en arrière-plan n’a pas abouti cette fois-ci. Vous pouvez continuer à utiliser Cindy normalement. Une nouvelle tentative aura lieu à la prochaine ouverture.",
+    "SWITCH_POSTPONED_UNSENT": "Du contenu n’a pas encore été envoyé, le passage au service en arrière-plan n’a donc pas eu lieu cette fois-ci. Rouvrez Cindy une fois terminé pour réessayer.",
+    "SWITCH_POSTPONED_BUSY": "Des tâches sont en cours, le passage au service en arrière-plan n’a donc pas eu lieu cette fois-ci. Rouvrez Cindy une fois qu’elles sont terminées pour réessayer.",
+    "SWITCH_POSTPONED_SHARING": "Cet ordinateur partage des modèles avec d’autres personnes et le service en arrière-plan ne peut pas encore prendre le relais. Le passage n’a donc pas eu lieu cette fois-ci. Révoquez les partages puis rouvrez Cindy, ou attendez une version ultérieure.",
     "ENTRY_REFUSED": "Cindy ne reconnaît pas ce fichier dans son dossier de données. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
     "ENTRY_REFUSED_HELP": "Quittez les programmes susceptibles de l’utiliser, déplacez le fichier ailleurs sans le supprimer, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
     "ENTRY_LINKED": "Ce fichier du dossier de données de Cindy est lié à un fichier situé ailleurs. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
@@ -90,7 +94,8 @@
     "WINDOW_DATA_COPY_FAILED": "Impossible de copier les anciennes données de fenêtre (connexions du navigateur intégré, réglages d’interface, brouillons et positions de fenêtre). Les fichiers d’origine restent intacts. Vous pouvez réessayer ou ouvrir Cindy sans les copier.",
     "WINDOW_DATA_COPY_RETRY": "Réessayer",
     "WINDOW_DATA_COPY_SKIP": "Continuer sans copier",
-    "WINDOW_DATA_COPY_CANCEL": "Quitter"
+    "WINDOW_DATA_COPY_CANCEL": "Quitter",
+    "MAC_LOGIN_SESSION_BUSY": "Vous vous êtes déconnecté puis reconnecté à macOS alors qu’une tâche était encore en cours ; l’ancien service en arrière-plan a donc été conservé. L’ouverture de liens, de fichiers ou de fenêtres système peut échouer jusqu’à la fin de la tâche et le redémarrage de Cindy."
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",
@@ -20124,6 +20129,10 @@
       "inputNotSupported": "Cet ordinateur ne prend pas en charge l’envoi de ce type de message à cette tâche.",
       "taskClearedBeforeSend": "La tâche a été vidée ou est en cours de nettoyage. Le message reste enregistré sur cet appareil.",
       "pluginEngineLeadOnly": "L’autre ordinateur n’accepte les messages pour cette tâche avec moteur de plugin que depuis l’ordinateur du Lead.",
+      "attachmentMissingNamed": "Le fichier joint « {{name}} » est introuvable. Il a peut-être été déplacé ou supprimé. Remettez-le à sa place, puis réessayez.",
+      "attachmentMissingList": "Ces fichiers joints sont introuvables : {{names}}. Ils ont peut-être été déplacés ou supprimés. Remettez-les à leur place, puis réessayez.",
+      "attachmentMissingUnnamed": "Un fichier joint est introuvable. Il a peut-être été déplacé ou supprimé. Remettez-le à sa place, puis réessayez.",
+      "attachmentMissingMayHaveArrived": "L’ordinateur a peut-être déjà reçu ce message. Une nouvelle tentative commence par le vérifier.",
       "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
       "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
       "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
@@ -20444,7 +20453,17 @@
       "ruleSeparator": ", ",
       "submitting": "Envoi de votre décision…",
       "submissionFailed": "Aucune confirmation reçue. Vérifiez votre connexion et réessayez si la demande est toujours ouverte.",
-      "requestEnded": "Cette demande d'autorisation est terminée ou a déjà été traitée. Vérifiez le dernier statut."
+      "requestEnded": "Cette demande d'autorisation est terminée ou a déjà été traitée. Vérifiez le dernier statut.",
+      "attachmentTargetLabel": "Envoyer à",
+      "attachmentExternalBadge": "Groupe externe",
+      "attachmentExternalHint": "Groupe externe. Les fichiers envoyés ne peuvent pas être rappelés — vérifiez la destination et les fichiers.",
+      "attachmentTopicLabel": "Sujet :",
+      "attachmentFilesHeaderOne": "Pièces jointes · 1 fichier",
+      "attachmentFilesHeader": "Pièces jointes · {{count}} fichiers",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 fichier supplémentaire",
+      "attachmentMoreFiles": "{{count}} fichiers supplémentaires",
+      "attachmentMessageNote": "Message : {{text}}"
     },
     "deviceSwitcher": {
       "label": "Appareil",
@@ -21435,8 +21454,8 @@
       "piContextWindowBudget": "Après avoir raccourci les résultats des outils, la vérification locale estime cette requête à {{estimatedInput, number}} tokens. L’entrée dispose de {{availableInput, number}} tokens ({{contextWindow, number}} au total, dont {{outputReserve, number}} réservés à la sortie). La requête n’a pas été envoyée au modèle. Compactez le contexte et réessayez, ou créez une tâche avec moins de contenu.",
       "piOllamaContextNearLimit": "Le contexte approche peut-être la limite d’exécution du modèle et le modèle local a renvoyé une erreur de modèle. Compactez le contexte et réessayez, réduisez la taille d’un résultat d’outil ou créez une nouvelle tâche avec les informations nécessaires pour continuer.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
-      "attachmentSourceUnavailableNamed": "La pièce jointe « {{name}} » est indisponible",
-      "attachmentSourceUnavailable": "Une pièce jointe est indisponible",
+      "attachmentSourceUnavailableNamed": "Le fichier joint « {{name}} » est introuvable",
+      "attachmentSourceUnavailable": "Un fichier joint est introuvable",
       "attachmentSourceUnavailableRecovery": "Retirez ou ajoutez de nouveau la pièce jointe, puis envoyez le message.",
       "workdirMissing": "Le répertoire de travail de cette tâche n’existe plus, ton message n’a donc pas été envoyé.",
       "checkoutMissingObject": "Git ne peut pas lire un objet nécessaire à l’extraction. Récupérez les objets manquants dans le dépôt local et réessayez.",
@@ -24460,6 +24479,12 @@
           "truncatedNotice": "Affichage des {{shownRows}} premières lignes et {{shownCols}} premières colonnes sur {{totalRows}} lignes et {{totalCols}} colonnes",
           "truncatedRowsNotice": "Affichage des {{shownRows}} premières lignes sur {{totalRows}}",
           "truncatedColsNotice": "Affichage des {{shownCols}} premières colonnes sur {{totalCols}}"
+        },
+        "docx": {
+          "loading": "Chargement de l’aperçu du document…",
+          "empty": "Ce document est vide",
+          "truncatedNotice": "Le document est volumineux ; l’aperçu est tronqué — ouvrez-le dans une application système pour voir tout le contenu",
+          "numberingIncompleteNotice": "Certains numéros de liste n’ont pas pu être restitués avec précision et n’ont pas été renumérotés automatiquement"
         },
         "outline": {
           "title": "Plan",

@@ -3068,6 +3068,9 @@ export function registerRemoteDesktopIpc(
     } else if (parsed.event === 'state') {
       const { event: _event, ...fields } = parsed;
       log.info('remote-desktop host state', fields);
+    } else if (parsed.event === 'slow-heartbeat') {
+      const { event: _event, ...fields } = parsed;
+      log.info('remote-desktop host slow heartbeat', { path: 'channel', ...fields });
     } else {
       const { event: _event, ...fields } = parsed;
       log.info('remote-desktop host ice-error', fields);

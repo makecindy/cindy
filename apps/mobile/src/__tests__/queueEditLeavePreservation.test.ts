@@ -92,15 +92,33 @@ function collect(node: ts.Node): void {
   }
   if (
     ts.isBinaryExpression(node)
+    && node.left.getText(pageSource) === 'currentSessionRef.current'
+  ) {
+    keep('syncCurrentSessionRef', node);
+  }
+  if (
+    ts.isBinaryExpression(node)
     && ts.isArrowFunction(node.right)
     && node.left.getText(pageSource) === 'discardSessionComposerAttachmentStateRef.current'
   ) {
     keep('leaveComposer', node.right);
   }
+  if (ts.isCallExpression(node) && node.expression.getText(pageSource) === 'useLayoutEffect') {
+    const text = node.arguments[0]?.getText(pageSource) ?? '';
+    if (text.includes('deviceIdRef.current = deviceId')) {
+      keep('deviceIdLayoutEffect', node.arguments[0]!);
+    }
+  }
   if (ts.isCallExpression(node) && node.expression.getText(pageSource) === 'useEffect') {
     const text = node.arguments[0]?.getText(pageSource) ?? '';
     if (text.startsWith('() => () => {\n    const editing = queueEditingRef.current;')) {
       keep('leaveQueueEdit', node.arguments[0]!);
+    } else if (text.includes('activeComposerDraftSourceRef.current = composerDraftSource')) {
+      keep('activeComposerDraftSourceEffect', node.arguments[0]!);
+    } else if (text.includes('queueEditSessionMetaRef.current =')) {
+      keep('queueEditSessionMetaEffect', node.arguments[0]!);
+    } else if (text.includes('discardQueueEditTransientAttachmentResourcesRef.current =')) {
+      keep('discardQueueEditTransientAttachmentResourcesEffect', node.arguments[0]!);
     } else if (text.includes('queueEditDraftScope.take(')) {
       keep('resumeQueueEdit', node.arguments[0]!);
     } else if (text.includes('remoteSessionStore.onSessionRemoved?.(')) {
@@ -185,11 +203,11 @@ function mountScreen(opts: {
   lockCalls: Array<[string, boolean]>;
   deletedUploads: string[];
 }) {
-  const deviceId = opts.deviceId ?? 'device-1';
-  const sessionId = opts.session.id;
+  let currentDeviceId = opts.deviceId ?? 'device-1';
+  let currentSessionId = opts.session.id;
   const owner = getMobileAuthOwner();
   const initialDocument = opts.stashedDocument ?? textComposerDocument('ordinary draft');
-  const composerDraftSource = createComposerDraftSource(initialDocument);
+  let composerDraftSource = createComposerDraftSource(initialDocument);
   const composerDocumentRef = { current: initialDocument };
   const draftRef = { current: composerDocumentProjectedText(initialDocument) };
   const attachmentsRef = { current: [...(opts.stashedAttachments ?? [])] };
@@ -218,25 +236,32 @@ function mountScreen(opts: {
     composerDraftSource.setDocument(value);
   };
 
-  const lockCallback = async (clientId: string, locked: boolean) => {
+  const makeLockCallbackFor = (boundSessionId: string) => async (clientId: string, locked: boolean) => {
     opts.lockCalls.push([clientId, locked]);
-    const current = remoteSessionStore.getInputProjection(sessionId);
-    if (current.sessionId === sessionId) {
+    const current = remoteSessionStore.getInputProjection(boundSessionId);
+    if (current.sessionId === boundSessionId) {
       const nextLocks = locked
         ? Array.from(new Set([...current.queueEditLocks, clientId]))
         : current.queueEditLocks.filter((id) => id !== clientId);
-      remoteSessionStore.setInputProjection(sessionId, { ...current, queueEditLocks: nextLocks });
+      remoteSessionStore.setInputProjection(boundSessionId, { ...current, queueEditLocks: nextLocks });
     }
   };
 
   const bindings: Record<string, unknown> = {
     Platform: mockPlatform,
-    sessionId,
-    deviceId,
-    deviceIdRef: { current: deviceId },
+    sessionId: currentSessionId,
+    deviceId: currentDeviceId,
+    deviceIdRef: { current: currentDeviceId },
     outboxOwner: owner,
     currentSession: opts.session,
     currentSessionRef: { current: opts.session },
+    queueEditSessionMetaRef: {
+      current: {
+        sessionId: currentSessionId,
+        deviceId: currentDeviceId,
+        status: opts.session.status,
+      },
+    },
     sessionRemovedKeyRef: { current: null },
     companionChat: false,
     insideSideChat: false,
@@ -287,7 +312,7 @@ function mountScreen(opts: {
     acquireQueueEditLock,
     commitQueueEdit,
     releaseQueueEditLockAfter,
-    makeQueueEditLockCallback: () => lockCallback,
+    makeQueueEditLockCallback: () => makeLockCallbackFor(currentSessionId),
     queueAvailabilityReason: null,
     queueBusy: false,
     pendingUploads: [],
@@ -323,15 +348,22 @@ function mountScreen(opts: {
     });
   };
 
-  bindings.queueEditDraftScope = run('queueEditDraftScope')();
-  for (const name of namedCallbacks) bindings[name] = run(name);
-  bindings.discardQueueEditTransientAttachmentResourcesRef = {
-    current: bindings.discardQueueEditTransientAttachmentResources,
+  const syncCallbacksForCurrentRender = () => {
+    bindings.queueEditDraftScope = run('queueEditDraftScope')();
+    for (const name of namedCallbacks) bindings[name] = run(name);
   };
 
-  const stopSessionRemoved = extracted.has('onSessionRemovedEffect')
+  syncCallbacksForCurrentRender();
+  run('syncCurrentSessionRef');
+  run('deviceIdLayoutEffect')();
+  run('activeComposerDraftSourceEffect')();
+  if (extracted.has('queueEditSessionMetaEffect')) run('queueEditSessionMetaEffect')();
+  run('discardQueueEditTransientAttachmentResourcesEffect')();
+
+  let stopSessionRemoved = extracted.has('onSessionRemovedEffect')
     ? (run('onSessionRemovedEffect')() as (() => void) | undefined)
     : undefined;
+  let cleanupLeaveQueueEdit = run('leaveQueueEdit')() as () => void;
 
   return {
     bindings,
@@ -349,9 +381,68 @@ function mountScreen(opts: {
     },
     removeImage: (id: string) => (run('removeRemoteFileAttachment') as (value: string) => void)(id),
     cancel: () => (bindings.cancelQueueEdit as () => void)(),
+    rerender: (next: { session?: RemoteSession; deviceId?: string }) => {
+      if (next.session) {
+        bindings.currentSession = next.session;
+      }
+      if (next.deviceId !== undefined) {
+        currentDeviceId = next.deviceId;
+        bindings.deviceId = currentDeviceId;
+      }
+      syncCallbacksForCurrentRender();
+      run('syncCurrentSessionRef');
+      run('deviceIdLayoutEffect')();
+      stopSessionRemoved?.();
+      if (extracted.has('queueEditSessionMetaEffect')) run('queueEditSessionMetaEffect')();
+      run('discardQueueEditTransientAttachmentResourcesEffect')();
+      run('sessionStatusEffect')();
+      stopSessionRemoved = extracted.has('onSessionRemovedEffect')
+        ? (run('onSessionRemovedEffect')() as (() => void) | undefined)
+        : undefined;
+    },
+    switchInPlace: (next: {
+      session: RemoteSession;
+      deviceId?: string;
+      stashedDocument?: ComposerDocument;
+    }) => {
+      run('leaveComposer')();
+
+      const nextDeviceId = next.deviceId ?? currentDeviceId;
+      const nextSessionId = next.session.id;
+      const nextDocument = next.stashedDocument ?? textComposerDocument('ordinary draft');
+      const nextDraftSource = createComposerDraftSource(nextDocument);
+
+      currentDeviceId = nextDeviceId;
+      currentSessionId = nextSessionId;
+      composerDraftSource = nextDraftSource;
+      bindings.sessionId = nextSessionId;
+      bindings.deviceId = nextDeviceId;
+      bindings.currentSession = next.session;
+      bindings.composerDraftSource = nextDraftSource;
+      composerDocumentRef.current = nextDocument;
+      draftRef.current = composerDocumentProjectedText(nextDocument);
+      run('syncCurrentSessionRef');
+
+      run('deviceIdLayoutEffect')();
+
+      stopSessionRemoved?.();
+      run('leaveComposer')();
+      cleanupLeaveQueueEdit();
+
+      syncCallbacksForCurrentRender();
+      run('activeComposerDraftSourceEffect')();
+      if (extracted.has('queueEditSessionMetaEffect')) run('queueEditSessionMetaEffect')();
+      run('discardQueueEditTransientAttachmentResourcesEffect')();
+      run('sessionStatusEffect')();
+      stopSessionRemoved = extracted.has('onSessionRemovedEffect')
+        ? (run('onSessionRemovedEffect')() as (() => void) | undefined)
+        : undefined;
+      cleanupLeaveQueueEdit = run('leaveQueueEdit')() as () => void;
+    },
     syncSessionStatus: (nextSession: RemoteSession) => {
-      (bindings.currentSessionRef as { current: RemoteSession }).current = nextSession;
       bindings.currentSession = nextSession;
+      run('syncCurrentSessionRef');
+      if (extracted.has('queueEditSessionMetaEffect')) run('queueEditSessionMetaEffect')();
       run('sessionStatusEffect')();
     },
     leave: (kind: 'back' | 'switch-drawer' = 'back') => {
@@ -360,10 +451,10 @@ function mountScreen(opts: {
         run('leaveComposer')();
       }
       run('leaveComposer')();
-      run('leaveQueueEdit')()();
+      cleanupLeaveQueueEdit();
     },
     resume: () => {
-      const projection = remoteSessionStore.getInputProjection(sessionId);
+      const projection = remoteSessionStore.getInputProjection(currentSessionId);
       run('resumeQueueEdit', {
         liveScreensFocused: true,
         composerDraftHydrated: true,
@@ -394,14 +485,14 @@ function mountScreen(opts: {
         readRouteParam: noop,
         slashCommandsRef: { current: [] },
         canUseComposer: true,
-        deviceIdRef: { current: deviceId },
-        outboxSessionAliveRef: { current: sessionId },
+        deviceIdRef: { current: currentDeviceId },
+        outboxSessionAliveRef: { current: currentSessionId },
         outboxConnectionBlockedNow: () => false,
         invalidateHistoryRecoveryNavigation: noop,
         parseMobileLocalSystemCommand: () => null,
         parseMobileDesktopCommand: () => null,
         canConfigureSessionModel: false,
-        readSessionRowNow: () => opts.session,
+        readSessionRowNow: () => bindings.currentSession,
         commandNeedsRemoteSession: () => false,
         outboxDispatchBlockedNow: () => false,
         runtimeOptions: { planModeSupported: true },
@@ -418,7 +509,7 @@ function mountScreen(opts: {
         invoke: noop,
         rememberSentAttachmentPreviews: noop,
         applyProjectionIfCurrent: (reply: InputProjection) => {
-          remoteSessionStore.setInputProjection(sessionId, reply);
+          remoteSessionStore.setInputProjection(currentSessionId, reply);
         },
         formatRemoteError: String,
       })() as Promise<unknown>,
@@ -778,7 +869,7 @@ describe('mobile queued message edit preservation across navigation', () => {
       screen.begin(queued);
       await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
       screen.editDocument(textComposerDocument('edited after rebind'));
-      (screen.bindings.deviceIdRef as { current: string }).current = 'canon-dev';
+      screen.rerender({ deviceId: 'canon-dev' });
       screen.leave('back');
 
       const reopened = mountScreen({ session, deviceId: 'canon-dev', lockCalls, deletedUploads });
@@ -1024,5 +1115,259 @@ describe('mobile queued message edit preservation across navigation', () => {
     const reopened = mountScreen({ session, lockCalls, deletedUploads });
     reopened.resume();
     expect(reopened.draftRef.current).toBe('edited after restore');
+  });
+
+  it('preserves queue edit draft, attachments and lock when switching in place to a loaded task on another computer', async () => {
+    mockPlatform.OS = 'ios';
+    setMobileAuthOwner('user-1');
+    const sessionA = makeSession('task-device-a', 'device-a');
+    const sessionB = makeSession('task-device-b', 'device-b');
+    const queuedA = makeQueued(sessionA, 'q-device-a', 'original A', [image('orig-a')]);
+    remoteSessionStore.setDeviceSessions(
+      'device-a',
+      'Mac A',
+      [sessionA],
+      { status: 'active', subscription: 1 },
+      { filter: 'active', cursors: [], legacy: false },
+    );
+    remoteSessionStore.setDeviceSessions(
+      'device-b',
+      'Mac B',
+      [sessionB],
+      { status: 'active', subscription: 1 },
+      { filter: 'active', cursors: [], legacy: false },
+    );
+    remoteSessionStore.setInputProjection(sessionA.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: sessionA.id,
+      pendingQueue: [queuedA],
+    });
+    remoteSessionStore.setInputProjection(sessionB.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: sessionB.id,
+    });
+
+    const lockCalls: Array<[string, boolean]> = [];
+    const deletedUploads: string[] = [];
+    const screen = mountScreen({ session: sessionA, deviceId: 'device-a', lockCalls, deletedUploads });
+    screen.begin(queuedA);
+    await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    screen.editDocument(textComposerDocument('unsaved edit on device A'));
+    screen.addImage('added-a', 'file://added-a.png', 'asset-a');
+
+    screen.switchInPlace({
+      session: sessionB,
+      deviceId: 'device-b',
+      stashedDocument: textComposerDocument('ordinary draft on device B'),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(lockCalls).toEqual([['q-device-a', true]]);
+    expect(remoteSessionStore.getInputProjection(sessionA.id).queueEditLocks).toEqual(['q-device-a']);
+    expect(deletedUploads).toEqual([]);
+
+    screen.switchInPlace({ session: sessionA, deviceId: 'device-a' });
+    screen.resume();
+    expect(screen.draftRef.current).toBe('unsaved edit on device A');
+    expect(screen.attachmentsRef.current.map((file) => file.id)).toEqual(['orig-a', 'added-a']);
+    expect(screen.getAttachmentPreviews()).toEqual({ 'added-a': 'file://added-a.png' });
+    expect(screen.getMediaAssetAttachments()).toEqual({ 'asset-a': 'added-a' });
+    expect(lockCalls).toEqual([['q-device-a', true]]);
+  });
+
+  it('preserves queue edit and restores it on return when switching in place to another computer whose task list is not loaded yet', async () => {
+    mockPlatform.OS = 'ios';
+    setMobileAuthOwner('user-1');
+    const sessionA = makeSession('task-unloaded-a', 'device-a');
+    const sessionB = makeSession('task-unloaded-b', 'device-b');
+    const queuedA = makeQueued(sessionA, 'q-unloaded-a', 'original A', [image('orig-a')]);
+    remoteSessionStore.setDeviceSessions(
+      'device-a',
+      'Mac A',
+      [sessionA],
+      { status: 'active', subscription: 1 },
+      { filter: 'active', cursors: [], legacy: false },
+    );
+    remoteSessionStore.setInputProjection(sessionA.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: sessionA.id,
+      pendingQueue: [queuedA],
+    });
+    remoteSessionStore.setInputProjection(sessionB.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: sessionB.id,
+    });
+    expect(remoteSessionStore.hasLoadedDeviceSessions('device-b')).toBe(false);
+
+    const lockCalls: Array<[string, boolean]> = [];
+    const deletedUploads: string[] = [];
+    const screen = mountScreen({ session: sessionA, deviceId: 'device-a', lockCalls, deletedUploads });
+    screen.begin(queuedA);
+    await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    screen.editDocument(textComposerDocument('unsaved while device B unloaded'));
+    screen.addImage('added-unloaded-a', 'file://added-unloaded-a.png');
+
+    screen.switchInPlace({
+      session: sessionB,
+      deviceId: 'device-b',
+      stashedDocument: textComposerDocument('ordinary draft on device B'),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(lockCalls).toEqual([['q-unloaded-a', true]]);
+    expect(deletedUploads).toEqual([]);
+
+    screen.switchInPlace({ session: sessionA, deviceId: 'device-a' });
+    screen.resume();
+    expect(screen.draftRef.current).toBe('unsaved while device B unloaded');
+    expect(screen.attachmentsRef.current.map((file) => file.id)).toEqual(['orig-a', 'added-unloaded-a']);
+    expect(lockCalls).toEqual([['q-unloaded-a', true]]);
+  });
+
+  it('preserves queue edit draft and lock when switching in place to an archived task', async () => {
+    mockPlatform.OS = 'ios';
+    setMobileAuthOwner('user-1');
+    const sessionA = makeSession('task-active-a', 'device-a');
+    const sessionB: RemoteSession = {
+      ...makeSession('task-archived-b', 'device-a'),
+      status: 'archived',
+    };
+    const queuedA = makeQueued(sessionA, 'q-active-a', 'original A', [image('orig-a')]);
+    remoteSessionStore.setDeviceSessions('device-a', 'Mac A', [sessionA, sessionB]);
+    remoteSessionStore.setInputProjection(sessionA.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: sessionA.id,
+      pendingQueue: [queuedA],
+    });
+    remoteSessionStore.setInputProjection(sessionB.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: sessionB.id,
+    });
+
+    const lockCalls: Array<[string, boolean]> = [];
+    const deletedUploads: string[] = [];
+    const screen = mountScreen({ session: sessionA, deviceId: 'device-a', lockCalls, deletedUploads });
+    screen.begin(queuedA);
+    await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    screen.editDocument(textComposerDocument('keep across archived task switch'));
+    screen.addImage('added-active-a', 'file://added-active-a.png');
+
+    screen.switchInPlace({
+      session: sessionB,
+      deviceId: 'device-a',
+      stashedDocument: textComposerDocument('archived task draft'),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(lockCalls).toEqual([['q-active-a', true]]);
+    expect(remoteSessionStore.getInputProjection(sessionA.id).queueEditLocks).toEqual(['q-active-a']);
+    expect(deletedUploads).toEqual([]);
+
+    screen.switchInPlace({ session: sessionA, deviceId: 'device-a' });
+    screen.resume();
+    expect(screen.draftRef.current).toBe('keep across archived task switch');
+    expect(screen.attachmentsRef.current.map((file) => file.id)).toEqual(['orig-a', 'added-active-a']);
+    expect(lockCalls).toEqual([['q-active-a', true]]);
+  });
+
+  it.each(['archived', 'deleted'] as const)(
+    'releases lock and cleans up transient attachments when the leaving task itself is %s before switching in place',
+    async (status) => {
+      mockPlatform.OS = 'ios';
+      setMobileAuthOwner('user-1');
+      const sessionA = makeSession(`task-leaving-${status}`, 'device-a');
+      const sessionB = makeSession('task-target-active', 'device-b');
+      const queuedA = makeQueued(sessionA, `q-leaving-${status}`, 'original A', [image('orig-a')]);
+      remoteSessionStore.setDeviceSessions('device-a', 'Mac A', [sessionA]);
+      remoteSessionStore.setDeviceSessions(
+        'device-b',
+        'Mac B',
+        [sessionB],
+        { status: 'active', subscription: 1 },
+        { filter: 'active', cursors: [], legacy: false },
+      );
+      remoteSessionStore.setInputProjection(sessionA.id, {
+        ...EMPTY_INPUT_PROJECTION,
+        sessionId: sessionA.id,
+        pendingQueue: [queuedA],
+      });
+      remoteSessionStore.setInputProjection(sessionB.id, {
+        ...EMPTY_INPUT_PROJECTION,
+        sessionId: sessionB.id,
+      });
+
+      const lockCalls: Array<[string, boolean]> = [];
+      const deletedUploads: string[] = [];
+      const screen = mountScreen({ session: sessionA, deviceId: 'device-a', lockCalls, deletedUploads });
+      screen.begin(queuedA);
+      await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+      screen.editDocument(textComposerDocument('should be cleaned up'));
+      screen.addImage('temp-leaving-upload');
+
+      remoteSessionStore.applySessionPatch('device-a', sessionA.id, { status });
+      screen.switchInPlace({ session: sessionB, deviceId: 'device-b' });
+
+      await vi.waitFor(() => {
+        expect(lockCalls).toEqual([[queuedA.clientId, true], [queuedA.clientId, false]]);
+      });
+      expect(deletedUploads).toEqual(['temp-leaving-upload']);
+
+      remoteSessionStore.applySessionPatch('device-a', sessionA.id, { status: 'active' });
+      screen.switchInPlace({ session: sessionA, deviceId: 'device-a' });
+      screen.resume();
+      expect(screen.draftRef.current).toBe('ordinary draft');
+    },
+  );
+
+  it('uses the resolved deviceId when initial mount had empty deviceId and later switches in place to another computer', async () => {
+    mockPlatform.OS = 'ios';
+    setMobileAuthOwner('user-1');
+    const sessionA = makeSession('task-late-device', 'device-a');
+    const sessionB = makeSession('task-other-device', 'device-b');
+    const queuedA = makeQueued(sessionA, 'q-late-device', 'original A');
+    remoteSessionStore.setDeviceSessions(
+      'device-a',
+      'Mac A',
+      [sessionA],
+      { status: 'active', subscription: 1 },
+      { filter: 'active', cursors: [], legacy: false },
+    );
+    remoteSessionStore.setDeviceSessions(
+      'device-b',
+      'Mac B',
+      [sessionB],
+      { status: 'active', subscription: 1 },
+      { filter: 'active', cursors: [], legacy: false },
+    );
+    remoteSessionStore.setInputProjection(sessionA.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: sessionA.id,
+      pendingQueue: [queuedA],
+    });
+    remoteSessionStore.setInputProjection(sessionB.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: sessionB.id,
+    });
+
+    const lockCalls: Array<[string, boolean]> = [];
+    const deletedUploads: string[] = [];
+    const screen = mountScreen({ session: sessionA, deviceId: '', lockCalls, deletedUploads });
+    screen.rerender({ deviceId: 'device-a' });
+    screen.begin(queuedA);
+    await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    screen.editDocument(textComposerDocument('edited after device resolved'));
+
+    screen.switchInPlace({ session: sessionB, deviceId: 'device-b' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(lockCalls).toEqual([['q-late-device', true]]);
+
+    screen.switchInPlace({ session: sessionA, deviceId: 'device-a' });
+    screen.resume();
+    expect(screen.draftRef.current).toBe('edited after device resolved');
   });
 });

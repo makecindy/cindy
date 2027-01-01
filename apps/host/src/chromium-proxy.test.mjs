@@ -14,6 +14,7 @@ import { createHostServer } from './server.mjs';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 import { HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
 import { classifyHostStartFailureDetail, readTemporarySignInFailure } from './start-failure.ts';
+import { createShutdownDrainRegistry } from './agent/shutdownDrainCore.ts';
 
 import {
   ANSWER_WAIT_MS, ChromiumProxyUnavailableError, FIRST_BACKOFF_MS, PING_TIMEOUT_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, WARMUP_WAIT_MS, createChromiumProxyHelper, helperEnv, helperUrl,
@@ -349,6 +350,8 @@ function launchServe(t, {
       return stop;
     },
     console: { log() {}, warn, error() {} }, resolveHostRegion() {}, publishHostEndpoint() {}, resolveHostDataDir: () => profileDir,
+    ownerBackgroundDrain: createShutdownDrainRegistry(),
+    resolveHostMacLoginSession: async () => '',
     cleanExpiredSessionImageTransfers: async () => undefined,
     resolveHostAppDataDir: () => profileDir,
     discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
@@ -360,7 +363,8 @@ function launchServe(t, {
     startHostSystemProxySettings, useHostManualProxySettings, resolveAccountUser,
     warmHostSystemCaInBackground,
     unattended: undefined, hostRemoteDesktop: undefined, stop() {},
-    disposeOwnerRuntime() {}, commitVolatileAppSession() {}, isHostProfileHeldSync: () => false, ...more,
+    disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {}, classifyHostStartFailureDetail() {},
+    isHostProfileHeldSync: () => false, ...more,
   };
   const body = ts.transpileModule(`return async () => {
     let startup, removeEndpoint;

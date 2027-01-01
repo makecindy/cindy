@@ -47,7 +47,7 @@ interface UseForkAtMessageOptions {
   forkBlocked?: boolean;
   draftText?: string;
   draftDocument?: JSONContent | null;
-  draftAttachments?: AttachedFile[];
+  draftAttachments?: AttachedFile[] | (() => AttachedFile[]);
   confirmation?: { title: string; description: string; confirmText: string };
 }
 
@@ -235,10 +235,11 @@ export function useForkAtMessage({
       if (!newSession || !current()) return;
       const draftDoc =
         draftDocument === undefined ? textToTiptapDoc(draftText ?? '') : draftDocument;
-      if (draftDoc || draftAttachments?.length) {
+      const resolvedAttachments = typeof draftAttachments === 'function' ? draftAttachments() : draftAttachments;
+      if (draftDoc || resolvedAttachments?.length) {
         saveComposerDraft(newSession.id, {
           text: draftDoc,
-          attachments: draftAttachments ?? [],
+          attachments: resolvedAttachments ?? [],
         });
       }
       emitSessionsRefresh();

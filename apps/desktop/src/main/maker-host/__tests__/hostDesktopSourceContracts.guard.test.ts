@@ -247,6 +247,14 @@ describe('remote text production wiring', () => {
   });
 });
 
+describe('remote reserve production wiring', () => {
+  it('lets Desktop and Host load the model catalog before giving up on a saved reserve', () => {
+    expect(call(read(desktopIndex), 'installRemoteAgentHost(')).toMatch(/refreshModelCatalog:\(\)=>refreshAutoModelGroupRoutes\(\)[,}]/);
+    expect(call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting('))
+      .toContain('requireInheritedReserve:id=>requireInheritedAutoReservePercent(id,()=>hostModelGroups.refresh())');
+  });
+});
+
 describe('Host main.ts wiring', () => {
   it('resumes interrupted invitations only after credentials and chat connections are attached', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
