@@ -303,6 +303,28 @@ describe('Stop pressed before the message is acknowledged', () => {
     makerChatStore.purgeSession(localSessionId);
   });
 
+  it('keeps the pending stop when the Resume that would have dropped it fails', async () => {
+    const h = setupRemoteHarness();
+    const localSessionId = `local-stop-resume-refused-${++serial}`;
+    const gate = Promise.withResolvers<void>();
+    const enqueue = h.localEnqueue.getMockImplementation()!;
+    h.localEnqueue.mockImplementationOnce(async (...args) => { await gate.promise; return enqueue(...args); });
+    const input = (globalThis as unknown as { electronAPI: { maker: { input: Record<string, unknown> } } }).electronAPI.maker.input;
+    input.resume = vi.fn(async () => { throw new Error('offline'); });
+
+    const sending = makerChatStore.sendMessage(localSessionId, 'stop me', 'acp-model', 'medium', 'default', '/work');
+    await h.advance(0);
+    makerChatStore.stopSession(localSessionId, stopChoice);
+    makerChatStore.resumeQueue(localSessionId);
+    await h.advance(0);
+    gate.resolve();
+    await sending;
+    await h.advance(0);
+
+    expect(h.localStop).toHaveBeenCalledTimes(2);
+    makerChatStore.purgeSession(localSessionId);
+  });
+
   describe('Continue and Retry', () => {
     const continuing = () => vi.mocked(sessionService.get).mockResolvedValue({
       agentKind: 'acp', remoteHostId: null, sdkSessionId: null, workingDir: '/work',

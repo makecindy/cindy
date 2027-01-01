@@ -17195,6 +17195,7 @@ function setQueueExpanded(sessionId: string, expanded: boolean): void {
 
 function resumeQueue(sessionId: string): void {
   if (!sessionId) return;
+  const restoreStopsOnArrival = captureStopsOnArrival(sessionId);
   setTimeoutRecoveryState(sessionId, 'ready');
   forgetStopsOnArrival(sessionId);
   const preResumeState = sessions.get(sessionId);
@@ -17235,6 +17236,7 @@ function resumeQueue(sessionId: string): void {
       }
     })
     .catch((err) => {
+      restoreStopsOnArrival();
       endStarting();
       if (preResumeHeadClientId) {
         unmarkLocalSentUserMessage(sessionId, preResumeHeadClientId);
@@ -18960,6 +18962,25 @@ function beginRecoveryWindow(sessionId: string): () => void {
 
 function isRecoveryStopped(sessionId: string): boolean {
   return recoveryWindows.get(sessionId)?.stopped === true;
+}
+
+function captureStopsOnArrival(sessionId: string): () => void {
+  const held: Array<{ target: { stopOnArrival?: StopSessionOpts }; opts: StopSessionOpts }> = [];
+  for (const entry of localEnqueuesInFlight.get(sessionId) ?? []) {
+    if (entry.stopOnArrival) held.push({ target: entry, opts: entry.stopOnArrival });
+  }
+  for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+    if (record.stopOnArrival) held.push({ target: record, opts: record.stopOnArrival });
+  }
+  return () => {
+    const inFlight = localEnqueuesInFlight.get(sessionId);
+    const records = remoteOptimisticSendRecords(sessionId);
+    for (const { target, opts } of held) {
+      const live = inFlight?.has(target as LocalEnqueue)
+        || [...(records?.values() ?? [])].some((record) => record === target && !record.accepted);
+      if (live && target.stopOnArrival === undefined) target.stopOnArrival = opts;
+    }
+  };
 }
 
 function forgetStopsOnArrival(sessionId: string): void {
