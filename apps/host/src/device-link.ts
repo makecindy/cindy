@@ -2632,7 +2632,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     isProfileHeld: () => Boolean(businessWriteHold?.()),
     isControllerAuthorized: controllerAllowed,
     emitScoped,
-    defaultCatalogLocations: async () => {
+    computerLocations: async () => {
       if (!deps.canRegister() || !deps.listAccountDeviceViews) return { status: 'complete', locations: [] };
       try {
         const result = await deps.listAccountDeviceViews();
@@ -2652,7 +2652,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         return { status: 'degraded', locations: [] };
       }
     },
-    defaultCatalogInvoke: async (peer, channel, invokeArgs, assertOwner) => {
+    readComputer: async (peer, channel, invokeArgs, assertOwner) => {
       assertOwner();
       deps.maintenance?.assertAccepting();
       if (!deps.canRegister() || isScopedPeer(peer) || peer === client.getSelfDeviceId()
@@ -4229,6 +4229,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     peerRegionShare: (shareId: string): boolean | null =>
       ('peerRegionShare' in catalog ? catalog.peerRegionShare?.(shareId) : undefined) ?? null,
+    receivedSharesAllowed: (): boolean => 'receivedSharesAllowed' in catalog && catalog.receivedSharesAllowed(),
     readRelaySettings() {
       if (!current()) return null;
       const { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved } = settings.readDeviceLinkSettings();
