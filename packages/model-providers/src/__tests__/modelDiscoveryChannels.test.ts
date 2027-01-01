@@ -15,6 +15,57 @@ import { projectProviderMediaModels } from '../providerMediaModels.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it('keeps the QuickSilver model list and classifies specialized API models outside chat', () => {
+    const baseUrl = 'https://api.quicksilverpro.io/v1';
+    const response = { data: [
+      { id: 'deepseek-v4.1-flash-1214', supported_apis: ['chat.completions', 'responses'] },
+      { id: 'gemini-nano-banana-3', supported_apis: ['images.generations'] },
+      { id: 'chatterbox-turbo', supported_apis: ['audio.speech'] },
+      { id: 'whisper-large-v3-turbo', supported_apis: ['audio.transcriptions'] },
+      { id: 'video-model', supported_apis: ['videos'] },
+      { id: 'decision-model', supported_apis: ['systemone'] },
+      { id: 'gemini-mixed', supported_apis: ['chat.completions', 'images.generations'] },
+    ] };
+    const discovered = parseModelsListResponse(response, baseUrl + '/models')!;
+    expect(discovered.map(model => model.id)).toEqual(response.data.map(model => model.id));
+    expect(discovered.map(model => model.discoveredMetadata?.mode)).toEqual([
+      'chat', 'image_generation', 'audio_speech', 'audio_transcription', 'video_generation', 'decision', 'chat',
+    ]);
+    const rows = mergeDiscoveredRuntimeModels([], discovered);
+    const provider = buildUserProvider({ id: 'custom-connection', name: 'Connection', runtimes: {
+      pi: { baseUrl, models: rows, wireProtocol: 'openai-chat' },
+    } });
+    expect(provider.models.pi?.filter(model => isAgentSelectableModel(model, { userProvider: true }))
+      .map(model => model.id)).toEqual(['deepseek-v4.1-flash-1214', 'gemini-mixed']);
+    const lookalike = parseModelsListResponse(response, 'https://api.quicksilverpro.io.example.org/v1/models')!;
+    expect(lookalike.every(model => model.discoveredMetadata?.mode === undefined)).toBe(true);
+  });
+
+  it('updates a specialized QuickSilver model when discovery reports chat support', () => {
+    const endpoint = 'https://api.quicksilverpro.io/v1/models';
+    const id = 'gemini-nano-banana-3';
+    const previous = parseModelsListResponse({ data: [{ id, supported_apis: ['images.generations'] }] }, endpoint)!;
+    const rows = mergeDiscoveredRuntimeModels([], previous);
+    const refresh = parseModelsListResponse({ data: [{
+      id, supported_apis: ['chat.completions', 'responses'],
+      architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+    }] }, endpoint)!;
+    expect(mergeDiscoveredRuntimeModels(rows, refresh)[0]?.discoveredMetadata?.mode).toBe('chat');
+
+    const imageOnly = parseModelsListResponse({ data: [{
+      id, supported_apis: ['chat.completions'],
+      architecture: { input_modalities: ['text'], output_modalities: ['image'] },
+    }] }, endpoint)!;
+    const provider = buildUserProvider({ id: 'connection', name: 'Connection', runtimes: {
+      pi: { baseUrl: 'https://api.quicksilverpro.io/v1', models: mergeDiscoveredRuntimeModels(
+        mergeDiscoveredRuntimeModels(rows, refresh), imageOnly,
+      ) },
+    } });
+    const model = provider.models.pi?.[0];
+    expect(model?.mode).toBe('image_generation');
+    expect(isAgentSelectableModel(model!, { userProvider: true })).toBe(false);
+  });
+
   it('projects OpenRouter text and image outputs into both pickers and respects explicit model settings', () => {
     const baseUrl = 'https://openrouter.ai/api/v1';
     const discovered = parseModelsListResponse({ data: [
