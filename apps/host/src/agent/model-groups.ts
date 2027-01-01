@@ -59,7 +59,7 @@ import {
 } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
 import { createModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
-import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
+import { modelGroupRecoveryCooldownDiagnostic, recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
 import { recordModelGroupStartFailure } from '../../../desktop/src/main/model-groups/startRetry.js';
 import {
   registerActiveModelGroupBindingReader,
@@ -373,7 +373,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         });
       })().catch((error: unknown) => log.warn('model group start note failed', { sessionId, error: String(error) }));
     },
-    t: (key, values) => i18n.t(key as never, values as never) as string,
+    t: (key, values) => i18n.t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
     locale,
     locationName: () => i18n.t('bots.cloud.unknownDevice' as never) as string,
     now: () => Date.now(),
@@ -510,12 +510,13 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         }
         if (recovery.manual || recovery.excludeCurrentModel) return;
         const scope = activeOwnerScopeKey();
+        const diagnostic = modelGroupRecoveryCooldownDiagnostic(recovery);
         if (recovery.connectionUnreachable) {
-          recordRouteSourceFailure(scope, candidate, 'connection', { providerWide: true });
+          recordRouteSourceFailure(scope, candidate, 'connection', { providerWide: true, diagnostic });
         } else if (recovery.accountUnavailable) {
-          recordRouteSourceFailure(scope, candidate, 'connection');
+          recordRouteSourceFailure(scope, candidate, 'connection', { diagnostic });
         } else {
-          recordRouteSourceFailure(scope, candidate, 'model');
+          recordRouteSourceFailure(scope, candidate, 'model', { diagnostic });
         }
       },
       current: {

@@ -271,6 +271,13 @@ describe('pre-ready GPU policy during managed-host startup', () => {
     });
   }, 15_000);
 
+  it('keeps the legacy desktop on its own profile when the profile check is refused before any switch started', () => {
+    const refused = runGpuScenario('gpu-managed-verify-failed', () => {}) as Record<string, unknown>;
+    expect(refused.setPathCalls).toEqual([]);
+    expect(refused.exitedVia).toBe('compile-cache');
+    expect(refused.userData).toBe(refused.configuredBusinessUserDataDir);
+  }, 15_000);
+
   it('preserves repairBackup=true single-dir behavior for non-managed packages', () => {
     const result = runGpuScenario('gpu-unmanaged', (_appData, profile) => {
       writeFileSync(
@@ -414,7 +421,7 @@ describe('pre-ready GPU policy during managed-host startup', () => {
       if (second.error) throw second.error;
       expect(second.status).toBe(1);
       expect(second.stderr).toContain('dialog-shown');
-      expect(existsSync(receipt2)).toBe(false);
+      expect(JSON.parse(readFileSync(receipt2, 'utf8'))).toMatchObject({ exitedVia: 'app.exit', exitCode: 1 });
     } finally {
       rmSync(appData, { recursive: true, force: true });
     }
@@ -706,7 +713,7 @@ describe('pre-ready GPU policy during managed-host startup', () => {
       if (flipped.error) throw flipped.error;
       expect(flipped.status).toBe(1);
       expect(flipped.stderr).toContain('[PH-VERIFY]');
-      expect(existsSync(receiptFlip)).toBe(false);
+      expect(JSON.parse(readFileSync(receiptFlip, 'utf8'))).toMatchObject({ exitedVia: 'app.exit', exitCode: 1 });
 
       const clobbered = spawnSync(process.execPath, [
         '--require', localRequire.resolve('tsx/cjs'),

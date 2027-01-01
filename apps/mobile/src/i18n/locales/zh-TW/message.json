@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "一則 Cindy 訊息",
     "turnChanges": {
       "title": "已更改 {{count}} 個檔案",
+      "single": "已更改 {{name}}",
       "partial": "僅記錄了可精確捕獲的部分變更"
     },
     "sourceLocalApp": "由本機應用程式「{{name}}」傳送",
@@ -198,6 +199,7 @@
       "wechat": "微信",
       "wecom": "企業微信",
       "dingtalk": "釘釘",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "複製中",

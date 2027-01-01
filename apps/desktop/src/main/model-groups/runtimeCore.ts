@@ -95,7 +95,11 @@ export interface ModelGroupRuntimePorts {
     }[];
   }>;
   remoteViews?(agentDeviceId: string): Promise<{ views: ProviderView[]; stale: boolean; sourceStatusViews?: readonly ProviderView[] }>;
-  remotePluginEngines?(agentDeviceId: string, captureSourceStatus?: (views: readonly ModelGroupPluginSourceView[]) => void): Promise<readonly PluginEngineView[]>;
+  remotePluginEngines?(
+    agentDeviceId: string,
+    captureSourceStatus?: (views: readonly ModelGroupPluginSourceView[]) => void,
+    options?: { background?: boolean },
+  ): Promise<readonly PluginEngineView[]>;
   pricing?(): Promise<{ gateway: ModelPricingCatalog | null; reference: ModelPricingCatalog | null }>;
   listSshCodexProviders?(hostId: string): Promise<ProviderView[]>;
   readSession(sessionId: string): Promise<ModelGroupSwitchOfferSessionRow | null>;
@@ -122,6 +126,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     at: number;
     provisional: boolean;
     incomplete: boolean;
+    pluginsReadLive: boolean;
     retryOnDisplay: boolean;
     value: Map<string, ProviderView[]>;
     sourceStatusViews: ReadonlyMap<string, readonly ProviderView[]>;
@@ -131,6 +136,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   let remoteReading: {
     scope: string;
     promise: Promise<void>;
+    live: boolean;
     invalidated: boolean;
     notifyReadersOnChange: boolean;
   } | null = null;
@@ -215,16 +221,20 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   ): Promise<void> {
     if (!ports.locations || (!ports.remoteViews && !ports.remotePluginEngines)) return Promise.resolve();
     const scope = ports.scope();
-    if (remoteReading?.scope === scope) {
-      if (notifyReadersOnChange) remoteReading.notifyReadersOnChange = true;
-      return remoteReading.promise;
+    const live = waitForStartup || !ports.remotePluginEngines
+      || remoteCatalogs?.scope !== scope || !Number.isFinite(remoteCatalogs.at);
+    const replacedReading = remoteReading?.scope === scope ? remoteReading : null;
+    if (replacedReading) {
+      if (notifyReadersOnChange) replacedReading.notifyReadersOnChange = true;
+      if (replacedReading.live || !waitForStartup) return replacedReading.promise;
     }
-    if (remoteCatalogs?.scope === scope) {
+    if (!replacedReading && remoteCatalogs?.scope === scope) {
       const retry = maxAgeMs !== undefined && remoteCatalogs.retryOnDisplay;
       let ttl = REMOTE_CATALOG_TTL_MS;
       if (remoteCatalogs.provisional && waitForStartup) ttl = LOCAL_CATALOG_TTL_MS;
       else if (!remoteCatalogs.provisional && !remoteCatalogs.incomplete) ttl = Math.max(ttl, maxAgeMs ?? 0);
-      if (!force && !retry && now() - remoteCatalogs.at < ttl) return Promise.resolve();
+      const needsLiveRead = waitForStartup && !remoteCatalogs.pluginsReadLive;
+      if (!force && !retry && !needsLiveRead && now() - remoteCatalogs.at < ttl) return Promise.resolve();
       remoteCatalogs.retryOnDisplay = false;
     }
     const timeout = <T>(work: Promise<T>): Promise<T | null> => {
@@ -233,6 +243,10 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         work.catch(() => null),
         new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), MODEL_GROUP_REMOTE_WAIT_MS); }),
       ]).finally(() => clearTimeout(timer));
+    };
+    const readPlugins = (agentDeviceId: string, onStatus?: (views: readonly ModelGroupPluginSourceView[]) => void) => {
+      if (!live) return ports.remotePluginEngines!(agentDeviceId, onStatus, { background: true });
+      return onStatus ? ports.remotePluginEngines!(agentDeviceId, onStatus) : ports.remotePluginEngines!(agentDeviceId);
     };
     const promise: Promise<void> = Promise.resolve().then(async () => {
       const { status, locations } = await ports.locations!();
@@ -256,8 +270,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         const [catalog, plugins] = await Promise.all([
           !isPluginShare && ports.remoteViews ? timeout(ports.remoteViews(agentDeviceId)) : Promise.resolve(null),
           !isProviderOnlyShare && ports.remotePluginEngines
-            ? timeout(isShare ? ports.remotePluginEngines(agentDeviceId)
-              : ports.remotePluginEngines(agentDeviceId, views => { pluginStatus = views; }))
+            ? timeout(readPlugins(agentDeviceId, isShare || !live ? undefined : views => { pluginStatus = views; }))
             : Promise.resolve(null),
         ]);
         if ((!isPluginShare && ports.remoteViews && (!catalog || catalog.stale))
@@ -291,7 +304,8 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       const shouldNotify = remoteReading.notifyReadersOnChange && changed && lastLocal?.scope === scope;
       const provisional = locations.length === 0 && (!prev || prev.provisional);
       remoteCatalogs = {
-        scope, at: now(), provisional, incomplete, retryOnDisplay: !prev && incomplete,
+        scope, at: now(), provisional, incomplete, pluginsReadLive: live,
+        retryOnDisplay: !prev && incomplete,
         value: nextValue,
         sourceStatusViews,
         pluginStatusViews,
@@ -309,7 +323,10 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       remoteReading = null;
       if (invalidated && scope === ports.scope()) return readRemoteCatalogs(waitForStartup, undefined, false, carryNotify);
     });
-    remoteReading = { scope, promise, invalidated: false, notifyReadersOnChange };
+    remoteReading = {
+      scope, promise, live, invalidated: false,
+      notifyReadersOnChange: notifyReadersOnChange || replacedReading?.notifyReadersOnChange === true,
+    };
     return promise;
   }
 

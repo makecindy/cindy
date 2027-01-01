@@ -28,6 +28,7 @@ import {
   setProviderPresentation,
 } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
 import { beginProviderRouteMutation } from '../../../desktop/src/main/maker-host/provider-route.js';
+import { subscriptionAccountKind } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { detachRemovedProviders } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { stageProviderModelPriceOverridesClear } from '../../../desktop/src/main/usage/modelPriceOverrideStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -46,7 +47,7 @@ const { buildModelsFetchRequest: buildHostModelsFetchRequest } = createProviderM
 type HostProviderConfig = ReturnType<typeof createHostProviderConfig>;
 
 export interface ProviderWriteAdmission {
-  config: Pick<HostProviderConfig, 'list' | 'publicViewsReadOnly' | 'oauth' | 'codexAccounts' | 'mutationSecrets' | 'customProviderHeaders'>;
+  config: Pick<HostProviderConfig, 'list' | 'publicViewsReadOnly' | 'oauth' | 'grok' | 'removeXaiLoginReversibly' | 'codexAccounts' | 'mutationSecrets' | 'customProviderHeaders'>;
   admitWrite(): void;
 }
 
@@ -154,15 +155,16 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
     listPresets: () => getActiveCatalog().presets ?? [],
     getModelCatalog: () => getActiveCatalog(),
     oauthCancel: providerId => {
-      const { codexAccounts, oauth } = current().config;
-      if (codexAccounts.isCodexAccountProvider(providerId)) codexAccounts.cancelCodexAccountLogin(providerId);
+      const { codexAccounts, grok, oauth } = current().config;
+      if (subscriptionAccountKind(providerId) === 'xai') grok.cancelGrokOAuthLogin(providerId);
+      else if (codexAccounts.isCodexAccountProvider(providerId)) codexAccounts.cancelCodexAccountLogin(providerId);
       else oauth.cancelGenericOAuthLogin(storedCustomProviderId(providerId));
     },
     removeOAuthCredentials: providerId => {
       admit();
-      const { codexAccounts, oauth } = current().config;
-      const restore = codexAccounts.isCodexAccountProvider(providerId)
-        ? codexAccounts.removeCodexAccountCredentialsReversibly(providerId)
+      const { codexAccounts, oauth, removeXaiLoginReversibly } = current().config;
+      const restore = subscriptionAccountKind(providerId) === 'xai' ? removeXaiLoginReversibly(providerId)
+        : codexAccounts.isCodexAccountProvider(providerId) ? codexAccounts.removeCodexAccountCredentialsReversibly(providerId)
         : oauth.removeGenericOAuthCredentialsReversibly(storedCustomProviderId(providerId));
       return restore && (() => { admit(); return restore(); });
     },

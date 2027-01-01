@@ -4,6 +4,7 @@ import {
   ACTION_INVOKE_TIMEOUTS_MS,
   canCoalesceRemoteListing,
   CONTROLLER_COALESCIBLE_LISTING_CHANNELS,
+  DEVICE_SHARE_CHANNEL,
   DL_REMOTE_TERMINAL_CHANNEL,
   DL_SESSION_HANDOFF_CHANNEL,
   DL_VOICE_CALL_CHANNEL,
@@ -99,6 +100,20 @@ describe('remote invoke policy boundaries', () => {
       expect(resolveRemoteInvokeTimeoutMs(channel, [], 'desktop')).toBe(120_000);
       expect(resolveRemoteInvokeTimeoutMs(channel, [], 'mobile')).toBe(65_000);
     }
+  });
+
+  it.each(['desktop', 'mobile'] as const)('budgets device-share execute and control operations on %s without throwing on incomplete args', (platform) => {
+    expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, [{ op: 'execute' }], platform)).toBe(16 * 60_000);
+    expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, [{ op: 'prepare' }], platform)).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, [{ op: 'describe' }], platform)).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, [{ op: 'cancel' }], platform)).toBe(120_000);
+    for (const malformed of [undefined, [], [undefined], [null], [{}], [123], ['execute'], [['execute']]]) {
+      expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, malformed as unknown[] | undefined, platform)).toBe(120_000);
+    }
+    expect(ACTION_INVOKE_TIMEOUTS_MS).toContain(16 * 60_000);
+    expect(ACTION_INVOKE_TIMEOUTS_MS).toContain(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('maker:list-active', [], platform)).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('maker:compact-session', [], platform)).toBe(11 * 60_000);
   });
   it.each(['local-db:sessions:list', 'local-db:sessions:get', 'local-db:sessions:get-many', 'local-db:sessions:interrupted-pending', 'maker:list-active'])(
     'explicitly permits retrying completed %s reads', (channel) => {
@@ -453,6 +468,7 @@ describe('remote invoke policy boundaries', () => {
 
 describe('properties from fix history', () => {
   const SPECIAL_CHANNELS = [
+    DEVICE_SHARE_CHANNEL,
     TASK_MIGRATION_CHANNEL,
     REMOTE_AGENT_CHANNEL,
     DL_VOICE_CALL_CHANNEL,
@@ -487,7 +503,8 @@ describe('properties from fix history', () => {
       {
         op: fc.oneof(
           fc.constantFrom('poll', 'call', 'reply', 'close', 'open', 'push', 'upload', 'start', 'audio', 'ping',
-            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted', 'screens', 'capabilities'),
+            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted', 'screens', 'capabilities',
+            'execute', 'prepare', 'describe', 'cancel'),
           weird,
         ),
         action: fc.oneof(

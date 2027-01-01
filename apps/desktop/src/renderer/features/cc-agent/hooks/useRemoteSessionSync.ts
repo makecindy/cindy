@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
 import { extractRemoteHistoryError } from '@cindy/maker-shared/message-window';
 
 import { localDeviceControl, useLocalControlEpoch } from '@/features/device-link/localDeviceControl';
@@ -268,6 +269,7 @@ export interface RemoteSessionSync {
   contentConnection: number | undefined;
   recheckContent: () => void;
   syncHalted: boolean;
+  appNotRunning: boolean;
   resync: () => void;
   suspectStall: boolean;
   forceFinalize: () => void;
@@ -287,6 +289,7 @@ export function useRemoteSessionSync(
     deviceId,
     state: 'syncing' as RemoteContentRecoveryState,
     halted: false,
+    appNotRunning: false,
     connection: undefined as number | undefined,
   });
 
@@ -307,7 +310,7 @@ export function useRemoteSessionSync(
       manualResyncRef.current = null;
       return;
     }
-    setContent({ sessionId, deviceId, state: 'syncing', halted: false, connection: undefined });
+    setContent({ sessionId, deviceId, state: 'syncing', halted: false, appNotRunning: false, connection: undefined });
     if (controlEpoch === null) return;
     const control = localDeviceControl();
     const isPeerRevoked = () => !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId);
@@ -348,7 +351,18 @@ export function useRemoteSessionSync(
       canRead,
       subscribe,
       reconcile: reconcileFresh,
-      changed: (state) => setContent({ sessionId, deviceId, state, halted: false, connection: contentRead?.connection }),
+      changed: (state) => setContent((prev) => ({
+        sessionId,
+        deviceId,
+        state,
+        halted: false,
+        appNotRunning: state === 'syncing' && prev.sessionId === sessionId && prev.deviceId === deviceId && prev.appNotRunning,
+        connection: contentRead?.connection,
+      })),
+      attemptFailed: (error) => {
+        const appNotRunning = isPeerAppNotRunningError(error);
+        setContent((prev) => prev.appNotRunning === appNotRunning ? prev : { ...prev, appNotRunning });
+      },
       completed: (elapsedMs) => {
         log.info('remote content recovered', { elapsedMs });
         engine.handleContentRecovered();
@@ -363,6 +377,7 @@ export function useRemoteSessionSync(
           connection: undefined,
           state: prev.sessionId === sessionId && prev.deviceId === deviceId ? prev.state : 'syncing',
           halted: true,
+          appNotRunning: false,
         }));
         if (!disposed) control.denied(deviceId, controlEpoch, error);
         log.warn('remote content recovery halted', {
@@ -379,6 +394,11 @@ export function useRemoteSessionSync(
         ));
       },
     });
+    const recoverFromClosedApp = (error: unknown, expectedGeneration: number) => {
+      if (disposed || expectedGeneration !== recovery.generation() || !recovery.isReady() || !isPeerAppNotRunningError(error)) return;
+      recovery.invalidate(canRead());
+      recovery.request(canRead());
+    };
     const refreshContent = async (read: Promise<boolean>) => {
       const gen = recovery.generation();
       const tracked = trackContentRead(read);
@@ -389,7 +409,7 @@ export function useRemoteSessionSync(
       } catch (err) {
         if (disposed) return;
         control.denied(deviceId, controlEpoch, err);
-        if (gen === recovery.generation()) recovery.halt(err, gen);
+        if (!recovery.halt(err, gen)) recoverFromClosedApp(err, gen);
       }
     };
     const engine = createRemoteSessionSyncEngine(
@@ -404,6 +424,7 @@ export function useRemoteSessionSync(
             .catch((err) => {
               if (disposed) return;
               if (gen === recovery.generation() && recovery.halt(err, gen)) return;
+              recoverFromClosedApp(err, gen);
               log.warn('device-link subscribe(session) failed', {
                 hostRef: deviceId.slice(0, 8),
                 sessionRef: sessionId.slice(0, 8),
@@ -430,6 +451,7 @@ export function useRemoteSessionSync(
               if (gen === recovery.generation() && isTerminalTurnQueryError(err)) {
                 recovery.halt(err, gen);
               }
+              recoverFromClosedApp(err, gen);
             }
             throw err;
           }
@@ -444,6 +466,7 @@ export function useRemoteSessionSync(
             if (disposed) return;
             control.denied(deviceId, controlEpoch, err);
             if (gen === recovery.generation() && recovery.halt(err, gen)) return;
+            recoverFromClosedApp(err, gen);
             log.warn('remote force reconcile failed', {
               hostRef: deviceId.slice(0, 8),
               sessionRef: sessionId.slice(0, 8),
@@ -589,6 +612,7 @@ export function useRemoteSessionSync(
   const matched = content.sessionId === sessionId && content.deviceId === deviceId;
   const contentState = matched ? content.state : 'syncing';
   const syncHalted = matched ? content.halted : false;
+  const appNotRunning = matched ? content.appNotRunning : false;
   const contentConnection = matched ? content.connection : undefined;
-  return { resync, recheckContent, suspectStall, syncHalted, forceFinalize, contentState, contentConnection };
+  return { resync, recheckContent, suspectStall, syncHalted, appNotRunning, forceFinalize, contentState, contentConnection };
 }

@@ -1,3 +1,4 @@
+import { FolderOpen, FolderPlus } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -9,21 +10,24 @@ import type { DeviceSharePolicy, DeviceShareView } from '../../../shared/deviceS
 import { notifyDeviceSharesChanged, useDeviceShares } from './useDeviceShares';
 
 type Editor = { kind: 'invite' | 'edit'; shareId?: string; policy: DeviceSharePolicy };
-const initialPolicy: DeviceSharePolicy = { directories: [''], worktree: 'optional', maxPermissionMode: 'plan' };
+const maxPathLength = 4096;
+const initialPolicy: DeviceSharePolicy = { directories: [], worktree: 'optional', maxPermissionMode: 'plan' };
 
 export function DeviceSharePanel() {
   const { t } = useTranslation();
   const api = window.electronAPI.deviceShare;
-  const { snapshot, failed, refresh } = useDeviceShares(0, true, true);
+  const { snapshot, failed, refresh, refreshAfterFailedRevoke } = useDeviceShares(0, true, true);
   const [editor, setEditor] = useState<Editor>();
   const [join, setJoin] = useState<string>();
   const [link, setLink] = useState('');
   const [revoke, setRevoke] = useState<DeviceShareView>();
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<'share' | 'picker'>();
+  const [directoryError, setDirectoryError] = useState<'browse' | 'invalid'>();
   const [error, setError] = useState(false);
+  const busy = pending !== undefined;
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
-    setBusy(true);
+    setPending('share');
     setError(false);
     try {
       await action();
@@ -31,14 +35,48 @@ export function DeviceSharePanel() {
     } catch {
       setError(true);
     } finally {
-      setBusy(false);
+      setPending(undefined);
     }
   };
   const policy = editor?.policy ?? initialPolicy;
   const edit = (patch: Partial<DeviceSharePolicy>) => {
+    if (patch.directories) setDirectoryError(undefined);
     if (editor) setEditor({ ...editor, policy: { ...editor.policy, ...patch } });
   };
   const directories = [...new Set(policy.directories.map(dir => dir.trim()).filter(Boolean))];
+  const canAddDirectory = policy.directories.length < 16 && policy.directories.every(dir => dir.trim());
+  const setDirectory = (index: number, path: string) => {
+    const next = [...policy.directories];
+    next[index] = path;
+    edit({ directories: next });
+  };
+  const pickDirectory = async (index: number) => {
+    if (busy || !editor) return;
+    const defaultPath = policy.directories[index]?.trim();
+    setPending('picker');
+    setDirectoryError(undefined);
+    try {
+      const { success, path } = await window.electronAPI.dialog.showOpenDirectory(defaultPath ? { defaultPath } : undefined);
+      if (!success) {
+        setDirectoryError('browse');
+        return;
+      }
+      if (!path || path === defaultPath) return;
+      if (directories.includes(path)) {
+        if (defaultPath) setDirectoryError('invalid');
+        return;
+      }
+      if (path !== path.trim() || path.length > maxPathLength) {
+        setDirectoryError('invalid');
+        return;
+      }
+      setDirectory(index, path);
+    } catch {
+      setDirectoryError('browse');
+    } finally {
+      setPending(undefined);
+    }
+  };
   const save = () => run(async () => {
     if (!editor || !directories.length) return;
     const next = { ...policy, directories };
@@ -46,8 +84,23 @@ export function DeviceSharePanel() {
     else setLink((await api.create(next)).invitation);
     setEditor(undefined);
   });
+  const revokeShare = (shareId: string) => run(async () => {
+    try {
+      await api.revoke(shareId);
+    } catch (error) {
+      if (editor?.shareId === shareId) {
+        setEditor(undefined);
+        setDirectoryError(undefined);
+      }
+      void refreshAfterFailedRevoke(shareId);
+      throw error;
+    }
+    reset();
+    setRevoke(undefined);
+  });
   const reset = () => {
     setEditor(undefined);
+    setDirectoryError(undefined);
     setJoin(undefined);
     setLink('');
     setError(false);
@@ -67,14 +120,27 @@ export function DeviceSharePanel() {
         <span>{t('deviceShare.directories')}</span>
         {policy.directories.map((path, index) => (
           <div className="flex items-center gap-2" key={index}>
-            <Input aria-label={t('deviceShare.directories')} maxLength={4096} value={path}
-              onChange={value => edit({ directories: policy.directories.map((dir, i) => index === i ? value : dir) })} />
-            {policy.directories.length > 1 && <Button tone="quiet" size="sm"
-              onClick={() => edit({ directories: policy.directories.filter((_, i) => i !== index) })}>{t('deviceShare.remove')}</Button>}
+            <Input className="min-w-0 flex-1" inputClassName="text-ellipsis focus:text-clip" title={path || undefined}
+              aria-label={t('deviceShare.directories')} maxLength={maxPathLength} value={path}
+              placeholder={t('projectSettings.directoryPath')} autoFocus={!path} onChange={value => setDirectory(index, value)} />
+            <Button variant="secondary" size="sm" compact title={t('newChat.folderPicker.selectFolder')} onClick={() => void pickDirectory(index)}>
+              <FolderOpen size={14} aria-hidden /><span className="sr-only sm:not-sr-only">{t('newChat.folderPicker.selectFolder')}</span>
+            </Button>
+            <Button tone="quiet" size="sm" compact
+              onClick={() => edit({ directories: policy.directories.filter((_, i) => i !== index) })}>{t('deviceShare.remove')}</Button>
           </div>
         ))}
-        {policy.directories.length < 16 && <Button className="self-start" size="sm"
-          onClick={() => edit({ directories: [...policy.directories, ''] })}>{t('deviceShare.add')}</Button>}
+        {canAddDirectory && <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" compact onClick={() => void pickDirectory(policy.directories.length)}>
+            <FolderPlus size={14} aria-hidden />{t('deviceShare.add')}
+          </Button>
+          <Button tone="quiet" size="sm" compact onClick={() => setDirectory(policy.directories.length, '')}>
+            {t('deviceShare.enterPath')}
+          </Button>
+        </div>}
+        {directoryError && <p role="alert" className="text-12 text-[var(--text-danger)]">
+          {t(directoryError === 'browse' ? 'newChat.folderPicker.browseFailed' : 'extraDirs.addFailed')}
+        </p>}
         <span>{t('deviceShare.permissions')}</span>
         <SegmentedControl aria-label={t('deviceShare.permissions')} value={policy.maxPermissionMode}
           onValueChange={(maxPermissionMode: DeviceSharePolicy['maxPermissionMode']) => edit({
@@ -95,7 +161,7 @@ export function DeviceSharePanel() {
           ]} />
         <div className="flex justify-end gap-2">
           <Button onClick={reset}>{t('deviceShare.cancel')}</Button>
-          <Button variant="cta" disabled={!directories.length} loading={busy} onClick={() => void save()}>
+          <Button variant="cta" disabled={!directories.length} loading={pending === 'share'} onClick={() => void save()}>
             {editor.kind === 'edit' ? t('common.save') : t('deviceShare.generate')}
           </Button>
         </div>
@@ -141,7 +207,7 @@ export function DeviceSharePanel() {
       <ConfirmDialog open={!!revoke} onOpenChange={open => { if (!open) setRevoke(undefined); }}
         title={t('deviceShare.revoke')} subject={revoke?.guestSubject ?? revoke?.memberId ?? t('deviceShare.pending')}
         description={t('deviceShare.revokeHint')} confirmText={t('deviceShare.revoke')} confirmVariant="destructive"
-        onConfirm={() => { if (revoke) void run(async () => { await api.revoke(revoke.shareId); reset(); setRevoke(undefined); }); }} />
+        onConfirm={() => { if (revoke) void revokeShare(revoke.shareId); }} />
     </section>
   );
 }

@@ -28,6 +28,10 @@ import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { readGhostDisplayLocale, usesHostUiLocale } from '../shared/ghostDisplayLocale.js';
 import type { SupportedLocale } from '../shared/locale.js';
 import { createMainI18n } from './i18n.js';
+import {
+  hasSelectedRepoPath,
+  INELIGIBLE_REVIEW_REPOS_RESULT,
+} from './git-review/multiRepoPath.js';
 import { createRegionalPushDelivery, type RegionalPushDocumentTarget } from './im/regionalPushDelivery.js';
 import type { RegionalClientGate } from './im/regionalClientHandoff.js';
 import type { RegionalControl, RegionalIdentity, RegionalReceipt } from './im/regionalOwnershipCore.js';
@@ -210,6 +214,31 @@ const DISCARD_V2_CHANNELS = new Set([
   'git-review:discard-all',
   'git-review:discard-file',
 ]);
+
+const GIT_REVIEW_MULTI_REPO_UPGRADE: Readonly<Record<string, string>> = {
+  'git-review:branch-diff': 'git-review:branch-diff:v2',
+  'git-review:commit': 'git-review:commit:v2',
+  'git-review:commit-diff': 'git-review:commit-diff:v2',
+  'git-review:commits': 'git-review:commits:v2',
+  'git-review:discard-all': 'git-review:discard-all:v3',
+  'git-review:discard-file': 'git-review:discard-file:v3',
+  'git-review:discard-hunk': 'git-review:discard-hunk:v2',
+  'git-review:file-diff': 'git-review:file-diff:v2',
+  'git-review:get': 'git-review:get:v2',
+  'git-review:image-preview': 'git-review:image-preview:v2',
+  'git-review:markdown-preview': 'git-review:markdown-preview:v2',
+  'git-review:open-target': 'git-review:open-target:v2',
+  'git-review:push': 'git-review:push:v2',
+  'git-review:stage-all': 'git-review:stage-all:v2',
+  'git-review:stage-file': 'git-review:stage-file:v2',
+  'git-review:stage-hunk': 'git-review:stage-hunk:v2',
+  'git-review:summary': 'git-review:summary:v2',
+  'git-review:unstage-all': 'git-review:unstage-all:v2',
+  'git-review:unstage-file': 'git-review:unstage-file:v2',
+  'git-review:unstage-hunk': 'git-review:unstage-hunk:v2',
+};
+
+const GIT_REVIEW_MULTI_REPO_REQUIRED_CHANNELS = Object.values(GIT_REVIEW_MULTI_REPO_UPGRADE);
 
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
@@ -888,16 +917,37 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
       if (channel) entry = findHostIpcEntry(channel)!;
     }
-    if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
-      const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
-        const extended = findHostIpcEntry(`${channel}:v2`);
+    if (FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
+      const supportsV3 = FEISHU_CHAT_SETTINGS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v3`);
         return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
       });
-      if (supportsVideo) {
-        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
-      } else if (entry.channel === 'maker:im-chat-settings:set' &&
-        args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {
-        throw unsupported(entry);
+      if (supportsV3) {
+        entry = findHostIpcEntry(`${entry.channel}:v3`)!;
+      } else {
+        const usesConnectionId =
+          (entry.channel === 'maker:im-chat-settings:list' && args[1] && typeof args[1] === 'object'
+            && 'connectionId' in args[1] && (args[1] as { connectionId?: unknown }).connectionId != null)
+          || (entry.channel === 'maker:im-chat-settings:set' && args[4] != null)
+          || (entry.channel === 'maker:im-chat-settings:resume-members' && args[3] != null);
+        const usesV3Patch = entry.channel === 'maker:im-chat-settings:set'
+          && args[2] && typeof args[2] === 'object'
+          && ('memberPermission' in args[2] || 'groupActivation' in args[2]);
+        if (args[0] === 'imessage' || usesConnectionId || usesV3Patch) {
+          throw unsupported(findHostIpcEntry(`${entry.channel}:v3`) ?? entry);
+        }
+        if (args[0] === 'feishu') {
+          const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
+            const extended = findHostIpcEntry(`${channel}:v2`);
+            return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+          });
+          if (supportsVideo) {
+            entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+          } else if (entry.channel === 'maker:im-chat-settings:set' &&
+            args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {
+            throw unsupported(entry);
+          }
+        }
       }
     }
     if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
@@ -908,8 +958,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       entry = findHostIpcEntry('local-agent:confirmation:answer')!;
     }
     if (entry.channel === 'maker:memory:tidy-status') {
-      const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
-      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+      const v3 = findHostIpcEntry('maker:memory:tidy-status:v3')!;
+      const v2 = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(v3.channel) === hostIpcFingerprint(v3) && !mismatched.has(v3.channel)) entry = v3;
+      else if (offered.get(v2.channel) === hostIpcFingerprint(v2) && !mismatched.has(v2.channel)) entry = v2;
     }
     if (entry.channel === 'maker:mcp:custom:list') {
       const extended = findHostIpcEntry('maker:mcp:custom:list:v2')!;
@@ -959,6 +1011,26 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('local-db:messages:nav-index:v2');
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
+      }
+    }
+    if (entry.channel === 'git-review:repos') {
+      const reposSupported =
+        offered.get(entry.channel) === hostIpcFingerprint(entry) &&
+        !mismatched.has(entry.channel) &&
+        GIT_REVIEW_MULTI_REPO_REQUIRED_CHANNELS.every(channel => {
+          const target = findHostIpcEntry(channel);
+          return Boolean(target && offered.get(channel) === hostIpcFingerprint(target) && !mismatched.has(channel));
+        });
+      if (!reposSupported) {
+        return { ...INELIGIBLE_REVIEW_REPOS_RESULT, repos: [] };
+      }
+    }
+    if (Object.hasOwn(GIT_REVIEW_MULTI_REPO_UPGRADE, entry.channel) && hasSelectedRepoPath(args[0])) {
+      const extended = findHostIpcEntry(GIT_REVIEW_MULTI_REPO_UPGRADE[entry.channel]!);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        throw unsupported(extended ?? entry);
       }
     }
     if (DISCARD_V2_CHANNELS.has(entry.channel)) {

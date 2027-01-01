@@ -440,25 +440,40 @@ export default {
       assert.equal(Number(await pending.locator('span').last().innerText()), count);
       await closeMenu();
 
-      async function openRowStyle(key) {
-        await openSettings();
-        await (await menuRow('ccAgent.sidebar.displayHeading')).press('ArrowRight');
-        const item = page.getByRole('menuitem', { name: await ui.t(key), exact: true });
-        await item.waitFor();
-        return item;
-      }
       const compact = 'ccAgent.sidebar.viewStyleList';
       const wide = 'ccAgent.sidebar.viewStyleListWide';
-      await (await openRowStyle(compact)).click();
+      const rowStyle = async (key) => page.getByRole('menuitemradio', { name: await ui.t(key), exact: true });
+      const openDisplay = async () => {
+        await openSettings();
+        const display = await menuRow('ccAgent.sidebar.displayHeading');
+        await display.press('ArrowRight');
+        await (await rowStyle(compact)).waitFor();
+        return display;
+      };
+      const expectRowStyle = async (display, selected, message) => {
+        await display.getByText(await ui.t(selected), { exact: true }).waitFor();
+        for (const key of [compact, wide]) {
+          const row = await rowStyle(key);
+          assert.equal(await row.getAttribute('aria-checked'), String(key === selected), message);
+          assert.equal(await row.locator('svg.lucide-check').count(), key === selected ? 1 : 0, message);
+        }
+      };
+      let display = await openDisplay();
+      await expectRowStyle(display, wide, 'Inbox starts with the list row style');
+      await (await rowStyle(compact)).click();
+      await expectRowStyle(display, compact, 'Picking a row style selects it');
       await closeMenu();
       await toggle.click();
       await project.waitFor();
-      assert.equal(await (await openRowStyle(wide)).locator('svg.lucide-check').count(), 1, 'Regular list retains its own row style');
+      display = await openDisplay();
+      await expectRowStyle(display, wide, 'Regular list retains its own row style');
       await closeMenu();
       await toggle.click();
       await pending.waitFor();
-      assert.equal(await (await openRowStyle(compact)).locator('svg.lucide-check').count(), 1, 'Inbox restores its row style');
-      await page.keyboard.press('ArrowLeft');
+      display = await openDisplay();
+      await expectRowStyle(display, compact, 'Inbox restores its row style');
+      await closeMenu();
+      await openSettings();
       await (await menuRow('ccAgent.sidebar.taskListMode.inboxTips')).click();
       const introduction = page.getByRole('dialog', { name: await ui.t('featureIntro.taskInbox.title') });
       await introduction.waitFor();

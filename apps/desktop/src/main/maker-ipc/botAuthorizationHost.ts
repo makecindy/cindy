@@ -96,7 +96,7 @@ export function initializeBotAuthorizationHost(
               (!target.reauthorize || credentialGeneration !== getGrokOAuthCredentialGeneration())
             ) {
               try {
-                await getGrokAccessToken();
+                await getGrokAccessToken('xai', { trigger: 'background' });
                 ready = hasGrokOAuthLogin();
               } catch {
               }

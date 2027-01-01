@@ -2,6 +2,7 @@ import { pinHookDirectory } from './hookScriptFiles.js';
 import { access, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pluginSkillProjectionRoot, matchSkillProjection, shellQuotePath } from './hookCommandCore.js';
+import { hasSystemNode, type HasSystemNodeOptions } from './hook-runtimes.js';
 export {
   remapMissingPluginSkillProjection,
   stabilizeManagedSkillLinks,
@@ -48,7 +49,7 @@ export interface HookScriptGeneratorDeps {
       model?: string;
     },
   ) => Promise<UtilityTextResult>;
-  hasSystemNode?: () => Promise<boolean>;
+  hasSystemNode?: (opts?: HasSystemNodeOptions) => Promise<boolean>;
 }
 
 export type HookScriptUtilityModelErrorCode =
@@ -236,7 +237,7 @@ async function withHookScript(
   input: InstallHookScriptInput,
   produce: (previous?: string) => Promise<string>,
 ): Promise<GenerateHookScriptResult> {
-  const workspace = input.workingDir?.trim();
+  const workspace = input.workingDir?.trim() ? input.workingDir : undefined;
   const previous = parseGeneratedScriptPath(input.currentCommand);
   const previousTarget = previous && (workspace || path.isAbsolute(previous))
     ? path.resolve(workspace || deps.fallbackDir, previous)
@@ -334,10 +335,13 @@ export function buildHookCommand(
   return `node ${shellQuotePath(filePath)}`;
 }
 
-async function requireNodeForGeneration(deps: HookScriptGeneratorDeps): Promise<void> {
-  const probe = deps.hasSystemNode ?? (await import('./hook-runtimes.js')).hasSystemNode;
+async function requireNodeForGeneration(deps: HookScriptGeneratorDeps, workingDir?: string): Promise<void> {
+  const probe = deps.hasSystemNode ?? hasSystemNode;
   deps.assertCurrent?.();
-  if (!(await probe({ forceProbe: true }))) {
+  const cwd = workingDir?.trim() ? workingDir : undefined;
+  const available = await probe({ forceProbe: true, ...(cwd ? { cwd } : {}) });
+  deps.assertCurrent?.();
+  if (!available) {
     throw Object.assign(new Error('Node.js is required to generate a pre-run check. Install Node.js, add its executable directory to the PATH used to launch Cindy, restart Cindy and try again.'), { code: 'HOOK_NODE_REQUIRED' });
   }
 }
@@ -349,7 +353,7 @@ export async function generateHookScript(
   if (!deps.maker && !deps.requestText) {
     throw new Error('hook script generation failed: maker not ready');
   }
-  await requireNodeForGeneration(deps);
+  await requireNodeForGeneration(deps, input.workingDir);
   return withHookScript(deps, input, previous => requestHookContent(deps, input, previous));
 }
 
@@ -403,7 +407,7 @@ export async function installHookScript(
   let written: GenerateHookScriptResult;
   const script = input.script?.trim();
   if (script) {
-    await requireNodeForGeneration(deps);
+    await requireNodeForGeneration(deps, input.workingDir);
     written = await withHookScript(deps, input, async () => script);
   } else {
     const description = input.description?.trim();

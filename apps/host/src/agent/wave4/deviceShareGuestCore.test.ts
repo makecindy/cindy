@@ -9,31 +9,44 @@ const row = { shareId: 'share', memberId: 'member', hostDeviceId: 'host', member
   guestSubject: 'guest:account', deviceName: 'Studio' };
 const policy = { directories: ['/repo'], worktree: 'optional', maxPermissionMode: 'ask' };
 
-function fixture() {
+function fixture(fresh = false) {
+  const membership = fresh ? { ...row, guestSubject: 'user' } : row;
   const state = {
     failNext: false, sockets: 0, stops: 0, valid: true, supported: true, changed: false, switchDuringInvoke: false,
-    epoch: 1, generation: 1, routes: [route],
-    reply: { shares: [row] } as unknown, calls: [] as unknown[][], saved: [] as unknown[][],
-    retired: [] as unknown[][], sent: [] as unknown[][],
+    epoch: 1, generation: 1, routes: fresh ? [] as typeof route[] : [route],
+    reply: { shares: [membership] } as unknown, calls: [] as unknown[][], saved: [] as unknown[][],
+    retired: [] as unknown[][], sent: [] as unknown[][], services: [] as unknown[], latest: undefined as typeof route | undefined,
+    retireConflict: undefined as (() => void) | undefined,
   };
   const check = () => { if (state.changed) throw Error('account changed'); };
   const ports = {
+    syncAgentNetSharingOrigins: async () => [{ networkId: 'account:provider', region: 'cn' }],
     createHostAgentNetShareRoutes: () => ({
-      route: () => route, routes: () => state.routes, identity: () => ({ signingKey: 'account' }),
+      services: () => state.services, rememberService: (source: unknown) => state.services.push(source),
+      route: () => fresh ? state.routes[0] : state.latest ?? route, routes: () => state.routes, identity: () => ({ signingKey: 'account' }),
       invitationRoute: () => ({ route, invitation: 'ticket' }),
       request: async (...args: unknown[]) => {
         state.calls.push(args);
         if ((args[0] as typeof route).networkId === 'unavailable') throw Error('offline');
         return state.reply;
       },
-      rememberGuest: (...args: unknown[]) => state.saved.push(args),
-      retireGuest: (...args: unknown[]) => state.retired.push(args),
+      rememberGuest: (...args: unknown[]) => {
+        state.saved.push(args);
+        if (fresh) state.routes.push({ ...route, ...args[0] as typeof route, guest: true });
+        return state.routes[0];
+      },
+      retireGuest: (...args: unknown[]) => {
+        const conflict = state.retireConflict;
+        state.retireConflict = undefined;
+        if (conflict) { conflict(); throw Error('AGENT_NET_SHARING_VAULT_CHANGED'); }
+        state.retired.push(args);
+      },
     }),
-    captureSharedTaskNetwork: () => ({ check, prefetch: async () => ({ encryptedActive: () => true }) }),
+    captureSharedTaskNetwork: () => ({ check, prefetch: async () => ({ realm: 'cn', member: () => ({ identity: {} }), service: () => fresh ? { v: 2, networkId: 'account:guest', region: 'cn', hostDeviceId: 'local' } : null, encryptedActive: () => true }) }),
     verifyDelegation: () => state.valid,
     openHostGuestClient: async () => ({
       identity: { deviceId: 'local', signingKey: 'sign', transportKey: 'transport' },
-      delegation: { scope: row, resourceId: 'share', kind: 'device-share', networkId: 'net', hostDeviceId: 'host',
+      delegation: { scope: membership, resourceId: 'share', kind: 'device-share', networkId: fresh ? 'account:provider' : 'net', hostDeviceId: 'host',
         guestDeviceId: 'local', guestSigningKey: 'sign', guestTransportKey: 'transport', expiresAt: Date.now() + 60_000 },
     }),
     DeviceLinkClient: class {
@@ -64,6 +77,18 @@ function fixture() {
   return { guest, check, state };
 }
 
+it('discovers an account membership with an empty vault and reuses its verified connection on prepare', async () => {
+  const { guest, state, check } = fixture(true);
+  assert.equal((await guest.received(check)).shares[0].online, true);
+  assert.equal(state.routes[0].networkId, 'account:provider');
+  assert.equal(state.saved.length, 1);
+  assert.equal(state.saved[0][1], 'member');
+  await guest.invoke('share', { op: 'prepare' });
+  assert.equal(state.calls.length, 1);
+  assert.equal(state.sockets, 1);
+  guest.close();
+});
+
 it('persists the matching guest membership only after validating the account and host', async () => {
   const { guest, check, state } = fixture();
   state.reply = { ...row, guestSubject: 'guest:other' };
@@ -82,6 +107,7 @@ it('keeps the same connection after an individual operation fails', async () => 
   state.failNext = true;
   await assert.rejects(guest.invoke('share', { op: 'execute' }));
   await guest.invoke('share', { op: 'execute' });
+  assert.equal(state.calls.length, 1);
   assert.equal(state.sockets, 1);
   assert.equal(state.stops, 0);
   guest.close();
@@ -106,7 +132,7 @@ it('discards an invalid link without replaying a command and checks membership b
 it('reuses the scoped connection and drops it when membership disappears', async () => {
   const { guest, check, state } = fixture();
   const peerId = deviceShareHostPeer('share', 'host');
-  assert.deepEqual(await guest.received(check), [{ ...row, peerId, online: true, policy, platform: 'linux' }]);
+  assert.deepEqual(await guest.received(check), { shares: [{ ...row, peerId, online: true, policy, platform: 'linux' }] });
   for (const op of ['prepare', 'execute', 'result', 'cancel']) {
     await guest.invoke('share', { op });
     assert.deepEqual(state.sent.at(-1)?.slice(0, 3), [peerId, { channel: DEVICE_SHARE_CHANNEL, args: [{ op }] }, op === 'execute' ? 16 * 60_000 : 120_000]);
@@ -117,21 +143,21 @@ it('reuses the scoped connection and drops it when membership disappears', async
   state.reply = { shares: [] };
   await assert.rejects(guest.invoke('share', { op: 'execute' }), /DEVICE_SHARE_UNAVAILABLE/);
   assert.equal(state.stops, 1);
-  assert.deepEqual(await guest.received(check), []);
+  assert.deepEqual(await guest.received(check), { shares: [] });
   assert.deepEqual(state.retired, [['device-share', 'share']]);
   assert.equal(state.sent.length, 5);
 });
 
 it('reconnects a stale directory link before describing the device and keeps healthy sockets', async () => {
   const { guest, check, state } = fixture();
-  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal((await guest.received(check)).shares[0].online, true);
   state.epoch++;
-  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal((await guest.received(check)).shares[0].online, true);
   state.generation++;
-  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal((await guest.received(check)).shares[0].online, true);
   state.failNext = true;
-  assert.equal((await guest.received(check))[0].online, false);
-  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal((await guest.received(check)).shares[0].online, false);
+  assert.equal((await guest.received(check)).shares[0].online, true);
   assert.equal(state.sockets, 3);
   assert.equal(state.stops, 2);
   assert.equal(state.sent.length, 5);
@@ -142,11 +168,35 @@ it('keeps healthy origins visible and does not retire memberships on a failed di
   const { guest, check, state } = fixture();
   state.routes.push({ ...route, networkId: 'unavailable', resourceId: 'other' });
   state.routes.push({ ...route, networkId: 'unavailable', resourceId: 'another' });
-  assert.deepEqual((await guest.received(check)).map(view => view.shareId), ['share']);
+  const partial = await guest.received(check);
+  assert.deepEqual(partial.shares.map(view => view.shareId), ['share']);
+  assert.deepEqual(partial.unread?.sort(), ['another', 'other']);
   assert.equal(state.calls.length, 2);
   assert.deepEqual(state.retired, []);
   state.routes.shift();
   await assert.rejects(guest.received(check), /DEVICE_SHARE_UNAVAILABLE/);
+  assert.deepEqual(state.retired, []);
+  guest.close();
+});
+
+it('counts an account source that answers with no shares as read when another source fails', async () => {
+  const { guest, check, state } = fixture();
+  state.services.push({ v: 2, networkId: 'account:read', region: 'cn', hostDeviceId: 'local' });
+  state.routes = [{ ...route, networkId: 'unavailable', resourceId: 'other' }];
+  state.reply = { shares: [] };
+  assert.deepEqual(await guest.received(check), { shares: [], unread: ['other'] });
+  guest.close();
+});
+
+it('still reports a revoked share as gone when an overlapping read already saved the change', async () => {
+  const { guest, check, state } = fixture();
+  state.reply = { shares: [] };
+  state.retireConflict = () => {};
+  assert.deepEqual(await guest.received(check), { shares: [] });
+  assert.deepEqual(state.retired, [['device-share', 'share']]);
+  state.retired = [];
+  state.retireConflict = () => { state.latest = { ...route, seed: 'joined-again' }; };
+  assert.deepEqual(await guest.received(check), { shares: [] });
   assert.deepEqual(state.retired, []);
   guest.close();
 });

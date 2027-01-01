@@ -13,7 +13,7 @@ import {
   type CompanionCloudRemoteActionResult,
   type CompanionCloudRemoteTarget,
 } from '@cindy/device-link';
-import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { Text } from '@/components/AppText';
 import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';

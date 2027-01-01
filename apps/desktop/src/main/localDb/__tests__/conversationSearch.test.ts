@@ -622,6 +622,26 @@ describe('explicit task search', () => {
     } finally { clearCurrentDbClient(client); db.close(); }
   });
 
+  it('skips the quoted cloud-history reads when no reply was imported', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    const query = vi.spyOn(client, 'query');
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    try {
+      insertSearchSession(db, 'local', 3000, null);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('local-hit', 'client-local-hit', 'local', 'assistant', '登录失败 build', 1000, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run('local-hit', cjkSeg('登录失败 build'));
+
+      const found = await searchConversations({ query: '"登录失败 build"' });
+      expect(found.results.map((item) => item.session.id)).toEqual(['local']);
+      const cloudReads = query.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes('m.client_id >='));
+      expect(cloudReads).toHaveLength(1);
+      expect(cloudReads[0]).not.toContain('m.content');
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
   it('does not let Porter prefix expansion on single-token quoted queries exhaust the budget with stem-distinct words', async () => {
     const db = createSearchDb();
     const client = makeSearchDbClient(db);

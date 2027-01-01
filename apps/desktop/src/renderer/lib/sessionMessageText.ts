@@ -6,6 +6,7 @@ import { stripStrictGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import type { Message } from '@/lib/ccAgent.types';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { parseUserContent } from '@/lib/imageRef';
+import { closeUnclosedCodeFences } from '@/lib/markdownCodeFences';
 import { aroundMessagesByClientIdFor } from '@/lib/makerTransport';
 
 type MessageTextFormat = 'display' | 'markdown';
@@ -19,6 +20,7 @@ function trimmedText(value: unknown, format: MessageTextFormat): string | null {
 export function sessionMessageDisplayText(
   message: Message,
   format: MessageTextFormat = 'display',
+  goalVerdicts: 'hide' | 'preserve' = 'hide',
 ): string | null {
   if (message.role === 'user') {
     const parsed = parseUserContent(message.content);
@@ -26,21 +28,31 @@ export function sessionMessageDisplayText(
       parsed.quotesEncoded ? stripChatQuoteMarkerLines(parsed.text) : parsed.text,
       format,
     );
-    if (text) return text;
-
     const attachmentNames = [
       ...parsed.images.map((image) => image.originalName),
       ...parsed.files.map((file) => file.name),
     ].filter(Boolean);
+    if (format === 'markdown') {
+      const names = attachmentNames
+        .map((name) => name
+          .replace(/[\\`*_{}[\]<>#!|]/g, '\\$&')
+          .replace(/&(?=[a-z][a-z\d]*;)/gi, '&amp;')
+          .replace(/[\r\n]+/g, ' ')
+          .trim())
+        .join(' · ')
+        .replace(/^([-+])(?=\s)/, '\\$1')
+        .replace(/^(\d+)(\.)(?=\s)/, '$1\\$2');
+      if (text && names) return `${closeUnclosedCodeFences(text)}\n\n${names}`;
+      return text || names || null;
+    }
+    if (text) return text;
     return attachmentNames.length > 0 ? attachmentNames.join(' · ') : null;
   }
 
   if (message.role === 'assistant') {
-    const direct = trimmedText(
-      typeof message.content === 'string' ? stripStrictGoalVerdictBlock(message.content) : message.content,
-      format,
-    );
-    if (direct) return direct;
+    const assistantText = (text: string) =>
+      trimmedText(goalVerdicts === 'hide' ? stripStrictGoalVerdictBlock(text) : text, format);
+    if (typeof message.content === 'string') return assistantText(message.content);
 
     if (Array.isArray(message.content)) {
       const text = message.content
@@ -52,7 +64,7 @@ export function sessionMessageDisplayText(
             : [];
         })
         .join('');
-      return trimmedText(stripStrictGoalVerdictBlock(text), format);
+      return assistantText(text);
     }
   }
 
