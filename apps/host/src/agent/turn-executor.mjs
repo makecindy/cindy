@@ -18,6 +18,7 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/ma
 import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
 import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatReplyQuoteNote.ts';
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
+import { hasPendingSharedRecoveryHandoff } from '../../../desktop/src/main/localDb/agentHandoffPendingQueries.ts';
 import { readAutoReviewHistoryPage, readReplayHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
 import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap, SESSION_ACTIVE_VERIFIED } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
@@ -1281,6 +1282,7 @@ export function createTurnExecutor(deps) {
   const statDirectory = workingDirectory.statDirectory;
   const undispatchedInputs = new Map();
   const undeliveredSharedHandoffs = new Map();
+  const holdsRestoredInputs = async sessionId => Boolean(deps.getOwner?.()) && hasPendingSharedRecoveryHandoff(sessionId);
   const noteInputDispatch = (sessionId, turn, outcome) => {
     if (outcome === 'accepted') {
       undeliveredSharedHandoffs.delete(sessionId);
@@ -1456,6 +1458,9 @@ export function createTurnExecutor(deps) {
           : routeStartupSignal ?? turnSignal;
         const taskPlugins = deps.getTaskRuntimePlugins?.();
         const startOpts = { ...opts };
+        if (isProviderShareAgentDeviceId(startOpts.agentDeviceId) && await holdsRestoredInputs(opts.id)) {
+          undeliveredSharedHandoffs.set(opts.id, undeliveredSharedHandoffs.get(opts.id) ?? new Set());
+        }
         undeliveredSharedHandoffs.get(opts.id)?.add(turn?.clientId);
         const start = async () => {
           if (undeliveredSharedHandoffs.has(opts.id)) await deps.persistInputHold?.(opts.id);
@@ -2087,6 +2092,7 @@ export function createTurnExecutor(deps) {
     requiresExplicitResend: (sessionId, clientId) => clientId === undefined
       ? undeliveredSharedHandoffs.has(sessionId)
       : undeliveredSharedHandoffs.get(sessionId)?.has(clientId) === true,
+    holdsRestoredInputs,
     noteSessionCleared: sessionId => { undeliveredSharedHandoffs.delete(sessionId); },
     startPorts: {
       buildCreateOptsWithStderr: transactionDeps.buildCreateOptsWithStderr,

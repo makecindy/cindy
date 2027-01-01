@@ -664,6 +664,7 @@ export interface AgentInputCoordinatorDeps {
     clearTimer?(timer: ReturnType<typeof setTimeout>): void;
   };
   requiresExplicitResend?: (sessionId: string, clientId?: string) => boolean;
+  holdsRestoredInputs?: (sessionId: string) => Promise<boolean>;
   onRetryUndispatchedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   onUndispatchedUserTurn?: (
     sessionId: string,
@@ -2640,6 +2641,9 @@ export class AgentInputCoordinator {
         .map(normalizeRestoredSyntheticTrigger)
         .map(restoreTrustedDesktopQueuedOrigin)
         .map(item => isKeyedScriptDelivery(item) ? { ...item, durableDelivery: true as const } : item);
+      if (items.length > 0 && await this.deps.holdsRestoredInputs?.(sessionId)) {
+        items = items.map(item => ({ ...item, held: true as const }));
+      }
     } catch (err) {
       log.warn('load queue snapshot failed; will retry on next entry', {
         sessionId,

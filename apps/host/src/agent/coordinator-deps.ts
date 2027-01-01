@@ -138,6 +138,7 @@ export interface HostCoordinatorExecutor {
   onPersistedSendRejected(sessionId: string, message: string): void;
   requiresExplicitResend?(sessionId: string, clientId?: string): boolean;
   noteSessionCleared?(sessionId: string): void;
+  holdsRestoredInputs?(sessionId: string): Promise<boolean>;
 }
 
 export interface HostCoordinatorContext {
@@ -642,5 +643,6 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     previewQueuedUserTurn: undefined,
     onOwnerMessage: undefined,
     noteSessionClearBoundary: id => executor.noteSessionCleared?.(id),
+    holdsRestoredInputs: async id => await executor.holdsRestoredInputs?.(id) === true,
   });
 }
