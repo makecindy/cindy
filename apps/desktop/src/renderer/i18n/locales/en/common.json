@@ -6067,6 +6067,22 @@
       "disabled": "Turned off. This computer won’t switch.",
       "failed": "Couldn’t save this setting. Try again."
     },
+    "hostServiceRestart": {
+      "title": "Restart the Cindy background service",
+      "description": "Use this when the background service stops responding or a plugin asks for a restart. Cindy closes and opens again.",
+      "restartNow": "Restart",
+      "action": "Restart background service",
+      "pending": "Restarting…",
+      "busyTitle": "Sessions are still running",
+      "busyDescription": "Restarting the background service interrupts the sessions in progress, and Cindy closes and opens again. Continue?",
+      "busyConfirm": "Interrupt and restart",
+      "cancel": "Cancel",
+      "notStoppedTitle": "Couldn’t stop the background service",
+      "notStoppedDescription": "The background service hasn’t stopped, so Cindy didn’t reopen. Try again later. If this keeps happening, restart your computer.",
+      "reopenFailedTitle": "Cindy couldn’t reopen",
+      "reopenFailedDescription": "The background service has stopped, but Cindy couldn’t open again on its own. Quit Cindy and open it again.",
+      "acknowledge": "Got it"
+    },
     "betaChannel": {
       "title": "Beta channel",
       "badge": "Beta",
@@ -11673,6 +11689,8 @@
         "fileInvalid": "Not a valid .cindy plugin file",
         "hostUnsupported": "This Cindy version cannot read this plugin's manifest format.",
         "restartRequired": "Enabled but currently unavailable. Restart Cindy to use this plugin again.",
+        "restartRequiredHost": "Enabled but currently unavailable. Closing the window doesn’t restart the Cindy background service. Restart your computer to use this plugin again.",
+        "restartRequiredHostService": "Enabled but currently unavailable. Restart the background service to use this plugin again.",
         "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
         "reinstallStartupCleanupPending": "The previous uninstall didn’t finish. Cindy will resume cleanup the next time it starts. You can reinstall the plugin after cleanup is complete.",
         "alreadyInstalled": "This plugin is already installed",

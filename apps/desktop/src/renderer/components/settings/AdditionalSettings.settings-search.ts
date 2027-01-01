@@ -49,6 +49,21 @@ export const additionalSettings = defineSettings({
     aliases: ['后台服务', '后台运行', 'background service'],
     isVisible: ({ hostSwitchOffered }: Pick<SettingsSearchContext, 'hostSwitchOffered'>) => hostSwitchOffered === true,
   },
+  hostServiceRestart: {
+    id: 'general.hostServiceRestart',
+    tab: 'general',
+    targetId: 'settings-host-service-restart',
+    titleKey: 'settings.hostServiceRestart.title',
+    descriptionKey: 'settings.hostServiceRestart.description',
+    keywordKeys: [
+      'settings.hostServiceRestart.action',
+      'settings.hostServiceRestart.busyDescription',
+    ],
+    sectionKey: 'settings.sections.experimental',
+    aliases: ['重启后台服务', '后台服务卡住', 'restart background service'],
+    isVisible: ({ hostServiceRestartOffered }: Pick<SettingsSearchContext, 'hostServiceRestartOffered'>) =>
+      hostServiceRestartOffered === true,
+  },
   messageNavRail: {
     id: 'personalization.messageNavRail',
     tab: 'personalization',

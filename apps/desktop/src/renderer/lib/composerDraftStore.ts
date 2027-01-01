@@ -941,6 +941,20 @@ export function flushComposerDraftPersistence(): void {
   }
 }
 
+export async function flushComposerDraftsAndWait(timeoutMs = 3_000): Promise<void> {
+  flushComposerDraftPersistence();
+  if (!isHostComposerDraftBridgeAvailable()) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      syncBridge.settleTextWrites(),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const isUnpersistableDraft = (sessionId: string, key: string, draft: ComposerDraft) =>
   !isPersistableDraftKey(sessionId, key) || Boolean(draft.quotes?.length || draft.botGroupQuote
     || draft.botGroupSelectionQuotes?.length || draft.botGroupTopicTitle?.trim() || draft.botGroupPlugin);

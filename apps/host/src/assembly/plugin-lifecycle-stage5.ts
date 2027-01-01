@@ -244,6 +244,7 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
     if (target && reviewed.sourceChanged) {
       throwIpcError('PRECONDITION_FAILED', 'GitHub release cannot replace the existing installation source');
     }
+    runtime.assertRestartNotRequired(installedGhostStoragePart(existing));
     const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file',
       trust: inspected.trust.level, force: reviewed.sourceChanged || (selection && 'alwaysConfirm' in selection && selection.alwaysConfirm === true),
       target: ghostInstallTargetContext(runtime.manager.listReadOnly(), inspected.manifest.id, existing.namespace ?? null, existing, reviewed.sourceChanged),

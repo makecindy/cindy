@@ -25,6 +25,7 @@ import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
 import { PluginInstallRing } from './PluginInstallRing';
 import { usePluginInstallProgress } from './lib/pluginInstallProgress';
+import { PluginRestartRequiredNotice } from './PluginRestartRequiredNotice';
 
 interface MarketPluginDetailViewProps {
   detail: PluginMarketItem | PluginMarketDetail;
@@ -224,11 +225,7 @@ export function MarketPluginDetailView({
               </>
           }
           notices={<>
-          {installedControls?.restartRequired ? (
-            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
-              {t('settings.ghosts.errors.restartRequired')}
-            </p>
-          ) : null}
+          {installedControls?.restartRequired ? <PluginRestartRequiredNotice /> : null}
           {replacementDescription ? (
             <p id={replacementDescriptionId} className="mt-3 text-13 leading-5 text-[var(--text-secondary)]">
               {replacementDescription}

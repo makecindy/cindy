@@ -15,6 +15,8 @@ import {
 } from './profileHandoverLauncher.js';
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from './hostHandoverSwitchIpc.js';
+import { desktopHostServiceRestartFor, hostServiceRestartHandler } from './hostServiceRestartIpc.js';
+import { createConnectionNoticeGate, type HostServiceRestart } from './hostServiceRestartCore.js';
 import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
 import { createDesktopRoutineHandover } from './maker-ipc/v1RoutineHandover.js';
 import { authenticatedHostAttachment } from './host-cutover-launch.js';
@@ -59,8 +61,8 @@ import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrors
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
 import { handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
-import { withoutReconnectSuggestions } from './cindy-brain/ghostOauthReconnectHints.js';
-import type { InstalledGhost } from '../shared/ghost.js';
+import { withoutTrustedGhostHints } from './cindy-brain/trustedGhostRosterHints.js';
+import type { DesktopInstalledGhost, InstalledGhost } from '../shared/ghost.js';
 import { taskPrPlugins } from '../shared/ghostCardTaskPr.js';
 import { getActiveGhostPanelGuestRegistry } from './cindy-brain/ghostPanelGuestRegistry.js';
 import { resolveGhostMediaHandoverTarget } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
@@ -375,6 +377,7 @@ function getAppDisplayVersionInfo(): AppDisplayVersionInfo {
 import {
   initUpdateService,
   getUpdateLockPath,
+  isUpdateRelaunchImminent,
   notifyUpdateAutoRelaunchBusyStateChanged,
   setUpdateAutoRelaunchBusyProbe,
 } from './updateService';
@@ -1626,7 +1629,7 @@ import {
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior.js';
 import { getDesktopCommandRegistry, registerBuiltinDesktopCommands } from './commands/index.js';
-import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, HOST_SWITCH_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, HOST_SERVICE_RESTART_ARGUMENT, HOST_SWITCH_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands.js';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag.js';
 import { mcpAppRetentionV2Enabled } from './mcp-apps/retentionV2Flag.js';
 import { registerAtContextListIpc } from './maker-ipc/atContextListIpc.js';
@@ -1905,6 +1908,7 @@ const serviceSetupAvailable = serviceAttached || (!hostClientMode && usesDefault
   region: CURRENT_CINDY_REGION, env: process.env, argv: process.argv,
 }));
 const hostSwitchOffered = registerHandoverSwitchIpc(!hostClientMode && !getInstanceConfig());
+let hostServiceRestartOffered = false;
 announceHostWindowKey(hostDelegation());
 let terminalStream: import('@cindy/maker-shared/host-event-stream').HostWallpaperStream | undefined;
 let capturePickerDocument: ((sender: Electron.WebContents, event?: Electron.IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
@@ -2259,11 +2263,13 @@ function installHostClientMode(): boolean {
   let applyHostAuthStateImpl: (auth: authManager.AuthState) => Promise<void> = async (auth) => {
     authManager.receiveHostAuthState(auth);
   };
+  let serviceRestart: HostServiceRestart | null = null;
   const relaunchActivityPolicy = {
     isLocalBusy: () =>
       hasActiveComputerDriverMaintenance()
       || hasActiveComputerDriverOperations()
-      || isComputerPermissionGuideActive(),
+      || isComputerPermissionGuideActive()
+      || (serviceRestart?.inProgress() ?? false),
   };
   setRelaunchActivityClientDelegate(
     createHostRelaunchActivityClientDelegate(hostClient, relaunchActivityPolicy),
@@ -3148,7 +3154,7 @@ function installHostClientMode(): boolean {
     map: (response) => ({ ghosts: Array.isArray(response) ? response : [] }),
     fallback: { ghosts: [] },
     replyFor: (event, value) => isTrustedAppRendererEvent(event as Electron.IpcMainEvent) ? value
-      : { ghosts: withoutReconnectSuggestions((value as { ghosts: InstalledGhost[] }).ghosts) },
+      : { ghosts: withoutTrustedGhostHints((value as { ghosts: DesktopInstalledGhost[] }).ghosts) },
     ipcMain,
   });
   const deliverPluginPush = (channel: string, payload: unknown, ownerStamp: unknown,
@@ -3166,7 +3172,7 @@ function installHostClientMode(): boolean {
     hostUiCapabilities = hostClientUiCapabilities(capabilities);
     if (!hostUiCapabilities.length || !hostConnectionState) return;
     hostConnectionState = { ...hostConnectionState, capabilities: hostUiCapabilities };
-    sendToAllWindows('host-client:connection', hostConnectionState);
+    if (!connectionNotice.held) sendToAllWindows('host-client:connection', hostConnectionState);
   });
   void hostCapabilities.then((capabilities) => {
     if (capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)) {
@@ -3231,6 +3237,9 @@ function installHostClientMode(): boolean {
   };
   let connectedInstance = delegation.instanceId;
   let hostConnectionState: HostConnectionState | null = null;
+  const connectionNotice = createConnectionNoticeGate(() => {
+    if (hostConnectionState) sendToAllWindows('host-client:connection', hostConnectionState);
+  });
   const readAttachedAppearanceBinding = (): HostWindowZoomBinding | null => {
     const auth = authManager.getAuthState();
     const owner = projectWindowOwnerStamp();
@@ -3439,7 +3448,7 @@ function installHostClientMode(): boolean {
         hostWindowZoom.reset();
       }
       hostConnectionState = { ...state, instanceId: connectedInstance, capabilities: hostUiCapabilities };
-      sendToAllWindows('host-client:connection', hostConnectionState);
+      if (!connectionNotice.held) sendToAllWindows('host-client:connection', hostConnectionState);
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
         hostTerminalClient.recover();
       }
@@ -3747,12 +3756,23 @@ function installHostClientMode(): boolean {
     },
   });
   ipcMain.on('host-client:observe', (event) => {
-    if (!isTrustedAppRendererEvent(event) || !hostConnectionState) return;
+    if (!isTrustedAppRendererEvent(event) || !hostConnectionState || connectionNotice.held) return;
     event.sender.send('host-client:connection', hostConnectionState);
   });
   ipcMain.on('host-client:retry', (event) => {
     if (isTrustedAppRendererEvent(event)) eventBridge.reconnect();
   });
+  serviceRestart = desktopHostServiceRestartFor({
+    hostClientMode: true,
+    unattendedService: serviceAttached,
+    delegation,
+    attachment: authenticatedHostAttachment(),
+    holdConnectionNotice: () => connectionNotice.hold(),
+    mayReopen: () => !isQuitting && !isUpdateRelaunchImminent(),
+    settled: () => notifyUpdateAutoRelaunchBusyStateChanged(),
+  });
+  if (serviceRestart) ipcMain.handle('host-client:service-restart', hostServiceRestartHandler(serviceRestart));
+  hostServiceRestartOffered = serviceRestart !== null;
   return true;
 }
 
@@ -6724,6 +6744,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
         ...(hostClientMode ? [HOST_CLIENT_MODE_ARGUMENT] : []),
         ...(serviceSetupAvailable ? [serviceAttached ? SERVICE_ACTIVE_ARGUMENT : SERVICE_SETUP_ARGUMENT] : []),
         ...(hostSwitchOffered ? [HOST_SWITCH_ARGUMENT] : []),
+        ...(hostServiceRestartOffered ? [HOST_SERVICE_RESTART_ARGUMENT] : []),
         ...(hostClientMode && getActiveAttachedClientData()?.firstServiceConnection ? [FIRST_SERVICE_CONNECTION_ARGUMENT] : []),
         ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
         ...networkFileKeyArguments(),

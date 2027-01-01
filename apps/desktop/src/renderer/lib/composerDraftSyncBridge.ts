@@ -772,6 +772,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   let localClearRecoveryRunToken: object | null = null;
   const localClearRevisionByKey = new Map<string, number>();
   const inFlightTextByKey = new Map<string, DraftTextWrite>();
+  const pendingTextWrites = new Set<Promise<void>>();
   const queuedLocalTextByKey = new Map<string, { textDoc: JSONContent | null; allowDuringIme: boolean; clearEpoch: number; localOwner?: DataOwnerGeneration }>();
   const consumedHostClearByRevKey = new Map<string, { revision: number; clearedAt: number }>();
   const liveHostDraftFloorByRevKey = new Map<string, number>();
@@ -2509,7 +2510,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
 
-    await writeDraftText(localKey, target, edit, ownerAtStart, generation, localOwner);
+    const write = writeDraftText(localKey, target, edit, ownerAtStart, generation, localOwner);
+    pendingTextWrites.add(write);
+    try {
+      await write;
+    } finally {
+      pendingTextWrites.delete(write);
+    }
+  }
+
+  async function settleTextWrites(): Promise<void> {
+    while (pendingTextWrites.size > 0) await Promise.allSettled([...pendingTextWrites]);
   }
 
   async function writeDraftText(
@@ -3817,6 +3828,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     syncRemoteDraft,
     watchRemoteDraft,
     pushText,
+    settleTextWrites,
     syncAttachmentDiff,
     syncBrowserCommentsDiff,
     pushClear,

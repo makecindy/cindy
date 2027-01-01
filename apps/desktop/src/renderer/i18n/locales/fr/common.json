@@ -6146,6 +6146,22 @@
       "disabled": "Désactivé. Cet ordinateur ne changera pas",
       "failed": "Impossible d’enregistrer ce réglage. Réessayez"
     },
+    "hostServiceRestart": {
+      "title": "Redémarrer le service en arrière-plan de Cindy",
+      "description": "À utiliser quand le service en arrière-plan ne répond plus ou qu’un plugin demande un redémarrage. Cindy se ferme puis se rouvre.",
+      "restartNow": "Redémarrer",
+      "action": "Redémarrer le service en arrière-plan",
+      "pending": "Redémarrage…",
+      "busyTitle": "Des tâches sont en cours",
+      "busyDescription": "Redémarrer le service en arrière-plan interrompt les tâches en cours, et Cindy se ferme puis se rouvre. Continuer ?",
+      "busyConfirm": "Interrompre et redémarrer",
+      "cancel": "Annuler",
+      "notStoppedTitle": "Impossible d’arrêter le service en arrière-plan",
+      "notStoppedDescription": "Le service en arrière-plan ne s’est pas encore arrêté, Cindy ne s’est donc pas rouvert. Réessayez plus tard. Si cela se reproduit, redémarrez l’ordinateur.",
+      "reopenFailedTitle": "Cindy n’a pas pu se rouvrir",
+      "reopenFailedDescription": "Le service en arrière-plan s’est arrêté, mais Cindy n’a pas pu se rouvrir seul. Quittez Cindy puis rouvrez-le.",
+      "acknowledge": "Compris"
+    },
     "betaChannel": {
       "title": "Canal bêta",
       "badge": "Bêta",
@@ -11782,6 +11798,8 @@
         "fileInvalid": "Ce n'est pas un fichier de plugin .cindy valide",
         "hostUnsupported": "Cette version de Cindy ne peut pas lire le format de manifeste de ce plugin.",
         "restartRequired": "Le module est activé, mais il est actuellement indisponible. Redémarrez Cindy pour l’utiliser à nouveau.",
+        "restartRequiredHost": "Le module est activé, mais il est actuellement indisponible. Fermer la fenêtre ne redémarre pas le service d’arrière-plan de Cindy. Redémarrez l’ordinateur pour l’utiliser à nouveau.",
+        "restartRequiredHostService": "Activé, mais indisponible pour le moment. Redémarrez le service en arrière-plan pour réutiliser ce plugin.",
         "reinstallCleanupPending": "La désinstallation précédente du plugin est incomplète. Réessayez de l’installer plus tard.",
         "reinstallStartupCleanupPending": "La désinstallation précédente du plugin est incomplète. Cindy reprendra le nettoyage au prochain démarrage. Vous pourrez réinstaller le plugin une fois le nettoyage terminé.",
         "alreadyInstalled": "Ce plugin est déjà installé",

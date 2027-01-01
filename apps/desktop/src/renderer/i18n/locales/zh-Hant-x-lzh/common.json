@@ -6006,6 +6006,22 @@
       "disabled": "已閉，此機不轉",
       "failed": "此設未能存，請再試"
     },
+    "hostServiceRestart": {
+      "title": "重啟 Cindy 背景服務",
+      "description": "背景服務無應，或法器請重啟時用之。Cindy 窗將閉而復開。",
+      "restartNow": "重啟",
+      "action": "重啟背景服務",
+      "pending": "重啟中…",
+      "busyTitle": "有差事方行",
+      "busyDescription": "重啟背景服務將斷方行之差事，Cindy 亦將閉而復開。續乎？",
+      "busyConfirm": "斷差事而重啟",
+      "cancel": "罷",
+      "notStoppedTitle": "背景服務未能止",
+      "notStoppedDescription": "背景服務尚未止，Cindy 未復開。請稍後再試；若屢如此，請重啟電腦。",
+      "reopenFailedTitle": "Cindy 未能復開",
+      "reopenFailedDescription": "背景服務已止，然 Cindy 未能自復開。請退 Cindy 而復開之。",
+      "acknowledge": "知矣"
+    },
     "betaChannel": {
       "title": "Beta 試行之道",
       "badge": "Beta",
@@ -11597,6 +11613,8 @@
         "fileInvalid": "非合法之 .cindy 法器卷",
         "hostUnsupported": "當前 Cindy 不能識此法器之清單格式。",
         "restartRequired": "法器已啟，今不可用。請重啟 Cindy 後再用。",
+        "restartRequiredHost": "法器已啟，今不可用。閉窗不能重啟 Cindy 背景服務，請重啟電腦後再用。",
+        "restartRequiredHostService": "法器已啟，今不可用。重啟背景服務後即可用。",
         "reinstallCleanupPending": "此法器尚未卸畢，請稍後再納",
         "reinstallStartupCleanupPending": "此法器尚未卸畢。Cindy 下次啟動時續理，清畢可復納",
         "alreadyInstalled": "此法器已納",

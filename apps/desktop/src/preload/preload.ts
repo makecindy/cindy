@@ -13,7 +13,7 @@ import type {
   OrcaPeerCollabSettingsView,
 } from '@cindy/maker-shared/orca-peer-board-sync';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
-import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, HOST_SWITCH_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT, type HostSwitchState } from '../shared/windowSlashCommands';
+import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, HOST_SERVICE_RESTART_ARGUMENT, HOST_SWITCH_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT, type HostServiceRestartMode, type HostServiceRestartOutcome, type HostSwitchState } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
 import { readNetworkFileKeyFromArgv } from '../shared/networkPath';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
@@ -1156,6 +1156,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       get: (): Promise<HostSwitchState> => ipcRenderer.invoke('update-host-switch-get'),
       set: (enabled: boolean): Promise<HostSwitchState> => ipcRenderer.invoke('update-host-switch-set', enabled),
       relaunch: (): Promise<boolean> => ipcRenderer.invoke('update-host-switch-relaunch'),
+    },
+  } : {}),
+  ...(process.argv.includes(HOST_SERVICE_RESTART_ARGUMENT) ? {
+    hostServiceRestart: {
+      restart: (mode: HostServiceRestartMode): Promise<HostServiceRestartOutcome> =>
+        ipcRenderer.invoke('host-client:service-restart', mode),
     },
   } : {}),
   mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),

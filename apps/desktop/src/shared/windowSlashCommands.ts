@@ -12,6 +12,14 @@ export const HOST_SWITCH_POSTPONED_TEXT = {
 } as const;
 export type HostSwitchPostponeReason = keyof typeof HOST_SWITCH_POSTPONED_TEXT;
 export type HostSwitchState = { enabled: boolean; failed: boolean; postponed: boolean; postponedReason?: HostSwitchPostponeReason };
+export const HOST_SERVICE_RESTART_ARGUMENT = '--cindy-host-service-restart';
+export type HostServiceRestartMode = 'if-idle' | 'drain';
+export type HostServiceRestartOutcome =
+  | { readonly status: 'reopening' }
+  | { readonly status: 'busy' }
+  | { readonly status: 'not-stopped' }
+  | { readonly status: 'unavailable' }
+  | { readonly status: 'reopen-failed' };
 export const JUMP_SESSION_COMMAND = 'jump-session';
 
 export function isWindowSlashCommand(name: string): boolean {
