@@ -75,20 +75,6 @@ describe('remoteStatus', () => {
     expect(describeOutboxEnqueueRefusal(new DeviceLinkError('INVOKE_TIMEOUT', 'reply lost'))).toBeUndefined();
   });
 
-  it('explains a moved-buddy refusal and leaves other precondition failures alone', () => {
-    const wire = '[PRECONDITION_FAILED] This buddy now runs on its main computer; continue it there or take it over on this computer';
-    const copy = '这个伙伴已改在主力电脑上运行，这台电脑没有接收这条消息。消息仍保存在手机上，请到主力电脑上的对话里发送。';
-    expect(describeOutboxEnqueueRefusal(new Error(wire))).toBe(copy);
-    expect(humanizeOutboxFailureError(wire)).toBe(copy);
-    for (const message of [
-      '[PRECONDITION_FAILED] Session is paused',
-      `[IPC_ERROR] ${wire}`,
-      `${wire} (retry)`,
-    ]) {
-      expect(describeOutboxEnqueueRefusal(new Error(message))).toBeUndefined();
-    }
-  });
-
   it('labels relay status', () => {
     expect(relayStatusLabel('online')).toBe('Relay 已连接');
     expect(relayStatusLabel('connecting')).toBe('正在连接 Relay');

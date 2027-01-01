@@ -1752,7 +1752,8 @@ describe('INPUT_ENQUEUE remote ACP companion input', () => {
 
 describe('INPUT_ENQUEUE from another computer for a buddy that moved to its main computer', () => {
   const sid = 'moved-companion-chat';
-  const refusal = { code: 'PRECONDITION_FAILED', message: SHADOWED_COMPANION_INPUT_MESSAGE };
+  const refusalText = 'Session is not active';
+  const refusal = { code: 'PRECONDITION_FAILED', message: refusalText };
   const row = (patch: Record<string, unknown> = {}) => ({
     clearedAt: null, source: 'bot', companion: { id: 'bot-1', role: 'canonical' }, ...patch,
   });
@@ -1796,16 +1797,13 @@ describe('INPUT_ENQUEUE from another computer for a buddy that moved to its main
       materialized: materialize.mock.calls.length,
       notedInputs: noteInput.mock.calls.length,
     }).toEqual({
-      outcomes: [SHADOWED_COMPANION_INPUT_MESSAGE, SHADOWED_COMPANION_INPUT_MESSAGE],
+      outcomes: [refusalText, refusalText],
       queued: [], userSendAtWrites: 0, dispatches: 0, materialized: 0, notedInputs: 0,
     });
   });
 
-  it('is recognised by the phone as a refusal only in its exact wire form', () => {
-    const wire = createIpcError('PRECONDITION_FAILED', SHADOWED_COMPANION_INPUT_MESSAGE).message;
-    expect(remoteInputRefusal(wire)).toBe('companionMovedHome');
-    expect(remoteInputRefusal(SHADOWED_COMPANION_INPUT_MESSAGE)).toBeUndefined();
-    expect(remoteInputRefusal(`[INTERNAL] ${SHADOWED_COMPANION_INPUT_MESSAGE}`)).toBeUndefined();
+  it('uses the refusal that already released phones stop on', () => {
+    expect(remoteInputRefusal(createIpcError('PRECONDITION_FAILED', refusalText).message)).toBe('taskInactive');
   });
 
   it.each([
@@ -1848,6 +1846,22 @@ describe('INPUT_ENQUEUE from another computer for a buddy that moved to its main
     await expect(enqueue({}, sid, makeItem('received', 'Hello'))).resolves.toMatchObject({ accepted: true });
     expect(queuedIds(h)).toEqual([]);
     expect(materialize).not.toHaveBeenCalled();
+  });
+
+  it('does not acknowledge input that was removed while it was being prepared', async () => {
+    let shadowed = false;
+    const cleanupBeforeAcceptance = vi.fn(async () => {});
+    const { h, enqueue } = oldComputer({
+      isCompanionShadowed: () => shadowed,
+      readDeliveryReceiptState: () => 'removed',
+      materializeAttachments: async item => {
+        shadowed = true;
+        return { item, cleanupBeforeAcceptance };
+      },
+    });
+    await expect(enqueue({}, sid, makeItem('removed-late', 'Hello'))).resolves.not.toHaveProperty('accepted');
+    expect(queuedIds(h)).toEqual([]);
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
   });
 
   it('neither re-queues nor refuses input that was removed', async () => {
@@ -1899,6 +1913,54 @@ describe('INPUT_ENQUEUE from another computer for a buddy that moved to its main
     const { enqueue, restore } = oldComputer({ getInputSessionRow: async () => row({ status: 'archived' }) });
     await expect(enqueue({}, sid, makeItem('archived', 'Hello'))).rejects.toMatchObject(refusal);
     expect(restore).not.toHaveBeenCalled();
+  });
+});
+
+describe('INPUT_STEER from another computer for a buddy that moved to its main computer', () => {
+  const sid = 'moved-companion-steer';
+  const oldComputer = (options: Parameters<typeof createInputSteerHarness>[1] = {}, role = 'canonical') => {
+    const h = createHarness();
+    mocks.touchUserSendInDb.mockClear();
+    const { steer } = createInputSteerHarness(h.coordinator, {
+      mobile: true,
+      getInputSessionRow: async () => ({ clearedAt: null, source: 'bot', companion: { id: 'bot-1', role } }),
+      isCompanionShadowed: botId => botId === 'bot-1',
+      ...options,
+    });
+    return { h, steer };
+  };
+  const steerOnce = async (h: ReturnType<typeof createHarness>, steer: ReturnType<typeof createInputSteerHarness>['steer']) => {
+    const steered = await steer({}, sid, makeItem('late-answer', 'Answer'), { touchUserSend: true });
+    await flush();
+    return {
+      steered,
+      queued: h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId),
+      userSendAtWrites: mocks.touchUserSendInDb.mock.calls.length,
+      dispatches: h.sendToAgent.mock.calls.length,
+    };
+  };
+
+  it.each(['canonical', 'routine'])('does not turn an idle %s steer into a queued turn', async role => {
+    const { h, steer } = oldComputer({}, role);
+    await expect(steerOnce(h, steer)).resolves.toEqual({
+      steered: false, queued: [], userSendAtWrites: 0, dispatches: 0,
+    });
+  });
+
+  it('still steers into a turn that is running on this computer', async () => {
+    const { h, steer } = oldComputer();
+    h.setRunning(true);
+    await expect(steer({}, sid, makeItem('live', 'More'), { touchUserSend: true })).resolves.toBe(true);
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a buddy topic', {}, 'thread'],
+    ['a buddy that did not move', { isCompanionShadowed: () => false }, 'canonical'],
+    ['input typed on this computer', { remote: false }, 'canonical'],
+  ])('keeps the idle fallback for %s', async (_name, options, role) => {
+    const { h, steer } = oldComputer(options, role);
+    await expect(steerOnce(h, steer)).resolves.toMatchObject({ steered: true, userSendAtWrites: 1 });
   });
 });
 

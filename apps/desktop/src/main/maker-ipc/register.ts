@@ -28289,6 +28289,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   };
 
+  const isShadowedRemoteCopyRow = (
+    remote: boolean,
+    row: Awaited<ReturnType<typeof getInputSessionRow>> | undefined,
+  ): boolean => remote && row?.source === 'bot'
+    && isShadowedCompanionSession({ role: row.companion?.role, botId: row.companion?.id }, isCompanionShadowed);
+
   const readRemoteInputClearBoundaryPrecondition = (
     opts: unknown,
   ): { present: false } | { present: true; expected: number | null } => {
@@ -28586,11 +28592,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true }
           : inputCoordinator.getProjection(sid);
       }
-      const isShadowedRemoteCopy = (): boolean => deviceLinkInvoke && inputSessionRow?.source === 'bot'
-        && isShadowedCompanionSession(
-          { role: inputSessionRow.companion?.role, botId: inputSessionRow.companion?.id },
-          isCompanionShadowed,
-        );
+      const isShadowedRemoteCopy = (): boolean => isShadowedRemoteCopyRow(deviceLinkInvoke, inputSessionRow);
       const settleShadowedRemoteInput = async () => {
         const [receipt] = await readInputDeliveryReceipts(sid, [parsed.clientId]).catch(() => throwIpcError(
           'INTERNAL',
@@ -28604,7 +28606,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (receipt.state === 'removed' || hasInputDeliveryCancellation(sid, parsed.clientId)) {
           return inputCoordinator.getProjection(sid);
         }
-        throwIpcError('PRECONDITION_FAILED', SHADOWED_COMPANION_INPUT_MESSAGE);
+        throwIpcError('PRECONDITION_FAILED', 'Session is not active');
       };
       if (isShadowedRemoteCopy()) return settleShadowedRemoteInput();
       const userInput = !isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind);
@@ -28731,6 +28733,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
           : queued;
         let duplicate = false;
+        let acknowledgeDuplicate = true;
         const enqueueInput = async (input: AgentInputQueuedMessage) => {
           await assertBotDmThreadInputAllowed(sid, inputOwner);
           if (deviceLinkInvoke && parsed.origin?.kind === 'orca' &&
@@ -28747,6 +28750,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (isShadowedRemoteCopy()) {
               return settleShadowedRemoteInput().then((projection) => {
                 duplicate = true;
+                acknowledgeDuplicate = 'accepted' in projection;
                 return projection;
               });
             }
@@ -28766,7 +28770,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
               assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
               if (isShadowedRemoteCopy()) return doEnqueue();
-              await restoreArchivedSessionForSend(sid, { routeLockHeld: true });
+              try {
+                await restoreArchivedSessionForSend(sid, {
+                  routeLockHeld: true,
+                  ...(deviceLinkInvoke ? {
+                    beforeWrite: () => {
+                      if (isShadowedRemoteCopy()) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
+                    },
+                  } : {}),
+                });
+              } catch (error) {
+                if (isShadowedRemoteCopy()) return doEnqueue();
+                throw error;
+              }
               assertCurrentInputGeneration();
               if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
               assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
@@ -28844,7 +28860,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
           sendTrace?.finish('duplicate');
-          return deviceLinkInvoke ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
+          return deviceLinkInvoke && acknowledgeDuplicate
+            ? { ...projection, inputDeliveryVersion: 1, accepted: true }
+            : projection;
         }
         acceptedByCoordinator = true;
         sendTrace?.stage('coordinator');
@@ -29166,7 +29184,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             attachmentOwnerId,
           );
         }
-        const runSteer = () => inputCoordinator.steer(sid, queued, steerOpts);
+        const runSteer = () => inputCoordinator.steer(sid, queued,
+          !steersStoredQueueRequest && isShadowedRemoteCopyRow(deviceLinkInvoke, inputSessionRow)
+            ? { ...steerOpts, fallbackToTurn: false }
+            : steerOpts);
         const accepted = await (deviceLinkInvoke
           ? runSteer()
           : trustedDesktopSteerText.run(queued.text, runSteer));
