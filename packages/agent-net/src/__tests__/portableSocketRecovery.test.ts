@@ -8,6 +8,7 @@ import type { ControllerProbe } from '../socketPorts.js';
 import type { PeerChannel, PeerChannelResetItem } from '../types.js';
 
 it.each([
+  'dial-timeout', 'dial-opens', 'dial-invoke', 'dial-blur', 'dial-other', 'dial-offline', 'dial-replaced', 'dial-background', 'dial-error',
   'open-joined', 'open-joined-after-data', 'open-shared', 'open-pong', 'open-traffic', 'open-blocked', 'open-udp', 'open-silent', 'open-reply', 'open-left', 'open-rtt', 'open-direct', 'open-replaced', 'open-write',
   'redial-confirmed', 'redial-repeated', 'redial-protected', 'redial-repeated-busy', 'redial-too-soon', 'redial-busy', 'redial-background', 'redial-direct', 'redial-crossed', 'redial-disabled', 'redial-lost-focus',
   'redial-answered', 'redial-answered-crossed', 'redial-other-id', 'redial-stale-answer', 'redial-revoked', 'redial-established', 'redial-pending',
@@ -40,7 +41,7 @@ it.each([
   };
   const other = generateIdentity('c-other');
   const devices = [device];
-  if (mode === 'open-shared') devices.push({ ...device, name: 'Other', certificate: issueCertificate(root, {
+  if (mode === 'open-shared' || mode === 'dial-other') devices.push({ ...device, name: 'Other', certificate: issueCertificate(root, {
     networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: other, role: 'member',
   }) });
   const makeUplink = () => Object.assign(new EventEmitter(), {
@@ -82,6 +83,10 @@ it.each([
     stats: () => mode === 'redial-answered-rtt-unknown' ? null
       : { srttUs: mode === 'open-rtt' || mode.endsWith('-slow') ? 2500000 : 100000 },
   }));
+  if (mode.startsWith('dial-')) {
+    if (mode === 'dial-background') focused = false;
+    connect.mockRejectedValueOnce(new Error(mode === 'dial-error' ? 'CONNECTION_CLOSED' : 'NATIVE_CONNECT_TIMEOUT'));
+  }
   const stalled = vi.fn();
   const close = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
@@ -112,6 +117,34 @@ it.each([
       payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
     }));
     await vi.advanceTimersByTimeAsync(0);
+    if (mode.startsWith('dial-')) {
+      const probe = uplinks[0]!.probeRelay;
+      expect(probe).toHaveBeenCalledOnce();
+      const controller = probe.mock.calls[0]?.[0];
+      if (mode === 'dial-background' || mode === 'dial-error' || mode === 'dial-other') {
+        expect(controller?.allowRecovery() ?? false).toBe(false);
+        return;
+      }
+      expect(controller?.allowRecovery()).toBe(true);
+      if (mode === 'dial-opens' || mode === 'dial-invoke') {
+        connect.mockImplementationOnce(() => new Promise<PeerChannel>(() => {}));
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION, kind: mode === 'dial-opens' ? 'link-open' : 'invoke',
+          id: 'waiting', dst: 'b-remote', payload: {},
+        }));
+        expect(socket.bufferedAmount).toBeGreaterThan(0);
+        expect(controller?.allowRecovery()).toBe(mode === 'dial-opens');
+        return;
+      }
+      if (mode === 'dial-blur') focused = false;
+      if (mode === 'dial-offline') {
+        device.online = false;
+        uplinks[0]!.emit('directory');
+      }
+      if (mode === 'dial-replaced') uplinks[0]!.emit('close', 1006);
+      expect(controller?.allowRecovery()).toBe(mode === 'dial-timeout');
+      return;
+    }
     if (mode.startsWith('session-')) {
       socket.useSessions({ laneFor: () => 'control', handlers: () => ({}) });
       const session = socket.session('b-remote')!;
