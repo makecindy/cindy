@@ -27,6 +27,9 @@ sources:
   - "apps/desktop/src/shared/appShortcuts.ts"
   - "apps/desktop/src/main/git-review/commitOpsCore.ts"
   - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/plugins/review/ReviewRepoSelector.tsx"
+  - "apps/desktop/src/main/git-review/multiRepoCore.ts"
+  - "apps/desktop/src/main/git-review/ipc.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
@@ -285,6 +288,12 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 ## 提交失败后交给 Agent 处理
 
 在桌面端审查面板提交代码时，如果被提交前检查或 Git 钩子拒绝，失败提示会显示原因并提供 **交给 Agent 处理**。点击后，Cindy 会把整理并脱敏后的失败输出填入当前任务的输入框，保留已有草稿和附件，不会自动发送，方便你确认后再发送给 Agent 排查修复。
+
+## 在多仓库文件夹里切换审查仓库
+
+在桌面端本机任务中，如果所选项目文件夹本身不是 Git 或 SVN 仓库，但下面两层内包含多个独立的 Git 仓库，**审查**面板顶部会显示仓库选择框（只有 1 个仓库且当前任务没有在其他仓库工作时会直接查看，不显示选择框）。选择框列出相对路径、分支和可快速读取到的改动文件数，达到上限或探测超时时会说明未列全。
+
+如果你尚未手动选择仓库，且当前任务正在某个工作树、更深层目录或其他仓库中工作，审查面板会继续跟随该仓库，并在选择框顶部显示**当前任务仓库**（含仓库名与分支），切换去查看其他子仓库后仍可随时切回。切换仓库后，差异、提交历史、分支对比、预览、打开文件以及暂存、放弃改动、提交和推送都会作用于当前选中的仓库，批注、展开状态与提交说明也会按仓库隔离。每个任务单独记住上次选择的仓库；列表因上限或超时未列全时会保留当前选择，只有在确认目录已删除或不再是仓库时才自动回到默认仓库。Git 写入操作进行中会暂时锁定切换。SSH 任务、其他电脑上的任务和共享任务访客保持单仓库视图，不显示仓库选择框。
 
 ## 恢复已归档任务的 worktree
 

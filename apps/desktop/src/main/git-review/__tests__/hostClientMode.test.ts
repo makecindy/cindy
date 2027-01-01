@@ -35,11 +35,21 @@ import { createHostClientOpenFile, GIT_REVIEW_OPEN_TARGET } from '../hostClientO
 import { GIT_REVIEW_HOST_CLIENT_UNSUPPORTED, GIT_REVIEW_INVOKE, registerGitReviewIpc } from '../ipc';
 
 const FAMILY = HOST_IPC_FAMILIES['git-review'];
-const READS = FAMILY.filter(entry => entry.channel !== GIT_REVIEW_OPEN_TARGET);
+const V1_READS = FAMILY.filter(entry => entry.channel !== GIT_REVIEW_OPEN_TARGET && !entry.channel.endsWith(':v2'));
+const V2_CHANNELS = FAMILY.filter(entry => entry.channel.endsWith(':v2'));
 const OPEN_TARGET = FAMILY.find(entry => entry.channel === GIT_REVIEW_OPEN_TARGET)!;
+const OPEN_TARGET_V2 = FAMILY.find(entry => entry.channel === `${GIT_REVIEW_OPEN_TARGET}:v2`)!;
+const MULTI_REPO_WRITE_ENTRIES = [
+  ...HOST_IPC_FAMILIES['worktree-automation-mount'].filter(entry => entry.channel.startsWith('git-review:') && entry.channel.endsWith(':v2')),
+  ...HOST_IPC_FAMILIES['wave4-worker-lifecycle'].filter(
+    entry => entry.channel.startsWith('git-review:') && (entry.channel.endsWith(':v3') || entry.channel === 'git-review:discard-hunk:v2' || entry.channel === 'git-review:push:v2'),
+  ),
+];
 const ALL_CHANNELS = Object.values(GIT_REVIEW_INVOKE).sort();
 const OWNER = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
-const OFFER_ALL = () => new Map(FAMILY.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
+const OFFER_ALL = () => new Map(
+  [...FAMILY, ...MULTI_REPO_WRITE_ENTRIES].map(entry => [entry.channel, hostIpcFingerprint(entry)]),
+);
 
 function fakeHost(offered: ReadonlyMap<string, string>, answer?: (path: string) => unknown) {
   const calls: Array<{ path: string; contract: string | undefined; body: { args: unknown[] } }> = [];
@@ -108,38 +118,54 @@ beforeEach(() => {
 });
 
 describe('git review in Host client mode', () => {
-  it('declares the eight panel reads plus open-target, opens files locally and leaves eleven channels to the local gate', () => {
-    expect(READS.map(entry => entry.channel).sort()).toEqual([
+  it('declares the nine panel reads plus open-target and their v2 counterparts, opens files locally and leaves thirteen channels to the local gate', () => {
+    expect(V1_READS.map(entry => entry.channel).sort()).toEqual([
       GIT_REVIEW_INVOKE.BRANCH_DIFF, GIT_REVIEW_INVOKE.COMMIT_DIFF, GIT_REVIEW_INVOKE.COMMITS, GIT_REVIEW_INVOKE.FILE_DIFF,
-      GIT_REVIEW_INVOKE.GET, GIT_REVIEW_INVOKE.IMAGE_PREVIEW, GIT_REVIEW_INVOKE.MARKDOWN_PREVIEW, GIT_REVIEW_INVOKE.SUMMARY,
+      GIT_REVIEW_INVOKE.GET, GIT_REVIEW_INVOKE.IMAGE_PREVIEW, GIT_REVIEW_INVOKE.MARKDOWN_PREVIEW, GIT_REVIEW_INVOKE.REPOS, GIT_REVIEW_INVOKE.SUMMARY,
+    ]);
+    expect(V2_CHANNELS.map(entry => entry.channel).sort()).toEqual([
+      `${GIT_REVIEW_INVOKE.BRANCH_DIFF}:v2`, `${GIT_REVIEW_INVOKE.COMMIT_DIFF}:v2`, `${GIT_REVIEW_INVOKE.COMMITS}:v2`,
+      `${GIT_REVIEW_INVOKE.FILE_DIFF}:v2`, `${GIT_REVIEW_INVOKE.GET}:v2`, `${GIT_REVIEW_INVOKE.IMAGE_PREVIEW}:v2`,
+      `${GIT_REVIEW_INVOKE.MARKDOWN_PREVIEW}:v2`, `${GIT_REVIEW_OPEN_TARGET}:v2`, `${GIT_REVIEW_INVOKE.SUMMARY}:v2`,
     ]);
     expect(OPEN_TARGET).toMatchObject({ access: 'read', audience: ['local'], sender: 'trusted-app-renderer', timeoutMs: 15_000 });
-    expect([...READS.map(entry => entry.channel), GIT_REVIEW_INVOKE.OPEN_FILE, ...GIT_REVIEW_HOST_CLIENT_UNSUPPORTED].sort())
+    expect([...V1_READS.map(entry => entry.channel), GIT_REVIEW_INVOKE.OPEN_FILE, ...GIT_REVIEW_HOST_CLIENT_UNSUPPORTED].sort())
       .toEqual(ALL_CHANNELS);
     expect(GIT_REVIEW_HOST_CLIENT_UNSUPPORTED).toHaveLength(13);
   });
 
   it('forwards every read to a Host that offers the family and never runs the local reader', async () => {
-    const host = attachClientMode(new Map(READS.map(entry => [entry.channel, hostIpcFingerprint(entry)])));
+    const host = attachClientMode(OFFER_ALL());
     expect([...ipc.handlers.keys()].filter(channel => channel.startsWith('git-review:')).sort())
-      .toEqual([...ALL_CHANNELS, GIT_REVIEW_OPEN_TARGET].sort());
-    for (const entry of READS) {
+      .toEqual([...ALL_CHANNELS, GIT_REVIEW_OPEN_TARGET, ...V2_CHANNELS.map(entry => entry.channel)].sort());
+    for (const entry of V1_READS) {
       await expect(invoke(entry.channel, { sessionId: 'session-1' })).resolves.toEqual({ forwarded: expect.any(String) });
     }
-    expect(host.calls.map(call => call.contract)).toEqual(READS.map(entry => hostIpcFingerprint(entry)));
-    expect(host.calls.map(call => call.body.args)).toEqual(READS.map(() => [{ sessionId: 'session-1' }]));
+    expect(host.calls.map(call => call.contract)).toEqual(V1_READS.map(entry => hostIpcFingerprint(entry)));
+    expect(host.calls.map(call => call.body.args)).toEqual(V1_READS.map(() => [{ sessionId: 'session-1' }]));
   });
 
-  it('answers UNSUPPORTED_CAPABILITY for a read the Host does not offer, without a request', async () => {
+  it('answers UNSUPPORTED_CAPABILITY for reads the Host does not offer and returns ineligible for repos without a request', async () => {
     const host = attachClientMode(new Map());
-    for (const entry of READS) {
-      await expect(invoke(entry.channel, { sessionId: 'session-1' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    for (const entry of V1_READS) {
+      if (entry.channel === GIT_REVIEW_INVOKE.REPOS) {
+        await expect(invoke(entry.channel, { sessionId: 'session-1' })).resolves.toEqual({
+          eligible: false,
+          repos: [],
+          truncated: false,
+          truncatedReason: null,
+          defaultRepoPath: null,
+          activeAutoRepo: null,
+        });
+      } else {
+        await expect(invoke(entry.channel, { sessionId: 'session-1' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      }
     }
     expect(host.calls).toEqual([]);
   });
 
   it('refuses the stage, discard, commit and push channels before any git or database work', async () => {
-    const host = attachClientMode(new Map(READS.map(entry => [entry.channel, hostIpcFingerprint(entry)])));
+    const host = attachClientMode(OFFER_ALL());
     for (const channel of GIT_REVIEW_HOST_CLIENT_UNSUPPORTED) {
       await expect(invoke(channel, { sessionId: 'session-1', message: 'x', targets: [] }))
         .rejects.toThrow(`[UNSUPPORTED_CAPABILITY] Capability ${channel} is not supported in host client mode`);
@@ -148,7 +174,7 @@ describe('git review in Host client mode', () => {
   });
 
   it('rejects the eleven refused channels from an untrusted frame with the shared sender check', async () => {
-    const host = attachClientMode(new Map(READS.map(entry => [entry.channel, hostIpcFingerprint(entry)])));
+    const host = attachClientMode(OFFER_ALL());
     for (const channel of GIT_REVIEW_HOST_CLIENT_UNSUPPORTED) {
       const untrusted = new EventEmitter();
       await expect(invoke(channel, { sessionId: 'session-1' }, untrusted)).rejects.toThrow(/^\[PERMISSION_DENIED\]/);
@@ -184,6 +210,27 @@ describe('git review open-file in Host client mode', () => {
     expect(openPath).toHaveBeenCalledTimes(1);
     expect(openPath).toHaveBeenCalledWith(file);
     expect(host.calls).toEqual([{ path: expect.stringContaining('open-target'), contract: hostIpcFingerprint(OPEN_TARGET), body: { args: [request], owner: expect.any(Object) } }]);
+  });
+
+  it('routes open-file with repoPath to git-review:open-target:v2 and rejects on an older Host without v2', async () => {
+    const openPath = vi.fn(async () => '');
+    const host = attachClientMode(OFFER_ALL(), { answer: targetAt(file), openPath });
+    const selectedRequest = { ...request, repoPath: 'beta' };
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, selectedRequest)).resolves.toBeUndefined();
+    expect(openPath).toHaveBeenCalledWith(file);
+    expect(host.calls).toEqual([{
+      path: expect.stringContaining('open-target%3Av2'),
+      contract: hostIpcFingerprint(OPEN_TARGET_V2),
+      body: { args: [selectedRequest], owner: expect.any(Object) },
+    }]);
+
+    openPath.mockClear();
+    const oldOffered = OFFER_ALL();
+    oldOffered.delete(OPEN_TARGET_V2.channel);
+    const oldHost = attachClientMode(oldOffered, { answer: targetAt(file), openPath });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, selectedRequest)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(oldHost.calls).toEqual([]);
+    expect(openPath).not.toHaveBeenCalled();
   });
 
   it('refuses an untrusted frame before any Host request or open', async () => {
@@ -254,7 +301,7 @@ describe('git review open-file in Host client mode', () => {
 
   it('reports UNSUPPORTED_CAPABILITY from a Host without open-target, and a failed open as INTERNAL', async () => {
     const openPath = vi.fn(async () => 'No application is associated with this file');
-    const old = attachClientMode(new Map(READS.map(entry => [entry.channel, hostIpcFingerprint(entry)])), { answer: targetAt(file), openPath });
+    const old = attachClientMode(new Map(V1_READS.map(entry => [entry.channel, hostIpcFingerprint(entry)])), { answer: targetAt(file), openPath });
     await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(old.calls).toEqual([]);
     expect(openPath).not.toHaveBeenCalled();
