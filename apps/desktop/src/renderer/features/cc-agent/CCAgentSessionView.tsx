@@ -30,6 +30,7 @@ import { useMessageReadAloud } from '../bots/voice/useMessageReadAloud';
 import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudContext';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
 import { workingDirEquals } from '../../../shared/workingDir';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import {
@@ -3618,6 +3619,7 @@ function CCAgentSessionContent({
   const showRemoteConnectionNotice =
     remoteSync.suspectStall ||
     remoteSync.syncHalted ||
+    remoteSync.appNotRunning ||
     remoteConn === 'reconnecting' ||
     remoteConn === 'identity-untrusted' ||
     remoteConn === 'host-offline' ||
@@ -5185,9 +5187,10 @@ function CCAgentSessionContent({
         })
         .catch((err) => {
           const ipcError = extractIpcError(err);
+          const remoteAppNotRunning = remoteAppNotRunningI18nKey(err);
           updateSystemCardData(cardClientId, {
             usage: null,
-            error: ipcError?.message || (err instanceof Error ? err.message : String(err)),
+            error: remoteAppNotRunning ? t(remoteAppNotRunning) : ipcError?.message || (err instanceof Error ? err.message : String(err)),
           });
         });
       return true;
@@ -7851,7 +7854,7 @@ function CCAgentSessionContent({
 
         {remoteSync.suspectStall ? (
           <RemoteSessionBanner
-            status="suspect-stall"
+            status={remoteSync.appNotRunning ? 'app-not-running' : 'suspect-stall'}
             onResync={remoteSync.resync}
             onFinalize={remoteSync.forceFinalize}
           />
@@ -7868,7 +7871,9 @@ function CCAgentSessionContent({
                       ? 'degraded'
                       : remoteConn === 'reconnecting'
                         ? 'reconnecting'
-                        : 'sync-halted'
+                        : remoteSync.appNotRunning
+                          ? 'app-not-running'
+                          : 'sync-halted'
             }
             issue={remoteLinkIssue}
             onResync={remoteSync.resync}
