@@ -23,6 +23,7 @@ vi.mock('../client/current', () => ({
 }));
 
 import { readBotImLaneActivity } from '../../im/shared/botImLaneRuntime';
+import { findLatestUserMessageForRebuild } from '../contextRebuildQueries';
 import { getSubagentRunDetail, listSubagentRuns, persistSubagentTaskUpdate } from '../subagentRuns';
 import { readLatestTurnEndRecord, saveTurnEndRecord } from '../turnEndRecords';
 
@@ -156,8 +157,7 @@ describeWithDb.each<PlannerStats>(['none', 'collected', 'outdated'])('row lookup
     }
   });
 
-  it.each([['big', 450], ['silent', 1]] as const)('reads the IM lane activity of %s from its conversation rows only', async (task, prompts) => {
-    const spoken = task === 'big' ? ROWS / 30 * 2 : 1;
+  it.each([['big', 450], ['silent', 1]] as const)('reads the IM lane activity of %s from its prompts only', async (task, prompts) => {
     addMessage(task, 'context_rebuild', 10, { rewindAt: 1 });
     addMessage(task, 'agent_switch', 20 * STEP);
     try {
@@ -168,9 +168,27 @@ describeWithDb.each<PlannerStats>(['none', 'collected', 'outdated'])('row lookup
       statements.splice(0, statements.length, ...statements.filter(({ query }) => !query.includes('"role" in (?, ?, ?)')));
       const read = measure();
       expect(read.plans).toContain('idx_messages_session_boundary');
-      expect(read.visits, read.plans).toBeLessThanOrEqual(spoken + 10);
+      expect(read.plans).toContain('idx_messages_session_authority');
+      expect(read.visits, read.plans).toBeLessThanOrEqual(users + 10);
     } finally {
       sqlite.prepare("DELETE FROM messages WHERE session_id = ? AND role IN ('context_rebuild', 'agent_switch')").run(task);
+    }
+  });
+
+  it.each(['big', 'silent'] as const)('finds the latest real prompt of %s without reading its tool rows', async (task) => {
+    const question = addMessage(task, 'ask_user', ROWS * STEP);
+    const undone = addMessage(task, 'user', ROWS * STEP + 1, { rewindAt: 1 });
+    try {
+      const prompt = await findLatestUserMessageForRebuild(task);
+      const latest = sqlite.prepare(
+        "SELECT client_id FROM messages WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL ORDER BY created_at DESC LIMIT 1",
+      ).get(task) as { client_id: string };
+      expect(prompt).toMatchObject({ clientId: latest.client_id, role: 'user' });
+      const read = measure();
+      expect(read.plans).toContain('idx_messages_session_authority');
+      expect(read.visits, read.plans).toBeLessThanOrEqual(31);
+    } finally {
+      sqlite.prepare('DELETE FROM messages WHERE id IN (?, ?)').run(question, undone);
     }
   });
 

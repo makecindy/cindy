@@ -293,7 +293,7 @@ async function readLaneActivity(db: DrizzleDb, sessionId: string) {
   const messageRowid = sql<number>`rowid`;
   const visible = and(
     eq(messages.sessionId, sessionId),
-    sql`${messages.role} IN ('user', 'assistant')`,
+    sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`,
     isNull(messages.rewindAt),
   );
   const [session] = await db
