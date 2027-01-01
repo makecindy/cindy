@@ -2594,6 +2594,11 @@ export function createInputQueue(deps) {
           const stored = await deps.readSession(id);
           assertSteerReady();
           if (stored.remoteHostId) assertHostTaskExecutionSupported(stored);
+          if (!steersStoredRow) {
+            const persisted = await deps.getPersistedClientIds?.(id, [item.clientId]);
+            assertSteerReady();
+            if (persisted?.has(item.clientId)) return true;
+          }
           const composed = composeInput(item, stored, control?.handoff, undefined, options?.[DEVICE_INPUT_ORIGIN] === 'local');
           const missingRowDelivered = async () => {
             if (coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)) return true;
