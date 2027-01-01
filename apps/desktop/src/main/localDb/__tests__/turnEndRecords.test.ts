@@ -51,3 +51,17 @@ it('does not report an earlier ending for a newer turn', async () => {
   await expect(readLatestTurnEndRecord('task', 35)).resolves.toBeNull();
   await expect(saveTurnEndRecord(client, 'missing', { reason: 'completed', endedAt: 30 })).resolves.toBe(false);
 });
+
+it('overwrites the same message when the replacement ended earlier than the record it replaces', async () => {
+  const { client, insert, meta } = setup();
+  insert('ask', 'user', 10);
+  insert('reply', 'assistant', 20);
+  insert('tool', 'assistant', 25);
+  const provisional = { reason: 'completed', endedAt: 30 } as const;
+  const final = { reason: 'error', endedAt: 22 } as const;
+  await saveTurnEndRecord(client, 'task', provisional);
+  await saveTurnEndRecord(client, 'task', final, provisional.endedAt);
+  expect(meta('tool')).toMatchObject({ turnEnd: final });
+  expect(meta('reply')).toBeNull();
+  await expect(readLatestTurnEndRecord('task', 10)).resolves.toEqual(final);
+});

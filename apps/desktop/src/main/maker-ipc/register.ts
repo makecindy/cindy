@@ -5045,7 +5045,7 @@ const turnEndRecorder = createTurnEndRecorder({
   getSession: (sessionId) => getMaker().getSession(sessionId),
   save: createOrderedTurnEndSaver(
     () => getDbClient(),
-    (client, sessionId, record) => saveTurnEndRecord(client, sessionId, record),
+    (client, sessionId, record, anchorAt) => saveTurnEndRecord(client, sessionId, record, anchorAt),
     () => turnEndLog.warn('Could not save how the turn ended'),
   ),
   log: (message) => turnEndLog.info(message),

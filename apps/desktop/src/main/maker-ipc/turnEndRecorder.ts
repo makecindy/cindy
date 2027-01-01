@@ -39,7 +39,7 @@ export interface TurnStopNote {
 
 export interface TurnEndRecorderDeps {
   getSession(sessionId: string): TurnIdentitySource | null | undefined;
-  save(sessionId: string, record: TurnEndRecord, barrier: Promise<unknown>): void;
+  save(sessionId: string, record: TurnEndRecord, barrier: Promise<unknown>, anchorAt: number): void;
   log(message: string): void;
   now?(): number;
 }
@@ -93,13 +93,13 @@ export function classifyTurnEnd(
 
 export function createOrderedTurnEndSaver<Owner = void>(
   captureOwner: () => Owner,
-  write: (owner: Owner, sessionId: string, record: TurnEndRecord) => Promise<unknown>,
+  write: (owner: Owner, sessionId: string, record: TurnEndRecord, anchorAt: number) => Promise<unknown>,
   onFailure: () => void,
 ): TurnEndRecorderDeps['save'] {
   const tails = new Map<string, Promise<void>>();
-  return (sessionId, record, barrier) => {
+  return (sessionId, record, barrier, anchorAt) => {
     const owner = captureOwner();
-    const run = () => write(owner, sessionId, record);
+    const run = () => write(owner, sessionId, record, anchorAt);
     const tail = (tails.get(sessionId) ?? Promise.resolve())
       .then(() => barrier.then(run, run))
       .then(() => undefined, onFailure);
@@ -112,7 +112,7 @@ export function createOrderedTurnEndSaver<Owner = void>(
 
 export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
   const pendingStops = new Map<string, { turnKey: string; notes: TurnStopNote[] }>();
-  const recordedTurns = new Map<string, { turnKey: string; provisional: boolean }>();
+  const recordedTurns = new Map<string, { turnKey: string; provisional: boolean; anchorAt: number }>();
 
   const currentTurnKey = (sessionId: string, event?: EndedTurnEvent): string | null => {
     if (event?.sessionInstanceId && typeof event.sessionTurnGeneration === 'number') {
@@ -151,9 +151,10 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
       const replacesProvisional = recorded?.turnKey === turnKey && recorded.provisional && !provisional;
       if (recorded?.turnKey === turnKey && !replacesProvisional) return;
       const note = pending?.turnKey === turnKey ? pending.notes[0] : undefined;
-      recordedTurns.set(sessionId, { turnKey, provisional });
       if (!provisional) pendingStops.delete(sessionId);
       const record = classifyTurnEnd(event, note, event?.endedAt ?? deps.now?.() ?? Date.now());
+      const anchorAt = replacesProvisional && recorded ? recorded.anchorAt : record.endedAt;
+      recordedTurns.set(sessionId, { turnKey, provisional, anchorAt });
       deps.log('turn ended ' + JSON.stringify({
         session: createHash('sha256').update(sessionId).digest('hex').slice(0, 12),
         reason: record.reason,
@@ -163,7 +164,7 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
         errorCode: record.errorCode,
       }));
       try {
-        deps.save(sessionId, record, barrier);
+        deps.save(sessionId, record, barrier, anchorAt);
       } catch {
         deps.log('turn end record could not be saved');
       }

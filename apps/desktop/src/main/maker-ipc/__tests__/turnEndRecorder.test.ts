@@ -10,10 +10,11 @@ const barrier = Promise.resolve();
 function setup(live = true) {
   const session = { instanceId: 'instance', generation: 3, getTurnGeneration: () => session.generation };
   const saved: TurnEndRecord[] = [];
+  const anchors: number[] = [];
   const log = vi.fn();
   const recorder = createTurnEndRecorder({
     getSession: () => (live ? session : null),
-    save: (_sessionId, record) => { saved.push(record); },
+    save: (_sessionId, record, _barrier, anchorAt) => { saved.push(record); anchors.push(anchorAt); },
     log,
     now: () => 1_000,
   });
@@ -24,7 +25,7 @@ function setup(live = true) {
     sessionTurnGeneration: session.generation,
     ...event,
   }, barrier);
-  return { session, saved, log, recorder, end };
+  return { session, saved, anchors, log, recorder, end };
 }
 
 describe('turn end recorder', () => {
@@ -192,6 +193,14 @@ describe('turn end recorder', () => {
     expect(saved.map(({ reason }) => reason)).toEqual(['unconfirmed']);
   });
 
+  it('saves the replacement of a provisional ending on the same message even when it ended earlier', () => {
+    const { saved, anchors, end } = setup();
+    end({ type: 'status', data: {}, endedAt: 900 });
+    end({ type: 'error', data: { message: 'x', isTerminal: true }, endedAt: 500 });
+    expect(saved.map(({ reason, endedAt }) => [reason, endedAt])).toEqual([['completed', 900], ['error', 500]]);
+    expect(anchors).toEqual([900, 900]);
+  });
+
   it('keeps a concurrent stop when the first stop note is withdrawn', () => {
     const { recorder, saved, end } = setup();
     const withdraw = recorder.noteStop('task', { trigger: 'agent-request' });
@@ -208,9 +217,9 @@ describe('ordered turn end saving', () => {
     let releaseFirst = () => {};
     const firstBarrier = new Promise<void>((resolve) => { releaseFirst = resolve; });
     const save = createOrderedTurnEndSaver(() => undefined, async (_owner, _id, record) => { written.push(record.reason); }, vi.fn());
-    save('task', { reason: 'completed', endedAt: 1 }, firstBarrier);
-    save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve());
-    save('other', { reason: 'error', endedAt: 3 }, Promise.resolve());
+    save('task', { reason: 'completed', endedAt: 1 }, firstBarrier, 1);
+    save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve(), 2);
+    save('other', { reason: 'error', endedAt: 3 }, Promise.resolve(), 3);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(written).toEqual(['error']);
     releaseFirst();
@@ -225,8 +234,8 @@ describe('ordered turn end saving', () => {
       if (record.reason === 'completed') throw new Error('locked');
       written.push(record.reason);
     }, failed);
-    save('task', { reason: 'completed', endedAt: 1 }, Promise.resolve());
-    save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve());
+    save('task', { reason: 'completed', endedAt: 1 }, Promise.resolve(), 1);
+    save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve(), 2);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(written).toEqual(['stopped']);
     expect(failed).toHaveBeenCalledTimes(1);

@@ -13,6 +13,7 @@ export async function saveTurnEndRecord(
   client: DbClient,
   sessionId: string,
   record: TurnEndRecord,
+  anchorAt = record.endedAt,
 ): Promise<boolean> {
   const [anchor] = await client.drizzle
     .select({ clientId: messages.clientId })
@@ -21,7 +22,7 @@ export async function saveTurnEndRecord(
       eq(messages.sessionId, sessionId),
       inArray(messages.role, ['assistant', 'user']),
       isNull(messages.rewindAt),
-      lte(messages.createdAt, record.endedAt),
+      lte(messages.createdAt, anchorAt),
     ))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
