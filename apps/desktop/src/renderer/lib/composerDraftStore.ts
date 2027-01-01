@@ -77,6 +77,12 @@ export interface RemoteOptimisticDraftFragment {
   attachments: readonly AttachedFile[];
   browserComments: readonly BrowserCommentDraftItem[];
   voiceDictation?: boolean;
+  suggestionRecovery?: ComposerSuggestionRecovery;
+}
+
+interface ComposerSuggestionRecovery {
+  ownerScope: string;
+  prefix: readonly string[];
 }
 
 export interface RemoteOptimisticDraftSnapshot {
@@ -1466,10 +1472,10 @@ export function moveDraftToSession(
 }
 
 const voiceDictatedDraftKeys = new Set<string>();
-const composerSuggestionPrefixes = new Map<string, string[]>();
-const composerSuggestionSnapshots = new WeakMap<JSONContent, { key: string; prefix: string[] }>();
+const composerSuggestionPrefixes = new Map<string, readonly string[]>();
+const composerSuggestionSnapshots = new WeakMap<JSONContent, { key: string; prefix: readonly string[] }>();
 
-function rememberComposerSuggestionPrefix(key: string, prefix: string[], text: JSONContent): void {
+function rememberComposerSuggestionPrefix(key: string, prefix: readonly string[], text: JSONContent): void {
   composerSuggestionPrefixes.set(key, prefix);
   composerSuggestionSnapshots.set(text, { key, prefix });
 }
@@ -1493,6 +1499,11 @@ function composerSuggestionBlockKey(block: JSONContent): string {
 
 export function getComposerSuggestionPrefixLength(sessionId: string): number {
   return composerSuggestionPrefixes.get(draftKey(sessionId))?.length ?? 0;
+}
+
+export function captureComposerSuggestionRecovery(sessionId: string): ComposerSuggestionRecovery | undefined {
+  const prefix = composerSuggestionPrefixes.get(draftKey(sessionId));
+  return prefix ? { ownerScope: ownerPrefix(), prefix } : undefined;
 }
 
 export function setComposerSuggestionPrefix(sessionId: string, blocks: readonly JSONContent[]): void {
@@ -1694,6 +1705,14 @@ export function restoreRemoteOptimisticDraft(
       recovery.textPrefix.length,
     );
     restoredText = insertion.document;
+    if (recovery.textPrefix.length === 0 && insertion.insertedBlocks.length > 0) {
+      composerSuggestionPrefixes.delete(key);
+      const suggestion = fragment.suggestionRecovery;
+      if (suggestion?.ownerScope === ownerPrefix() &&
+          suggestionMatchesDraft(suggestion.prefix, fragment.text!)) {
+        rememberComposerSuggestionPrefix(key, suggestion.prefix, restoredText);
+      }
+    }
     recovery.textPrefix.push(...insertion.insertedBlocks);
   }
 

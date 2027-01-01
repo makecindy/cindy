@@ -6354,7 +6354,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                 flushDraft(presetSessionId);
                 const followup = getComposerDraft(presetSessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
-                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                restoreRemoteOptimisticDraft(recoveredKey, {
+                  ...recoveryFragment(), suggestionRecovery: submission.suggestionRecovery,
+                });
                 if (!remoteDeviceId && shouldRememberPermission) {
                   setDraftPermissionOverride(recoveredKey, enginePermissionMode);
                 }
@@ -6761,7 +6763,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                 flushDraft(sessionId);
                 const followup = getComposerDraft(sessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
-                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                restoreRemoteOptimisticDraft(recoveredKey, {
+                  ...recoveryFragment(), suggestionRecovery: submission.suggestionRecovery,
+                });
                 if (shouldRememberPermission) setDraftPermissionOverride(recoveredKey, enginePermissionMode);
                 clearComposerDraftAndNotify(sessionId, { reason: 'sent' });
                 patchDraft({
@@ -7733,7 +7737,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                 flushDraft(presetSessionId);
                 const followup = getComposerDraft(presetSessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
-                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                restoreRemoteOptimisticDraft(recoveredKey, {
+                  ...recoveryFragment(), suggestionRecovery: submission.suggestionRecovery,
+                });
                 clearComposerDraftAndNotify(presetSessionId, { reason: 'sent' });
                 patchDraft({
                   workingDir: targetDraft.workingDir, explicitNoProject: targetDraft.explicitNoProject,
@@ -8580,7 +8586,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                 flushDraft(sessionId);
                 const followup = getComposerDraft(sessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
-                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                restoreRemoteOptimisticDraft(recoveredKey, {
+                  ...recoveryFragment(), suggestionRecovery: submission.suggestionRecovery,
+                });
                 if (shouldRememberPermission) setDraftPermissionOverride(recoveredKey, permissionMode);
                 clearComposerDraftAndNotify(sessionId, { reason: 'sent' });
                 patchDraft({
