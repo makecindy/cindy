@@ -356,17 +356,18 @@ it('routes same-account PR status and refs pushes and rejects scoped or mismatch
   }
 });
 
-it('announces a task renamed on its computer and stays quiet for other task changes', () => {
+it('announces a task renamed, pinned or archived on its computer and stays quiet for other task changes', () => {
   const changed = vi.fn();
   const unsubscribe = subscribeRemoteBotChanges(changed);
   const patched = (patch: Record<string, unknown>) => routeFrame({
     kind: 'push', src: 'host', dst: 'controller',
     payload: { channel: 'local-db:sessions:patched', payload: { sessionId: 'topic', patch } },
   } as Envelope, { accountGeneration: auth.accountGeneration, currentDataOwnerId: 'test-account' });
-  patched({ pinnedAt: null });
+  patched({ snoozedUntil: null });
   expect(changed).not.toHaveBeenCalled();
-  patched({ title: 'Travel budget' });
-  expect(changed).toHaveBeenCalledExactlyOnceWith('host', 'local-db:sessions:patched',
-    { sessionId: 'topic', patch: { title: 'Travel budget' } });
+  const announced = [{ title: 'Travel budget' }, { pinnedAt: '2026-01-01T00:00:00.000Z' }, { pinnedAt: null }, { status: 'archived' }];
+  announced.forEach(patched);
+  expect(changed.mock.calls).toEqual(announced.map((patch) =>
+    ['host', 'local-db:sessions:patched', { sessionId: 'topic', patch }]));
   unsubscribe();
 });

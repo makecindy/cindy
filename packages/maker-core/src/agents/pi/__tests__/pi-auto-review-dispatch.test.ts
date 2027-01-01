@@ -5332,6 +5332,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
     handle.setInteractionResolver?.(resolver as never);
 
+    for (const id of ['returned-1', 'returned-2']) {
+      firePermissionRequest(id, 'write', { path: `/tmp/${id}.txt` });
+      expect(await waitForResponse(id)).toMatchObject({ id, confirmed: false });
+    }
+    expect(resolver).not.toHaveBeenCalled();
     firePermissionRequest('policy-gray', 'write', {
       path: '/tmp/outside-gray.txt',
     });

@@ -30,6 +30,7 @@ let memo: Record<string, MoneyCurrency> | null = null;
 let writeChain: Promise<void> = Promise.resolve();
 let hydratedUserId: string | null = null;
 let accountGeneration = 0;
+let closed = false;
 
 function storePath(): string {
   return path.join(app.getPath('userData'), 'cache', STORE_FILE);
@@ -72,10 +73,11 @@ function rememberAccountCurrency(
   userId: string | null | undefined,
   currency: MoneyCurrency | null,
 ): void {
-  if (!userId || !currency) return;
+  if (closed || !userId || !currency) return;
   writeChain = writeChain.then(async () => {
+    if (closed) return;
     const entries = await readEntries();
-    if (entries[userId] === currency) return;
+    if (closed || entries[userId] === currency) return;
     const next = { ...entries, [userId]: currency };
     const file = storePath();
     const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
@@ -128,11 +130,21 @@ async function hydrateAccountCurrency(userId?: string): Promise<MoneyCurrency | 
   return currency;
 }
 
+function open(): void {
+  closed = false;
+}
+
+async function drain(): Promise<void> {
+  closed = true;
+  await writeChain;
+}
+
 function __resetAccountCurrencyStoreForTesting(): void {
   accountGeneration = 0;
   memo = null;
   writeChain = Promise.resolve();
   hydratedUserId = null;
+  closed = false;
 }
 
 async function __flushAccountCurrencyStoreForTesting(): Promise<void> {
@@ -140,7 +152,7 @@ async function __flushAccountCurrencyStoreForTesting(): Promise<void> {
 }
 
 return {
-  rememberAccountCurrency, noteActiveAccount, hydrateAccountCurrency,
+  rememberAccountCurrency, noteActiveAccount, hydrateAccountCurrency, open, drain,
   __resetAccountCurrencyStoreForTesting, __flushAccountCurrencyStoreForTesting,
 };
 }

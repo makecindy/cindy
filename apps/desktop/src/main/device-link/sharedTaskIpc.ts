@@ -6,6 +6,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { requireSharedTaskHost } from './sharedTaskRuntime.js';
+import { retryAgentNetSharedTask } from './agentNetSharing.js';
 import { forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
 import { dispatchSharedTaskAccountCommand, executeSharedTaskAccountCommand, dispatchSharedTaskHostCommand } from './sharedTaskCommands.js';
 import { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetting } from './settings-store.desktop.js';
@@ -30,6 +31,7 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
     hostedIds: () => { try { return requireSharedTaskHost().activeSharedTaskIds(); } catch { return []; } },
     currentDeviceId: () => getDeviceId() || undefined,
     closeHosted: (id: string) => requireSharedTaskHost().close(id),
+    retryGuest: retryAgentNetSharedTask,
   };
   const availableOnline = () => {
     if (!relayOnline()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'SharedTask relay is not connected');

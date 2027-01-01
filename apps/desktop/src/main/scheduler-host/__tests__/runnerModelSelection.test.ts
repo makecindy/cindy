@@ -2774,8 +2774,9 @@ describe('MakerScheduleRunner model selection', () => {
 
     it.each([
       { current: 'codex' as const, switches: true },
+      { current: 'codex' as const, switches: true, location: 'share:openai-only' },
       { current: 'claude-code' as const, switches: false },
-    ])('legacy model-only override on a $current task (switches=$switches)', async ({ current, switches }) => {
+    ])('legacy model-only override on a $current task (switches=$switches, location=$location)', async ({ current, switches, location }) => {
       const h = createSessionHarness();
       Object.assign(h.session, { agentKind: current, model: current === 'codex' ? 'gpt-6.1-sol' : 'claude-opus-5-5' });
       const switchHarness = vi.fn(async () => ({ engineReady: true }));
@@ -2784,9 +2785,13 @@ describe('MakerScheduleRunner model selection', () => {
       ) => selection ? {
         release: vi.fn(),
         selection: await applyScheduledModelSelection(selection, {
-          getTarget: async () => ({ agentKind: current, status: 'active' }),
+          getTarget: async () => ({ agentKind: current, status: 'active', ...(location ? { agentDeviceId: location } : {}) }),
           isBusy: () => false,
-          resolveSelection: async (choice) => choice,
+          resolveSelection: createScheduledModelSelectionResolver({
+            readRemoteProviders: async () => [],
+            readSshCodexProviders: async () => [],
+            resolveLocalSelection: async (choice) => choice,
+          }),
           switchHarness,
           applyModel: async () => {},
         }),
@@ -2804,6 +2809,7 @@ describe('MakerScheduleRunner model selection', () => {
           agentKind: 'claude-code', model: 'claude-sonnet-5-5', providerId: 'anthropic',
         });
         expect(switchHarness).toHaveBeenCalledOnce();
+        if (location) expect(switchHarness).toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: null }));
       } else {
         expect(acquirePendingAgentSwitch.mock.calls[0][2]).toBeUndefined();
         expect(switchHarness).not.toHaveBeenCalled();

@@ -56,6 +56,13 @@ export function hostStartFailureMessageKeys(
         : null,
     };
   }
+  if (reason === 'HOST_SIGN_IN_SERVICE_UNREACHABLE') {
+    return {
+      title: 'login.recoveringTitle',
+      body: 'login.hostUnavailable.reasons.HOST_SIGN_IN_SERVICE_UNREACHABLE.body',
+      action: 'login.recoveringSubtitle',
+    };
+  }
   return {
     title: 'login.hostUnavailable.title',
     body: `login.hostUnavailable.reasons.${reason}.body`,

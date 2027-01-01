@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { AuthState, CodexModelListItem, Maker } from '@cindy/maker-core';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
 
@@ -28,6 +29,7 @@ import {
   publishClaudeCliLoginStatus,
   resetClaudeCliLoginStatusForTest,
 } from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
+import { readCodexLocalAuthPreview } from '../../../desktop/src/main/maker-host/codex-local-auth-state.ts';
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { saveCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.ts';
@@ -132,6 +134,7 @@ async function setupHostFixture(context: TestContext) {
     config,
     modelContext,
     pushes,
+    after: t.after,
     setHeld(next: boolean) {
       if (held !== next) {
         held = next;
@@ -337,7 +340,7 @@ test('extra Claude subscription accounts merge with Desktop pool rules across ma
     isHeld: () => false,
     holdGeneration: () => 0,
   });
-  t.after(() => discovery.close());
+  f.after(async () => { discovery.close(); await discovery.waitForIdleForTest(); });
   discovery.attachRuntime({
     maker: {
       refreshAgentLocalModels: async (kind, options) => {
@@ -637,7 +640,7 @@ test('Host auth service forwards Claude and Codex login/logout transitions to na
       logoutAgent: async () => {},
     } as unknown as Maker,
   });
-  t.after(() => service.close());
+  f.after(() => service.close());
 
   loginEntered = Promise.withResolvers<void>();
   const claudeLogin = service.invoke('maker:auth:trigger-login', ['claude-code'], 'win:1');
@@ -704,7 +707,7 @@ test('signing-in account skips model probes and keeps its previous list intact u
     isHeld: () => false,
     holdGeneration: () => 0,
   });
-  t.after(() => discovery.close());
+  f.after(async () => { discovery.close(); await discovery.waitForIdleForTest(); });
   discovery.attachRuntime({
     maker: {
       refreshAgentLocalModels: async (kind, options) => {
@@ -784,7 +787,7 @@ test('pool account login and removal flow from changed notification to window pr
     holdGeneration: () => f.holdGen(),
     onModelsChanged: () => changedGate.resolve(),
   });
-  t.after(() => discovery.close());
+  f.after(async () => { discovery.close(); await discovery.waitForIdleForTest(); });
   discovery.attachRuntime({
     maker: {
       refreshAgentLocalModels: async (kind, options) => {
@@ -1559,4 +1562,58 @@ test('non-pool Claude onPoolChanged keeps shrink protection, pooled default note
     ['gpt-5.4-mini'],
     'primary ChatGPT logout in pool bumps codexAuthEpoch so in-flight hydration cannot restore default models',
   );
+});
+
+async function setupPooledDefaultCodex(t: TestContext) {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('openai', { sharedSystem: false });
+  const codexHome = path.join(f.profileDir, 'codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+  const token = fakeJwt('acct-note', 'note@example.test');
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    tokens: { access_token: token, id_token: token, account_id: 'acct-note' },
+  }));
+  await updatePool('openai', () => ({
+    legacyCodexDefault: true,
+    strategy: 'rotate',
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+  }));
+  const snapshotFile = ownerScopedUserDataPath('model-discovery', 'codex-pool-default.json');
+  return {
+    f,
+    codexHome,
+    snapshotFile,
+    savedModels: () => (JSON.parse(fs.readFileSync(snapshotFile, 'utf8')) as { entries: Array<{ slug: string }> }).entries.map(e => e.slug),
+  };
+}
+
+for (const [reason, interrupt] of [
+  ['a profile hold', f => f.setHeld(true)],
+  ['a ChatGPT logout', f => f.config.nativeModelDiscovery.authChanged('openai', false)],
+  ['close', f => f.config.nativeModelDiscovery.close()],
+] satisfies Array<[string, (f: Awaited<ReturnType<typeof setupHostFixture>>) => void]>) {
+  test(`${reason} while noteCodexModels identifies the account settles the pending save without writing`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const { f, codexHome, snapshotFile } = await setupPooledDefaultCodex(t);
+    const unhandled: unknown[] = [];
+    const record = (error: unknown) => { unhandled.push(error); };
+    process.on('unhandledRejection', record);
+    t.after(() => { process.off('unhandledRejection', record); });
+
+    assert.equal(f.config.nativeModelDiscovery.noteCodexModels([codexItem('gpt-5.5', 'GPT-5.5')]), true);
+    interrupt(f);
+    await readCodexLocalAuthPreview(codexHome);
+    await nextTurn();
+
+    await assert.doesNotReject(f.config.nativeModelDiscovery.syncCodexPoolSnapshots());
+    assert.deepEqual(unhandled, []);
+    assert.equal(fs.existsSync(snapshotFile), false);
+  });
+}
+
+test('syncCodexPoolSnapshots waits for the save that follows account identification', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { f, snapshotFile, savedModels } = await setupPooledDefaultCodex(t);
+  assert.equal(f.config.nativeModelDiscovery.noteCodexModels([codexItem('gpt-5.5', 'GPT-5.5')]), true);
+  await f.config.nativeModelDiscovery.syncCodexPoolSnapshots();
+  assert.deepEqual(savedModels(), ['gpt-5.5']);
+  assert.deepEqual(fs.readdirSync(path.dirname(snapshotFile)), ['codex-pool-default.json']);
 });

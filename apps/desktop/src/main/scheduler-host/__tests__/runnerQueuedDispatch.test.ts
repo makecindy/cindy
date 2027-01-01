@@ -889,7 +889,19 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(prompt.includes('Reply with exactly NO_REPLY')).toBe(group);
       expect(prompt.includes('NO_REPLY would appear in chat')).toBe(!group);
       expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
-      if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      if (group) {
+        expect(finishCindy).toHaveBeenCalledExactlyOnceWith(
+          stop ? '' : result,
+          stop,
+          expect.objectContaining({
+            sessionId: 'bound-session',
+            inputClientId: 'client-1',
+            workingDir: null,
+            turnStartedAt: expect.any(Number),
+            turnEndedAt: expect.any(Number),
+          }),
+        );
+      }
       else expect(beginCindy).not.toHaveBeenCalled();
       if (stop) expect(notifier.notify).not.toHaveBeenCalled();
       else if (group) expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success', resultText: result, groupNeedsConfirmation: true });
@@ -6335,6 +6347,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const queue = createQueueHarness({ busy: false });
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
     const archiveIfUntouched = vi.fn(async () => {});
+    const archivePerRoundIfUntouched = vi.fn(async () => {});
     const deleteUnusedIfUntouched = vi.fn(async () => {});
     if (!fresh) {
       mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'archived' })
@@ -6343,6 +6356,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const wrapped = withQuietRunArchive(runner, {
       isRunSilenced: () => false,
       archiveIfUntouched,
+      archivePerRoundIfUntouched,
       deleteUnusedIfUntouched,
       warn: vi.fn(),
     });
@@ -6362,9 +6376,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     if (fresh) {
       expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, ctx.runId);
       expect(archiveIfUntouched).not.toHaveBeenCalled();
+      expect(archivePerRoundIfUntouched).not.toHaveBeenCalled();
     } else {
       expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
       expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, 500, ctx.runId);
+      expect(archivePerRoundIfUntouched).not.toHaveBeenCalled();
     }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();
