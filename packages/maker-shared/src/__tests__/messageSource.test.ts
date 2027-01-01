@@ -285,12 +285,18 @@ describe('buildMessageSourceNote', () => {
     expect(doneNote).toContain('这是对方对本任务所派工作的回执，状态：完成。');
     expect(doneNote).toContain('complete_sessions');
     expect(doneNote).toContain('"s-1"');
+    expect(doneNote).toContain('「完成」只说明这一轮工作已交付，不等于要收口该任务。');
+    expect(doneNote).toContain('仅当它是一次性子任务');
+    expect(doneNote).toContain('未置顶、无 worktree 的普通任务会被归档');
+    expect(doneNote).toContain('之后还要继续复用的常驻任务保持活跃，不要调用。');
     expect(failedNote).toContain('状态：失败。');
     expect(failedNote).not.toContain('complete_sessions');
     expect(blockedNote).toContain('状态：阻塞，需要本任务决定。');
     expect(blockedNote).not.toContain('complete_sessions');
     expect(genericNote).toContain('这是对方对本任务所派工作的回执。');
     expect(genericNote).toContain('complete_sessions');
+    expect(genericNote).toContain('仅当它是一次性子任务');
+    expect(genericNote).not.toContain('「完成」只说明');
     expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta(undefined)))).not.toContain('回执');
   });
   it('names the sending task with its id', () => {
