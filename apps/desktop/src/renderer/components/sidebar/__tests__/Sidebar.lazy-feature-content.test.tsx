@@ -25,13 +25,22 @@ import { Sidebar } from '../Sidebar';
 
 const mocks = vi.hoisted(() => ({
   isSecondaryWindow: true,
+  peerInboxAvailable: false,
+  openSearchModal: vi.fn(),
+  searchModalOpen: false,
 }));
 
 vi.mock('@/lib/secondaryWindow', () => ({
   isSecondaryWindow: () => mocks.isSecondaryWindow,
 }));
 
-vi.mock('@/features/peer-inbox/usePeerInbox', () => ({ usePeerInbox: () => ({ snapshot: null }) }));
+vi.mock('@/features/peer-inbox/usePeerInbox', () => ({
+  usePeerInbox: () => ({
+    snapshot: mocks.peerInboxAvailable
+      ? { available: true, unreadCount: 0, latestAt: null, threads: [] }
+      : null,
+  }),
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -44,6 +53,11 @@ vi.mock('@/features/cc-agent/sidebar/conversationSearchContext', () => ({
   ConversationSearchProvider: ({ children }: { children: ReactNode }) => (
     <div data-testid="conversation-search-provider">{children}</div>
   ),
+  useOptionalConversationSearchContext: () => ({
+    modalOpen: mocks.searchModalOpen,
+    openModal: mocks.openSearchModal,
+    closeModal: vi.fn(),
+  }),
 }));
 
 vi.mock('../SidebarTopNav', () => ({
@@ -59,7 +73,12 @@ vi.mock('../UserInfoSection', () => ({
 }));
 
 vi.mock('@/components/title-bar/ChromeIconButton', () => ({
-  ChromeIconButton: ({ tooltip: _tooltip, tooltipSide: _side, ...props }: Record<string, unknown>) => (
+  ChromeIconButton: ({
+    tooltip: _tooltip,
+    tooltipShortcut: _shortcut,
+    tooltipSide: _side,
+    ...props
+  }: Record<string, unknown>) => (
     <button type="button" {...props} />
   ),
 }));
@@ -106,6 +125,9 @@ function Harness({
 describe('Sidebar secondary-window lazy feature content', () => {
   beforeEach(() => {
     mocks.isSecondaryWindow = true;
+    mocks.peerInboxAvailable = false;
+    mocks.searchModalOpen = false;
+    mocks.openSearchModal.mockClear();
   });
 
   afterEach(() => {
@@ -525,5 +547,29 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(toggle()!.getAttribute('data-mode')).toBe('tasks');
     act(() => { fireEvent.click(toggle()!); });
     expect(intro()).toBeNull();
+  });
+
+  it('places the icon-only search trigger to the left of the notification bell and opens the search modal on click', () => {
+    mocks.isSecondaryWindow = false;
+    mocks.peerInboxAvailable = true;
+    render(<Harness isCollapsed={false} ownsTopNav />, { wrapper: MemoryRouter });
+
+    const searchBtn = document.querySelector<HTMLButtonElement>('[data-sidebar-search-button]');
+    const bellBtn = document.querySelector<HTMLButtonElement>('[data-peer-inbox-bell]');
+    const toggleBtn = document.querySelector<HTMLButtonElement>('[data-task-list-mode-toggle]');
+    expect(searchBtn).not.toBeNull();
+    expect(bellBtn).not.toBeNull();
+    expect(toggleBtn).not.toBeNull();
+    expect(searchBtn!.textContent).toBe('');
+    expect(searchBtn!.querySelector('svg')).not.toBeNull();
+    expect(
+      Boolean(searchBtn!.compareDocumentPosition(bellBtn!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(
+      Boolean(bellBtn!.compareDocumentPosition(toggleBtn!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    fireEvent.click(searchBtn!);
+    expect(mocks.openSearchModal).toHaveBeenCalledWith({ clearLock: true });
   });
 });

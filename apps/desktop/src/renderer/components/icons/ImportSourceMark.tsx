@@ -8,8 +8,14 @@ import { PiMark } from './PiMark';
 
 export { IMPORT_SOURCE_NAMES };
 
+export function importSourceDisplayName(source: string): string {
+  return Object.prototype.hasOwnProperty.call(IMPORT_SOURCE_NAMES, source)
+    ? IMPORT_SOURCE_NAMES[source as ImportSourceId]
+    : source;
+}
+
 interface Props {
-  source: ImportSourceId;
+  source: ImportSourceId | (string & {});
   size?: number;
   className?: string;
 }
@@ -18,9 +24,13 @@ export function ImportSourceMark({ source, size = 16, className }: Props) {
   if (source === 'claude') return <ClaudeMark size={size} className={className} />;
   if (source === 'codex') return <CodexMark size={size} className={className} />;
   if (source === 'pi') return <PiMark size={size} className={className} />;
-  const mark = source === 'opencode' || source === 'deepseek'
-    ? { viewBox: '0 0 24 24', paths: [PROVIDER_LOGO_PATHS[source]] }
-    : (IMPORT_SOURCE_MARKS[source] ?? FALLBACK_IMPORT_SOURCE_MARK);
+  const mark = source === 'opencode'
+    ? { viewBox: '0 0 24 24', paths: [PROVIDER_LOGO_PATHS.opencode] }
+    : source === 'deepseek'
+      ? { viewBox: '0 0 24 24', paths: [PROVIDER_LOGO_PATHS.deepseek] }
+      : (Object.prototype.hasOwnProperty.call(IMPORT_SOURCE_MARKS, source)
+          ? IMPORT_SOURCE_MARKS[source as keyof typeof IMPORT_SOURCE_MARKS]
+          : FALLBACK_IMPORT_SOURCE_MARK);
   return (
     <svg
       width={size}

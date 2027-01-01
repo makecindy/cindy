@@ -142,10 +142,11 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 
 const DEBOUNCE_MS = 250;
-const OTHER_DIALOG_SELECTOR = '[role="dialog"]:not([data-conversation-search-popover]),[role="alertdialog"]';
+export const OTHER_DIALOG_SELECTOR =
+  '[role="dialog"]:not([data-conversation-search-popover]):not([data-conversation-search-dialog]),[role="alertdialog"]';
 const SEMANTIC_SEARCH_DEBOUNCE_MS = 900;
 const SEARCH_LIMIT = 24;
-const MAX_VISIBLE_HITS_PER_RESULT = 3;
+export const MAX_VISIBLE_HITS_PER_RESULT = 3;
 const EMPTY_SESSION_IDS: string[] = [];
 const NO_PINNED_SESSIONS: readonly Session[] = [];
 const EMPTY_SEARCH_DEVICES: ConversationSearchDevice[] = [];
@@ -691,7 +692,10 @@ export function useConversationSearch({
     setProjectSelection,
     lockedProjectKey,
     lockedProjectName,
+    lockedProjectSessionIds,
     lockedSessionGroupName: lockedSessionGroup?.name ?? null,
+    lockedSessionGroupSessionIds: lockedSessionGroup?.sessionIds ?? EMPTY_SESSION_IDS,
+    pluginSource,
     activeFilterCount,
     status,
     results,
@@ -1281,6 +1285,7 @@ export function SearchFilterMenu({
   onSortChange,
   onReset,
   compact,
+  align = 'start',
   onOpenChange,
 }: {
   matchAll?: boolean;
@@ -1302,6 +1307,7 @@ export function SearchFilterMenu({
   onSortChange: (value: ConversationSearchSortBy) => void;
   onReset: () => void;
   compact?: boolean;
+  align?: 'start' | 'end';
   onOpenChange?: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -1376,7 +1382,7 @@ export function SearchFilterMenu({
           )}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="bottom" align="start" sideOffset={6} className="w-[248px]">
+      <DropdownMenuContent side="bottom" align={align} sideOffset={6} className="w-[248px]">
         <div className="flex items-center gap-2 px-2 py-1.5">
           <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--cmd-palette-item-meta)]">
             {t('ccAgent.search.filter.label')}
@@ -1579,7 +1585,7 @@ function optionLabel<T extends string>(
   return t(options.find((option) => option.value === value)?.labelKey ?? '');
 }
 
-function nextProjectSelection(
+export function nextProjectSelection(
   prev: ProjectSelection,
   projectKey: string,
   projectKeyScope: ProjectKeyComparisonScope,
@@ -2006,7 +2012,7 @@ function SearchResultRow({
   );
 }
 
-function SearchHitRow({
+export function SearchHitRow({
   hit,
   query,
   dragProps,
@@ -2072,7 +2078,7 @@ function SearchHitRow({
   );
 }
 
-function searchSourceLabel(
+export function searchSourceLabel(
   hit: NonNullable<ConversationSearchResultItem['contentHit']>,
   t: (key: string) => string,
 ): string {
@@ -2082,7 +2088,7 @@ function searchSourceLabel(
   return t('ccAgent.search.source.content');
 }
 
-function renderSnippet(snippet: string | null | undefined, query: string): React.ReactNode | null {
+export function renderSnippet(snippet: string | null | undefined, query: string): React.ReactNode | null {
   const parts = parseSnippetMarkup(snippet);
   if (!parts) return null;
   return parts.map((part, index) => {
@@ -2101,7 +2107,7 @@ function renderSnippet(snippet: string | null | undefined, query: string): React
   });
 }
 
-function renderKeywordHighlights(
+export function renderKeywordHighlights(
   text: string,
   query: string,
   markClass = SEARCH_MARK_CLASS,
@@ -2125,8 +2131,8 @@ function renderKeywordHighlights(
   return out;
 }
 
-const SEARCH_INLINE_MARK_CLASS = 'rounded-[2px] bg-search-match-bg text-search-match-fg font-semibold';
-const SEARCH_MARK_CLASS = cn(SEARCH_INLINE_MARK_CLASS, 'px-0.5 font-medium');
+export const SEARCH_INLINE_MARK_CLASS = 'rounded-[2px] bg-search-match-bg text-search-match-fg font-semibold';
+export const SEARCH_MARK_CLASS = cn(SEARCH_INLINE_MARK_CLASS, 'px-0.5 font-medium');
 const MAX_PATH_MARKS = 8;
 
 const SEARCH_TOOL_BUTTON_CLASS = cn(

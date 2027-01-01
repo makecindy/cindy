@@ -1,17 +1,21 @@
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import {
+  Suspense,
   createContext,
+  lazy,
   useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useMatch, useNavigate } from 'react-router-dom';
 
 import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import {
   requestRemoteSessionStatus,
@@ -26,9 +30,7 @@ import {
   useEffectiveSelectedMachineId,
   useSwitcherDevices,
 } from '@/features/device-link/useMachineSwitcher';
-import {
-  searchDevicesFromSwitcher,
-} from '@/lib/conversationSearchFanout';
+import { searchDevicesFromSwitcher } from '@/lib/conversationSearchFanout';
 import { useConversationSearchRequest } from '@/state/conversationSearchRequest';
 import { useProjectAliases } from '../hooks/useProjectAliases';
 import { useHiddenProjects } from '../hooks/useHiddenProjects';
@@ -45,7 +47,13 @@ import {
   useConversationSearch,
   useConversationSearchLockRelease,
 } from './ConversationSearchBox';
-import { CONVERSATION_SEARCH_KEEPALIVE_SELECTOR } from './searchResultTaskMenuModel';
+import { useRegisteredSessionMenuActions } from './sessionMenuActionsStore';
+
+const LazyConversationSearchDialog = lazy(() =>
+  import('./ConversationSearchDialog').then((module) => ({
+    default: module.ConversationSearchDialog,
+  })),
+);
 import {
   attachArchivedWorkerSearchSessionIds,
   buildPersistentLocalProjects,
@@ -53,10 +61,13 @@ import {
   type ProjectNode as ProjectNodeData,
 } from '../lib/projectGrouping';
 
-interface ConversationSearchContextValue {
+export interface ConversationSearchContextValue {
   search: ReturnType<typeof useConversationSearch>;
   allKnownProjects: ProjectNodeData[];
   openSignal: number;
+  modalOpen: boolean;
+  openModal: (options?: { clearLock?: boolean }) => void;
+  closeModal: () => void;
 }
 
 const ConversationSearchContext = createContext<ConversationSearchContextValue | null>(null);
@@ -70,8 +81,14 @@ export function ConversationSearchProvider({
   children, isRail = false, isHidden = false,
 }: { children: ReactNode; isRail?: boolean; isHidden?: boolean }) {
   const navigate = useNavigate();
+  const sessionMatch = useMatch('/cc-agent/:sessionId');
+  const rawSessionId = sessionMatch?.params.sessionId ?? null;
+  const activeSessionId =
+    rawSessionId && rawSessionId !== 'new' && rawSessionId !== 'scheduled' ? rawSessionId : null;
   const projectFilterRequest = useConversationSearchRequest();
   const [openSignal, setOpenSignal] = useState(0);
+  const [modalOpen, setModalOpen] = useState(false);
+  const taskMenu = useRegisteredSessionMenuActions();
 
   const sessions = useCCSessionsAllStatuses();
   const remoteProjectSessions = useRemoteProjectSessions();
@@ -130,33 +147,97 @@ export function ConversationSearchProvider({
       ),
     [projects, hiddenProjectKeys, projectKeyScope, sessions],
   );
-  const allowedSessionIds = useMemo(
+  const browseSessionsSource = useMemo(
     () =>
       sidebarSessionsWithHiddenProjectsAsDialogues(
         searchSessions,
         hiddenProjectKeys,
         projectKeyScope,
-      ).map((session) => session.id),
+      ),
     [searchSessions, hiddenProjectKeys, projectKeyScope],
   );
+  const allowedSessionIds = useMemo(
+    () => browseSessionsSource.map((session) => session.id),
+    [browseSessionsSource],
+  );
 
-  const handleProgrammaticOpen = useCallback(() => setOpenSignal((n) => n + 1), []);
+  const handleProgrammaticOpen = useCallback(() => {
+    setModalOpen(true);
+    setOpenSignal((n) => n + 1);
+  }, []);
+  const searchActionsRef = useRef({
+    clearLock: () => {},
+    resume: () => {},
+    dismiss: () => {},
+    setQuery: (_value: string) => {},
+  });
+  const resetAndCloseModal = useCallback(() => {
+    setModalOpen(false);
+    searchActionsRef.current.setQuery('');
+    searchActionsRef.current.dismiss();
+  }, []);
+  const handleResultChosen = useCallback(() => {
+    resetAndCloseModal();
+  }, [resetAndCloseModal]);
+
   const search = useConversationSearch({
-    enabled: !isRail && !isHidden,
+    enabled: !isHidden && (!isRail || modalOpen),
     navigate,
     allKnownProjects: visibleProjects,
     pinnedSessions: pinned,
     allowedSessionIds,
     pluginSources: sourceControls.pluginSources,
-    projectFilterRequest: isRail ? null : projectFilterRequest,
+    projectFilterRequest,
     machineSelection: selectedMachineId,
     searchDevices,
     onProgrammaticOpen: handleProgrammaticOpen,
+    onResultChosen: handleResultChosen,
   });
+
+  searchActionsRef.current = {
+    clearLock: search.clearLock,
+    resume: search.resume,
+    dismiss: search.dismiss,
+    setQuery: search.setQuery,
+  };
+
+  const openModal = useCallback((options?: { clearLock?: boolean }) => {
+    if (options?.clearLock) searchActionsRef.current.clearLock();
+    searchActionsRef.current.resume();
+    setModalOpen(true);
+    setOpenSignal((n) => n + 1);
+  }, []);
+
+  const closeModal = useCallback(() => {
+    resetAndCloseModal();
+  }, [resetAndCloseModal]);
+
+  const handleModalOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen) {
+        setModalOpen(true);
+        searchActionsRef.current.resume();
+      } else {
+        resetAndCloseModal();
+      }
+    },
+    [resetAndCloseModal],
+  );
+
+  useEffect(() => {
+    if (isHidden) {
+      resetAndCloseModal();
+      return undefined;
+    }
+    return subscribeDesktopShortcutCommand((command) => {
+      if (command.type !== 'search-tasks') return false;
+      openModal({ clearLock: true });
+      return true;
+    });
+  }, [isHidden, openModal, resetAndCloseModal]);
 
   const shouldReleaseLock = useConversationSearchLockRelease();
   useEffect(() => {
-    if (isRail) return;
     if (
       search.lockedProjectKey &&
       (isProjectHidden(search.lockedProjectKey, hiddenProjectKeys, projectKeyScope) ||
@@ -184,7 +265,6 @@ export function ConversationSearchProvider({
       return;
     search.setProjectSelection(next.length > 0 ? next : 'all');
   }, [
-    isRail,
     hiddenProjectKeys,
     selectedMachineId,
     visibleProjects,
@@ -197,31 +277,43 @@ export function ConversationSearchProvider({
     search.setProjectSelection,
   ]);
 
-  const { trimmed, dismiss } = search;
-  useEffect(() => {
-    if (!trimmed) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Element | null;
-      if (!target) return;
-      if (target.closest(CONVERSATION_SEARCH_KEEPALIVE_SELECTOR)) return;
-      dismiss();
-    };
-    document.addEventListener('pointerdown', handlePointerDown, true);
-    return () => document.removeEventListener('pointerdown', handlePointerDown, true);
-  }, [trimmed, dismiss]);
-
   const value = useMemo<ConversationSearchContextValue>(
-    () => ({ search, allKnownProjects: visibleProjects, openSignal }),
-    [search, visibleProjects, openSignal],
+    () => ({
+      search,
+      allKnownProjects: visibleProjects,
+      openSignal,
+      modalOpen,
+      openModal,
+      closeModal,
+    }),
+    [search, visibleProjects, openSignal, modalOpen, openModal, closeModal],
   );
 
   return (
     <SidebarSearchSourcesContext.Provider value={sourceControls}>
       <ConversationSearchContext.Provider value={value}>
         {children}
+        {modalOpen && !isHidden && (
+          <Suspense fallback={null}>
+            <LazyConversationSearchDialog
+              open
+              onOpenChange={handleModalOpenChange}
+              search={search}
+              allKnownProjects={visibleProjects}
+              recentSessions={browseSessionsSource}
+              pinnedSessions={pinned}
+              activeSessionId={activeSessionId}
+              taskMenu={taskMenu}
+            />
+          </Suspense>
+        )}
       </ConversationSearchContext.Provider>
     </SidebarSearchSourcesContext.Provider>
   );
+}
+
+export function useOptionalConversationSearchContext(): ConversationSearchContextValue | null {
+  return useContext(ConversationSearchContext);
 }
 
 export function useConversationSearchContext(): ConversationSearchContextValue {

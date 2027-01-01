@@ -276,6 +276,7 @@ export interface Session {
   status: SessionStatus;
   agentKind: AgentKind;
   source?: SessionSource;
+  importSource?: string;
   imChannel?: string | null;
   sideChatPromoted?: true;
   companion?: { id: string; role: string; taskProjectDir?: string; channel?: string; routineId?: string } | null;

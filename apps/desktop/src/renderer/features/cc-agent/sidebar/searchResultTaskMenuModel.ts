@@ -90,6 +90,7 @@ export function buildFallbackSessionFromSearchSummary(
     status: summary.status,
     agentKind: summary.agentKind as Session['agentKind'],
     source: summary.source,
+    ...(summary.importSource ? { importSource: summary.importSource } : {}),
     orcaRole: summary.orcaRole,
     parentSessionId: summary.parentSessionId,
     extraDirs: [],

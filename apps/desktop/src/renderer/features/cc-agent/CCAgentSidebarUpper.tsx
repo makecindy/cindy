@@ -35,6 +35,7 @@ import {
   Folder,
   Hammer,
   Loader2,
+  Search,
   Settings,
   SquarePen,
   Trash2,
@@ -82,7 +83,6 @@ import { useEnvironmentHealthAlerts } from './sidebar/useEnvironmentHealthAlerts
 import { SharedTasksSection } from '@/features/device-link/SharedTasksSection';
 import { TeammatesSection } from '@/features/bots/TeammatesSection';
 import { preloadBotChatRoute } from '@/features/bots/botRoutePreload';
-import { TeammateSearchResults, useTeammateSearchMatches } from '@/features/bots/TeammateSearchResults';
 import { useNavigationAttention } from '@/lib/navigationAttentionStore';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
 import { CountBadge } from '@/components/ui/badge';
@@ -263,18 +263,16 @@ import {
   projectFilesRoute,
   resolveDocModeFilesSession,
 } from './workdir-browse/lib/docModeSwitchProjects';
-import { ConversationSearchBox, SearchResultsBody } from './sidebar/ConversationSearchBox';
 import {
-  CONVERSATION_SEARCH_KEEPALIVE_SELECTOR,
   createSearchResultTaskMenuActions,
   type SearchResultTaskMenuActions,
 } from './sidebar/SearchResultTaskMenu';
-import { useConversationSearchContext, useSidebarSearchSources } from './sidebar/conversationSearchContext';
-import { registerSessionMenuActions } from './sidebar/sessionMenuActionsStore';
 import {
-  SidebarIconButton,
-  SIDEBAR_RAIL_ICON_BUTTON_CLASS,
-} from '@/components/sidebar/SidebarIconButton';
+  useOptionalConversationSearchContext,
+  useSidebarSearchSources,
+} from './sidebar/conversationSearchContext';
+import { registerSessionMenuActions } from './sidebar/sessionMenuActionsStore';
+import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
 import { RailNav } from './sidebar/RailNav';
 import {
   RAIL_PANEL_KEEPALIVE_SELECTOR,
@@ -1775,9 +1773,8 @@ function ExpandedView({
     () => visibleSidebarProjects(projectUniverse.projects, hiddenProjectKeys, projectKeyScope),
     [projectUniverse.projects, hiddenProjectKeys, projectKeyScope],
   );
+  const searchCtx = useOptionalConversationSearchContext();
 
-  const { search, openSignal } = useConversationSearchContext();
-  const teammateMatches = useTeammateSearchMatches(search.pinnedOnly ? '' : search.trimmed, search.lockedSessionGroupName);
   const gcProjectKeys = useMemo(
     () => projectUniverse.projects.map((p) => p.projectKey),
     [projectUniverse.projects],
@@ -2340,9 +2337,8 @@ function ExpandedView({
     setOrganizeMenuPos({ x: event.clientX, y: event.clientY });
   });
   const [topFade, setTopFade] = useState(false);
-  const searchActive = Boolean(search.trimmed);
   const sessionLocation = useMemo(
-    () => taskListMode === 'tasks' && !searchActive
+    () => taskListMode === 'tasks'
       ? findSidebarSessionLocation(activeSessionId, viewedSessionDeviceId, {
           pinned: sortedPinnedEntries,
           projects: visibleProjectsWithVendor,
@@ -2351,32 +2347,18 @@ function ExpandedView({
         })
       : null,
     [
-      taskListMode, searchActive, activeSessionId, viewedSessionDeviceId, sortedPinnedEntries,
+      taskListMode, activeSessionId, viewedSessionDeviceId, sortedPinnedEntries,
       visibleProjectsWithVendor, visibleDialogues, railUnclassified,
     ],
   );
   const { locating, onLocateSession } = useSidebarSessionLocator(
     sessionLocation, sidebarScrollRef, collapse.expand,
   );
-  const searchActiveRef = useRef(searchActive);
-  searchActiveRef.current = searchActive;
-  const sidebarScrollAnchor = useSidebarScrollAnchor(sidebarScrollRef, { disabled: searchActive });
-  const lastListScrollTopRef = useRef(0);
-  const freezeListScrollOnOpenRef = useRef(false);
-  const lastOpenSignalRef = useRef(openSignal);
-  if (openSignal !== lastOpenSignalRef.current) {
-    lastOpenSignalRef.current = openSignal;
-    if (openSignal > 0 && !searchActive) {
-      freezeListScrollOnOpenRef.current = true;
-    }
-  }
+  const sidebarScrollAnchor = useSidebarScrollAnchor(sidebarScrollRef, { disabled: false });
   useEffect(() => {
     const el = sidebarScrollRef.current;
     if (!el) return undefined;
     const update = () => {
-      if (!searchActiveRef.current && !freezeListScrollOnOpenRef.current) {
-        lastListScrollTopRef.current = el.scrollTop;
-      }
       const next = el.scrollTop > 1;
       setTopFade((prev) => (prev === next ? prev : next));
     };
@@ -2389,91 +2371,6 @@ function ExpandedView({
       ro?.disconnect();
     };
   }, []);
-  const restoreListScroll = useStableCallback(() => {
-    freezeListScrollOnOpenRef.current = false;
-    sidebarScrollRef.current?.scrollTo({ top: lastListScrollTopRef.current });
-  });
-  const pointerDownRef = useRef(false);
-  const pendingRestoreRef = useRef(false);
-  const restoreListScrollAfterPointer = useStableCallback(() => {
-    if (pointerDownRef.current) {
-      pendingRestoreRef.current = true;
-      return;
-    }
-    pendingRestoreRef.current = false;
-    restoreListScroll();
-  });
-  useEffect(() => {
-    const onPointerDown = () => {
-      pointerDownRef.current = true;
-    };
-    const onPointerEnd = () => {
-      pointerDownRef.current = false;
-      if (!pendingRestoreRef.current) return;
-      pendingRestoreRef.current = false;
-      window.setTimeout(() => restoreListScroll(), 0);
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('pointerup', onPointerEnd, true);
-    window.addEventListener('pointercancel', onPointerEnd, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('pointerup', onPointerEnd, true);
-      window.removeEventListener('pointercancel', onPointerEnd, true);
-    };
-  }, [restoreListScroll]);
-  useLayoutEffect(() => {
-    if (openSignal === 0 || searchActive || !freezeListScrollOnOpenRef.current) return;
-    sidebarScrollRef.current?.scrollTo({ top: 0 });
-  }, [openSignal, searchActive]);
-  useEffect(() => {
-    if (searchActive || !freezeListScrollOnOpenRef.current) return undefined;
-    const isOutsideSearch = (event: Event) => {
-      const target = event.target as Element | null;
-      if (!target) return false;
-      if (target.closest(CONVERSATION_SEARCH_KEEPALIVE_SELECTOR)) return false;
-      return true;
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      if (!isOutsideSearch(event)) return;
-      restoreListScrollAfterPointer();
-    };
-    const onFocusIn = (event: FocusEvent) => {
-      if (!isOutsideSearch(event) || pointerDownRef.current) return;
-      restoreListScroll();
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('focusin', onFocusIn);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('focusin', onFocusIn);
-    };
-  }, [openSignal, searchActive, restoreListScroll, restoreListScrollAfterPointer]);
-  const wasSearchActiveRef = useRef(false);
-  const searchProjectKey = Array.isArray(search.projectSelection)
-    ? search.projectSelection.join('\0')
-    : search.projectSelection;
-  useLayoutEffect(() => {
-    const el = sidebarScrollRef.current;
-    if (!el) return;
-    if (searchActive) {
-      freezeListScrollOnOpenRef.current = false;
-      pendingRestoreRef.current = false;
-      el.scrollTo({ top: 0 });
-    } else if (wasSearchActiveRef.current) {
-      restoreListScrollAfterPointer();
-    }
-    wasSearchActiveRef.current = searchActive;
-  }, [
-    searchActive,
-    search.trimmed,
-    search.statusFilter,
-    search.agentFilter,
-    search.lastActivityFilter,
-    search.sortBy,
-    searchProjectKey,
-    restoreListScrollAfterPointer,
-  ]);
   const sessionsById = useMemo(
     () => new Map([...allSessionsForAttention, ...sessions, ...remoteProjectSessions].map((session) => [session.id, session])),
     [allSessionsForAttention, sessions, remoteProjectSessions],
@@ -2669,7 +2566,7 @@ function ExpandedView({
     },
   );
 
-  const sessionSwitchEnabled = !isSecondaryWindow() && !search.trimmed;
+  const sessionSwitchEnabled = !isSecondaryWindow() && !(searchCtx?.modalOpen ?? false);
   const handleSwitchSessionSlot = useStableCallback((slotIndex: number) => {
       const visibleIds = getVisibleSidebarSessionIds(sidebarScrollRef.current);
       const id = visibleIds[slotIndex];
@@ -3890,7 +3787,7 @@ function ExpandedView({
             {
               scrollbarGutter: 'stable',
               overflowAnchor: 'none',
-              ...(topFade && !search.trimmed
+              ...(topFade
                 ? {
                     maskImage: 'linear-gradient(to bottom, transparent 0, black 24px)',
                     maskPosition: '0 var(--sidebar-scroll-fade-start, 0px)',
@@ -3901,27 +3798,7 @@ function ExpandedView({
         >
           <SidebarScrollAnchorProbe tracker={sidebarScrollAnchor} />
           <SidebarTopNav section="scrollable" />
-          {searchActive ? (
-            <div
-              data-conversation-search-surface
-              data-conversation-search-overlay
-              onContextMenu={(event) => event.stopPropagation()}
-            >
-              <SearchResultsBody
-                poolCapped={search.poolCapped}
-                trimmed={search.trimmed}
-                highlightQuery={search.requestQuery}
-                status={search.status}
-                results={search.results}
-                onSelect={search.handleSelect}
-                leading={<TeammateSearchResults matches={teammateMatches} />}
-                leadingCount={teammateMatches.length}
-                taskMenu={searchResultTaskMenu}
-                statusFilter={search.statusFilter}
-              />
-            </div>
-          ) : null}
-          <div hidden={searchActive} className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2">
             <TeammatesSection railCollapsed={railCollapsed} scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection scrollAnchor={sidebarScrollAnchor} activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
@@ -4283,7 +4160,7 @@ function CollapsedView({
 }: CollapsedProps) {
   const location = useLocation();
   const isCollapsed = useSidebarCollapsedState();
-  const projectFilterRequest = useConversationSearchRequest();
+  const searchCtx = useOptionalConversationSearchContext();
   const teammateUnread = useNavigationAttention().teammates;
   const teammatesPanelOpen = useSyncExternalStore(railPanelStore.subscribe, isTeammatesRailPanelOpen);
   const openTeammatesPanel = (el: HTMLElement, viaKeyboard = false) => {
@@ -4349,26 +4226,15 @@ function CollapsedView({
           className={newTaskMenu.menuOpen ? '[--button-face-bg:hsl(var(--sidebar-item-hover))]' : undefined}
         />
         {newTaskMenu.contextMenu}
-        <SidebarRailNavigation
-          forceSearch={isCollapsed && projectFilterRequest != null}
-          renderSearch={({ defaultOpen, onOpenChange }) => (
-            <ConversationSearchBox
-              navigate={navigate}
-              allKnownProjects={allSearchProjects}
-              pinnedSessions={pinnedSearchSessions}
-              allowedSessionIds={searchableSessionIds}
-              pluginSources={pluginSources}
-              hiddenProjectKeys={hiddenProjectKeys}
-              projectFilterRequest={isCollapsed ? projectFilterRequest : null}
-              machineSelection={selectedMachineId}
-              searchDevices={searchDevices}
-              triggerClassName={SIDEBAR_RAIL_ICON_BUTTON_CLASS}
-              defaultOpen={defaultOpen}
-              onOpenChange={onOpenChange}
-              taskMenu={searchResultTaskMenu}
-            />
-          )}
-        />
+        {searchCtx && (
+          <SidebarIconButton
+            icon={Search}
+            label={t('ccAgent.search.open')}
+            active={searchCtx.modalOpen}
+            onClick={() => searchCtx.openModal({ clearLock: true })}
+          />
+        )}
+        <SidebarRailNavigation />
       </div>
 
       <SidebarIconButton

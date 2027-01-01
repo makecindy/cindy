@@ -18,7 +18,6 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { themeDecorRowProps } from '@/themes/decorationHooks';
-import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
@@ -31,10 +30,8 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
 import { preloadPluginPage } from '@/features/plugin/GhostPluginRoute';
-import { SidebarInlineSearch } from '@/features/cc-agent/sidebar/SidebarInlineSearch';
 import { SidebarIconButton, SIDEBAR_RAIL_ICON_BUTTON_CLASS } from './SidebarIconButton';
 import { Tip } from '@/components/ui/tooltip';
-import { useConversationSearchContext } from '@/features/cc-agent/sidebar/conversationSearchContext';
 import { GhostMainViewNavEntry, MAIN_VIEW_ICONS } from './GhostMainViewNavEntries';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import {
@@ -96,9 +93,7 @@ function EntryCountBadge({ count, className }: { count?: SidebarNavigationAction
   return count ? <CountBadge count={count.value} label={count.label} className={className} /> : null;
 }
 
-function useSidebarNavigationActions(
-  openSearch: () => void,
-): Record<SidebarNavigationItemId, SidebarNavigationAction> {
+function useSidebarNavigationActions(): Record<SidebarNavigationItemId, SidebarNavigationAction> {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { activeKey, navigateToView } = useActiveMainView();
@@ -126,13 +121,6 @@ function useSidebarNavigationActions(
       active: activeKey === 'plugins' || pendingPlugins,
       showDot: hasGhostUnread || reviewUnread.length > 0 || feedbackUnread,
       dotTone: reviewUnread.some(item => item.status !== 'approved' && item.status !== 'enabled') ? 'error' : hasRetirementUnread ? 'awaiting' : 'done',
-    },
-    search: {
-      label: t('sidebar.navigation.items.search'),
-      icon: SIDEBAR_NAVIGATION_ITEM_ICONS.search,
-      onSelect: openSearch,
-      active: false,
-      showDot: false,
     },
   };
 }
@@ -248,7 +236,6 @@ function SidebarNavigationMoreMenu({
   unseen,
   onSeen,
   onCustomize,
-  onCloseAutoFocus,
 }: {
   trigger: (open: boolean, tone: DotTone | undefined) => React.ReactNode;
   hiddenIds: readonly SidebarNavigationEntryId[];
@@ -257,12 +244,10 @@ function SidebarNavigationMoreMenu({
   unseen: ReadonlySet<SidebarNavigationEntryId>;
   onSeen: () => void;
   onCustomize?: () => void;
-  onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { t } = useTranslation();
   const menu = useHoverOpenMenu({
     onOpenChange: (open) => { if (!open && unseen.size > 0) onSeen(); },
-    onCloseAutoFocus,
   });
   const tone = useGhostBadgeTone(hiddenIds.flatMap((id) => {
     const app = appFor(id);
@@ -312,39 +297,11 @@ function SidebarNavigationMoreMenu({
   );
 }
 
-export interface SidebarRailSearchOptions {
-  defaultOpen: boolean;
-  onOpenChange: (open: boolean) => void;
-}
-
-export function SidebarRailNavigation({
-  renderSearch,
-  forceSearch = false,
-}: {
-  renderSearch: (options: SidebarRailSearchOptions) => React.ReactNode;
-  forceSearch?: boolean;
-}): React.ReactElement {
+export function SidebarRailNavigation(): React.ReactElement {
   const { t } = useTranslation();
   const entries = useSidebarNavigationEntries();
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [openSearchOnMount, setOpenSearchOnMount] = useState(false);
-  const pendingSearchRef = useRef(false);
-  const actions = useSidebarNavigationActions(() => {
-    pendingSearchRef.current = true;
-  });
-  const handleMoreCloseAutoFocus = (event: Event) => {
-    if (!pendingSearchRef.current) return;
-    pendingSearchRef.current = false;
-    event.preventDefault();
-    setOpenSearchOnMount(true);
-    setSearchOpen(true);
-  };
-  const handleSearchOpenChange = (open: boolean) => {
-    setSearchOpen(open);
-    if (!open) setOpenSearchOnMount(false);
-  };
-  const showSearch = entries.isVisible('search') || forceSearch || searchOpen;
-  const tiles = entries.order.filter((id) => entries.isVisible(id) || (id === 'search' && showSearch));
+  const actions = useSidebarNavigationActions();
+  const tiles = entries.order.filter((id) => entries.isVisible(id));
   const pluginNavigation = readPluginUiEntries('sidebar.navigation');
 
   return (
@@ -352,13 +309,6 @@ export function SidebarRailNavigation({
       {tiles.map((id) => {
         const app = entries.appFor(id);
         if (app) return <GhostMainViewNavEntry key={id} item={app} variant="rail" />;
-        if (id === 'search') {
-          return (
-            <Fragment key={id}>
-              {renderSearch({ defaultOpen: openSearchOnMount, onOpenChange: handleSearchOpenChange })}
-            </Fragment>
-          );
-        }
         if (!isBuiltInEntry(id)) return null;
         const action = actions[id];
         return (
@@ -385,7 +335,6 @@ export function SidebarRailNavigation({
         appFor={entries.appFor}
         unseen={entries.unseen}
         onSeen={entries.markSeen}
-        onCloseAutoFocus={handleMoreCloseAutoFocus}
         trigger={(open, tone) => (
           <Tip text={t('sidebar.navigation.more')} side="right" controlledOpen={open ? false : undefined}>
             <button
@@ -408,74 +357,6 @@ export function SidebarRailNavigation({
   );
 }
 
-function observeStickySearchRow(row: HTMLDivElement | null) {
-  const scroller = row?.parentElement;
-  if (!row || !scroller) return;
-
-  const originalScrollPadding = scroller.style.scrollPaddingTop;
-  const originalClips = new Map<HTMLElement, string>();
-  const appliedClips = new Map<HTMLElement, string>();
-  let appliedScrollPadding = originalScrollPadding;
-  let appliedFadeStart: string | null = null;
-  const restoreClips = () => {
-    for (const [element, clip] of originalClips) element.style.clipPath = clip;
-    originalClips.clear();
-    appliedClips.clear();
-  };
-  const updateClip = () => {
-    const rowRect = row.getBoundingClientRect();
-    const scrollTopEdge = scroller.getBoundingClientRect().top;
-    const nextScrollPadding = `${rowRect.height}px`;
-    const fadeStart = rowRect.top < scrollTopEdge + 24 ? rowRect.bottom - scrollTopEdge : 0;
-    const nextFadeStart = `${fadeStart}px`;
-    const nextClips: Array<[HTMLElement, string]> = [];
-    for (const [sibling, clip] of originalClips) {
-      const overlap = Math.max(0, rowRect.bottom - sibling.getBoundingClientRect().top);
-      nextClips.push([sibling, overlap > 0 ? `inset(${overlap}px 0 0)` : clip]);
-    }
-    if (appliedScrollPadding !== nextScrollPadding) {
-      scroller.style.scrollPaddingTop = nextScrollPadding;
-      appliedScrollPadding = nextScrollPadding;
-    }
-    for (const [sibling, nextClip] of nextClips) {
-      if (appliedClips.get(sibling) !== nextClip) {
-        sibling.style.clipPath = nextClip;
-        appliedClips.set(sibling, nextClip);
-      }
-    }
-    if (appliedFadeStart !== nextFadeStart) {
-      scroller.style.setProperty('--sidebar-scroll-fade-start', nextFadeStart);
-      appliedFadeStart = nextFadeStart;
-    }
-  };
-  const resizeObserver = new ResizeObserver(updateClip);
-  const observeRows = () => {
-    resizeObserver.disconnect();
-    restoreClips();
-    resizeObserver.observe(scroller);
-    for (const sibling of scroller.children) {
-      resizeObserver.observe(sibling);
-      if (sibling instanceof HTMLElement && (row.compareDocumentPosition(sibling) & Node.DOCUMENT_POSITION_FOLLOWING)) {
-        originalClips.set(sibling, sibling.style.clipPath);
-        appliedClips.set(sibling, sibling.style.clipPath);
-      }
-    }
-    updateClip();
-  };
-  observeRows();
-  scroller.addEventListener('scroll', updateClip, { passive: true });
-  const mutationObserver = new MutationObserver(observeRows);
-  mutationObserver.observe(scroller, { childList: true });
-  return () => {
-    scroller.removeEventListener('scroll', updateClip);
-    resizeObserver.disconnect();
-    mutationObserver.disconnect();
-    scroller.style.scrollPaddingTop = originalScrollPadding;
-    scroller.style.removeProperty('--sidebar-scroll-fade-start');
-    restoreClips();
-  };
-}
-
 export function SidebarTopNav({
   section = 'all',
 }: {
@@ -484,18 +365,11 @@ export function SidebarTopNav({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { navigateToView } = useActiveMainView();
-  const { search, allKnownProjects, openSignal } = useConversationSearchContext();
   const { dataOwnerId } = useAuth();
   const entries = useSidebarNavigationEntries();
   useSidebarIconMotion();
   const [customizing, setCustomizing] = useState(false);
-  const [showHiddenSearch, setShowHiddenSearch] = useState(false);
-  const [searchOpenSignal, setSearchOpenSignal] = useState(0);
-  const actions = useSidebarNavigationActions(() => {
-    setShowHiddenSearch(true);
-    setSearchOpenSignal((signal) => signal + 1);
-  });
+  const actions = useSidebarNavigationActions();
 
   const handleOpenNewInNewWindow = useCallback(() => {
     void openNewTaskInNewWindow(location.pathname, () => {
@@ -514,27 +388,13 @@ export function SidebarTopNav({
     navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
   };
 
-  const onBotsRoute = location.pathname === '/bots' || location.pathname.startsWith('/bots/');
-  const ensureConversationView = useCallback(() => {
-    if (!onBotsRoute) navigateToView('cc-agent');
-  }, [navigateToView, onBotsRoute]);
-
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
   const newTaskShortcut = useAppShortcutDisplay('new-maker');
   const newTaskHint = t('ccAgent.layout.newHint');
 
-  useEffect(() => {
-    if (!showScrollable) return;
-    return subscribeDesktopShortcutCommand((command) => {
-      if (command.type !== 'search-tasks') return false;
-      setShowHiddenSearch(true);
-      setSearchOpenSignal((signal) => signal + 1);
-      return true;
-    });
-  }, [showScrollable]);
   if (section === 'rail') return <></>;
-  const renderActionRow = (id: Exclude<SidebarNavigationItemId, 'search'>) => {
+  const renderActionRow = (id: SidebarNavigationItemId) => {
     const action = actions[id];
     const Icon = action.icon;
     return (
@@ -564,30 +424,14 @@ export function SidebarTopNav({
       </button>
     );
   };
-  const searchRow = showScrollable ? (
-    <SidebarInlineSearch
-      search={search}
-      allKnownProjects={allKnownProjects}
-      openSignal={openSignal + searchOpenSignal}
-      onSearchActive={ensureConversationView}
-      onFocusLeave={() => setShowHiddenSearch(false)}
-    />
-  ) : null;
   const rowFor = (id: SidebarNavigationEntryId): React.ReactNode => {
     if (!showScrollable) return null;
     const app = entries.appFor(id);
     if (app) return <GhostMainViewNavEntry item={app} variant="row" />;
-    if (id === 'search') return searchRow;
     return isBuiltInEntry(id) ? renderActionRow(id) : null;
   };
-  const showSearch = entries.isVisible('search') || showHiddenSearch ||
-    search.query.length > 0 || Boolean(search.lockedProjectKey);
-  const orderedIds = entries.order.filter((id) =>
-    entries.isVisible(id) || (id === 'search' && showSearch),
-  );
-  const renderRows = (ids: readonly SidebarNavigationEntryId[]) => ids
-    .map((id) => <Fragment key={id}>{rowFor(id)}</Fragment>);
-  const orderedNavigationRows = renderRows(orderedIds);
+  const orderedIds = entries.order.filter((id) => entries.isVisible(id));
+  const orderedNavigationRows = orderedIds.map((id) => <Fragment key={id}>{rowFor(id)}</Fragment>);
   const pluginNavigation = readPluginUiEntries('sidebar.navigation');
   const pluginRows = pluginNavigation.length ? <PluginUiSlotControls entries={pluginNavigation} sessionId={null} appearance="navigation" /> : null;
   const customizeRow = showScrollable ? (
@@ -622,9 +466,6 @@ export function SidebarTopNav({
   ) : null;
 
   if (section === 'scrollable') {
-    const searchIndex = orderedIds.indexOf('search');
-    const rowsBeforeSearch = renderRows(orderedIds.slice(0, searchIndex));
-    const rowsAfterSearch = renderRows(orderedIds.slice(searchIndex + 1));
     return (
       <>
         {customizing ? (
@@ -632,32 +473,12 @@ export function SidebarTopNav({
             key={dataOwnerId ?? ''}
             onDone={() => setCustomizing(false)}
           />
-        ) : !showSearch ? (
+        ) : (
           <div data-sidebar-icon-motion="" className="flex flex-col gap-0.5 pr-0 pl-3">
             {orderedNavigationRows}
             {pluginRows}
             {customizeRow}
           </div>
-        ) : (
-          <>
-            {searchIndex > 0 && (
-              <div data-sidebar-icon-motion="" className="flex flex-col gap-0.5 pr-0 pl-3">{rowsBeforeSearch}</div>
-            )}
-            <div
-              className={cn(
-                'sticky top-0 z-page-overlay shrink-0 pr-0 pl-3',
-                searchIndex > 0 && '-mt-1.5',
-              )}
-              ref={observeStickySearchRow}
-            >
-              {searchRow}
-            </div>
-            <div data-sidebar-icon-motion="" className="-mt-1.5 flex flex-col gap-0.5 pr-0 pl-3">
-              {rowsAfterSearch}
-              {pluginRows}
-                {customizeRow}
-            </div>
-          </>
         )}
       </>
     );

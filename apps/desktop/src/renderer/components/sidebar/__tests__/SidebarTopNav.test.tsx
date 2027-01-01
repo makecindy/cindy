@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __ingestGhostBadgeForTest, __resetGhostUnreadForTest } from '@/cindy-brain/ghostUnreadStore';
 import { MainViewHistoryProvider } from '@/contexts/MainViewHistoryContext';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { SidebarRailNavigation, SidebarTopNav, type SidebarRailSearchOptions } from '../SidebarTopNav';
+import { SidebarRailNavigation, SidebarTopNav } from '../SidebarTopNav';
 import {
   __testing as navigationTesting,
   getSidebarNavigationPrefs,
@@ -15,7 +15,6 @@ import {
 } from '../sidebarNavigationPrefs';
 
 const OWNER = 'owner-1';
-const searchMock = vi.hoisted(() => ({ query: '', lockedProjectKey: null as string | null }));
 type MainViewMock = { defaultAtTop?: boolean; ghostId: string; instanceId: string; title: string; icon: 'globe'; manifest: { name: string } };
 const mainViewsMock = vi.hoisted(() => ({
   routeCapable: [] as MainViewMock[],
@@ -56,15 +55,6 @@ vi.mock('../GhostMainViewNavEntries', () => ({
     <button aria-label={item.title} data-variant={variant} />,
   MAIN_VIEW_ICONS: { globe: () => null },
 }));
-vi.mock('@/features/cc-agent/sidebar/SidebarInlineSearch', () => ({
-  SidebarInlineSearch: ({ openSignal, onFocusLeave, onSearchActive }: {
-    openSignal: number; onFocusLeave?: () => void; onSearchActive?: () => void;
-  }) =>
-    <button aria-label="Search row" data-open-signal={openSignal} onBlur={onFocusLeave} onClick={onSearchActive}>Search row</button>,
-}));
-vi.mock('@/features/cc-agent/sidebar/conversationSearchContext', () => ({
-  useConversationSearchContext: () => ({ search: searchMock, allKnownProjects: [], openSignal: 0 }),
-}));
 
 afterEach(() => {
   cleanup();
@@ -81,8 +71,6 @@ beforeEach(() => {
   toastError.mockClear();
   preloadPluginPage.mockClear();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
-  searchMock.query = '';
-  searchMock.lockedProjectKey = null;
   mainViewsMock.routeCapable = [];
   mainViewsMock.sidebarVisible = [];
   authMock.owner = 'owner-1';
@@ -92,8 +80,8 @@ beforeEach(() => {
   localStorage.removeItem('sidebar-navigation:apps:v1');
   navigationTesting.resetArrivals();
   setSidebarNavigationPrefs(OWNER, {
-    order: ['automations', 'plugins', 'search'],
-    visible: ['automations', 'plugins', 'search'],
+    order: ['automations', 'plugins'],
+    visible: ['automations', 'plugins'],
   });
 });
 
@@ -187,15 +175,15 @@ describe('Retirement attention across sidebar navigation placements', () => {
       const inMore = placement.endsWith('more');
       if (inMore) {
         setSidebarNavigationPrefs(OWNER, {
-          order: ['automations', 'plugins', 'search'],
-          visible: ['automations', 'search'],
+          order: ['automations', 'plugins'],
+          visible: ['automations'],
         });
       }
       const ui = () => (
         <MainViewHistoryProvider>
           <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
             {placement.startsWith('rail')
-              ? <SidebarRailNavigation renderSearch={() => null} />
+              ? <SidebarRailNavigation />
               : <SidebarTopNav />}
           </SidebarTestRouter>
         </MainViewHistoryProvider>
@@ -235,7 +223,6 @@ describe('Sidebar navigation rows and More', () => {
       ctrlKey: false,
     });
   };
-  const activateSearch = () => fireEvent.click(screen.getByRole('button', { name: 'Search row' }));
 
   it.each(['row', 'rail'])('summarizes only hidden plugin badges on the %s More button', (placement) => {
     const apps = ['feed', 'inbox', 'visible'].map((id) => ({
@@ -245,14 +232,14 @@ describe('Sidebar navigation rows and More', () => {
     mainViewsMock.routeCapable = apps;
     seedKnownPlugins(apps.map(app => app.instanceId));
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins'],
+      visible: ['automations', 'plugins'],
       appsAtTop: ['app:visible'],
     });
     render(
       <MainViewHistoryProvider>
         <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
-          {placement === 'rail' ? <SidebarRailNavigation renderSearch={() => null} /> : <SidebarTopNav />}
+          {placement === 'rail' ? <SidebarRailNavigation /> : <SidebarTopNav />}
         </SidebarTestRouter>
       </MainViewHistoryProvider>,
     );
@@ -327,16 +314,15 @@ describe('Sidebar navigation rows and More', () => {
 
   it('moves every unchecked entry into More and opens the same destination', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['plugins', 'search', 'automations'],
+      order: ['plugins', 'automations'],
       visible: [],
     });
     render(<Harness initialPath="/cc-agent/session-1" />);
     expect(screen.queryByRole('button', { name: 'ccAgent.layout.automations' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'sidebar.tabs.plugins' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Search row' })).toBeNull();
 
     openMore();
-    const hidden = ['sidebar.tabs.plugins', 'sidebar.navigation.items.search', 'ccAgent.layout.automations'];
+    const hidden = ['sidebar.tabs.plugins', 'ccAgent.layout.automations'];
     const items = hidden.map((name) => screen.getByRole('menuitem', { name }));
     expect(items.every((item, index) =>
       index === 0 || Boolean(items[index - 1].compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -349,32 +335,15 @@ describe('Sidebar navigation rows and More', () => {
     expect(screen.getByTestId('location').textContent).toBe('/cc-agent/scheduled');
   });
 
-  it('opens an unchecked Search from More without changing its saved visibility', () => {
-    setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins'],
-    });
-    render(<Harness initialPath="/cc-agent" />);
-    expect(screen.queryByRole('button', { name: 'Search row' })).toBeNull();
-    openMore();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'sidebar.navigation.items.search' }));
-    expect(screen.getByRole('button', { name: 'Search row' }).getAttribute('data-open-signal')).toBe('1');
-    openMore();
-    expect(screen.getByRole('menuitem', { name: 'sidebar.navigation.items.search' })).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'sidebar.navigation.items.search' }), { key: 'Escape' });
-    fireEvent.blur(screen.getByRole('button', { name: 'Search row' }));
-    expect(screen.queryByRole('button', { name: 'Search row' })).toBeNull();
-  });
-
   it('opens More on hover, stays open on click, and closes once the pointer leaves', () => {
     vi.useFakeTimers();
     try {
       setSidebarNavigationPrefs(OWNER, {
-        order: ['automations', 'plugins', 'search'],
-        visible: ['automations', 'search'],
+        order: ['automations', 'plugins'],
+        visible: ['automations'],
       });
       render(<Harness initialPath="/cc-agent" />);
-      const focused = screen.getByRole('button', { name: 'Search row' });
+      const focused = screen.getByRole('button', { name: 'ccAgent.layout.automations' });
       act(() => { focused.focus(); });
       const more = screen.getByRole('button', { name: 'sidebar.navigation.more' });
       fireEvent.mouseEnter(more);
@@ -400,8 +369,8 @@ describe('Sidebar navigation rows and More', () => {
 
   it('still moves focus into More when it is opened from the keyboard', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'search'],
+      order: ['automations', 'plugins'],
+      visible: ['automations'],
     });
     render(<Harness initialPath="/cc-agent" />);
     const more = screen.getByRole('button', { name: 'sidebar.navigation.more' });
@@ -413,115 +382,34 @@ describe('Sidebar navigation rows and More', () => {
 
   it('keeps checked entries out of More', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'search'],
+      order: ['automations', 'plugins'],
+      visible: ['automations'],
     });
     render(<Harness initialPath="/cc-agent" />);
     openMore();
     expect(screen.queryByRole('menuitem', { name: 'ccAgent.layout.automations' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: 'sidebar.navigation.items.search' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'sidebar.tabs.plugins' })).toBeTruthy();
   });
 
-  it('places Search in the saved order and does not add an Issue entry', () => {
+  it('places entries in the saved order and does not render inline Search or Issue entries', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['search', 'plugins', 'automations'],
-      visible: ['search', 'plugins', 'automations'],
+      order: ['plugins', 'automations'],
+      visible: ['plugins', 'automations'],
     });
     render(<Harness initialPath="/cc-agent" />);
-    const search = screen.getByRole('button', { name: 'Search row' });
     const plugins = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
-    expect(search.compareDocumentPosition(plugins) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const automations = screen.getByRole('button', { name: 'ccAgent.layout.automations' });
+    expect(plugins.compareDocumentPosition(automations) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'sidebar.tabs.issues' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'sidebar.navigation.items.search' })).toBeNull();
   });
 
-  it('hides Search until an active query needs its input again', () => {
-    setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins'],
-    });
-    const view = render(<Harness initialPath="/cc-agent" />);
-    expect(screen.queryByRole('button', { name: 'Search row' })).toBeNull();
-    searchMock.query = 'needle';
-    view.rerender(<Harness initialPath="/cc-agent" />);
-    expect(screen.getByRole('button', { name: 'Search row' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'sidebar.navigation.more' })).toBeTruthy();
-    searchMock.query = '';
-    view.rerender(<Harness initialPath="/cc-agent" />);
-    expect(screen.queryByRole('button', { name: 'Search row' })).toBeNull();
-  });
-
-  it.each(['', 'needle'])('pins one Search in its saved order with query %j', (query) => {
-    setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'search', 'plugins'],
-      visible: ['automations', 'search', 'plugins'],
-    });
-    searchMock.query = query;
-    render(<Harness initialPath="/cc-agent" />);
-    const search = screen.getByRole('button', { name: 'Search row' });
-    expect(search.closest('.sticky')).toBeTruthy();
-    const plugins = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
-    expect(search.compareDocumentPosition(plugins) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'sidebar.navigation.more' })).toBeTruthy();
-  });
-
-  it('clips list content below the pinned Search and restores styles on unmount', () => {
-    const { unmount } = render(
-      <MainViewHistoryProvider>
-        <SidebarTestRouter initialEntries={['/cc-agent']}>
-          <div data-testid="scroll-area" style={{ scrollPaddingTop: '4px' }}>
-            <SidebarTopNav section="scrollable" />
-            <div data-testid="sessions" style={{ clipPath: 'inset(1px)' }} />
-          </div>
-        </SidebarTestRouter>
-      </MainViewHistoryProvider>,
-    );
-    const scroller = screen.getByTestId('scroll-area');
-    const sessions = screen.getByTestId('sessions');
-    const row = screen.getByRole('button', { name: 'Search row' }).parentElement!;
-    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 84, 248, 656));
-    const rowBounds = vi.spyOn(row, 'getBoundingClientRect');
-    const listBounds = vi.spyOn(sessions, 'getBoundingClientRect');
-
-    rowBounds.mockReturnValue(new DOMRect(0, 152, 248, 32));
-    listBounds.mockReturnValue(new DOMRect(0, 224, 248, 800));
-    fireEvent.scroll(scroller);
-    expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('0px');
-    expect(sessions.style.clipPath).toBe('inset(1px)');
-
-    rowBounds.mockReturnValue(new DOMRect(0, 84, 248, 32));
-    listBounds.mockReturnValue(new DOMRect(0, 60, 248, 800));
-    fireEvent.scroll(scroller);
-    expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('32px');
-    expect(sessions.style.clipPath).toBe('inset(56px 0 0)');
-    expect(scroller.style.scrollPaddingTop).toBe('32px');
-
-    const setPropertySpy = vi.spyOn(scroller.style, 'setProperty');
-    fireEvent.scroll(scroller);
-    expect(setPropertySpy).not.toHaveBeenCalled();
-    setPropertySpy.mockRestore();
-
-    unmount();
-    expect(scroller.style.scrollPaddingTop).toBe('4px');
-    expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('');
-    expect(sessions.style.clipPath).toBe('inset(1px)');
-  });
-
-  it('keeps a hidden Search accessible for a project-scoped search', () => {
-    setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins'],
-    });
-    searchMock.lockedProjectKey = 'project-1';
-    render(<Harness initialPath="/cc-agent" />);
-    expect(screen.getByRole('button', { name: 'Search row' })).toBeTruthy();
-  });
   it('places a plugin main view in the saved order like any other entry', () => {
     mainViewsMock.routeCapable = [SITES];
     mainViewsMock.sidebarVisible = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'app:xd-sites', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'app:xd-sites', 'plugins'],
+      visible: ['automations', 'plugins'],
     });
     render(<Harness initialPath="/cc-agent" />);
     const automations = screen.getByRole('button', { name: 'ccAgent.layout.automations' });
@@ -545,8 +433,8 @@ describe('Sidebar navigation rows and More', () => {
     render(<Harness initialPath="/cc-agent" />);
     expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
     act(() => setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins'],
+      visible: ['automations', 'plugins'],
       appsAtTop: [],
     }));
     expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
@@ -600,99 +488,22 @@ describe('Sidebar navigation rows and More', () => {
     </SidebarTestRouter></MainViewHistoryProvider>);
     expect(view.container.childElementCount).toBe(0);
   });
-
-  it('keeps the previous task when visiting automations before plugins', () => {
-    const sessionPath = '/cc-agent/session-1?remoteHostId=host-1#message-2';
-    render(<Harness initialPath={sessionPath} />);
-    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.layout.automations' }));
-    expect(screen.getByRole('button', { name: 'ccAgent.layout.automations' }).getAttribute('aria-current')).toBe('page');
-    fireEvent.click(screen.getByRole('button', { name: 'sidebar.tabs.plugins' }));
-    expect(screen.getByTestId('location').textContent).toBe('/plugins');
-    activateSearch();
-    expect(screen.getByTestId('location').textContent).toBe(sessionPath);
-    expect(screen.getByRole('button', { name: 'ccAgent.layout.automations' }).hasAttribute('aria-current')).toBe(false);
-  });
-
-  it.each(['/cc-agent/scheduled', '/cc-agent/scheduled/?filter=enabled#schedule-1'])(
-    'returns to the task index after entering plugins from %s without a previous task',
-    (initialPath) => {
-      render(<Harness initialPath={initialPath} />);
-      fireEvent.click(screen.getByRole('button', { name: 'sidebar.tabs.plugins' }));
-      activateSearch();
-      expect(screen.getByTestId('location').textContent).toBe('/cc-agent');
-      expect(screen.getByRole('button', { name: 'ccAgent.layout.automations' }).hasAttribute('aria-current')).toBe(false);
-    },
-  );
-
-  it('keeps a teammate chat open when search becomes active on it', () => {
-    render(<Harness initialPath="/bots/teammate-2" />);
-    activateSearch();
-    expect(screen.getByTestId('location').textContent).toBe('/bots/teammate-2');
-    fireEvent.click(screen.getByRole('button', { name: 'Open plugins' }));
-    activateSearch();
-    expect(screen.getByTestId('location').textContent).toBe('/cc-agent');
-  });
-
-  it('does not seed a new owner from the unchanged router entry', () => {
-    const oldPath = '/cc-agent/old-owner-session?remoteHostId=old-host#message-2';
-    function OwnerRouter({ owner }: { owner: string }) {
-      const location = useLocation();
-      return (
-        <MainViewHistoryProvider ownerKey={owner} locationKey={location.key}>
-          <NavigationHarness key={owner} />
-        </MainViewHistoryProvider>
-      );
-    }
-    function PersistentRouter({ owner }: { owner: string }) {
-      return <SidebarTestRouter initialEntries={[oldPath]}><OwnerRouter owner={owner} /></SidebarTestRouter>;
-    }
-    const view = render(<PersistentRouter owner="one" />);
-    view.rerender(<PersistentRouter owner="two" />);
-    expect(screen.getByTestId('location').textContent).toBe(oldPath);
-    fireEvent.click(screen.getByRole('button', { name: 'sidebar.tabs.plugins' }));
-    activateSearch();
-    expect(screen.getByTestId('location').textContent).toBe('/cc-agent');
-
-    const newPath = '/cc-agent/new-owner-session?remoteHostId=new-host#message-3';
-    fireEvent.click(screen.getByRole('button', { name: 'Open task' }));
-    view.rerender(<PersistentRouter owner="two" />);
-    fireEvent.click(screen.getByRole('button', { name: 'sidebar.tabs.plugins' }));
-    activateSearch();
-    expect(screen.getByTestId('location').textContent).toBe(newPath);
-  });
-
-  it('discards remembered destinations when the account scope changes', () => {
-    const view = render(<Harness initialPath="/cc-agent/private-session" />);
-    fireEvent.click(screen.getByRole('button', { name: 'sidebar.tabs.plugins' }));
-    view.rerender(<Harness initialPath="/plugins" owner="two" />);
-    activateSearch();
-    expect(screen.getByTestId('location').textContent).toBe('/cc-agent');
-  });
 });
 
 describe('Narrow rail navigation', () => {
-  function RailHarness({ forceSearch = false }: { forceSearch?: boolean }) {
+  function RailHarness() {
     const location = useLocation();
     return (
       <>
-        <SidebarRailNavigation
-          forceSearch={forceSearch}
-          renderSearch={({ defaultOpen, onOpenChange }: SidebarRailSearchOptions) => (
-            <button
-              aria-label="Rail search"
-              data-default-open={String(defaultOpen)}
-              onClick={() => onOpenChange(false)}
-            />
-          )}
-        />
+        <SidebarRailNavigation />
         <output data-testid="location">{location.pathname}</output>
       </>
     );
   }
-  const renderRail = (props: { forceSearch?: boolean } = {}) => render(
+  const renderRail = () => render(
     <MainViewHistoryProvider>
       <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
-        <RailHarness {...props} />
+        <RailHarness />
       </SidebarTestRouter>
     </MainViewHistoryProvider>,
   );
@@ -705,11 +516,11 @@ describe('Narrow rail navigation', () => {
 
   it('lays out checked entries in the saved order', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['search', 'plugins', 'automations'],
-      visible: ['search', 'plugins', 'automations'],
+      order: ['plugins', 'automations'],
+      visible: ['plugins', 'automations'],
     });
     renderRail();
-    const names = ['Rail search', 'sidebar.tabs.plugins', 'ccAgent.layout.automations'];
+    const names = ['sidebar.tabs.plugins', 'ccAgent.layout.automations'];
     const tiles = names.map((name) => screen.getByRole('button', { name }));
     expect(tiles.every((tile, index) =>
       index === 0 || Boolean(tiles[index - 1].compareDocumentPosition(tile) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -720,8 +531,8 @@ describe('Narrow rail navigation', () => {
     renderRail();
     expect(screen.queryByRole('button', { name: 'sidebar.navigation.more' })).toBeNull();
     act(() => setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'search'],
+      order: ['automations', 'plugins'],
+      visible: ['automations'],
     }));
     openMore();
     expect(screen.getByRole('menuitem', { name: 'sidebar.tabs.plugins' })).toBeTruthy();
@@ -734,8 +545,8 @@ describe('Narrow rail navigation', () => {
     mainViewsMock.routeCapable = [SITES, other, off];
     mainViewsMock.sidebarVisible = [SITES, other];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['app:xd-sites', 'automations', 'plugins', 'search', 'app:other', 'app:off'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['app:xd-sites', 'automations', 'plugins', 'app:other', 'app:off'],
+      visible: ['automations', 'plugins'],
       appsAtTop: ['app:xd-sites'],
     });
     renderRail();
@@ -753,15 +564,14 @@ describe('Narrow rail navigation', () => {
 
   it('moves unchecked entries into More and opens the same destination', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['plugins', 'automations', 'search'],
-      visible: ['search'],
+      order: ['plugins', 'automations'],
+      visible: [],
     });
     renderRail();
     expect(screen.queryByRole('button', { name: 'sidebar.tabs.plugins' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'ccAgent.layout.automations' })).toBeNull();
 
     openMore();
-    expect(screen.queryByRole('menuitem', { name: 'sidebar.navigation.items.search' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'sidebar.navigation.customize.title' })).toBeNull();
     fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.layout.automations' }));
     expect(screen.getByTestId('location').textContent).toBe('/cc-agent/scheduled');
@@ -769,31 +579,6 @@ describe('Narrow rail navigation', () => {
     openMore();
     fireEvent.click(screen.getByRole('menuitem', { name: 'sidebar.tabs.plugins' }));
     expect(screen.getByTestId('location').textContent).toBe('/plugins');
-  });
-
-  it('opens an unchecked Search from More and hides it again once closed', async () => {
-    setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins'],
-    });
-    renderRail();
-    expect(screen.queryByRole('button', { name: 'Rail search' })).toBeNull();
-    openMore();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'sidebar.navigation.items.search' }));
-    const search = await screen.findByRole('button', { name: 'Rail search' });
-    expect(search.getAttribute('data-default-open')).toBe('true');
-    fireEvent.click(search);
-    expect(screen.queryByRole('button', { name: 'Rail search' })).toBeNull();
-  });
-
-  it('keeps a hidden Search for a project-scoped search request', () => {
-    setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins'],
-    });
-    renderRail({ forceSearch: true });
-    expect(screen.getByRole('button', { name: 'Rail search' }).getAttribute('data-default-open'))
-      .toBe('false');
   });
 });
 
@@ -871,7 +656,7 @@ describe('Plugins joining the sidebar', () => {
     render(
       <MainViewHistoryProvider>
         <SidebarTestRouter initialEntries={['/cc-agent']}>
-          <SidebarRailNavigation renderSearch={() => null} />
+          <SidebarRailNavigation />
         </SidebarTestRouter>
       </MainViewHistoryProvider>,
     );
@@ -881,7 +666,7 @@ describe('Plugins joining the sidebar', () => {
 
   it('shows each account its own navigation layout', () => {
     setSidebarNavigationPrefs('owner-2', {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins'],
       visible: ['automations'],
     });
     const view = renderNav();
@@ -909,7 +694,7 @@ describe('Plugins joining the sidebar', () => {
 
   it('starts a fresh Customize draft when the account changes while it is open', () => {
     setSidebarNavigationPrefs('owner-2', {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins'],
       visible: ['automations'],
     });
     const view = renderNav();
@@ -924,11 +709,11 @@ describe('Plugins joining the sidebar', () => {
         </SidebarTestRouter>
       </MainViewHistoryProvider>,
     );
-    expect((screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }) as HTMLInputElement).checked)
+    expect((screen.getByRole('checkbox', { name: 'sidebar.navigation.items.plugins' }) as HTMLInputElement).checked)
       .toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs('owner-2').visible).toEqual(['automations']);
-    expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['automations', 'plugins', 'search']);
+    expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['automations', 'plugins']);
   });
 });
 
@@ -1076,12 +861,12 @@ it.each([false, true])('shows default plugins at top (rail=%s), clears stale arr
   const org = { ...SITES, instanceId: '_ns__acme__helper', defaultAtTop: true };
   mainViewsMock.sidebarVisible = [org];
   seedKnownPlugins([]);
-  if (rail) render(<MainViewHistoryProvider><SidebarTestRouter initialEntries={['/cc-agent']}><SidebarRailNavigation renderSearch={() => <button aria-label="Rail search" />} /></SidebarTestRouter></MainViewHistoryProvider>);
+  if (rail) render(<MainViewHistoryProvider><SidebarTestRouter initialEntries={['/cc-agent']}><SidebarRailNavigation /></SidebarTestRouter></MainViewHistoryProvider>);
   else render(<Harness initialPath="/cc-agent" />);
   expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
   expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([]);
   act(() => setSidebarNavigationPrefs(OWNER, {
-    order: ['automations', 'plugins', 'search'], visible: ['automations', 'plugins', 'search'], appsAtTop: [],
+    order: ['automations', 'plugins'], visible: ['automations', 'plugins'], appsAtTop: [],
   }, ['app:_ns__acme__helper']));
   expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
   fireEvent.pointerDown(screen.getByRole('button', { name: 'sidebar.navigation.more' }), { button: 0, ctrlKey: false });
@@ -1112,7 +897,7 @@ it('clears an unseen arrival when catalog backfill promotes it, before the user 
   view.rerender(<Harness initialPath="/cc-agent" />);
   expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([]);
   act(() => setSidebarNavigationPrefs(OWNER, {
-    order: ['automations', 'plugins', 'search'], visible: ['automations', 'plugins', 'search'], appsAtTop: [],
+    order: ['automations', 'plugins'], visible: ['automations', 'plugins'], appsAtTop: [],
   }, ['app:xd-sites']));
   expect(screen.queryByRole('button', { name: /sidebar.navigation.more · sidebar.navigation.new/ })).toBeNull();
 });
@@ -1131,8 +916,8 @@ it('does not re-run first-run migration or re-pin a plugin when the user uncheck
   expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
 
   act(() => setSidebarNavigationPrefs(OWNER, {
-    order: ['automations', 'plugins', 'search'],
-    visible: ['automations', 'plugins', 'search'],
+    order: ['automations', 'plugins'],
+    visible: ['automations', 'plugins'],
     appsAtTop: [],
   }, []));
   expect(screen.queryByRole('button', { name: '站点' })).toBeNull();

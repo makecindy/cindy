@@ -1142,7 +1142,7 @@ export function registerSessionIpc(
           async read(size, cursor, pins) {
             const rows = await settleSessionRead(ownerScope, readSessionListWithPreviews(() =>
               selectOrdinarySessionListRows(db, {
-                cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true,
+                cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true, includeImportSource: true,
               }), assertCurrent));
             scheduleSessionListProjectionBackfill(rows);
             return rows;
@@ -1155,7 +1155,7 @@ export function registerSessionIpc(
         let queryMs = 0;
         const rows = await settleSessionRead(ownerScope, readSessionListWithPreviews(async () => {
           const start = performance.now();
-          const result = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true });
+          const result = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true, includeImportSource: true });
           queryMs += performance.now() - start;
           return result;
         }, assertCurrent));
@@ -1370,7 +1370,7 @@ export function registerSessionIpc(
     const callerScope = isDeviceLinkInvoke() ? 'remote' : 'local';
     const loadSession = async () => {
       const [row, imAttached] = await settleSessionRead(ownerScope, Promise.all([
-        selectSessionWithCount(dbClient.drizzle, sid, true),
+        selectSessionWithCount(dbClient.drizzle, sid, true, true),
         isSessionImAttachedInDb(dbClient.drizzle, sid),
       ]));
       if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');

@@ -130,6 +130,7 @@ export type SessionRowWithCount = SessionRow & {
   archivedSchedule?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['archivedSchedule'];
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
+  importSource?: string | null;
   imChannel?: string | null;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
@@ -293,6 +294,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     lastActivityAt: msToIso(row.lastActivityAt),
     agentKind: row.agentKind as AgentKind,
     source,
+    ...(row.importSource ? { importSource: row.importSource } : {}),
     lastUserTurnFromAutomation: false,
     ...(imChannel ? { imChannel } : {}),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),

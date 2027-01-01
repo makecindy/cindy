@@ -51,6 +51,7 @@ export interface ConversationSearchSessionSummary {
   agentKind: ConversationSearchAgentKind;
   status: ConversationSearchSessionStatus;
   source?: SessionSource;
+  importSource?: string;
   orcaRole?: ConversationSearchOrcaRole | null;
   parentSessionId?: string | null;
   companion?: {

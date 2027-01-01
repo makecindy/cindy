@@ -9,7 +9,11 @@ import type { SidebarPeekDrawerProps, SidebarPeekState } from '@/hooks/useSideba
 import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import { useSidebarMaterial } from '@/hooks/useSidebarMaterial';
 import { useFeatureSidebarUpper, useOwnsTopNavScrollableRows } from '@/features/feature-context';
-import { ConversationSearchProvider } from '@/features/cc-agent/sidebar/conversationSearchContext';
+import {
+  ConversationSearchProvider,
+  useOptionalConversationSearchContext,
+} from '@/features/cc-agent/sidebar/conversationSearchContext';
+import { SidebarSearchButton } from './SidebarSearchButton';
 import {
   settleUnfulfilledSidebarProjectRestoreRequests,
   usePendingSidebarProjectRestore,
@@ -29,6 +33,17 @@ import { SectionErrorBoundary } from '@/components/error/SectionErrorBoundary';
 import { THEME_DECOR_PANE_PROPS } from '@/themes/decorationHooks';
 
 const RAIL_WIDTH = 78;
+
+function SidebarHeaderSearchTrigger() {
+  const ctx = useOptionalConversationSearchContext();
+  if (!ctx) return null;
+  return (
+    <SidebarSearchButton
+      open={ctx.modalOpen}
+      onClick={() => ctx.openModal({ clearLock: true })}
+    />
+  );
+}
 
 interface SidebarProps {
   pluginSections?: readonly PluginUiEntry[];
@@ -192,34 +207,39 @@ export function Sidebar({
         )}
         style={{ width: contentWidth, maxWidth }}
       >
-        <div
-          className="flex w-full shrink-0 flex-wrap items-center"
-          style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
-        >
-          <div
-            aria-hidden
-            className="h-[46px] shrink-0"
-            style={
-              {
-                width: CHROME_ACTIONS_GEOMETRY.clusterWidth,
-                marginLeft: chromeClusterX,
-                WebkitAppRegion: 'no-drag',
-              } as React.CSSProperties
-            }
-          />
-          {shouldMountFeatureContent && ownsTopNavScrollableRows && !isRail && (
-            <div
-              className="ml-auto flex min-h-8 shrink-0 items-center pr-2"
-              style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-            >
-              <PeerInboxBell />
-              <TaskListModeToggle hasUnread={inboxUnread} />
-            </div>
-          )}
-        </div>
-
-        {shouldMountFeatureContent && (
+        {shouldMountFeatureContent ? (
           <ConversationSearchProvider isRail={isRail} isHidden={isCollapsed && !isPeek}>
+            <div
+              className="flex w-full shrink-0 flex-wrap items-center"
+              style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+            >
+              <div
+                aria-hidden
+                className="h-[46px] shrink-0"
+                style={
+                  {
+                    width: CHROME_ACTIONS_GEOMETRY.clusterWidth,
+                    marginLeft: chromeClusterX,
+                    WebkitAppRegion: 'no-drag',
+                  } as React.CSSProperties
+                }
+              />
+              {!isRail && (
+                <div
+                  className="ml-auto flex min-h-8 shrink-0 items-center pr-2"
+                  style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+                >
+                  <SidebarHeaderSearchTrigger />
+                  {ownsTopNavScrollableRows && (
+                    <>
+                      <PeerInboxBell />
+                      <TaskListModeToggle hasUnread={inboxUnread} />
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
             {isRail ? (
               !ownsTopNavScrollableRows && <SidebarTopNav section="rail" />
             ) : (
@@ -238,6 +258,23 @@ export function Sidebar({
             {!!pluginSections?.length && !isRail && (!isCollapsed || isPeek) &&
               <PluginUiSidebarSections entries={pluginSections} sessionId={pluginSessionId} />}
           </ConversationSearchProvider>
+        ) : (
+          <div
+            className="flex w-full shrink-0 flex-wrap items-center"
+            style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+          >
+            <div
+              aria-hidden
+              className="h-[46px] shrink-0"
+              style={
+                {
+                  width: CHROME_ACTIONS_GEOMETRY.clusterWidth,
+                  marginLeft: chromeClusterX,
+                  WebkitAppRegion: 'no-drag',
+                } as React.CSSProperties
+              }
+            />
+          </div>
         )}
 
         <UpdateBanner

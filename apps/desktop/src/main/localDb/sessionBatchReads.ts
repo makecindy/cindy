@@ -8,7 +8,7 @@ import { sessions } from './schema';
 import { projectSessionReadResult, selectImAttachedSessionIds, selectSessionsByIds } from './sessionQueries';
 
 export function readSessionBatch(db: DbClient['drizzle'], ids: readonly string[]) {
-  return Promise.all([selectSessionsByIds(db, ids, true), selectImAttachedSessionIds(db, ids)]);
+  return Promise.all([selectSessionsByIds(db, ids, true, true), selectImAttachedSessionIds(db, ids)]);
 }
 
 export function projectSessionBatch(

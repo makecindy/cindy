@@ -997,13 +997,11 @@ describe('ConversationSearchBox live search', () => {
     expect(contextSource).toContain('selectVisibleSessions');
     expect(contextSource).toContain('useConversationSearchLockRelease');
     expect(contextSource).toContain("requestRemoteSessionStatus(device.deviceId, 'archived')");
+    expect(contextSource).toContain('useConversationSearchRequest');
+    expect(contextSource).toContain('projectFilterRequest,');
     expect(sidebarSource).toContain('useRemoteProjectSessions');
     expect(sidebarSource).toContain('workingDir: project.workingDir');
     expect(sidebarSource).toContain('deviceLinkDeviceId: project.deviceLinkDeviceId');
-    expect(sidebarSource).toContain('useConversationSearchRequest');
-    expect(sidebarSource).toContain(
-      'projectFilterRequest={isCollapsed ? projectFilterRequest : null}',
-    );
     expect(sidebarSource).toMatch(
       /searchProjectSessions[\s\S]*selectVisibleSessions\([\s\S]*allSessionsForAttention[\s\S]*remoteProjectSessions/,
     );

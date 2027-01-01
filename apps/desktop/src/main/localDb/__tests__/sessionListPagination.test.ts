@@ -5,7 +5,7 @@ import * as groupStore from '../../scheduler-host/cindyGroupDeliveryStore';
 import * as current from '../client/current';
 import { createReadMessagesList } from '../ipc/localHistoryViewReader';
 import { expect, it, vi } from 'vitest';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../schema';
+import { sessions, sessionImports, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../schema';
 import { selectSessionListRows, selectOrdinarySessionListRows, selectSessionsByIds, flattenSessionReadRow, projectSessionReadResult } from '../sessionQueries';
 import type { DbClient } from '../client/DbClient';
 
@@ -295,6 +295,47 @@ it('evaluates the ordinary task bot visibility filter only once inside the picke
       .all(...listSql!.params) as Array<{ detail: string }>;
     const botProfileScans = plan.filter((step) => /\btask_bot\b|\bbot_profiles\b/.test(step.detail));
     expect(botProfileScans).toHaveLength(1);
+  } finally {
+    sqlite.close();
+  }
+});
+
+it('attaches importSource on session list and batch reads while excluding shared imports', async () => {
+  const sqlite = new Database(':memory:');
+  try {
+    for (const table of [sessions, sessionImports, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map((column) => `"${column.name}" ${column.getSQLType()}`)
+        .join(',')})`);
+    }
+    sqlite.exec(`
+      INSERT INTO sessions(id, source, status, updated_at, created_at, list_preview, list_message_count) VALUES
+        ('s-cursor', 'desktop', 'active', 3, 1, 'hi', 1),
+        ('s-shared', 'desktop', 'active', 2, 1, 'hi', 1),
+        ('s-native', 'desktop', 'active', 1, 1, 'hi', 1);
+      INSERT INTO session_imports(session_id, source, source_session_id, mode, status, imported_at, updated_at) VALUES
+        ('s-cursor', 'cursor', 'c1', 'native', 'ready', 1, 1),
+        ('s-shared', 'shared', 'sh1', 'native', 'ready', 1, 1);
+    `);
+    const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
+
+    const listRows = await selectOrdinarySessionListRows(db, {
+      cap: 10,
+      statusFilter: 'active',
+      includeImportSource: true,
+    });
+    const listById = new Map(
+      listRows.map((row) => [row.session.id, projectSessionReadResult(flattenSessionReadRow(row)).importSource]),
+    );
+    expect(listById.get('s-cursor')).toBe('cursor');
+    expect(listById.get('s-shared')).toBeUndefined();
+    expect(listById.get('s-native')).toBeUndefined();
+
+    const batchRows = await selectSessionsByIds(db, ['s-cursor', 's-shared', 's-native'], false, true);
+    const batchById = new Map(batchRows.map((row) => [row.id, projectSessionReadResult(row).importSource]));
+    expect(batchById.get('s-cursor')).toBe('cursor');
+    expect(batchById.get('s-shared')).toBeUndefined();
+    expect(batchById.get('s-native')).toBeUndefined();
   } finally {
     sqlite.close();
   }

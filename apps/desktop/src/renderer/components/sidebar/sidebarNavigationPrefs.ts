@@ -1,26 +1,23 @@
 import { useSyncExternalStore } from 'react';
-import { Plug, Search, Timer, type LucideIcon } from 'lucide-react';
+import { Plug, Timer, type LucideIcon } from 'lucide-react';
 
 import { readSidebarOwnerStorage, sidebarOwnerStorageKey, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
 
-export type SidebarNavigationItemId = 'automations' | 'plugins' | 'search';
+export type SidebarNavigationItemId = 'automations' | 'plugins';
 
 export const SIDEBAR_NAVIGATION_ITEMS: readonly SidebarNavigationItemId[] = [
   'automations',
   'plugins',
-  'search',
 ];
 
 export const SIDEBAR_NAVIGATION_ITEM_ICONS: Record<SidebarNavigationItemId, LucideIcon> = {
   automations: Timer,
   plugins: Plug,
-  search: Search,
 };
 
 export const DEFAULT_SIDEBAR_NAVIGATION_VISIBLE: readonly SidebarNavigationItemId[] = [
   'automations',
   'plugins',
-  'search',
 ];
 
 export type SidebarNavigationAppEntryId = `app:${string}`;

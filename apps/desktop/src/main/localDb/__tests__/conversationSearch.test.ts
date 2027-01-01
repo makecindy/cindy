@@ -1404,3 +1404,46 @@ it('matches cloud-history multi-block replies whose Latin text is split across b
     db.close();
   }
 });
+
+it('attaches importSource from session_imports while excluding shared imports', async () => {
+  const db = createSearchDb();
+  const client = makeSearchDbClient(db);
+  setCurrentDbClient(client, 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  db.exec(`
+    CREATE TABLE session_imports (
+      session_id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      source_session_id TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'native',
+      status TEXT NOT NULL DEFAULT 'ready',
+      imported_at INTEGER NOT NULL DEFAULT 1,
+      updated_at INTEGER NOT NULL DEFAULT 1
+    );
+  `);
+  try {
+    insertSearchSession(db, 's-cursor', 4000, null);
+    insertSearchSession(db, 's-acp', 3900, null);
+    insertSearchSession(db, 's-shared', 3800, null);
+    insertSearchSession(db, 's-native', 3700, null);
+    db.prepare(
+      'INSERT INTO session_imports (session_id, source, source_session_id) VALUES (?, ?, ?)',
+    ).run('s-cursor', 'cursor', 'ext-1');
+    db.prepare(
+      'INSERT INTO session_imports (session_id, source, source_session_id) VALUES (?, ?, ?)',
+    ).run('s-acp', 'my-acp-provider', 'ext-2');
+    db.prepare(
+      'INSERT INTO session_imports (session_id, source, source_session_id) VALUES (?, ?, ?)',
+    ).run('s-shared', 'shared', 'share-1');
+
+    const { results } = await searchConversations({ query: 'needle', semanticMode: 'keyword' });
+    const byId = new Map(results.map((item) => [item.session.id, item.session.importSource]));
+    expect(byId.get('s-cursor')).toBe('cursor');
+    expect(byId.get('s-acp')).toBe('my-acp-provider');
+    expect(byId.get('s-shared')).toBeUndefined();
+    expect(byId.get('s-native')).toBeUndefined();
+  } finally {
+    clearCurrentDbClient(client);
+    db.close();
+  }
+});

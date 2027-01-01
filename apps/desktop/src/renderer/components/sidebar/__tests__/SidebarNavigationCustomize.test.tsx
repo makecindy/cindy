@@ -69,8 +69,8 @@ vi.mock('react-i18next', () => ({
 }));
 
 const defaults = () => ({
-  order: ['automations', 'plugins', 'search'] as const,
-  visible: ['automations', 'plugins', 'search'] as const,
+  order: ['automations', 'plugins'] as const,
+  visible: ['automations', 'plugins'] as const,
 });
 
 beforeEach(() => {
@@ -99,20 +99,18 @@ describe('sidebar navigation customization', () => {
   it('applies a finished drag and saves only explicit overrides', () => {
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     expect(sortableMock.props?.filter).toBe("input[type='checkbox']");
-    act(() => sortableMock.props!.onReorder(['plugins', 'search', 'automations']));
+    act(() => sortableMock.props!.onReorder(['plugins', 'automations']));
     expect(order()).toEqual([
       'sidebar.navigation.items.plugins',
-      'sidebar.navigation.items.search',
       'sidebar.navigation.items.automations',
     ]);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
       'plugins',
-      'search',
       'automations',
     ]);
     expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
-      order: ['plugins', 'search', 'automations'],
+      order: ['plugins', 'automations'],
     });
   });
 
@@ -122,17 +120,17 @@ describe('sidebar navigation customization', () => {
       name: 'sidebar.navigation.customize.reorder: sidebar.navigation.items.plugins',
     });
     fireEvent.keyDown(grip, { key: 'ArrowUp' });
-    fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.automations' }));
     act(() =>
       setSidebarNavigationPrefs(OWNER, {
         order: [...defaults().order],
-        visible: ['plugins', 'search'],
+        visible: ['plugins'],
       }),
     );
     expect(order()[0]).toBe('sidebar.navigation.items.plugins');
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER)).toEqual({
-      order: ['plugins', 'automations', 'search'],
+      order: ['plugins', 'automations'],
       visible: ['plugins'],
       appsAtTop: [],
     });
@@ -144,11 +142,11 @@ describe('sidebar navigation customization', () => {
     });
     expect(setSidebarNavigationPrefs(OWNER, {
       order: [...defaults().order],
-      visible: ['automations', 'plugins'],
+      visible: ['automations'],
     })).toBe(false);
-    expect(getSidebarNavigationPrefs(OWNER).visible).not.toContain('search');
+    expect(getSidebarNavigationPrefs(OWNER).visible).not.toContain('plugins');
     const next = getSidebarNavigationPrefs(OWNER, ['app:organization']);
-    expect(next.visible).not.toContain('search');
+    expect(next.visible).not.toContain('plugins');
     expect(next.appsAtTop).toEqual(['app:organization']);
   });
 
@@ -167,17 +165,17 @@ describe('sidebar navigation customization', () => {
     const otherKey = 'sidebar-navigation:v2.owner.other%3Aaccount';
     const current = getSidebarNavigationPrefs(OWNER);
     const before = getSidebarNavigationPrefs(other);
-    localStorage.setItem(otherKey, JSON.stringify({ visibility: { search: false } }));
+    localStorage.setItem(otherKey, JSON.stringify({ visibility: { plugins: false } }));
     window.dispatchEvent(new StorageEvent('storage', { key: otherKey }));
     expect(getSidebarNavigationPrefs(other)).not.toBe(before);
-    expect(getSidebarNavigationPrefs(other).visible).not.toContain('search');
+    expect(getSidebarNavigationPrefs(other).visible).not.toContain('plugins');
     expect(getSidebarNavigationPrefs(OWNER)).toBe(current);
   });
 
   it('clears overrides when resetting to the product defaults', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['search', 'plugins', 'automations'],
-      visible: ['search'],
+      order: ['plugins', 'automations'],
+      visible: ['plugins'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
@@ -190,37 +188,38 @@ describe('sidebar navigation customization', () => {
     expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
   });
 
-  it('drops the retired Issue and Teammates entries from saved v2 preferences', () => {
+  it('drops the retired Issue, Teammates, and Search entries from saved v2 preferences', () => {
     localStorage.setItem(
       PREFS_KEY,
       JSON.stringify({
-        order: ['plugins', 'issues', 'bots', 'automations'],
-        visibility: { issues: true, bots: false, plugins: false },
+        order: ['plugins', 'issues', 'bots', 'search', 'automations'],
+        visibility: { issues: true, bots: false, search: false, plugins: false },
       }),
     );
     act(() => window.dispatchEvent(new StorageEvent('storage', { key: PREFS_KEY })));
     expect(getSidebarNavigationPrefs(OWNER)).toEqual({
-      order: ['plugins', 'automations', 'search'],
-      visible: ['automations', 'search'],
+      order: ['plugins', 'automations'],
+      visible: ['automations'],
       appsAtTop: [],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     expect(order()).not.toContain('sidebar.navigation.items.issues');
     expect(order()).not.toContain('sidebar.navigation.items.bots');
+    expect(order()).not.toContain('sidebar.navigation.items.search');
   });
 
   it('keeps edits made after choosing reset', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['plugins', 'automations', 'search'],
+      order: ['plugins', 'automations'],
       visible: ['plugins'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.plugins' }));
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER)).toEqual({
       order: [...defaults().order],
-      visible: ['automations', 'plugins'],
+      visible: ['automations'],
       appsAtTop: [],
     });
   });
@@ -228,15 +227,14 @@ describe('sidebar navigation customization', () => {
     mainViewsMock.routeCapable = [SITES];
     mainViewsMock.sidebarVisible = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins'],
+      visible: ['automations', 'plugins'],
       appsAtTop: ['app:xd-sites'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     expect(order()).toEqual([
       'sidebar.navigation.items.automations',
       'sidebar.navigation.items.plugins',
-      'sidebar.navigation.items.search',
       '站点',
     ]);
     const sites = screen.getByRole('checkbox', { name: '站点' });
@@ -252,9 +250,8 @@ describe('sidebar navigation customization', () => {
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
       'automations',
-      'plugins',
       'app:xd-sites',
-      'search',
+      'plugins',
     ]);
   });
 
@@ -290,13 +287,13 @@ describe('sidebar navigation customization', () => {
   it('leaves out plugins switched off in their own settings and keeps their saved place', () => {
     mainViewsMock.routeCapable = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins'],
+      visible: ['automations', 'plugins'],
       appsAtTop: ['app:xd-sites'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     expect(screen.queryByRole('checkbox', { name: '站点' })).toBeNull();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.plugins' }));
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual(['app:xd-sites']);
   });
@@ -306,8 +303,8 @@ describe('sidebar navigation customization', () => {
     mainViewsMock.routeCapable = [SITES, off];
     mainViewsMock.sidebarVisible = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['app:xd-sites', 'automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins'],
+      order: ['app:xd-sites', 'automations', 'plugins'],
+      visible: ['automations'],
       appsAtTop: ['app:xd-sites', 'app:off'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
@@ -316,8 +313,8 @@ describe('sidebar navigation customization', () => {
     expect((screen.getByRole('checkbox', { name: '站点' }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER)).toEqual({
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins'],
+      visible: ['automations', 'plugins'],
       appsAtTop: [],
     });
     expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
@@ -360,13 +357,13 @@ describe('sidebar navigation customization', () => {
     ).not.toBeNull();
     expect(rowOf('sidebar.navigation.items.plugins').querySelector('.lucide-plug')).not.toBeNull();
     expect(screen.queryByRole('checkbox', { name: 'sidebar.navigation.items.bots' })).toBeNull();
-    expect(rowOf('sidebar.navigation.items.search').querySelector('.lucide-search')).not.toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'sidebar.navigation.items.search' })).toBeNull();
     expect(rowOf('站点').querySelector('.lucide-globe')).not.toBeNull();
   });
   it('keeps a separate layout for each account', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['search', 'automations', 'plugins'],
-      visible: ['search'],
+      order: ['plugins', 'automations'],
+      visible: ['plugins'],
     });
     expect(getSidebarNavigationPrefs('owner-2')).toEqual({
       order: [...defaults().order],
@@ -375,25 +372,24 @@ describe('sidebar navigation customization', () => {
     });
     expect(localStorage.getItem('sidebar-navigation:v2.owner.owner-2')).toBeNull();
     navigationTesting.resetPrefsCache();
-    expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['search']);
+    expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['plugins']);
     setSidebarNavigationPrefs(null, { order: [...defaults().order], visible: [] });
     expect(getSidebarNavigationPrefs(null).visible).toEqual([...defaults().visible]);
   });
   it('keeps a switched-off plugin at its place when other entries are reordered', () => {
     mainViewsMock.routeCapable = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'app:xd-sites', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'app:xd-sites', 'plugins'],
+      visible: ['automations', 'plugins'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     expect(order()).not.toContain('站点');
-    act(() => sortableMock.props!.onReorder(['plugins', 'automations', 'search']));
+    act(() => sortableMock.props!.onReorder(['plugins', 'automations']));
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
       'plugins',
       'automations',
       'app:xd-sites',
-      'search',
     ]);
   });
 
@@ -401,45 +397,43 @@ describe('sidebar navigation customization', () => {
     mainViewsMock.routeCapable = [SITES];
     mainViewsMock.sidebarVisible = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['app:xd-sites', 'automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['app:xd-sites', 'automations', 'plugins'],
+      visible: ['automations', 'plugins'],
     });
     const view = render(<SidebarNavigationCustomize onDone={() => {}} />);
     mainViewsMock.sidebarVisible = [];
     view.rerender(<SidebarNavigationCustomize onDone={() => {}} />);
-    fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.plugins' }));
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
       'app:xd-sites',
       'automations',
       'plugins',
-      'search',
     ]);
   });
 
   it('keeps a reorder made after choosing reset', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['search', 'plugins', 'automations'],
-      visible: ['search'],
+      order: ['plugins', 'automations'],
+      visible: ['plugins'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
-    act(() => sortableMock.props!.onReorder(['plugins', 'automations', 'search']));
+    act(() => sortableMock.props!.onReorder(['plugins', 'automations']));
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
       'plugins',
       'automations',
-      'search',
     ]);
   });
 
   it('places entries missing from an edited order after their previous neighbour', () => {
     expect(
       mergeAbsentOrderEntries(
-        ['plugins', 'automations', 'search'],
-        ['app:first', 'automations', 'app:mid', 'plugins', 'search', 'app:last'],
+        ['plugins', 'automations'],
+        ['app:first', 'automations', 'app:mid', 'plugins', 'app:last'],
       ),
-    ).toEqual(['app:first', 'plugins', 'automations', 'app:mid', 'search', 'app:last']);
+    ).toEqual(['app:first', 'plugins', 'app:last', 'automations', 'app:mid']);
   });
 
   it('records nothing until the installed roster is known', () => {
@@ -572,10 +566,10 @@ it('preserves pending plugin toggles that leave sidebarVisible and avoids writin
   mainViewsMock.routeCapable = [hiddenOrg];
   mainViewsMock.sidebarVisible = [];
   view = render(<SidebarNavigationCustomize onDone={() => {}} />);
-  fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.plugins' }));
   fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
   expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
-    visibility: { search: false, 'app:_ns__acme__helper': false },
+    visibility: { plugins: false, 'app:_ns__acme__helper': false },
   });
   view.unmount();
 
@@ -604,10 +598,10 @@ it('preserves pending plugin toggles that leave sidebarVisible and avoids writin
   mainViewsMock.routeCapable = [];
   mainViewsMock.sidebarVisible = [];
   view = render(<SidebarNavigationCustomize onDone={() => {}} />);
-  fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.plugins' }));
   fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
   expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
-    visibility: { search: false, 'app:_ns__acme__helper': false },
+    visibility: { plugins: false, 'app:_ns__acme__helper': false },
   });
   view.unmount();
 

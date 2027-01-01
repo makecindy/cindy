@@ -1,7 +1,7 @@
 import { isSearchableSession } from '@cindy/maker-shared/session-identity';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { matchesPluginSessionSource, parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { PLUGIN_SESSION_SOURCE_SQL } from './sessionQueries.js';
+import { PLUGIN_SESSION_SOURCE_SQL, selectSessionImportSources } from './sessionQueries.js';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import {
   conversationSearchStatusScope,
@@ -835,13 +835,14 @@ async function attachResultMetadata<T extends { session: ConversationSearchSessi
 ): Promise<T[]> {
   if (results.length === 0) return results;
   const sessionIds = results.map((item) => item.session.id);
-  const [countMap, tagRows] = await Promise.all([
+  const [countMap, tagRows, importSources] = await Promise.all([
     fetchMessageCounts(readClient().drizzle, sessionIds),
     (async () => readClient().drizzle
       .select({ sessionId: sessionTaskTags.sessionId, tag: taskTags })
       .from(sessionTaskTags)
       .innerJoin(taskTags, eq(taskTags.id, sessionTaskTags.tagId))
       .where(inArray(sessionTaskTags.sessionId, sessionIds)).all())(),
+    selectSessionImportSources(readClient().drizzle, sessionIds),
   ]);
   const tagsBySession = new Map<string, unknown[]>();
   for (const { sessionId, tag } of tagRows) {
@@ -849,14 +850,18 @@ async function attachResultMetadata<T extends { session: ConversationSearchSessi
     tags.push(tag);
     tagsBySession.set(sessionId, tags);
   }
-  return results.map((item) => ({
-    ...item,
-    session: {
-      ...item.session,
-      _count: { messages: countMap.get(item.session.id) ?? 0 },
-      tags: normalizeTaskTags(tagsBySession.get(item.session.id)),
-    },
-  }));
+  return results.map((item) => {
+    const importSource = importSources.get(item.session.id);
+    return {
+      ...item,
+      session: {
+        ...item.session,
+        ...(importSource ? { importSource } : {}),
+        _count: { messages: countMap.get(item.session.id) ?? 0 },
+        tags: normalizeTaskTags(tagsBySession.get(item.session.id)),
+      },
+    };
+  });
 }
 
 function activityMs(session: ConversationSearchSessionSummary): number {

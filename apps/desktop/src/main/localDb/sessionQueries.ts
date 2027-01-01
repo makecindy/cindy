@@ -7,7 +7,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from
 import type { DbClient } from './client/DbClient';
 import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
 import { DrizzleScheduleStorage } from '../scheduler-host/storage';
-import { imBindings, sessions } from './schema';
+import { imBindings, sessionImports, sessions } from './schema';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
 import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
@@ -79,6 +79,7 @@ export interface SessionListRow {
   latestMessageRole: string | null;
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
+  importSource?: string | null;
   imChannel?: string | null;
   tagsJson?: string;
   companionJson?: string | null;
@@ -124,6 +125,7 @@ export function flattenSessionReadRow(row: SessionListRow): SessionRowWithCount 
   return { ...row.session, ...(row.archivedSchedule !== undefined ? { archivedSchedule: row.archivedSchedule } : {}), pluginSessionJson: row.pluginSessionJson,
     preparedPreview: row.preparedPreview,
     ...(row.imChannel ? { imChannel: row.imChannel } : {}),
+    ...(row.importSource ? { importSource: row.importSource } : {}),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     companion: parseHistoryCompanion(row.companionJson),
     tags: normalizeTaskTags(JSON.parse(row.tagsJson ?? '[]')), messageCount: row.messageCount,
@@ -193,7 +195,10 @@ export function projectSessionDetail(
 }
 
 export async function selectSessionsByIds(
-  db: DbClient['drizzle'], ids: readonly string[], includePluginSession = false,
+  db: DbClient['drizzle'],
+  ids: readonly string[],
+  includePluginSession = false,
+  includeImportSource = false,
 ): Promise<SessionRowWithCount[]> {
   const unique = [...new Set(ids)];
   const result = new Map<string, SessionRowWithCount>();
@@ -203,22 +208,71 @@ export async function selectSessionsByIds(
       .where(inArray(sessions.id, unique.slice(offset, offset + 256)));
     for (const row of rows) result.set(row.session.id, flattenSessionReadRow(hideSilentGroupPreview(row, isSilent)));
   }
+  if (includeImportSource && result.size > 0) {
+    const importSources = await selectSessionImportSources(db, [...result.keys()]);
+    for (const [id, source] of importSources) {
+      const existing = result.get(id);
+      if (existing) existing.importSource = source;
+    }
+  }
   return unique.flatMap((id) => { const row = result.get(id); return row ? [row] : []; });
 }
 
 export async function selectSessionWithCount(
-  db: DbClient['drizzle'], id: string, includePluginSession = false,
+  db: DbClient['drizzle'],
+  id: string,
+  includePluginSession = false,
+  includeImportSource = false,
 ): Promise<SessionRowWithCount | undefined> {
-  return (await selectSessionsByIds(db, [id], includePluginSession))[0];
+  return (await selectSessionsByIds(db, [id], includePluginSession, includeImportSource))[0];
 }
 
 export async function selectOrdinarySessionWithCount(
-  db: DbClient['drizzle'], id: string, includePluginSession = false,
+  db: DbClient['drizzle'],
+  id: string,
+  includePluginSession = false,
+  includeImportSource = false,
 ): Promise<SessionRowWithCount | undefined> {
   const [row] = await db.select(sessionReadSelection(includePluginSession)).from(sessions)
     .where(and(eq(sessions.id, id), ne(sessions.status, 'deleted'), ordinaryTaskListFilter()))
     .limit(1);
-  return row && flattenSessionReadRow(hideSilentGroupPreview(row, createSilentGroupRunLookup()));
+  if (!row) return undefined;
+  const importSource = includeImportSource
+    ? (await selectSessionImportSources(db, [row.session.id])).get(row.session.id)
+    : undefined;
+  const nextRow = importSource ? { ...row, importSource } : row;
+  return flattenSessionReadRow(hideSilentGroupPreview(nextRow, createSilentGroupRunLookup()));
+}
+
+export async function selectSessionImportSources(
+  db: DbClient['drizzle'],
+  sessionIds: readonly string[],
+): Promise<Map<string, string>> {
+  const unique = [...new Set(sessionIds)];
+  const sources = new Map<string, string>();
+  if (unique.length === 0) return sources;
+  try {
+    for (let offset = 0; offset < unique.length; offset += 256) {
+      const rows = await db
+        .select({ sessionId: sessionImports.sessionId, source: sessionImports.source })
+        .from(sessionImports)
+        .where(
+          and(
+            inArray(sessionImports.sessionId, unique.slice(offset, offset + 256)),
+            ne(sessionImports.source, 'shared'),
+          ),
+        );
+      for (const row of rows) {
+        const trimmed = row.source?.trim();
+        if (row.sessionId && trimmed) sources.set(row.sessionId, trimmed);
+      }
+    }
+    return sources;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes('no such table: session_imports')) return sources;
+    throw err;
+  }
 }
 
 export async function selectImAttachedSessionIds(
@@ -261,6 +315,7 @@ export async function selectOrdinarySessionListRows(
     includePinned?: boolean;
     separatePinned?: boolean;
     includePluginSession?: boolean;
+    includeImportSource?: boolean;
     before?: { updatedAt: number; id: string };
     ids?: readonly string[];
   },
@@ -273,9 +328,25 @@ export async function selectOrdinarySessionListRows(
   );
   const isSilent = createSilentGroupRunLookup();
   const windowFilter = query.separatePinned ? and(where, isNull(sessions.pinnedAt)) : where;
-  const rows = await selectSessionListRows(db, windowFilter, query.cap, query.before, query.includePluginSession, isSilent);
+  const rows = await selectSessionListRows(
+    db,
+    windowFilter,
+    query.cap,
+    query.before,
+    query.includePluginSession,
+    isSilent,
+    query.includeImportSource,
+  );
   if (query.includePinned) {
-    const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession, isSilent);
+    const pinnedRows = await selectSessionListRows(
+      db,
+      and(where, isNotNull(sessions.pinnedAt)),
+      null,
+      undefined,
+      query.includePluginSession,
+      isSilent,
+      query.includeImportSource,
+    );
     const seen = new Set(rows.map(row => row.session.id));
     for (const row of pinnedRows) {
       if (seen.has(row.session.id)) continue;
@@ -301,6 +372,7 @@ export async function selectSessionListRows(
   before?: { updatedAt: number; id: string },
   includePluginSession = false,
   isSilent = createSilentGroupRunLookup(),
+  includeImportSource = false,
 ): Promise<SessionListRow[]> {
   if (before) where = and(where, sql`(${sessions.updatedAt} < ${before.updatedAt}
     OR (${sessions.updatedAt} = ${before.updatedAt} AND ${sessions.id} < ${before.id}))`);
@@ -324,7 +396,13 @@ export async function selectSessionListRows(
     .from(sessions)
     .innerJoin(picked, eq(picked.id, sessions.id))
     .orderBy(desc(sessions.updatedAt), desc(sessions.id));
-  return rows.map(row => hideSilentGroupPreview(row, isSilent));
+  if (rows.length === 0) return [];
+  if (!includeImportSource) return rows.map((row) => hideSilentGroupPreview(row, isSilent));
+  const importSources = await selectSessionImportSources(db, rows.map((row) => row.session.id));
+  return rows.map((row) => {
+    const importSource = importSources.get(row.session.id);
+    return hideSilentGroupPreview(importSource ? { ...row, importSource } : row, isSilent);
+  });
 }
 
 export function userSendTimestamp(atMs?: number): number {
