@@ -4,7 +4,16 @@ import path from 'node:path';
 import type { LockedPublication } from '../maker-host/override-settings-file.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
+import { createLogger } from '../logger.js';
 import { atomicWriteFileSync, renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+
+const log = createLogger('setup-migration');
+const SKILL_ABSENCE_ERROR_CODES = ['EACCES', 'EBUSY', 'EIO', 'ENOENT', 'ENOTDIR', 'EPERM', 'SKILL_BUSY'] as const;
+
+function absenceCheckErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && (SKILL_ABSENCE_ERROR_CODES as readonly string[]).includes(code) ? code : 'UNKNOWN';
+}
 
 export type SetupCheck = (finish?: () => void, phase?: 'item') => Promise<void>;
 export type SetupWriter = {
@@ -12,6 +21,7 @@ export type SetupWriter = {
   check(): Promise<void>;
   publishLocked: LockedPublication;
   recordWritten(names: readonly string[]): void;
+  confirmDownloadFailure?(absent: () => Promise<boolean>): void;
 };
 export type SetupRecordedWrites = { settled: boolean; has(name: string): boolean };
 export type SetupReadBack = (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean | 'resume'>;
@@ -286,6 +296,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
         unchanged();
         let active = true;
         let published = false;
+        let absentAfterDownload: (() => Promise<boolean>) | undefined;
         const assertCurrent = () => {
           if (!active || !open || invalid || finished) stale();
           guard();
@@ -306,6 +317,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
           const value = await task({
             assertCurrent,
             check: recheck,
+            confirmDownloadFailure(absent) { absentAfterDownload = absent; },
             recordWritten(names) {
               assertCurrent();
               if (names.length > maxWritten) stale();
@@ -330,6 +342,24 @@ export async function captureSetupExecution(root: () => string, current: () => v
           await settle('returned');
           return value;
         } catch (error) {
+          if (absentAfterDownload && !published && entries.length === 1 && !entries[0].written) {
+            await recheck();
+            const absent = await absentAfterDownload().catch((error: unknown) => {
+              log.warn('setup skill absence check failed', {
+                operation: 'confirmSkillAbsent',
+                stage: 'findSkill',
+                code: absenceCheckErrorCode(error),
+              });
+              return false;
+            });
+            await recheck();
+            if (absent && !published && !entries[0].written) {
+              active = false;
+              run.effects = run.effects.filter(entry => entry !== entries[0]);
+              publish();
+              throw error;
+            }
+          }
           await settle('unknown');
           throw error;
         }

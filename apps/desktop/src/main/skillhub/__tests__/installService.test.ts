@@ -1674,6 +1674,53 @@ describe('skillhub/installService', () => {
     });
   });
 
+  it('downloads into a fresh directory after a partial archive survives cleanup', async () => {
+    const name = 'retry-partial';
+    const zip = await makeZip({ 'SKILL.md': 'complete second download' });
+    await setupInstallDownload(name, zip);
+    const { install } = await import('../installService');
+    const { skillhubApiFetch } = await import('../hubApi');
+    const { download } = await import('../../downloader/index.js');
+    const { registryService } = await import('../registry');
+    vi.mocked(registryService.addInstall).mockResolvedValue(undefined);
+    const installPath = path.join(TEST_ROOT, 'global', name);
+    const archives: string[] = [];
+    const remove = fs.promises.rm;
+    const cleanup = vi.spyOn(fs.promises, 'rm').mockImplementation(async (dir, options) => {
+      if (archives[0] && dir === path.dirname(archives[0])) throw new Error('busy');
+      return remove(dir, options);
+    });
+    const attempt = () => install({
+      userDataDir: () => TEST_ROOT,
+      getCurrentDataOwnerId: () => 'user-1',
+      getCurrentUserId: () => 'user-1',
+      canUseSkillHubCloud: () => true,
+      clearIgnoredAutoSyncSkill: async () => {},
+      fetch: skillhubApiFetch,
+      download: async options => {
+        archives.push(options.targetPath);
+        if (archives.length === 1) {
+          fs.writeFileSync(options.targetPath, 'partial');
+          throw new Error('interrupted');
+        }
+        expect(options.resume).toBe(false);
+        expect(fs.existsSync(options.targetPath)).toBe(false);
+        return download(options);
+      },
+    }, { name, installPath, version: '1.0.0' }, () => {});
+    try {
+      expect(await attempt()).toMatchObject({ success: false, errorCode: 'DOWNLOAD_FAILED' });
+      expect(await attempt()).toMatchObject({ success: true });
+      expect(archives).toHaveLength(2);
+      expect(path.dirname(archives[0]!)).not.toBe(path.dirname(archives[1]!));
+      expect(fs.readFileSync(archives[0]!, 'utf8')).toBe('partial');
+      expect(fs.readFileSync(path.join(installPath, 'SKILL.md'), 'utf8')).toBe('complete second download');
+    } finally {
+      cleanup.mockRestore();
+      if (archives[0]) await remove(path.dirname(archives[0]), { recursive: true, force: true });
+    }
+  });
+
   it('retries a busy download server and reports the retry as download progress', async () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'retried content' });
     await setupInstallDownload('retry-skill', zipBuf);
