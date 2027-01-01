@@ -1,3 +1,5 @@
+import { structuredPatch } from 'diff';
+
 export const EDIT_DIFF_MAX_CHARS = 3_000;
 export const EDIT_CLOSEST_MAX_LINES = 12;
 export const EDIT_CLOSEST_MAX_CHARS = 1_500;
@@ -12,55 +14,6 @@ function splitLines(text: string): string[] {
   const lines = text.split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
   return lines;
-}
-
-function computeChangedLines(
-  before: string[],
-  after: string[],
-): { removed: boolean[]; added: boolean[] } | null {
-  const removed = new Array<boolean>(before.length).fill(false);
-  const added = new Array<boolean>(after.length).fill(false);
-  if (before.length === 0 || after.length === 0) {
-    removed.fill(true);
-    added.fill(true);
-    return { removed, added };
-  }
-  const max = Math.min(before.length + after.length, DIFF_MAX_EDITS);
-  const mid = max + 1;
-  const v = new Int32Array(2 * max + 3);
-  const trace: Int32Array[] = [];
-  let rounds = -1;
-  for (let d = 0; d <= max && rounds < 0; d += 1) {
-    trace.push(v.slice(mid - d - 1, mid + d + 2));
-    for (let k = -d; k <= d; k += 2) {
-      let x = k === -d || (k !== d && v[mid + k - 1] < v[mid + k + 1])
-        ? v[mid + k + 1]
-        : v[mid + k - 1] + 1;
-      let y = x - k;
-      while (x < before.length && y < after.length && before[x] === after[y]) {
-        x += 1;
-        y += 1;
-      }
-      v[mid + k] = x;
-      if (x >= before.length && y >= after.length) {
-        rounds = d;
-        break;
-      }
-    }
-  }
-  if (rounds < 0) return null;
-  let x = before.length;
-  let y = after.length;
-  for (let d = rounds; d > 0; d -= 1) {
-    const at = (k: number): number => trace[d][k + d + 1];
-    const k = x - y;
-    const down = k === -d || (k !== d && at(k - 1) < at(k + 1));
-    x = down ? at(k + 1) : at(k - 1);
-    y = x - (down ? k + 1 : k - 1);
-    if (down) added[y] = true;
-    else removed[x] = true;
-  }
-  return { removed, added };
 }
 
 function clampPrefix(text: string, max: number): string {
@@ -116,57 +69,45 @@ export function formatEditDiff(
     return '';
   }
 
-  const changed = computeChangedLines(a.slice(head, aEnd), b.slice(head, bEnd));
-  if (!changed) {
+  const midBefore = a.slice(head, aEnd).map((line) => `${line}\n`).join('');
+  const midAfter = b.slice(head, bEnd).map((line) => `${line}\n`).join('');
+  const patch = structuredPatch('', '', midBefore, midAfter, '', '', {
+    context: DIFF_CONTEXT_LINES,
+    maxEditLength: DIFF_MAX_EDITS,
+  });
+  if (!patch) {
     const endLine = Math.max(head + 1, bEnd);
     return `[Diff too large to display; changed lines ${head + 1}-${endLine}. Read the file to inspect.]`;
   }
 
-  type DiffRow = { op: ' ' | '-' | '+'; line: number; text: string };
-  const rows: DiffRow[] = [];
-  for (let i = Math.max(0, head - DIFF_CONTEXT_LINES); i < head; i += 1) {
-    rows.push({ op: ' ', line: i + 1, text: b[i] });
-  }
-  let i = head;
-  let j = head;
-  while (i < aEnd || j < bEnd) {
-    const oldStart = i;
-    const newStart = j;
-    while (i < aEnd && changed.removed[i - head]) i += 1;
-    while (j < bEnd && changed.added[j - head]) j += 1;
-    for (let n = oldStart; n < i; n += 1) rows.push({ op: '-', line: n + 1, text: a[n] });
-    for (let n = newStart; n < j; n += 1) rows.push({ op: '+', line: n + 1, text: b[n] });
-    if (i < aEnd && j < bEnd) {
-      rows.push({ op: ' ', line: j + 1, text: b[j] });
-      i += 1;
-      j += 1;
-    }
-  }
-  for (let n = bEnd; n < Math.min(b.length, bEnd + DIFF_CONTEXT_LINES); n += 1) {
-    rows.push({ op: ' ', line: n + 1, text: b[n] });
-  }
-
-  const near = new Array<boolean>(rows.length).fill(false);
-  for (let idx = 0, lastChange = -Infinity; idx < rows.length; idx += 1) {
-    if (rows[idx].op !== ' ') lastChange = idx;
-    if (idx - lastChange <= DIFF_CONTEXT_LINES) near[idx] = true;
-  }
-  for (let idx = rows.length - 1, nextChange = Infinity; idx >= 0; idx -= 1) {
-    if (rows[idx].op !== ' ') nextChange = idx;
-    if (nextChange - idx <= DIFF_CONTEXT_LINES) near[idx] = true;
-  }
-
   const formatted: string[] = [];
-  let skipping = false;
-  for (let idx = 0; idx < rows.length; idx += 1) {
-    if (!near[idx]) {
-      skipping = true;
-      continue;
+  for (let idx = Math.max(0, head - DIFF_CONTEXT_LINES); idx < head; idx += 1) {
+    formatted.push(` ${idx + 1}: ${b[idx]}`);
+  }
+  for (let hunkIndex = 0; hunkIndex < patch.hunks.length; hunkIndex += 1) {
+    if (hunkIndex > 0) formatted.push('...');
+    const hunk = patch.hunks[hunkIndex];
+    let oldLine = head + hunk.oldStart;
+    let newLine = head + hunk.newStart;
+    for (const entry of hunk.lines) {
+      if (entry.startsWith('\\')) continue;
+      const op = entry[0];
+      const text = entry.slice(1);
+      if (op === '-') {
+        formatted.push(`-${oldLine}: ${text}`);
+        oldLine += 1;
+      } else if (op === '+') {
+        formatted.push(`+${newLine}: ${text}`);
+        newLine += 1;
+      } else {
+        formatted.push(` ${newLine}: ${text}`);
+        oldLine += 1;
+        newLine += 1;
+      }
     }
-    if (skipping && formatted.length > 0) formatted.push('...');
-    skipping = false;
-    const row = rows[idx];
-    formatted.push(`${row.op}${row.line}: ${row.text}`);
+  }
+  for (let idx = bEnd; idx < Math.min(b.length, bEnd + DIFF_CONTEXT_LINES); idx += 1) {
+    formatted.push(` ${idx + 1}: ${b[idx]}`);
   }
   return capLines(formatted, maxChars, '[... diff truncated; read the file to see the rest]');
 }

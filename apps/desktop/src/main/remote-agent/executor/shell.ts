@@ -1134,7 +1134,7 @@ export class ShellSession {
 
   private async persistFullForegroundOutput(content: string): Promise<string | undefined> {
     if (this.closed) return undefined;
-    const outputPath = path.join(this.tempDir, `output-${randomUUID().slice(0, 8)}.log`);
+    const outputPath = path.join(this.tempDir, `output-${randomUUID()}.log`);
     let handle: fsp.FileHandle;
     let stage: 'mkdir' | 'open' | 'write' | 'close' = 'mkdir';
     try {
