@@ -95,6 +95,29 @@ describe('Copilot Auto', () => {
     expect(res.end.mock.calls[0]?.[0]).not.toContain(testToken);
   });
 
+  it('retains the inference overflow marker without exposing the upstream message', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(models))
+      .mockResolvedValueOnce(Response.json(pick()))
+      .mockResolvedValueOnce(Response.json({
+        error: { code: 'context_length_exceeded', message: 'private upstream details' },
+      }, { status: 400 }));
+    const res = await runDecision(fetchImpl);
+    expect(res.end.mock.calls[0]?.[0]).toContain('reason=context_length_exceeded');
+    expect(res.end.mock.calls[0]?.[0]).not.toContain('private upstream details');
+  });
+
+  it.each([401, 403, 429, 500])('preserves only known setup statuses (%i)', async status => {
+    for (const stage of ['models', 'routing']) {
+      const fetchImpl = vi.fn<typeof fetch>();
+      if (stage === 'routing') fetchImpl.mockResolvedValueOnce(Response.json(models));
+      fetchImpl.mockResolvedValueOnce(new Response('private upstream details', { status }));
+      const res = await runDecision(fetchImpl);
+      expect(res.writeHead.mock.calls[0]?.[0]).toBe(status === 500 ? 502 : status);
+      expect(res.end.mock.calls[0]?.[0]).not.toContain('private upstream details');
+    }
+  });
+
   it('refuses an untrusted destination before issuing any request', async () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const res = await runDecision(fetchImpl, { host: 'https://api.business.githubcopilot.com.example.org' });

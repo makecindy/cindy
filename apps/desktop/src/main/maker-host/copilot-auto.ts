@@ -8,6 +8,21 @@ import { createMakerLogger } from './logger-adapter.js';
 const SESSION_TOKEN = 'copilot-session-token';
 const log = createMakerLogger('copilot-auto');
 
+async function sanitizedInferenceError(response: Response): Promise<Response> {
+  if (response.status === 400) {
+    try {
+      const payload = asRecord(JSON.parse(await readBoundedResponseText(response)));
+      const error = asRecord(payload?.error);
+      if (error?.code === 'context_length_exceeded' || error?.type === 'context_length_exceeded') {
+        return Response.json({ error: { code: 'context_length_exceeded' } }, { status: 400 });
+      }
+    } catch { }
+  } else {
+    await response.body?.cancel();
+  }
+  return new Response(null, { status: response.status });
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
@@ -100,8 +115,7 @@ export function copilotAutoDecision(
             const response = await fetchImpl(input, { ...init, headers: inferenceHeaders, redirect: 'error' }, admit);
             if (response.ok) return response;
             log.warn('Copilot Auto inference rejected', { status: response.status });
-            await response.body?.cancel();
-            return new Response(null, { status: response.status });
+            return sanitizedInferenceError(response);
           },
         });
         await handlePiProviderRequest(fetch, { ...request, model: id }, res);
@@ -109,7 +123,8 @@ export function copilotAutoDecision(
         if (res.destroyed) return;
         log.warn('Copilot Auto request failed', { stage, status });
         if (!res.headersSent) {
-          res.writeHead(502, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+          const upstreamStatus = status === 401 || status === 403 || status === 429 ? status : 502;
+          res.writeHead(upstreamStatus, { 'content-type': 'application/json', 'cache-control': 'no-store' });
           res.end(JSON.stringify({ error: { code: 'copilot_auto_unavailable', message: 'GitHub Copilot Auto could not select or run a model.' } }));
         } else res.end();
       } finally {
