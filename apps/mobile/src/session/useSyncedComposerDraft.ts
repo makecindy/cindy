@@ -471,7 +471,7 @@ export function useSyncedComposerDraft(
     };
   }
   const currentRemoteSyncToken = remoteSyncTokenRef.current.token;
-  const prevScopeRef = useRef<{ deviceId: string | null; sessionKey: string | null }>({ deviceId, sessionKey });
+  const prevScopeRef = useRef<{ deviceId: string | null | undefined; sessionKey: string | null | undefined }>({ deviceId, sessionKey });
   if (prevScopeRef.current.deviceId !== deviceId || prevScopeRef.current.sessionKey !== sessionKey) {
     const previousDeviceId = prevScopeRef.current.deviceId;
     const previousSessionKey = prevScopeRef.current.sessionKey;
