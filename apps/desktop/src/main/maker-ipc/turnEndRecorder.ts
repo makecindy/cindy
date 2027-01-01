@@ -129,7 +129,7 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
       if (!turnKey) return;
       const recorded = recordedTurns.get(sessionId);
       const note = pending?.turnKey === turnKey ? pending.notes[0] : undefined;
-      const provisional = event?.closed !== true && !note && (typeof event?.type !== 'string' || event.type === 'status');
+      const provisional = event?.closed !== true && (event?.type === 'status' || (typeof event?.type !== 'string' && !note));
       const replacesProvisional = recorded?.turnKey === turnKey && recorded.provisional && !provisional;
       if (recorded?.turnKey === turnKey && !replacesProvisional) return;
       recordedTurns.set(sessionId, { turnKey, provisional });
