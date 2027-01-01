@@ -94,12 +94,13 @@ export function taskArrival(input: Partial<Queue>, current: () => void, name: ()
       }
       if (state === 'unknown') return saved;
       if (state === 'pending') {
-        await queue.resumeRestoredQueueForStartup(id, {
+        const outcome = await queue.resumeRestoredQueueForStartup(id, {
           onlyClientId: clientId,
           assertAuthorized: authorizeArrival,
           validateSession,
         });
         authorize();
+        if (outcome === 'blocked') return saved;
       }
       if (state !== 'removed' && !movedTaskRejection(id) && movedGoalToResume(move.bindings, move.restored, record.sourceSessionId)) {
         const owners = bindings?.();

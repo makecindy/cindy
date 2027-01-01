@@ -559,6 +559,47 @@ test('Host receiver refuses to resume a restored arrival queue if revoked while 
   assert.equal(sent.length, 1);
 });
 
+test('Host receiver keeps restored arrival pending without marking continued when the session is archived before startup resume', async t => {
+  const sent: string[] = [];
+  let restart!: () => Promise<void>;
+  let live!: ReturnType<typeof createArrivalQueue>;
+  const f = await incomingCopy(t, { queue: (raw, lease) => {
+    const start = () => createArrivalQueue(raw, sent, { profile: lease.profile, current: () => lease });
+    live = start();
+    restart = async () => { await live.dispose(); live = start(); };
+    t.after(() => live.dispose());
+    return new Proxy({}, { get: (_, key) => {
+      const value = Reflect.get(live, key);
+      return typeof value === 'function' ? value.bind(live) : value;
+    } });
+  } });
+  const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move: { autoContinue: true } })));
+  assert.equal((await f.invoke({ ...f.receive, files: { ...f.files, manifest } })).stage, 'active');
+  const record = f.journal.readIncoming(f.request.id)!;
+  const busy = await live.maker.createSession({ id: f.request.id, agentKind: 'acp', workingDir: record.workingDir });
+  busy.running = true;
+  const enqueue = live.enqueue;
+  live.enqueue = (async (...args: Parameters<typeof enqueue>) => {
+    await enqueue(...args);
+    throw new Error('synthetic crash after queueing');
+  }) as typeof enqueue;
+  await assert.rejects(f.invoke(f.status), /synthetic crash/);
+  await restart();
+
+  f.raw.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(f.request.id);
+  const blocked = await f.invoke(f.status);
+  assert.equal(blocked.handoff?.continuation, 'pending');
+  assert.equal(sent.length, 0);
+  assert.equal(f.journal.readIncoming(f.request.id)!.move?.continued, undefined);
+
+  f.raw.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run(f.request.id);
+  const settled = await target(f).invoke(f.status);
+  assert.equal(settled.handoff?.continuation, 'accepted');
+  await until(() => sent.length > 0, 'resumed arrival after unarchiving');
+  assert.equal(sent.length, 1);
+  assert.equal(f.journal.readIncoming(f.request.id)!.move?.continued, true);
+});
+
 for (const [event, recoveries] of [
   ['hold', ['retry', 'cancel']], ['disconnect', ['retry', 'cancel']], ['rejected', ['retry', 'cancel']],
   ['account', ['none']], ['device', ['none']], ['database', ['none']],

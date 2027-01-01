@@ -3368,7 +3368,7 @@ export function createInputQueue(deps) {
             refuseWhileHeld();
             assertTaskAcceptsInput(id);
             if (ownerStopping || closing || profileHold !== null || state.closed || state.admission !== admission) {
-              return false;
+              return 'blocked';
             }
             if (validateSession) {
               const stored = await deps.readSession(id, { allowInactive: true });
@@ -3377,18 +3377,18 @@ export function createInputQueue(deps) {
               refuseWhileHeld();
               assertTaskAcceptsInput(id);
               if (ownerStopping || closing || profileHold !== null || state.closed || state.admission !== admission) {
-                return false;
+                return 'blocked';
               }
-              if (!stored || !validateSession(stored)) return false;
+              if (!stored || !validateSession(stored)) return 'blocked';
             }
             const projection = api.projection(id);
             if (
               options.onlyClientId &&
               !(projection.pendingQueue.length === 1 && projection.pendingQueue[0].clientId === options.onlyClientId)
             ) {
-              return false;
+              return 'noop';
             }
-            return coordinator.resumeRestoredQueueForStartup(id);
+            return coordinator.resumeRestoredQueueForStartup(id) ? 'resumed' : 'noop';
           };
           if (!validateSession) return runResume();
           const signal = inputRouteSignal(id);
@@ -3402,7 +3402,7 @@ export function createInputQueue(deps) {
             if (!acquired && signal.aborted) {
               assertCurrent();
               check?.();
-              return false;
+              return 'blocked';
             }
             throw error;
           }
