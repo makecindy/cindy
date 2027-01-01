@@ -941,6 +941,10 @@ describe('VoiceKeyboardRunner', () => {
       sentAtMs: 1_000_000,
     });
 
+    await runner.handleLeaseExpired();
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(captureEvents).toEqual([true]);
+
     setArmedUntil(0);
     await runner.handleLeaseExpired();
 

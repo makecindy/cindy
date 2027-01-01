@@ -160,6 +160,9 @@ export class VoiceKeyboardRunner {
   }
 
   async handleLeaseExpired(): Promise<void> {
+    if (this.deps.native.getArmedUntilMs() > this.now()) {
+      return;
+    }
     if (
       this.lifecycle.kind === 'starting'
       || this.lifecycle.kind === 'listening'

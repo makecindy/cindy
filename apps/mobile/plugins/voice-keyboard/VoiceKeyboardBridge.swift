@@ -417,10 +417,13 @@ final class VoiceKeyboardBridge: ObservableObject {
           }
           UINotificationFeedbackGenerator().notificationOccurred(.error)
         case .idle:
-          if isProcessing {
+          if isRecording || isProcessing {
             pendingTranslationCharCount = nil
             activeCommandId = nil
+            isRecording = false
             isProcessing = false
+            tapMode = false
+            stopElapsedTimer()
             onExpansionChanged?(false)
           }
         case .listening, .refining, .translating:
