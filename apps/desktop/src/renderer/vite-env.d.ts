@@ -7310,6 +7310,7 @@ interface ElectronAPI {
       input: import('../shared/providerUseView').ProviderUseSetCellInput,
     ) => Promise<import('../shared/providerUseView').ProviderUseSetCellResult>;
     setProviderSyncEnabled: (enabled: boolean) => Promise<import('../shared/providerUseView').ProviderUseView>;
+    actOnProviderKeySync: (action: import('../shared/providerKeySyncView').ProviderKeySyncAction) => Promise<import('../shared/providerUseView').ProviderUseView>;
     onProviderUseChanged: (cb: () => void) => () => void;
     /** Persist the visible provider order only if the active owner still matches. */
     setProviderOrder: (

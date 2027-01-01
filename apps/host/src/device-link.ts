@@ -42,6 +42,7 @@ import {
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, isSharedTaskPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   PLUGIN_SYNC_CHANNEL,
+  PROVIDER_KEYS_CHANNEL,
   REMOTE_PLUGIN_CALL_INVOKE_CHANNEL, REMOTE_PLUGIN_CATALOG_CHANNEL, REMOTE_PLUGIN_RECEIPT_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
@@ -90,7 +91,7 @@ import {
 import type { TaskTagRequest } from '@cindy/maker-shared';
 import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { MAKER_MEMORY_REMOTE_ACTION } from '@cindy/maker-shared/maker-memory-remote';
-import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
+import { createInboundDispatch, type CloudPrivateInvokeHandler, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { registerDeviceFileBrowser } from './assembly/device-file-browser.js';
 import { registerDeviceGitReview } from './assembly/device-git-review.js';
@@ -406,6 +407,7 @@ export interface HostDeviceLinkPorts {
   receivedShareHost?(shareId: string): string | null;
   getOrca?(): HostOrca | null;
   providerListingAllowed?(requesterDeviceId: string, providerId: string): boolean;
+  providerKeys?(): { channel: CloudPrivateInvokeHandler; peerOnline(): void } | null;
   remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
   inputDelivery?(id: string, clientIds?: string[], supportsUnsentInputs?: boolean): Promise<InputDeliveryProjection | undefined>;
   hasKnownInput?(id: string, clientId: string): Promise<boolean>;
@@ -2597,6 +2599,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       },
     }),
   );
+  dispatch.setCloudPrivateInvokeHandler({
+    channel: PROVIDER_KEYS_CHANNEL,
+    async handle(controller, raw) {
+      assertCurrent();
+      deps.maintenance?.assertAccepting();
+      const keys = deps.providerKeys?.();
+      if (!keys) throw new Error('[KEY_SYNC_UNAVAILABLE]');
+      return keys.channel.handle(controller, raw);
+    },
+  });
   const emitScoped = (channel: string, payload: unknown) => {
     if (!current()) return;
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
@@ -3339,6 +3351,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return () => { sameAccountPeerOnlineListeners.delete(entry); };
     },
   });
+  sameAccountPresence.onPeerOnline(() => deps.providerKeys?.()?.peerOnline());
   const handlePeerPresence = (value: PresenceSnapshot): void => {
     if (!isScopedPeer(value.deviceId)) {
       hostWolService.handlePeerPresenceChange(value);

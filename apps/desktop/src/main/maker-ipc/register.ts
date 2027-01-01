@@ -586,6 +586,7 @@ import { registerPeerInboxIpc } from '../peer-inbox/peerInboxIpc.js';
 import { discardPeerInboxQueuedInput, matchesPeerInboxClaim } from '../peer-inbox/peerInboxTurn.js';
 import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
 import {
+  actOnDesktopProviderKeySync,
   desktopProviderUseResumed,
   getDesktopProviderUseView,
   notifyDesktopProviderUsePreferenceChanged,
@@ -10398,6 +10399,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       view: () => getDesktopProviderUseView(),
       setCell: (input) => setDesktopProviderUseCell(input),
       setEnabled: (enabled) => setDesktopProviderSyncEnabled(enabled),
+      keysAct: (action) => actOnDesktopProviderKeySync(action),
     },
     stageClearProviderDisableOverrides: (providerId) =>
       stageProviderDisableOverridesClear(providerId),

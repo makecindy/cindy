@@ -49,6 +49,23 @@ export const additionalSettings = defineSettings({
     aliases: ['后台服务', '后台运行', 'background service'],
     isVisible: ({ hostSwitchOffered }: Pick<SettingsSearchContext, 'hostSwitchOffered'>) => hostSwitchOffered === true,
   },
+  providerSync: {
+    id: 'general.providerSync',
+    tab: 'general',
+    targetId: 'settings-provider-sync',
+    titleKey: 'settings.providers.use.switch.title',
+    descriptionKey: 'settings.providers.use.switch.description',
+    keywordKeys: [
+      'settings.providers.use.keys.title',
+      'settings.providers.use.keys.description',
+      'settings.providers.use.keys.removeTitle',
+      'settings.providers.use.keys.removeDescription',
+      'settings.providers.use.keys.allowTitle',
+      'settings.providers.use.keys.allowDescription',
+    ],
+    sectionKey: 'settings.sections.experimental',
+    aliases: ['密钥同步', 'API key sync', 'sync providers'],
+  },
   messageNavRail: {
     id: 'personalization.messageNavRail',
     tab: 'personalization',

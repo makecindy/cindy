@@ -7343,6 +7343,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:provider-use:set-cell', input),
     setProviderSyncEnabled: (enabled: boolean): Promise<import('../shared/providerUseView').ProviderUseView> =>
       ipcRenderer.invoke('maker:provider-use:set-enabled', { enabled }),
+    actOnProviderKeySync: (
+      action: import('../shared/providerKeySyncView').ProviderKeySyncAction,
+    ): Promise<import('../shared/providerUseView').ProviderUseView> =>
+      ipcRenderer.invoke('maker:provider-use:keys-act', action),
     onProviderUseChanged: fanOutProviderUseChanged,
     refreshBuiltinProviderModels: (
       providerId: import('../shared/providerModelRefresh').BuiltinRefreshableProviderId,

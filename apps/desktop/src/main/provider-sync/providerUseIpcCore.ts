@@ -4,6 +4,7 @@ import {
   type ProviderUseSetCellResult,
   type ProviderUseView,
 } from '../../shared/providerUseView.js';
+import { parseProviderKeySyncAction, type ProviderKeySyncAction } from '../../shared/providerKeySyncView.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 const PROVIDER_USE_VIEW_CHANGE_DELAY_MS = 150;
@@ -12,6 +13,7 @@ export interface ProviderUseService {
   view(): ProviderUseView;
   setCell(input: ProviderUseSetCellInput, assertCurrent?: () => void): Promise<ProviderUseSetCellResult>;
   setEnabled(enabled: boolean, assertCurrent?: () => void): Promise<ProviderUseView>;
+  keysAct(action: ProviderKeySyncAction, assertCurrent?: () => void): Promise<ProviderUseView>;
 }
 
 export function serveProviderUseSetCell(
@@ -35,6 +37,20 @@ export async function serveProviderUseSetEnabled(
   } catch {
     assertCurrent?.();
     throwIpcError('INTERNAL', 'provider sync switch could not be saved');
+  }
+}
+
+export async function serveProviderUseKeysAct(
+  service: ProviderUseService,
+  input: unknown,
+  assertCurrent?: () => void,
+): Promise<ProviderUseView> {
+  const action = parseProviderKeySyncAction(input) ?? throwIpcError('INVALID_PARAMS', 'invalid provider key change');
+  try {
+    return await service.keysAct(action, assertCurrent);
+  } catch {
+    assertCurrent?.();
+    throwIpcError('INTERNAL', 'provider key change could not be saved');
   }
 }
 

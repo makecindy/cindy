@@ -11,13 +11,22 @@ import {
   type LocalProviderFact,
   type LocalProviderSources,
 } from '../../../desktop/src/main/provider-sync/localProviderFacts.js';
+import {
+  createProviderKeySync,
+  type KeySyncCodec,
+  type KeySyncLink,
+  type ProviderKeySync,
+} from '../../../desktop/src/main/provider-keys/keySyncAccount.js';
+import type { KeySyncLocalSources } from '../../../desktop/src/main/provider-keys/keySyncLocal.js';
 import { createProviderSync, type ProviderSync } from '../../../desktop/src/main/provider-sync/providerSyncCore.js';
 import {
   createModelGroupSyncFileStorage,
+  createProviderKeySyncFileStorage,
   createProviderSyncFileStorage,
   createProviderSyncSwitchFileStorage,
   createProviderUseRecordFileStorage,
   modelGroupSyncFileName,
+  providerKeySyncFileName,
   providerSyncFileName,
   providerSyncSwitchFileName,
   providerUseRecordFileName,
@@ -119,6 +128,7 @@ export interface HostProviderUse extends ProviderUseService {
   listingAllowed(requesterDeviceId: string, providerId: string): boolean;
   decisionFor(providerId: string, agentDeviceId?: string | null): ProviderUseRoutingDecision | null;
   refreshBeforeTask(): Promise<void>;
+  keys: Pick<ProviderKeySync, 'channel' | 'peerOnline'> | null;
 }
 
 export interface HostProviderUseLocal {
@@ -137,6 +147,7 @@ export function createHostProviderUse(ports: {
   deviceName(): string;
   localProviders: LocalProviderSources;
   local?: HostProviderUseLocal;
+  keys?: { codec: KeySyncCodec; sources: KeySyncLocalSources; link: KeySyncLink };
   onLocalChange(listener: () => void): () => void;
   onViewChanged?(): void;
   log: Log;
@@ -223,12 +234,31 @@ export function createHostProviderUse(ports: {
     onApplied: view.changed,
     log: ports.log,
   });
-  const viewPorts = { sync: ports.sync, recorder, switch: switchControl, use, deviceId };
+  const keys = ports.keys ? createProviderKeySync({
+    ...ports.keys,
+    use,
+    sync: ports.sync,
+    recorder,
+    preferences: preferences('provider-keys'),
+    storage: createProviderKeySyncFileStorage({
+      account,
+      filePath: () => ownerScopedPath('provider-sync', providerKeySyncFileName(endpoint())),
+      assertWritable: () => ports.assertWritable(),
+      log: ports.log,
+    }),
+    account,
+    deviceId,
+    onLocalChange: listener => ports.onLocalChange(listener),
+    onChanged: view.changed,
+    log: ports.log,
+  }) : null;
+  const viewPorts = { sync: ports.sync, recorder, switch: switchControl, use, deviceId, ...(keys ? { keys } : {}) };
   let offView: Array<() => void> = [];
   const stop = () => {
     for (const off of offView) off();
     offView = [];
     modelGroups.stop();
+    keys?.stop();
     use.stop();
     view.stop();
   };
@@ -241,6 +271,7 @@ export function createHostProviderUse(ports: {
         use.onRunningChange(view.changed),
       ];
       modelGroups.start();
+      keys?.start();
       use.start();
       view.changed();
     },
@@ -251,9 +282,16 @@ export function createHostProviderUse(ports: {
       await switchControl.set(enabled, assertCurrent);
       return buildProviderUseView(viewPorts);
     },
+    async keysAct(action, assertCurrent) {
+      if (!keys) throw new Error('provider key sync is not wired');
+      await keys.act(action, assertCurrent);
+      return buildProviderUseView(viewPorts);
+    },
+    keys,
     notifyPreferenceChanged(key) {
       switchControl.notifyPreferenceChanged(key);
       modelGroups.notifyPreferenceChanged(key);
+      keys?.notifyPreferenceChanged(key);
     },
     listingAllowed: (requesterDeviceId, providerId) => providerListingAllowed(
       viewPorts,
@@ -280,6 +318,7 @@ export function createHostProviderUse(ports: {
       try {
         use.resumed(missed);
         modelGroups.resumed(missed);
+        keys?.resumed();
       } catch {
         ports.log.warn('provider use could not resume');
       }

@@ -6166,6 +6166,46 @@
           "signedOut": "Disponível depois do login.",
           "forced": "Este computador é controlado por uma configuração de inicialização e não pode ser alterado aqui.",
           "writeFailed": "Não foi possível salvar. Tente novamente."
+        },
+        "keys": {
+          "title": "Sincronizar também as chaves de API",
+          "description": "As chaves trafegam criptografadas entre seus computadores e nunca ficam no servidor da conta. Aprove cada computador uma vez; chaves novas ou trocadas são atualizadas sozinhas depois. Logins de assinatura não são sincronizados.",
+          "noSecureStorage": "Este computador não tem armazenamento seguro do sistema disponível, então não é possível sincronizar chaves.",
+          "notApproved": "Este computador ainda não foi aprovado",
+          "notApprovedHint": "Um computador aprovado precisa estar online e permitir o controle remoto.",
+          "join": "Aprovar este computador",
+          "retry": "Tentar novamente",
+          "asking": "Contatando um computador aprovado…",
+          "code": "Código {{code}}",
+          "compare": "Confira se “{{device}}” mostra o mesmo código. Só escolha “Igual” se for o mesmo.",
+          "waitingAllow": "Aguardando “{{device}}” permitir…",
+          "same": "Igual",
+          "different": "Diferente",
+          "failed": {
+            "no-computer": "Nenhum dos seus computadores aprovados está online. Abra um deles e tente novamente.",
+            "declined": "Não foi permitido ou o tempo acabou.",
+            "unavailable": "Não foi possível conectar a esse computador. Tente novamente.",
+            "remote-off": "O controle remoto está desligado nesse computador. Ligue-o e tente novamente.",
+            "outdated": "A versão do Cindy nesse computador é muito antiga. Atualize e tente novamente.",
+            "mismatch": "Os códigos não coincidem e a operação foi interrompida. Este computador não recebeu nenhuma chave."
+          },
+          "approved": "Aprovado. As chaves são atualizadas automaticamente",
+          "remove": "Remover",
+          "removeTitle": "Remover “{{device}}”?",
+          "removeDescription": "Ele não receberá novas chaves, mas as que já tem continuam nele. Se o computador foi perdido, troque as chaves em cada provedor.",
+          "allowTitle": "Dar suas chaves de API para “{{device}}”?",
+          "allowDescription": "Primeiro confira se “{{device}}” mostra o mesmo código. Ao permitir, ele recebe as chaves de todos os provedores sincronizados e se mantém atualizado.",
+          "allow": "Permitir",
+          "deny": "Recusar",
+          "entry": {
+            "synced": "A chave é sincronizada entre seus computadores aprovados",
+            "waiting": "A chave ainda não chegou. Continuará quando um computador que a tem estiver online",
+            "own": "Este computador usa a própria chave, diferente da sincronizada",
+            "excluded": "A chave deste provedor não é sincronizada"
+          },
+          "useSynced": "Usar a sincronizada",
+          "exclude": "Não sincronizar",
+          "include": "Sincronizar de novo"
         }
       }
     },

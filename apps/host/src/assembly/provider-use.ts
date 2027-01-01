@@ -1,5 +1,5 @@
 import {
-  serveProviderUseSetCell, serveProviderUseSetEnabled, type ProviderUseService,
+  serveProviderUseKeysAct, serveProviderUseSetCell, serveProviderUseSetEnabled, type ProviderUseService,
 } from '../../../desktop/src/main/provider-sync/providerUseIpcCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { PROVIDER_USE_CHANGED_CHANNEL, type ProviderUseView } from '../../../desktop/src/shared/providerUseView.js';
@@ -41,6 +41,12 @@ export const providerUseFamily = {
   nativeOwnerPushChannels: [PROVIDER_USE_CHANGED_CHANNEL],
   resultFields: {},
   bind: ctx => ({
+    'maker:provider-use:keys-act': async ([input], caller) => {
+      const { service, assertCurrent } = captureWrite(ctx, caller);
+      const view = await serveProviderUseKeysAct(service, input, assertCurrent);
+      assertCurrent();
+      return view;
+    },
     'maker:provider-use:set-cell': async ([input], caller) => {
       const { service, assertCurrent } = captureWrite(ctx, caller);
       return serveProviderUseSetCell(service, input, assertCurrent);

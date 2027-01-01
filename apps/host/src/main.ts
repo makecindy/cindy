@@ -112,6 +112,7 @@ import { createHostPeerInbox, hostPeerInboxRoute, type HostPeerInbox } from './a
 import { PEER_INBOX_LOCAL_STATE_FILE } from '../../desktop/src/main/peer-inbox/peerInboxLocalStateCore.js';
 import { bindPeerInboxTurnOutcome } from '../../desktop/src/main/peer-inbox/peerInboxTurn.js';
 import { PEER_INBOX_CHANGED_CHANNEL } from '../../desktop/src/shared/peerInbox.js';
+import { hostProviderKeySources } from './assembly/provider-key-sources.js';
 import { PROVIDER_USE_CHANGED_CHANNEL } from '../../desktop/src/shared/providerUseView.js';
 import { createBusinessSessionId } from '../../desktop/src/main/sessionIds.js';
 import { applyProviderUseLocally } from '../../desktop/src/main/provider-sync/localProviderUseApply.js';
@@ -7315,6 +7316,22 @@ function startDeviceLink(): void {
         await remoteProviderAccessStore.setRemoteProviderInvocationEnabled(fact.localId, enabled);
       },
     },
+    keys: {
+      codec: {
+        available: () => ownerCredentials !== null,
+        encrypt: plaintext => (ownerCredentials ?? throwIpcError('PRECONDITION_FAILED', 'Secure storage is not ready')).encrypt(plaintext),
+        decrypt: ciphertext => (ownerCredentials ?? throwIpcError('PRECONDITION_FAILED', 'Secure storage is not ready')).decrypt(ciphertext),
+      },
+      sources: hostProviderKeySources(hostWiringServices, {
+        ready: () => providerConfig !== null && !inputQueue.isHeldForDesktop(),
+        assertWritable: () => assertHostIpcWritable(),
+      }),
+      link: {
+        isOnline: id => deviceLink?.sameAccountPresence()?.isOnline(id) === true,
+        invoke: async (id, channel, args) => await (deviceLink ?? throwIpcError('PRECONDITION_FAILED', 'Device link is not ready'))
+          .invokeRemoteWorker(id, channel, args),
+      },
+    },
     onLocalChange(listener) {
       const offs = [
         eventHub.subscribe((event: { channel?: string }) => {
@@ -7618,6 +7635,7 @@ function startDeviceLink(): void {
     ...hook,
     providerListingAllowed: (requesterDeviceId, providerId) =>
       hostProviderUse?.listingAllowed(requesterDeviceId, providerId) ?? true,
+    providerKeys: () => hostProviderUse?.keys ?? null,
     unattended: !!unattended,
     remoteDesktop: hostRemoteDesktop,
     maintenance,

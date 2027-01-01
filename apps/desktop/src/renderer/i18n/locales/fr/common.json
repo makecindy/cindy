@@ -6166,6 +6166,46 @@
           "signedOut": "Disponible après connexion.",
           "forced": "Cet ordinateur est contrôlé par un paramètre de lancement et ne peut pas être modifié ici.",
           "writeFailed": "Enregistrement impossible. Réessayez."
+        },
+        "keys": {
+          "title": "Synchroniser aussi les clés API",
+          "description": "Les clés circulent chiffrées entre vos ordinateurs et ne sont jamais conservées sur le serveur du compte. Approuvez chaque ordinateur une fois ; les clés ajoutées ou remplacées se mettent ensuite à jour seules. Les connexions par abonnement ne sont pas synchronisées.",
+          "noSecureStorage": "Aucun stockage système sécurisé n’est disponible sur cet ordinateur : les clés ne peuvent pas être synchronisées.",
+          "notApproved": "Cet ordinateur n’est pas encore approuvé",
+          "notApprovedHint": "Un ordinateur approuvé doit être en ligne et autoriser le contrôle à distance.",
+          "join": "Approuver cet ordinateur",
+          "retry": "Réessayer",
+          "asking": "Connexion à un ordinateur approuvé…",
+          "code": "Code {{code}}",
+          "compare": "Vérifiez que « {{device}} » affiche le même code. Ne choisissez « Identique » que si c’est le cas.",
+          "waitingAllow": "En attente de l’autorisation sur « {{device}} »…",
+          "same": "Identique",
+          "different": "Différent",
+          "failed": {
+            "no-computer": "Aucun de vos ordinateurs approuvés n’est en ligne. Ouvrez-en un et réessayez.",
+            "declined": "La demande a été refusée ou a expiré.",
+            "unavailable": "Impossible de joindre cet ordinateur. Réessayez.",
+            "remote-off": "Le contrôle à distance est désactivé sur cet ordinateur. Activez-le et réessayez.",
+            "outdated": "La version de Cindy sur cet ordinateur est trop ancienne. Mettez-la à jour et réessayez.",
+            "mismatch": "Les codes ne correspondent pas, l’opération est arrêtée. Cet ordinateur n’a reçu aucune clé."
+          },
+          "approved": "Approuvé. Les clés se mettent à jour automatiquement",
+          "remove": "Retirer",
+          "removeTitle": "Retirer « {{device}} » ?",
+          "removeDescription": "Il ne recevra plus de nouvelles clés, mais celles qu’il possède y restent. Si l’ordinateur est perdu, remplacez les clés auprès de chaque fournisseur.",
+          "allowTitle": "Donner vos clés API à « {{device}} » ?",
+          "allowDescription": "Vérifiez d’abord que « {{device}} » affiche le même code. Une fois autorisé, il reçoit les clés de tous les fournisseurs synchronisés et reste à jour.",
+          "allow": "Autoriser",
+          "deny": "Refuser",
+          "entry": {
+            "synced": "La clé est synchronisée entre vos ordinateurs approuvés",
+            "waiting": "La clé n’est pas encore arrivée. La suite reprendra quand un ordinateur qui la possède sera en ligne",
+            "own": "Cet ordinateur utilise sa propre clé, différente de la clé synchronisée",
+            "excluded": "La clé de ce fournisseur n’est pas synchronisée"
+          },
+          "useSynced": "Utiliser la clé synchronisée",
+          "exclude": "Ne pas synchroniser",
+          "include": "Resynchroniser"
         }
       }
     },

@@ -15,6 +15,7 @@ import type {
 } from '../../shared/providerUseView.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import type { ProviderKeySync } from '../provider-keys/keySyncAccount.js';
 import { providerIdDigest } from './localProviderFacts.js';
 import type { ProviderSync, ProviderSyncSnapshot } from './providerSyncCore.js';
 import type { ProviderSyncSwitch } from './providerSyncSwitchCore.js';
@@ -26,6 +27,7 @@ export interface ProviderUseViewPorts {
   recorder: Pick<ProviderUseRecorder, 'local' | 'schedule'>;
   switch: Pick<ProviderSyncSwitch, 'state'>;
   use: Pick<ProviderUse, 'running'>;
+  keys?: Pick<ProviderKeySync, 'view' | 'canReceive'>;
   deviceId(): string | null;
 }
 
@@ -89,7 +91,7 @@ export function buildProviderUseView(ports: ProviderUseViewPorts): ProviderUseVi
         source: effective.source,
         ...(effective.issue ? { issue: effective.issue } : {}),
         ...(status ? { status } : {}),
-        canDirect: providerCanBeDirect(facts, entry, key, deviceId),
+        canDirect: providerCanBeDirect(facts, entry, key, deviceId) || ports.keys?.canReceive(key, deviceId) === true,
       };
     }
     const mine = local.get(key);
@@ -104,7 +106,7 @@ export function buildProviderUseView(ports: ProviderUseViewPorts): ProviderUseVi
       cells,
     });
   }
-  return { ...base, ready: true, devices, entries };
+  return { ...base, ready: true, devices, entries, ...(ports.keys ? { keys: ports.keys.view() } : {}) };
 }
 
 export async function setProviderUseCell(
@@ -122,7 +124,8 @@ export async function setProviderUseCell(
   const choice: ProviderUseChoice = input.choice.mode === 'via'
     ? { mode: 'via', via: [input.choice.via] }
     : { mode: input.choice.mode };
-  if (choice.mode === 'direct' && !providerCanBeDirect(facts, entry, input.entryKey, input.deviceId)) {
+  if (choice.mode === 'direct' && !providerCanBeDirect(facts, entry, input.entryKey, input.deviceId)
+    && !ports.keys?.canReceive(input.entryKey, input.deviceId)) {
     return { status: 'refused', reason: 'cannot-direct' };
   }
   const problems = checkProviderUseChange(facts, { entryKey: input.entryKey, deviceId: input.deviceId, choice });

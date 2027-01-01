@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 
+import type { ProviderKeySyncAction } from '../../shared/providerKeySyncView';
 import type {
   ProviderUseSetCellInput,
   ProviderUseSetCellResult,
@@ -109,6 +110,12 @@ export async function setProviderUseCell(input: ProviderUseSetCellInput): Promis
   const result = await maker.setProviderUseCell(input);
   load();
   return result;
+}
+
+export async function actOnProviderKeySync(action: ProviderKeySyncAction): Promise<void> {
+  const maker = api();
+  if (!maker?.actOnProviderKeySync) throw new Error('provider key sync is not available');
+  adopt(await maker.actOnProviderKeySync(action));
 }
 
 export async function setProviderSyncEnabled(enabled: boolean): Promise<void> {

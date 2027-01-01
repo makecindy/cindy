@@ -103,7 +103,7 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
   };
   const warnings: string[] = [];
   const viewed = { changes: 0 };
-  const recording = (sync = host()) => {
+  const recording = (sync = host(), keys?: Parameters<typeof createHostProviderUse>[0]['keys']) => {
     const use = createHostProviderUse({
       sync,
       facts,
@@ -125,6 +125,7 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
         runLocation: () => undefined,
         remoteAllowed: () => true,
       },
+      ...(keys ? { keys } : {}),
       onLocalChange(listener) {
         local.listeners.add(listener);
         return () => { local.listeners.delete(listener); };
@@ -558,4 +559,51 @@ test('shares smart routing through the account in both directions, and leaves th
   writeModelGroupsConfig({ routes: [route('off', 'While off')] });
   await p.pass(2 * MINUTE);
   assert.equal(p.asked.length, asked);
+});
+
+test('keeps key sync records encrypted in the owner folder, sends no keys to the server, and refuses computers nobody approved', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const p = profile(t);
+  const sealed = (text: string) => Buffer.from([...Buffer.from(text)].map(byte => byte ^ 0x5a)).toString('base64');
+  const opened = (text: string) => Buffer.from([...Buffer.from(text, 'base64')].map(byte => byte ^ 0x5a)).toString('utf8');
+  const { sync, use } = p.recording(undefined, {
+    codec: { available: () => true, encrypt: sealed, decrypt: opened },
+    sources: {
+      configs: async () => p.local.providers.map(provider => provider.config),
+      eligible: () => true,
+      hydrate: config => config,
+      keys: () => ({ codex: 'sk-host-secret' }),
+      create: async () => true,
+      update: async () => true,
+    },
+    link: { isOnline: () => false, invoke: async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } }) },
+  });
+  sync.start();
+  use.start();
+  await p.until(() => use.view().ready && use.view().keys?.known === true);
+  assert.equal(use.view().keys?.enabled, false);
+  assert.equal(p.files().some(name => name.startsWith('keys-')), false);
+
+  const turning = use.keysAct({ type: 'set-enabled', enabled: true });
+  await p.pass(MINUTE);
+  assert.deepEqual((await turning).keys?.members, [HOST]);
+  await p.until(() => Object.values(use.view().keys?.entries ?? {}).includes('synced'));
+  const name = p.files().find(file => file.startsWith('keys-'));
+  assert.ok(name);
+  const folder = path.join(p.root, 'owners');
+  const text = fs.readdirSync(folder).map(owner => path.join(folder, owner, 'provider-sync', name))
+    .filter(file => fs.existsSync(file)).map(file => fs.readFileSync(file, 'utf8')).join('');
+  assert.ok(text.includes('"box"'));
+  assert.equal(/privateKey|digest/.test(text), false);
+  assert.equal(JSON.stringify([...p.rows]).includes('sk-host-secret'), false);
+  await assert.rejects(
+    async () => use.keys!.channel.handle('stranger', { v: 1, action: 'pull', id: '0'.repeat(36), box: 'x' }),
+    /\[KEY_SYNC_NOT_APPROVED\]/,
+  );
+
+  use.stop();
+  await assert.rejects(
+    async () => use.keys!.channel.handle('stranger', { v: 1, action: 'pull', id: '0'.repeat(36), box: 'x' }),
+    /\[KEY_SYNC_UNAVAILABLE\]/,
+  );
 });

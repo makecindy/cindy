@@ -1,11 +1,21 @@
+import { safeStorage } from 'electron';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionStable } from '../appSessionState.js';
 import { createDesktopAccountPreferences } from '../account-preferences/accountPreferences.desktop.js';
 import { getDeviceId } from '../authManager.js';
-import { getLocalDeviceDisplayName } from '../device-link/index.js';
+import { isDesktopDeviceSyncSecureStorageAvailable } from '../device-sync-keys/keyStore.js';
+import { setCloudPrivateInvokeHandler } from '../device-link/dispatch.desktop.js';
+import {
+  getLocalDeviceDisplayName,
+  isDeviceLinkPeerOnline,
+  onDeviceLinkConnectivitySignal,
+  remoteBackgroundInvoke,
+} from '../device-link/index.js';
 import { delegatedProviderShareLeases } from '../device-link/providerShareDelegatedAccess.js';
 import { getProviderShareHostCompleteSnapshot, onProviderShareHostChanged } from '../device-link/providerShareHost.js';
 import { accountProviderReadinessBarrier } from '../maker-host/account-provider-readiness-barrier.js';
-import { getActiveCustomProviderConfigs, onActiveCatalogChanged } from '../maker-host/active-catalog.js';
+import { getActiveCatalog, getActiveCustomProviderConfigs, onActiveCatalogChanged } from '../maker-host/active-catalog.js';
+import { hydrateCustomProviderHeaders } from '../maker-host/custom-provider-header-secrets.js';
+import { listCustomProviders } from '../maker-host/custom-provider-store.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { withAvailabilityPolicyMutation } from '../device-link/providerShareAvailabilityPolicy.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -17,10 +27,15 @@ import {
   setRemoteProviderInvocationEnabled,
 } from '../maker-host/remote-provider-access-store.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
+import { createCustomProviderFromMain, updateCustomProviderFromMain } from '../maker-ipc/providerHandlers.js';
 import { createModelGroupAccountSync } from '../model-groups/modelGroupAccountSync.js';
 import { ownerScopedPath } from '../ownerContext.js';
 import { listProviderGroups, onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
 import { remoteAgentHostRunningProviders } from '../remote-agent/host/service.js';
+import { createProviderKeySync } from '../provider-keys/keySyncAccount.js';
+import { isSharedByKeySync, readKeySyncKeys } from '../provider-keys/keySyncLocal.js';
+import { readCustomProviderKey } from '../secrets/providerSecretStore.js';
+import type { ProviderKeySyncAction } from '../../shared/providerKeySyncView.js';
 import type {
   ProviderUseSetCellInput,
   ProviderUseSetCellResult,
@@ -38,9 +53,11 @@ import {
 } from './providerSync.desktop.js';
 import {
   createModelGroupSyncFileStorage,
+  createProviderKeySyncFileStorage,
   createProviderSyncSwitchFileStorage,
   createProviderUseRecordFileStorage,
   modelGroupSyncFileName,
+  providerKeySyncFileName,
   providerSyncSwitchFileName,
   providerUseRecordFileName,
 } from './providerSyncStorage.js';
@@ -142,20 +159,22 @@ const desktopProviderUse = createProviderUse({
   sync: desktopProviderSync,
   recorder: desktopProviderUseRecorder,
   switch: desktopProviderSyncSwitch,
-  onLocalChange(changed) {
-    const offs = [
-      onLocalProvidersChanged(changed),
-      onActiveCatalogChanged(changed),
-      onProviderDisableChange(changed),
-      onRemoteProviderAccessChanged(changed),
-      onPluginEnginesChanged(changed),
-      onProviderGroupChanged(changed),
-      onProviderShareHostChanged(changed),
-      onAppSessionStable(() => desktopProviderUseResumed(false)),
-    ];
-    return () => { for (const off of offs) off(); };
-  },
+  onLocalChange: onDesktopProvidersChanged,
 });
+
+function onDesktopProvidersChanged(changed: () => void): () => void {
+  const offs = [
+    onLocalProvidersChanged(changed),
+    onActiveCatalogChanged(changed),
+    onProviderDisableChange(changed),
+    onRemoteProviderAccessChanged(changed),
+    onPluginEnginesChanged(changed),
+    onProviderGroupChanged(changed),
+    onProviderShareHostChanged(changed),
+    onAppSessionStable(() => desktopProviderUseResumed(false)),
+  ];
+  return () => { for (const off of offs) off(); };
+}
 
 const desktopModelGroupSync = createModelGroupAccountSync({
   use: desktopProviderUse,
@@ -174,7 +193,42 @@ const desktopModelGroupSync = createModelGroupAccountSync({
   log,
 });
 
+const desktopProviderKeySync = createProviderKeySync({
+  use: desktopProviderUse,
+  sync: desktopProviderSync,
+  recorder: desktopProviderUseRecorder,
+  preferences: createDesktopAccountPreferences('provider-keys'),
+  storage: createProviderKeySyncFileStorage({
+    account: desktopProviderSyncAccount,
+    filePath: () => ownerScopedPath('provider-sync', providerKeySyncFileName(desktopProviderSyncEndpoint())),
+    log,
+  }),
+  codec: {
+    available: isDesktopDeviceSyncSecureStorageAvailable,
+    encrypt: (plaintext) => safeStorage.encryptString(plaintext).toString('base64'),
+    decrypt: (ciphertext) => safeStorage.decryptString(Buffer.from(ciphertext, 'base64')),
+  },
+  sources: {
+    configs: async () => (localProviders.ready() ? listCustomProviders() : null),
+    eligible: (config) => isSharedByKeySync(config, getActiveCatalog().providers),
+    hydrate: hydrateCustomProviderHeaders,
+    keys: (providerId) => readKeySyncKeys((agent) => readCustomProviderKey(providerId, agent)),
+    create: async (config, keys) => (await createCustomProviderFromMain(config, keys)).ok,
+    update: async (config, keys) => (await updateCustomProviderFromMain(config, keys)).ok,
+  },
+  link: {
+    isOnline: isDeviceLinkPeerOnline,
+    invoke: (deviceId, channel, args) => remoteBackgroundInvoke(deviceId, channel, args),
+  },
+  account: desktopProviderSyncAccount,
+  deviceId: () => getDeviceId() || null,
+  onLocalChange: onDesktopProvidersChanged,
+  onChanged: viewChanged,
+  log,
+});
+
 const viewPorts = {
+  keys: desktopProviderKeySync,
   sync: desktopProviderSync,
   recorder: desktopProviderUseRecorder,
   switch: desktopProviderSyncSwitch,
@@ -189,19 +243,26 @@ desktopProviderSync.subscribe(viewChanged);
 desktopProviderUse.onRunningChange(viewChanged);
 
 export function startDesktopProviderUse(): void {
+  setCloudPrivateInvokeHandler(desktopProviderKeySync.channel);
+  onDeviceLinkConnectivitySignal((signal) => {
+    if (signal.kind === 'peer-online') desktopProviderKeySync.peerOnline();
+  });
   desktopModelGroupSync.start();
+  desktopProviderKeySync.start();
   desktopProviderUse.start();
 }
 
 export function desktopProviderUseResumed(missed: boolean): void {
   desktopProviderUse.resumed(missed);
   desktopModelGroupSync.resumed(missed);
+  desktopProviderKeySync.resumed();
 }
 
 export function notifyDesktopProviderUsePreferenceChanged(key: string): void {
   desktopProviderSyncSwitch.notifyPreferenceChanged(key);
   desktopProviderSync.notifyPreferenceChanged(key);
   desktopModelGroupSync.notifyPreferenceChanged(key);
+  desktopProviderKeySync.notifyPreferenceChanged(key);
 }
 
 export function getDesktopProviderUseView(): ProviderUseView {
@@ -214,6 +275,11 @@ export function setDesktopProviderUseCell(input: ProviderUseSetCellInput): Promi
 
 export async function setDesktopProviderSyncEnabled(enabled: boolean): Promise<ProviderUseView> {
   await desktopProviderSyncSwitch.set(enabled);
+  return getDesktopProviderUseView();
+}
+
+export async function actOnDesktopProviderKeySync(action: ProviderKeySyncAction): Promise<ProviderUseView> {
+  await desktopProviderKeySync.act(action);
   return getDesktopProviderUseView();
 }
 

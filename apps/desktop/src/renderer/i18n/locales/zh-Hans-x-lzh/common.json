@@ -6027,6 +6027,46 @@
           "signedOut": "登门后可用。",
           "forced": "此机由启动参数所制，此处不可改。",
           "writeFailed": "未能存，请再试"
+        },
+        "keys": {
+          "title": "API 密钥亦同步",
+          "description": "密钥加密往来于诸机之间，账号服务器不存。每机先准一次，其后新增、更换者自更。订阅登录不同步。",
+          "noSecureStorage": "此机无可用之系统安全存储，不能同步密钥。",
+          "notApproved": "此机未准",
+          "notApprovedHint": "须有一已准之机在线，且许远程控制。",
+          "join": "准此机",
+          "retry": "再试",
+          "asking": "方联络已准之机…",
+          "code": "验码 {{code}}",
+          "compare": "视「{{device}}」所示之码同否，同则点「相符」。",
+          "waitingAllow": "待「{{device}}」允之…",
+          "same": "相符",
+          "different": "不符",
+          "failed": {
+            "no-computer": "已准之机皆不在线。启其一而再试。",
+            "declined": "未获允准，或候时已尽。",
+            "unavailable": "不得连彼机，请再试。",
+            "remote-off": "彼机已闭远程控制，启之再试。",
+            "outdated": "彼机之 Cindy 过旧，更新而后再试。",
+            "mismatch": "验码不符，已止。此机未得密钥。"
+          },
+          "approved": "已准，密钥自更",
+          "remove": "移除",
+          "removeTitle": "移除「{{device}}」乎？",
+          "removeDescription": "彼机不复得新密钥，已有者仍留其上。若机已失，请赴供方处易其密钥。",
+          "allowTitle": "以 API 密钥予「{{device}}」乎？",
+          "allowDescription": "先核「{{device}}」所示验码同否。允之，则彼得诸同步供方之密钥，其后自更。",
+          "allow": "允",
+          "deny": "拒",
+          "entry": {
+            "synced": "密钥同步于已准诸机之间",
+            "waiting": "密钥未至，俟有密钥之机在线则续",
+            "own": "此机自用其密钥，与同步者异",
+            "excluded": "此供方之密钥不同步"
+          },
+          "useSynced": "改用同步者",
+          "exclude": "不同步",
+          "include": "复同步"
         }
       }
     },

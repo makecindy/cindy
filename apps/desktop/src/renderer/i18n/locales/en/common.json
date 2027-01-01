@@ -6089,6 +6089,46 @@
           "signedOut": "Available after you sign in.",
           "forced": "This computer is controlled by a launch setting and can’t be changed here.",
           "writeFailed": "Couldn’t save. Try again."
+        },
+        "keys": {
+          "title": "Sync API keys too",
+          "description": "Keys travel encrypted between your computers and are never stored on the account server. Approve each computer once; new and replaced keys then update on their own. Subscription sign-ins are not synced.",
+          "noSecureStorage": "This computer has no secure system storage available, so keys can't be synced.",
+          "notApproved": "This computer isn't approved yet",
+          "notApprovedHint": "An approved computer must be online and allow remote control.",
+          "join": "Approve this computer",
+          "retry": "Try again",
+          "asking": "Contacting an approved computer…",
+          "code": "Code {{code}}",
+          "compare": "Check that “{{device}}” shows the same code. Only choose “Same” if it does.",
+          "waitingAllow": "Waiting for “{{device}}” to allow it…",
+          "same": "Same",
+          "different": "Different",
+          "failed": {
+            "no-computer": "None of your approved computers are online. Open one and try again.",
+            "declined": "It wasn't allowed, or the request timed out.",
+            "unavailable": "Couldn't reach that computer. Try again.",
+            "remote-off": "Remote control is off on that computer. Turn it on and try again.",
+            "outdated": "Cindy on that computer is too old. Update it and try again.",
+            "mismatch": "The codes didn't match, so this was stopped. This computer received no keys."
+          },
+          "approved": "Approved. Keys update automatically",
+          "remove": "Remove",
+          "removeTitle": "Remove “{{device}}”?",
+          "removeDescription": "It won't receive new keys, but the keys it already has stay on it. If the computer is lost, replace the keys with each provider.",
+          "allowTitle": "Give your API keys to “{{device}}”?",
+          "allowDescription": "First check that “{{device}}” shows the same code. Once allowed, it receives the keys of all synced providers and stays up to date.",
+          "allow": "Allow",
+          "deny": "Deny",
+          "entry": {
+            "synced": "The key is synced between your approved computers",
+            "waiting": "The key hasn't arrived yet. It will continue when a computer that has it is online",
+            "own": "This computer uses its own key, which differs from the synced one",
+            "excluded": "This provider's key is not synced"
+          },
+          "useSynced": "Use the synced key",
+          "exclude": "Don't sync",
+          "include": "Sync again"
         }
       }
     },

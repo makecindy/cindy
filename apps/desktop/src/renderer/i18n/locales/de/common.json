@@ -6089,6 +6089,46 @@
           "signedOut": "Nach der Anmeldung verfügbar.",
           "forced": "Dieser Computer wird über eine Starteinstellung gesteuert und lässt sich hier nicht ändern.",
           "writeFailed": "Speichern fehlgeschlagen. Versuche es erneut."
+        },
+        "keys": {
+          "title": "API-Schlüssel mitsynchronisieren",
+          "description": "Schlüssel werden verschlüsselt zwischen deinen Computern übertragen und nie auf dem Kontoserver gespeichert. Bestätige jeden Computer einmal; neue und ersetzte Schlüssel werden danach automatisch aktualisiert. Abo-Anmeldungen werden nicht synchronisiert.",
+          "noSecureStorage": "Auf diesem Computer ist kein sicherer Systemspeicher verfügbar. Schlüssel können nicht synchronisiert werden.",
+          "notApproved": "Dieser Computer ist noch nicht bestätigt",
+          "notApprovedHint": "Ein bestätigter Computer muss online sein und Fernsteuerung erlauben.",
+          "join": "Diesen Computer bestätigen",
+          "retry": "Erneut versuchen",
+          "asking": "Bestätigter Computer wird kontaktiert …",
+          "code": "Code {{code}}",
+          "compare": "Prüfe, ob „{{device}}“ denselben Code zeigt. Wähle nur dann „Gleich“.",
+          "waitingAllow": "Warten, bis „{{device}}“ es erlaubt …",
+          "same": "Gleich",
+          "different": "Anders",
+          "failed": {
+            "no-computer": "Keiner deiner bestätigten Computer ist online. Öffne einen und versuche es erneut.",
+            "declined": "Es wurde nicht erlaubt oder die Zeit ist abgelaufen.",
+            "unavailable": "Der Computer war nicht erreichbar. Versuche es erneut.",
+            "remote-off": "Auf diesem Computer ist die Fernsteuerung aus. Schalte sie ein und versuche es erneut.",
+            "outdated": "Cindy ist auf diesem Computer zu alt. Aktualisiere es und versuche es erneut.",
+            "mismatch": "Die Codes stimmen nicht überein, der Vorgang wurde gestoppt. Dieser Computer hat keine Schlüssel erhalten."
+          },
+          "approved": "Bestätigt. Schlüssel werden automatisch aktualisiert",
+          "remove": "Entfernen",
+          "removeTitle": "„{{device}}“ entfernen?",
+          "removeDescription": "Er erhält keine neuen Schlüssel mehr, vorhandene bleiben dort. Ist der Computer verloren, ersetze die Schlüssel bei den Anbietern.",
+          "allowTitle": "Deine API-Schlüssel an „{{device}}“ geben?",
+          "allowDescription": "Prüfe zuerst, ob „{{device}}“ denselben Code zeigt. Danach erhält er die Schlüssel aller synchronisierten Anbieter und bleibt aktuell.",
+          "allow": "Erlauben",
+          "deny": "Ablehnen",
+          "entry": {
+            "synced": "Der Schlüssel wird zwischen deinen bestätigten Computern synchronisiert",
+            "waiting": "Der Schlüssel ist noch nicht da. Es geht weiter, sobald ein Computer mit dem Schlüssel online ist",
+            "own": "Dieser Computer nutzt einen eigenen Schlüssel, der vom synchronisierten abweicht",
+            "excluded": "Der Schlüssel dieses Anbieters wird nicht synchronisiert"
+          },
+          "useSynced": "Synchronisierten verwenden",
+          "exclude": "Nicht synchronisieren",
+          "include": "Wieder synchronisieren"
         }
       }
     },

@@ -104,6 +104,7 @@ export const MAKER_INVOKE = {
   PROVIDER_USE_VIEW: 'maker:provider-use:view',
   PROVIDER_USE_SET_CELL: 'maker:provider-use:set-cell',
   PROVIDER_USE_SET_ENABLED: 'maker:provider-use:set-enabled',
+  PROVIDER_USE_KEYS_ACT: 'maker:provider-use:keys-act',
   PROVIDER_CUSTOM_DISCONNECT: 'maker:provider:custom:disconnect',
   PROVIDER_PRESENTATION_SET: 'maker:provider:presentation:set',
   PROVIDER_ORDER_SET: 'maker:provider:order:set',

@@ -6166,6 +6166,46 @@
           "signedOut": "Disponible después de iniciar sesión.",
           "forced": "Esta computadora está controlada por un ajuste de inicio y no se puede cambiar aquí.",
           "writeFailed": "No se pudo guardar. Inténtalo de nuevo."
+        },
+        "keys": {
+          "title": "Sincronizar también las claves API",
+          "description": "Las claves viajan cifradas entre tus ordenadores y nunca se guardan en el servidor de la cuenta. Aprueba cada ordenador una vez; las claves nuevas o cambiadas se actualizan solas después. Los inicios de sesión de suscripción no se sincronizan.",
+          "noSecureStorage": "Este ordenador no tiene un almacenamiento seguro del sistema disponible, así que no se pueden sincronizar las claves.",
+          "notApproved": "Este ordenador aún no está aprobado",
+          "notApprovedHint": "Un ordenador aprobado debe estar en línea y permitir el control remoto.",
+          "join": "Aprobar este ordenador",
+          "retry": "Reintentar",
+          "asking": "Contactando con un ordenador aprobado…",
+          "code": "Código {{code}}",
+          "compare": "Comprueba que «{{device}}» muestra el mismo código. Elige «Igual» solo si coincide.",
+          "waitingAllow": "Esperando a que «{{device}}» lo permita…",
+          "same": "Igual",
+          "different": "Diferente",
+          "failed": {
+            "no-computer": "Ninguno de tus ordenadores aprobados está en línea. Abre uno y vuelve a intentarlo.",
+            "declined": "No se permitió o se agotó el tiempo.",
+            "unavailable": "No se pudo conectar con ese ordenador. Inténtalo de nuevo.",
+            "remote-off": "El control remoto está desactivado en ese ordenador. Actívalo y vuelve a intentarlo.",
+            "outdated": "La versión de Cindy de ese ordenador es demasiado antigua. Actualízala y vuelve a intentarlo.",
+            "mismatch": "Los códigos no coinciden y se ha detenido. Este ordenador no recibió ninguna clave."
+          },
+          "approved": "Aprobado. Las claves se actualizan automáticamente",
+          "remove": "Quitar",
+          "removeTitle": "¿Quitar «{{device}}»?",
+          "removeDescription": "No recibirá claves nuevas, pero las que ya tiene seguirán en él. Si has perdido el ordenador, cambia las claves en cada proveedor.",
+          "allowTitle": "¿Dar tus claves API a «{{device}}»?",
+          "allowDescription": "Primero comprueba que «{{device}}» muestra el mismo código. Al permitirlo, recibirá las claves de todos los proveedores sincronizados y se mantendrá al día.",
+          "allow": "Permitir",
+          "deny": "Denegar",
+          "entry": {
+            "synced": "La clave se sincroniza entre tus ordenadores aprobados",
+            "waiting": "La clave aún no ha llegado. Continuará cuando esté en línea un ordenador que la tenga",
+            "own": "Este ordenador usa su propia clave, distinta de la sincronizada",
+            "excluded": "La clave de este proveedor no se sincroniza"
+          },
+          "useSynced": "Usar la sincronizada",
+          "exclude": "No sincronizar",
+          "include": "Volver a sincronizar"
         }
       }
     },

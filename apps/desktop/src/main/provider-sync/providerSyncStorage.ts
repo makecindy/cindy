@@ -96,6 +96,25 @@ function normalizeModelGroupSync(raw: unknown): ModelGroupSyncFile {
   };
 }
 
+export function providerKeySyncFileName(chatEndpoint: string | null | undefined): string {
+  return `keys-${providerSyncFileName(chatEndpoint)}`;
+}
+
+interface ProviderKeySyncFile {
+  v: number;
+  box?: string;
+}
+
+const PROVIDER_KEY_SYNC_DEFAULTS: ProviderKeySyncFile = { v: 1 };
+
+function normalizeProviderKeySync(raw: unknown): ProviderKeySyncFile {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    v: typeof source.v === 'number' ? source.v : 1,
+    ...(typeof source.box === 'string' ? { box: source.box } : {}),
+  };
+}
+
 export interface ProviderSyncFilePorts {
   account(): string | null;
   filePath(): string;
@@ -120,6 +139,10 @@ export function createProviderSyncSwitchFileStorage(ports: ProviderSyncFilePorts
 
 export function createModelGroupSyncFileStorage(ports: ProviderSyncFilePorts): ProviderSyncStorage {
   return createAccountFile(ports, { label: 'model-group-sync', defaults: MODEL_GROUP_SYNC_DEFAULTS, normalize: normalizeModelGroupSync });
+}
+
+export function createProviderKeySyncFileStorage(ports: ProviderSyncFilePorts): ProviderSyncStorage {
+  return createAccountFile(ports, { label: 'provider-key-sync', defaults: PROVIDER_KEY_SYNC_DEFAULTS, normalize: normalizeProviderKeySync });
 }
 
 function createAccountFile<T extends object>(

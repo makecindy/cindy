@@ -30,6 +30,12 @@ function fixture() {
       calls.push(`enabled ${enabled}`);
       return { ...VIEW, enabled };
     },
+    async keysAct(action, assertCurrent) {
+      during();
+      assertCurrent?.();
+      calls.push(`keys ${action.type}`);
+      return VIEW;
+    },
   };
   const assertWritable = () => { if (state.held) throw new Error('profile is held'); };
   const bindings = providerUseFamily.bind(testAssemblyContext({
@@ -44,7 +50,7 @@ function fixture() {
     },
   }));
   const caller = { owner: OWNER, signal: new AbortController().signal } as unknown as HostIpcHandlerContext;
-  const invoke = async (name: 'view' | 'set-cell' | 'set-enabled', ...args: unknown[]) =>
+  const invoke = async (name: 'view' | 'set-cell' | 'set-enabled' | 'keys-act', ...args: unknown[]) =>
     (bindings as Record<string, (args: unknown[], caller: HostIpcHandlerContext) => unknown>)[`maker:provider-use:${name}`]!(args, caller);
   return { state, calls, invoke, whileSaving(change: () => void) { during = change; } };
 }
@@ -54,7 +60,8 @@ test('shows the table, changes a cell and flips the account switch', async () =>
   assert.deepEqual(await host.invoke('view'), VIEW);
   assert.deepEqual(await host.invoke('set-cell', CELL), { status: 'saved' });
   assert.deepEqual(await host.invoke('set-enabled', { enabled: false }), { ...VIEW, enabled: false });
-  assert.deepEqual(host.calls, ['cell host off', 'enabled false']);
+  assert.deepEqual(await host.invoke('keys-act', { type: 'set-enabled', enabled: true }), VIEW);
+  assert.deepEqual(host.calls, ['cell host off', 'enabled false', 'keys set-enabled']);
 });
 
 test('reads as off and refuses changes until the account side is up', async () => {
@@ -71,6 +78,7 @@ test('refuses malformed changes before anything is saved', async () => {
   const host = fixture();
   await assert.rejects(host.invoke('set-cell', { ...CELL, choice: { mode: 'via' } }), /INVALID_PARAMS|invalid/);
   await assert.rejects(host.invoke('set-enabled', { enabled: 'yes' }), /INVALID_PARAMS|required/);
+  await assert.rejects(host.invoke('keys-act', { type: 'answer', id: 'a' }), /INVALID_PARAMS|invalid/);
   assert.deepEqual(host.calls, []);
 });
 
@@ -84,7 +92,7 @@ test('saves nothing for a held profile, another account, or one that changes mid
   for (const [index, change] of changes.entries()) {
     for (const midway of [false, true]) {
       if (!midway && index === 3) continue;
-      for (const [name, input] of [['set-cell', CELL], ['set-enabled', { enabled: true }]] as const) {
+      for (const [name, input] of [['set-cell', CELL], ['set-enabled', { enabled: true }], ['keys-act', { type: 'join' }]] as const) {
         const host = fixture();
         if (midway) host.whileSaving(() => change(host.state));
         else change(host.state);

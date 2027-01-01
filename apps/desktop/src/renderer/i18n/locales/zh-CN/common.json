@@ -6027,6 +6027,46 @@
           "signedOut": "登录后可用。",
           "forced": "这台电脑由启动参数控制，这里改不了。",
           "writeFailed": "没能保存，请重试"
+        },
+        "keys": {
+          "title": "API 密钥也跟着同步",
+          "description": "密钥在你的电脑之间加密传送，账号服务器不保存。每台电脑先批准一次，以后新增或更换的密钥会自动更新。订阅登录不会同步。",
+          "noSecureStorage": "这台电脑没有可用的系统安全存储，不能同步密钥。",
+          "notApproved": "这台电脑还没批准",
+          "notApprovedHint": "需要一台已批准的电脑在线，并且允许远程控制。",
+          "join": "批准这台电脑",
+          "retry": "重试",
+          "asking": "正在联系已批准的电脑…",
+          "code": "确认码 {{code}}",
+          "compare": "看看「{{device}}」上显示的是不是同一个码，一样才点「一致」。",
+          "waitingAllow": "等「{{device}}」点允许…",
+          "same": "一致",
+          "different": "不一致",
+          "failed": {
+            "no-computer": "已批准的电脑都不在线。打开其中一台再试。",
+            "declined": "没有得到允许，或者等待超时了。",
+            "unavailable": "没能连上那台电脑，请再试一次。",
+            "remote-off": "那台电脑关了远程控制，打开后再试。",
+            "outdated": "那台电脑的 Cindy 版本太旧，更新后再试。",
+            "mismatch": "确认码不一致，已经停止。这台电脑没有拿到密钥。"
+          },
+          "approved": "已批准，密钥会自动更新",
+          "remove": "移除",
+          "removeTitle": "移除「{{device}}」？",
+          "removeDescription": "它不会再收到新密钥，已有的密钥会留在那台电脑上。如果电脑丢了，请到供应商那里换掉密钥。",
+          "allowTitle": "把 API 密钥给「{{device}}」？",
+          "allowDescription": "先核对「{{device}}」上显示的确认码是否一样。允许后，它会收到参加同步的所有供应商密钥，以后自动更新。",
+          "allow": "允许",
+          "deny": "拒绝",
+          "entry": {
+            "synced": "密钥在已批准的电脑之间同步",
+            "waiting": "密钥还没取到，有密钥的电脑在线后会继续",
+            "own": "这台用的是自己的密钥，和同步的不一样",
+            "excluded": "这个供应商的密钥不同步"
+          },
+          "useSynced": "改用同步的",
+          "exclude": "不同步",
+          "include": "恢复同步"
         }
       }
     },

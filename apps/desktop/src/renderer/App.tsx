@@ -49,6 +49,7 @@ import { PluginModelPickerHost } from '@/cindy-brain/PluginModelPickerHost';
 import { LocalAgentConfirmationHost } from '@/components/LocalAgentConfirmationHost';
 import { MainConfirmationHost } from '@/components/MainConfirmationHost';
 import { RemoteControlConsentHost } from '@/components/RemoteControlConsentHost';
+import { ProviderKeyApprovalHost } from '@/components/settings/ProviderKeySyncPanel';
 import { ForgeOidcInstallConfirmHost } from '@/cindy-brain/ForgeOidcInstallConfirmHost';
 import { GhostInstallConsentHost } from '@/cindy-brain/GhostInstallConsentHost';
 const LegacyMigrationDialog = lazy(() =>
@@ -552,6 +553,7 @@ export function App() {
                               <MainConfirmationHost />
                               <RepositoryTrustHost />
                               <RemoteControlConsentHost />
+                              {!isSecondaryWindow() && !isSidebarWindow() && <ProviderKeyApprovalHost />}
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />
                               {!isSecondaryWindow() && !isSidebarWindow() && (

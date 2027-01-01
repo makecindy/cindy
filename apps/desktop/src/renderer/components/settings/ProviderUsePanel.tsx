@@ -28,6 +28,9 @@ import {
   useProviderUseView,
 } from '@/hooks/useProviderUseView';
 import { toast } from '@/lib/toast';
+import { additionalSettings } from './AdditionalSettings.settings-search';
+import { ProviderKeyEntryRow } from './ProviderKeyEntryRow';
+import { useSettingDefinition } from './useSettingDefinition';
 
 type Translate = ReturnType<typeof useTranslation>['t'];
 
@@ -339,6 +342,7 @@ export function ProviderUseSection({ entry, view }: { entry: ProviderUseViewEntr
               onChoose={(value) => void choose(device.deviceId, value)}
             />
           ))}
+          <ProviderKeyEntryRow entry={entry} view={view} />
         </div>
       ) : null}
     </div>
@@ -477,6 +481,7 @@ export function ProviderUseElsewhereDetail({ entry, view }: { entry: ProviderUse
 
 export function ProviderSyncSwitchCell() {
   const { t } = useTranslation();
+  const setting = useSettingDefinition(additionalSettings.providerSync);
   const view = useProviderUseView();
   const [busy, setBusy] = useState(false);
   const forced = view?.forced ?? null;
@@ -484,18 +489,20 @@ export function ProviderSyncSwitchCell() {
   const hint = !view || view.signedIn
     ? forced
       ? t('settings.providers.use.switch.forced')
-      : t('settings.providers.use.switch.description')
+      : setting.description
     : t('settings.providers.use.switch.signedOut');
   return (
     <SettingsRow
-      title={t('settings.providers.use.switch.title')}
+      {...setting.anchorProps}
+      title={setting.title}
       hint={hint}
       trailing={
         <Switch
+          {...setting.controlProps}
           data-testid="provider-sync-switch"
           checked={checked}
           disabled={busy || !view || !view.signedIn || forced !== null || (!view.known && !checked)}
-          aria-label={t('settings.providers.use.switch.title')}
+          aria-label={setting.title}
           onCheckedChange={(next) => {
             setBusy(true);
             void setProviderSyncEnabled(next)

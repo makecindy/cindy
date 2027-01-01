@@ -6075,6 +6075,46 @@
           "signedOut": "Tersedia setelah masuk.",
           "forced": "Komputer ini dikendalikan oleh pengaturan peluncuran dan tidak bisa diubah di sini.",
           "writeFailed": "Gagal menyimpan. Coba lagi."
+        },
+        "keys": {
+          "title": "Sinkronkan juga kunci API",
+          "description": "Kunci dikirim terenkripsi antar komputer Anda dan tidak pernah disimpan di server akun. Setujui setiap komputer satu kali; kunci baru atau yang diganti akan diperbarui sendiri. Login langganan tidak disinkronkan.",
+          "noSecureStorage": "Komputer ini tidak memiliki penyimpanan sistem yang aman, jadi kunci tidak dapat disinkronkan.",
+          "notApproved": "Komputer ini belum disetujui",
+          "notApprovedHint": "Komputer yang sudah disetujui harus online dan mengizinkan kendali jarak jauh.",
+          "join": "Setujui komputer ini",
+          "retry": "Coba lagi",
+          "asking": "Menghubungi komputer yang sudah disetujui…",
+          "code": "Kode {{code}}",
+          "compare": "Periksa apakah “{{device}}” menampilkan kode yang sama. Pilih “Sama” hanya jika cocok.",
+          "waitingAllow": "Menunggu “{{device}}” mengizinkan…",
+          "same": "Sama",
+          "different": "Berbeda",
+          "failed": {
+            "no-computer": "Semua komputer yang disetujui sedang offline. Buka salah satunya lalu coba lagi.",
+            "declined": "Tidak diizinkan, atau waktu habis.",
+            "unavailable": "Tidak dapat terhubung ke komputer itu. Coba lagi.",
+            "remote-off": "Kendali jarak jauh di komputer itu mati. Nyalakan lalu coba lagi.",
+            "outdated": "Cindy di komputer itu terlalu lama. Perbarui lalu coba lagi.",
+            "mismatch": "Kode tidak cocok, jadi proses dihentikan. Komputer ini tidak menerima kunci apa pun."
+          },
+          "approved": "Disetujui. Kunci diperbarui otomatis",
+          "remove": "Hapus",
+          "removeTitle": "Hapus “{{device}}”?",
+          "removeDescription": "Komputer itu tidak akan menerima kunci baru, tetapi kunci yang sudah ada tetap tersimpan di sana. Jika komputer hilang, ganti kuncinya di setiap penyedia.",
+          "allowTitle": "Berikan kunci API Anda ke “{{device}}”?",
+          "allowDescription": "Periksa dulu apakah “{{device}}” menampilkan kode yang sama. Setelah diizinkan, komputer itu menerima kunci semua penyedia yang disinkronkan dan terus diperbarui.",
+          "allow": "Izinkan",
+          "deny": "Tolak",
+          "entry": {
+            "synced": "Kunci disinkronkan antar komputer yang disetujui",
+            "waiting": "Kunci belum diterima. Proses berlanjut saat komputer yang memilikinya online",
+            "own": "Komputer ini memakai kuncinya sendiri, berbeda dari yang disinkronkan",
+            "excluded": "Kunci penyedia ini tidak disinkronkan"
+          },
+          "useSynced": "Pakai yang disinkronkan",
+          "exclude": "Jangan sinkronkan",
+          "include": "Sinkronkan lagi"
         }
       }
     },

@@ -6,6 +6,8 @@ import type {
   ProviderUseSource,
 } from '@cindy/model-providers/provider-use';
 
+import type { ProviderKeySyncView } from './providerKeySyncView';
+
 export const PROVIDER_USE_VIEW_CHANNEL = 'maker:provider-use:view';
 export const PROVIDER_USE_SET_CELL_CHANNEL = 'maker:provider-use:set-cell';
 export const PROVIDER_USE_SET_ENABLED_CHANNEL = 'maker:provider-use:set-enabled';
@@ -50,6 +52,7 @@ export interface ProviderUseView {
   selfDeviceId: string | null;
   devices: ProviderUseViewDevice[];
   entries: ProviderUseViewEntry[];
+  keys?: ProviderKeySyncView;
 }
 
 export type ProviderUseChoiceInput =
