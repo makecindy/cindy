@@ -49,6 +49,11 @@
       ],
       "patterns": [
         "(?:^|[/._\\s-])(gemini|gemma|antigravity|lyria|deep-research)(?:$|[/._\\s-])"
+      ],
+      "ids": [
+        "~google/gemini-helium-latest",
+        "~google/gemini-carbon-latest",
+        "~google/gemini-neon-latest"
       ]
     },
     {
@@ -453,6 +458,7 @@
   ],
   "channels": [
     "agnes",
+    "ainestra-cloud",
     "aliyun-bailian-coding",
     "aliyun-bailian-token-plan",
     "aliyun-bailian-token-plan-cn",
@@ -465,6 +471,7 @@
     "hinoki",
     "iflytek-maas",
     "magpie",
+    "martllm",
     "minimax-cn",
     "minimax-global",
     "moonshot-kimi-cn",
@@ -479,6 +486,7 @@
     "stepfun-plan-cn",
     "tencent-tokenhub",
     "tokenrhythm",
+    "trustedrouter",
     "volcengine-agent-plan",
     "volcengine-api",
     "xd",

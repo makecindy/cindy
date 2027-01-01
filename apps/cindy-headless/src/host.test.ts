@@ -163,6 +163,26 @@ describe('Headless result classification', () => {
     expect(usage.rawProviderUsage).toMatchObject({ reconstructed_from: 'agentMeta+terminalStatus' });
   });
 
+  it.each(['codex', 'pi'] as const)('marks %s totals incomplete only for separate subagent usage', backend => {
+    const root = backend === 'codex'
+      ? { promptTokens: 11, cachedTokens: 2, completionTokens: 3 }
+      : { inputTokens: 11, cacheReadTokens: 2, outputTokens: 3 };
+    const done = { type: 'done', source: backend, data: { usage: root } } as const;
+    const regular = backend === 'codex'
+      ? { type: 'codex/usage_receipt', usage: root }
+      : { type: 'pi/request_usage', usage: { ...root, settlementId: 'pi-turn:1' } };
+    const separate = backend === 'codex'
+      ? { type: 'codex/usage_receipt', isSubagent: true, usage: { promptTokens: 20, completionTokens: 5 } }
+      : { type: 'pi/request_usage', usage: { settlementId: 'pi-subagent:child', inputTokens: 20, outputTokens: 5 } };
+    const receipt = { type: 'account_usage', source: backend, data: regular } as const;
+    const complete = extractProviderUsage([receipt, done], backend);
+    expect(complete.usageComplete).toBe(true);
+    const detached = { ...receipt, turnScope: 'background', data: separate } as const;
+    const partial = extractProviderUsage(backend === 'codex' ? [detached, done] : [done, detached], backend);
+    expect(partial.normalizedUsage).toEqual(complete.normalizedUsage);
+    expect(partial.usageComplete).toBe(false);
+  });
+
   it('normalizes Codex per-turn usage', () => {
     const usage = extractProviderUsage([{ type: 'done', data: { usage: { promptTokens: 11, cachedTokens: 13, completionTokens: 17, reasoningTokens: 5 } } }], 'codex');
     expect(usage.normalizedUsage).toEqual({ inputTokens: 11, cacheReadTokens: 13, cacheCreationTokens: 0, outputTokens: 17, costUsd: 0 });
@@ -175,6 +195,17 @@ describe('Headless result classification', () => {
     ], 'codex');
     expect(usage.normalizedUsage).toEqual({ inputTokens: 30, cacheReadTokens: 36, cacheCreationTokens: 0, outputTokens: 46, costUsd: 0 });
     expect(usage.rawProviderUsage).toMatchObject({ aggregation: 'per-turn', turns: [{ turnAttemptToken: 1 }, { turnAttemptToken: 2 }] });
+  });
+
+  it('counts Codex cache writes once alongside uncached input and cache reads', () => {
+    const usage = extractProviderUsage([
+      { type: 'done', data: { usage: { promptTokens: 80_000, cachedTokens: 15_000, cacheCreationTokens: 20_000, completionTokens: 11 } } },
+      { type: 'done', data: { usage: { promptTokens: 3, cachedTokens: 2, cacheCreationTokens: 0, completionTokens: 1 } } },
+    ], 'codex');
+    const totals = usage.normalizedUsage;
+    expect(totals).toEqual({ inputTokens: 80_003, cacheReadTokens: 15_002, cacheCreationTokens: 20_000, outputTokens: 12, costUsd: 0 });
+    expect(totals.inputTokens + totals.cacheReadTokens + totals.cacheCreationTokens).toBe(115_005);
+    expect(usage.rawProviderUsage).toMatchObject({ totals });
   });
 
   it('normalizes Pi per-turn usage and cost', () => {

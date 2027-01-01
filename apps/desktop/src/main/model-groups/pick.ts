@@ -71,6 +71,8 @@ export interface ModelGroupCandidateFacts {
   soleSubscriptionAccount?: true;
   excludeLimitedFallback?: true;
   coolingUntilMs?: number | null;
+  cooldownKind?: ModelGroupTraceEntry['cooldownKind'];
+  cooldownScope?: ModelGroupTraceEntry['cooldownScope'];
   sameAccountFailoverFor?: readonly string[];
   running?: number;
   qualityPenalty?: number;
@@ -171,6 +173,19 @@ export function quotaBelowReserve(
     }
   }
   return { hit: false, quota: null };
+}
+
+export function isLimitedInTrace(
+  traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined,
+): boolean {
+  if (!traceEntry) return false;
+  return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
+}
+
+export function isBelowReserveInTrace(
+  traceEntry: { state: string; why: string } | undefined,
+): boolean {
+  return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
 }
 
 function keepsCurrent(
@@ -606,6 +621,7 @@ export function pickModelGroupCandidate(
         : { ...base, state: 'skipped', why: 'unavailable' };
     }
     if (row.noVision) return { ...base, state: 'skipped', why: 'noVision' };
+    if (row.cooling && !row.limited && !row.belowReserve) return { ...base, state: 'skipped', why: 'cooldown', coolingUntilMs: row.coolingUntilMs!, cooldownRemainingSeconds: Math.ceil((row.coolingUntilMs! - now) / 1000), ...(fact?.cooldownKind ? { cooldownKind: fact.cooldownKind } : {}), ...(fact?.cooldownScope ? { cooldownScope: fact.cooldownScope } : {}) };
     if (row.limited) {
       return {
         ...base,

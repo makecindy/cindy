@@ -1,3 +1,4 @@
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { creationOperation, remoteSessionCreationSchema, type RemoteSessionCreation, type RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
 import type { CapturedAgentRequest } from '../maker-ipc/forwardedRequest.js';
@@ -192,6 +193,7 @@ export function createRemoteSessionHandoff(deps: {
       delivery?: SessionHandoffDelivery;
       sender(): Promise<RemoteSessionHandoffRequest['sender']>;
       create?(): Promise<RemoteSessionCreation>;
+      resolveInheritedAcpCreation?(): Promise<Partial<RemoteSessionCreation> | undefined>;
       silent?: boolean;
     },
   ): Promise<RemoteSessionHandoffResult> => {
@@ -207,7 +209,12 @@ export function createRemoteSessionHandoff(deps: {
     try {
       assertCurrent = deps.captureAccess();
       sender = await request.sender();
-      if (request.create) creation = remoteSessionCreationSchema.parse(await request.create());
+      if (request.create) {
+        const input = await request.create();
+        const failure = checkWorktreeSparseProfileArg(input.sparseProfile, input.useWorktree);
+        if (failure) return failure;
+        creation = remoteSessionCreationSchema.parse(input);
+      }
       if ('sessionId' in sender) captured = await deps.captureRequest?.(sender.sessionId, request.message, { sessionId: target.sessionId });
       assertCurrent();
     } catch {
@@ -249,17 +256,35 @@ export function createRemoteSessionHandoff(deps: {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
         ordinaryCreatePluginEngine?: unknown; ordinaryCreateModelGroup?: unknown;
         ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
-        ordinaryCreateBaseRef?: unknown; silentDelivery?: unknown; steerDelivery?: unknown;
+        ordinaryCreateBaseRef?: unknown; ordinaryCreateSparseProfile?: unknown; silentDelivery?: unknown; steerDelivery?: unknown;
         taskActionLease?: unknown;
       } | null;
       if (capability?.taskActionVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer must support task-action authorization before a message can be sent.' };
       if (creation && capability.ordinaryCreateVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support ordinary task creation. No task was created.' };
+      if (creation && capability.ordinaryCreatePluginEngine === 1 && request.resolveInheritedAcpCreation) {
+        let inherited: Partial<RemoteSessionCreation> | undefined;
+        try {
+          inherited = await request.resolveInheritedAcpCreation();
+        } catch {
+          inherited = undefined;
+        }
+        try {
+          assertCurrent();
+        } catch {
+          return notSent();
+        }
+        if (inherited) {
+          creation = remoteSessionCreationSchema.parse({ ...creation, ...inherited });
+        }
+      }
       if (creation && (creation.agentKind === 'acp' || creation.providerId !== undefined) && capability.ordinaryCreatePluginEngine !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support plugin-engine task creation. No task was created.' };
       if (creation?.modelGroup !== undefined && capability.ordinaryCreateModelGroup !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support custom routes / model_group for new tasks. No task was created.' };
+      if (creation?.sparseProfile !== undefined && capability.ordinaryCreateSparseProfile !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support sparse_profile. No task was created.' };
       if (creation?.baseRef !== undefined && capability.ordinaryCreateBaseRef !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support base_ref for new task worktrees. No task was created.' };
       if (request.silent === true && capability.silentDelivery !== 1)
@@ -380,6 +405,7 @@ export function createRemoteSessionHandoff(deps: {
     }
     if (
       result.ok !== true ||
+      (creation?.sparseProfile !== undefined && creation.sparseProfile !== result.worktreeSparseProfile) ||
       !AGENT_KINDS.has(String(result.agentKind)) ||
       !(creation ? result.wakeKind === 'created' && result.targetSessionId === target.sessionId : WAKE_KINDS.has(String(result.wakeKind)))
     ) {
@@ -409,6 +435,7 @@ export function createRemoteSessionHandoff(deps: {
         workspaceKind: result.workspaceKind === 'project' ? 'project' as const : 'dialogue' as const,
         workingDir: typeof result.workingDir === 'string' ? result.workingDir : '',
         worktreePath: typeof result.worktreePath === 'string' ? result.worktreePath : null,
+        ...(creation.sparseProfile ? { worktreeSparseProfile: creation.sparseProfile } : {}),
         ...(typeof result.worktreeBaseRef === 'string' && result.worktreeBaseRef
           ? { worktreeBaseRef: result.worktreeBaseRef.slice(0, 1024) } : {}),
         ...(typeof result.worktreeBaseStaleReason === 'string' && result.worktreeBaseStaleReason

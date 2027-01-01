@@ -22,10 +22,16 @@ import {
 } from './groupContext';
 import { createFeishuGroupTurnPermissionPolicy } from './permissionPolicy';
 import { readImChatSettings } from '../shared/chatSettingsStore.js';
+import { imCompanionSettingsKey } from '../shared/guestGate.js';
 import { imChatPermissionMode } from '../shared/chatOverrides';
 import type { FeishuText } from './uiTextCore';
 import { REACTION_PROCESSING } from './uiTextCore';
 import type { ImUiTextPack } from '../shared/types';
+
+export function feishuToolsHint(service: 'feishu' | 'lark'): string {
+  const platform = service === 'lark' ? 'Lark' : '飞书';
+  return `本轮可直接用 cindy_feishu_bot 工具操作${platform} Open API(send_text / send_markdown / send_file 发到本对话或回复某条消息, set_reaction 表情, get_chat 群信息与成员, get_message 读消息, pin_message 置顶, call_api 任意接口), 默认目标就是本条所在对话。`;
+}
 
 export interface FeishuAdapterPorts {
   ensureWorkingDir(botAppId: string): string;
@@ -219,7 +225,7 @@ export function buildFeishuAdapterCore(
         isCompanion() ? 'destructive' : 'mutating',
       );
     },
-    turnPolicyOptionalForMode: (mode) => mode === 'bypassPermissions' && isCompanion(),
+    isCompanionBot: isCompanion,
     channelNoteSourceFor: async (event) => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       const toolsHint = ports.channelToolsHint?.(feishuIm.getService());
@@ -296,8 +302,11 @@ export function buildFeishuAdapterCore(
       const lane = decodeFeishuLaneUserId(event.senderId);
       let replyPrefix = '';
       const parentId = event.feishuTopicParentId;
-      const canReadVideo = () => !isCompanion() && feishuIm.getBotAppId() === event.contextId &&
-        readImChatSettings('feishu', event.contextId, event.chatId)?.receiveTopicVideos === true;
+      const companionId = typeof options.companionBotId === 'function'
+        ? options.companionBotId()
+        : options.companionBotId;
+      const canReadVideo = () => feishuIm.getBotAppId() === event.contextId &&
+        readImChatSettings('feishu', imCompanionSettingsKey(event.contextId, companionId), event.chatId)?.receiveTopicVideos === true;
       let videoReply = null;
       if (parentId && lane?.threadId && lane.chatId === event.chatId && !event.groupContextLane &&
           event.invoked && !event.replyContext && !event.protectedContent && canReadVideo()) {

@@ -26,6 +26,7 @@ type ModelState = Pick<
 
 type LocalAsrModelStoreOptions = {
   dir: () => string;
+  fallbackDirs?: () => readonly string[];
   cdnBaseUrl: () => string;
   download?: (options: DownloadOptions) => Promise<DownloadResult>;
   onChange?: () => void;
@@ -47,11 +48,10 @@ export class LocalAsrModelStore {
   }
 
   getModelSpec(): LocalAsrModelSpec | null {
-    if (!VOICE_LOCAL_ASR_MODEL_ASSETS.every((asset) => this.isInstalled(asset))) return null;
-    return {
-      model: this.localPath(assetFor('model')),
-      tokens: this.localPath(assetFor('tokens')),
-    };
+    const model = this.resolveInstalledPath(assetFor('model'));
+    const tokens = this.resolveInstalledPath(assetFor('tokens'));
+    if (!model || !tokens) return null;
+    return { model, tokens };
   }
 
   getState(): ModelState {
@@ -171,12 +171,26 @@ export class LocalAsrModelStore {
     return downloaded;
   }
 
-  private localPath(asset: VoiceLocalAsrModelAsset): string {
-    return path.join(this.options.dir(), voiceLocalAsrModelLocalName(asset));
+  private localPath(asset: VoiceLocalAsrModelAsset, dir: string = this.options.dir()): string {
+    return path.join(dir, voiceLocalAsrModelLocalName(asset));
+  }
+
+  private resolveInstalledPath(asset: VoiceLocalAsrModelAsset): string | null {
+    const primary = this.options.dir();
+    const candidates = [primary, ...(this.options.fallbackDirs?.() ?? [])];
+    for (const dir of candidates) {
+      if (!dir) continue;
+      const file = this.localPath(asset, dir);
+      if (this.isInstalledAt(file, asset)) return file;
+    }
+    return null;
   }
 
   private isInstalled(asset: VoiceLocalAsrModelAsset): boolean {
-    const file = this.localPath(asset);
+    return this.resolveInstalledPath(asset) !== null;
+  }
+
+  private isInstalledAt(file: string, asset: VoiceLocalAsrModelAsset): boolean {
     try {
       const stamp = fileStamp(file, asset.bytes);
       if (stamp === null) return false;

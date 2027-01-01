@@ -61,7 +61,11 @@ import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/m
 import { createModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
 import { recordModelGroupStartFailure } from '../../../desktop/src/main/model-groups/startRetry.js';
-import { registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
+import {
+  registerActiveModelGroupBindingReader,
+  registerModelGroupStartBridge,
+  type ActiveModelGroupBindingReader,
+} from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import {
   isModelGroupRecoverySource,
@@ -369,7 +373,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         });
       })().catch((error: unknown) => log.warn('model group start note failed', { sessionId, error: String(error) }));
     },
-    t: (key, values) => i18n.t(key as never, values as never) as string,
+    t: (key, values) => i18n.t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
     locale,
     locationName: () => i18n.t('bots.cloud.unknownDevice' as never) as string,
     now: () => Date.now(),
@@ -380,6 +384,19 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     resolveLocalRoute: (request) => runtime.resolver.resolve(request),
     mayResolve: () => !ports.isProfileHeld(),
   });
+
+  const readActiveBinding: ActiveModelGroupBindingReader = async (sessionId, row) => {
+    await runtime.refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
+    if (!row.providerId || !row.model
+      || (row.agentKind !== 'cc' && row.agentKind !== 'codex' && row.agentKind !== 'pi' && row.agentKind !== 'acp')) {
+      return null;
+    }
+    const scheduledState = readScheduledBaselineModelGroupState(row.scheduledModelBaseline);
+    if (scheduledState.active) {
+      return scheduledState.selection ? { selection: scheduledState.selection } : null;
+    }
+    return readActiveModelGroupBindingForDispatch(sessionId, row);
+  };
 
   registerModelGroupStartBridge({
     resolve: (request) => runtime.resolver.resolve(request),
@@ -393,6 +410,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     attach: sessionStart.attach,
     dispatched: sessionStart.dispatched,
   });
+  registerActiveModelGroupBindingReader(readActiveBinding);
 
   const offBindingChanged = subscribeModelGroupSessionBindings((sessionId) => {
     ports.onBindingChanged?.(sessionId);
@@ -575,6 +593,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
   return {
     handlers,
     sessionStart,
+    readActiveBinding,
     refresh: () => runtime.refreshAutoModelGroupRoutes({ waitRemote: false }),
     projectBinding,
     readAutoSwitchMode,
@@ -606,6 +625,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     dispose() {
       offBindingChanged();
       registerModelGroupStartBridge(null);
+      registerActiveModelGroupBindingReader(null);
       auxRefs.clear();
       runtime.dispose();
     },

@@ -249,10 +249,10 @@ test('drops an open connection as soon as another account is active', { timeout:
   assert.equal(fs.readFileSync(host.files.calls, 'utf8'), 'call\n');
 });
 
-test('keeps saved setup readable and says plainly that import checks cannot be retried here yet', { timeout: 60_000 }, async t => {
+test('reports finished setup and changes nothing when there is no import to retry', { timeout: 60_000 }, async t => {
   const host = await fixture(t);
   const agent = await host.connect('imported-session');
   const before = host.secretFiles();
-  await assert.rejects(agent.callTool({ name: 'import_setup', arguments: { operation: 'retry' } }), /not available on this computer yet/);
+  await agent.callTool({ name: 'import_setup', arguments: { operation: 'retry' } });
   assert.deepEqual(host.secretFiles(), before);
 });

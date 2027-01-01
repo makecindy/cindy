@@ -8,6 +8,7 @@ import { readManifest, rebuildManifestFromDisk, writeManifest } from '../manifes
 import { makeAdapter } from '../adapters/factory.js';
 import type { AgentAdapter } from '../adapters/types.js';
 import { writeToc } from '../toc.js';
+import { lockHeldHint, releaseLock, tryAcquireLock } from '../lock.js';
 import type { ManifestEntry } from '../types.js';
 
 export interface RefreshOptions {
@@ -115,7 +116,11 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
   const lockHandle = checkOnly ? null : tryAcquireLock(paths.lockPath);
   try {
     if (checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
-      console.log(chalk.dim('refresh: another instance is running (lock held). Skipping.'));
+      console.log(
+        chalk.dim(
+          `refresh: another instance is running (lock held). Skipping.\n  ${lockHeldHint(paths.lockPath)}`,
+        ),
+      );
       return { refreshed: [], skipped: [], failed: [] };
     }
 
@@ -223,26 +228,4 @@ async function runWithConcurrency<T>(
   };
   const lanes = Array.from({ length: Math.min(concurrency, items.length) }, () => pump());
   await Promise.all(lanes);
-}
-
-function tryAcquireLock(lockPath: string): number | null {
-  try {
-    return fs.openSync(lockPath, 'wx');
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return null;
-    throw err;
-  }
-}
-
-function releaseLock(lockPath: string, handle: number | null): void {
-  if (handle == null) return;
-  try {
-    fs.closeSync(handle);
-  } catch {
-  }
-  try {
-    fs.unlinkSync(lockPath);
-  } catch {
-  }
 }

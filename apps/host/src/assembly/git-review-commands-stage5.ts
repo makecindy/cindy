@@ -8,6 +8,7 @@ import {
   filterGuestReviewFileDiff,
   filterGuestReviewStatus,
   guestReviewReply,
+  guestReviewResult,
   openGuestReviewVisibility,
   throwGuestReviewError,
   type DeviceReviewAuthority,
@@ -33,15 +34,17 @@ import {
   runLocalGitBuffer,
   withGitExecutionBackend,
 } from '../../../desktop/src/main/git-review/gitRunner.js';
+import { hardenedRemoteGitArgs } from '../../../desktop/src/main/git-review/sshReviewBackendCore.js';
 import {
   hasRebaseReflogAction,
   interruptedRebaseState,
   matchesRebaseReflogAction,
+  signedRebasePick,
   REBASE_REFLOG_ARGS,
 } from '../../../desktop/src/main/git-review/pushOps.js';
 import { readStatus } from '../../../desktop/src/main/git-review/statusReader.js';
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
-import type { ReviewScope, ReviewStageAction } from '../../../desktop/src/main/git-review/types.js';
+import type { ReviewData, ReviewFileDiffData, ReviewScope, ReviewStageAction } from '../../../desktop/src/main/git-review/types.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import {
   getTurnChangeSets,
@@ -155,7 +158,7 @@ export function assembleGitReviewWrites(
     const identity = repositoryIdentity(repoRoot, gitDir, commonDir);
     const originalHead = metadata(gitDir, 'HEAD');
     if (branch && originalHead !== 'ref: refs/heads/' + branch) changed();
-    type RebaseProof = { stoppedFile: string; stopped: string } | { reflogAction: string };
+    type RebaseProof = { signedPick: string } | { stoppedFile: string; stopped: string } | { reflogAction: string };
     let rebase: { original: string; onto: string; state: string; dev: bigint; ino: bigint; proof: RebaseProof } | undefined;
     function ownsInterruptedRebase() {
       if (!rebase || !branch || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(metadata(gitDir, 'HEAD'))) return false;
@@ -167,6 +170,9 @@ export function assembleGitReviewWrites(
         && gitValue(repoRoot, 'rev-parse', 'refs/heads/' + branch) === rebase.original
         && ('reflogAction' in proof
           ? matchesRebaseReflogAction(gitValue(repoRoot, ...REBASE_REFLOG_ARGS), proof.reflogAction)
+          : 'signedPick' in proof
+          ? signedRebasePick(state, 'merge') === proof.signedPick
+            && gitValue(repoRoot, 'rev-parse', '--verify', 'REBASE_HEAD') === proof.signedPick
           : metadata(state, proof.stoppedFile) === proof.stopped);
     }
     const check = (cwd: string | undefined, args: readonly string[]) => {
@@ -225,7 +231,7 @@ export function assembleGitReviewWrites(
     function execute<T>(task: () => Promise<T>) {
       return withGitExecutionBackend(
         {
-          runBuffer: (args, opts) => runLocalGitBuffer(args, { ...opts, readOnly: true }),
+          runBuffer: (args, opts) => runLocalGitBuffer(hardenedRemoteGitArgs(args), { ...opts, readOnly: true }),
           async run(args, opts) {
             if (args[0] === 'rebase' && args[1] === '--no-autostash' && args.length === 3) {
               check(opts?.cwd, args);
@@ -241,6 +247,10 @@ export function assembleGitReviewWrites(
                   let proof: RebaseProof;
                   if (reflogAction && await hasRebaseReflogAction(repoRoot, reflogAction)) {
                     proof = { reflogAction };
+                  } else if (conflict.backend === 'merge' && !fs.existsSync(path.join(conflict.dir, 'stopped-sha'))) {
+                    const signedPick = signedRebasePick(conflict.dir, conflict.backend);
+                    if (!signedPick || signedPick !== gitValue(repoRoot, 'rev-parse', '--verify', 'REBASE_HEAD')) changed();
+                    proof = { signedPick };
                   } else {
                     const stoppedFile = conflict.backend === 'merge' ? 'stopped-sha' : 'original-commit';
                     const stopped = metadata(conflict.dir, stoppedFile);
@@ -263,7 +273,7 @@ export function assembleGitReviewWrites(
                 'config',
                 'remote',
               ].includes(args[0] ?? '');
-              return runLocalGit(args, { ...opts, readOnly });
+              return runLocalGit(hardenedRemoteGitArgs(args), { ...opts, readOnly });
             }
             if (!destination || !opts?.cwd) changed();
             const expected = gitValue(repoRoot, 'rev-parse', '--verify', 'HEAD');
@@ -341,8 +351,14 @@ export function assembleGitReviewWrites(
       const { sessionId, diff, hunkIndex, options } = parseHunkPayload(payload);
       return commands.runReviewHunkStageOperation(sessionId, action, diff, hunkIndex, options);
     }
-    const { sessionId, targets } = parseTargets(payload);
-    return commands.runReviewFileStageOperation(sessionId, action, match[2] === 'file' ? targets.slice(0, 1) : targets);
+    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace } = parseTargets(payload);
+    return commands.runReviewFileStageOperation(
+      sessionId,
+      action,
+      match[2] === 'file' ? targets.slice(0, 1) : targets,
+      undefined,
+      action === 'discard' ? { expectedRepoRoot, ignoreWhitespace } : undefined,
+    );
   }
   return {
     write,
@@ -467,7 +483,8 @@ export function assembleDeviceGitReviewReads(
             throwIpcError('INVALID_PARAMS', 'Invalid turn change-set ids');
           return getTurnChangeSets(sessionId, ids, readDb, admission.client.userId);
         }
-        return bindings['git-review:' + op]!([payload], requestCtx);
+        const reviewed = await bindings['git-review:' + op]!([payload], requestCtx);
+        return origin?.sharedTask ? guestReviewResult(reviewed as ReviewData | ReviewFileDiffData) : reviewed;
       }).catch(error => {
         if (error instanceof LocalGitReviewRequiredError) {
           session();

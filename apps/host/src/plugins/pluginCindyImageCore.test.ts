@@ -333,3 +333,15 @@ test('video kinds and job queries stay unsupported on the Host', async t => {
   assert.equal(f.requests.handles({ kind: 'gen_image' }), true);
   assert.equal(f.requests.handles({ kind: 'edit_image' }), true);
 });
+
+test('an image request counts as running from the paid gateway call until its result is back', async t => {
+  const f = await imageFixture(t);
+  assert.equal(f.requests.anyInflightWork(), false);
+  const gateway = f.holdGateway();
+  const pending = f.send({ kind: 'gen_image', prompt: 'p', callId: 'call-1' });
+  await f.reachedGateway(pending);
+  assert.equal(f.requests.anyInflightWork(), true);
+  gateway.open();
+  assert.equal((await pending).ok, true);
+  assert.equal(f.requests.anyInflightWork(), false);
+});

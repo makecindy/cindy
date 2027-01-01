@@ -181,21 +181,27 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     },
     notifications(check: () => void): HostFeishuNotificationPort {
       check();
-      const send = (action: () => Promise<unknown>) => lifecycle.runWhileStarted(async () => {
+      const send = (action: () => Promise<unknown>, beforeSend?: () => Promise<void>) => lifecycle.runWhileStarted(async () => {
+        check();
+        assertCurrent();
+        if (im.getStatus().kind !== 'connected') throw new Error('Feishu notification channel is not ready');
+        await beforeSend?.();
         check();
         assertCurrent();
         return action();
       });
       return {
         ownerOpenId() { check(); return im.getOwnerOpenId(); },
-        sendToOwner: (openId, markdown) => send(() => im.sendMarkdownText(openId, markdown)),
-        sendForSession: (sessionId, markdown) => send(() => sendFeishuSessionNotification(im, sessionId, markdown)),
+        whenReady: () => lifecycle.runWhileStarted(async () => { check(); assertCurrent(); }),
+        sendToOwner: (openId, markdown, beforeSend) => send(() => im.sendMarkdownText(openId, markdown), beforeSend),
+        sendForSession: (sessionId, markdown, beforeSend) => send(() => sendFeishuSessionNotification(im, sessionId, markdown), beforeSend),
       };
     },
     chatSource(check: () => void): ImChatSource {
       check();
       return {
         botId() { check(); return im.getBotAppId() || null; },
+        configuredBotId() { check(); return readStatusSecret('feishu_bot_app_id'); },
         connected() { check(); return im.getStatus().kind === 'connected'; },
         async remote(refresh) {
           check();

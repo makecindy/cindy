@@ -292,3 +292,50 @@ test('notifies Host reference pricing listeners when the active ledger currency 
   await env.list(listProviders, true);
   assert.equal(currencyChanges, 1);
 });
+
+test('drain finishes in-flight pricing and currency writes and blocks further writes until reopened', async t => {
+  const env = setup(t, 'pricing-owner-shutdown-drain');
+  const usagePricing = env.pricing();
+  const currencyFile = path.join(env.profile, 'cache', 'ledger-currency.json');
+
+  const originalWriteFile = fs.promises.writeFile;
+  let releaseFirstWrite;
+  let firstWriteStarted;
+  const firstWriteEntered = new Promise(resolve => { firstWriteStarted = resolve; });
+  let blockedFirst = false;
+  fs.promises.writeFile = async function (target, ...rest) {
+    if (!blockedFirst && String(target) === env.cacheFile) {
+      blockedFirst = true;
+      firstWriteStarted();
+      await new Promise(resolve => { releaseFirstWrite = resolve; });
+    }
+    return originalWriteFile.call(this, target, ...rest);
+  };
+  t.after(() => { fs.promises.writeFile = originalWriteFile; });
+
+  usagePricing.replaceGatewayModelPricing(PRICED, 'pricing-owner-shutdown-drain');
+  await firstWriteEntered;
+
+  let drained = false;
+  const draining = usagePricing.drain().then(() => { drained = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drained, false, 'drain waits for the in-flight pricing write to finish');
+
+  releaseFirstWrite();
+  await draining;
+  assert.equal(drained, true);
+  assert.ok(fs.existsSync(env.cacheFile), 'the in-flight pricing write completed before drain resolved');
+  assert.ok(fs.existsSync(currencyFile), 'the in-flight currency write completed before drain resolved');
+
+  const pricingSnapshot = fs.readFileSync(env.cacheFile, 'utf8');
+  const currencySnapshot = fs.readFileSync(currencyFile, 'utf8');
+
+  usagePricing.replaceGatewayModelPricing(
+    [{ id: 'claude-sonnet-4', currency: 'CNY', inputCostPerToken: 0.00002, outputCostPerToken: 0.0001 }],
+    'pricing-owner-shutdown-drain',
+  );
+  await usagePricing.prewarmModelPricing();
+  await env.settle();
+  assert.equal(fs.readFileSync(env.cacheFile, 'utf8'), pricingSnapshot);
+  assert.equal(fs.readFileSync(currencyFile, 'utf8'), currencySnapshot);
+});

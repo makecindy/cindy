@@ -1,4 +1,6 @@
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -311,6 +313,7 @@ function parseTimeOfDayResetAt(
 
   const current = partsInTimeZone(nowMs, timeZone);
   if (!current) return null;
+  if (match[5] !== undefined && hour === current.hour && minute === current.minute) return nowMs;
 
   for (let dayOffset = 0; dayOffset <= 1; dayOffset += 1) {
     const date = new Date(Date.UTC(current.year, current.month - 1, current.day + dayOffset));
@@ -438,6 +441,8 @@ export function extractUsageLimitRecoveryHint(
       ),
     );
   if (
+    reason === ACP_ACTION_REQUIRED_REASON ||
+    reason === ACP_POLICY_REFUSAL_REASON ||
     codexErrorInfo === 'cyberPolicy' ||
     codexErrorInfo === 'misalignmentPolicyViolation' ||
     sdkError === 'content_filter' ||

@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   peerUpload: undefined as undefined | ((source: Buffer, mime?: string, signal?: AbortSignal) => Promise<string | null>),
   canUseDeviceLink: true,
   diagnosticsInfo: vi.fn(),
+  dialEvidence: vi.fn(),
   loggers: {} as Record<string, { warn: ReturnType<typeof vi.fn> }>,
   quitHandlers: new Map<string, { fn: () => void; phase: string }>(),
   cache: {
@@ -53,6 +54,9 @@ vi.mock('../../logger', () => ({
     h.loggers[scope] = logger;
     return logger;
   },
+}));
+vi.mock('../agentNetRuntime.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../agentNetRuntime.js')>(), agentNetDialEvidence: h.dialEvidence,
 }));
 vi.mock('../../lifecycle', () => ({
   onQuit: (name: string, fn: () => void, phase: string) => {
@@ -183,6 +187,7 @@ vi.mock('../subscriptionRefcount', () => ({
 
 import { DEVICE_LINK_INVOKE } from '../../../shared/deviceLinkIpc';
 import { registerDeviceLinkIpc } from '../ipc';
+import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 import { readWithSourceFileAccessRecovery, sourceFileAccessTransferOptions, onSourceFileAccessDiscard } from '../sourceFileAccessRecovery';
 import { rewriteOutboundMedia } from '../outboundMedia';
 import { releaseUploadedPeerAttachment, tryUploadPeerAttachment } from '../filePeer';
@@ -468,6 +473,29 @@ it('records the originating window and raw error before the IPC adapter maps it'
     await vi.advanceTimersByTimeAsync(30_000);
     expect(h.diagnosticsInfo).toHaveBeenCalledWith('transport summary', expect.objectContaining({ code: 'BACKPRESSURE', completed: 1 }));
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reports the live dial evidence of the peer a request could not reach', async () => {
+  vi.useFakeTimers();
+  const recorder = vi.fn();
+  setStructuredDiagnosticRecorder(recorder);
+  try {
+    h.dialEvidence.mockReturnValueOnce({ reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 6, relay: 'udp', otherPeerLinked: true });
+    vi.mocked(remoteInvoke).mockRejectedValueOnce(
+      new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet'));
+    await expect(call(DEVICE_LINK_INVOKE.INVOKE, {
+      deviceId: 'private-peer', channel: 'local-db:sessions:list', args: [],
+    })).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    expect(h.dialEvidence).toHaveBeenCalledExactlyOnceWith('private-peer');
+    expect(recorder.mock.calls.map(([event]) => event.meta)).toEqual([expect.objectContaining({
+      code: 'PEER_UNREACHABLE', phase: 'NATIVE_CONNECT_TIMEOUT', disposition: 'relay-udp', connection: 'other-peer-linked', attempt: 5,
+    })]);
+    expect(JSON.stringify(recorder.mock.calls)).not.toContain('private-peer');
+    h.quitHandlers.get('device-link-ipc-diagnostics')!.fn();
+  } finally {
+    setStructuredDiagnosticRecorder(null);
     vi.useRealTimers();
   }
 });

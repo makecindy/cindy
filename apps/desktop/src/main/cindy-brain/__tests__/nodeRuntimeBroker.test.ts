@@ -943,6 +943,96 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     expect(broker.stateOf('node-ghost')).toBe('off');
   });
 
+  it.each(['darwin', 'win32'] as const)('停用时先结束输入，%s 上自行退出的 worker 不收到终止信号', async platform => {
+    vi.useFakeTimers();
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const native = new FakeUtilityProcess();
+    const signal = vi.fn();
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost,
+      spawnProcess: () => {
+        const worker = adaptPluginNodeProcess(native, false, vi.fn(), signal, platform);
+        queueMicrotask(() => native.emit('message', { type: 'ready' }));
+        return worker;
+      },
+    });
+    await broker.startResident(ghost);
+    const pending = broker.handleRequest('node-ghost', rpcRequest('slow'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(native.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'stdin' }));
+    const settled = vi.fn();
+    const stopping = broker.stopAndWait('node-ghost').then(settled);
+    broker.stop('node-ghost');
+    await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'PROCESS_EXITED' });
+    expect(native.postMessage.mock.calls.filter(([m]) => m.type === 'stdin-end')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(settled).not.toHaveBeenCalled();
+    native.emit('exit', 0);
+    await stopping;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(signal).not.toHaveBeenCalled();
+    expect(native.kill).not.toHaveBeenCalled();
+  });
+
+  it('结束输入后仍运行的 worker 在原来的两秒内依次收到 SIGTERM 和 SIGKILL', async () => {
+    vi.useFakeTimers();
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const worker = Object.assign(new FakeNodeProcess(), { sendControl: vi.fn(() => true) });
+    const kill = vi.spyOn(worker, 'kill').mockReturnValue(true);
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost,
+      spawnProcess: () => worker as unknown as NodeWorkerProcess,
+    });
+    await broker.startResident(ghost);
+    const stopping = broker.stopAndWait('node-ghost', 'plugin-update');
+    expect(worker.sendControl).toHaveBeenCalledExactlyOnceWith({ type: 'stdin-end' });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+    await vi.advanceTimersByTimeAsync(999);
+    expect(kill).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(kill).toHaveBeenNthCalledWith(2, 'SIGKILL');
+    worker.emit('exit', null, 'SIGKILL');
+    await stopping;
+  });
+
+  it.each(['throw', 'refuse'])('关闭输入失败时立即回退到原来的终止方式 (%s)', async failure => {
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const worker = Object.assign(new FakeNodeProcess(), { sendControl: vi.fn(() => {
+      if (failure === 'throw') throw new Error('closed');
+      return false;
+    }) });
+    const kill = vi.spyOn(worker, 'kill');
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost,
+      spawnProcess: () => worker as unknown as NodeWorkerProcess,
+    });
+    await broker.startResident(ghost);
+    const stopping = broker.stopAndWait('node-ghost');
+    expect(worker.sendControl).toHaveBeenCalledExactlyOnceWith({ type: 'stdin-end' });
+    expect(kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+    await stopping;
+  });
+
+  it('宿主退出时即使停用状态通知失败也立即终止 worker', async () => {
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const worker = Object.assign(new FakeNodeProcess(), { sendControl: vi.fn(() => true) });
+    const kill = vi.spyOn(worker, 'kill');
+    const sendToGhost = vi.fn();
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost,
+      spawnProcess: () => worker as unknown as NodeWorkerProcess,
+      sendToGhost,
+    });
+    await broker.startResident(ghost);
+    sendToGhost.mockImplementationOnce(() => { throw new Error('disconnected'); });
+    expect(() => broker.destroyAll()).toThrow('disconnected');
+    expect(worker.sendControl).not.toHaveBeenCalled();
+    expect(kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+  });
+
   it('stopAndWait 在工作进程实际退出前不返回', async () => {
     const ghost = fakeGhost({ lifecycle: 'resident' });
     const child = new FakeNodeProcess();
@@ -2480,12 +2570,14 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
   });
 
   it.each([
-    ['NETWORK', 'INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试'],
-    ['REFRESH_FAILED', 'INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试'],
-    ['NO_ACCOUNT', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权'],
-    ['AUTH_EXPIRED', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权'],
-    ['HOST_INJECTION_REQUIRED', 'HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts'],
-  ] as const)('OAuth %s 保留安全错误语义、不启动 Worker 或回退静态凭据', async (error, errorCode, message) => {
+    ['NETWORK', 'INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试', {}],
+    ['REFRESH_FAILED', 'INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试', {}],
+    ['REFRESH_FAILED', 'INTERNAL', '此账号可能需要重新连接，请到主界面侧边栏「插件」的本插件详情页重新连接，也可稍后重试', { reauthorizationSuggested: true }],
+    ['REFRESH_FAILED', 'INTERNAL', '此账号可能需要重新连接，请在提供该账号的插件中操作，也可稍后重试', { reauthorizationSuggested: true, reused: true }],
+    ['NO_ACCOUNT', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权', {}],
+    ['AUTH_EXPIRED', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权', {}],
+    ['HOST_INJECTION_REQUIRED', 'HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts', {}],
+  ] as const)('OAuth %s 保留安全错误语义、不启动 Worker 或回退静态凭据', async (error, errorCode, message, suggestion) => {
     const ghost = fakeGhost();
     ghost.manifest.network = { hosts: ['example.test'], secrets: [{
       key: 'mail_account', label: 'Mail', source: 'oauth',
@@ -2498,7 +2590,7 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
     const spawnProcess = vi.fn();
     const readSecret = vi.fn();
     const resolveOauthSecret = vi.fn(async () => ({
-      ok: false as const, error,
+      ok: false as const, error, ...suggestion,
       detail: 'https://example.test/token?private=diagnostic-placeholder',
       accessToken: 'test-redaction-placeholder-token',
     }));
@@ -3252,7 +3344,10 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       }
       await vi.advanceTimersByTimeAsync(0);
       expect(prepareLocalHarnessProxy).toHaveBeenCalledTimes(4);
-      await broker.stopAndWait('node-ghost');
+      const stopping = broker.stopAndWait('node-ghost');
+      expect(firstWorker.lastOf('stdin-end')).toBeDefined();
+      firstWorker.emit('exit', 0);
+      await stopping;
       usePendingProxy = false;
       await broker.handleRequest('node-ghost', rpcRequest());
       const secondWorker = workers[1];
@@ -3348,7 +3443,10 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
         ? { reqId: 'second', result: { isError: true } } : { reqId: 'second', ok: false });
       await vi.advanceTimersByTimeAsync(29_999);
       expect(worker.killed).toBe(false);
+      expect(worker.lastOf('stdin-end')).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
+      expect(worker.lastOf('stdin-end')).toBeDefined();
+      await vi.advanceTimersByTimeAsync(1_000);
       expect(worker.killed).toBe(true);
     } finally { broker.destroyAll(); }
   });
@@ -3386,6 +3484,21 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       expect(broker.hasPendingRequestsFor('node-ghost')).toBe(false);
       expect(onActivity).toHaveBeenCalledTimes(2);
       expect(onActivity).toHaveBeenLastCalledWith('node-ghost');
+    } finally { broker.destroyAll(); }
+  });
+
+  it('reports a dispatch once after writing the RPC and ignores a rejected request', async () => {
+    const ghost = childSpawnGhost();
+    const { broker } = await bootWorker(ghost);
+    const onDispatched = vi.fn(() => { throw new Error('observer failed'); });
+    try {
+      await expect(broker.handleRequest('node-ghost', null, { onDispatched }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
+      expect(onDispatched).not.toHaveBeenCalled();
+      await expect(broker.handleRequest('node-ghost', rpcRequest('liveScreen.input'), { onDispatched }))
+        .resolves.toMatchObject({ ok: true });
+      expect(onDispatched).toHaveBeenCalledTimes(1);
+      expect(onDispatched).toHaveBeenCalledWith(ghost);
     } finally { broker.destroyAll(); }
   });
 
@@ -3497,6 +3610,8 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       expect(worker.lastOf('node-host-result')).toMatchObject({ reqId: 'queued', result });
       expect(send).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(30_000);
+      expect(worker.lastOf('stdin-end')).toBeDefined();
+      await vi.advanceTimersByTimeAsync(1_000);
       expect(worker.killed).toBe(true);
       running = false;
       coordinator.wakeSession('target', 'source-worker-collected');
@@ -3652,6 +3767,9 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     expect(worker.killed).toBe(false);
     broker.stop('node-ghost');
     expect(spawned[0].child.killed).toBe(true);
+    expect(worker.lastOf('stdin-end')).toBeDefined();
+    expect(worker.killed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(worker.killed).toBe(true);
   });
 
@@ -4274,7 +4392,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       const original = process.env;
       process.env = { ...original, CARGO_BUILD_JOBS: '12' };
       delete process.env.VITEST_MAX_FORKS;
-      delete process.env.MAKEFLAGS;
       const child = new FakeUtilityProcess();
       child.pid = 7766;
       const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
@@ -4306,7 +4423,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         if (mode === 'local') {
           expect(resolveLocalHarnessExtraEnv).toHaveBeenCalledTimes(1);
           expect(env.VITEST_MAX_FORKS).toBe('4');
-          expect(env.MAKEFLAGS).toBe(process.platform === 'win32' ? undefined : '-j4');
           expect(env.CARGO_BUILD_JOBS).toBe(inheritEnv ? '12' : '4');
           expect(
             mergeMissingEnv(
@@ -4318,7 +4434,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         } else {
           expect(resolveLocalHarnessExtraEnv).not.toHaveBeenCalled();
           expect(env.VITEST_MAX_FORKS).toBeUndefined();
-          expect(env.MAKEFLAGS).toBeUndefined();
           expect(env.CARGO_BUILD_JOBS).toBe('12');
         }
         child.emit('exit', 0);

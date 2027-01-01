@@ -29,6 +29,7 @@ const repoTemplate = new TestDirectoryTemplate('xdt-create-snapshot-', async (di
   await gitExec(['config', 'user.name', 'XDT Test'], dir);
   await gitExec(['config', 'commit.gpgsign', 'false'], dir);
   await gitExec(['config', 'core.autocrlf', 'false'], dir);
+  await gitExec(['config', 'core.hooksPath', '.git/hooks'], dir);
 });
 
 async function writeRepoFile(gitPath: string, content: string | Buffer): Promise<void> {
@@ -230,6 +231,8 @@ describe('createSnapshot', () => {
   it('disables prepare-commit-msg hooks for snapshot commits', async () => {
     await commitSeed();
     const hookPath = await gitInternalPath('hooks/prepare-commit-msg');
+    expect(path.relative(repoPath, hookPath).startsWith('..')).toBe(false);
+    expect(path.isAbsolute(path.relative(repoPath, hookPath))).toBe(false);
     await fs.mkdir(path.dirname(hookPath), { recursive: true });
     await fs.writeFile(
       hookPath,
