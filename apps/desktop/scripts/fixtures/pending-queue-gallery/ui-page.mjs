@@ -161,5 +161,19 @@ export default {
       await page.getByRole('menu').waitFor();
       await ui.capture('available-actions');
     }
+    if (ui.case === 'sources' && ui.role !== 'before') {
+      await page.keyboard.press('Escape');
+      await page
+        .locator('[data-pending-queue-message="third"]')
+        .getByRole('button', { name: await ui.t('newChat.pendingQueue.queued'), exact: true })
+        .click();
+      await page
+        .getByRole('menuitem', { name: await ui.t('newChat.pendingQueue.steerAction'), exact: true })
+        .waitFor();
+      await page.getByRole('menuitem', { name: await ui.t('newChat.pendingQueue.editAction'), exact: true }).waitFor({
+        state: 'detached',
+      });
+      await ui.capture('automation-actions');
+    }
   },
 };
