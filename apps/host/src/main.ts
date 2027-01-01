@@ -18,6 +18,7 @@ import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
+import { recordManagedCutoverRestart } from './agent/cutoverRestartDiagnosticCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
 import { createCloudGuestBinding } from './cloud-guest-binding.js';
@@ -43,7 +44,7 @@ import type { EngineKind } from '@cindy/maker-core';
 import { resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createMakerMemoryEntriesService } from '../../desktop/src/main/maker-ipc/makerMemoryEntriesService.js';
 import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ipc/makerMemoryRemoteResource.js';
-import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
+import { createClaudeTaskLookup, createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import type { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
@@ -245,12 +246,14 @@ import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desk
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
 import { getHostComposerDraft, configureHostComposerDraftWrites, drainHostComposerDrafts, publishHostComposerDraftChanges } from './agent/composer-drafts.js';
 import { createHostRemoteAttachmentAssembly } from './assembly/remote-attachments.js';
+import { assembleHostRemoteDesktop } from './assembly/remote-desktop.js';
+import { remoteDesktopCloseLimitMsForStop } from './device-link/remoteDesktopCore.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
 import { hasClaudeNativeLogin } from '../../desktop/src/main/maker-host/claude-native-auth.js';
 import { peekClaudeCliLoginStatus } from '../../desktop/src/main/maker-host/claude-native-cli-status.js';
-import { createXaiSubscriptionUsageReader } from '../../desktop/src/main/usage/xaiSubscriptionUsageRefresh.js';
+import { createXaiSubscriptionUsageReader, readXaiUsageCredentials } from '../../desktop/src/main/usage/xaiSubscriptionUsageRefresh.js';
 import {
   fetchXaiSubscriptionUsageSnapshot,
   XaiSubscriptionUsageRateLimitedError,
@@ -360,7 +363,7 @@ import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, ini
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
-import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { REMOTE_DESKTOP_SERVICE_CHANGED_CHANNEL, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubIdentityPolicy.js';
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
@@ -898,7 +901,14 @@ const isHostProfileHeldSync = (): boolean =>
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
   process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release, unattended ? serviceLease : undefined).catch((error: unknown) => {
     const exitCode = managedCutoverExitCode(managedPhase, error);
-    if (exitCode !== undefined) process.exit(exitCode);
+    if (exitCode !== undefined) {
+      if (exitCode === 75) {
+        try {
+          recordManagedCutoverRestart(resolveHostAppDataDir(), resolveHostRegion(), profileDir, managedPhase, error);
+        } catch {}
+      }
+      process.exit(exitCode);
+    }
     throw error;
   });
 const runtimeAdmission = profileOccupancy.runtimeAdmission;
@@ -1124,6 +1134,26 @@ const hostRemoteAttachments = createHostRemoteAttachmentAssembly({
   captureRemoteControllerAccess: peer => deviceLink?.captureControllerWriteAccess(peer) ?? null,
 });
 let remoteDaemonBridge: AttachedHostRemoteDaemonBridge | null = null;
+const publishRemoteDesktop = (permissionsNeeded = false) => {
+  if (hostRemoteDesktop) eventHub.publish({ type: 'plugin_push', channel: REMOTE_DESKTOP_SERVICE_CHANGED_CHANNEL,
+    payload: { ...hostRemoteDesktop.state(), permissionsNeeded }, ownerStamp: getActiveDataOwnerPushStamp() });
+};
+const hostRemoteDesktop = assembleHostRemoteDesktop({
+  instanceId, profileDir, appDataDir: resolveHostAppDataDir(), region: resolveHostRegion(),
+  release: { packaged: layout.packaged, version: layout.version, root: path.resolve(layout.configDir, '../..') },
+  adopted: !!profileOccupancy.admission, unattended: !!unattended,
+  get held() { return isHostProfileHeldSync(); },
+  get settled() { return startupSettled; },
+  get signedIn() { return account.authenticated && !authClosed && hostDeviceIdentity.isRemoteIdentityReady() ? this.leaving : null; },
+  get leaving() {
+    return accountUser && currentDeviceId && currentSessionToken
+      ? { userId: accountUser.id, deviceId: currentDeviceId, token: currentSessionToken, realm: account.realm === 'cn' ? 'cn' as const : 'global' as const } : null;
+  },
+  request: (route, options) => serverApi(route, options),
+  fetch: (url, init) => hostOutbound.outboundFetch(url, init),
+  activityChanged: () => publishRemoteDesktop(),
+  permissionsNeeded: () => publishRemoteDesktop(true),
+});
 const edgeRetirement = createHostEdgeRetirement(profileDir, message => hostLog.warn(message));
 let daemonEpoch = 0;
 let daemonOwner: string | null = null;
@@ -1132,10 +1162,12 @@ let attachingDaemon: { epoch: number; restarting: AttachedHostRemoteDaemonBridge
 let retiringDaemon: ReturnType<typeof edgeRetirement.retire> | undefined;
 async function retireRemoteDaemon(reason: 'logout' | 'account-switch' | 'user') {
   maintenanceLifecycle.onBoundary();
+  const desktopRevoked = reason !== 'user' && startupSettled ? hostRemoteDesktop?.revoke() : undefined;
   daemonEpoch++;
   const bridge = remoteDaemonBridge;
   remoteDaemonBridge = null;
   daemonOwner = null;
+  if (desktopRevoked) await desktopRevoked;
   if (!bridge) return retiringDaemon;
   retiringDaemon = edgeRetirement.retire(bridge, reason);
   try { return await retiringDaemon; } finally { retiringDaemon = undefined; }
@@ -2805,9 +2837,10 @@ async function ensureRuntime(
         runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
-        resolveTaskId: sdkSessionId => agentGraph?.maker.listActiveSessions()
-          .find(session => session.requestSessionId === sdkSessionId)?.id
-          ?? deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId) ?? null,
+        resolveTaskId: createClaudeTaskLookup({
+          activeTasks: () => agentGraph?.maker.listActiveSessions() ?? [],
+          hostedTask: sdkSessionId => deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId),
+        }),
       });
       await claudeProxy.ready();
     }
@@ -3143,6 +3176,7 @@ async function ensureRuntime(
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
         getWecomUrl: () => readOfficialEndpoints().wecomHookWsUrl ?? '',
         getDingtalkUrl: () => readOfficialEndpoints().dingtalkHookWsUrl ?? '',
+        getTaptapUrl: () => readOfficialEndpoints().taptapHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
@@ -4934,7 +4968,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   insertSessionMessage, interactionBroker, isHostCompanionModelVisible, layout, listProviders,
   maintenanceBridge: maintenanceSupervision.bridge, databaseMaintenanceSupervision: maintenanceSupervision.databaseMaintenance,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
-  deviceLink: () => deviceLink,
+  deviceLink: () => deviceLink, hostRemoteDesktop,
   messageTurn, onAnalyticsPreferenceChanged: analyticsPreferenceChanges.notify, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
   readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, runtimeSelection, serverApi,
@@ -5301,7 +5335,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
 });
 
 const serverDeps = {
-  migrationProgress, isStartupSettled: () => startupSettled, isStartupRetrying: () => startupRetry.isRunning(),
+  migrationProgress, ownsRelayConnection: () => deviceLink?.ownsRelayConnection() === true, isStartupSettled: () => startupSettled, isStartupRetrying: () => startupRetry.isRunning(),
   bots: createBotProfilesWebReads({ botDirectory, owner: getActiveDataOwnerPushStamp }),
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
@@ -6706,11 +6740,11 @@ function initHostUsageRuntime(ownerScope: string): void {
   let defaultXaiInvalidationPending = false;
   const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
     hasCredentials: () => !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin('xai')),
+    loginGeneration: () => inputQueue.isHeldForDesktop() ? null : providerConfig?.grok.getGrokOAuthCredentialGeneration('xai') ?? null,
     readCredentials: async (options) => {
       if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
       try {
-        const accessToken = await providerConfig.grok.getGrokAccessToken('xai', options);
-        return accessToken ? { accessToken } : null;
+        return await readXaiUsageCredentials(providerConfig.grok, 'xai', options);
       } catch {
         return null;
       }
@@ -6779,13 +6813,15 @@ function initHostUsageRuntime(ownerScope: string): void {
     const reader = createXaiSubscriptionUsageReader({
       hasCredentials: () =>
         isCurrentOwner() && !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin(providerId)),
+      loginGeneration: () => !isCurrentOwner() || inputQueue.isHeldForDesktop()
+        ? null : providerConfig?.grok.getGrokOAuthCredentialGeneration(providerId) ?? null,
       readCredentials: async (options) => {
         if (!isCurrentOwner() || inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
           return null;
         }
         try {
-          const accessToken = await providerConfig.grok.getGrokAccessToken(providerId, options);
-          return isCurrentOwner() && accessToken ? { accessToken } : null;
+          const credentials = await readXaiUsageCredentials(providerConfig.grok, providerId, options);
+          return isCurrentOwner() ? credentials : null;
         } catch {
           return null;
         }
@@ -7516,6 +7552,7 @@ function startDeviceLink(): void {
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
     unattended: !!unattended,
+    remoteDesktop: hostRemoteDesktop,
     maintenance,
     remotePluginCalls: () => pluginGateway,
     deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
@@ -7807,6 +7844,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   }
   console.log(`cindy-host listening on ${baseUrl}`);
   process.stdout.write(`cindy-host listening on ${baseUrl}\n`);
+  let signInLost = false;
   const openSavedAccount = async () => {
     await new Promise<void>(resolve => setImmediate(resolve));
     await proxyWarmup;
@@ -7835,6 +7873,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     });
     if (shuttingDown) return;
     if (resolved.mode === 'signed-out') {
+      signInLost = true;
       runtime.state = 'uninitialized';
       runtime.unavailable = null;
       warnIfNoAgentBinaries(await (harnessBinaries.readStatus?.() ?? harnessBinaries.status()));
@@ -7879,6 +7918,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     runtime.state = blocked ? 'blocked' : 'error';
     runtime.detail = error instanceof Error ? error.message : String(error);
     const classified = classifyHostStartFailureDetail(error);
+    signInLost = !blocked && classified === null;
     runtime.unavailable = classified?.reason ?? null;
     runtime.unavailableMultipleAccounts = classified?.hasMultipleAccounts === true;
     console.error('cindy-host initialization failed:', runtime.detail);
@@ -7891,9 +7931,10 @@ server.listen(PORT, '127.0.0.1', async () => {
     }
   };
   startSavedAccount = () => {
-    startupSettled = false;
+    startupSettled = signInLost = false;
     startup = openSavedAccount().catch(reportFailedStart).finally(() => {
       startupSettled = true;
+      void (signInLost && !isHostProfileHeldSync() ? hostRemoteDesktop?.revoke() : hostRemoteDesktop?.start());
       migrationProgress.finish();
     });
     return startup;
@@ -7927,6 +7968,8 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
   startupRetry.stop();
+  const remoteDesktopClosed = hostRemoteDesktop?.close(remoteDesktopCloseLimitMsForStop(owner));
+  remoteDesktopClosed?.catch(() => {});
   hostGuestAdoption.dispose();
   hostCompanyTokenReporting.dispose();
   cloudGuestCommands.stop();
@@ -7958,6 +8001,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       }
       const settled = await Promise.allSettled([
         startup,
+        remoteDesktopClosed,
         waitAuthRefreshFlightForBoundary('shutdown', pendingAuthRefresh ?? authRefreshFlight),
         hostReviewPdf.dispose(),
         builtinDocsProvider?.close(),

@@ -8,6 +8,7 @@ import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { RemoteTaskPages } from './remoteTaskPages';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
+import type { RemoteCollectionConnection } from '@/device-link/remoteResourceAvailability';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
@@ -5060,6 +5061,7 @@ export const remoteSessionStore = {
     sessionId: string,
     routeBotId?: string | null,
     collectionOwner?: string,
+    connection?: RemoteCollectionConnection,
   ): ResolvedCompanionHomeTarget | null {
     if (!routeBotId && sessionId && pinnedLegacyHistorySessions.has(sessionId)) return null;
     const { devices: identityDevices, directoryDevices, identity } = sessionDeviceIdentity();
@@ -5075,7 +5077,7 @@ export const remoteSessionStore = {
         ?? directoryDevices.find((device) => device.deviceId === id);
       return matched?.online ?? null;
     };
-    const resolved = readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner);
+    const resolved = readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner, connection);
     if (!resolved || !identity) return resolved;
     const canonicalDeviceId = resolveCanonicalDeviceId(
       resolved.deviceId,

@@ -53,6 +53,7 @@ export const PORTS_ONLY_CODEX_READS = {
 } as const satisfies UnreadPorts;
 
 export const PORTS_ONLY_PI_READS = {
+  derivePiModelRequestRetentionSecret: undefined,
   derivePiProxySessionToken: undefined,
   formatPiStartupCloudFileHint: undefined,
   getLocalPiHttpsProxy: undefined,
@@ -87,6 +88,7 @@ export const PORTS_ONLY_PI_READS = {
 
 export const PORTS_ONLY_CLAUDE_READS = {
   claudeAllowedTools: undefined,
+  trackClaudeRequestSession: undefined,
   claudeCommandGate: undefined,
   claudeHooks: undefined,
   getClaudeSubagentTaskUsage: undefined,
