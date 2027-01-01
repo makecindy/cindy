@@ -4,8 +4,16 @@ import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
+
+const userDataDir = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-bot-lifecycle-test-'));
+});
+
+afterAll(() => fs.rm(userDataDir, { recursive: true, force: true }));
 
 const h = vi.hoisted(() => ({
   broadcastRemoteResourceChanged: vi.fn(),
@@ -14,7 +22,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp/cindy-bot-lifecycle-test' },
+  app: { getPath: () => userDataDir },
   BrowserWindow: { getAllWindows: () => [] },
   ipcMain: { handle: vi.fn() },
 }));

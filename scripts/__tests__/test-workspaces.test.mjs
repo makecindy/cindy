@@ -1035,16 +1035,25 @@ test("real agent integration tests are explicit tiers outside unit", () => {
 	assert.deepEqual(desktop.tiers.e2e.include, [
 		"src/main/maker-host/__tests__/*.e2e.test.ts",
 		"src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts",
-		"src/main/remote-agent/__tests__/codexHostedMcp.e2e.test.ts",
-		"src/main/remote-agent/__tests__/execServerDiscovery.e2e.test.ts",
-		"src/main/remote-agent/__tests__/execServerHttp.e2e.test.ts",
-		"src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts",
-		"src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts",
-		"src/main/remote-agent/__tests__/startupProbe.e2e.test.ts",
+		"src/main/remote-agent/__tests__/*.e2e.test.ts",
 	]);
 	const terraProxyTest = "apps/desktop/src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts";
 	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.e2e, [terraProxyTest]), [terraProxyTest]);
 	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.unit, [terraProxyTest]), []);
+});
+
+test("desktop e2e tier runs every desktop e2e test file", () => {
+	const desktop = manifest.workspaces.find(
+		(workspace) => workspace.cwd === "apps/desktop",
+	);
+	const files = readAllFiles(path.join(ROOT, "apps/desktop")).map(file => `apps/desktop/${file}`);
+	const e2eFiles = files.filter((file) => /\.e2e\.test\.tsx?$/.test(file));
+	assert.ok(e2eFiles.length > 0);
+	assert.deepEqual(
+		selectFilesForTier(desktop, desktop.tiers.e2e, files).filter((file) => !file.endsWith("/codexTerraProxy.integration.test.ts")).sort(),
+		e2eFiles.sort(),
+	);
+	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.unit, e2eFiles), []);
 });
 
 test("Pi RPC lifecycle stays in unit while binary resource discovery stays in integration", () => {

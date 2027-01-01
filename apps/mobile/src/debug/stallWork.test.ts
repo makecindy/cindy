@@ -7,6 +7,7 @@ vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array
 
 const idle = {
   home_restore: 0, home_build: 0, store_notify: 0, code_lex: 0, history_fit: 0, history_json: 0, history_fs: 0,
+  history_compare: 0, react_render: NaN,
 };
 
 it('keeps nested message work out of the enclosing frame time and starts each interval at zero', () => {

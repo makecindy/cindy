@@ -32,7 +32,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
 import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { createHostClaudeProxyRuntime } from '../agent/claude-proxy-runtime.ts';
+import { createClaudeTaskLookup, createHostClaudeProxyRuntime } from '../agent/claude-proxy-runtime.ts';
 import { createHostCodexRuntime } from '../agent/codex-runtime.ts';
 import { HOST_TEST_SYSTEM_CODEX_AUTH_ENV } from '../agent/codex-system-login.ts';
 import { createHostContextRecoveryRollover } from '../agent/context-recovery-assembly.ts';
@@ -398,7 +398,7 @@ async function createJointFixture(
     profileDir: profile, gateway: () => modelAccess.gateway, fastRequestPolicy: codexRuntime.fastRequestPolicy,
     isOpenAiSubscriptionProviderId: (id: string) => config.codexAccounts.isOpenAiSubscriptionProviderId(id),
     subscriptions: codexRuntime.subscriptions,
-    resolveTaskId: (sdkSessionId: string) => graph.maker.listActiveSessions().find(session => session.requestSessionId === sdkSessionId)?.id ?? null,
+    resolveTaskId: createClaudeTaskLookup({ activeTasks: () => graph.maker.listActiveSessions(), hostedTask: () => null }),
   } as never);
   t.after(() => claudeProxy.close());
   await claudeProxy.ready();

@@ -4,8 +4,10 @@ import path from 'node:path';
 
 import { providerYears } from './recapProviderYears.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { createLogger } from '../logger.js';
 import { providerShareUsageRangeStart, providerShareUsageWindowStart, providerUsageLocalDay as localDay } from './providerUsageDates.js';
 import { writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
 import type { ProviderShareUsageRange } from '../../shared/providerShare.js';
 
@@ -124,6 +126,7 @@ export function createProviderPartyUsageStore(filePath: string, options: Provide
   let timer: ReturnType<typeof setTimeout> | null = null;
   let writing: Promise<void> = Promise.resolve();
   let dirty = false;
+  let damaged = false;
 
   const keyOf = (row: Pick<PartyUsageRow, 'day' | 'providerId' | 'party' | 'deviceId' | 'memberKey' | 'kind' | 'model'>) =>
     JSON.stringify([row.day, row.providerId, row.party, row.deviceId, row.memberKey, row.kind, row.model]);
@@ -138,8 +141,14 @@ export function createProviderPartyUsageStore(filePath: string, options: Provide
           const row = parseRow(raw);
           if (row) rows.set(keyOf(row), row);
         }
+      } else damaged = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      damaged = !code;
+      if (options.transactionCheck && code && code !== 'ENOENT') {
+        rows = null;
+        throw error;
       }
-    } catch {
     }
     return rows;
   }
@@ -158,6 +167,11 @@ export function createProviderPartyUsageStore(filePath: string, options: Provide
     prune(map);
     const body = JSON.stringify({ version: FILE_VERSION, rows: [...map.values()] });
     if (options.transactionCheck) {
+      if (damaged && fs.existsSync(filePath)) {
+        renameSyncWithRetry(filePath, `${filePath}.damaged`, true, options.transactionCheck);
+        createLogger('provider-party-usage').warn('the provider usage file was damaged; it was set aside and counting starts over');
+      }
+      damaged = false;
       await writeAtomicJsonFile(filePath, body, { mode: 0o600, assertWritable: options.transactionCheck });
       return;
     }

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -24,6 +25,8 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
 export const MIN_GIT_VERSION = { major: 2, minor: 25 } as const;
 
 export class MarketGitError extends Error {
+  diagnostics?: Awaited<ReturnType<typeof describeCloneFailure>>;
+
   constructor(
     readonly code: Extract<
       IpcErrorCode,
@@ -49,7 +52,7 @@ export type GitExecutor = (
   options: { cwd?: string; timeoutMs: number },
 ) => Promise<GitExecResult>;
 
-const defaultExecutor: GitExecutor = (args, options) =>
+export const defaultExecutor: GitExecutor = (args, options) =>
   new Promise((resolve, reject) => {
     execFile(
       'git',
@@ -139,6 +142,101 @@ export function classifyGitFailure(
   return new MarketGitError('MARKET_CLONE_FAILED', detail);
 }
 
+const FIXED_GIT_OPTIONS = new Set(['--filter=blob:none', '--no-checkout', '--detach', '--']);
+
+export function describeGitFailure(error: unknown, args: readonly string[], cwd?: string) {
+  const { code, signal, killed } = Object(error) as { code?: unknown; signal?: unknown; killed?: unknown };
+  const errorCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? code : null;
+  const exitCode = typeof code === 'number' ? code : null;
+  const signalName = typeof signal === 'string' && /^SIG[A-Z0-9]{1,16}$/.test(signal) ? signal : null;
+  const fixed = args.filter((arg, index) =>
+    index === 0 || (index === 1 && args[0] === 'sparse-checkout') || FIXED_GIT_OPTIONS.has(arg));
+  const redacted = args.length - fixed.length;
+  return {
+    gitArgs: [...fixed, ...(redacted > 0 ? [`<redacted:${redacted}>`] : [])].join(' ') || null,
+    outcome: errorCode === 'ENOENT' && cwd === undefined ? 'git-not-found'
+      : errorCode ? 'error'
+        : killed === true ? 'timeout'
+          : signalName ? 'signal'
+            : exitCode === null ? 'unknown' : 'exit',
+    exitCode,
+    signal: signalName,
+    errorCode,
+  };
+}
+
+async function pathState(target: string): Promise<'present' | 'missing' | 'unknown'> {
+  try {
+    await fs.promises.lstat(target);
+    return 'present';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'missing' : 'unknown';
+  }
+}
+
+function processCwdBytes(): number | null {
+  try {
+    return Buffer.byteLength(process.cwd());
+  } catch {
+    return null;
+  }
+}
+
+async function describeCloneFailure(
+  error: unknown,
+  command: { args: readonly string[]; cwd?: string } | undefined,
+  stagingPath: string,
+) {
+  const cwd = command?.cwd;
+  const target = cwd ?? stagingPath;
+  const gitDir = path.join(target, '.git');
+  return {
+    ...describeGitFailure(error, command?.args ?? [], command ? cwd : stagingPath),
+    cwdKind: !command ? null : cwd === undefined ? 'process' : cwd === stagingPath ? 'staging' : 'destination',
+    cwdBytes: !command ? null : cwd === undefined ? processCwdBytes() : Buffer.byteLength(cwd),
+    targetBytes: Buffer.byteLength(target),
+    targetState: await pathState(target),
+    targetGitDirBytes: Buffer.byteLength(gitDir),
+    targetGitDirState: await pathState(gitDir),
+  };
+}
+
+export async function locateGit(): Promise<{ gitLocation: string; gitPathBytes: number | null }> {
+  const env = process.env;
+  const roots = [
+    ['user', os.homedir()],
+    ['program-files', env.ProgramFiles],
+    ['program-files', env['ProgramFiles(x86)']],
+    ['program-files', env.ProgramW6432],
+    ['system', env.SystemRoot],
+  ] as const;
+  let unreadable = false;
+  for (const entry of (env.PATH ?? '').split(path.delimiter)) {
+    const dir = entry.replace(/^"|"$/g, '');
+    if (!dir) continue;
+    for (const name of process.platform === 'win32' ? ['git.com', 'git.exe'] : ['git']) {
+      const candidate = path.join(dir, name);
+      try {
+        if (!(await fs.promises.stat(candidate)).isFile()) continue;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') unreadable = true;
+        continue;
+      }
+      const root = roots.find(([, base]) => {
+        const relative = base ? path.relative(base, candidate) : '..';
+        return !relative.startsWith('..') && !path.isAbsolute(relative);
+      });
+      return { gitLocation: root?.[0] ?? 'other', gitPathBytes: Buffer.byteLength(candidate) };
+    }
+  }
+  return { gitLocation: unreadable ? 'unknown' : 'not-found', gitPathBytes: null };
+}
+
+export function fullGitVersion(stdout: string): string | null {
+  return /^git version (\d+(?:\.(?:\d+|windows|vfs|rc\d+))+)/.exec(stdout)?.[1] ?? null;
+}
+
 export async function gitVersion(
   executor: GitExecutor = defaultExecutor,
 ): Promise<{ major: number; minor: number } | null> {
@@ -178,11 +276,20 @@ async function defaultBranchName(
 export async function cloneMarketplace(
   input: { url: string; ref?: string; sparsePaths: readonly string[] },
   destPath: string,
-  executor: GitExecutor = defaultExecutor,
+  gitExecutor: GitExecutor = defaultExecutor,
   inspect?: (repoDir: string, phase: 'cloned' | 'checked-out') => Promise<void>,
 ): Promise<string> {
   const stagingPath = path.join(path.dirname(destPath), `.staging-${crypto.randomBytes(11).toString('base64url')}`);
   const timeoutMs = GIT_OPERATION_TIMEOUT_MS;
+  let failed: { error: unknown; args: readonly string[]; cwd?: string } | undefined;
+  const executor: GitExecutor = async (args, options) => {
+    try {
+      return await gitExecutor(args, options);
+    } catch (error) {
+      failed = { error, args, cwd: options.cwd };
+      throw error;
+    }
+  };
   retainCachePath(stagingPath);
   try {
     if (input.sparsePaths.length === 0) {
@@ -213,8 +320,11 @@ export async function cloneMarketplace(
     await renameWithRetry(stagingPath, destPath);
     return await currentRevision(destPath, executor);
   } catch (error) {
+    const command = failed?.error === error ? failed : undefined;
+    const failure = classifyGitFailure(error, [stagingPath, destPath]);
+    failure.diagnostics = await describeCloneFailure(error, command, stagingPath).catch(() => undefined);
     await fs.promises.rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
-    throw classifyGitFailure(error, [stagingPath, destPath]);
+    throw failure;
   } finally {
     releaseCachePath(stagingPath);
   }

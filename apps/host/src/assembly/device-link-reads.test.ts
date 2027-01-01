@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES,
+  HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, REMOTE_DESKTOP_SERVICE_IPC,
   checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, type HostIpcHandlerContext,
 } from '@cindy/maker-shared/host-ipc-registry';
 import type { createHostDeviceLink } from '../device-link.js';
@@ -94,6 +94,7 @@ test('the Host assembly manifest carries the family, its stamped push channels a
   assert.deepEqual(deviceLinkReadsFamily.nativeOwnerPushChannels, [
     { channel: 'device-link:status-changed', stampedOnly: true },
     { channel: 'device-link:connection-issue', stampedOnly: true },
+    { channel: 'remote-desktop:host-service-changed', stampedOnly: true },
   ]);
   assert.deepEqual(
     familyExpectationProblems(readFamilyExpectationFiles()).filter(problem => problem.includes(FAMILY)),
@@ -161,4 +162,18 @@ test('the real route serves local native callers and refuses peer and untrusted 
   }
   assert.equal(link.calls.list, 1);
   assert.equal(link.calls.state, 1);
+});
+
+test('the window reads the remote desktop permissions and stops the session through Host', async () => {
+  const calls: string[] = [];
+  const service = {
+    readPermissions: async () => { calls.push('permissions'); return { capture: true, control: false }; },
+    stopByUser: async () => { calls.push('stop'); },
+  };
+  const call = (remoteDesktopService: typeof service | undefined, action: string) =>
+    deviceLinkReadsFamily.nativeInternal(testAssemblyContext({ remoteDesktopService }))[REMOTE_DESKTOP_SERVICE_IPC.channel]!([action]);
+  assert.deepEqual(await call(service, 'permissions'), { capture: true, control: false });
+  assert.equal(await call(service, 'stop'), null);
+  assert.deepEqual(calls, ['permissions', 'stop']);
+  await assert.rejects(call(undefined, 'permissions'), /PRECONDITION_FAILED/);
 });

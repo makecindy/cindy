@@ -15,7 +15,7 @@ interface DeferredRefresh {
   failures: number;
 }
 
-export function createTokenRefreshBackoff() {
+export function createTokenRefreshBackoff(clock: () => number = () => Date.now()) {
   let deferred: DeferredRefresh | null = null;
   let revision = 0;
 
@@ -26,7 +26,7 @@ export function createTokenRefreshBackoff() {
       if (deferred?.refreshToken !== refreshToken) return false;
       if (seenRevision !== revision) return true;
       if (trigger === 'user') return false;
-      const now = Date.now();
+      const now = clock();
       if (now < deferred.failedAt) return false;
       if (trigger === 'background') return now < Math.max(deferred.localUntil, deferred.serverUntil);
       const serverUntil = Math.min(deferred.serverUntil, deferred.failedAt + REQUEST_SERVER_WAIT_MAX_MS);
@@ -36,7 +36,7 @@ export function createTokenRefreshBackoff() {
     },
 
     recordFailure(refreshToken: string, serverWaitMs: number | null): void {
-      const failedAt = Date.now();
+      const failedAt = clock();
       const previous = deferred?.refreshToken === refreshToken && failedAt >= deferred.failedAt ? deferred : null;
       const failures = (previous?.failures ?? 0) + 1;
       const ceiling = Math.min(LOCAL_BACKOFF_INITIAL_MS * 2 ** (failures - 1), LOCAL_BACKOFF_MAX_MS);

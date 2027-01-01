@@ -431,7 +431,7 @@ it('skips quiet archival and unused cleanup when another scheduled run is in-fli
   expect(wrote).toBe(false);
 });
 
-it('keeps an active bound PR follow-up open when either quiet archive entry point runs', async () => {
+it('waits for pending turn-end PR publish fallback before archiving and keeps tasks with active bound schedules open', async () => {
   const fallback = Promise.withResolvers<void>();
   trackPendingPrPublishFallback('pr-task', fallback.promise);
 
@@ -500,7 +500,6 @@ it('keeps an active bound PR follow-up open when either quiet archive entry poin
     );
     fallback.resolve();
     await archiving;
-    await archiveQuietScheduledTarget('pr-task', 1000, null);
     expect(h.patch).not.toHaveBeenCalled();
 
     db.prepare("UPDATE schedules SET status = 'paused' WHERE id = 'sched-pr-1'").run();
@@ -513,18 +512,73 @@ it('keeps an active bound PR follow-up open when either quiet archive entry poin
     await archiveQuietSilentTask('pr-task', 1000, null);
     expect(h.patch).not.toHaveBeenCalled();
 
-    await archiveQuietScheduledTarget('pr-task', 1000, null);
-    expect(h.patch).toHaveBeenCalledOnce();
-    h.patch.mockClear();
-
-    db.prepare('UPDATE schedules SET pr_trigger = ? WHERE id = ?').run(JSON.stringify(null), 'sched-oneshot-1');
-    await archiveQuietScheduledTarget('pr-task', 1000, null);
-    expect(h.patch).toHaveBeenCalledOnce();
-    h.patch.mockClear();
-
     db.prepare("UPDATE schedules SET status = 'expired' WHERE id = 'sched-oneshot-1'").run();
     await archiveQuietSilentTask('pr-task', 1000, null);
     expect(h.patch).toHaveBeenCalledOnce();
+  } finally {
+    db.close();
+  }
+});
+
+it('re-archives a restored bound target with its original archivedAt even when an active pr_trigger schedule is bound', async () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        updated_at INTEGER,
+        last_activity_at INTEGER,
+        user_send_at INTEGER,
+        created_at INTEGER,
+        pinned_at INTEGER,
+        snoozed_until INTEGER,
+        snoozed_at INTEGER,
+        hidden_at INTEGER,
+        source TEXT,
+        worktree_path TEXT,
+        remote_host_id TEXT,
+        agent_device_id TEXT,
+        orca_role TEXT,
+        orca_remote_lead TEXT,
+        active_turn_started_at INTEGER,
+        last_turn_ended_at INTEGER,
+        im_channel TEXT
+      );
+      CREATE TABLE schedules (
+        id TEXT PRIMARY KEY,
+        target_session_id TEXT,
+        status TEXT NOT NULL,
+        pr_trigger TEXT
+      );
+      CREATE TABLE session_goals (session_id TEXT, status TEXT);
+      CREATE TABLE shared_task_events (
+        shared_task_id TEXT, session_id TEXT, revision INTEGER,
+        kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER
+      );
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT);
+      CREATE TABLE im_bindings (target_session_id TEXT);
+      CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+      CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT, completed_at INTEGER);
+      CREATE TABLE orca_workers (team_id TEXT, session_id TEXT, created_at INTEGER);
+      INSERT INTO sessions (id, status, created_at, source, worktree_path)
+      VALUES ('pr-bound-restored', 'active', 500, 'desktop', '/repo/.cindy-worktrees/pr-bound');
+      INSERT INTO schedules VALUES (
+        'sched-pr-bound',
+        'pr-bound-restored',
+        'active',
+        '{"url":"https://github.com/makecindy/cindy/pull/28604","change":"any"}'
+      );
+    `);
+
+    h.query.mockImplementation(async (sql: string, params: unknown[]) => db.prepare(sql).get(...params) ?? null);
+
+    await archiveQuietScheduledTarget('pr-bound-restored', 1000, 500);
+    expect(h.patch).toHaveBeenCalledExactlyOnceWith(
+      'pr-bound-restored',
+      { status: 'archived' },
+      expect.objectContaining({ routeLockHeld: true, archivedAt: 500 }),
+    );
   } finally {
     db.close();
   }
