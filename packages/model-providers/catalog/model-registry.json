@@ -7399,7 +7399,7 @@
           ]
         }
       ],
-      "contextWindow": 10000000
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/qwen-max",
