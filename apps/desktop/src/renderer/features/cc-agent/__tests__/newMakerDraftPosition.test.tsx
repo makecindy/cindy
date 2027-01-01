@@ -846,6 +846,69 @@ describe('suggestion entries preserve existing composer draft', () => {
     ]);
   });
 
+
+  it('replaces unedited bullet-list plugin suggestions after leaving and returning or appending text', async () => {
+    const bulletPrompt = 'Digest my day:\n- unread mail\n- today meetings';
+    fixtureGhosts = [pluginGhost];
+    fixtureRecommendations = {
+      ...pluginRecs,
+      sources: [
+        {
+          ...pluginRecs.sources[0],
+          items: [{ id: 'digest', label: 'Digest my day', prompt: bulletPrompt }],
+        },
+      ],
+    };
+
+    const first = await mountWithEditor();
+    await act(async () => {
+      saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+        text: plainTextToTiptapDoc('Note kept across leave'),
+        attachments: [],
+      });
+    });
+    const pluginBtn = await screen.findByTestId('home-suggestion-plugin:repro-mail:digest');
+    await act(async () => { fireEvent.click(pluginBtn); });
+    await waitFor(() => {
+      expect(first.editor.getText()).toContain('$repromail Digest my day:');
+      expect(first.editor.getText()).toContain('Note kept across leave');
+    });
+    first.view.unmount();
+
+    const second = await mountWithEditor();
+    const [sugAfterLeave] = builtinSuggestionButtons();
+    await act(async () => { fireEvent.click(sugAfterLeave.button); });
+    await waitFor(() => {
+      const text = second.editor.getText();
+      expect(text).toContain(sugAfterLeave.prompt);
+      expect(text).toContain('Note kept across leave');
+      expect(text).not.toContain('Digest my day');
+      expect(text).not.toContain('unread mail');
+    });
+    second.view.unmount();
+    clearDraft(NEW_MAKER_DRAFT_KEY);
+
+    const third = await mountWithEditor();
+    const pluginBtnAgain = await screen.findByTestId('home-suggestion-plugin:repro-mail:digest');
+    await act(async () => { fireEvent.click(pluginBtnAgain); });
+    await waitFor(() => expect(third.editor.getText()).toContain('$repromail Digest my day:'));
+    await act(async () => {
+      third.editor.commands.insertContentAt(third.editor.state.doc.content.size, {
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'my note' }],
+      });
+    });
+    const [sugAfterAppend] = builtinSuggestionButtons();
+    await act(async () => { fireEvent.click(sugAfterAppend.button); });
+    await waitFor(() => {
+      const text = third.editor.getText();
+      expect(text).toContain(sugAfterAppend.prompt);
+      expect(text).toContain('my note');
+      expect(text).not.toContain('Digest my day');
+      expect(text).not.toContain('unread mail');
+    });
+  });
+
   it('preserves voice dictation marker while dictated text remains and clears it when no user text remains under StrictMode', async () => {
     await mountWithEditor({ strictMode: true });
     const [sugA, sugB] = builtinSuggestionButtons();

@@ -868,7 +868,7 @@ interface DraftTargetRequest {
 const insertedSuggestionPrompts = new Set<string>();
 const normSuggestionBlock = (n: JSONContent): JSONContent =>
   n.type === 'orderedList' ? { ...n, attrs: { start: 1, marker: '.', separator: ' ', ...n.attrs } }
-  : n.type === 'bulletList' ? { ...n, attrs: { marker: '-', separator: ' ', ...n.attrs } } : n;
+  : n.type === 'bulletList' ? { type: n.type, attrs: { marker: '-', separator: ' ', ...n.attrs }, content: n.content } : n;
 const matchInsertedSuggestionPrefix = (blocks: readonly JSONContent[]): number => {
   let matched = 0;
   for (const prevPrompt of insertedSuggestionPrompts) {
