@@ -36,12 +36,15 @@ describe('task archive preferences and restore retention', () => {
     const reopened = createTaskManagementStore(f.options);
     expect(reopened.read()).toEqual({ enabled: true, days: 7 });
     expect(reopened.restoredAt()).toEqual({ task: 500 * DAY_MS });
+    expect(reopened.restoredAtFor('task')).toBe(500 * DAY_MS);
+    expect(reopened.restoredAtFor('other')).toBeUndefined();
     expect(
       JSON.parse(fs.readFileSync(f.options.filePath('task-management.json'), 'utf8')),
     ).not.toHaveProperty('enabled');
     f.switchOwner();
     expect(reopened.read()).toEqual({ enabled: true, days: 7 });
     expect(reopened.restoredAt()).toEqual({});
+    expect(reopened.restoredAtFor('task')).toBeUndefined();
   });
 
   it('rejects invalid periods and retains explicit opt-out without losing concurrent restore metadata', async () => {
@@ -67,6 +70,7 @@ describe('task archive preferences and restore retention', () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '{broken');
     expect(f.store.read().enabled).toBe(false);
+    expect(f.store.restoredAtFor('task')).toBeNull();
     await expect(f.store.update({ enabled: true })).rejects.toThrow();
     expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
 

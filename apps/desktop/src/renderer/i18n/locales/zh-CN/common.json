@@ -83,6 +83,8 @@
     "HANDOVER_PENDING": "资料切换尚未完成。请启动相同或更高版本的 Cindy 后台服务继续切换。请勿退回旧版或手动删除文件。",
     "ROUTINES_WAITING": "部分伙伴的旧版例行任务还没转成自动化，Cindy 暂未切换到后台服务，任务和资料都保留在原处。请重新打开 Cindy 再试一次。若仍看到这条提示，请将下方的伙伴名单发给支持团队。",
     "SWITCH_POSTPONED": "这次没能切换到后台服务，Cindy 会照常使用。下次打开时会再试。",
+    "SWITCH_POSTPONED_UNSENT": "当前有未发出的内容，这次没有切换到后台服务。处理完后重新打开 Cindy 会再试。",
+    "SWITCH_POSTPONED_BUSY": "当前有任务正在运行，这次没有切换到后台服务。等任务结束后重新打开 Cindy 会再试。",
     "ENTRY_REFUSED": "Cindy 不认识资料目录里的这个文件，为了保护你的资料，这次先没有打开：",
     "ENTRY_REFUSED_HELP": "请退出可能正在使用它的程序，把它移到别处，不要删除，再重新打开 Cindy。如果还是打不开，请重启电脑后再试。",
     "ENTRY_LINKED": "资料目录里的这个文件和别处的文件连在一起，为了保护你的资料，这次先没有打开：",
@@ -90,7 +92,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能带入原来的窗口资料（内嵌浏览器登录、界面设置、草稿和窗口位置等）。原目录里的资料完好无损。可以重试，或先不带过去直接打开 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
     "WINDOW_DATA_COPY_SKIP": "先不带过去",
-    "WINDOW_DATA_COPY_CANCEL": "退出"
+    "WINDOW_DATA_COPY_CANCEL": "退出",
+    "MAC_LOGIN_SESSION_BUSY": "你在退出过 macOS 登录后重新打开了 Cindy，但旧后台仍有任务在运行，暂未重启后台。当前任务里可能暂时无法打开网页、文件或系统弹窗；等任务结束后退出并重开 Cindy 即可恢复。"
   },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
@@ -7262,32 +7265,42 @@
     "agentResource": {
       "saveFailed": "保存失败，请重试。",
       "title": "Agent 资源占用",
-      "description": "限制 Agent 命令行任务占用的系统资源，避免并行测试或构建拖慢电脑。默认全速，只作用于本机 Agent，不影响远端（SSH）机器。",
+      "description": "限制 Agent 命令行任务占用的系统资源，避免并行测试或构建拖慢电脑。默认「自动」，只作用于本机 Agent，不影响远端（SSH）机器。",
       "preset": "档位",
       "presets": {
         "full": "全速",
-        "balanced": "均衡",
-        "background": "后台"
+        "balanced": "自动",
+        "background": "低占用"
       },
       "presetHints": {
-        "full": "不限制（默认），Agent 全速使用系统资源；从其他档位切回时，已在跑的 Agent 重启后才完全恢复全速。",
-        "balanced": "命令排队 + 低优先级 + 工具链限核：Agent 照常干活，前台操作永远优先。",
-        "background": "最低优先级（macOS 上压到能效核）+ 严格限并发：机器安静流畅，Agent 明显变慢。",
+        "full": "不限制，Agent 全速使用系统资源；从其他档位切回时，已在跑的 Agent 重启后才完全恢复全速。",
+        "balanced": "默认档位。电脑空闲时照常跑；变卡或内存紧张时少开新的重命令，缓解后逐步恢复。",
+        "background": "最低优先级 + 严格限并发：机器安静流畅，Agent 明显变慢。",
         "custom": "当前为自定义组合，可直接调节下方各项。"
       },
       "maxConcurrent": "并发命令上限",
-      "maxConcurrentHint": "Claude Code 引擎所有命令的并发上限，超出的排队等待；0 表示不限。Codex 命令在自身沙箱内执行、不经此闸门，由优先级与限核层覆盖。",
+      "maxConcurrentHint": "本机所有任务共用。测试、构建等重命令（包括后台运行的）达到上限后排队等待；0 表示不限。Pi 和插件引擎不排队，由优先级和限核覆盖。",
       "priority": "进程优先级",
-      "priorityHint": "调低后 Agent 只用空闲资源，前台应用优先；约 15 秒内对运行中的 Agent 生效，调回正常只对新启动的 Agent 生效。",
+      "priorityHint": "调低后 Agent 和它启动的命令让出资源，前台应用优先；约 15 秒内对运行中的命令生效。在 Mac 上，「低」只在电脑变卡时起作用，调回后立即恢复；其他系统上，部分运行中的 Agent 重启后才完全恢复。",
       "priorityOptions": {
         "normal": "正常",
         "low": "低",
         "lowest": "最低"
       },
       "capThreads": "限制工具链并行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等环境变量，防止单条测试或构建命令占满全部 CPU 核心；只对新启动的 Agent 生效，你自己设置过的同名变量不会被覆盖。",
+      "capThreadsHint": "注入 CARGO_BUILD_JOBS、GOMAXPROCS 等环境变量，防止单条测试或构建命令占满全部 CPU 核心；只对新启动的 Agent 生效，你自己设置过的同名变量不会被覆盖。",
       "delegationDepth": "嵌套派单深度上限",
-      "delegationDepthHint": "任务沿来源链最多可继续派生多少层新任务，默认 4；设为 0 表示不限制深度校验（并发和频次熔断仍然生效）。调高或关闭后立即生效。"
+      "delegationDepthHint": "任务沿来源链最多可继续派生多少层新任务，默认 4；设为 0 表示不限制深度校验（并发和频次熔断仍然生效）。调高或关闭后立即生效。",
+      "powerSaving": "供电不足时自动省电",
+      "powerSavingHint": "在 Mac 上，电量降到 20%、插着电仍在掉电，或开启了低电量模式时，重命令最多同时跑 2 条，Agent 降到最低优先级。你的设置不会改动，供电恢复后自动还原。",
+      "powerNotice": {
+        "lowBattery": "电量不足，Agent 已放慢以省电。",
+        "losingCharge": "充电跟不上耗电，Agent 已放慢以省电。",
+        "lowPowerMode": "低电量模式已开启，Agent 已放慢以省电。",
+        "resume": "恢复原速",
+        "dismiss": "关闭提示",
+        "resumeFailed": "恢复原速失败，请重试。"
+      }
     },
     "piPackages": {
       "title": "Pi 扩展",
@@ -19777,6 +19790,10 @@
       "inputNotSupported": "这台电脑暂不支持向这个任务发送这类消息。",
       "taskClearedBeforeSend": "任务已清空或正在清空，消息仍保存在本机。",
       "pluginEngineLeadOnly": "那台电脑只接收 Lead 所在电脑发给这个插件引擎任务的消息。",
+      "attachmentMissingNamed": "找不到附件「{{name}}」的文件，可能已被移动或删除。放回原处后可以重试。",
+      "attachmentMissingList": "找不到这些附件的文件：{{names}}。可能已被移动或删除，放回原处后可以重试。",
+      "attachmentMissingUnnamed": "找不到附件的文件，可能已被移动或删除。放回原处后可以重试。",
+      "attachmentMissingMayHaveArrived": "电脑可能已经收到这条消息，重试时会先核对。",
       "invalidInput": "这条消息有无效内容，电脑未接收。",
       "maintenanceRetry": "Cindy 后台服务正在准备维护。草稿已保留，请稍后重试。",
       "profileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
@@ -20096,7 +20113,17 @@
       "ruleSeparator": "、",
       "submitting": "正在提交确认…",
       "submissionFailed": "未收到确认结果。请检查连接，若确认框仍在，可重新点击。",
-      "requestEnded": "这条权限请求已结束或已被处理，请以最新状态为准。"
+      "requestEnded": "这条权限请求已结束或已被处理，请以最新状态为准。",
+      "attachmentTargetLabel": "发往",
+      "attachmentExternalBadge": "外部群",
+      "attachmentExternalHint": "跨组织群聊，发出后不可撤回，请核对目标与附件。",
+      "attachmentTopicLabel": "话题：",
+      "attachmentFilesHeaderOne": "附件 · 共 1 份",
+      "attachmentFilesHeader": "附件 · 共 {{count}} 份",
+      "attachmentTotalSize": "合计 {{size}}",
+      "attachmentMoreFilesOne": "还有 1 份",
+      "attachmentMoreFiles": "还有 {{count}} 份",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "设备",
@@ -21088,8 +21115,8 @@
       "piContextWindowBudget": "本地预估，缩短工具结果后，本次输入仍需约 {{estimatedInput, number}} tokens，可用输入上限为 {{availableInput, number}} tokens（总窗口 {{contextWindow, number}}，为输出预留 {{outputReserve, number}}）。这次请求未向模型发送。可以先压缩上下文再试，或新建任务并精简输入。",
       "piOllamaContextNearLimit": "上下文可能接近上限，本地模型返回了模板错误。可以先压缩上下文再试，或缩小单次工具输出，必要时新建任务并写明继续所需的信息。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
-      "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
-      "attachmentSourceUnavailable": "有附件已不可用",
+      "attachmentSourceUnavailableNamed": "找不到附件「{{name}}」的文件",
+      "attachmentSourceUnavailable": "有附件的文件找不到了",
       "attachmentSourceUnavailableRecovery": "请移除或重新添加该附件后发送。",
       "workdirMissing": "该任务的工作目录已不存在，本次消息未发送。",
       "checkoutMissingObject": "Git 无法读取检出所需的对象，请先补全本地仓库再重试",
@@ -23964,6 +23991,12 @@
           "truncatedNotice": "仅展示前 {{shownRows}} 行、前 {{shownCols}} 列（共 {{totalRows}} 行、{{totalCols}} 列）",
           "truncatedRowsNotice": "仅展示前 {{shownRows}} 行（共 {{totalRows}} 行）",
           "truncatedColsNotice": "仅展示前 {{shownCols}} 列（共 {{totalCols}} 列）"
+        },
+        "docx": {
+          "loading": "正在加载文档预览…",
+          "empty": "文档内容为空",
+          "truncatedNotice": "文档内容较多，已截断显示部分内容 —— 在系统中打开查看完整文档",
+          "numberingIncompleteNotice": "部分列表编号无法准确还原，未自动重排编号"
         },
         "outline": {
           "title": "大纲",

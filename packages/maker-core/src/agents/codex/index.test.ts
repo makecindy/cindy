@@ -9,6 +9,7 @@ import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import { applyPatch, formatPatch, parsePatch, reversePatch } from 'diff';
 import sharp from 'sharp';
+import { formatAsyncQuestionSupplement } from '@cindy/maker-shared/interaction';
 
 import {
   CodexAgent,
@@ -25511,6 +25512,25 @@ describe('CodexAgent MCP thread context hooks', () => {
       }
     },
   );
+
+  it.each([false, true])('clarifies late-answer context only for a marked question reply (%s)', async marked => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, method =>
+      method === Method.TurnStart ? { turn: { id: 'answer-turn' } } : undefined);
+    const handle = await agent.startSession({ sessionId: 'async-answer', model: 'gpt-5.4', workingDir: '/repo' });
+    const id = JSON.stringify(['request_user_input_async', 'question-item', 0]);
+    const text = formatAsyncQuestionSupplement([{ id, question: 'Which scope?' }], { [id]: 'Personal' }, { late: true });
+    try {
+      await handle.send({ type: 'user', content: text }, marked ? { [ASYNC_QUESTION_ANSWER]: true } : undefined);
+      const turn = host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1] as TurnStartParams;
+      const expected = marked
+        ? text.replace('This is a delayed answer to an earlier question.', 'The user has now responded to an earlier question.')
+        : text;
+      expect(turn.input).toContainEqual({ type: 'text', text: expected });
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('only dispatches a new async question after release when a completed-only Worker question is replayed', async () => {
     const agent = new CodexAgent(createDeps());

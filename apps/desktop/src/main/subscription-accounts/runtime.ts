@@ -168,7 +168,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolQuotaCurrent, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolBoundReserveHold, poolQuotaCurrent, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -2802,10 +2802,7 @@ export async function readBoundSubscriptionReserveHold(
     sessionId, nativeSessionId, providerId,
   }, { boundOnly: true, nearReservePercent: reservePercent });
   if (!usage) return undefined;
-  const now = Date.now();
-  if (poolReserveHold(ref.kind, usage, model, reservePercent, now) === 'quotaUnreadable') return 'quotaUnreadable';
-  const below = poolBoundBelowReserve(ref.kind, usage, model, reservePercent, now);
-  return below === true ? 'belowReserve' : below;
+  return poolBoundReserveHold(ref.kind, usage, model, reservePercent, Date.now());
 }
 
 function usesCodexApiKeyLogin(info: AccountSnapshot): boolean {
@@ -3982,11 +3979,14 @@ export async function acquireSubscriptionAccount(
     if (own && (ref.providerId !== provider || options.resuming === true))
       options = { ...options, accountId: own };
   }
+  const retryIdentity = !control && !options.dryRun
+    ? currentCodexAccountReadRetryIdentity(keys.length ? { agentKind: agent, providerId: ref.providerId, deviceHosted: options.remote } : {}) : undefined;
+  const startsAfresh = !!retryIdentity && !retryIdentity.nativeKey && !options.resuming;
+  if (startsAfresh && !binding && !options.accountId) options = { ...options, accountId: retryIdentity.accountId };
   const pinnedTarget = options.accountId ?? binding?.accountId;
-  const retryIdentity = !control && !options.dryRun ? currentCodexAccountReadRetryIdentity() : undefined;
-  if (retryIdentity && (provider !== 'openai' || agent !== 'codex' || options.remote || !options.resuming
+  if (retryIdentity && (provider !== 'openai' || agent !== 'codex' || options.remote || (!options.resuming && !startsAfresh)
     || retryIdentity.owner !== state.owner || retryIdentity.providerId !== ref.providerId
-    || retryIdentity.accountId !== pinnedTarget || !keys.includes(retryIdentity.nativeKey))) {
+    || retryIdentity.accountId !== pinnedTarget || (retryIdentity.nativeKey && !keys.includes(retryIdentity.nativeKey)))) {
     throw codexAccountReadRetryIdentityChanged();
   }
   const selectionProvider = pinnedTarget && !createdImage ? accountProviderId(provider, pinnedTarget) : ref.providerId;
@@ -4546,10 +4546,11 @@ export async function acquireSubscriptionAccount(
         assertRetryCredential(retryIdentity.accountKey, credentialCurrent);
       },
     } : {}),
-    ...(liveCodexAccountKey ? {
+    ...(liveCodexAccountKey || startsAfresh ? {
       revalidateCodexAccountReadRetry: async (identity: CodexAccountReadRetryIdentity) => {
         if (identity.owner !== state.owner || identity.providerId !== ref.providerId || identity.accountId !== selected
-          || identity.accountKey !== liveCodexAccountKey || !keys.includes(identity.nativeKey)) {
+          || identity.accountKey !== (liveCodexAccountKey ?? retryIdentity?.accountKey)
+          || (identity.nativeKey && !keys.includes(identity.nativeKey))) {
           throw codexAccountReadRetryIdentityChanged();
         }
         const assertLive = await revalidateLiveCodexAccount(identity.accountKey);

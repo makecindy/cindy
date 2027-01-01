@@ -37,10 +37,11 @@ function view(id: string, model: Record<string, unknown> = {}): ProviderView {
   return {
     id,
     name: id,
-    agents: ['claude-code'],
+    agents: ['claude-code', 'codex'],
     connected: true,
-    models: { 'claude-code': [{ id: MODEL, name: MODEL, efforts: [], defaultEffort: null, ...model }] },
-    routing: { 'claude-code': {} },
+    models: Object.fromEntries(['claude-code', 'codex'].map(kind =>
+      [kind, [{ id: MODEL, name: MODEL, efforts: [], defaultEffort: null, ...model }]])),
+    routing: { 'claude-code': {}, codex: {} },
   } as unknown as ProviderView;
 }
 
@@ -73,6 +74,7 @@ function harness(options: {
   cachedUnavailable?: { members: string[]; stale: boolean };
   stale?: string[];
   readBoundQuotaBelowReserve?: ProviderGroupServiceDeps['readBoundQuotaBelowReserve'];
+  isAwaitingCodexAccount?: ProviderGroupServiceDeps['isAwaitingCodexAccount'];
 } = {}) {
   let now = 1_000_000;
   const config: ProviderGroupConfig = {
@@ -130,6 +132,7 @@ function harness(options: {
   const deps = {
     router,
     readBoundQuotaBelowReserve: options.readBoundQuotaBelowReserve,
+    isAwaitingCodexAccount: options.isAwaitingCodexAccount,
     directory,
     readGroup: (id: string) => (id === 'anthropic' ? config : null),
     readBinding: (id: string) => bindings.get(id) ?? null,
@@ -1372,6 +1375,30 @@ describe('beforeSend when the next computer cannot be reached from here', () => 
     h.router.markCooling('anthropic', 'local', 2_000_000);
     return h;
   }
+
+  it.each([[true, 0], [false, 1]])('moves a cooling local Codex member only when no input awaits its account (waiting=%s)', async (waiting, moves) => {
+    const checked: unknown[] = [];
+    const h = harness({ members: [LOCAL, MINI], row: { agentKind: 'codex', sdkSessionId: 'native' },
+      isAwaitingCodexAccount: (id, source) => { checked.push([id, { ...source }]); return waiting; } });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    h.router.markCooling('anthropic', 'local', 2_000_000);
+    await h.service.beforeSend('s1');
+    expect(checked).toContainEqual(['s1', expect.objectContaining({ agentKind: 'codex', providerId: 'anthropic', agentDeviceId: null })]);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(moves);
+    expect(h.bindings.get('s1')?.memberKey).toBe(waiting ? 'local' : MINI.key);
+  });
+
+  it.each([[true, 'local'], [false, MINI.key]])('moves a failed Codex start only when no input awaits its account (waiting=%s)', async (waiting, memberKey) => {
+    let awaiting = false;
+    const isAwaiting = vi.fn(() => awaiting);
+    const h = harness({ members: [LOCAL, MINI], row: { agentKind: 'codex' }, isAwaitingCodexAccount: isAwaiting });
+    const context = await h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'codex', model: MODEL });
+    awaiting = waiting;
+    const next = await h.service.nextAfterStartFailure(context!, new Error('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] offline'));
+    expect(isAwaiting).toHaveBeenLastCalledWith('s1', { agentKind: 'codex', providerId: 'anthropic', agentDeviceId: null });
+    expect(next?.member.key ?? 'local').toBe(memberKey);
+    expect(h.bindings.get('s1')?.memberKey).toBe(memberKey);
+  });
 
   it('does not send to an assigned group member at the bound smart route reserve', async () => {
     const readReserve = vi.spyOn(modelGroupBindings, 'readModelGroupReservePolicyForDispatch').mockResolvedValue({ percent: 10, autoSwitch: false });

@@ -828,4 +828,83 @@ describe.each([
     expect(localStrokes('a')).toBeUndefined();
     expect(uploads('a')).toEqual([FIRST]);
   });
+
+  it('keeps a stroke the user deleted when the upload of that deletion failed and the peer pushes its older strokes', async () => {
+    storesAnnotations = true;
+    await save(image('a', [...FIRST, ...SECOND]));
+    expect(storedStrokes('a')).toEqual([...FIRST, ...SECOND]);
+
+    failAdds = TIMED_OUT;
+    await annotate('a', FIRST);
+    failAdds = null;
+
+    await pushFromPeer();
+
+    expect(localStrokes('a')).toEqual(FIRST);
+    expect(storedStrokes('a')).toEqual([...FIRST, ...SECOND]);
+  });
+
+  it('follows the annotations the peer added after our own upload reply was lost', async () => {
+    storesAnnotations = true;
+    await save(image('a'));
+    failAdds = TIMED_OUT;
+    await annotate('a', FIRST);
+    failAdds = null;
+    expect(localStrokes('a')).toEqual(FIRST);
+
+    stored[0]!.annotationStrokes = [...FIRST, ...SECOND];
+    await pushFromPeer();
+
+    expect(localStrokes('a')).toEqual([...FIRST, ...SECOND]);
+  });
+
+  it('keeps a deletion made after an earlier lost upload reply when the peer pushes that older stroke with a new one', async () => {
+    storesAnnotations = true;
+    await save(image('a'));
+    failAdds = TIMED_OUT;
+    await annotate('a', [...FIRST, ...SECOND]);
+    stored[0]!.annotationStrokes = [...FIRST, ...SECOND];
+    await annotate('a', FIRST);
+    failAdds = null;
+
+    stored[0]!.annotationStrokes = [...FIRST, ...SECOND, ...THIRD];
+    await pushFromPeer();
+    expect(localStrokes('a')).toEqual(FIRST);
+
+    await reconnect();
+    expect(localStrokes('a')).toEqual(FIRST);
+    expect(storedStrokes('a')).toEqual(FIRST);
+  });
+
+  it('keeps a duplicated stroke when the peer push only carries one copy of it', async () => {
+    storesAnnotations = true;
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    await annotate('a', [...FIRST, ...FIRST]);
+    failAdds = null;
+
+    stored[0]!.annotationStrokes = [...FIRST, ...SECOND];
+    await pushFromPeer();
+    expect(localStrokes('a')).toEqual([...FIRST, ...FIRST]);
+
+    await reconnect();
+    expect(localStrokes('a')).toEqual([...FIRST, ...FIRST]);
+    expect(storedStrokes('a')).toEqual([...FIRST, ...FIRST]);
+  });
+
+  it('keeps the new stacking order when the peer push still has the old order', async () => {
+    storesAnnotations = true;
+    await save(image('a', [...FIRST, ...SECOND]));
+    failAdds = TIMED_OUT;
+    await annotate('a', [...SECOND, ...FIRST]);
+    failAdds = null;
+
+    stored[0]!.annotationStrokes = [...FIRST, ...SECOND, ...THIRD];
+    await pushFromPeer();
+    expect(localStrokes('a')).toEqual([...SECOND, ...FIRST]);
+
+    await reconnect();
+    expect(localStrokes('a')).toEqual([...SECOND, ...FIRST]);
+    expect(storedStrokes('a')).toEqual([...SECOND, ...FIRST]);
+  });
 });

@@ -202,6 +202,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
       check();
       return {
         botId() { check(); return im.getBotAppId() || null; },
+        configuredBotId() { check(); return readStatusSecret('feishu_bot_app_id'); },
         connected() { check(); return im.getStatus().kind === 'connected'; },
         memberAccessBinding(create) { check(); return feishuMemberBinding(im, create); },
         async remote(refresh) {
