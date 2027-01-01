@@ -13,10 +13,13 @@ import {
   compactModelRequestForPlugin,
   lifecyclePayloadForPlugin,
   MODEL_REQUEST_PAYLOAD_LIMIT,
+  parseToolResultLengthFilter,
   rehydrateModelRequestPayload,
   retainedToolResultText,
   shrinkLongestString,
   TOOL_LIFECYCLE_PAYLOAD_LIMIT,
+  toolResultLengthMatches,
+  toolResultTextLength,
 } from '../shared/tool-lifecycle.js';
 import { PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE } from '../shared/auto-review-decision.js';
 
@@ -265,6 +268,7 @@ const SECRET_ENV_NAMES = new Set<string>([
   'CINDY_PI_IM_PROJECT_QUERY',
   'CINDY_PI_IM_QUERY_TOOLS',
   'CINDY_PI_TOOL_LIFECYCLE',
+  'CINDY_PI_TOOL_RESULT_FILTER',
   'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET',
   PI_PACKAGE_MANAGEMENT_ENV,
   PI_BASH_PACKAGE_HOME_ENV,
@@ -7170,6 +7174,11 @@ export default async function cindyBridge(piApi: any) {
   // tool-retention/<token>.txt(utf16le,字节偏移 = 字符偏移 × 2),宿主按页读回 ——
   // 帧大小与原文大小无关,60 MB 的结果也能折。
   const toolLifecyclePoints = (process.env.CINDY_PI_TOOL_LIFECYCLE ?? '').split(',');
+  const parseToolResultLengthFilter = ${parseToolResultLengthFilter.toString()};
+  const toolResultTextLength = ${toolResultTextLength.toString()};
+  const toolResultLengthMatches = ${toolResultLengthMatches.toString()};
+  const toolResultFilter = toolLifecyclePoints.includes('result')
+    ? parseToolResultLengthFilter(process.env.CINDY_PI_TOOL_RESULT_FILTER) : undefined;
   const shrinkLongestString = ${shrinkLongestString.toString()};
   const lifecyclePayload = ${lifecyclePayloadForPlugin.toString()};
   const retainedToolResultText = ${retainedToolResultText.toString()};
@@ -7208,6 +7217,7 @@ export default async function cindyBridge(piApi: any) {
     };
     if (toolLifecyclePoints.includes('call')) pi.on('tool_call', pluginToolCall);
     if (toolLifecyclePoints.includes('result')) pi.on('tool_result', async (event: any, ctx: any) => {
+      if (!toolResultLengthMatches(toolResultTextLength('pi', event), toolResultFilter)) return;
       const result = await pluginToolLifecycle(event, ctx, 'result');
       if (result.decision === 'deny') {
         ctx.abort();

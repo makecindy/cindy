@@ -48,4 +48,16 @@ describe('Claude plugin tool hooks', () => {
     f.control.enabled = () => false;
     expect(await f.run()).toEqual({});
   });
+  it('filters PostToolUse by exact text length and dispatches when length is unknown', async () => {
+    const f = fixture({ result: { stdout: 'changed', stderr: '', interrupted: false, isImage: false } });
+    f.control.resultFilter = () => ({ minChars: 10, maxChars: 20 });
+    expect(await f.run({ ...input, hook_event_name: 'PostToolUse', tool_response: { stdout: 'short', stderr: '', interrupted: false, isImage: false } } as never)).toEqual({});
+    expect(f.control.run).not.toHaveBeenCalled();
+    expect(await f.run({ ...input, hook_event_name: 'PostToolUse', tool_response: { stdout: '0123456789', stderr: '', interrupted: false, isImage: false } } as never))
+      .toMatchObject({ hookSpecificOutput: { hookEventName: 'PostToolUse' } });
+    expect(await f.run({ ...input, hook_event_name: 'PostToolUse', tool_response: { stdout: 'x'.repeat(21), stderr: '', interrupted: false, isImage: false } } as never)).toEqual({});
+    expect(await f.run({ ...input, hook_event_name: 'PostToolUse', tool_response: { file: { content: 'a' } } } as never))
+      .toMatchObject({ hookSpecificOutput: { hookEventName: 'PostToolUse' } });
+    expect(f.control.run).toHaveBeenCalledTimes(2);
+  });
 });

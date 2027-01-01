@@ -435,6 +435,31 @@ describe('withRetainedToolResults', () => {
     } catch { }
   });
 
+  it('skips local retention when result length falls outside resultFilter and deletes filtered transfer files', async () => {
+    const { control, run } = base(true);
+    const root = tempDir('cindy-retention-filter-');
+    const { existsSync, writeFileSync: write } = await import('node:fs');
+    const retention = createToolResultRetention();
+    const withRetention = withRetainedToolResults(
+      { ...control, resultFilter: () => ({ minChars: 10, maxChars: 500_000 }) },
+      retention,
+      { rootDir: root, readOwnerId: () => 'owner-a' },
+    );
+    expect(withRetention.resultFilter?.('s')).toEqual({ minChars: 10, maxChars: 500_000 });
+    await withRetention.run('s', event({ result: { content: [{ type: 'text', text: 'x'.repeat(2_000_000) }], isError: false } }), undefined);
+    expect(retention.stats.entries).toBe(0);
+    expect(run).not.toHaveBeenCalled();
+    const transferFile = join(root, 'aaaa1111bbbb2222.txt');
+    write(transferFile, Buffer.from('y'.repeat(600_000), 'utf16le'));
+    await withRetention.run('s', event({
+      engine: 'pi',
+      retained: { token: 'aaaa1111bbbb2222', chars: 600_000, file: transferFile },
+    } as unknown as ToolLifecycleEvent), undefined);
+    expect(existsSync(transferFile)).toBe(false);
+    expect(retention.meta('aaaa1111bbbb2222')).toBeUndefined();
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('isolates retained entries by ownerId and drops previous file when overwriting a token', async () => {
     const root = tempDir('cindy-retention-owner-');
     const { existsSync, writeFileSync: write } = await import('node:fs');

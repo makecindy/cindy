@@ -261,13 +261,57 @@ export type GhostSubscribeTopic = (typeof GHOST_SUBSCRIBE_TOPICS)[number];
 export const GHOST_SUBSCRIBE_HOOKS = ['will-user-message', 'will-assistant-message'] as const;
 export type GhostSubscribeHook = (typeof GHOST_SUBSCRIBE_HOOKS)[number] | 'will-start-turn' | 'will-model-request' | 'will-compose-context' | 'will-search-memory' | 'will-tool-call' | 'did-tool-result';
 
+export interface GhostSubscribeResultFilter {
+  minChars?: number;
+  maxChars?: number;
+}
+
 export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
   defaultOn?: true;
+  resultFilter?: GhostSubscribeResultFilter;
 }
 
 export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
+
+export function parseGhostSubscribeResultFilter(value: unknown): GhostSubscribeResultFilter | null {
+  if (!isPlainObject(value)) return null;
+  for (const key of Object.keys(value)) {
+    if (key !== 'minChars' && key !== 'maxChars') return null;
+  }
+  const { minChars, maxChars } = value;
+  if (minChars === undefined && maxChars === undefined) return null;
+  if (minChars !== undefined && (typeof minChars !== 'number' || !Number.isSafeInteger(minChars) || minChars < 0)) return null;
+  if (maxChars !== undefined && (typeof maxChars !== 'number' || !Number.isSafeInteger(maxChars) || maxChars < 0)) return null;
+  if (minChars !== undefined && maxChars !== undefined && minChars > maxChars) return null;
+  return {
+    ...(minChars !== undefined ? { minChars } : {}),
+    ...(maxChars !== undefined ? { maxChars } : {}),
+  };
+}
+
+export function mergeGhostSubscribeResultFilters(
+  filters: readonly (GhostSubscribeResultFilter | undefined)[],
+): GhostSubscribeResultFilter | undefined {
+  if (!filters.length) return undefined;
+  let minChars: number | undefined;
+  let maxChars: number | undefined;
+  let hasMin = true;
+  let hasMax = true;
+  for (const filter of filters) {
+    if (!filter) return undefined;
+    if (filter.minChars === undefined) hasMin = false;
+    else minChars = minChars === undefined ? filter.minChars : Math.min(minChars, filter.minChars);
+    if (filter.maxChars === undefined) hasMax = false;
+    else maxChars = maxChars === undefined ? filter.maxChars : Math.max(maxChars, filter.maxChars);
+  }
+  const merged: GhostSubscribeResultFilter = {
+    ...(hasMin && minChars !== undefined ? { minChars } : {}),
+    ...(hasMax && maxChars !== undefined ? { maxChars } : {}),
+  };
+  return merged.minChars !== undefined || merged.maxChars !== undefined ? merged : undefined;
+}
 
 export const GHOST_NETWORK_MAX_HOSTS = 8;
 export const GHOST_NETWORK_MAX_SECRETS = 6;
@@ -1723,7 +1767,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn', 'resultFilter']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -1761,8 +1805,20 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         };
       }
     }
+    if (subRaw.resultFilter !== undefined) {
+      const parsedFilter = parseGhostSubscribeResultFilter(subRaw.resultFilter);
+      const validFilter = parsedFilter !== null && !!subscribe.hooks?.includes('did-tool-result');
+      if (validFilter) {
+        subscribe.resultFilter = parsedFilter;
+      } else if (!preserveHistoricalParameterSize) {
+        return {
+          ok: false,
+          reason: 'subscribe.resultFilter 仅支持 did-tool-result，且至少包含非负整数 minChars 或 maxChars（minChars <= maxChars）',
+        };
+      }
+    }
     if (Object.keys(subscribe).length === 0) {
-      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined && subRaw.resultFilter === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
       subscribe = undefined;
     }
     if (subscribe?.hooks?.some((hook) => (GHOST_SUBSCRIBE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {

@@ -31,6 +31,7 @@ import {
   isValidCindyVersion,
   isValidGhostId,
   isVersionlessCindyVersion,
+  mergeGhostSubscribeResultFilters,
   supportsCindyVersion,
   validateGhostManifest,
   validateStoredGhostManifest,
@@ -359,6 +360,40 @@ describe('Ghost manifest contract', () => {
     if (stored.ok) expect(stored.manifest.subscribe).toBeUndefined();
     expect(validateStoredGhostManifest({ ...base, subscribe: {} }).ok).toBe(false);
     expect(validateGhostManifest(legacy).ok).toBe(false);
+  });
+
+  it('accepts subscribe.resultFilter only for did-tool-result with valid bounds and drops invalid historical values', () => {
+    const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
+    const hooks = ['will-model-request', 'did-tool-result'];
+    expect(validateGhostManifest({ ...base, subscribe: { hooks, resultFilter: { minChars: 4097, maxChars: 524288 } } }))
+      .toMatchObject({ ok: true, manifest: { subscribe: { hooks, resultFilter: { minChars: 4097, maxChars: 524288 } } } });
+    expect(validateGhostManifest({ ...base, subscribe: { hooks: ['did-tool-result'], resultFilter: { minChars: 0 } } }))
+      .toMatchObject({ ok: true, manifest: { subscribe: { hooks: ['did-tool-result'], resultFilter: { minChars: 0 } } } });
+    for (const subscribe of [
+      { hooks: ['will-model-request'], resultFilter: { minChars: 900 } },
+      { hooks, resultFilter: {} },
+      { hooks, resultFilter: { minChars: -1 } },
+      { hooks, resultFilter: { maxChars: 1.5 } },
+      { hooks, resultFilter: { minChars: 5000, maxChars: 4096 } },
+      { hooks, resultFilter: { minChars: 900, extra: true } },
+    ]) {
+      expect(validateGhostManifest({ ...base, subscribe }).ok).toBe(false);
+      const stored = validateStoredGhostManifest({ ...base, subscribe });
+      expect(stored.ok).toBe(true);
+      if (stored.ok) expect(stored.manifest.subscribe?.resultFilter).toBeUndefined();
+    }
+    const legacy = { ...base, subscribe: { resultFilter: { minChars: -1 } } };
+    expect(validateGhostManifest(legacy).ok).toBe(false);
+    const storedLegacy = validateStoredGhostManifest(legacy);
+    expect(storedLegacy.ok).toBe(true);
+    if (storedLegacy.ok) expect(storedLegacy.manifest.subscribe).toBeUndefined();
+    expect(mergeGhostSubscribeResultFilters([])).toBeUndefined();
+    expect(mergeGhostSubscribeResultFilters([{ minChars: 4097, maxChars: 524288 }]))
+      .toEqual({ minChars: 4097, maxChars: 524288 });
+    expect(mergeGhostSubscribeResultFilters([{ minChars: 4097, maxChars: 524288 }, { minChars: 900 }]))
+      .toEqual({ minChars: 900 });
+    expect(mergeGhostSubscribeResultFilters([{ minChars: 4097 }, { maxChars: 524288 }])).toBeUndefined();
+    expect(mergeGhostSubscribeResultFilters([{ minChars: 4097, maxChars: 524288 }, undefined])).toBeUndefined();
   });
 
   it.each([2, 3])('preserves the optional Host task card visibility flag in schema v%s', (schemaVersion) => {

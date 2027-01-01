@@ -119,6 +119,36 @@ it('keeps transformed Pi input as own JSON data without invoking prototype sette
   expect(Object.entries(input)).toEqual([['__proto__', { path: '/fixture/.ssh/id_rsa' }]]);
 });
 
+it('filters Pi tool_result RPC before serialization and fails open on unknown length or invalid filter', async () => {
+  const start = source.indexOf('  // Native plugin hooks run before');
+  const end = source.indexOf('  // ── 权限门', start);
+  const setup = (filter: string | undefined) => {
+    const on = vi.fn();
+    const stringify = vi.fn(JSON.stringify);
+    const input = vi.fn(async () => '{}');
+    runInNewContext(ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+      process: { env: { CINDY_PI_TOOL_LIFECYCLE: 'result', ...(filter !== undefined ? { CINDY_PI_TOOL_RESULT_FILTER: filter } : {}) } },
+      pi: { on }, guestToolGate: null, currentPermissionState: () => ({ reviewOnly: false }),
+      JSON: { stringify, parse: JSON.parse }, retainBridgeOriginal: () => undefined,
+      randomUUID: () => 'uuid-1', createHash: () => ({ update: () => ({ digest: () => '0'.repeat(64) }) }),
+    });
+    const handler = on.mock.calls.find(([event]) => event === 'tool_result')![1];
+    return { handler, input, stringify };
+  };
+  const filtered = setup(JSON.stringify({ minChars: 10, maxChars: 20 }));
+  await filtered.handler({ toolName: 'read', toolCallId: 'c1', input: {}, content: [{ type: 'text', text: 'short' }] }, { ui: { input: filtered.input }, abort: vi.fn() });
+  await filtered.handler({ toolName: 'read', toolCallId: 'c2', input: {}, content: [{ type: 'text', text: 'x'.repeat(21) }] }, { ui: { input: filtered.input }, abort: vi.fn() });
+  expect(filtered.input).not.toHaveBeenCalled();
+  expect(filtered.stringify).not.toHaveBeenCalled();
+  await filtered.handler({ toolName: 'read', toolCallId: 'c3', input: {}, content: [{ type: 'text', text: '01234' }, { type: 'text', text: '5678' }] }, { ui: { input: filtered.input }, abort: vi.fn() });
+  expect(filtered.input).toHaveBeenCalledTimes(1);
+  await filtered.handler({ toolName: 'read', toolCallId: 'c4', input: {}, content: [{ type: 'text', text: 'a' }, { type: 'image', data: 'x' }] }, { ui: { input: filtered.input }, abort: vi.fn() });
+  expect(filtered.input).toHaveBeenCalledTimes(2);
+  const broken = setup('{invalid');
+  await broken.handler({ toolName: 'read', toolCallId: 'c5', input: {}, content: [{ type: 'text', text: 'a' }] }, { ui: { input: broken.input }, abort: vi.fn() });
+  expect(broken.input).toHaveBeenCalledTimes(1);
+});
+
 describe('Pi MCP request lifecycle', () => {
   it.each([undefined, 'ghost_info'])('guides a mistaken Ghost server through inspect and approval (%s)', async tool => {
     const fetchImpl = vi.fn(async (_url: unknown, _options?: RequestInit) =>

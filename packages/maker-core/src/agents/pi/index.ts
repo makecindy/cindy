@@ -5762,6 +5762,10 @@ export class PiAgent extends BaseAgent {
       const proxyEnv = remote && this.deps.getRemotePiAgentProxyEnv ? await this.deps.getRemotePiAgentProxyEnv(opts.remoteHostId!) : null;
       const companionEnvironment = opts.botRuntimeProfile && !remote && opts.sessionId
         ? await this.deps.resolveSessionEnvironment?.(opts.sessionId) : undefined;
+      const toolLifecyclePhases = !remote && !hosted && !reviewMode && opts.sessionId
+        ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)) : [];
+      const toolResultFilter = toolLifecyclePhases.includes('result') && opts.sessionId
+        ? this.deps.toolLifecycleControl?.resultFilter?.(opts.sessionId) : undefined;
       const spawnEnv: NodeJS.ProcessEnv = {
         ...(remote ? {} : process.env),
         ...(typeof this.deps.runtimeConfig.behaviorFlags === 'function'
@@ -5791,8 +5795,8 @@ export class PiAgent extends BaseAgent {
         CINDY_PI_TURN_TOOL_POLICY: remote ? '' : runtimeInstanceId,
         CINDY_PI_IM_PROJECT_QUERY: imQuery ? '1' : '',
         CINDY_PI_IM_QUERY_TOOLS: imQueryTools,
-        CINDY_PI_TOOL_LIFECYCLE: !remote && !hosted && !reviewMode && opts.sessionId
-          ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)).join(',') : '',
+        CINDY_PI_TOOL_LIFECYCLE: toolLifecyclePhases.join(','),
+        ...(toolResultFilter ? { CINDY_PI_TOOL_RESULT_FILTER: JSON.stringify(toolResultFilter) } : {}),
         ...(allowPiPackageManagement ? { [PI_PACKAGE_MANAGEMENT_ENV]: piPackageManagementToken } : {}),
         ...(hardReadOnly ? { CINDY_PI_REVIEW_ONLY: '1' } : {}),
         ...(subagentRoutingEnabled ? {

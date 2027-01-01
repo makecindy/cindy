@@ -1,8 +1,8 @@
 import { eq } from 'drizzle-orm';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import { ghostControlPointActive, runtimePluginDefaultTargets, type GhostControlPointData, type GhostControlPointFailureAction,
+import { ghostControlPointActive, mergeGhostSubscribeResultFilters, runtimePluginDefaultTargets, type GhostControlPointData, type GhostControlPointFailureAction,
   type GhostControlPointId, type GhostControlPointResult, type GhostOptimizingFailureAction,
-  type GhostRuntimeControlPointResult, type InstalledGhost } from '../../shared/ghost.js';
+  type GhostRuntimeControlPointResult, type GhostSubscribeResultFilter, type InstalledGhost } from '../../shared/ghost.js';
 import { hasDeliveryNamespace, installedGhostLogicalIdentity, installedGhostStoragePart, resolvePluginInstanceQuery } from '../../shared/pluginIdentity.js';
 import type { PluginModelPickerRoute } from '../../shared/pluginModelPicker.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -266,8 +266,22 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     return ghostRuntimeControl;
   }
   let ghostRuntimeControl: ReturnType<typeof createRuntimePluginControl> | undefined;
+  function toolResultFilter(sessionId: string): GhostSubscribeResultFilter | undefined {
+    const targets = readRuntimePluginSettings(sessionId)?.['did-tool-result'];
+    if (!targets?.length) return undefined;
+    const filters = targets.map((target) => {
+      const ghost = findGhostNotificationTarget(target.pluginId);
+      if (!ghost || !ghostControlPointActive(ghost, 'did-tool-result')) return undefined;
+      return ghost.manifest.subscribe?.resultFilter;
+    });
+    return mergeGhostSubscribeResultFilters(filters);
+  }
   const ghostToolLifecycleControl = withRetainedToolResults(
-    createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl }));
+    createPluginToolLifecycle({
+      readSettings: readRuntimePluginSettings,
+      control: getGhostRuntimePluginControl,
+      resultFilter: toolResultFilter,
+    }));
   let ghostRuntimeContexts: ReturnType<typeof createRuntimeContextProviders> | undefined;
   function runtimeContextProviders() {
     return ghostRuntimeContexts ??= createRuntimeContextProviders(getGhostRuntimePluginControl());

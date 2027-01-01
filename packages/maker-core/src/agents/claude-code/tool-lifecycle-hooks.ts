@@ -1,5 +1,5 @@
 import type { HookCallback, HookCallbackMatcher, HookEvent } from '@anthropic-ai/claude-agent-sdk';
-import type { ToolLifecycleControl } from '../shared/tool-lifecycle.js';
+import { toolResultLengthMatches, toolResultTextLength, type ToolLifecycleControl } from '../shared/tool-lifecycle.js';
 
 export function claudeToolLifecycleHooks(
   control: ToolLifecycleControl | undefined,
@@ -15,6 +15,10 @@ export function claudeToolLifecycleHooks(
       tool_input: Record<string, unknown>; tool_response?: unknown; error?: string };
     const phase = input.hook_event_name === 'PreToolUse' ? 'call' : 'result';
     if (!selected.enabled(sessionId, phase) || options.signal.aborted) return {};
+    if (phase === 'result' && !toolResultLengthMatches(
+      toolResultTextLength('claude-code', input.tool_response ?? input.error),
+      selected.resultFilter?.(sessionId),
+    )) return {};
     const verdict = await selected.run(sessionId, { engine: 'claude-code', phase, toolName: input.tool_name,
       toolCallId: input.tool_use_id, input: input.tool_input,
       ...(phase === 'result' ? { result: input.tool_response ?? input.error, isError: input.hook_event_name === 'PostToolUseFailure' } : {}),

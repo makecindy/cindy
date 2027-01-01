@@ -44,8 +44,90 @@ export function mergeToolResult(base: unknown, patch: unknown, mode: 'patch' | '
   return { ...base, ...patch };
 }
 
+export interface ToolResultLengthFilter {
+  minChars?: number;
+  maxChars?: number;
+}
+
+export function parseToolResultLengthFilter(raw: string | undefined): ToolResultLengthFilter | undefined {
+  if (!raw) return undefined;
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return undefined; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== 'minChars' && key !== 'maxChars') return undefined;
+  }
+  const { minChars, maxChars } = record;
+  if (minChars === undefined && maxChars === undefined) return undefined;
+  if (minChars !== undefined && (typeof minChars !== 'number' || !Number.isSafeInteger(minChars) || minChars < 0)) return undefined;
+  if (maxChars !== undefined && (typeof maxChars !== 'number' || !Number.isSafeInteger(maxChars) || maxChars < 0)) return undefined;
+  if (minChars !== undefined && maxChars !== undefined && minChars > maxChars) return undefined;
+  return {
+    ...(minChars !== undefined ? { minChars } : {}),
+    ...(maxChars !== undefined ? { maxChars } : {}),
+  };
+}
+
+export function toolResultTextLength(engine: ToolLifecycleEvent['engine'], result: unknown): number | undefined {
+  if (typeof result === 'string') return result.length;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return undefined;
+  const record = result as Record<string, unknown>;
+  const textBlocksLength = (content: unknown): number | undefined => {
+    if (typeof content === 'string') return content.length;
+    if (!Array.isArray(content)) return undefined;
+    let total = 0;
+    for (let i = 0; i < content.length; i += 1) {
+      const block = content[i];
+      if (!block || typeof block !== 'object' || (block as { type?: unknown }).type !== 'text'
+        || typeof (block as { text?: unknown }).text !== 'string') return undefined;
+      total += (block as { text: string }).text.length;
+      if (i > 0) total += 1;
+    }
+    return total;
+  };
+  if (engine === 'pi') {
+    return 'content' in record ? textBlocksLength(record.content) : undefined;
+  }
+  if (engine === 'claude-code') {
+    if (record.isImage === true) return undefined;
+    if (typeof record.stdout === 'string' && typeof record.stderr === 'string') {
+      if (record.stderr.length > 0) return undefined;
+      for (const key in record) {
+        if (Object.prototype.hasOwnProperty.call(record, key)
+          && key !== 'stdout' && key !== 'stderr' && key !== 'interrupted'
+          && key !== 'isImage' && key !== 'returnCodeInterpretation' && key !== 'noOutputExpected') {
+          return undefined;
+        }
+      }
+      return record.stdout.length;
+    }
+    if ('content' in record) {
+      for (const key in record) {
+        if (Object.prototype.hasOwnProperty.call(record, key)
+          && key !== 'content' && key !== 'isError' && key !== 'is_error' && key !== 'details') {
+          return undefined;
+        }
+      }
+      return textBlocksLength(record.content);
+    }
+  }
+  return undefined;
+}
+
+export function toolResultLengthMatches(
+  length: number | undefined,
+  filter: ToolResultLengthFilter | undefined,
+): boolean {
+  if (!filter || length === undefined) return true;
+  if (filter.minChars !== undefined && length < filter.minChars) return false;
+  if (filter.maxChars !== undefined && length > filter.maxChars) return false;
+  return true;
+}
+
 export interface ToolLifecycleControl {
   enabled(sessionId: string, phase?: ToolLifecycleEvent['phase']): boolean;
+  resultFilter?(sessionId: string): ToolResultLengthFilter | undefined;
   run(sessionId: string, event: ToolLifecycleEvent, signal?: AbortSignal): Promise<ToolLifecycleVerdict>;
 }
 

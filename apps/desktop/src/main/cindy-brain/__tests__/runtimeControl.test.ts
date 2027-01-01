@@ -337,6 +337,26 @@ describe('task runtime plugin control', () => {
     expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'call', input: {},
       retained: { token: 't', chars: 10_000 }, result: { content: [{ type: 'text', text: 'preview' }], isError: false } })).toEqual({ degraded: true });
   });
+  it('skips control dispatch when tool result text length falls outside resultFilter', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'fold', onFailure: 'skip-optimization' }] };
+    const screen = vi.fn(async () => ({ action: 'allow' as const, ghostId: 'fold', ghostName: 'fold' }));
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
+    const lifecycle = createPluginToolLifecycle({
+      readSettings: () => settings,
+      control: () => control,
+      resultFilter: () => ({ minChars: 10, maxChars: 20 }),
+    });
+    expect(lifecycle.resultFilter?.('task')).toEqual({ minChars: 10, maxChars: 20 });
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'c1', input: {},
+      result: { content: [{ type: 'text', text: 'short' }] } })).toEqual({});
+    expect(screen).not.toHaveBeenCalled();
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'c2', input: {},
+      result: { content: [{ type: 'text', text: '0123456789' }] } })).toEqual({});
+    expect(screen).toHaveBeenCalledTimes(1);
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'c3', input: {},
+      result: { content: [{ type: 'text', text: 'a' }, { type: 'image', data: 'x' }] } })).toEqual({});
+    expect(screen).toHaveBeenCalledTimes(2);
+  });
   it.each([
     { engine: 'pi' as const, onFailure: 'allow' as const }, { engine: 'pi' as const, onFailure: 'block' as const },
     { engine: 'claude-code' as const, onFailure: 'allow' as const }, { engine: 'claude-code' as const, onFailure: 'block' as const },

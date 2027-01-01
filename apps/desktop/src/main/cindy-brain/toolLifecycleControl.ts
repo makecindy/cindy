@@ -1,4 +1,4 @@
-import { assertToolLifecycleBudget, assertToolLifecycleVerdict, canRewriteToolResult, mergeToolResult, toolResultReplacementMode, type ToolLifecycleControl, type ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
+import { assertToolLifecycleBudget, assertToolLifecycleVerdict, canRewriteToolResult, mergeToolResult, toolResultLengthMatches, toolResultReplacementMode, toolResultTextLength, type ToolLifecycleControl, type ToolLifecycleVerdict, type ToolResultLengthFilter } from '@cindy/maker-core/tool-lifecycle';
 import type { GhostToolPointData } from '../../shared/ghost.js';
 import type { RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { type createRuntimePluginControl, RuntimePluginControlError } from './runtimeControl.js';
@@ -6,6 +6,7 @@ import { type createRuntimePluginControl, RuntimePluginControlError } from './ru
 export function createPluginToolLifecycle(deps: {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
   control(): ReturnType<typeof createRuntimePluginControl>;
+  resultFilter?(sessionId: string): ToolResultLengthFilter | undefined;
 }): ToolLifecycleControl {
   return {
     enabled: (sessionId, phase) => {
@@ -13,10 +14,15 @@ export function createPluginToolLifecycle(deps: {
       if (phase) return !!settings?.[phase === 'call' ? 'will-tool-call' : 'did-tool-result']?.length;
       return !!(settings?.['will-tool-call']?.length || settings?.['did-tool-result']?.length);
     },
+    resultFilter: deps.resultFilter ? sessionId => deps.resultFilter!(sessionId) : undefined,
     async run(sessionId, event, signal) {
       const point = event.phase === 'call' ? 'will-tool-call' : 'did-tool-result';
       const targets = deps.readSettings(sessionId)?.[point];
       if (!targets?.length) return {};
+      if (point === 'did-tool-result' && !toolResultLengthMatches(
+        toolResultTextLength(event.engine, event.result),
+        deps.resultFilter?.(sessionId),
+      )) return {};
       const skipOptimization = point === 'did-tool-result' &&
         targets.some((target) => target.onFailure === 'skip-optimization');
       let verdict: ToolLifecycleVerdict = {};

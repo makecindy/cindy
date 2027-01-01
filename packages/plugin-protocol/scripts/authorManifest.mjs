@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.15.0';
+const revision = 'v3.16.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -265,10 +265,20 @@ const sourceStrings = name => {
   const initializer = declaration('manifest.ts', name).initializer;
   return (ts.isAsExpression(initializer) ? initializer.expression : initializer).elements.map(node => node.text);
 };
-schema.definitions.GhostSubscribeNeeds.allOf = [{
-  if: has('defaultOn'),
-  then: { ...has('hooks'), properties: { hooks: { items: { enum: sourceStrings('GHOST_RUNTIME_DEFAULT_ON_HOOKS') } } } },
-}];
+const resultFilter = schema.definitions.GhostSubscribeResultFilter.properties;
+Object.assign(resultFilter.minChars, { type: 'integer', minimum: 0 });
+Object.assign(resultFilter.maxChars, { type: 'integer', minimum: 0 });
+Object.assign(schema.definitions.GhostSubscribeResultFilter, { additionalProperties: false, minProperties: 1 });
+schema.definitions.GhostSubscribeNeeds.allOf = [
+  {
+    if: has('defaultOn'),
+    then: { ...has('hooks'), properties: { hooks: { items: { enum: sourceStrings('GHOST_RUNTIME_DEFAULT_ON_HOOKS') } } } },
+  },
+  {
+    if: has('resultFilter'),
+    then: { ...has('hooks'), properties: { hooks: { contains: { const: 'did-tool-result' } } } },
+  },
+];
 schema.allOf = [
   whenPresentRequire('command', 'tools'),
   whenPresentRequire('settingsHeight', 'settingsHtml'),

@@ -2689,6 +2689,20 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     expect(plain.ok && ghostPermissionItems(plain.manifest).some(item => item.key === 'runtime-default-on')).toBe(false);
   });
 
+  it('validates subscribe.resultFilter and preserves compatibility for historical snapshots', () => {
+    const hooks = ['will-model-request', 'did-tool-result'];
+    const result = validateGhostManifest(withSub({ hooks, resultFilter: { minChars: 4097, maxChars: 524288 } }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.manifest.subscribe).toEqual({ hooks, resultFilter: { minChars: 4097, maxChars: 524288 } });
+    }
+    expect(validateGhostManifest(withSub({ hooks: ['will-model-request'], resultFilter: { minChars: 900 } })).ok).toBe(false);
+    expect(validateGhostManifest(withSub({ hooks, resultFilter: { minChars: 500, maxChars: 100 } })).ok).toBe(false);
+    const historical = validateInstalledGhostManifest(withSub({ hooks, resultFilter: { minChars: -1 } }));
+    expect(historical.ok).toBe(true);
+    if (historical.ok) expect(historical.manifest.subscribe?.resultFilter).toBeUndefined();
+  });
+
   it('installed snapshots keep a historical defaultOn declaration usable but never default-on', () => {
     const hooks = ['will-model-request', 'did-tool-result'];
     for (const subscribe of [

@@ -3,7 +3,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { validateGhostManifest } from '@cindy/plugin-protocol';
 import { expect, it } from 'vitest';
 
-const artifacts = new URL('../../../plugin-protocol/author/v3.15.0/', import.meta.url);
+const artifacts = new URL('../../../plugin-protocol/author/v3.16.0/', import.meta.url);
 const fixture = new URL('../../../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
 const readJson = (base: URL, name: string) => JSON.parse(readFileSync(new URL(name, base), 'utf8'));
 
@@ -96,6 +96,14 @@ it('validates the author example and structural invalid variants in both readers
     [false, { ...example, subscribe: { topics: ['turn', 'turn'] } }],
     [false, { ...example, subscribe: { hooks: ['will-user-message'] } }],
     [false, { ...example, subscribe: { defaultOn: true, hooks: ['will-schedule-run'] } }],
+    [true, { ...example, subscribe: { hooks: ['did-tool-result'], resultFilter: { minChars: 4097, maxChars: 524288 } } }],
+    [true, { ...example, subscribe: { hooks: ['did-tool-result'], resultFilter: { minChars: 900 } } }],
+    [true, { ...example, subscribe: { hooks: ['did-tool-result'], resultFilter: { maxChars: 65536 } } }],
+    [false, { ...example, subscribe: { hooks: ['did-tool-result'], resultFilter: {} } }],
+    [false, { ...example, subscribe: { hooks: ['did-tool-result'], resultFilter: { minChars: -1 } } }],
+    [false, { ...example, subscribe: { hooks: ['did-tool-result'], resultFilter: { minChars: 1.5 } } }],
+    [false, { ...example, subscribe: { hooks: ['did-tool-result'], resultFilter: { minChars: 100, extra: true } } }],
+    [false, { ...example, subscribe: { hooks: ['will-model-request'], resultFilter: { minChars: 900 } } }],
     [false, { ...example, fileOpener: { extensions: ['.md'] } }],
   ] as const;
   expect(example.$schema).toBe(schema.$id);

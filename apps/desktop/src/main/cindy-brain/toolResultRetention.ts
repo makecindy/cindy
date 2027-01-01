@@ -2,7 +2,7 @@ import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, read
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
-import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
+import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, toolResultLengthMatches, toolResultTextLength, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 
 export const TOOL_RESULT_RETENTION_MAX_ENTRIES = 256;
@@ -690,17 +690,24 @@ export function withRetainedToolResults(
   const readOwnerId = options.readOwnerId ?? activeOwnerScopeKey;
   return {
     enabled: (sessionId, phase) => base.enabled(sessionId, phase),
+    resultFilter: base.resultFilter ? sessionId => base.resultFilter!(sessionId) : undefined,
     run: async (sessionId, event, signal) => {
       if (event.phase !== 'result') return base.run(sessionId, event, signal);
       if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
+      const filter = base.resultFilter?.(sessionId);
       const rootDir = resolveRoot();
       const ownerId = readOwnerId();
       const transfer = readRetainedTransfer(event as ToolLifecycleEvent & { retained?: unknown }, rootDir);
       if (!transfer) {
+        if (!toolResultLengthMatches(toolResultTextLength(event.engine, event.result), filter)) return {};
         return base.run(sessionId, retainLocally(sessionId, event, retention, rootDir, ownerId), signal);
       }
       let chars = transfer.retained.chars;
       try { chars = Number(statSync(transfer.file, { bigint: true }).size) / 2; } catch { }
+      if (!toolResultLengthMatches(chars, filter)) {
+        try { rmSync(transfer.file, { force: true }); } catch { }
+        return {};
+      }
       const stored = retention.put(transfer.retained.token, {
         sessionId,
         toolUseId: event.toolCallId,

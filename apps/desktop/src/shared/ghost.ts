@@ -25,8 +25,8 @@ export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
 import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, isMessageAction, messageActionApproval, type GhostHostUi } from '@cindy/plugin-protocol';
-import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
-export { GHOST_SUBSCRIBE_TOPICS, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
+import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, mergeGhostSubscribeResultFilters, parseGhostSubscribeResultFilter, type GhostComposerState, type GhostSubscribeResultFilter, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
+export { GHOST_SUBSCRIBE_TOPICS, mergeGhostSubscribeResultFilters, parseGhostSubscribeResultFilter, type GhostSubscribeResultFilter, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from '@cindy/plugin-protocol';
 import { parseGhostSecretInject, ghostSecretInjections, ghostSecretInjectionScope } from '@cindy/plugin-protocol';
@@ -540,6 +540,7 @@ export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
   defaultOn?: true;
+  resultFilter?: GhostSubscribeResultFilter;
 }
 
 export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
@@ -2092,7 +2093,11 @@ function withoutUnapprovedControlPoints(installed: InstalledGhost): GhostManifes
 
 function withoutUnapprovedDefaultOn(subscribe: GhostManifest['subscribe'], installed: InstalledGhost): GhostManifest['subscribe'] {
   if (!subscribe?.defaultOn || installed.approvedRuntimeDefaultOn === true) return subscribe;
-  const rest: GhostManifest['subscribe'] = { hooks: subscribe.hooks, topics: subscribe.topics };
+  const rest: GhostManifest['subscribe'] = {
+    hooks: subscribe.hooks,
+    topics: subscribe.topics,
+    ...(subscribe.resultFilter ? { resultFilter: subscribe.resultFilter } : {}),
+  };
   return rest.hooks || rest.topics ? rest : undefined;
 }
 
@@ -4809,7 +4814,7 @@ function validateGhostManifestInput(
       return { ok: false, reason: '声明了 subscribe 订阅详单但 slots 未包含 "subscribe"' };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn', 'resultFilter']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -4844,8 +4849,20 @@ function validateGhostManifestInput(
         };
       }
     }
+    if (subRaw.resultFilter !== undefined) {
+      const parsedFilter = parseGhostSubscribeResultFilter(subRaw.resultFilter);
+      const validFilter = parsedFilter !== null && !!subscribe.hooks?.includes('did-tool-result');
+      if (validFilter) {
+        subscribe.resultFilter = parsedFilter;
+      } else if (!preserveHistoricalTasks && !preserveHistoricalParameterSize) {
+        return {
+          ok: false,
+          reason: 'subscribe.resultFilter 仅支持 did-tool-result，且至少包含非负整数 minChars 或 maxChars（minChars <= maxChars）',
+        };
+      }
+    }
     if (Object.keys(subscribe).length === 0) {
-      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined && subRaw.resultFilter === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
       subscribe = undefined;
     }
     if (subscribe?.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
