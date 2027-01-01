@@ -84,6 +84,7 @@
     "ROUTINES_WAITING": "Beberapa Rekan masih memiliki Rutinitas lama yang belum diubah menjadi Otomasi, sehingga Cindy belum beralih ke layanan latar belakang. Rutinitas dan data Anda tidak berubah. Buka kembali Cindy untuk mencoba lagi. Jika pesan ini muncul lagi, kirim nama Rekan di bawah ini ke tim dukungan.",
     "SWITCH_POSTPONED": "Kali ini Cindy belum berhasil beralih ke layanan latar belakang. Anda tetap dapat memakai Cindy seperti biasa. Cindy akan mencoba lagi saat dibuka berikutnya.",
     "SWITCH_POSTPONED_UNSENT": "Ada konten yang belum dikirim, jadi kali ini Cindy belum beralih ke layanan latar belakang. Buka kembali Cindy setelah selesai untuk mencoba lagi.",
+    "SWITCH_POSTPONED_BUSY": "Ada tugas yang sedang berjalan, jadi kali ini Cindy belum beralih ke layanan latar belakang. Buka kembali Cindy setelah selesai untuk mencoba lagi.",
     "ENTRY_REFUSED": "Cindy tidak mengenali berkas ini di folder datanya. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
     "ENTRY_REFUSED_HELP": "Tutup program yang mungkin sedang memakainya, pindahkan berkas itu ke tempat lain tanpa menghapusnya, lalu buka Cindy lagi. Jika Cindy masih tidak terbuka, mulai ulang komputer dan coba lagi.",
     "ENTRY_LINKED": "Berkas di folder data Cindy ini tertaut dengan berkas di tempat lain. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",

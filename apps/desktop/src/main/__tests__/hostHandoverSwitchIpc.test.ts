@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   trusted: vi.fn(),
   retiring: vi.fn(() => false),
   postponed: vi.fn(() => false),
-  postponedReason: vi.fn((): 'check' | 'unsent' | undefined => undefined),
+  postponedReason: vi.fn((): 'check' | 'busy' | 'unsent' | undefined => undefined),
 }));
 vi.mock('electron', () => ({ app: mocks.app, ipcMain: { handle: (name: string, run: () => unknown) => { mocks.handlers.set(name, run); } } }));
 vi.mock('../hostHandoverSwitchCore.js', async () => {
@@ -113,6 +113,8 @@ it('tells that the switch waits for the next start only while it is on', () => {
   expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'check' });
   mocks.postponedReason.mockReturnValue('unsent');
   expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'unsent' });
+  mocks.postponedReason.mockReturnValue('busy');
+  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'busy' });
   expect(call('set', false)).toEqual({ enabled: false, failed: false, postponed: false });
 });
 

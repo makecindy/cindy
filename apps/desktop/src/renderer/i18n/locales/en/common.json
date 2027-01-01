@@ -84,6 +84,7 @@
     "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
     "SWITCH_POSTPONED": "Cindy couldn't switch to the background service this time. You can keep using Cindy as usual, and it will try again next time you open it.",
     "SWITCH_POSTPONED_UNSENT": "There is unsent content, so Cindy didn’t switch to the background service this time. Reopen Cindy once you’re done to try again.",
+    "SWITCH_POSTPONED_BUSY": "Sessions are currently running, so Cindy didn’t switch to the background service this time. Reopen Cindy once they finish to try again.",
     "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
     "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
