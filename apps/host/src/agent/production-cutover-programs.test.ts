@@ -61,18 +61,21 @@ async function startUnderLaunchd(t: TestContext, file: string, code = IDLE) {
   const { groups } = cleanup(t);
   const launcher = spawn(process.execPath, ['-e', `
     const child = require('node:child_process').spawn(process.argv[1], ['-e', process.argv[2]], { detached: true, stdio: 'ignore' });
-    if (child.pid) require('node:fs').writeSync(1, String(child.pid));
+    if (child.pid) require('node:fs').writeSync(3, child.pid + '\\n');
     child.unref();
-  `, file, code], { stdio: ['ignore', 'pipe', 'inherit'], signal: t.signal, killSignal: 'SIGKILL' });
+  `, file, code], { stdio: ['ignore', 'ignore', 'inherit', 'pipe'], signal: t.signal, killSignal: 'SIGKILL' });
+  let report = '';
   let pid = 0;
-  launcher.stdout.on('data', data => {
-    pid = Number(String(data));
-    assert.ok(pid > 1);
+  launcher.stdio[3]!.on('data', data => {
+    report += data;
+    const reported = Number(/^([1-9]\d*)\n$/.exec(report)?.[1]);
+    if (pid || !(reported > 1)) return;
+    pid = reported;
     groups.push(pid);
     if (t.signal.aborted) stopGroup(pid);
   });
   const [exitCode] = await explainTimeout(t, `the launcher of ${file} never finished`, () => once(launcher, 'close'));
-  assert.ok(pid, `${file} could not be started (launcher exit code ${exitCode})`);
+  assert.ok(pid, `${file} could not be started (launcher exit code ${exitCode}, reported process ${JSON.stringify(report)})`);
   return { pid, stop: () => stopGroup(pid) };
 }
 
