@@ -129,6 +129,9 @@ function isExcludedUserAttachmentRow(metaRaw: string | null): boolean {
     || meta.parent_tool_use_id
     || meta.botPrivateReply
     || meta.channelGuestInput === true
+    || meta.feishuGuestScope
+    || meta.peerInbox
+    || meta.silentInput === true
     || meta.sharedTaskAuthor
     || meta.sourcePlugin
     || meta.botTaskCoordination
@@ -159,6 +162,15 @@ function resolveUserAttachmentDisplayName(entry: Record<string, unknown>, fallba
   return path.basename(fallbackPath);
 }
 
+function hasDotPathSegment(filePath: string): boolean {
+  const segments = process.platform === 'win32' ? filePath.split(/[\\/]/) : filePath.split('/');
+  return segments.some(segment => segment === '.' || segment === '..');
+}
+
+function hasTrailingPathSeparator(filePath: string): boolean {
+  return filePath.endsWith('/') || (process.platform === 'win32' && filePath.endsWith('\\'));
+}
+
 function extractUserMessageFileRecords(contentRaw: string, messageId: string): SessionUserAttachmentRecord[] {
   const parsed = parseJsonRecord(contentRaw);
   if (!parsed || !isSerializedUserContentEnvelope(parsed) || !Array.isArray(parsed.files)) {
@@ -171,10 +183,13 @@ function extractUserMessageFileRecords(contentRaw: string, messageId: string): S
     const rawPath = typeof record.path === 'string' ? record.path : '';
     if (
       !rawPath
+      || !rawPath.trim()
       || rawPath.length > 4096
       || rawPath.includes('\0')
       || isNetworkOrDevicePath(rawPath)
       || !path.isAbsolute(rawPath)
+      || hasDotPathSegment(rawPath)
+      || hasTrailingPathSeparator(rawPath)
       || (process.platform === 'win32' && !WINDOWS_DRIVE_RE.test(rawPath))
     ) {
       continue;

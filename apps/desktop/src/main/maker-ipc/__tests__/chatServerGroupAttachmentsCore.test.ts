@@ -393,6 +393,9 @@ describe('chatServerGroupAttachmentsCore', () => {
     const boundaryClearPdf = path.join(outsideDir, 'boundary-clear.pdf');
     const postClearPdf = path.join(outsideDir, 'post-clear.pdf');
     const guestPdf = path.join(outsideDir, 'guest.pdf');
+    const feishuGuestScopePdf = path.join(outsideDir, 'feishu-guest-scope.pdf');
+    const peerInboxPdf = path.join(outsideDir, 'peer-inbox.pdf');
+    const silentInputPdf = path.join(outsideDir, 'silent-input.pdf');
     const delegatedPdf = path.join(outsideDir, 'delegated.pdf');
     const pluginPdf = path.join(outsideDir, 'plugin.pdf');
     const malformedMetaPdf = path.join(outsideDir, 'malformed-meta.pdf');
@@ -406,6 +409,9 @@ describe('chatServerGroupAttachmentsCore', () => {
       boundaryClearPdf,
       postClearPdf,
       guestPdf,
+      feishuGuestScopePdf,
+      peerInboxPdf,
+      silentInputPdf,
       delegatedPdf,
       pluginPdf,
       malformedMetaPdf,
@@ -431,6 +437,24 @@ describe('chatServerGroupAttachmentsCore', () => {
       sessionId: 'sess-1',
       files: [{ path: guestPdf, name: 'guest.pdf' }],
       agentMeta: JSON.stringify({ channelGuestInput: true }),
+    });
+    insertUserMessageWithFiles({
+      id: 'u-feishu-guest-scope',
+      sessionId: 'sess-1',
+      files: [{ path: feishuGuestScopePdf, name: 'feishu-guest-scope.pdf' }],
+      agentMeta: JSON.stringify({ feishuGuestScope: 'mutating' }),
+    });
+    insertUserMessageWithFiles({
+      id: 'u-peer-inbox',
+      sessionId: 'sess-1',
+      files: [{ path: peerInboxPdf, name: 'peer-inbox.pdf' }],
+      agentMeta: JSON.stringify({ peerInbox: { messageId: 'peer-msg-1' } }),
+    });
+    insertUserMessageWithFiles({
+      id: 'u-silent-input',
+      sessionId: 'sess-1',
+      files: [{ path: silentInputPdf, name: 'silent-input.pdf' }],
+      agentMeta: JSON.stringify({ silentInput: true }),
     });
     insertUserMessageWithFiles({
       id: 'u-delegated',
@@ -483,6 +507,9 @@ describe('chatServerGroupAttachmentsCore', () => {
         otherPdf,
         rewoundPdf,
         guestPdf,
+        feishuGuestScopePdf,
+        peerInboxPdf,
+        silentInputPdf,
         delegatedPdf,
         pluginPdf,
         malformedMetaPdf,
@@ -816,7 +843,10 @@ describe('chatServerGroupAttachmentsCore', () => {
     insertUserMessageWithFiles({
       id: 'u-trailing-1',
       sessionId: 'sess-1',
-      files: [{ path: trailingSpacePath, originalName: 'report.pdf', name: 'report.pdf' }],
+      files: [
+        { path: '   ', name: 'blank.pdf' },
+        { path: trailingSpacePath, originalName: 'report.pdf', name: 'report.pdf' },
+      ],
       createdAt: 1000,
     });
 
@@ -824,6 +854,12 @@ describe('chatServerGroupAttachmentsCore', () => {
     const openSpy = vi.spyOn(fs, 'open');
     const readFileSpy = vi.spyOn(fs, 'readFile');
     try {
+      await expect(
+        prepareExplicitGroupAttachments(
+          { sessionId: 'sess-1', attachments: ['   '] },
+          { blobStore },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'INVALID_ATTACHMENT' });
       await expect(
         prepareExplicitGroupAttachments(
           { sessionId: 'sess-1', attachments: [unattachedSibling] },
@@ -868,6 +904,53 @@ describe('chatServerGroupAttachmentsCore', () => {
           { blobStore },
         ),
       ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+    }
+  });
+
+  it('rejects recorded attachment paths containing dot segments so lexical resolution cannot authorize another file', async () => {
+    const downloadsDir = path.join(outsideDir, 'downloads');
+    const otherRoot = path.join(outsideDir, 'other-root');
+    const otherSubdir = path.join(otherRoot, 'subdir');
+    await fs.mkdir(downloadsDir, { recursive: true });
+    await fs.mkdir(otherSubdir, { recursive: true });
+
+    const unattachedInDownloads = path.join(downloadsDir, 'secret-report.pdf');
+    const targetInOtherRoot = path.join(otherRoot, 'secret-report.pdf');
+    await fs.writeFile(unattachedInDownloads, Buffer.from('%PDF-1.7\nunattached-downloads-secret'));
+    await fs.writeFile(targetInOtherRoot, Buffer.from('%PDF-1.7\nother-root-target'));
+
+    const linkPath = path.join(downloadsDir, 'link');
+    if (process.platform !== 'win32') {
+      await fs.symlink(otherSubdir, linkPath);
+    }
+    const dotSegmentRecordedPath = `${linkPath}${path.sep}..${path.sep}secret-report.pdf`;
+    const curSegmentRecordedPath = `${downloadsDir}${path.sep}.${path.sep}secret-report.pdf`;
+    const trailingSepRecordedPath = `${unattachedInDownloads}${path.sep}`;
+    insertUserMessageWithFiles({
+      id: 'u-dot-seg-1',
+      sessionId: 'sess-1',
+      files: [
+        { path: dotSegmentRecordedPath, originalName: 'secret-report.pdf', name: 'secret-report.pdf' },
+        { path: curSegmentRecordedPath, originalName: 'secret-report.pdf', name: 'secret-report.pdf' },
+        { path: trailingSepRecordedPath, originalName: 'secret-report.pdf', name: 'secret-report.pdf' },
+      ],
+      createdAt: 1000,
+    });
+
+    const blobStore = makeBlobStore();
+    const openSpy = vi.spyOn(fs, 'open');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    try {
+      for (const candidate of [unattachedInDownloads, dotSegmentRecordedPath, curSegmentRecordedPath]) {
+        await expect(
+          prepareExplicitGroupAttachments({ sessionId: 'sess-1', attachments: [candidate] }, { blobStore }),
+        ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+      }
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      readFileSpy.mockRestore();
     }
   });
 
