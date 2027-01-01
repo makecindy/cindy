@@ -151,7 +151,7 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
     const i18n = await createZhI18n();
     const t1 = Date.UTC(2030, 5, 1, 10, 30);
     const t2 = t1 + 30 * 60_000;
-    const message = '429: ' + JSON.stringify({ error: { type: 'rate_limit_error',
+    const message = 'OpenAI API error (429): ' + JSON.stringify({ error: { type: 'rate_limit_error',
       message: `Too many requests, not asked again before ${new Date(t2).toISOString()}`,
     } });
     const row = {

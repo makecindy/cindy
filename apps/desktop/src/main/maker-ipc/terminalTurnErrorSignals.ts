@@ -3,7 +3,7 @@ import { hasPiStructuredUsageResetAt, type AgentEvent } from '@cindy/maker-core'
 import { parseOutputLimitDetails } from '@cindy/maker-shared';
 import { parseAgentInputToolLoopDetails, type ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { ModelGroupRecoveryStop } from '../../shared/modelGroupRecoveryStop.js';
-import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
+import { hasReported429StatusPrefix, isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
 import { classifyStreamedProviderError } from '../../shared/providerErrors.js';
 
 const recoveryStops = new WeakMap<object, {
@@ -49,7 +49,10 @@ function piCoolingDeadline(data: { message?: unknown; errorStatus?: unknown; usa
   const structured = typeof data.usageResetAt === 'number' ? data.usageResetAt : undefined;
   if (data.errorStatus === 429 && data.usageResetAt !== undefined) return structured;
   if (data.errorStatus !== undefined && data.errorStatus !== 429) return;
-  const body = /^\s*(?:HTTP\s+)?429\s*:\s*(\{[\s\S]*\})\s*$/i.exec(message)?.[1];
+  const legacyBody = /^\s*(?:HTTP\s+)?429\s*:\s*(\{[\s\S]*\})\s*$/i.exec(message)?.[1];
+  const bodyStart = message.indexOf('{');
+  const body = legacyBody ?? (structured !== undefined && bodyStart >= 0
+    && hasReported429StatusPrefix(message.slice(0, bodyStart), true) ? message.slice(bodyStart) : undefined);
   if (!body) return;
   try {
     const response = JSON.parse(body);
@@ -57,11 +60,14 @@ function piCoolingDeadline(data: { message?: unknown; errorStatus?: unknown; usa
     if (classifyStreamedProviderError(error).code !== 'RATE_LIMITED') return;
     const explicitStatus = [error.status, error.status_code, error.code].find(value => typeof value === 'number');
     if (explicitStatus !== undefined && explicitStatus !== 429) return;
+    if (!legacyBody && [response.status, response.status_code, response.code, error.status, error.status_code, error.code]
+      .some(value => (typeof value === 'number' || typeof value === 'string')
+        && /^[1-5]\d{2}$/.test(String(value).trim()) && Number(value) !== 429)) return;
     if (data.usageResetAt !== undefined) {
-      if (error.type === 'rate_limit_error' || hasPiStructuredUsageResetAt(response, Date.now())) return structured;
+      if ((legacyBody && error.type === 'rate_limit_error') || hasPiStructuredUsageResetAt(response, Date.now())) return structured;
       return;
     }
-    if (error.type !== 'rate_limit_error' || typeof error.message !== 'string') return;
+    if (!legacyBody || error.type !== 'rate_limit_error' || typeof error.message !== 'string') return;
     const parts = error.message.split(/\bnot asked again before\b/i);
     if (parts.length !== 2) return;
     const date = /^[ \t]+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))(?=$|[\s),;.!])/.exec(parts[1])?.[1];

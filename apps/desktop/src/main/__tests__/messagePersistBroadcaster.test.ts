@@ -4766,6 +4766,13 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
   it.each([
     ['reported deadline', undefined, true],
     ['reported structured time', 90_000, true],
+    ['reported provider-prefixed rate limit', 90_000, true],
+    ['reported provider-prefixed rate-limit code', 90_000, true],
+    ['reported provider-prefixed billing', 90_000, false],
+    ['reported provider-prefixed unrelated type', 90_000, false],
+    ['reported provider-prefixed conflicting status', 90_000, false],
+    ['reported status followed by prose', 90_000, false],
+    ['reported provider-prefixed text-only reset', 180_000, false],
     ['reported alternate rate-limit type', 90_000, true],
     ['reported rate-limit code', 90_000, true],
     ['reported alternate type without structured time', undefined, false],
@@ -4796,17 +4803,20 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
         'reported deadline': cooling,
         'reported alternate type without structured time': cooling,
         'reported alternate type with text-only reset': 'UTC 10:03 后可重试。',
+        'reported provider-prefixed text-only reset': 'UTC 10:03 后可重试。',
         'reported structured time': `all accounts are cooling down; not asked again before ${unrelated}`,
         'unrelated ISO before deadline': `Reference date ${unrelated}; ${cooling}`,
         'unlabeled ISO': `Too many requests, reference date ${unrelated}`,
         'conflicting deadlines': `${cooling}; not asked again before ${unrelated}`,
       };
-      const message = '429: ' + JSON.stringify({ error: {
+      const prefix = scenario.startsWith('reported provider-prefixed') ? 'OpenAI API error (429): '
+        : scenario === 'reported status followed by prose' ? 'OpenAI API error (429): unrelated text ' : '429: ';
+      const message = prefix + JSON.stringify({ ...(scenario === 'reported provider-prefixed conflicting status' ? { status: '503' } : {}), error: {
         type: scenario.startsWith('reported alternate') ? 'rate_limit_exceeded'
-          : scenario === 'reported unrelated type' || scenario === 'reported rate-limit code' ? 'api_error' : 'rate_limit_error',
-        ...(scenario === 'reported rate-limit code' ? { code: 'rate_limit_exceeded' } : {}),
+          : scenario.endsWith('unrelated type') || scenario.endsWith('rate-limit code') ? 'api_error' : 'rate_limit_error',
+        ...(scenario.endsWith('rate-limit code') ? { code: 'rate_limit_exceeded' } : {}),
         ...(scenario === 'reported conflicting status' ? { status_code: 529 } : {}),
-        ...(scenario === 'billing' ? { code: 'insufficient_balance_error' } : {}),
+        ...(scenario.endsWith('billing') ? { code: 'insufficient_balance_error' } : {}),
         ...(scenario.startsWith('reported ') && delay === 90_000 ? { retryAfter: 90 } : {}),
         message: descriptions[scenario] ?? 'Too many requests',
       } });

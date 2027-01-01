@@ -138,9 +138,10 @@ function parseStructuredResetAt(records: readonly UnknownRecord[], nowMs: number
 const REPORTED_PROVIDER_STATUS_PREFIX =
   /^\s*(?:HTTP\s+([45]\d{2})\b|([45]\d{2})\s*:|[^:{}\r\n]{1,128}? API error \(([45]\d{2})\):)/i;
 
-function hasReported429StatusPrefix(prefix: string): boolean {
+export function hasReported429StatusPrefix(prefix: string, complete = false): boolean {
   const match = REPORTED_PROVIDER_STATUS_PREFIX.exec(prefix);
-  return match !== null && Number(match[1] ?? match[2] ?? match[3]) === 429;
+  return match !== null && Number(match[1] ?? match[2] ?? match[3]) === 429
+    && (!complete || /^\s*:?\s*$/.test(prefix.slice(match[0].length)));
 }
 
 export function readProviderInsufficientQuotaResetAt(
