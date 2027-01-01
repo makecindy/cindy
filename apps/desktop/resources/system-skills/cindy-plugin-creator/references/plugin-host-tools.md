@@ -94,6 +94,12 @@ const page = await cindy.host.call('lifecycle', 'original', {
   token: msg.data.retained.token, offset: 0, limit: 20000
 });
 // content[0].text 是 { ok, text, nextOffset, chars }；nextOffset 为 null 表示读完。
+
+const verified = await cindy.host.call('lifecycle', 'verify', {
+  checks: [{ token: msg.data.retained[0].token, sha256: expectedUtf8Sha256Hex }]
+});
+// content[0].text 是 { ok, results: [{ token, status, chars }] }；
+// status 为 match / mismatch / unavailable / deferred，单次最多 512 项。
 ```
 
 只有声明对应控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、且当前任务

@@ -1,5 +1,5 @@
-import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
@@ -8,10 +8,26 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
 export const TOOL_RESULT_RETENTION_MAX_ENTRIES = 256;
 export const TOOL_RESULT_RETENTION_MAX_BYTES = 512 * 1024 * 1024;
 export const TOOL_RESULT_READ_PAGE_CHARS = 20_000;
+export const RETAINED_VERIFY_MAX_CHECKS = 512;
+export const RETAINED_VERIFY_MAX_UNCACHED_BYTES = 32 * 1024 * 1024;
+const HASH_CHUNK_BYTES = 64 * 1024;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const NATIVE_PREVIEW_CHARS = 4_000;
 const STALE_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export type RetainedPayloadPoint = 'did-tool-result' | 'will-model-request';
+
+export type RetainedVerifyStatus = 'match' | 'mismatch' | 'unavailable' | 'deferred';
+
+export interface RetainedVerifyResult {
+  status: RetainedVerifyStatus;
+  chars: number;
+}
+
+export interface RetainedVerifyBudget {
+  uncachedBytes: number;
+  maxUncachedBytes: number;
+}
 
 export interface RetainedToolResult {
   sessionId: string;
@@ -47,6 +63,12 @@ export interface ToolResultRetention {
   companionReader(alias: string): CompanionReader | undefined;
   read(token: string, offset?: number, limit?: number, ownerId?: string): RetainedToolResultPage;
   readFull(token: string, ownerId?: string): string | undefined;
+  verify(
+    token: string,
+    expectedSha256: string,
+    ownerId?: string,
+    budget?: RetainedVerifyBudget,
+  ): RetainedVerifyResult;
   pruneSessionPoint(
     sessionId: string,
     point: RetainedPayloadPoint,
@@ -59,6 +81,57 @@ export interface ToolResultRetention {
 }
 
 const EMPTY: RetainedToolResultPage = { text: '', nextOffset: null, chars: 0 };
+
+function readExactBytes(fd: number, buf: Buffer, want: number, pos: number): number {
+  let filled = 0;
+  while (filled < want) {
+    const read = readSync(fd, buf, filled, want - filled, pos + filled);
+    if (read <= 0) break;
+    filled += read;
+  }
+  return filled;
+}
+
+function hashUtf16LeFileSha256(file: string, expectedChars: number): Buffer | undefined {
+  if (!Number.isSafeInteger(expectedChars) || expectedChars <= 0) return undefined;
+  const expectedBytes = expectedChars * 2;
+  let fd: number | null = null;
+  try {
+    fd = openSync(file, 'r');
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size !== expectedBytes) return undefined;
+    const hash = createHash('sha256');
+    const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+    let offset = 0;
+    while (offset < expectedBytes) {
+      const want = Math.min(HASH_CHUNK_BYTES, expectedBytes - offset);
+      const read = readExactBytes(fd, buf, want, offset);
+      if (read !== want || read % 2 !== 0) return undefined;
+      let consume = read;
+      if (offset + consume < expectedBytes && consume >= 2) {
+        const lastUnit = buf.readUInt16LE(consume - 2);
+        if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+          consume -= 2;
+        }
+      }
+      if (consume === 0) {
+        const pairWant = Math.min(4, expectedBytes - offset);
+        const pairRead = readExactBytes(fd, buf, pairWant, offset);
+        if (pairRead !== pairWant || pairRead % 2 !== 0) return undefined;
+        hash.update(buf.toString('utf16le', 0, pairRead), 'utf8');
+        offset += pairRead;
+        continue;
+      }
+      hash.update(buf.toString('utf16le', 0, consume), 'utf8');
+      offset += consume;
+    }
+    return hash.digest();
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
 
 function readPage(entry: RetainedToolResult, start: number, want: number, pageChars: number): RetainedToolResultPage {
   const total = entry.chars;
@@ -96,6 +169,7 @@ export function createToolResultRetention(
   const maxTotalBytes = opts.maxTotalBytes ?? TOOL_RESULT_RETENTION_MAX_BYTES;
   const pageChars = opts.pageChars ?? TOOL_RESULT_READ_PAGE_CHARS;
   const entries = new Map<string, RetainedToolResult>();
+  const digests = new WeakMap<RetainedToolResult, Buffer>();
   const companionReaders = new Map<string, CompanionReader>();
   const companionAliases = new WeakMap<RetainedToolResult, Map<string, string>>();
   const sessionToolResults = new Map<string, Set<string>>();
@@ -251,6 +325,25 @@ export function createToolResultRetention(
       } catch {
         return undefined;
       }
+    },
+    verify(token, expectedSha256, ownerId, budget) {
+      if (!SHA256_HEX_RE.test(expectedSha256)) return { status: 'unavailable', chars: 0 };
+      const entry = entries.get(token);
+      if (!entry || !ownerMatches(entry, ownerId)) return { status: 'unavailable', chars: 0 };
+      let actual = digests.get(entry);
+      if (!actual) {
+        const entryBytes = entry.chars * 2;
+        if (budget && budget.uncachedBytes > 0 && budget.uncachedBytes + entryBytes > budget.maxUncachedBytes) {
+          return { status: 'deferred', chars: entry.chars };
+        }
+        actual = hashUtf16LeFileSha256(entry.file, entry.chars);
+        if (budget) budget.uncachedBytes += entryBytes;
+        if (!actual) return { status: 'unavailable', chars: 0 };
+        digests.set(entry, actual);
+      }
+      const expected = Buffer.from(expectedSha256, 'hex');
+      const matched = actual.length === expected.length && timingSafeEqual(actual, expected);
+      return { status: matched ? 'match' : 'mismatch', chars: entry.chars };
     },
     pruneSessionPoint,
     dropSession(sessionId) {

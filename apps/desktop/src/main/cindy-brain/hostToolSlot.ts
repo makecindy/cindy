@@ -10,7 +10,14 @@ import type { GhostPipeHostToolRequest, InstalledGhost } from '../../shared/ghos
 import { ghostControlPointActive, ghostInstallApprovalToken } from '../../shared/ghost.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
-import { getToolResultRetention, type RetainedPayloadPoint, type ToolResultRetention } from './toolResultRetention.js';
+import {
+  getToolResultRetention,
+  RETAINED_VERIFY_MAX_CHECKS,
+  RETAINED_VERIFY_MAX_UNCACHED_BYTES,
+  type RetainedPayloadPoint,
+  type RetainedToolResult,
+  type ToolResultRetention,
+} from './toolResultRetention.js';
 import { runPluginHostToolCall } from '../mcp-integrations/hostToolCaller.js';
 import { readRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -65,8 +72,114 @@ const SERVICE_GROUPS: Readonly<Record<string, GhostHostToolGroup>> = {
 };
 const LIFECYCLE_SERVER = 'lifecycle';
 const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
+const RETAINED_TOKEN_RE = /^[0-9a-f]{16}$/;
+const RETAINED_SHA256_RE = /^[0-9a-f]{64}$/;
 
-async function readRetainedOriginal(
+function parseRetainedVerifyChecks(raw: unknown): Array<{ token: string; sha256: string }> | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > RETAINED_VERIFY_MAX_CHECKS) return null;
+  const checks: Array<{ token: string; sha256: string }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const { token, sha256 } = item as { token?: unknown; sha256?: unknown };
+    if (typeof token !== 'string' || !RETAINED_TOKEN_RE.test(token)) return null;
+    if (typeof sha256 !== 'string' || !RETAINED_SHA256_RE.test(sha256)) return null;
+    checks.push({ token, sha256 });
+  }
+  return checks;
+}
+
+async function verifyRetainedOriginals(
+  pluginId: string,
+  ghost: PluginHostToolGhost,
+  args: Record<string, unknown>,
+  ports: PluginHostToolPorts,
+  current: () => boolean,
+) {
+  const canReadToolResult = ghostControlPointActive(ghost, 'did-tool-result');
+  const canReadModelRequest = ghostControlPointActive(ghost, 'will-model-request');
+  if (!canReadToolResult && !canReadModelRequest) return fail('PERMISSION_DENIED');
+  const checks = parseRetainedVerifyChecks(args.checks);
+  if (!checks) return fail('INVALID_PARAMS');
+  const store = ports.retainedToolResults?.() ?? getToolResultRetention();
+  const currentOwnerId = activeOwnerScopeKey();
+  const isSelected = ports.isControlPointSelected
+    ?? ((sessionId: string, controlPoint: RetainedPayloadPoint, id: string) =>
+      (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
+  const checkedGrants = new Map<string, boolean>();
+  let awaited = false;
+  const resolved: Array<{
+    token: string;
+    sha256: string;
+    retainedToken?: string;
+    meta?: RetainedToolResult;
+    companion?: ReturnType<ToolResultRetention['companionReader']>;
+    ownerScoped?: boolean;
+  }> = [];
+  for (const check of checks) {
+    const companion = store.companionReader(check.token);
+    const retainedToken = companion?.token ?? check.token;
+    const meta = store.meta(retainedToken);
+    if (!meta || (meta.ownerId !== undefined && meta.ownerId !== currentOwnerId)) {
+      resolved.push({ token: check.token, sha256: check.sha256 });
+      continue;
+    }
+    const point: RetainedPayloadPoint = meta.point ?? 'did-tool-result';
+    if (!ghostControlPointActive(ghost, point)) return fail('PERMISSION_DENIED');
+    if (companion) {
+      if (companion.pluginId !== pluginId) return fail('PERMISSION_DENIED');
+      let grantCurrent = checkedGrants.get(companion.grant);
+      if (grantCurrent === undefined) {
+        awaited = true;
+        grantCurrent = await companion.isCurrent().catch(() => false);
+        checkedGrants.set(companion.grant, grantCurrent);
+      }
+      if (!grantCurrent || !current() || activeOwnerScopeKey() !== currentOwnerId
+        || store.meta(retainedToken) !== meta || store.companionReader(check.token) !== companion) {
+        return fail('PERMISSION_DENIED');
+      }
+    } else if (!isSelected(meta.sessionId, point, pluginId)) {
+      return fail('PERMISSION_DENIED');
+    }
+    resolved.push({
+      token: check.token,
+      sha256: check.sha256,
+      retainedToken,
+      meta,
+      companion,
+      ownerScoped: meta.ownerId !== undefined,
+    });
+  }
+  if (awaited) {
+    if (!current() || activeOwnerScopeKey() !== currentOwnerId) return fail('PERMISSION_DENIED');
+    for (const item of resolved) {
+      if (!item.meta || !item.retainedToken) continue;
+      const point: RetainedPayloadPoint = item.meta.point ?? 'did-tool-result';
+      if (item.companion) {
+        if (store.meta(item.retainedToken) !== item.meta || store.companionReader(item.token) !== item.companion) {
+          return fail('PERMISSION_DENIED');
+        }
+      } else if (store.meta(item.retainedToken) !== item.meta || !isSelected(item.meta.sessionId, point, pluginId)) {
+        return fail('PERMISSION_DENIED');
+      }
+    }
+  }
+  const budget = { uncachedBytes: 0, maxUncachedBytes: RETAINED_VERIFY_MAX_UNCACHED_BYTES };
+  const results = resolved.map((item) => {
+    if (!item.meta || !item.retainedToken) {
+      return { token: item.token, status: 'unavailable' as const, chars: 0 };
+    }
+    const verified = store.verify(
+      item.retainedToken,
+      item.sha256,
+      item.ownerScoped ? currentOwnerId : undefined,
+      budget,
+    );
+    return { token: item.token, status: verified.status, chars: verified.chars };
+  });
+  return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, results }) }] };
+}
+
+async function handleLifecycleTool(
   pluginId: string,
   ghost: PluginHostToolGhost,
   tool: string,
@@ -74,12 +187,13 @@ async function readRetainedOriginal(
   ports: PluginHostToolPorts,
   current: () => boolean,
 ) {
+  if (tool === 'verify') return verifyRetainedOriginals(pluginId, ghost, args, ports, current);
   if (tool !== 'original') return fail('UNKNOWN_TOOL');
   const canReadToolResult = ghostControlPointActive(ghost, 'did-tool-result');
   const canReadModelRequest = ghostControlPointActive(ghost, 'will-model-request');
   if (!canReadToolResult && !canReadModelRequest) return fail('PERMISSION_DENIED');
   const { token, offset, limit } = args;
-  if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
+  if (typeof token !== 'string' || !RETAINED_TOKEN_RE.test(token)) return fail('INVALID_PARAMS');
   const store = ports.retainedToolResults?.() ?? getToolResultRetention();
   const companion = store.companionReader(token);
   const retainedToken = companion?.token ?? token;
@@ -171,7 +285,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   const current = () => pageCurrent() && installationCurrent();
   const sleepCurrent = () => pageCurrent() && isOwnerCurrent();
   if (!ghost || !isMatchingGhost(ghost) || !pageCurrent() || !isOwnerCurrent()) return fail('PERMISSION_DENIED');
-  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports, current);
+  if (server === LIFECYCLE_SERVER) return handleLifecycleTool(id, ghost, tool, args, ports, current);
   if (server === MODEL_PRICES_SERVER) {
     if (tool !== 'quote') return fail('UNKNOWN_TOOL');
     const at = new Date().toISOString();
