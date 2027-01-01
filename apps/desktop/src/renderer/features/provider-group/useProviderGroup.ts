@@ -4,6 +4,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import type { ProviderGroupConfig, ProviderGroupView } from '../../../shared/providerGroup';
 import { peekLocalProviderGroup } from './useLocalProviderGroups';
 import { providerGroupManagementCommand, providerManagementErrorKey } from './providerManagement';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import { extractIpcError } from '@/utils/ipcError';
 
 const REFRESH_INTERVAL_MS = 15_000;
@@ -181,8 +182,7 @@ export function useProviderGroup(providerId: string, options: { live?: boolean; 
 
   useEffect(() => {
     if (!options.live) return;
-    const timer = window.setInterval(() => void reload(), REFRESH_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    return startUnlockedInterval(() => void reload(), REFRESH_INTERVAL_MS);
   }, [options.live, reload]);
 
   const apply = useCallback(

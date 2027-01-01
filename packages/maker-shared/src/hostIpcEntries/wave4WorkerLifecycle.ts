@@ -78,6 +78,8 @@ const discardFilesV2 = object({
   expectedRepoRoot: optional(nullable(gitPath)),
   ignoreWhitespace: optional(flag),
 });
+const repoPath = optional(nullable(gitPath));
+const discardFilesV3 = object({ ...discardFilesV2.properties, repoPath });
 const discarded = object({
   data: GIT_REVIEW_IPC.find(entry => entry.channel === 'git-review:get')!.result,
   operation: object({ action: { ...text, enum: ['discard'] }, succeeded: list(text),
@@ -194,13 +196,20 @@ const workerCreateResult = object({
 export const WAVE4_WORKER_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
   { ...native, channel: 'git-review:discard-all', params: [files], result: discarded },
   { ...native, channel: 'git-review:discard-all:v2', params: [discardFilesV2], result: discarded },
+  { ...native, channel: 'git-review:discard-all:v3', params: [discardFilesV3], result: discarded },
   { ...native, channel: 'git-review:discard-file', params: [files], result: discarded },
   { ...native, channel: 'git-review:discard-file:v2', params: [discardFilesV2], result: discarded },
+  { ...native, channel: 'git-review:discard-file:v3', params: [discardFilesV3], result: discarded },
   { ...native, channel: 'git-review:discard-hunk', params: [object({
     sessionId: id, diff: json, hunkIndex: integer, ignoreWhitespace: optional(flag),
   })], result: discarded },
+  { ...native, channel: 'git-review:discard-hunk:v2', params: [object({
+    sessionId: id, diff: json, hunkIndex: integer, ignoreWhitespace: optional(flag), repoPath,
+  })], result: discarded },
   { ...native, channel: 'git-review:push', params: [object({ sessionId: id, syncBeforePush: optional(flag),
     confirmForce: optional(object({ remoteRef: text, expectedOid: text })) })], result: json },
+  { ...native, channel: 'git-review:push:v2', params: [object({ sessionId: id, syncBeforePush: optional(flag),
+    confirmForce: optional(object({ remoteRef: text, expectedOid: text })), repoPath })], result: json },
   { ...native, channel: 'maker:schedule:generate-pre-run-hook', params: [preRunHookInput(['claude-code', 'codex'])], result: json },
   { ...native, channel: 'maker:schedule:generate-pre-run-hook:v2', params: [preRunHookInput(['claude-code', 'codex', 'pi'])], result: json },
   { ...native, timeoutMs: 310_000, channel: 'maker:schedule:test-pre-run-hook', params: [testPreRunHookInput], result: testPreRunHookResult },

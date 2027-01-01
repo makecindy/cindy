@@ -63,8 +63,9 @@ export default {
       await settle(counts, { row: '', button: '' }, 'reading the private chat clears the only unread reply');
       await page.getByRole('button', { name: await ui.t('bots.title'), exact: true }).hover();
       await page.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle') }).click();
-      await page.getByRole('menuitem', { name: await ui.t('bots.list.viewIcons') }).click();
+      await page.getByRole('menuitemradio', { name: await ui.t('bots.list.viewIcons') }).click();
       const avatar = page.locator('[data-sidebar-section="teammates"] button[aria-current="page"]');
+      await page.locator('[data-sidebar-section="teammates"] [data-teammate-timestamp]').first().waitFor({ state: 'detached' });
       await avatar.waitFor();
       const dot = () => avatar.evaluate(node => node.querySelector('[data-teammate-status]')?.dataset.teammateStatus ?? null);
       assert.equal(await dot(), null);

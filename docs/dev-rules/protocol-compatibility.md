@@ -8,6 +8,14 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 伙伴通知头像
+
+`NotifySender.avatarKey` 是可选的缓存标识。对受管头像，桌面端与手机端取 `SHA-256(JSON.stringify([accountKey, deviceId, mediaUrl]))` 的前 32 个小写十六进制字符。输入按 UTF-8 编码，`accountKey` 为 `JSON.stringify([realm, membershipId])`，设备为伙伴所属电脑，图片地址包含内容哈希。发送者 ID 不随头像更新而变化。通知不携带本地路径或受管图片地址。
+
+桌面端仅在直接通过 Agent-Net 加密发送时附带缓存标识。Device Link 主连接、混合连接的中转补发和可能改走中转的后台程序转发均沿用原有 `sender.avatar`，不发送缓存标识。iOS 通知扩展只使用通过 Agent-Net 解密验签的伙伴通知中的缓存标识。共享缓存需主应用和通知扩展在原生包签名中启用同一 App Group。
+
+手机每次取得伙伴头像的本地副本时，可向当前账号的 iOS 通知缓存写入 128 像素静态缩略图。换账号和退出时清除旧副本。通知扩展只读取已有缓存，未命中、旧原生包或旧发送端沿用 `sender.avatar` 和姓名首字。Agent-Net 在图片超限时可单独保留缓存标识，仍超限时保留发送者 ID。关闭通知预览时不得用发送者 ID 推断头像。
+
 ## 伙伴会话活动通知
 
 `maker:remote-resources:changed` 可附带 `activity`。桌面端仅在单个伙伴主会话新增消息时发送 `{ kind: 'message', sessionId }`，仅在单个伙伴话题新增消息时发送 `{ kind: 'topic-message' }`，仅更新已读位置时发送 `{ kind: 'read-position' }`。与其他变更合并时省略该字段。旧手机忽略新字段，旧电脑与仅发集合通知的 Host 沿用通用失效流程。中转无需升级。
@@ -333,7 +341,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 同账号 Device Link 开放 `maker:composer-draft:get`、`maker:composer-draft:list`、`maker:composer-draft:mutate`（超时覆盖 30s），推送事件 `maker:composer-draft:changed` 归属 `sessions` 主题；严格拒绝跨账号 scoped peer 与共享任务访客。
 - 写操作采用细粒度语义（`setText` / `addAttachment` / `removeAttachment` / `clear` / `importLegacy`）与宿主单调 `revision`：图片与 ≤ 20 MiB 非图片文件可在草稿阶段以 `remoteRef`（`oss-attachment://` 或 `peer-attachment://`）预上传并在目标电脑落盘为 `cindy-media://blobs/` 或受控 `chat-attachments/drafts/`；> 20 MiB 非图片文件留在本地直到发送。
 - 真实发送时若附件已落盘于目标电脑（Desktop 侧标记仅本地使用的 `remoteMaterializedOnTarget` 并在出站剥离，Mobile 侧直接携带目标 `cindy-media://` 或 `stagedPath`），出站跳过二次上传。旧宿主返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级为纯本地草稿持久化，不影响发送与既有协议；无新 relay frame 或数据库迁移。
-- 图片草稿附件（`ComposerDraftAttachment` / `ComposerDraftAttachmentInput`）追加可选字段 `annotationStrokes`（含画笔、文字与 `crop` 裁剪标记，总序列化上限 512 KiB）与 `annotationImageSize`，仅对未烧录的图片附件生效并随 `composer-drafts.json` 持久化；已落盘于目标电脑的远端图片在增改或清除标注时，通过仅本地的 `remoteMaterializedOnTarget: true` 标记复用目标 `mediaUrl` 发送轻量 `addAttachment`（出站剥离标记且不重传图片字节）。旧宿主自动忽略新字段并在回包中省略标注，控制端把省略视为未存下，保留本地内存标注，并按“单张图片的当前标注 + peer 代次”记录，同一版标注在 15 分钟内不再重复发送，其他图片与后续修改不受影响，旧控制端读取含新字段的草稿时同样忽略未知字段。
+- 图片草稿附件（`ComposerDraftAttachment` / `ComposerDraftAttachmentInput`）追加可选字段 `annotationStrokes`（含画笔、文字与 `crop` 裁剪标记，总序列化上限 512 KiB）与 `annotationImageSize`，仅对未烧录的图片附件生效并随 `composer-drafts.json` 持久化；已落盘于目标电脑的远端图片在增改或清除标注时，通过仅本地的 `remoteMaterializedOnTarget: true` 标记复用目标 `mediaUrl` 发送轻量 `addAttachment`（出站剥离标记且不重传图片字节）。旧宿主自动忽略新字段并在回包中省略标注，控制端把省略视为未存下，保留本地内存标注，并按“单张图片的当前标注 + peer 代次”记录，同一版标注在 15 分钟内不再重复发送，其他图片与后续修改不受影响，图片写入的先后以宿主 `revision` 为准，较早的回包不改已同步状态；超时的写入可能晚到，控制端只在本地内存记住发出时间与标注内容，宿主把请求的 `updatedAt` 存为附件 `addedAt` 并随推送带回，两者都吻合才认作自己的旧写入，此时保留本机标注并补发，不新增协议字段，旧控制端读取含新字段的草稿时同样忽略未知字段。
 - 网页批注草稿（`ComposerDraftRecord.browserComments`）作为可选字段随本机 `composer-drafts.json` 持久化（单草稿上限 50 条、总序列化上限 512 KiB；页面辅助字段 `pageUrl` / `editableText` / `styleChanges` 单值上限 32 KiB、`provenance` 单值上限 8 KiB、选择器上限 4 KiB，写入端对超长辅助字段做截断或省略超长 `editableText`，不截断用户评论且单条超限不阻断同草稿其余批注落盘），截图仅引用既有 `cindy-media://blobs/` 地址而不写入内联图片字节；写操作新增仅本机允许的 `setBrowserComments`（远端调用返回 `PERMISSION_DENIED`），变更广播一律沿用既有 `addAttachment` 操作码（含删空最后一条批注、`draft: null` 场景，以保持旧端与移动端版本游标兼容并避免触发最后一个普通附件被删的清理分支）。远端出口（Desktop 主进程与 Host 的远端 `get` / `list` / `mutate` 响应及经 `forwardPush` 发往远端的 `maker:composer-draft:changed` 推送）一律剥离 `browserComments`，仅含批注的草稿对远端投影为 `null`（`list` 中省略），本机窗口及 Host 到本机桌面窗口的推送照旧接收完整内容。远端调用发起 `clear`（`sent` / `manual`）时仅清空正文与附件并保留本机网页批注，仍向远端返回 `{ applied, draft: null, revision, clearedAt }` 确认清空并保留 `clearedRevision` / `clearedAt` 墓碑以拒绝晚到的旧正文写入；远程任务/远程新任务草稿收到远端清空事件时同样保留本机控制端内存中的未发送批注，仅在本机发送或丢弃时清空；`deleted` 与本机 `clear` 照旧连同批注一起清空并推进批注清空游标以拒绝晚到的旧批注写入。跨设备同步暂不同步网页批注，控制端不对远端目标发送 `setBrowserComments` 也不上传批注截图；旧端读取含 `browserComments` 的本地草稿记录时直接忽略未知字段，截图文件缺失时按无图降级而不阻塞正文与其他附件。
 - Desktop 输入框在输入法组字期间及组字结束后的短暂落定窗口内不外传未选字的拼音等中间态：这段时间到了草稿同步时机只发组字开始前已落定的文字，正在组字的正文也不被其他设备的回包或清空覆盖；落定后按原有的保存节奏同步最终文字（选定后文字未变且无待发保存时立即补发一次），不增加 `setText` 次数；页面关闭时先于其他待发保存把组字中的正文强制落盘，避免丢稿。
 
@@ -598,9 +606,15 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - 代输入单窗口画面复用既有 `editableClick` 能力位与 `{ op: "editableClick" }` 请求，字段、返回结构与通道不变：`handoffWindowCapabilities` 透传该能力，被控端在代输入会话中放行该 op，坐标只按被交出的窗口换算，点不属于该窗口、窗口已换进程或屏幕已锁定时一律返回非输入框。设备画面（`liveScreen`）仍不声明也不放行。
 - 新控制端连接旧被控端时，旧端在代输入会话中拒绝该 op，控制端忽略这次失败，仍可用工具栏键盘按钮；旧控制端不会在代输入画面里发送该 op，行为不变。
 
-## 记忆整理运行记录（`maker:memory:tidy-status:v2`）
+## 代输入实时画面的正常结束
 
-本机 Host 通道按合同指纹精确匹配，`maker:memory:tidy-status` 与 `maker:memory:tidy-set-cadence` 的 v1 返回结构不变。v2 只追加可选 `recentRuns`，最多 20 条，每条只含触发方式、起止时间、结果和固定的原因分类。Desktop 仅在 Host 声明的 v2 指纹一致时改用 v2，否则回到 v1，整理设置照常可用，只是不显示运行记录。旧 Desktop 继续读取 v1，Host 在 v1 返回前去掉 `recentRuns`。
+- 代输入已完成（用户点完成或自动识别到完成）或由用户取消后，被控端对该画面原租约的 `heartbeat` 与 `stop` 返回既有错误码 `DESKTOP_HANDOFF_ENDED`。超时、失败、断线、租约已过期，以及任务停止、用户发新消息或新请求替换造成的关闭，仍返回 `DESKTOP_LEASE_EXPIRED`；其他租约请求的错误码不变。不新增字段、能力位、通道或中转帧。
+- `start` 返回的 `DESKTOP_HANDOFF_ENDED` 也包含找不到窗口等情况，单独出现时不能当作正常结束。控制端只有在同一画面的 `heartbeat` 或 `stop` 先收到该码后，才把它记为正常结束。
+- 旧控制端的心跳收到该码时沿用“代输入已经结束”的提示，不再先重连一次；旧被控端仍返回 `DESKTOP_LEASE_EXPIRED`，新控制端照旧按错误记录。
+
+## 记忆整理运行记录与改动撤销（`maker:memory:tidy-status:v2`、`maker:memory:tidy-status:v3`、`maker:memory:tidy-run-detail`、`maker:memory:tidy-run-undo`）
+
+本机 Host 通道按合同指纹精确匹配，`maker:memory:tidy-status` 与 `maker:memory:tidy-set-cadence` 的 v1 返回结构不变，`maker:memory:tidy-status:v2` 返回结构不变。v2 只追加可选 `recentRuns`，最多 20 条，每条只含触发方式、起止时间、结果和固定的原因分类。v3 追加可选 `undoing` 并在 `recentRuns` 每条上追加可选的 `id`、`changeStatus`、`changedFileCount`、`undoableFileCount` 与 `undoneAt`，配合只传 `runId` 的 `maker:memory:tidy-run-detail` 与 `maker:memory:tidy-run-undo` 查看改动差异和撤销。Desktop 仅在 Host 声明的 v3 指纹一致时改用 v3；若 Host 只支持 v2 则回退 v2（照常显示运行记录但不显示查看改动和撤销按钮）；若只支持 v1 则回到 v1（不显示运行记录）。旧 Desktop 继续读取 v1 或 v2，Host 在 v2 返回前去掉 v3 字段，在 v1 返回前去掉 `recentRuns` 与 `undoing`。
 
 ## 插件已下载、等待生效的版本
 
@@ -623,3 +637,16 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - 仅当提供方能确认生图请求没有发出时才带 `notSent: true`，使用方据此显示明确失败。缺少该字段时一律按结果未知处理，不自动重试。组内转发沿用执行电脑给出的结论，不自行补上。
 - `sharedImageFailure.ts` 的 `REFUSED_BEFORE_DISPATCH` 只能列出仅在发请求之前出现的原因。以后若在请求发出之后再做授权或额度检查，必须改为明确记录请求是否已发出，不能继续按原因推断。
 - 旧提供方只返回 `state`，新使用方保持“未能确认结果”；旧使用方忽略新字段，行为不变。
+
+## TapTap 账号关联确认
+
+- TapTap 没有私信，关联码只能公开发在论坛里，所以由电脑确认账号。服务端推送 `awaiting_confirmation`，带发码用户的 `principalId`、`principalName`，`actions` 含新值 `confirm`；桌面端用新增的 `provider.bind.confirm`（`{requestId, provider, attemptId, principalId}`）确认，服务端回 `confirmed` 或 `expired`。其他渠道的关联流程不变。
+- 双方都声明 `provider:taptap` 才使用；`actions` 不含 `confirm` 时桌面端不发送。旧桌面端没有入口，也不会连接。服务端没有开启时 `/taptap` 返回 404，桌面端只显示连接失败。
+
+## 审查面板多仓库选择（`git-review:repos` 与 `:v2` / `:v3` 通道）
+
+- 本机 Host 保持全部既有 `git-review:*` 通道（含 `git-review:discard-all:v2`、`git-review:discard-file:v2`）的请求结构与合同指纹不变，旧通道遇到 `repoPath` 时显式拒绝，不会悄悄忽略并落回默认仓库。
+- 发现候选仓库走 `git-review:repos`；携带可选 `repoPath` 的读取与写入分别走对应的 `:v2`（9 个读取/打开目标通道、7 个暂存/取消暂存/提交通道、`discard-hunk:v2`、`push:v2`）与 `:v3`（`discard-all:v3`、`discard-file:v3`）通道。
+- Desktop 代理仅在用户实际选中具体仓库（`repoPath` 非空）时切换到对应 `:v2` / `:v3` 通道；未选仓库或沿用自动解析仓库时照旧走既有通道。
+- Desktop 仅在连接的 Host 同时声明指纹一致的 `git-review:repos` 与全部 20 个多仓库 `:v2` / `:v3` 通道时才透传 `git-review:repos` 并显示仓库选择框；旧 Host 缺少任一匹配指纹时直接返回 `eligible: false` 隐藏选择框，且若收到带 `repoPath` 的调用则以 `UNSUPPORTED_CAPABILITY` 拒绝，绝不丢弃 `repoPath`。
+- SSH 远程任务、设备互联与共享任务一律拒绝 `repoPath`。

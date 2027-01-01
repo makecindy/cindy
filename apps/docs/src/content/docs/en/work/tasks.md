@@ -27,9 +27,16 @@ sources:
   - "apps/desktop/src/shared/appShortcuts.ts"
   - "apps/desktop/src/main/git-review/commitOpsCore.ts"
   - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/plugins/review/ReviewRepoSelector.tsx"
+  - "apps/desktop/src/main/git-review/multiRepoCore.ts"
+  - "apps/desktop/src/main/git-review/ipc.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
+  - "apps/desktop/src/main/maker-ipc/memoryTidyChangesCore.ts"
+  - "apps/desktop/src/main/maker-ipc/globalMemoryTidy.ts"
+  - "apps/desktop/src/renderer/components/settings/MemorySection.tsx"
+  - "apps/desktop/src/renderer/components/settings/MemoryTidyRunDiff.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -123,7 +130,7 @@ sources:
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
+verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -282,6 +289,12 @@ If the target has pending edits or a Git operation in progress, handle those fir
 
 When a commit from the desktop Review tab is rejected by a pre-commit check or Git hook, the failure notice shows the reason and offers **Fix with Agent**. Selecting it adds the condensed, redacted output to the current task’s composer without sending it, keeping any existing draft and attachments so you can review before sending.
 
+## Switch repositories in a multi-repository folder
+
+In a local desktop task whose project folder isn’t a Git or SVN repository itself, Cindy scans up to two levels below it for Git repositories. When two or more repositories are available, a repository selector appears at the top of **Review** (when only one is found and the task isn’t working in another repository, **Review** opens it directly without a selector). Each item shows the relative path, branch and changed file count when available, with a notice if the scan reached its limit or timed out.
+
+Before you manually pick a repository, if the task is already working in a worktree, deeper directory or another repository outside the scanned list, **Review** keeps following it and pins **Current task repository** (with name and branch) at the top of the selector so you can switch away and back at any time. Diffs, commit history, branch comparison, previews, opening files, staging, discarding, committing and pushing all follow the selected repository. Review comments, expanded states and commit drafts stay isolated per repository. Each task remembers its last chosen repository; if the list is truncated or timed out, Cindy keeps your selection and only falls back to the default when the directory is confirmed removed or no longer a repository. Switching is disabled while a Git write operation is running. SSH tasks, tasks on another computer and shared-task guests keep the existing single-repository view without a selector.
+
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
@@ -394,6 +407,20 @@ In the desktop sidebar, click **Switch view style** next to the buddies heading 
 ## Pin a buddy
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.
+
+## Review and undo buddy memory tidying changes
+
+Open **Settings → Personalization → Memory** and expand **Recent runs** under **Memory & skill tidying**. When a run changed text files inside a buddy’s `.cindy/memory/` or `.agents/skills/` folders, choose **View changes (N)** to inspect file-by-file diffs grouped by buddy. To revert that run, select **Undo** and confirm with **Undo tidying**: edited files return to their prior content, deleted files are restored, and newly added files are removed.
+
+Cindy keeps detailed change records for the **5 most recent** runs that modified files. Older runs remain in the list without diff or undo actions. Undo isn’t available, or skips specific files, in the following cases:
+
+- Undo runs per buddy as a whole: before writing anything, Cindy verifies every changed file for that buddy. If any file was edited, deleted, or recreated after tidying, or hits a symbolic link, that buddy is skipped completely without modifying its files (so content moved between files is never lost), and the blocking files are listed. Other buddies in the same run are unaffected. Verified buddies are restored in order (deleted files first, then modified files, then added files removed); if a write fails or the account switches mid-way, already-restored files for that buddy are rolled back to their pre-undo state (without overwriting newer external edits or marking the run undone).
+- If a buddy already had a task running when tidying started, had other activity during the run, or its running state or activity couldn’t be verified, you can still view its changes, but undo isn’t offered for that buddy.
+- If any file for a buddy is larger than 128 KiB, exceeds the 1 MiB per-run recording limit, involves a binary, non-UTF-8, hidden file, or symbolic link, or if a snapshot hit the scan limit, you can still inspect the recorded changes (hidden files record metadata only without storing content and don’t block undo when unchanged; uncertain additions or deletions are omitted when truncated), but undo isn’t offered for that buddy as a whole.
+- If pre-tidying content couldn’t be captured, tidying still runs and the entry shows **No change record available**.
+- Each run can be undone only once, and tidying and undo can’t run at the same time.
+- If a buddy was deleted, its project folder is missing or moved, or a path hits a symbolic link, undo stops or skips those files rather than writing elsewhere.
+- When connected to an older Host that doesn’t support change records, view and undo buttons are hidden.
 
 ## Remove empty local projects
 

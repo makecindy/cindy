@@ -618,6 +618,34 @@ it.each(["light", "dark"])(
   },
 );
 it.each(["light", "dark"])(
+  "renders secondary share button with textPrimary foreground and custom testID in %s",
+  (mode) => {
+    state.mode = mode;
+    const click = vi.fn();
+    const host = mount(
+      <ShareImageNativeButton
+        label="Share text"
+        disabled={false}
+        onPress={click}
+        testID="session.shareImage.shareMarkdown"
+        variant="secondary"
+      >
+        <button>fallback</button>
+      </ShareImageNativeButton>,
+    );
+    const button = host.querySelector('[data-testid="session.shareImage.shareMarkdown"]') as HTMLButtonElement;
+    expect(button).not.toBeNull();
+    const label = host.querySelector("[data-label-style]")!;
+    expect(label.textContent).toBe("Share text");
+    expect(JSON.parse(label.getAttribute("data-label-style")!)).toContainEqual({
+      name: "foregroundStyle",
+      value: "primary",
+    });
+    act(() => button.click());
+    expect(click).toHaveBeenCalledTimes(1);
+  },
+);
+it.each(["light", "dark"])(
   "keeps clear glass foreground/backing paired in %s",
   (mode) => {
     state.mode = mode;

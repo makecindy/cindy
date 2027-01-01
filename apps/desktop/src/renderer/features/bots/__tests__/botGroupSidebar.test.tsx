@@ -275,7 +275,7 @@ describe('TeammatesSection group chats', () => {
     view.rerender(<TeammatesSection />);
     expect(status()).toBeUndefined();
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewIcons' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'bots.list.viewIcons' }));
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
     writeTeammatesViewMode('owner', 'list');
   });
@@ -832,7 +832,7 @@ describe('icon strip mentions', () => {
   const switchView = () => {
     const wasIcons = readTeammatesViewMode('owner') === 'icons';
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitem', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
   };
   afterEach(() => window.localStorage.clear());
 
@@ -1221,7 +1221,7 @@ describe('server group own-agent working status', () => {
   const switchView = () => {
     const wasIcons = readTeammatesViewMode('owner') === 'icons';
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitem', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
   };
   afterEach(() => window.localStorage.clear());
 

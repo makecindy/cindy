@@ -24,11 +24,15 @@ vi.mock('../claude-fast-mode-log', () => ({
   createClaudeFastModeRequestTransform: () => () => null,
   createClaudeFastModeResponseObserver: () => () => undefined,
 }));
+const bridgedFor = vi.hoisted((): (string | undefined)[] => []);
 vi.mock('../anthropic-responses-bridge-host', () => ({
-  getResponsesBridgeHandler: () => ({ handle: async ({ res }: { res: { writeHead(status: number): void; end(): void } }) => {
-    res.writeHead(204);
-    res.end();
-  } }),
+  getResponsesBridgeHandler: (providerId?: string) => {
+    bridgedFor.push(providerId);
+    return { handle: async ({ res }: { res: { writeHead(status: number): void; end(): void } }) => {
+      res.writeHead(204);
+      res.end();
+    } };
+  },
   getPiNativeSubscriptionHandler: () => async ({ res }: { res: { writeHead(status: number): void; end(): void } }) => {
     res.writeHead(204);
     res.end();
@@ -36,7 +40,7 @@ vi.mock('../anthropic-responses-bridge-host', () => ({
 }));
 
 import { DEVICE_HOSTED_GUEST_ROUTE_HEADER } from '@cindy/maker-core';
-import { buildRegistry, buildUserProvider } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildRegistry, buildUserProvider } from '@cindy/model-providers';
 import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
 
 import {
@@ -44,7 +48,7 @@ import {
   setClaudeProxyGatewayKeyReader,
   setClaudeProxySessionIdResolver,
 } from '../anthropic-compat-proxy-host';
-import { getActiveCatalog, setCustomProviders, setXdGatewayModels } from '../active-catalog';
+import { getActiveCatalog, setActiveCatalog, setCustomProviders, setXdGatewayModels } from '../active-catalog';
 import {
   GUEST_ROUTE_HEADER,
   guestProviderOffersModel,
@@ -514,6 +518,40 @@ describe('Claude proxy routing for shared-provider guests', () => {
       });
       expect(await statusOf(decision)).toBe(204);
     } finally { dispose(); binding.release(); }
+  });
+
+  it('lets a guest Claude request use the subscription it was given without looking the task up by session', async () => {
+    const model = getActiveCatalog().providers.find(provider => provider.id === 'xai')!.models['claude-code']![0]!.id;
+    const { token } = registerGuestProviderRoute('guest-session', 'xai', candidate => candidate === model);
+
+    const decision = await transform({ model }, ctxWith({ [GUEST_ROUTE_HEADER]: token, 'x-claude-code-session-id': 'sdk-guest' }));
+
+    expect(await statusOf(decision)).toBe(204);
+  });
+
+  it.each([
+    ['xai-added', 'xai/grok-4.6'],
+    ['xai', 'xai/grok-4.6'],
+    ['xai', 'grok-4.6'],
+  ])('sends a running task on %s (%s) to that account while it is listed', async (providerId, model) => {
+    setCustomProviders([buildUserProvider({ id: 'xai-added', name: 'Second Grok', auth: { method: 'oauth', native: 'xai' }, runtimes: {} })]);
+    setClaudeProxySessionIdResolver(() => 'running-task');
+    setSessionProvider('running-task', providerId);
+    bridgedFor.length = 0;
+
+    expect(await statusOf(await transform({ model }, ctxWith({ 'x-claude-code-session-id': 'sdk-running' })))).toBe(204);
+    expect(bridgedFor).toEqual([providerId]);
+  });
+
+  it('keeps a built-in subscription working while the live catalog does not list it', async () => {
+    setActiveCatalog({ ...BUNDLED_CATALOG, providers: [] });
+    setClaudeProxySessionIdResolver(() => 'running-task');
+    setSessionProvider('running-task', 'openai');
+    try {
+      expect(await statusOf(await transform({ model: 'chatgpt/gpt-5.4' }, ctxWith({ 'x-claude-code-session-id': 'sdk-running' })))).toBe(204);
+    } finally {
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
   });
 
   it('allows an authorized owner child provider independently of the parent provider', async () => {
