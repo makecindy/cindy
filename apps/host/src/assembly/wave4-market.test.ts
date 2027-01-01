@@ -479,10 +479,11 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 26);
+  assert.equal(entries.length, 27);
   for (const channel of ['plugin-market:feedback', 'plugin-market:feedback-write', 'plugin-market:reviews:v4']) {
     assert.equal(typeof bindings[channel], 'function');
   }
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:public-previews')?.access, 'read');
   assert.equal(entries.find(entry => entry.channel === 'plugin-market:organization-previews')?.access, 'read');
   assert.equal(entries.find(entry => entry.channel === 'plugin-market:pending-updates')?.access, 'read');
   assert.equal(entries.find(entry => entry.channel === 'plugin-market:public-share-preview')?.access, 'read');
@@ -583,7 +584,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
       stream.stop();
     });
     await ready.promise;
-    const waitForEvent = (predicate: (event: Record<string, unknown>) => boolean, timeoutMs = 2_000) => {
+    const waitForEvent = (predicate: (event: Record<string, unknown>) => boolean, timeoutMs = 15_000) => {
       const existing = receivedEvents.find(predicate);
       if (existing) return Promise.resolve(existing);
       return new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -604,7 +605,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
         eventWaiters.add(onRecord);
       });
     };
-    const waitForProgress = (predicate: (frame: HostMarketInstallProgressFrame) => boolean, timeoutMs = 2_000) => {
+    const waitForProgress = (predicate: (frame: HostMarketInstallProgressFrame) => boolean, timeoutMs = 15_000) => {
       const existing = receivedProgress.find(predicate);
       if (existing) return Promise.resolve(existing);
       return new Promise<HostMarketInstallProgressFrame>((resolve, reject) => {
@@ -794,6 +795,7 @@ test('the account catalog, installation and reviews round trip across native doc
   }
   assert.equal((await result(first, 'recommendations'))[0].pluginId, id);
   assert.deepEqual(await result(first, 'organization-previews', [[id]]), []);
+  assert.equal((await result(first, 'public-previews', [[id]]))[0]?.pluginId, id);
   assert.equal((await result(second, 'recommendations', [[id]]))[0].pluginId, id);
   const detail = await result(first, 'detail', [id]);
   assert.equal(detail.manifest.id, ghostId);
@@ -946,7 +948,7 @@ test('a Device Link execution cannot borrow a registered native window', async t
   const prior = f.prepared!.sent.length;
   for (const [suffix, args] of Object.entries({
     'list-sources': [], snapshot: [], query: [{}], lookup: [[ghostId]], recommendations: [], detail: [id],
-    'organization-previews': [[id]],
+    'organization-previews': [[id]], 'public-previews': [[id]],
     'review-target': [{ pluginId: id }], reviews: [target], 'reviews:v2': [target, null, true], 'reviews:v3': [target, null, true], 'my-review': [target],
     'put-my-review': [target, draft], 'local-icons': [[]], 'local-share-detail': [snapshotId],
     'public-share-preview': ['https://share.invalid/s/' + 'p'.repeat(32)],

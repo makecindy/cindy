@@ -124,6 +124,7 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'scripts/windows-installer-directory.guard.test.mjs',
   'scripts/windows-installer-host-stop.guard.test.mjs',
   'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
   'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
@@ -134,6 +135,7 @@ const desktopGuardInclude = [
   'src/main/maker-orchestration/__tests__/orchestrationNodeLoadable.guard.test.ts',
   'src/main/maker-ipc/__tests__/silentStopRegisterWiring.guard.test.ts',
   'src/main/agent-island/__tests__/completedUnreadHandoffWiring.guard.test.ts',
+  'src/main/mcp-apps/__tests__/hostSdkLoading.guard.test.ts',
   'src/main/mcp-integrations/__tests__/sharedTaskDispatchWiring.guard.test.ts',
   'src/main/plugin-market/__tests__/installManifestRead.guard.test.ts',
   'src/main/__tests__/usageCorePortWiring.guard.test.ts',

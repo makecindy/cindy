@@ -27,6 +27,7 @@ import { AgentInputCoordinator } from '../../../../main/maker-ipc/agent-input-co
 import type { AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../../shared/localModelRuntime';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
 import de from '@/i18n/locales/de/common.json';
@@ -213,6 +214,22 @@ const raw = JSON.stringify({ error: {
 } });
 afterEach(cleanup);
 
+it.each(['live', 'tail', 'history'] as const)('shows the measured lower bound and limit without a replay button in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const reason = 'codex-local-request-body-limit';
+  const message = 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes';
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={message} errorReason={reason} agentKind="codex" retryText="original" onRetry={retry} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} errorReason={reason} onContinue={retry} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} reason={reason} onRetry={retry} />}</I18nextProvider>);
+  expect(screen.getByText(/≥48000000 字节.*上限 44040192 字节/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it.each(['live', 'tail', 'history'] as const)('preserves explicit Codex model access denial in the %s translation', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -386,6 +403,61 @@ it.each(['compaction', 'auto_retry'] as const)('does not reuse Pi preflight coun
   const text = await showPiContextOverflow(16_384, nextAttempt);
   expect(text).toContain(zhCN.chat.errorBanner.contextOverflow);
   expect(text).not.toMatch(/本地预估|267,?904/);
+});
+
+it('suggests context recovery for a local Pi Ollama template error only when measured usage is near the running window', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = '500 {"error":{"message":"template: No user query found in messages."}}';
+  const retry = vi.fn();
+  const props = {
+    error,
+    agentKind: 'pi' as const,
+    providerId: MANAGED_OLLAMA_PROVIDER_ID,
+    contextTokens: 32_042,
+    contextWindow: 32_768,
+    retryText: 'continue',
+    onRetry: retry,
+    onContinueAfterError: vi.fn(),
+  };
+  const { rerender } = render(<I18nextProvider i18n={i18n}><ErrorBanner {...props} /></I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.piOllamaContextNearLimit)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.errorBanner.replyFailed)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('continue');
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.networkShowRaw }));
+  expect(screen.getByText(error)).toBeTruthy();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner
+      errorText={error}
+      agentKind="pi"
+      providerId={MANAGED_OLLAMA_PROVIDER_ID}
+      contextTokens={32_042}
+      contextWindow={32_768}
+      onContinue={vi.fn()}
+      onDismiss={vi.fn()}
+    />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.piOllamaContextNearLimit)).toBeTruthy();
+  for (const guard of [
+    { contextTokens: 2_048, contextWindow: 32_768 },
+    { contextTokens: 0, contextWindow: 32_768 },
+    { contextTokens: undefined, contextWindow: 32_768 },
+    { contextTokens: 32_042, contextWindow: undefined },
+    { providerId: 'openai' },
+    { providerId: MANAGED_OLLAMA_PROVIDER_ID, errorSourceProviderId: 'custom-ollama' },
+    { providerId: MANAGED_OLLAMA_PROVIDER_ID, errorSourceProviderPending: true },
+    { agentKind: 'codex' as const },
+    { remoteHostId: 'host-1' },
+  ]) {
+    rerender(<I18nextProvider i18n={i18n}><ErrorBanner {...props} {...guard} /></I18nextProvider>);
+    expect(screen.getByText(zhCN.chat.errorBanner.replyFailed)).toBeTruthy();
+    expect(screen.queryByText(zhCN.chat.errorBanner.piOllamaContextNearLimit)).toBeNull();
+  }
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorBanner {...props} providerId="custom-ollama" errorSourceProviderId={MANAGED_OLLAMA_PROVIDER_ID} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.piOllamaContextNearLimit)).toBeTruthy();
 });
 
 it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {
@@ -1330,15 +1402,20 @@ it.each(['live', 'history'] as const)('explains a refused Pi history read in %s'
   expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable)).toBeTruthy();
 });
 
-it.each(['live', 'history'] as const)('explains a Pi retry refused for unavailable context in %s', async surface => {
+it.each([
+  ['live', 'PI_RETRY_CONTEXT_UNAVAILABLE', 'piRetryContextUnavailable'],
+  ['history', 'PI_RETRY_CONTEXT_UNAVAILABLE', 'piRetryContextUnavailable'],
+  ['live', 'PI_RETRY_CONTEXT_COMPACTION_NOOP', 'piRetryContextCompactionNoop'],
+  ['history', 'PI_RETRY_CONTEXT_COMPACTION_NOOP', 'piRetryContextCompactionNoop'],
+] as const)('explains a refused Pi retry in %s (%s)', async (surface, code, key) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
-  const message = 'provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.';
+  const message = `provider-rejected-before-dispatch: [${code}] Your message was not sent.`;
   const retry = vi.fn();
   render(<I18nextProvider i18n={i18n}>{surface === 'history'
     ? <ErrorMessageCard message={message} />
     : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
-  expect(screen.getByText(zhCN.chat.errorBanner.piRetryContextUnavailable)).toBeTruthy();
+  expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
 });
 
 it.each([

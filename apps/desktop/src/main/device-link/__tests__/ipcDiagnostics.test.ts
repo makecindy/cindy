@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeviceLinkError } from '@cindy/device-link';
+import { DeviceLinkError, PROVIDER_SHARE_GROUP_STATUS_REQUEST, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-events';
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
+import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, LIVE_SHARE_CATALOG_REQUEST, modelCatalogKey } from '../../../shared/controlledModelCatalog';
+import { invokeModelCatalog } from '../../../renderer/lib/invokeModelCatalog';
 import type { DeviceLinkIpcDeps } from '../ipc';
 import { createDeviceLinkIpcDiagnostics } from '../ipcDiagnostics';
+import { noteMetadataScopeChange } from '../metadataScopeChange';
 import { createDeviceUnresponsiveError } from '../responsivenessTracker';
 
 beforeEach(() => vi.useFakeTimers());
@@ -325,6 +328,167 @@ describe('device-link IPC diagnostics', () => {
         expect.objectContaining({ channel: 'maker:remote-resources:list', kind: 'teammates', reason: 'INVALID_PARAMS', code: 'SERVICE_ERROR' }),
       ]);
       expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/private/);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
+
+  it('reports each model catalog item that fails for one peer without leaking the source', async () => {
+    const onFailure = vi.fn();
+    const emit = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({
+      ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] Model source is currently unavailable' },
+    });
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 1);
+    const catalog = 'maker:model-catalog:read';
+    const read = (item: string, args: unknown[], source = 'share:private-share') =>
+      invokeModelCatalog({ invoke: (peer, channel, request) => observed.invoke(peer, channel, request) },
+        modelCatalogKey(source, 'private-peer')!, item, args);
+    const items: Array<[string, unknown[], string]> = [
+      ['maker:provider:list', [{ capabilities: ['private-capability'] }], 'providers'],
+      ['maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST], 'providers-live'],
+      ['maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }], 'providers-group-status'],
+      ['maker:get-capabilities', ['claude-code'], 'capabilities-claude-code'],
+      ['maker:get-capabilities', ['codex'], 'capabilities-codex'],
+      ['maker:get-capabilities', ['pi'], 'capabilities-pi'],
+      ['maker:get-capabilities', ['private-agent'], 'capabilities-other'],
+      ['maker:agent:status', ['pi'], 'agent-status'],
+      ['maker:list-available-agents', [], 'available-agents'],
+      ['maker:list-plugin-engines', [], 'plugin-engines'],
+      ['private-channel', ['private-args'], 'other'],
+    ];
+    for (const [item, args] of items) await read(item, args);
+    for (const [item, args] of items) await read(item, args, 'private-device');
+    await read('maker:provider:list', []);
+    await observed.invoke('private-peer', catalog, [{ op: 'locations' }]);
+    await observed.invoke('private-peer', catalog, [{ op: CONTROLLED_MODEL_CATALOG_RETRY_SHARE, agentDeviceId: 'share:private-share' }]);
+    await observed.invoke('private-peer', catalog, [{ op: 'private-op' }]);
+    await observed.invoke('private-peer', catalog, []);
+    await observed.invoke('private-peer', CHANNEL, [{ op: 'locations' }]);
+
+    expect(onFailure.mock.calls.map(([failure]) => [failure.channel, failure.kind])).toEqual([
+      ...items.map(([, , kind]) => [catalog, `share-${kind}`]),
+      ...items.map(([, , kind]) => [catalog, `device-${kind}`]),
+      [catalog, 'locations'],
+      [catalog, 'retry-share'],
+      [catalog, 'other'],
+      [CHANNEL, undefined],
+    ]);
+    diagnostics.flush();
+    expect(JSON.stringify([emit.mock.calls, onFailure.mock.calls])).not.toMatch(/private/);
+  });
+
+  it('keeps a rejected group status flag from hiding a real group status failure', async () => {
+    const onFailure = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({
+      ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid model catalog arguments' },
+    });
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 1);
+    for (const flag of [false, true]) {
+      await invokeModelCatalog({ invoke: (peer, channel, request) => observed.invoke(peer, channel, request) },
+        modelCatalogKey('share:private-share', 'private-peer')!, 'maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: flag }]);
+    }
+    expect(onFailure.mock.calls.map(([failure]) => failure.kind)).toEqual(['share-providers', 'share-providers-group-status']);
+    diagnostics.flush();
+  });
+
+  it('separates remote desktop probes from user actions and names the refusal without its text', async () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    try {
+      const h = harness();
+      const read = (request: unknown, message: string) => {
+        h.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message } });
+        return h.observed.invoke('private-peer', REMOTE_DESKTOP_CHANNEL, [request]);
+      };
+      const refused = '[NOT_SUPPORTED] requestRemoteDesktop is not available on this Host';
+      await read({ op: 'capabilities' }, refused);
+      await read({ op: 'capabilities' }, refused);
+      await read({ op: 'screens' }, 'DESKTOP_SCREEN_UNAVAILABLE');
+      await read({ op: 'sessions' }, 'DESKTOP_UNAVAILABLE');
+      await read({ op: 'forceStop', lease: 'private-lease' }, 'DESKTOP_LEASE_EXPIRED');
+      await read({ op: 'lockScreen' }, 'DESKTOP_LOCK_UNAVAILABLE');
+      await read({ op: 'private-op' }, 'private failure');
+      await read(null, 'private failure');
+      expect(h.invoke).toHaveBeenCalledTimes(8);
+      expect(recorder.mock.calls.map(([event]) => [event.meta.kind, event.meta.code])).toEqual([
+        ['capabilities', 'HOST_NOT_SUPPORTED'],
+        ['screens', 'DESKTOP_SCREEN_UNAVAILABLE'],
+        ['sessions', 'DESKTOP_UNAVAILABLE'],
+        ['forceStop', 'DESKTOP_LEASE_EXPIRED'],
+        ['lockScreen', 'DESKTOP_LOCK_UNAVAILABLE'],
+        ['other', 'OTHER'],
+      ]);
+      h.diagnostics.flush();
+      expect(JSON.stringify([h.emit.mock.calls, recorder.mock.calls.map(([event]) => event.meta)])).not.toMatch(/private/);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
+
+  it('gives every uncoded local failure a closed-set reason, still once per bucket and without its text', async () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    try {
+      const emit = vi.fn();
+      const diagnostics = createDeviceLinkIpcDiagnostics(emit);
+      const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+      const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+      const fenced = new Error('Metadata scope changed');
+      noteMetadataScopeChange(fenced, 'SOURCE');
+      const thrown: Array<[unknown, Record<string, string>]> = [
+        [fenced, { reason: 'METADATA_SCOPE_CHANGED', code: 'SOURCE' }],
+        [new Error('Metadata scope changed'), { reason: 'METADATA_SCOPE_CHANGED', code: 'UNKNOWN' }],
+        [Object.assign(new Error('private-host expired'), { code: 'MODEL_VISIBILITY_NOT_READY' }), { reason: 'MODEL_VISIBILITY_NOT_READY' }],
+        [new Error('[REMOTE_AGENT_UNAVAILABLE] private-host'), { reason: 'REMOTE_AGENT_UNAVAILABLE' }],
+        [new Error('[DEVICE_LINK_CONTROL_DISABLED] private-host'), { reason: 'DEVICE_LINK_CONTROL_DISABLED' }],
+        [new Error('[DEVICE_LINK_STANDBY] private-host'), { reason: 'DEVICE_LINK_STANDBY' }],
+        [Object.assign(new Error('private-host'), { code: 'PERMISSION_DENIED' }), { reason: 'PERMISSION_DENIED' }],
+        [new Error('FILE_PEER_CANCELLED'), { reason: 'FILE_PEER_CANCELLED' }],
+        [new Error('REMOTE_DAEMON_OUTBOUND_FAILED'), { reason: 'REMOTE_DAEMON_OUTBOUND_FAILED' }],
+        [new DOMException('private-host', 'AbortError'), { reason: 'ABORTED' }],
+        [new TypeError('private-host is not a function'), { reason: 'UNCLASSIFIED' }],
+        [Object.assign(new Error('[PRIVATE_HOST] x'), { code: 'PRIVATE_HOST' }), { reason: 'UNCLASSIFIED' }],
+        ['private-host', { reason: 'UNCLASSIFIED' }],
+      ];
+      const base = { service: 'device-link', action: 'invoke', channel: 'maker:get-capabilities', source: 'main' };
+      for (const [windowId, [error, expected]] of thrown.entries()) {
+        const observed = diagnostics.forWindow(deps, windowId);
+        invoke.mockRejectedValue(error);
+        for (let count = 0; count < 2; count++) {
+          await expect(observed.invoke('private-peer', 'maker:get-capabilities', [])).rejects.toBe(error);
+        }
+        expect(recorder).toHaveBeenCalledTimes(windowId + 1);
+        expect(recorder.mock.calls[windowId]?.[0]).toMatchObject({ code: 'SYNC_FAILED' });
+        expect(recorder.mock.calls[windowId]?.[0].meta).toEqual({ ...base, ...expected });
+      }
+      expect(new Set(emit.mock.calls.map(([, fields]) => fields.code))).toEqual(new Set(['UNKNOWN']));
+      diagnostics.flush();
+      expect(JSON.stringify(recorder.mock.calls)).not.toMatch(/private/i);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
+
+  it.each(['MODEL_VISIBILITY_NOT_READY', 'REMOTE_AGENT_UNAVAILABLE'])('names %s when the peer returns it inside an IPC_ERROR envelope', async (reason) => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    try {
+      const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn());
+      const result = { ok: false as const, error: { code: 'IPC_ERROR' as const, message: `[${reason}] private-host` } };
+      const deps = {
+        invoke: vi.fn().mockResolvedValue(result), subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn(),
+      } as unknown as DeviceLinkIpcDeps;
+      await expect(diagnostics.forWindow(deps, 1).invoke('private-peer', 'maker:get-capabilities', [])).resolves.toBe(result);
+      expect(recorder).toHaveBeenCalledTimes(1);
+      expect(recorder.mock.calls[0]?.[0].meta).toEqual({
+        service: 'device-link', action: 'invoke', channel: 'maker:get-capabilities', source: 'main', reason, code: 'OTHER',
+      });
+      expect(JSON.stringify(recorder.mock.calls)).not.toMatch(/private/i);
     } finally {
       setStructuredDiagnosticRecorder(null);
     }

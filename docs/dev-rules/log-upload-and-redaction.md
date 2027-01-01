@@ -43,8 +43,8 @@
     - 接近 `durationMs`：这段时间几乎都有长任务占着 JS 线程，任务里等待原生调用的时间也算在内。
     - 接近 0：已结束并记录下来的长任务只覆盖了很少的超期时间。优先查心跳送达晚了（Android 的定时器依赖界面线程）、进程被短暂挂起或短任务连续占用，但不能排除频繁检查让出的长渲染：只要每次检查的间隔都短于 50 毫秒，它就不会被记为长任务。
     - 没有这个字段：未知，不等于 0。系统不支持、读取失败或缓冲记录可能不完整时都不带。
-- `frameHandleMs` 是分发设备连接消息的用时，不含传输帧解码和请求结果返回后的后续处理。`messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时。`cryptoMs` 是设备连接签名和验签的用时。
-- `phase` 和 `phaseMs` 给出下表各阶段中累计耗时最大的一项及其毫秒数。并列取表中靠前的一项。全部为零报 `none`，未采到完整计时则两项都省略。各阶段和上述三项同步计时互斥，嵌套工作只计入最内层，范围是两次心跳之间的整段时间（含正常的首秒和短任务）。不能从 `longTaskMs` 直接扣减。长任务覆盖多而这些计时都低时，继续查 React 渲染、原生布局和其他未覆盖的同步调用。
+- `messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时。`cryptoMs` 是设备连接签名和验签的用时。
+- `phase` 和 `phaseMs` 给出下表各阶段中累计耗时最大的一项及其毫秒数。并列取表中靠前的一项。全部为零报 `none`，未采到完整计时则两项都省略。各阶段和上述两项同步计时互斥，嵌套工作只计入最内层，范围是两次心跳之间的整段时间（含正常的首秒和短任务）。不能从 `longTaskMs` 直接扣减。长任务覆盖多而 `unclassifiedMs` 仍接近 `durationMs` 时，继续查传输帧解码、请求结果处理、垃圾回收和其他同步原生调用。
 
 | 阶段 | 计时范围 |
 | --- | --- |
@@ -55,6 +55,12 @@
 | `history_fit` | 历史快照写盘前的裁剪、消息整理，含读取待写快照时的整理 |
 | `history_json` | 历史视图与会话磁盘缓存主体的 JSON 解析和序列化 |
 | `history_fs` | 历史和消息缓存同步检查文件、列目录、建目录、移动和删除，含等待同步原生调用的时间，不含异步读写等待 |
+| `history_compare` | 历史刷新时逐条比较新旧内容是否相同 |
+| `react_render` | React 执行的组件渲染、提交和副作用，含提交时在 JS 线程上做的原生布局，不含已单独计时的嵌套工作，也不含 Suspense 限速后由定时器补做的提交 |
+| `frame_handle` | 分发设备连接消息，不含传输帧解码和请求结果返回后的后续处理。旧版本单独记为 `frameHandleMs` |
+
+- `unclassifiedMs` 是 `durationMs` 减去上表各阶段和上述两项计时的总和，最低为 0，表示卡顿里至少有这么久没有归类。阶段计时含正常的首秒，所以实际未归类时长可能更多。没有 `phase` 时也没有这一项。
+- `react_render` 在渲染器加载时接入。没接上时整条记录不带 `phase`、`phaseMs` 和 `unclassifiedMs`，不会报成 0。
 
 内存事件另带 `heapSizeMiBTotal`（JS 堆已向系统申请的容量）、`externalMiBTotal`（JS 对象持有的堆外内存）、`historyConsumerCount`（使用历史窗口的任务页数）、`storeSubscriberCount`、`historyMessageCount`（所有历史窗口和展开详情里保留的消息条数）和 `detachedCount`（没有页面在用的历史窗口数）。
 
@@ -78,6 +84,11 @@
 #### 远程桌面为什么退回截图画面
 
 `RTC_MEDIA_FALLBACK` 的 `reason` 只取固定值：`transport` 连接失败或关闭、`candidates` 候选地址交换失败、`answer-timeout` 限时内没有完成应答处理（电脑没有应答，或手机收到后没能及时处理完）、`first-frame-timeout` 已连接但没有画面、`setup` 手机端建立连接时出错、`unsupported` 系统网页组件不支持、`capture-pending` 电脑还在等待屏幕采集就绪（只有网页查看器会报；iOS 原生查看器把它作为 `host` 返回，不记录）。`other` 是没有带原因或未识别的值。`transport` 与旧值 `failed` 同类，但保留原错误码，方便和之前的记录对照。电脑主动拒绝（`host`）和切后台不记录。
+
+`first-frame-timeout` 另带两个固定值，取自手机每秒一次的连接统计，其他原因不带：
+
+- `channel` 是超时前实际走的路：`direct` 直连、`relay` 中转、`unknown` 没来得及确认。
+- `phase` 是超时前画面数据到过的最远一步：`not-growing` 连续两次统计之间没有新的画面数据，`receiving` 有新数据但没看到解码，`decoding` 已解出画面但没有显示，`unknown` 没有可比较的两次统计。`not-growing` 不能区分电脑没发、路上全丢，也可能是数据在第一次统计前就已收完。
 
 #### 订阅确认在等什么
 
@@ -114,6 +125,43 @@
 - `connection`：上报时本机是否还连着别的设备。`no-other-peer-linked` 也可能只是没有别的设备在线，不能单独说明本机有问题；`other-peer-linked` 也可能只是局域网直连，不能排除本机外网断开或对这一台的连接出错。
 - `attempt`：那次失败时未成功拨号的累计次数，取分档下界（1、5、20、100），不是严格的连续失败次数：拨号途中已由其他连接接通的也计入；连接建立或目录不再显示对方在线时清零。
 - 10 秒内相邻的同类记录会合并，只更新时间和 `repeatCount`，`attempt` 和 `connection` 沿用第一条的取值；`phase` 或 `disposition` 不同的不会合并。
+
+电脑的 `SYNC_BACKPRESSURE` 看 `meta.code` 区分卡在哪一层，取值来自固定清单，没有这个字段的是旧版本：
+
+- 本机请求队列：`LOCAL_QUEUE_EXPIRED` 排队到期仍未轮到，`LOCAL_QUEUE_FULL` 队列已满，`SYSTEM_SUSPEND` 排队时电脑休眠，`RELAY_PROBE_PAUSE` 正在核对中继是否连通，`SESSION_QUEUE_EXPIRED` 等待直连会话时到期。
+- 本机发送：`EXPIRED_BEFORE_WRITE` 已轮到但没能写出，`PEER_SEND_BUFFER_FULL` 发给这台设备的未确认数据已满，`SOCKET_SEND_BUFFER_FULL` 共享连接的发送缓冲或突发额度已满，`SESSION_SEND_BUFFER_FULL` 直连会话的发送缓冲已满。
+- 对端：`REMOTE_EXECUTION_QUEUE_FULL` 对方的执行队列已满。
+- `OTHER` 是其余情况，包括对方数据库繁忙。`LOCAL_QUEUE_EXPIRED` 只说明本机没有轮到它，占住名额的可能是对端不确认或某个慢请求，不能据此断定是本机的问题。
+
+电脑的 `SYNC_FAILED` 先看 `meta.reason`。没有对应连接错误码的失败也会带固定原因，清单外的错误只记 `UNCLASSIFIED`，不记原文；没有 `reason` 的是旧版本。
+
+- `METADATA_SCOPE_CHANGED`：读取远程模型目录期间，读取的前提变了，结果作废。`meta.code` 说明变了什么：`SOURCE` 只有目录来源变了，自动重读一次后又变；`TARGET_FENCE` 这台设备的访问被撤销、拒绝或断开；`LOCAL_PRECONDITION` 本机不再允许这次读取；`SESSION_BOUNDARY`、`OWNER`、`ENDPOINT` 是登录状态、账号或服务地址变了；`ALL_TARGETS` 是所有设备的目录缓存一起清空；`NONE_DETECTED` 是没看到变化；`UNKNOWN` 是没有取到。同时变了几项时，按“登录状态、账号、服务地址、全部清空、设备访问、本机条件、目录来源”取最前一项。多个窗口合并等待同一次读取时，会一起失败并共用一个变化类型：有等待方看到具体变化就记具体变化，不会被 `NONE_DETECTED` 盖掉；各自看到的具体变化不同时，记后处理的那个。所以某个窗口报出的变化，可能发生在另一个等待方。
+- `MODEL_VISIBILITY_NOT_READY`：对方的目录还没准备好，或给出的有效期已过。`REMOTE_AGENT_UNAVAILABLE`：远程模型暂不可用，包括本机同时进行的目录读取过多。这两种由对方返回时，`meta.code` 是 `OTHER`（`maker:model-catalog:read` 除外，见下文）；由本机抛出时没有 `meta.code`。
+- `DEVICE_LINK_CONTROL_DISABLED`、`DEVICE_LINK_STANDBY`、`PERMISSION_DENIED`：本机关闭了对这台设备的控制、连接归本机另一个实例，或当前账号不能使用设备互联。
+- `UNSUPPORTED_CAPABILITY`、`FILE_PEER_CANCELLED`、`REMOTE_DAEMON_OUTBOUND_FAILED`、`ABORTED`：对方版本不支持、直连已取消、后台服务没有给出原因、请求被取消。
+- `reason=NOT_FOUND` 时，`meta.code` 为 `NO_LOCAL_HANDLER` 表示对方在线但没有注册这项操作，`SESSION_NOT_FOUND` 表示对方回答任务不存在，处理期间对方切换账号也会这样回答。`SESSION_NOT_FOUND` 只认一种固定文案，其他“任务不存在”的写法仍记成 `OTHER`，看占比时不要当成全部。
+- `meta.channel=maker:model-catalog:read`（经任务电脑读取模型目录）另看两项，取值都来自固定清单，没有 `meta.kind` 的是旧版本：
+  - `meta.kind` 是读的哪一项。前缀 `share-` 表示来源是别人分享的供应商，`device-` 是自己的另一台电脑；后面是 `providers`、`providers-live`（发送前核对）、`providers-group-status`、`capabilities-<引擎>`、`agent-status`、`available-agents` 或 `plugin-engines`，清单外记 `capabilities-other` 或 `other`。不带前缀的 `locations` 是来源列表，`retry-share` 是用户手动重试，`other` 是清单外的操作。不记是哪个来源：同一台任务电脑上的两个来源，只有完整的 `meta.kind` 和其余分组条件都相同时才会合在一起，`share-` 与 `device-` 始终分开。只上报失败，某一项没有记录不能证明它读取成功。
+  - `meta.code` 只在连接错误码是 `IPC_ERROR` 时按下列清单分类；认不出时沿用其他通道对 `IPC_ERROR` 的取值，都不匹配时为 `OTHER`，包括来源自己给出的其他文案。`INVOKE_TIMEOUT` 这类外层错误不带 `meta.code`：
+    - `SOURCE_NOT_LISTED`、`SOURCE_UNLISTED_DURING_READ`：来源在读取前或读完时不在任务电脑的可用列表里。离线、关闭远程控制、分享暂停和移除都会这样，不能当作已被移除；后者还会盖住来源本来返回的失败。
+    - `SOURCE_DIRECTORY_DEGRADED`：来源列表暂时不完整，无法判断来源还在不在。
+    - `SOURCE_ACCESS_REFUSED`：来源拒绝访问或关闭了远程控制。分享来源的拒绝多半先变成 `REMOTE_AGENT_SHARE_UNAVAILABLE`。
+    - `SOURCE_READ_REJECTED`：来源返回了其他失败。
+    - `SAME_ACCOUNT_REQUIRED`：不是同账号控制。`CATALOG_ACCOUNT_CHANGED`：任务电脑换了账号，或当时没有可用的账号数据。
+    - `REMOTE_AGENT_SHARE_*`、`DEVICE_LINK_*`：任务电脑返回的错误码。`DEVICE_LINK_TIMEOUT`、`DEVICE_LINK_DEVICE_OFFLINE` 这类多半说的是任务电脑到来源这一段，不能当作任务电脑离线。
+  - 按读取项拆开后，每个周期的条数会比旧版本多。一个周期最多 64 个分组，占满后其他通道后到的新失败也只计入本机汇总，不上报。
+- `meta.channel=device-link:remote-desktop:v1`（主窗口里的远程桌面入口，不含远程桌面窗口自己的请求）另看两项，取值都来自固定清单，没有 `meta.kind` 的是旧版本：
+  - `meta.kind` 是请求项。`capabilities`、`screens`、`sessions` 是后台探测，没打开远程桌面也会发；`forceStop`、`lockScreen` 是用户操作；`other` 是清单外。
+  - `meta.code` 只在连接错误码是 `IPC_ERROR` 时按下列清单分类，认不出时沿用其他通道的取值，都不匹配为 `OTHER`：
+    - `HOST_NOT_SUPPORTED`：对方是没有远程桌面功能的 Host（旧版本，或没有随正式桌面应用安装）。它上线时会声明未开启，正常不会被探测。出现时先查发起方当时有没有拿到这个声明。
+    - `DESKTOP_DELEGATED_TO_DAEMON`：对方已把远程桌面交给后台服务，请求却送到了主程序。`REMOTE_DAEMON_NOT_CONNECTED`：对方主程序转交时，后台服务已断开。
+    - `DESKTOP_UNAVAILABLE`、`DESKTOP_DISABLED`：对方没开远程控制或远程桌面，或不允许这台电脑。对方关着远程桌面时，`capabilities` 会正常返回未开启，不算失败。
+    - `PEER_COMMAND_FAILED`、`PEER_COMMAND_MISSING`：对方处理请求时，要用的本机命令执行失败（含没有执行权限），或命令不存在。
+    - 其余 `DESKTOP_*` 与 `INVALID_REQUEST` 是对方返回的错误码原值。
+  - `capabilities` 得到 `HOST_NOT_SUPPORTED` 时，入口显示不支持，并保留到对方重新上线、版本或远程桌面开关变化时再查；期间只断过连接的，重连后按下面的 5 分钟缓存处理。旧版本分不清不支持和出错时，仍按出错处理。
+  - `capabilities` 因其他原因失败时，除检查中断、离线和要求加密这三类外，结果缓存 5 分钟。没有 5 分钟定时器：过期后，入口下一次重新渲染时才会再查。所以同一台设备隔 5 分钟多出现一条，不代表用户在反复点击。
+- 失败按窗口、设备、操作、通道、集合（或模型目录的读取项、远程桌面的请求项）和连接错误码分组，每个统计周期（最长 30 秒）每组只报第一次。没有连接错误码的失败同属一组，所以条数不是失败总数，同一周期里后出现的其他原因不会报出。
+- 10 秒内相邻的同类记录会合并进 `repeatCount`，`reason` 或 `meta.code` 不同的不合并。和旧版本比总量时，要按 `repeatCount` 累加，不能直接比条数。
 
 手机的 `sync phase failed` 先看 `reason`，外层错误码会把多种原因并在一起：`SYNC_FAILED` 可能是 `SYNC_NOT_FOUND`（电脑上没有这个任务）、`SYNC_UNRESPONSIVE` 等，只有 `reason` 也是 `SYNC_FAILED` 才是未识别的错误。这类事件按错误码、阶段和 `reason` 的组合限频，通常每种组合每分钟最多一条；限频表只保留最近记录的 32 种组合，超出后最早的会被淘汰，同一分钟内可能再记一次。原因分得更细后，条数也会变，不能直接和旧版本比。外层为 `SYNC_CHANNEL_NOT_ALLOWED` 时，`reason` 只按固定文案区分来源：
 

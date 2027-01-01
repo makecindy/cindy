@@ -269,6 +269,7 @@ export class WorkerThreadTransport implements DbTransport {
   private static nextId = 1;
   private closed = false;
   private closing = false;
+  private workerTerminated = false;
   private corruptionError: Error | null = null;
   private readonly corruptionFlag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   private vecLoaded = false;
@@ -298,6 +299,9 @@ export class WorkerThreadTransport implements DbTransport {
     }
     if (this.corruptionError && op !== 'closeDb') {
       return Promise.reject(createCorruptDbUnavailableError(this.corruptionError));
+    }
+    if (this.workerTerminated) {
+      return Promise.reject(createDbTransportError(DB_TRANSPORT_NOT_SENT, 'db worker has exited'));
     }
     const id = WorkerThreadTransport.nextId++;
     const req: RpcRequest = { id, op, args, memberFence: op === 'tx' ? memberWriter.getStore() : undefined };
@@ -652,11 +656,10 @@ export class WorkerThreadTransport implements DbTransport {
   private spawnWorker(): Worker {
     const worker = this.createWorker();
     trackMemoryWorker('db', worker, () => this.sampleRpcPressure());
-    let workerTerminated = false;
     worker.on('message', (msg: WorkerMessage) => this.handleMessage(msg));
     worker.on('error', (err) => {
-      if (workerTerminated) return;
-      workerTerminated = true;
+      if (this.workerTerminated) return;
+      this.workerTerminated = true;
       const error = toError(err);
       this.rejectAllPending(
         createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, error.message, error),
@@ -665,8 +668,8 @@ export class WorkerThreadTransport implements DbTransport {
       this.emitTerminated({ code: null, signal: null, error });
     });
     worker.on('exit', (code) => {
-      if (workerTerminated) return;
-      workerTerminated = true;
+      if (this.workerTerminated) return;
+      this.workerTerminated = true;
       const err = new Error(`db worker exited with code ${code}`);
       this.rejectAllPending(
         createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, err.message, err),

@@ -837,7 +837,48 @@ it('shows the full catalog publish label while announcing unread review updates'
   expect(markReviewRead).not.toHaveBeenCalled();
 });
 
+it('deals fresh recommendations on market re-entry, preserving them on detail back', async () => {
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      if (target.matches('[data-featured="true"]')) {
+        this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+    }
+    disconnect() {}
+    unobserve() {}
+  });
+  const pool = Array.from({ length: 9 }, (_, index) => ({ ...detail, pluginId: `pick-${index}`,
+    ghostId: `pick-${index}`, name: `Pick ${index}` }));
+  const recommendations = vi.fn(async () => pool);
+  window.electronAPI.pluginMarket.recommendations = recommendations;
+  loadDetail.mockImplementation(async (id?: string) => pool.find(item => item.pluginId === id)!);
+  render(page('/plugins'));
+  const openMarket = () => fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  const cards = () => Array.from(document.querySelectorAll<HTMLElement>('[data-recommendation-id]'),
+    card => card.dataset.recommendationId!);
+  openMarket();
+  await waitFor(() => expect(cards()).toHaveLength(3));
+  const first = cards();
+  const firstPick = pool.find(item => item.pluginId === first[0])!;
+  fireEvent.click(screen.getByRole('button', { name: firstPick.name }));
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.detail.backToList' }));
+  expect(cards()).toEqual(first);
+  const featured = [first[0]];
+  for (let i = 1; i < pool.length; i++) {
+    const before = cards();
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.installedSection/ }));
+    openMarket();
+    expect(cards()).toHaveLength(3);
+    if (i < 3) expect(cards().some(id => before.includes(id))).toBe(false);
+    featured.push(cards()[0]);
+  }
+  expect(new Set(featured)).toEqual(new Set(pool.map(item => item.pluginId)));
+  expect(recommendations).toHaveBeenCalledOnce();
+});
+
 it('installs a community recommendation and fills its slot from the original pool', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.99);
   const pool = Array.from({ length: 5 }, (_, index): PluginMarketDetail => ({ ...detail, pluginId: `pool-${index}`,
     ghostId: `pool-${index}`, name: `Pool ${index}`, publisherKind: index === 0 ? 'personal' : 'official', namespace: null,
     manifest: { ...detail.manifest, id: `pool-${index}`, name: `Pool ${index}` } }));
@@ -3059,6 +3100,7 @@ describe('plugin use details and independent author management', () => {
   });
 
   it.each([
+    'CONTRIBUTION_UPLOAD_UNCONFIRMED',
     'CONTRIBUTION_RESULT_UNCONFIRMED',
     'CONTRIBUTION_PENDING_OTHER_PACKAGE',
   ] as const)(
@@ -3972,4 +4014,53 @@ it.each(['market', 'installed'] as const)('allows history forward out of %s deta
   expect(await screen.findByText('Forward destination')).toBeTruthy();
   expect(router.state.location.pathname).toBe('/origin');
   router.dispose();
+});
+
+it('shows both chat and panel toggle in detail for a plugin with command and tab panel', async () => {
+  const hybrid: InstalledGhost = {
+    manifest: {
+      schemaVersion: 3,
+      id: 'xd-oa',
+      name: 'XD OA Assistant',
+      version: '1.4.1',
+      kind: 'chip',
+      entry: 'main.js',
+      command: 'xdoa',
+      panel: { title: 'OA', html: 'ui/oa.html', position: 'tab' },
+      mainView: { title: 'OA', html: 'ui/oa.html' },
+    },
+    dir: '/plugins/xd-oa',
+    enabled: true,
+    approval: { state: 'approved', revision: 'hybrid-1' },
+  };
+  window.electronAPI.ghosts.listSync = () => ({ ghosts: [hybrid] });
+  window.electronAPI.ghosts.setupStatus = vi.fn().mockResolvedValue({
+    ready: true, missingGroups: [], reauth: [],
+  });
+  window.electronAPI.pluginMarket.snapshot = async () => ({
+    items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+  });
+  clearDraft(NEW_MAKER_DRAFT_KEY);
+
+  render(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <GhostPluginPage />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(await screen.findByRole('button', { name: 'XD OA Assistant' }));
+  const chat = await screen.findByRole('button', { name: 'settings.ghosts.detail.chatAction' });
+  const openPanel = screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' });
+  expect(screen.queryByTestId('replacement-panel')).toBeNull();
+
+  fireEvent.click(openPanel);
+  expect(await screen.findByTestId('replacement-panel')).toBeTruthy();
+  const closePanel = screen.getByRole('button', { name: 'settings.ghosts.detail.closePanelAction' });
+
+  fireEvent.click(closePanel);
+  expect(screen.queryByTestId('replacement-panel')).toBeNull();
+  expect(screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' })).toBeTruthy();
+
+  fireEvent.click(chat);
+  await waitFor(() => expect(getDraft(NEW_MAKER_DRAFT_KEY)?.pendingGhostId).toBe('xd-oa'));
 });

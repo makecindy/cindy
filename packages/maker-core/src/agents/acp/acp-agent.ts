@@ -360,6 +360,7 @@ export class AcpAgent extends BaseAgent {
     const prepareAcpBridge = (vendorOpts: Record<string, unknown>, previewOnly: boolean) =>
       this.deps.preparePiExtraSpawnConfig!(this.deps.mcpProviders ?? [], {
         agentKind: 'pi',
+        ...(opts.providerId ? { providerId: opts.providerId } : {}),
         ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
         ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
         workingDir: opts.workingDir,
@@ -705,6 +706,7 @@ export class AcpAgent extends BaseAgent {
           ...(initialMcpProviderFingerprints ? { initialMcpProviderFingerprints } : {}),
           ...(resolveMcpServers ? { resolveMcpServers } : {}),
           ...(application ? { hostToolsOnly: application } : {}),
+          ...(!application && !reviewMode && !hosted && opts.sessionId ? { runtimeRefresh: true } : {}),
           requiredMcpServers: [...(application ? [application.mcpName] : hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
           isOrcaWorker: () => isOrcaWorkerVendorOptions(liveVendorOptions),
           getOrcaRole: reviewMode || application ? undefined : () => liveVendorOptions.orcaRole,

@@ -101,7 +101,7 @@ const xd = {
     'claude-code': { upstream: 'https://up.example.com', authStrategy: 'api-key-header' },
   },
   models: {
-    codex: [chat('deepseek/deepseek-v4-flash'), chat('tencent/hy3'), chat('qwen/qwen3.8-flash')],
+    codex: [chat('deepseek/deepseek-v4-flash'), chat('tencent/hy4-flash'), chat('qwen/qwen3.8-flash')],
     'claude-code': [],
   },
 } as unknown as Provider;

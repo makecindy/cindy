@@ -1,3 +1,4 @@
+import { localMediaUrlPaths } from '../../shared/localMediaUrl';
 import {
   classifyMarkdownHref,
   looksLikeDirectoryPath,
@@ -23,6 +24,39 @@ const LINE_ANCHOR_SUFFIX_RE =
 
 export type MarkdownLocalKind = 'image' | 'model' | 'text' | 'directory';
 
+interface MarkdownDocumentFallbacks {
+  files?: readonly KnownLocalFileRef[];
+}
+
+const MARKDOWN_FRAGMENT_RE = /\.(?:md|markdown|mdown|mkd|mdx)#(?=.)/i;
+const MARKDOWN_SUFFIX_RE = /\.(?:md|markdown|mdown|mkd|mdx)$/i;
+const MAX_DOCUMENT_FALLBACKS = 512;
+const MAX_DOCUMENT_FALLBACK_PATH_CHARS = 2 * 1024 * 1024;
+
+export function* markdownDocumentFallbacks(raw: string, files?: readonly KnownLocalFileRef[]) {
+  let count = 0;
+  let totalPathLength = 0;
+  for (let hash = raw.lastIndexOf('#', raw.length - 2); hash > 0; hash = raw.lastIndexOf('#', hash - 1)) {
+    if (!MARKDOWN_SUFFIX_RE.test(raw.slice(Math.max(0, hash - 9), hash))) continue;
+    if (count >= MAX_DOCUMENT_FALLBACKS || totalPathLength + hash > MAX_DOCUMENT_FALLBACK_PATH_CHARS) return;
+    count += 1;
+    totalPathLength += hash;
+    const href = raw.slice(0, hash);
+    if (detectRenderable(href).kind !== 'markdown') continue;
+    yield {
+      href,
+      fragmentStart: hash + 1,
+      knownPath: /[\\/]|%2f|%5c/i.test(href)
+        ? null
+        : resolveKnownLocalFileHref(href.replaceAll('#', '%23'), files),
+    };
+  }
+}
+
+export function decodeMarkdownFragment(raw: string, start: number): string {
+  return decodeAnchorId(raw.slice(start));
+}
+
 export type MarkdownTarget =
   | { kind: 'external'; href: string }
   | { kind: 'anchor'; id: string; href: string }
@@ -35,12 +69,14 @@ export type MarkdownTarget =
       localKind: MarkdownLocalKind;
       line?: number;
       column?: number;
+      fragment?: string;
     }
   | {
       kind: 'local-candidate';
       href: string;
       originalHref: string;
-      documentHref?: string;
+      documentFallbacks?: MarkdownDocumentFallbacks;
+      attachmentFallback?: string;
       localKind: MarkdownLocalKind;
       line?: number;
       column?: number;
@@ -165,10 +201,13 @@ function classifyLocalCandidate(
   localKind: MarkdownLocalKind,
   files?: readonly KnownLocalFileRef[],
   allowFragment = true,
+  directoryHref = href,
 ): MarkdownTarget {
   const knownPath = resolveKnownLocalFileHref(href, files);
   const lineInfo = splitLocalLineSuffix(originalHref, allowFragment);
-  if (knownPath) {
+  const hasRelativeDirectory = /[\\/]|%2f|%5c/i.test(directoryHref) &&
+    !/^(?:file:\/\/|[\\/]|[a-z]:[\\/]|~[\\/]|%2f|%5c)/i.test(directoryHref);
+  if (knownPath && !hasRelativeDirectory) {
     return {
       kind: 'resolved-local',
       href,
@@ -182,6 +221,7 @@ function classifyLocalCandidate(
     kind: 'local-candidate',
     href,
     originalHref,
+    ...(knownPath && hasRelativeDirectory ? { attachmentFallback: knownPath } : {}),
     localKind,
     ...(lineInfo.line !== undefined ? { line: lineInfo.line } : {}),
     ...(lineInfo.column !== undefined ? { column: lineInfo.column } : {}),
@@ -195,14 +235,16 @@ export function isAmbiguousPathShape(href: string, originalHref?: string): boole
   return !looksLikeFilePath(href);
 }
 
-export type RemoteLitDecision = { lit: false } | { lit: true; kind: 'file' | 'directory' };
+export type RemoteLitDecision = { lit: false } | { lit: true; kind: 'file' | 'directory'; useAttachment?: boolean };
 
 export function decideRemoteLit(
   verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' | undefined,
   href: string,
   originalHref?: string,
   resolvedKind?: 'file' | 'directory',
+  hasAttachmentFallback = false,
 ): RemoteLitDecision {
+  if (verdict === 'nonfile' && hasAttachmentFallback) return { lit: true, kind: 'file', useAttachment: true };
   if (verdict === 'file') return { lit: true, kind: 'file' };
   if (verdict === 'directory') return { lit: true, kind: 'directory' };
   if (verdict === 'unknown' && resolvedKind) return { lit: true, kind: resolvedKind };
@@ -221,25 +263,15 @@ export function classifyMarkdownLinkTarget(
   let raw = normalizeSandboxHref(href?.trim() ?? '');
   let managedFile = false;
   if (raw.startsWith('xdt-file://')) {
-    try {
-      let filePath = raw.startsWith('xdt-file:///')
-        ? decodeURIComponent(raw.slice('xdt-file://'.length).split(/[?#]/, 1)[0])
-        : null;
-      if (!filePath) {
-        const url = new URL(raw);
-        filePath = url.searchParams.get('path');
-        if (!filePath && !url.hostname) filePath = decodeURIComponent(url.pathname);
-      }
-      if (filePath && /^\/[A-Za-z]:\//.test(filePath)) filePath = filePath.slice(1);
-      if (
-        filePath &&
-        !/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(filePath) &&
-        (filePath.startsWith('/') || WINDOWS_ABSOLUTE_PATH_RE.test(filePath))
-      ) {
-        raw = filePath;
-        managedFile = true;
-      }
-    } catch {
+    let [filePath] = localMediaUrlPaths(raw);
+    if (filePath && /^\/[A-Za-z]:\//.test(filePath)) filePath = filePath.slice(1);
+    if (
+      filePath &&
+      !/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(filePath) &&
+      (filePath.startsWith('/') || WINDOWS_ABSOLUTE_PATH_RE.test(filePath))
+    ) {
+      raw = filePath;
+      managedFile = true;
     }
   }
   if (!raw) return { kind: 'plain-text', href: raw, reason: 'empty' };
@@ -261,12 +293,8 @@ export function classifyMarkdownLinkTarget(
   const lineInfo = splitLocalLineSuffix(raw, !managedFile);
   const localHref = lineInfo.href;
   if (allowDocumentFragment && !managedFile && lineInfo.line === undefined) {
-    const hash = raw.indexOf('#');
-    const documentHref = hash > 0 && hash < raw.length - 1 ? raw.slice(0, hash) : '';
-    if (documentHref && detectRenderable(documentHref).kind === 'markdown') {
-      const hasDirectory = /[\\/]|%2f|%5c/i.test(documentHref);
-      const target = classifyLocalCandidate(raw, raw, 'text', hasDirectory ? undefined : files);
-      return target.kind === 'local-candidate' ? { ...target, documentHref } : target;
+    if (MARKDOWN_FRAGMENT_RE.test(raw)) {
+      return { kind: 'local-candidate', href: raw, originalHref: raw, localKind: 'text', documentFallbacks: { files } };
     }
   }
   const localKind = toMarkdownLocalKind(classifyMarkdownHref(localHref));

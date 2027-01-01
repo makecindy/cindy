@@ -444,7 +444,20 @@ export function remoteDesktopFallbackReason(reason: unknown): string {
     : 'other';
 }
 
-export function buildRemoteDesktopMediaFallbackDiagnostic(reason: unknown): StructuredDiagnosticEventInput | null {
+const FIRST_FRAME_PATHS: ReadonlySet<unknown> = new Set(['direct', 'relay']);
+const FIRST_FRAME_MEDIA: ReadonlySet<unknown> = new Set(['not-growing', 'receiving', 'decoding']);
+
+function firstFrameMeta(evidence: { path?: unknown; media?: unknown } | undefined) {
+  return {
+    channel: FIRST_FRAME_PATHS.has(evidence?.path) ? String(evidence?.path) : 'unknown',
+    phase: FIRST_FRAME_MEDIA.has(evidence?.media) ? String(evidence?.media) : 'unknown',
+  };
+}
+
+export function buildRemoteDesktopMediaFallbackDiagnostic(
+  reason: unknown,
+  evidence?: { path?: unknown; media?: unknown },
+): StructuredDiagnosticEventInput | null {
   if (SILENT_REMOTE_DESKTOP_FALLBACK_REASONS.has(reason)) return null;
   return {
     level: 'warn',
@@ -455,12 +468,16 @@ export function buildRemoteDesktopMediaFallbackDiagnostic(reason: unknown): Stru
       service: 'remote-desktop',
       stage: 'media',
       reason: remoteDesktopFallbackReason(reason),
+      ...(reason === 'first-frame-timeout' ? firstFrameMeta(evidence) : {}),
     }),
   };
 }
 
-export function recordRemoteDesktopMediaFallbackDiagnostic(reason: unknown): void {
-  emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason));
+export function recordRemoteDesktopMediaFallbackDiagnostic(
+  reason: unknown,
+  evidence?: { path?: unknown; media?: unknown },
+): void {
+  emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason, evidence));
 }
 
 const MOBILE_ROUTES = new Set([
@@ -493,17 +510,21 @@ function stallMeasurements(fields: Record<string, unknown>, burst: boolean) {
   if (burst) delete values.storeSubscriberCount;
   let phase = 'none';
   let phaseMs = 0;
-  for (const key of stallPhases) {
+  let classifiedMs = (values.messageBuildMs ?? 0) + (values.cryptoMs ?? 0);
+  for (const key of [...stallPhases, 'frameHandleMs']) {
     const ms = fields[key];
     if (typeof ms !== 'number' || boundedCount(ms) === undefined) return values;
+    classifiedMs += ms;
     if (ms > phaseMs) {
-      phase = key;
+      phase = key === 'frameHandleMs' ? 'frame_handle' : key;
       phaseMs = ms;
     }
   }
   delete values.historyConsumerCount;
   delete values.mountedWebViewCount;
-  return { ...values, phase, phaseMs: Math.round(phaseMs) };
+  delete values.frameHandleMs;
+  const unclassifiedMs = boundedCount(Math.max(0, Number(fields.durationMs) - classifiedMs));
+  return { ...values, phase, phaseMs: Math.round(phaseMs), unclassifiedMs };
 }
 
 export function buildJsStallDiagnostic(
