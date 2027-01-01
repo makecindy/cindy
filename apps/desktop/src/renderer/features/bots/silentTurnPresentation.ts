@@ -99,6 +99,10 @@ function describeReply(message: ChatMessage, topics: SilentTurnTopics): SilentTu
 export function describeSilentTurnRow(item: RenderItem, topics: SilentTurnTopics = NO_SILENT_TURN_TOPICS): SilentTurnRow {
   if (item.type === 'fork_origin') return BOUNDARY;
   if (item.type === 'bot_started_tasks') return item.replyAccess ? VISIBLE : { kind: 'handoff', tasks: item.tasks };
+  if (item.type === 'agent_task') return agentTaskStatusOf(item) === 'completed' ? STEP : VISIBLE;
+  if (item.type === 'subagent_batch') {
+    return item.items.every(task => agentTaskStatusOf(task) === 'completed') ? STEP : VISIBLE;
+  }
   if (item.type === 'work_group') {
     return isQuietStep(item) ? { kind: 'process', running: hasRunningStep(item) } : VISIBLE;
   }
