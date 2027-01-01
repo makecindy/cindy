@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   userData: '',
   appId: 'com.cindy.test',
   warn: vi.fn(),
+  binary: vi.fn(),
 }));
 vi.mock('node:child_process', () => ({ execFile: vi.fn(), spawn: h.spawn }));
 vi.mock('node:util', async (load) => ({
@@ -24,7 +25,7 @@ vi.mock('../../linux-wayland-shortcuts/WaylandGlobalShortcutsService', () => ({
   resolveLinuxPortalAppId: () => h.appId,
 }));
 vi.mock('../gnomeDesktop', () => ({ resolveGnomeCaptureBinary: async () => '/capture' }));
-vi.mock('../linuxInput', () => ({ resolveLinuxInputBinary: async () => '/input' }));
+vi.mock('../linuxInput', () => ({ resolveLinuxInputBinary: h.binary }));
 
 const monitors = [
   { id: 'HDMI-A-1', name: 'Side', x: 2560, y: 0, width: 1920, height: 1080 },
@@ -83,6 +84,7 @@ beforeEach(() => {
   h.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-kde-'));
   h.spawn.mockReset();
   h.warn.mockReset();
+  h.binary.mockReset().mockResolvedValue('/input');
   h.exec.mockReset().mockImplementation(async (_binary: string, args: string[]) => ({
     stdout: args[0] === '--portal-monitors' ? JSON.stringify(monitors) : 'ready\n',
   }));
@@ -318,6 +320,78 @@ describe('KDE portal session', () => {
     ]);
   });
 
+  it.each([
+    ['report', 'INVALID_OUTPUT', () => helper(() => '{"token":"secret-token"')],
+    ['report', 'INVALID_OUTPUT', () => helper(() => 'null')],
+    ['report', 'INVALID_OUTPUT', () => helper(() => '{"token":"secret-token"}')],
+    [
+      'spawn',
+      'EINVAL',
+      () => {
+        throw Object.assign(new Error('secret-token'), { code: 'EINVAL' });
+      },
+    ],
+  ])('turns a failed start (%s %s) into one controlled error', async (stage, code, start) => {
+    fs.rmSync(approvalFile());
+    const kde = await startCindy();
+    h.spawn.mockImplementation(start);
+    expect(await kde.authorizeKdeDesktop()).toBe(false);
+    approve();
+    const fresh = await startCindy();
+    h.warn.mockReset();
+    for (let i = 0; i < 2; i++)
+      await expect(fresh.openKdeStream('kde:DP-1')).rejects.toThrow(/^DESKTOP_VIDEO_UNAVAILABLE$/);
+    expect(h.warn.mock.calls).toEqual([[expect.any(String), { stage, code }]]);
+  });
+
+  it('hides why the helper or the monitor list is missing from the viewer', async () => {
+    const kde = await startCindy();
+    approve();
+    const missing = () => Object.assign(new Error('/home/someone/input'), { code: 'ENOENT' });
+    h.binary.mockResolvedValueOnce('/input').mockRejectedValueOnce(missing());
+    await expect(kde.openKdeStream('kde:DP-1')).rejects.toThrow(/^DESKTOP_VIDEO_UNAVAILABLE$/);
+    h.exec.mockRejectedValueOnce(missing());
+    await expect(kde.openKdeStream('kde:DP-1')).rejects.toThrow(/^DESKTOP_VIDEO_UNAVAILABLE$/);
+    expect(h.warn.mock.calls.map(([, detail]) => detail)).toEqual([
+      { stage: 'build', code: 'ENOENT' },
+      { stage: 'monitors', code: 'ENOENT' },
+    ]);
+  });
+
+  it('records a helper that never starts or never closes, but not a dismissed dialog', async () => {
+    fs.rmSync(approvalFile());
+    const kde = await startCindy();
+    vi.useFakeTimers();
+    const silent = () => {
+      const child = helper(() => null);
+      child.stdin.removeAllListeners('end');
+      child.kill.mockImplementation(() => child.exit(null));
+      h.spawn.mockReturnValueOnce(child);
+      return child;
+    };
+    const guide = new AbortController();
+    const dismissed = helper(() => null);
+    h.spawn.mockReturnValueOnce(dismissed);
+    const asked = kde.authorizeKdeDesktop(guide.signal);
+    await vi.advanceTimersByTimeAsync(20_000);
+    guide.abort();
+    expect(await asked).toBe(false);
+    expect(h.warn).not.toHaveBeenCalled();
+
+    approve();
+    const fresh = await startCindy();
+    const child = silent();
+    const refused = expect(fresh.openKdeStream('kde:DP-1')).rejects.toThrow(/^DESKTOP_/);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(8_000);
+    await refused;
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(h.warn.mock.calls.map(([, detail]) => detail)).toEqual([
+      { stage: 'start', code: 'TIMEOUT' },
+      { stage: 'close', code: 'TIMEOUT' },
+    ]);
+  });
+
   it('waits for the old session before spending the approval again', async () => {
     const kde = await startCindy();
     const first = approving();
@@ -460,6 +534,52 @@ describe('KDE portal session', () => {
     child.stdout.write('ok\n');
     await vi.waitFor(() => expect(old.exitCode).toBe(0));
     expect(child.lines.join()).not.toContain('"move"');
+    input.kill();
+  });
+
+  it.each([
+    ['ends', (old: { stdin: { end(): void } }) => old.stdin.end()],
+    ['is killed', (old: { kill(): void }) => old.kill()],
+  ])('releases held keys itself when an input %s and its replacement never starts', async (_how, leave) => {
+    const kde = await startCindy();
+    approve();
+    const child = helper((line) => {
+      if (line.startsWith('{')) return JSON.stringify({ token: 'token-1', streams });
+      return line.includes('"move"') ? null : 'ok';
+    });
+    h.spawn.mockReturnValue(child);
+    const picture = await kde.openKdeStream('kde:DP-1');
+    const old = kde.openKdeInput('kde:DP-1');
+    old.stdin.write('[{"kind":"key","code":"ControlLeft","down":true}]\n');
+    old.stdin.write('[{"kind":"move","x":0.1,"y":0.1}]\n');
+    old.stdin.write('[{"kind":"key","code":"ShiftLeft","down":true}]\n');
+    await vi.waitFor(() => expect(child.lines.join()).toContain('"move"'));
+    const replacement = kde.openKdeInput('kde:HDMI-A-1');
+    replacement.kill();
+    leave(old);
+    child.stdout.write('ok\n');
+    await vi.waitFor(() => expect(old.exitCode).toBe(0));
+    await new Promise((resolve) => setImmediate(resolve));
+    const sent = child.lines.filter((line) => line !== '[]');
+    expect(sent.at(-1)).toBe('[{"kind":"release"}]');
+    expect(sent.join()).not.toContain('ShiftLeft');
+    expect(child.exitCode).toBeNull();
+    picture.release();
+  });
+
+  it('leaves the keys of a newer input alone when an older one ends late', async () => {
+    const kde = await startCindy();
+    approve();
+    const child = approving();
+    h.spawn.mockReturnValue(child);
+    const old = kde.openKdeInput('kde:DP-1');
+    await vi.waitFor(() => expect(child.lines.join()).toContain('"node":40'));
+    const input = kde.openKdeInput('kde:HDMI-A-1');
+    await vi.waitFor(() => expect(child.lines.join()).toContain('"node":41'));
+    const before = child.lines.length;
+    old.kill();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(child.lines.slice(before).join()).not.toContain('release');
     input.kill();
   });
 

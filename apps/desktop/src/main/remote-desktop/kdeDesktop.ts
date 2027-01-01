@@ -31,7 +31,7 @@ const errorCode = (error: unknown) => {
 };
 const lastFailure = new Map<string, unknown>();
 function reportHelperFailure(
-  stage: 'probe' | 'build' | 'spawn' | 'exit' | 'monitors',
+  stage: 'probe' | 'build' | 'spawn' | 'start' | 'report' | 'exit' | 'close' | 'monitors',
   code: unknown,
 ): void {
   if (lastFailure.get(stage) === code) return;
@@ -127,7 +127,7 @@ export async function kdeMonitors(): Promise<KdeMonitor[]> {
     return monitors;
   } catch (error) {
     reportHelperFailure('monitors', output === undefined ? errorCode(error) : 'INVALID_OUTPUT');
-    throw error;
+    throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
   }
 }
 
@@ -200,9 +200,16 @@ interface SessionUser {
 }
 
 function parsePortalReport(line: string): { token: string; streams: PortalStream[] } {
-  const value = JSON.parse(line) as { token?: unknown; streams?: unknown };
-  if (typeof value.token !== 'string' || !Array.isArray(value.streams))
+  let value: { token?: unknown; streams?: unknown } | null = null;
+  try {
+    value = JSON.parse(line) as typeof value;
+  } catch {
+    value = null;
+  }
+  if (typeof value?.token !== 'string' || !Array.isArray(value.streams)) {
+    reportHelperFailure('report', 'INVALID_OUTPUT');
     throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+  }
   const streams = value.streams.filter(
     (s): s is PortalStream =>
       !!s && integers(s.node, s.x, s.y) && s.node >= 0 && /^\d{1,20}$/.test(s.serial) && sized(s),
@@ -295,7 +302,10 @@ class PortalSession {
     if (current === this) current = null;
     closing = this.exited;
     this.child.stdin.end();
-    const timer = setTimeout(() => this.child.kill('SIGKILL'), CLOSE_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      reportHelperFailure('close', 'TIMEOUT');
+      this.child.kill('SIGKILL');
+    }, CLOSE_TIMEOUT_MS);
     void this.exited.then(() => clearTimeout(timer));
   }
 
@@ -315,19 +325,32 @@ let opening: Promise<void> | null = null;
 let closing: Promise<void> = Promise.resolve();
 let layoutVersion = 0;
 
+function startHelper(binary: string): PortalSession {
+  try {
+    return new PortalSession(
+      spawn(binary, ['--portal', resolveLinuxPortalAppId()], { stdio: 'pipe' }),
+    );
+  } catch (error) {
+    reportHelperFailure('spawn', errorCode(error));
+    throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+  }
+}
+
 async function launch(token: string | null, signal?: AbortSignal): Promise<PortalSession> {
   await closing;
   const binary = await resolveLinuxInputBinary().catch((error) => {
     reportHelperFailure('build', errorCode(error));
-    throw error;
+    throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
   });
   if (signal?.aborted) throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
-  const session = new PortalSession(
-    spawn(binary, ['--portal', resolveLinuxPortalAppId()], { stdio: 'pipe' }),
-  );
+  const session = startHelper(binary);
   const interactive = token === null;
   const abandon = () => session.close();
-  const timer = interactive ? undefined : setTimeout(abandon, START_TIMEOUT_MS);
+  const expire = () => {
+    reportHelperFailure('start', 'TIMEOUT');
+    session.close();
+  };
+  const timer = interactive ? undefined : setTimeout(expire, START_TIMEOUT_MS);
   signal?.addEventListener('abort', abandon, { once: true });
   try {
     const line = await session.send(JSON.stringify({ token: token ?? '', interactive }) + '\n');
@@ -454,6 +477,8 @@ export async function openKdeStream(displayId: string): Promise<KdeStream> {
 }
 
 let newestInput: EventEmitter | null = null;
+let pressingInput: EventEmitter | null = null;
+const RELEASE = { kind: 'release' };
 export function openKdeInput(displayId: string): ChildProcessWithoutNullStreams {
   const stdout = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
@@ -469,6 +494,10 @@ export function openKdeInput(displayId: string): ChildProcessWithoutNullStreams 
   const exit = () => {
     if (child.exitCode !== null) return;
     child.exitCode = 0;
+    if (pressingInput === child) {
+      pressingInput = null;
+      session?.send(JSON.stringify([RELEASE]) + '\n').catch(() => undefined);
+    }
     session?.remove(user);
     child.emit('exit', 0, null);
     child.emit('close', 0, null);
@@ -481,7 +510,8 @@ export function openKdeInput(displayId: string): ChildProcessWithoutNullStreams 
       session.remove(user);
       throw new Error('DESKTOP_LEASE_EXPIRED');
     }
-    const select = [{ kind: 'release' }, { kind: 'stream', node: target.stream.node }];
+    const select = [RELEASE, { kind: 'stream', node: target.stream.node }];
+    pressingInput = child;
     if ((await session.send(JSON.stringify(select) + '\n')) !== 'ok')
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     stdout.write('ready\n');
@@ -495,7 +525,8 @@ export function openKdeInput(displayId: string): ChildProcessWithoutNullStreams 
     write: (chunk: Buffer, _encoding, done) => {
       joined
         .then((active) => {
-          if (newestInput !== child) throw new Error('DESKTOP_LEASE_EXPIRED');
+          if (newestInput !== child || child.exitCode !== null)
+            throw new Error('DESKTOP_LEASE_EXPIRED');
           return active.send(chunk.toString());
         })
         .then((reply) => stdout.write(reply + '\n'), exit)
