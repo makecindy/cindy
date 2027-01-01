@@ -21208,7 +21208,7 @@
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
       "acpInlineMediaLimit": "Images and other media in this conversation exceed the engine’s size limit.",
       "continueWithText": "Continue with text only",
-      "acpFileOutsideWorkdir": "This plugin only accepts files in the session’s working directory. Remove the attachment and send the text again.",
+      "acpFileOutsideWorkdir": "This plugin only accepts files in the current session’s working directory. Remove the attachment, then send your text.",
       "acpUnreadableMedia": "The engine couldn’t read a file or media in this conversation. Send a text-only message to continue. If that fails, start a new session.",
       "acpUnreadableMediaNewTask": "The engine couldn’t read a file or media in this conversation. Start a new session in {{appName}}.",
       "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",

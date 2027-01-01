@@ -21404,7 +21404,7 @@
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
       "acpInlineMediaLimit": "Le volume des images et autres médias de cette conversation dépasse la limite du moteur.",
       "continueWithText": "Continuer avec le texte seul",
-      "acpFileOutsideWorkdir": "Le plug-in accepte uniquement les fichiers du répertoire de travail de la session. Retirez la pièce jointe et renvoyez le texte.",
+      "acpFileOutsideWorkdir": "Le plugin accepte uniquement les fichiers du répertoire de travail de la tâche en cours. Retirez la pièce jointe et renvoyez le texte.",
       "acpUnreadableMedia": "Le moteur n’a pas pu lire un fichier ou un média de la conversation. Envoyez un message contenant uniquement du texte pour continuer. Si le problème persiste, créez une tâche.",
       "acpUnreadableMediaNewTask": "Le moteur n’a pas pu lire un fichier ou un média de la conversation. Créez une tâche dans {{appName}}.",
       "acpExecutorStepInterrupted": "Le moteur du plugin a rencontré une erreur interne d’état d’exécution, interrompant cette réponse. Réessayez ou continuez dans cette tâche pour démarrer un nouveau processus du moteur.",
