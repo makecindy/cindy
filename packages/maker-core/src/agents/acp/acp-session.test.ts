@@ -433,10 +433,11 @@ describe('openAcpSession handshake', () => {
     });
   });
 
-  it('bridges unbridged AGY invoke_subagent and <childUuid>:<call> parent tool updates into acp:subagent runs', async () => {
+  it.each([false, true])('bridges unbridged AGY invoke_subagent and <childUuid>:<call> parent tool updates into acp:subagent runs with invocation metadata %s', async (withInvocation) => {
     const agent = createFakeAgent();
     const { session, events, ended } = await open(agent);
     const childUuid = 'a1b2c3d4-e5f6-4789-abcd-ef0123456789';
+    const invocation = withInvocation ? { _meta: { 'cindy/acpInvocationId': 'child-read-1' } } : {};
     const killedUuid = 'b2c3d4e5-f6a7-4890-bcde-f01234567890';
     await session.send({ type: 'user', content: 'Run parallel research' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
@@ -461,6 +462,7 @@ describe('openAcpSession handshake', () => {
     agent.update({
       sessionUpdate: 'tool_call',
       toolCallId: `${childUuid}:call_read_1`,
+      ...invocation,
       title: 'read_file',
       kind: 'read',
       rawInput: { Path: 'src/AgentTaskCard.tsx' },
@@ -469,6 +471,7 @@ describe('openAcpSession handshake', () => {
     agent.update({
       sessionUpdate: 'tool_call_update',
       toolCallId: `${childUuid}:call_read_1`,
+      ...invocation,
       status: 'completed',
       content: [{ type: 'content', content: { type: 'text', text: 'file contents' } }],
     });

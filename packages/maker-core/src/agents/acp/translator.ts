@@ -317,6 +317,10 @@ export class AcpUpdateTranslator {
     return mcp ? `mcp:${mcp.serverName}:${mcp.toolName}` : undefined;
   }
 
+  isPermissionRejected(toolCallId: string): boolean {
+    return this.recentPermissionRejections.has(toolCallId);
+  }
+
   shouldIgnoreToolUpdate(update: AcpRecord): boolean {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false;
     const id = asNonEmptyString(update.toolCallId);

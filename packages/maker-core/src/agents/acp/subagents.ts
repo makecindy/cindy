@@ -390,6 +390,7 @@ export class AcpSubagents {
     child.dirty.clear();
     if (
       refreshTerminal
+      && child.wireBridged
       && child.status !== 'running'
       && !child.explicitSummary
       && child.lastSubagentMessage
@@ -460,15 +461,6 @@ export class AcpSubagents {
       };
       this.children.set(id, child);
     }
-    const previousTitle = child.title;
-    const previousDescription = child.description;
-    if ('title' in update) child.title = asNonEmptyString(update.title);
-    if ('description' in update) child.description = asNonEmptyString(update.description);
-    if ('cwd' in update) child.cwd = asNonEmptyString(update.cwd);
-    if ('additionalDirectories' in update)
-      child.directories = Array.isArray(update.additionalDirectories)
-        ? update.additionalDirectories.filter((value): value is string => typeof value === 'string')
-        : undefined;
     const state = asRecord(update.state);
     const resumed = !replay && wasTerminal && (state.state === 'running' || state.state === 'requires_action');
     if (resumed) {
@@ -482,6 +474,15 @@ export class AcpSubagents {
       child.startedAt = Date.now();
       child.reportedDurationMs = undefined;
     }
+    const previousTitle = child.title;
+    const previousDescription = child.description;
+    if ('title' in update) child.title = asNonEmptyString(update.title);
+    if ('description' in update) child.description = asNonEmptyString(update.description);
+    if ('cwd' in update) child.cwd = asNonEmptyString(update.cwd);
+    if ('additionalDirectories' in update)
+      child.directories = Array.isArray(update.additionalDirectories)
+        ? update.additionalDirectories.filter((value): value is string => typeof value === 'string')
+        : undefined;
     this.applyMetadata(child, update);
     if (replay) return;
     if (first)

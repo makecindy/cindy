@@ -2483,10 +2483,12 @@ export class AcpSession {
     const isParentToolUpdate =
       params.sessionId === this.id
       && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update');
-    if (isParentToolUpdate && this.translator.shouldIgnoreToolUpdate(update)) return;
     const updatedToolCallId = isParentToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
     if (!replay && !isToolCall && updatedToolCallId && this.cancelledToolCallIds.has(updatedToolCallId)) return;
-    const rootTrackedTool = updatedToolCallId ? this.translator.getToolCall(updatedToolCallId) : undefined;
+    if (updatedToolCallId && this.translator.isPermissionRejected(updatedToolCallId)) return;
+    const toolOwner = updatedToolCallId ? this.subagents.resolveChild(params.sessionId, updatedToolCallId) : undefined;
+    if (isParentToolUpdate && (toolOwner?.translator ?? this.translator).shouldIgnoreToolUpdate(update)) return;
+    const rootTrackedTool = updatedToolCallId && !toolOwner ? this.translator.getToolCall(updatedToolCallId) : undefined;
     const subagentUpdate = rootTrackedTool
       ? {
           ...update,
