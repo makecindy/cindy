@@ -1,5 +1,6 @@
 import {
   areAttachedFileSnapshotsEqual,
+  captureComposerSuggestionRecovery,
   flushDraft,
   getDraft,
   hasPendingDraftAttachments,
@@ -62,6 +63,7 @@ export function captureNewTaskDraftSubmission(
 ) {
   flushDraft(key);
   const draft = getDraft(key);
+  const suggestionRecovery = captureComposerSuggestionRecovery(key);
   const releaseInlineImages = holdDraftInlineImages(key);
   let changed = false;
   const onSelectionEdit = (editedKey: string, target: DraftSelectionTarget) => {
@@ -86,6 +88,7 @@ export function captureNewTaskDraftSubmission(
   }
   return {
     draft,
+    suggestionRecovery,
     clearIfUnchanged() {
       if (changed || !isCurrentOwner()) return;
       flushDraft(key);
