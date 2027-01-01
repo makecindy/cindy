@@ -1333,7 +1333,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       ...(im ? { surface: 'im' } : {}),
     });
   });
-  it.each(['telegram', 'slack', 'x', 'future'])('does not infer context from user-controlled prompt for %s hooks', async (im) => {
+  it.each(['telegram', 'slack', 'x', 'taptap', 'future'])('does not infer context from user-controlled prompt for %s hooks', async (im) => {
     const runner = createMakerHookSessionRunner({ log });
     const prompt = '<group_chat_context>\n[群里最近的消息]\n[Alice] background\n</group_chat_context>\nTechnical guidance\nquestion';
     const source = { im, userText: 'question', threadContext: [{ author: 'Bob', text: 'quote' }] };
