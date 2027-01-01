@@ -12,6 +12,7 @@ import {
   CodexAccountReadDeferred, currentCodexAccountReadRetryIdentity, codexAccountReadRetryIdentities,
   codexAccountReadRetryIdentityChanged,
 } from '../subscription-accounts/accountServiceError.js';
+import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import {
@@ -539,6 +540,7 @@ export interface MakerSendTransactionDeps {
     nextInputChars?: number;
     hasImages?: boolean;
     autoResume?: boolean;
+    retryClientId?: string;
     cleanSafetyRebuild?: {
       retryClientId?: string;
       refusedTurnClientId?: string;
@@ -1541,6 +1543,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ...(nextInputChars > 0 ? { nextInputChars } : {}),
             ...(hasImages ? { hasImages: true } : {}),
             ...(isAutoResume ? { autoResume: true } : {}),
+            ...(requestedSendOpts.retryUserClientId ? { retryClientId: requestedSendOpts.retryUserClientId } : {}),
             ...(cleanSafetyRebuildRequest ? { cleanSafetyRebuild: cleanSafetyRebuildRequest } : {}),
           } : undefined,
         );
@@ -1879,7 +1882,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
-      const identity = currentCodexAccountReadRetryIdentity();
+      const identity = currentCodexAccountReadRetryIdentity({ agentKind: sess.agentKind, providerId: getSessionProvider(sessionId),
+        agentDeviceId: sess.agentDeviceId, remoteHostId: sess.remoteHostId });
       let assertCodexReadRetryDispatchable: (() => void) | undefined;
       if (identity) {
         const current = sess;

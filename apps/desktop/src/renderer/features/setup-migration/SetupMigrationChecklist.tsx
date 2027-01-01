@@ -77,6 +77,7 @@ const IM_CHANNEL_NAME_KEYS: Record<string, string> = {
   wechat: 'settings.wechatBot.title',
   slack: 'setupMigration.checklist.imChannelNames.slack',
   imessage: 'setupMigration.checklist.imChannelNames.imessage',
+  taptap: 'settings.imBot.apps.taptap',
   x: 'setupMigration.checklist.imChannelNames.x',
 };
 

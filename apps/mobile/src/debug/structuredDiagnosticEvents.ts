@@ -510,17 +510,21 @@ function stallMeasurements(fields: Record<string, unknown>, burst: boolean) {
   if (burst) delete values.storeSubscriberCount;
   let phase = 'none';
   let phaseMs = 0;
-  for (const key of stallPhases) {
+  let classifiedMs = (values.messageBuildMs ?? 0) + (values.cryptoMs ?? 0);
+  for (const key of [...stallPhases, 'frameHandleMs']) {
     const ms = fields[key];
     if (typeof ms !== 'number' || boundedCount(ms) === undefined) return values;
+    classifiedMs += ms;
     if (ms > phaseMs) {
-      phase = key;
+      phase = key === 'frameHandleMs' ? 'frame_handle' : key;
       phaseMs = ms;
     }
   }
   delete values.historyConsumerCount;
   delete values.mountedWebViewCount;
-  return { ...values, phase, phaseMs: Math.round(phaseMs) };
+  delete values.frameHandleMs;
+  const unclassifiedMs = boundedCount(Math.max(0, Number(fields.durationMs) - classifiedMs));
+  return { ...values, phase, phaseMs: Math.round(phaseMs), unclassifiedMs };
 }
 
 export function buildJsStallDiagnostic(

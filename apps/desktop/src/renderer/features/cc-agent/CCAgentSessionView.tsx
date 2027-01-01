@@ -11,6 +11,7 @@ import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
+import { isReroutedSwitch } from './lib/reroutedFailedTurn';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
@@ -2009,6 +2010,7 @@ function CCAgentSessionContent({
     retryLastError,
     continueAfterSilentStop,
     errorReason,
+    activeTurnRecovery,
     reconnectHandoff,
     toolLoop,
     outputLimit,
@@ -6129,6 +6131,9 @@ function CCAgentSessionContent({
       });
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
 
+  const reroutedFailedTurn = activeTurnRecovery && session?.id === sessionId
+    && isReroutedSwitch(storedAgentSwitchIntent, session);
+
   const handleModelPickerSelectionApplied = useCallback(async (options?: { expectedSwitchRevision?: number }) => {
     const capturedRecoveryClientId = failedModelPickerRecoveryClientIdRef.current;
     failedModelPickerRecoveryClientIdRef.current = null;
@@ -7325,6 +7330,7 @@ function CCAgentSessionContent({
                 onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleLiveSwitchModelAndRetry : undefined}
                 modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                 onChooseComputer={sharedTaskRecovery.askAgain}
+                onResendAfterReroute={reroutedFailedTurn ? handleRetry : undefined}
                 error={error}
                 failureId={toolFailureId}
                 pendingModelSwitch={pendingToolModel}

@@ -118,6 +118,7 @@ import { createClaudeAutoPermissionFallbackCoordinator, setClaudeAutoClassifierU
 import { registerAgentProcess, registerCodexProcessRole } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
 import { resolveSessionCcDebugFile, trackSessionCcDebugFile } from '../../../desktop/src/main/logger.js';
 import { readCodexCompactionState } from '../../../desktop/src/main/maker-host/compaction-settings-store.js';
+import { derivePersistedSessionRetentionTokenSecretHex } from '../../../desktop/src/main/maker-ipc/retentionTokenSecretCore.js';
 import { explicitPorts } from './explicit-ports.js';
 import {
   PORTS_ONLY_CLAUDE_AND_CODEX_READ, PORTS_ONLY_CLAUDE_AND_PI_READ, PORTS_ONLY_CLAUDE_READS, PORTS_ONLY_CODEX_READS,
@@ -847,6 +848,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),
     reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
     toolLoopReviewer: autoReview.toolLoopReviewer,
+    trackClaudeRequestSession: claudeProxy?.trackRequestSession,
     registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
     getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
     resolveClaudeSubagentModelAccess: createHostClaudeSubagentModelAccess({
@@ -1077,6 +1079,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           },
         }),
         derivePiProxySessionToken: undefined,
+        derivePiModelRequestRetentionSecret: (sessionId) => derivePersistedSessionRetentionTokenSecretHex(sessionId),
         getRemoteAgentFileOps: undefined,
         getRemotePiAgentProxyEnv: undefined,
         getRemotePiFileOps: undefined,

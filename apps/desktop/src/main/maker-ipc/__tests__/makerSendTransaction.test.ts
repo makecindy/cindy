@@ -171,7 +171,7 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { IpcHarness } from './helpers/ipcHarness';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator';
 import { clearSessionRuntimeControlState, recordSessionRuntimeRouteChange } from '../sessionRuntimeControl';
-import { CodexAccountReadDeferred, currentCodexAccountReadRetryIdentity } from '../../subscription-accounts/accountServiceError';
+import { CodexAccountReadDeferred, codexAccountReadRetryIdentityChanged, currentCodexAccountReadRetryIdentity } from '../../subscription-accounts/accountServiceError';
 import { MAKER_INVOKE } from '../channels';
 import { createSilentGatewaySwitchForSend } from '../silentGatewaySwitch';
 import {
@@ -4369,7 +4369,8 @@ describe('maker SEND transaction', () => {
   it.each([
     ['user switches engine', true], ['user switches computer', true], ['user switches provider', true],
     ['automatic fallback', false], ['same account model change', false], ['previous selection', false],
-    ['another task input', false],
+    ['another task input', false], ['automatic switch after user switch', true], ['model change after user switch', true],
+    ['user switches back', false], ['automatic switch back after user switch', false],
   ] as const)('keeps a queued Codex retry scoped to the intended source: %s', async (scenario, released) => {
     vi.useFakeTimers();
     const sessionId = 'session-1', clientId = 'continue-input';
@@ -4379,10 +4380,24 @@ describe('maker SEND transaction', () => {
       : scenario === 'user switches provider' ? { ...from, providerId: 'alternative' }
       : scenario === 'same account model change' ? { ...from, model: 'new' }
       : { ...from, agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'opus' };
-    const commit = () => recordSessionRuntimeRouteChange(sessionId, {
-      from, to, by: scenario === 'automatic fallback' ? 'model-group' : 'user', reason: 'explicit',
-    });
-    const session = createSession({ agentKind: to.agentKind, agentDeviceId: to.agentDeviceId });
+    const next = scenario === 'automatic switch after user switch' ? { ...to, providerId: 'other' }
+      : scenario === 'model change after user switch' ? { ...to, model: 'sonnet' }
+      : scenario.includes('back') && scenario !== 'automatic fallback' ? from : undefined;
+    const commit = () => {
+      recordSessionRuntimeRouteChange(sessionId, {
+        from, to, by: scenario === 'automatic fallback' ? 'model-group' : 'user', reason: 'explicit',
+      });
+      if (next) recordSessionRuntimeRouteChange(sessionId, {
+        from: to, to: next, by: scenario.startsWith('automatic') ? 'model-group' : 'user', reason: 'explicit',
+      });
+    };
+    const providers = await import('../../maker-host/session-provider-store');
+    const getLatestRoute = () => scenario === 'another task input' ? to : next ?? to;
+    const returned = scenario === 'user switches back' || scenario === 'automatic switch back after user switch';
+    const revalidate = vi.fn(async () => { throw codexAccountReadRetryIdentityChanged(); });
+    const live = getLatestRoute();
+    const session = createSession({ agentKind: live.agentKind, agentDeviceId: live.agentDeviceId,
+      ...(returned ? { revalidateCodexAccountReadRetry: revalidate } : {}) });
     const recover = vi.fn(() => true);
     const bootstrapIdentity = vi.fn();
     let attempts = 0;
@@ -4391,7 +4406,8 @@ describe('maker SEND transaction', () => {
       applyPendingAgentSwitch: async () => {
         if (++attempts !== 2) return;
         if (scenario !== 'previous selection') commit();
-        bootstrapIdentity(currentCodexAccountReadRetryIdentity());
+        providers.setSessionProvider(sessionId, getLatestRoute().providerId);
+        bootstrapIdentity(currentCodexAccountReadRetryIdentity(scenario === 'previous selection' ? to : getLatestRoute()));
       },
       bootstrapSession: async () => { throw new AgentStartupStoppedError(new CodexAccountReadDeferred(Date.now() + 100, identity)); },
     });
@@ -4416,12 +4432,133 @@ describe('maker SEND transaction', () => {
       expect(coordinator.getProjection(sessionId).error).toContain('CODEX_ACCOUNT_READ_RETRY');
       await vi.advanceTimersByTimeAsync(1_000);
       expect(attempts).toBe(2);
-      expect(bootstrapIdentity).toHaveBeenCalledExactlyOnceWith(released ? undefined : identity);
+      expect(bootstrapIdentity).toHaveBeenCalledExactlyOnceWith(released ? undefined
+        : returned ? { ...identity, nativeKey: undefined } : identity);
+      if (returned) expect(revalidate).toHaveBeenCalledExactlyOnceWith({ ...identity, nativeKey: undefined });
       expect(session.send).toHaveBeenCalledTimes(released ? 1 : 0);
       expect(deps.createDbMessage).toHaveBeenCalledTimes(released ? 1 : 0);
       expect(coordinator.getProjection(sessionId).pendingQueue.map(row => row.clientId)).toEqual(released ? [] : [clientId]);
       if (!released) expect(coordinator.getProjection(sessionId).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
       expect(recover).not.toHaveBeenCalled();
+    } finally {
+      coordinator.clearSession(sessionId);
+      providers.clearSessionProvider(sessionId);
+      clearSessionRuntimeControlState(sessionId);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['first read', 1, undefined], ['repeated read', 2, undefined],
+    ['first read', 1, 'model-group'], ['repeated read', 2, 'user'],
+  ] as const)('remembers that the user left while the account was still being read: %s, attempt %i, returned by %s', async (name, leavesDuring, returnedBy) => {
+    vi.useFakeTimers();
+    const sessionId = `left-during-read:${name}:${returnedBy ?? 'away'}`, clientId = 'left-during-read';
+    const identity = { owner: 'fixture', providerId: 'openai', accountId: 'first', nativeKey: 'native:thread', accountKey: 'first' };
+    const local = { agentKind: 'codex', providerId: 'openai', model: 'old', agentDeviceId: null } as const;
+    const chosen = { agentKind: 'claude-code', providerId: 'anthropic', model: 'opus', agentDeviceId: null } as const;
+    let current: typeof local | typeof chosen = local;
+    const move = (to: typeof current, by: 'user' | 'model-group') => {
+      recordSessionRuntimeRouteChange(sessionId, { from: current, to, by, reason: 'explicit' });
+      current = to;
+    };
+    const seen: unknown[] = [];
+    let reads = 0;
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      applyPendingAgentSwitch: async () => { seen.push(currentCodexAccountReadRetryIdentity(current)); },
+      bootstrapSession: async () => {
+        if (++reads === leavesDuring) move(chosen, 'user');
+        throw new AgentStartupStoppedError(new CodexAccountReadDeferred(Date.now() + 600_000, identity));
+      },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    const retry = async () => {
+      await coordinator.retryLastError(sessionId, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+    };
+    const workingDir = createSession().workDir;
+    try {
+      coordinator.enqueue(sessionId, {
+        clientId, text: 'continue', persistedContent: 'continue', model: 'old', effort: 'medium', permissionMode: 'default', workingDir,
+        chatMessage: { clientId, content: 'continue', role: 'user', createdAt: new Date().toISOString() },
+        createOpts: { agentKind: 'codex', providerId: 'openai', model: 'old', workingDir },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      for (let attempt = 1; attempt < leavesDuring; attempt++) await retry();
+      expect(reads).toBe(leavesDuring);
+      if (returnedBy) move(local, returnedBy);
+      seen.length = 0;
+      await retry();
+      expect(seen).toEqual([returnedBy ? { ...identity, nativeKey: undefined } : undefined]);
+      expect(coordinator.getProjection(sessionId).pendingQueue.map(row => row.clientId)).toEqual([clientId]);
+    } finally {
+      coordinator.clearSession(sessionId);
+      clearSessionRuntimeControlState(sessionId);
+      vi.useRealTimers();
+    }
+  });
+
+  it('checks each local Codex source where the same input waited', async () => {
+    vi.useFakeTimers();
+    const sessionId = 'session-1', clientId = 'twice-waiting-input';
+    const identityFor = (providerId: string) =>
+      ({ owner: 'fixture', providerId, accountId: providerId, nativeKey: 'native:' + providerId, accountKey: providerId });
+    const route = (providerId: string, agentKind: 'codex' | 'claude-code' = 'codex') =>
+      ({ agentKind, providerId, model: 'old', agentDeviceId: null });
+    let current = route('openai');
+    const move = (to: typeof current, by: 'user' | 'model-group' = 'user') => {
+      recordSessionRuntimeRouteChange(sessionId, { from: current, to, by, reason: 'explicit' });
+      current = to;
+    };
+    const seen: unknown[] = [];
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      applyPendingAgentSwitch: async () => { seen.push(currentCodexAccountReadRetryIdentity(current)); },
+      bootstrapSession: async () => {
+        throw new AgentStartupStoppedError(new CodexAccountReadDeferred(Date.now() + 600_000, identityFor(current.providerId)));
+      },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    const retry = async () => {
+      await coordinator.retryLastError(sessionId, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+    };
+    const workingDir = createSession().workDir;
+    try {
+      coordinator.enqueue(sessionId, {
+        clientId, text: 'continue', persistedContent: 'continue', model: 'old', effort: 'medium', permissionMode: 'default', workingDir,
+        chatMessage: { clientId, content: 'continue', role: 'user', createdAt: new Date().toISOString() },
+        createOpts: { agentKind: 'codex', providerId: 'openai', model: 'old', workingDir },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      move(route('alternative'));
+      await retry();
+      expect(coordinator.isAwaitingCodexAccount(sessionId, route('alternative'))).toBe(true);
+      await retry();
+      move(route('openai'));
+      await retry();
+      move(route('anthropic', 'claude-code'));
+      await retry();
+      move(route('alternative'));
+      move(route('anthropic', 'claude-code'), 'model-group');
+      await retry();
+      expect(seen).toEqual([undefined, undefined, identityFor('alternative'), { ...identityFor('openai'), nativeKey: undefined },
+        undefined, { ...identityFor('alternative'), nativeKey: undefined }]);
     } finally {
       coordinator.clearSession(sessionId);
       clearSessionRuntimeControlState(sessionId);
@@ -11790,6 +11927,84 @@ describe('shared ownership rejection while reconnecting a released run', () => {
     expect(sent.content).toContainEqual(image);
     expect(f.deps.createDbMessage).toHaveBeenCalledOnce();
     expect(await f.pending.peek('session-1')).toBeNull();
+  });
+
+  it('resends a rerouted failed input once without replaying it in the switch handoff', async ({ onTestFinished }) => {
+    const row = { agentKind: 'codex', model: 'shared-model', providerId: 'provider' as string | null,
+      agentDeviceId: 'share:provider' as string | null, sdkSessionId: 'old-native' as string | null,
+      status: 'active' as const, remoteHostId: null, orcaRole: null };
+    const history = [
+      { role: 'user' as const, clientId: 'earlier', content: 'Remember the word pelican', createdAt: 1 },
+    ];
+    const handoffs = createAgentHandoffPendingRegistry(async () => null, async () => {});
+    const switches = createPendingAgentSwitchRegistry(testModelChoiceStore(() => 'isolated-owner'));
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches: switches, getLiveSession: () => undefined, getSessionRow: async () => ({ id: 'session-1', ...row }),
+      closeSession: vi.fn(), listMessagesForHandoff: async () => history,
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => { Object.assign(row, patch); }),
+      setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(async () => 'boundary'),
+      applyResumeFallbackAtomically: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      readPendingHandoffGeneration: id => handoffs.readGeneration(id),
+      setPendingHandoff: (id, handoff, generation, retry) => handoffs.set(id, handoff, generation, retry),
+      withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const released = createSession({ agentDeviceId: row.agentDeviceId, send: vi.fn(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      opts?.onDispatching?.();
+      const error = new Error(refusal);
+      markUndeliveredSend(error);
+      throw error;
+    }) });
+    const own = createSession({ agentDeviceId: undefined });
+    let live: MakerSendTransactionSession | undefined = released;
+    const { deps } = createDeps({
+      closeSessionIfCurrent: vi.fn(async () => { live = undefined; }),
+      bootstrapSession: vi.fn(async opts => {
+        if (opts.agentDeviceId) throw new Error(refusal);
+        live = own;
+        return { session: own, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      createDbMessage: vi.fn(async (_id, message) => {
+        history.push({ role: 'user', clientId: String(message.clientId), content: text, createdAt: history.length + 1 });
+      }),
+      applyPendingAgentSwitch: async (id, options) => { await applyPendingAgentSwitchIfIdle(switchDeps, id, options); },
+      reconcileCreateOptsWithDb: createSessionOptionsReconciler({ log: { warn: vi.fn() },
+        readSession: async () => ({ ...row, permissionMode: 'default', planModeEnabled: false, effort: null,
+          fastMode: false }) as never }),
+      peekPendingHandoff: (id, retryClientId) => handoffs.peek(id, retryClientId),
+      consumePendingHandoff: id => handoffs.consume(id),
+    }, released);
+    deps.getSession = () => live;
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    onTestFinished(() => { coordinator.clearSession('session-1'); });
+    coordinator.enqueue('session-1', {
+      clientId: 'one-input', text, persistedContent: text, model: row.model, effort: 'medium',
+      permissionMode: 'default', workingDir: 'C:\\repo',
+      files: [{ id: 'img', name: 'red.png', path: '', ext: 'png', size: 4, category: 'image',
+        mimeType: 'image/png', base64: 'cmVkIQ==' }],
+      chatMessage: { clientId: 'one-input', content: text, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', workingDir: 'C:\\repo', model: row.model, providerId: row.providerId,
+        agentDeviceId: 'share:provider' },
+    });
+    await vi.waitFor(() => expect(coordinator.getProjection('session-1').recovery?.kind).toBe('active-turn'));
+    await switches.set('session-1', { targetAgentKind: 'codex', model: 'own-model', providerId: 'own-provider',
+      targetAgentDeviceId: null });
+    expect(own.send).not.toHaveBeenCalled();
+    await Promise.all([coordinator.retryLastError('session-1'), coordinator.retryLastError('session-1')]);
+    await vi.waitFor(() => expect(own.send).toHaveBeenCalled());
+    await vi.waitFor(() => expect(coordinator.getProjection('session-1').error).toBeNull());
+    expect(own.send).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify((vi.mocked(own.send).mock.calls[0][0] as UserMessage).content);
+    expect(serialized).toContain('Remember the word pelican');
+    expect(serialized.split(text)).toHaveLength(2);
+    expect(serialized.split('cmVkIQ==')).toHaveLength(2);
   });
 
   it.each(['unproven', 'other-error', 'own-device', 'cancelled', 'close-failed'] as const)(

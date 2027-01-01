@@ -171,7 +171,6 @@ interface UserMessageProps {
   allowPrivilegedLinks?: boolean;
   content: string;
   quotesEncoded?: boolean;
-  literalText?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -727,7 +726,6 @@ export function UserMessage({
   allowPrivilegedLinks = true,
   content,
   quotesEncoded,
-  literalText,
   agentReferences,
   pastedTextRanges,
   slashCommandRanges,
@@ -978,7 +976,6 @@ export function UserMessage({
     draftText: quotesEncoded ? undefined : draftBody,
     draftDocument: quoteDraftDocument,
     draftAttachments: resolveForkDraftAttachments,
-    draftLiteralText: literalText,
   });
   const handleForkClick = useCallback(async (options?: Parameters<typeof handleFork>[0]) => {
     const probe = !remoteDeviceId && images ? startRewindSourceProbe(images) : null;
@@ -1008,9 +1005,9 @@ export function UserMessage({
 
   const handleRewind = useCallback(() => {
     if (!sessionId || !messageClientId) return;
-    rewindSourceProbeRef.current = images ? startRewindSourceProbe(images) : null;
+    rewindSourceProbeRef.current = images ? startRewindSourceProbe(images, undefined, remoteDeviceId) : null;
     setRewindOpen(true);
-  }, [sessionId, messageClientId, images]);
+  }, [sessionId, messageClientId, images, remoteDeviceId]);
 
   const handleRewindCommitted = useCallback(
     (session: Session) => {
@@ -1019,13 +1016,12 @@ export function UserMessage({
       const probe = rewindSourceProbeRef.current;
       rewindSourceProbeRef.current = null;
       const draftImages = probe && probe.images === images ? probe.imagesForDraft() : images;
-      const draftAttachments = buildRewindDraftAttachments({ images: draftImages, files });
+      const draftAttachments = buildRewindDraftAttachments({ images: draftImages, files, remoteDeviceId });
       if (draftText || draftAttachments.length > 0) {
         clearComposerVoiceDictation(sessionId);
         saveComposerDraft(sessionId, {
           text: draftText,
           attachments: draftAttachments,
-          ...(literalText ? { literalText: true } : {}),
         });
       }
       emitSessionPatch(sessionId, {
@@ -1037,7 +1033,7 @@ export function UserMessage({
       });
       makerChatStore.reloadMessages(sessionId, { rewindFromClientId: queuedBatchHeadClientId ?? messageClientId });
     },
-    [sessionId, messageClientId, queuedBatchHeadClientId, draftBody, quoteDraftDocument, images, files, literalText],
+    [sessionId, messageClientId, queuedBatchHeadClientId, draftBody, quoteDraftDocument, images, files, remoteDeviceId],
   );
 
   const canRewindTarget =
@@ -1496,7 +1492,6 @@ export function UserMessage({
                 files={files}
                 workingDir={workingDir}
                 quotesEncoded={quotesEncoded}
-                literalText={literalText}
                 agentReferences={agentReferences}
                 pastedTextRanges={pastedTextRanges}
                 slashCommandRanges={slashCommandRanges}
@@ -1517,7 +1512,6 @@ export function UserMessage({
                           submission.text,
                           {
                             ...(submission.quotesEncoded ? { quotesEncoded: true } : {}),
-                            ...(submission.literalText ? { literalText: true } : {}),
                             ...(submission.agentReferences?.length
                               ? { agentReferences: submission.agentReferences }
                               : {}),

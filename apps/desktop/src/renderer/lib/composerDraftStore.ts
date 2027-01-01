@@ -412,6 +412,7 @@ export function mergeIncomingAttachments(
       ...(keepLocalInlineImage ? { base64: prev.base64 } : {}),
       ...(keepClipboardPath ? { path: prev.path } : {}),
       ...(preserveCacheShared ? { cacheUrlShared: true } : {}),
+      ...(targetDeviceId && prev.baseAnnotated && sameUnderlying ? { baseAnnotated: true } : {}),
     };
     if (
       prev.annotated &&
@@ -496,7 +497,10 @@ export function mergeIncomingAttachments(
   const hostIndex = new Map(anchors.map((item, index) => [item.id, index]));
   const retained = existing.filter(item => {
     if (hostFiles.has(item.id) || spills?.get(item.id)?.url) return true;
-    if (targetDeviceId) return item.remoteTargetDeviceId !== targetDeviceId;
+    if (targetDeviceId) {
+      return item.remoteTargetDeviceId !== targetDeviceId ||
+        unconfirmedLocalAttachmentIds?.has(item.id) === true;
+    }
     if (unconfirmedLocalAttachmentIds?.has(item.id)) return true;
     if (order?.adds.get(item.id)?.pendingInline && !item.url && item.base64 && item.category === 'image') return true;
     return !item.url?.startsWith('cindy-media://blobs/') && (!item.path || item.path.startsWith('clipboard://'));
