@@ -12,7 +12,7 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import i18n from '@/i18n';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { setNewMakerDraftOwner, setWorktreePreference, switchVendor } from '@/state/newMakerDraft';
-import type { DeviceShareView } from '../../../../shared/deviceShare';
+import type { DeviceShareList, DeviceShareView } from '../../../../shared/deviceShare';
 import { FeatureSidebarSlotProvider } from '../../feature-context';
 import { NewMakerDraftRoute } from '../NewMakerDraftRoute';
 import { resetProvisionalDraftTaskForTest } from '../provisionalDraftTask';
@@ -36,7 +36,7 @@ const share: DeviceShareView = {
   shareId: 'grant', hostDeviceId: 'remote', deviceName: 'Shared Mac', online: true, platform: 'darwin',
   policy: { directories: ['/shared/repo'], worktree: 'disabled', maxPermissionMode: 'ask' },
 };
-const received = vi.fn<() => Promise<DeviceShareView[]>>();
+const received = vi.fn<() => Promise<DeviceShareList>>();
 const prepare = vi.fn(async ({ clientId }: { clientId: string }) => ({
   workspaceId: 'workspace', workingDir: '/shared/repo', platform: 'darwin', localDir: '/local/device-share-workspaces/' + clientId,
 }));
@@ -47,7 +47,7 @@ const send = () => act(async () => { void composer().onSend('hello', 'gpt-5.5', 
 
 beforeEach(async () => {
   state.composer = null;
-  received.mockReset().mockResolvedValue([share]);
+  received.mockReset().mockResolvedValue({ shares: [share] });
   prepare.mockClear();
   createRow.mockClear();
   const subscribe = () => () => {};
@@ -111,9 +111,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('still sends to the selected shared device after one failed refresh', async () => {
+it.each(['every source', 'only its source'])('still sends to the selected shared device after a refresh could not read %s', async outage => {
   const sendMessage = vi.spyOn(makerChatStore, 'sendMessage').mockResolvedValue(true);
-  received.mockRejectedValueOnce(new Error('offline'));
+  if (outage === 'every source') received.mockRejectedValueOnce(new Error('offline'));
+  else received.mockResolvedValueOnce({ shares: [], unread: ['grant'] });
   await focus();
   expect(received).toHaveBeenCalledTimes(2);
   expect(screen.queryByText(i18n.t('deviceShare.unavailable'))).toBeNull();
@@ -127,7 +128,7 @@ it('still sends to the selected shared device after one failed refresh', async (
 });
 
 it('stops sending to a shared device as soon as a successful refresh no longer lists it', async () => {
-  received.mockResolvedValueOnce([]);
+  received.mockResolvedValueOnce({ shares: [] });
   await focus();
   expect(screen.getByText(i18n.t('deviceShare.unavailable'))).toBeTruthy();
   await send();

@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DeviceShareSnapshot, DeviceShareView } from '../../../shared/deviceShare';
+import type { DeviceShareSnapshot, DeviceShareUnread, DeviceShareView } from '../../../shared/deviceShare';
 
 const changed = new EventTarget();
 export function notifyDeviceSharesChanged() {
   changed.dispatchEvent(new Event('change'));
+}
+
+function withUnread(shares: DeviceShareView[], unread?: DeviceShareUnread, last: DeviceShareView[] = []) {
+  if (!unread) return shares;
+  return [...shares, ...last.filter(({ shareId }) =>
+    (unread === true || unread.includes(shareId)) && !shares.some(share => share.shareId === shareId))];
 }
 
 export function useDeviceShares(generation: number, enabled = true, settings = false) {
@@ -16,10 +22,20 @@ export function useDeviceShares(generation: number, enabled = true, settings = f
     const current = ++request.current;
     try {
       const snapshot = settings ? await api.list() : undefined;
-      const received = snapshot?.received ?? await api.received();
+      const list = snapshot ? { shares: snapshot.received, unread: snapshot.unread?.received } : await api.received();
       if (current !== request.current) return;
+      const keepLast = !outdated.current;
       outdated.current = false;
-      setState({ generation, snapshot, received });
+      setState(state => {
+        const last = keepLast && state?.generation === generation ? state : undefined;
+        const received = withUnread(list.shares, list.unread, last?.received);
+        return {
+          generation, received,
+          ...(snapshot ? { snapshot: { ...snapshot, received,
+            owned: withUnread(snapshot.owned, snapshot.unread?.owned, last?.snapshot?.owned) } } : {}),
+          ...(snapshot?.unread || list.unread ? { failed: true } : {}),
+        };
+      });
     } catch {
       if (current !== request.current) return;
       const keepLast = !outdated.current;

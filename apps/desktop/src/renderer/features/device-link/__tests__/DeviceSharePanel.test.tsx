@@ -154,6 +154,22 @@ describe('device sharing settings', () => {
     expect(screen.getByText('Shared Mac')).toBeTruthy();
   });
 
+  it('keeps received devices and warns when only their directory cannot be read', async () => {
+    const received = [{ shareId: 'two', deviceName: 'Shared Mac', online: true }];
+    const list = vi.fn().mockResolvedValueOnce({ owned: [], received, platform: 'darwin' })
+      .mockResolvedValueOnce({ owned: [], received: [], platform: 'darwin', unread: { received: true } })
+      .mockResolvedValue({ owned: [], received: [], platform: 'darwin' });
+    vi.stubGlobal('electronAPI', { deviceShare: { list } });
+    render(<DeviceSharePanel />);
+    await screen.findByText('Shared Mac');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.getByText('Shared Mac')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.queryByText('Shared Mac')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('does not bring a revoked share back when the following refresh fails', async () => {
     const list = vi.fn().mockResolvedValueOnce({ owned: [{ shareId: 'one', guestSubject: 'Guest' }], received: [], platform: 'darwin' })
       .mockRejectedValue(new Error('private-detail'));

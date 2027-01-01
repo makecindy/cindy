@@ -13,19 +13,27 @@ describe('device share management', () => {
   });
 
   it('keeps owned grants available for revocation while incoming directories are unavailable', async () => {
-    const snapshot = await deviceShareSnapshot(async () => [view], unavailable, () => {});
-    expect(snapshot).toEqual({ platform: process.platform, owned: [view], received: [] });
+    const snapshot = await deviceShareSnapshot(async () => ({ shares: [view] }), unavailable, () => {});
+    expect(snapshot).toEqual({ platform: process.platform, owned: [view], received: [], unread: { received: true } });
   });
 
   it('keeps received devices available when the local directory fails, and reports a complete outage', async () => {
-    expect(await deviceShareSnapshot(unavailable, async () => [view], () => {}))
-      .toEqual({ platform: process.platform, owned: [], received: [view] });
+    expect(await deviceShareSnapshot(unavailable, async () => ({ shares: [view] }), () => {}))
+      .toEqual({ platform: process.platform, owned: [], received: [view], unread: { owned: true } });
     await expect(deviceShareSnapshot(unavailable, unavailable, () => {})).rejects.toThrow('DEVICE_SHARE_UNAVAILABLE');
+  });
+
+  it('names only the shares whose source could not be read and omits the marker for a complete directory', async () => {
+    const empty = async () => ({ shares: [] });
+    expect(await deviceShareSnapshot(empty, async () => ({ shares: [view], unread: ['other'] }), () => {}))
+      .toEqual({ platform: process.platform, owned: [], received: [view], unread: { received: ['other'] } });
+    expect(await deviceShareSnapshot(empty, async () => ({ shares: [view] }), () => {}))
+      .toEqual({ platform: process.platform, owned: [], received: [view] });
   });
 
   it('never delivers a partial directory across an account boundary', async () => {
     const check = vi.fn(() => { throw new Error('owner changed'); });
-    await expect(deviceShareSnapshot(async () => [view], unavailable, check)).rejects.toThrow('owner changed');
+    await expect(deviceShareSnapshot(async () => ({ shares: [view] }), unavailable, check)).rejects.toThrow('owner changed');
   });
 
   it('invalidates old operations when control is disabled and enabled between checks', () => {

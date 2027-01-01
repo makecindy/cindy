@@ -74,7 +74,7 @@ function fixture(fresh = false) {
 
 it('discovers an account membership with an empty vault and reuses its verified connection on prepare', async () => {
   const { guest, state, check } = fixture(true);
-  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal((await guest.received(check)).shares[0].online, true);
   assert.equal(state.routes[0].networkId, 'account:provider');
   assert.equal(state.saved.length, 1);
   assert.equal(state.saved[0][1], 'member');
@@ -127,7 +127,7 @@ it('discards an invalid link without replaying a command and checks membership b
 it('reuses the scoped connection and drops it when membership disappears', async () => {
   const { guest, check, state } = fixture();
   const peerId = deviceShareHostPeer('share', 'host');
-  assert.deepEqual(await guest.received(check), [{ ...row, peerId, online: true, policy, platform: 'linux' }]);
+  assert.deepEqual(await guest.received(check), { shares: [{ ...row, peerId, online: true, policy, platform: 'linux' }] });
   for (const op of ['prepare', 'execute', 'result', 'cancel']) {
     await guest.invoke('share', { op });
     assert.deepEqual(state.sent.at(-1)?.slice(0, 3), [peerId, { channel: DEVICE_SHARE_CHANNEL, args: [{ op }] }, op === 'execute' ? 16 * 60_000 : 120_000]);
@@ -138,21 +138,21 @@ it('reuses the scoped connection and drops it when membership disappears', async
   state.reply = { shares: [] };
   await assert.rejects(guest.invoke('share', { op: 'execute' }), /DEVICE_SHARE_UNAVAILABLE/);
   assert.equal(state.stops, 1);
-  assert.deepEqual(await guest.received(check), []);
+  assert.deepEqual(await guest.received(check), { shares: [] });
   assert.deepEqual(state.retired, [['device-share', 'share']]);
   assert.equal(state.sent.length, 5);
 });
 
 it('reconnects a stale directory link before describing the device and keeps healthy sockets', async () => {
   const { guest, check, state } = fixture();
-  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal((await guest.received(check)).shares[0].online, true);
   state.epoch++;
-  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal((await guest.received(check)).shares[0].online, true);
   state.generation++;
-  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal((await guest.received(check)).shares[0].online, true);
   state.failNext = true;
-  assert.equal((await guest.received(check))[0].online, false);
-  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal((await guest.received(check)).shares[0].online, false);
+  assert.equal((await guest.received(check)).shares[0].online, true);
   assert.equal(state.sockets, 3);
   assert.equal(state.stops, 2);
   assert.equal(state.sent.length, 5);
@@ -163,7 +163,9 @@ it('keeps healthy origins visible and does not retire memberships on a failed di
   const { guest, check, state } = fixture();
   state.routes.push({ ...route, networkId: 'unavailable', resourceId: 'other' });
   state.routes.push({ ...route, networkId: 'unavailable', resourceId: 'another' });
-  assert.deepEqual((await guest.received(check)).map(view => view.shareId), ['share']);
+  const partial = await guest.received(check);
+  assert.deepEqual(partial.shares.map(view => view.shareId), ['share']);
+  assert.deepEqual(partial.unread?.sort(), ['another', 'other']);
   assert.equal(state.calls.length, 2);
   assert.deepEqual(state.retired, []);
   state.routes.shift();
