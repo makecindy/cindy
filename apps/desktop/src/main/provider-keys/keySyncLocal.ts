@@ -71,7 +71,7 @@ export function keySyncDigest(payload: KeySyncPayload, secret: string): string {
 }
 
 function withConnection(mine: CustomProviderConfig, theirs: CustomProviderConfig): CustomProviderConfig {
-  const runtimes: Record<string, unknown> = {};
+  const runtimes: Record<string, unknown> = { ...mine.runtimes };
   for (const [agent, runtime] of Object.entries(theirs.runtimes)) {
     if (!runtime) continue;
     const local = mine.runtimes[agent as keyof typeof mine.runtimes];

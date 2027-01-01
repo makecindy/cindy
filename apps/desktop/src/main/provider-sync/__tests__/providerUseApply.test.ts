@@ -325,6 +325,17 @@ describe('what this computer offers to another one', () => {
     expect(laptop.decision('anthropic', STUDIO)).toBeNull();
   });
 
+  it('leaves a plugin engine pinned to another computer out of the table too', async () => {
+    const { laptop } = await pair();
+    const engineId = 'acp-plugin:ghost-1:harness-1';
+    await laptop.changed([builtin('anthropic'), {
+      localId: engineId, kind: 'plugin-engine', name: 'Engine', presence: 'here', use: { mode: 'direct' }, status: 'ready',
+      plugin: { ghostId: 'ghost-1', harnessId: 'harness-1' },
+    }]);
+    expect(laptop.decision(engineId)).toEqual({ mode: 'direct' });
+    expect(laptop.decision(engineId, STUDIO)).toBeNull();
+  });
+
   it('hides its copy from a computer the table says uses it some other way, and from no one else', async () => {
     const { studio, laptop } = await pair();
     expect(studio.listing(LAPTOP)).toBe(false);

@@ -201,7 +201,7 @@ function lookupEntryKeyForProvider(
       if (item.localId === providerId) return live(entryKey);
     }
   }
-  const pluginKey = pluginEngineKeyFromProviderId(providerId);
+  const pluginKey = pinnedElsewhere ? null : pluginEngineKeyFromProviderId(providerId);
   if (pluginKey) {
     const split = pluginKey.indexOf(':');
     if (split > 0) {

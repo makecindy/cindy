@@ -247,6 +247,20 @@ describe('provider keys follow approved computers', () => {
     expect(laptop.key('acme')).toBe('sk-acme-2');
   });
 
+  it('keeps a runtime this computer has when the other one drops it and replaces the key', async () => {
+    studio.put('acme', 'sk-acme-1');
+    (studio.suppliers.get('acme')!.config.runtimes as Record<string, unknown>).codex = { baseUrl: 'https://codex.example.com', models: [{ id: 'local-codex', name: 'Local Codex' }] };
+    await pair();
+    expect(laptop.suppliers.get('acme')!.config.runtimes).toHaveProperty('codex');
+    studio.put('acme', 'sk-acme-2', { baseUrl: 'https://new.example.com' });
+    expect(studio.suppliers.get('acme')!.config.runtimes).not.toHaveProperty('codex');
+    await settle();
+    const runtimes = laptop.suppliers.get('acme')!.config.runtimes as Record<string, unknown>;
+    expect(runtimes['claude-code']).toMatchObject({ baseUrl: 'https://new.example.com' });
+    expect(runtimes.codex).toMatchObject({ models: [{ id: 'local-codex' }] });
+    expect(laptop.key('acme')).toBe('sk-acme-2');
+  });
+
   it('a computer that cannot be asked hands its keys over itself', async () => {
     studio.put('acme', 'sk-acme-1');
     world.remoteOff.add('laptop');
