@@ -977,10 +977,10 @@ describe('session runtime control wiring', () => {
     expect(axisValidation).toBeGreaterThan(-1);
     expect(setModel).not.toContain("if (internalOptions.source !== 'user' && atomicSelection)");
     expect(setModel).toContain(
-      'effortExplicit:\n            (internalOptions.source === \'user\' && internalOptions.configStaged !== true) ||\n            internalOptions.effortExplicit === true',
+      "effortExplicit: internalOptions.effortExplicit\n            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true)",
     );
     expect(setModel).toContain(
-      'fastExplicit:\n            (internalOptions.source === \'user\' && internalOptions.configStaged !== true) ||\n            internalOptions.fastExplicit === true',
+      "fastExplicit: internalOptions.fastExplicit\n            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true)",
     );
     expect(setModel).toContain("allowFixedEffortPlaceholder: internalOptions.source === 'user'");
     expect(axisValidation).toBeLessThan(setModel.indexOf('applyRuntimeSetModelChange({'));
@@ -1301,7 +1301,7 @@ describe('session runtime control wiring', () => {
     );
   });
 
-  it('allows only user picker staging on archived tasks inside the shared route lock', () => {
+  it('allows only user picks and explicit tool picks to stage on archived tasks inside the shared route lock', () => {
     const setModel = setModelSource();
     const terminalGuard = setModel.indexOf("runtimeStatus.status !== 'active'");
     expect(terminalGuard).toBeGreaterThan(setModel.indexOf('const applyLocked = async () => {'));
@@ -1312,7 +1312,7 @@ describe('session runtime control wiring', () => {
     );
     const archiveAdmission = setModel.slice(setModel.indexOf('const canStageArchivedSelection'), terminalGuard);
     expect(archiveAdmission).toContain("runtimeStatus.status === 'archived'");
-    expect(archiveAdmission).toContain("internalOptions.source === 'user'");
+    expect(archiveAdmission).toContain("(internalOptions.source === 'user' || explicitAgentSelection)");
     expect(archiveAdmission).toContain('!internalOptions.applyingUserSelectionOnSend');
     expect(setModel).toContain("runtimeStatus.status !== 'active' && !canStageArchivedSelection");
     expect(setModel).toContain("(!runtimeStatus.remoteHostId || canStageArchivedSelection)");
