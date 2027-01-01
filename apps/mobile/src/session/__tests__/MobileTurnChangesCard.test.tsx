@@ -68,6 +68,11 @@ it('stays one line until opened, then lists every file in two steps and closes f
   expect(names()).toBe(8);
 });
 
+it('reads the incomplete-record note in the button label for screen readers', () => {
+  render(<MobileTurnChangesCard summary={{ ...summary(3), partial: true }} />);
+  expect(screen.getByTestId('message.turnChanges.toggle').getAttribute('aria-label')).toBe('title 3 · +504 −136 · partial');
+});
+
 it('names a single changed file in the title instead of hiding it behind a tap', () => {
   render(<MobileTurnChangesCard summary={summary(1)} />);
   expect(screen.getByText('single file-0.ts')).toBeTruthy();

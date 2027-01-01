@@ -217,7 +217,7 @@ describe('messageRenderModel', () => {
     expect(result[answer + 2]?.key).toBe('message-u2');
     expect(parseMobileTurnChanges({
       ...wire, fileCount: 4,
-      files: ['README.md', 'music/README.md', '/private/repo/README.md', 'music/score.ts'].map((path) => ({ path })),
+      files: ['README.md', 'music/README.md', 'src/../../outside/README.md', 'music/score.ts'].map((path) => ({ path })),
     }, 's1')!.files.map(({ name, folder }) => [name, folder])).toEqual([
       ['README.md', undefined], ['README.md', 'music'], ['README.md', undefined], ['score.ts', undefined],
     ]);

@@ -71,7 +71,7 @@ export function MobileTurnChangesCard({ summary }: { summary: MobileTurnChanges 
     style={[styles.card, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}>
     {foldable
       ? <MessageContentOpenButton testID="message.turnChanges.toggle" style={styles.header} onPress={toggle} expanded={expanded}
-          accessibilityLabel={[title, stats].filter(Boolean).join(' · ')}>{heading}</MessageContentOpenButton>
+          accessibilityLabel={[title, stats, summary.partial && t('message.renderer.turnChanges.partial')].filter(Boolean).join(' · ')}>{heading}</MessageContentOpenButton>
       : <View style={styles.header}>{heading}</View>}
     {foldable && expanded && <DisclosureReveal key={summary.id} fresh={toggled}
       style={[styles.list, { borderColor: colors.border }]}>

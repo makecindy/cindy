@@ -46,7 +46,7 @@ export function parseMobileTurnChanges(value: unknown, sessionId: string): Mobil
     const segments = file.path.split(/[\\/]/).filter((part) => part !== '.');
     const name = segments.pop();
     if (!name || name === '..') return [];
-    const insideTask = segments.length > 0 && segments[0] !== '' && segments[0] !== '..' && !segments[0]!.includes(':');
+    const insideTask = segments.length > 0 && segments[0] !== '' && !segments[0]!.includes(':') && !segments.includes('..');
     return [{
       name,
       folder: insideTask ? segments.join('/') : undefined,
