@@ -640,6 +640,18 @@ describe('provider keys follow approved computers', () => {
     studio.files.get = load;
   });
 
+  it('never updates a local supplier whose headers cannot be read', async () => {
+    const mine = supplier('acme', { headersState: 'unknown' });
+    const update = vi.fn(async () => true);
+    const local = createKeySyncLocal({
+      configs: async () => [mine], eligible: () => true, hydrate: (config) => config, keys: () => ({}),
+      create: async () => true, update,
+    });
+    const item = { entryKey: entry('acme'), at: 1, by: 'studio', config: supplier('acme'), keys: { 'claude-code': 'sk-1' } };
+    expect(await local.apply(item, () => {})).toBe(false);
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('needs secure storage and says so', async () => {
     studio.state.secure = false;
     await expect(studio.keys.act({ type: 'set-enabled', enabled: true })).rejects.toThrow('KEY_SYNC_NO_SECURE_STORAGE');

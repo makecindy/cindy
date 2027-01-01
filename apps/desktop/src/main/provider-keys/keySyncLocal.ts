@@ -110,7 +110,10 @@ export function createKeySyncLocal(sources: KeySyncLocalSources): KeySyncLocal {
       const mine = configs.find((config) => config.id === item.config.id);
       assertCurrent();
       if (!mine) return sources.create(item.config, item.keys);
-      return usable(mine) && sources.update(withConnection(sources.hydrate(mine), item.config), item.keys);
+      if (!usable(mine)) return false;
+      const current = sources.hydrate(mine);
+      if (Object.values(current.runtimes).some((runtime) => runtime?.headersState === 'unknown')) return false;
+      return sources.update(withConnection(current, item.config), item.keys);
     },
   };
 }
