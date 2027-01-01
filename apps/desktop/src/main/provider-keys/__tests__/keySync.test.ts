@@ -83,6 +83,7 @@ function createComputer(world: World, device: string) {
   const files = new Map<string, unknown>();
   const logs: string[] = [];
   const writes: string[] = [];
+  const notified = { count: 0 };
   const state = { account: 'dash' as string | null, secure: true, refuse: false, running: true };
   let ids = 0;
   const create = () => createKeySync({
@@ -122,11 +123,11 @@ function createComputer(world: World, device: string) {
     wanted: (entryKey) => cells.get(entryKey) ?? 'yes',
     newId: () => `${String((ids += 1)).padStart(8, '0')}-0000-4000-8000-${Buffer.from(device).toString('hex').padStart(12, '0').slice(0, 12)}`,
     now: () => Date.now(),
-    onChanged: () => {},
+    onChanged: () => { notified.count += 1; },
     log: { info: (message, meta) => { logs.push(JSON.stringify([message, meta])); }, warn: (message, meta) => { logs.push(JSON.stringify([message, meta])); } },
   });
   const api = {
-    keys: create(), suppliers, cells, files, logs, state, writes,
+    keys: create(), suppliers, cells, files, logs, state, writes, notified,
     key: (id: string) => suppliers.get(id)?.keys['claude-code'],
     state1: (id: string) => api.keys.view().entries[entry(id)],
     put(id: string, key: string, extra: Record<string, unknown> = {}) {
@@ -640,6 +641,27 @@ describe('provider keys follow approved computers', () => {
     await settle();
     await expect(studio.keys.act({ type: 'set-enabled', enabled: true })).rejects.toThrow('KEY_SYNC_UNAVAILABLE');
     studio.files.get = load;
+  });
+
+  it('looks again by itself once a supplier whose headers could not be read is readable', async () => {
+    laptop.put('acme', '', { headersState: 'unknown' });
+    studio.put('acme', 'sk-1');
+    await pair();
+    await settle(120_000);
+    expect(laptop.key('acme')).toBeUndefined();
+    laptop.suppliers.set('acme', { config: supplier('acme'), keys: {} });
+    await settle(120_000);
+    expect(laptop.key('acme')).toBe('sk-1');
+  });
+
+  it('does not announce a change when a round changes nothing visible', async () => {
+    studio.put('acme', 'sk-1');
+    await pair();
+    await settle(120_000);
+    const before = studio.notified.count;
+    for (let index = 0; index < 5; index += 1) await studio.keys.sync();
+    await settle(120_000);
+    expect(studio.notified.count).toBe(before);
   });
 
   it('never updates a local supplier whose headers cannot be read', async () => {

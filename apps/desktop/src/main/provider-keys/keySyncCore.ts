@@ -138,6 +138,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
   let vault: KeySyncVault | null = null;
   let vaultRead = false;
   let vaultUnread = false;
+  let notified: string | null = null;
   let behind = true;
   let waiting = new Set<string>();
   let requested = new Set<string>();
@@ -157,6 +158,26 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
   function clearTimer(): void {
     if (timer) clearTimeout(timer);
     timer = null;
+  }
+
+  function viewValue(): ProviderKeySyncView {
+    return {
+      known: doc !== null,
+      enabled: doc?.on === true,
+      secure: ports.vault.available(),
+      approved: approvedHere(),
+      members: [...(doc?.members ?? [])].filter(([, member]) => member.on).map(([deviceId]) => deviceId),
+      entries: entryStates(),
+      ...(join ? { join: join.view } : {}),
+      ...(approval?.code ? { asking: { id: approval.id, deviceId: approval.peer, code: approval.code } } : {}),
+    };
+  }
+
+  function notify(force = false): void {
+    const signature = JSON.stringify(viewValue());
+    if (!force && signature === notified) return;
+    notified = signature;
+    ports.onChanged();
   }
 
   function adopt(): boolean {
@@ -183,7 +204,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     approval = null;
     clearTimer();
     if (account !== null) schedule(0);
-    ports.onChanged();
+    notify(true);
     return account !== null;
   }
 
@@ -228,7 +249,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
         });
         if (!current(at)) return;
         if (outcome !== 'done') behind = true;
-        ports.onChanged();
+        notify();
         if (outcome === 'failed' || (outcome === 'later' && !again)) break;
       }
       if (outcome === 'done' && !again) {
@@ -267,7 +288,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     });
     assertCurrent(at);
     if (latest) doc = latest;
-    ports.onChanged();
+    notify();
   }
 
   async function readVault(at: number): Promise<KeySyncVault | null> {
@@ -460,7 +481,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     const pending = new Set([...want, ...compare]);
     waiting = new Set(pending);
     refused = false;
-    ports.onChanged();
+    notify();
     const receive = async (items: Iterable<KeySyncItem>) => {
       for (const item of items) {
         const theirs = listed.entries.get(item.entryKey);
@@ -533,7 +554,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     waiting = pending;
     const owed = !ports.canBeAsked() && await offerAll(at, self);
     if (raced) return 'again';
-    return pending.size > 0 || unsure || strangers() || owed ? 'later' : 'done';
+    return pending.size > 0 || unsure || strangers() || owed || local.unreadable.size > 0 ? 'later' : 'done';
   }
 
   async function prepared(assertAllowed?: () => void): Promise<number> {
@@ -548,7 +569,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
 
   function refresh(): void {
     behind = true;
-    ports.onChanged();
+    notify();
     schedule(0);
   }
 
@@ -589,7 +610,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
   function failJoin(mine: Join, reason: ProviderKeySyncJoinFailure): void {
     if (join !== mine) return;
     join = { view: { phase: 'failed', reason } };
-    ports.onChanged();
+    notify();
   }
 
   async function startJoin(assertAllowed?: () => void): Promise<void> {
@@ -602,7 +623,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       .sort(([, a], [, b]) => a.at - b.at).map(([deviceId]) => deviceId);
     const mine: Join = { view: { phase: 'asking' } };
     join = mine;
-    ports.onChanged();
+    notify();
     if (sources.length === 0) return failJoin(mine, 'no-computer');
     void askToJoin(at, self, sources, mine).catch((error: unknown) => {
       if (at !== epoch) return;
@@ -637,7 +658,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       mine.source = { deviceId: source, publicKey: hello.publicKey };
       mine.vault = identity;
       mine.view = { phase: 'code', code, sourceDeviceId: source, confirmed: false, allowed: false };
-      ports.onChanged();
+      notify();
       const raw = await ports.invoke(source, { v: 1, action: 'reveal', id: hello.id, nonce });
       assertCurrent(at);
       if (join !== mine) return;
@@ -648,7 +669,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       const pinned = mine.peers.get(source);
       if (!pinned || pinned.publicKey !== hello.publicKey) throw new KeySyncError('KEY_SYNC_INVALID');
       if (mine.view.phase === 'code') mine.view = { ...mine.view, allowed: true };
-      ports.onChanged();
+      notify();
       await finishJoin(at, mine);
       return;
     }
@@ -676,12 +697,12 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     const at = epoch;
     if (mine.view.phase !== 'code') {
       join = null;
-      ports.onChanged();
+      notify();
       return;
     }
     if (same) {
       mine.view = { ...mine.view, confirmed: true };
-      ports.onChanged();
+      notify();
       return finishJoin(at, mine);
     }
     failJoin(mine, 'mismatch');
@@ -720,7 +741,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     if (!approval || approval.expiresAt > ports.now()) return;
     approval.settle?.(false);
     approval = null;
-    ports.onChanged();
+    notify();
   }
 
   async function serveHello(at: number, peer: string, request: Extract<KeySyncRequest, { action: 'hello' }>): Promise<unknown> {
@@ -753,10 +774,10 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
         mine.settle = () => undefined;
         resolve(allow);
       };
-      ports.onChanged();
+      notify();
     });
     if (approval === mine) approval = null;
-    ports.onChanged();
+    notify();
     assertCurrent(at);
     if (!allowed) throw new KeySyncError('KEY_SYNC_DECLINED');
     await readDoc(at);
@@ -944,16 +965,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     view() {
       adopt();
       expireApproval();
-      return {
-        known: doc !== null,
-        enabled: doc?.on === true,
-        secure: ports.vault.available(),
-        approved: approvedHere(),
-        members: [...(doc?.members ?? [])].filter(([, member]) => member.on).map(([deviceId]) => deviceId),
-        entries: entryStates(),
-        ...(join ? { join: join.view } : {}),
-        ...(approval?.code ? { asking: { id: approval.id, deviceId: approval.peer, code: approval.code } } : {}),
-      };
+      return viewValue();
     },
     canReceive(entryKey, deviceId) {
       if (!adopt() || !doc?.on || !memberOn(deviceId) || doc.excluded.has(entryKey) || !doc.entries.has(entryKey)) return false;
