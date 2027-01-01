@@ -15529,6 +15529,7 @@
       "syncing": "Checking sign-in status…",
       "syncFailed": "Some account statuses could not be updated",
       "switchFailed": "Could not switch accounts. Sign in to that account again",
+      "sharedExecution": "Other users are running commands on this shared computer. Continuing will interrupt those commands.",
       "runningTaskTitle": "Stop running sessions and switch accounts?",
       "runningTaskDescription": "Sessions are currently running. Switching accounts will stop them first, and unfinished work will not continue.",
       "runningTaskConfirm": "Stop Sessions and Switch",
@@ -26928,6 +26929,7 @@
     },
     "confirm": {
       "logoutTitle": "Sign out",
+      "logoutLocalInterruption": "Signing out will interrupt running sessions on this device.",
       "logoutDescription": "Sign out of the current account?",
       "logoutScheduleDescription_one": "{{count}} schedule will pause and resume when you sign in again.",
       "logoutScheduleDescription_other": "{{count}} schedules will pause and resume when you sign in again.",

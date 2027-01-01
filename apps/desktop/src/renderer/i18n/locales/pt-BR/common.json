@@ -15686,6 +15686,7 @@
       "syncing": "Verificando status do login…",
       "syncFailed": "Não foi possível atualizar o status de algumas contas",
       "switchFailed": "Não foi possível trocar de conta. Entre nessa conta novamente",
+      "sharedExecution": "Este computador está executando tarefas para outras pessoas pelo compartilhamento de dispositivos. Se continuar, essas tarefas serão interrompidas.",
       "runningTaskTitle": "Parar as tarefas em execução e trocar de conta?",
       "runningTaskDescription": "Há tarefas em execução. A troca de conta vai interrompê-las primeiro, e o trabalho não concluído não continuará.",
       "runningTaskConfirm": "Parar tarefas e trocar",
@@ -27260,6 +27261,7 @@
     },
     "confirm": {
       "logoutTitle": "Sair",
+      "logoutLocalInterruption": "Ao sair, as tarefas em andamento neste dispositivo serão interrompidas.",
       "logoutDescription": "Sair da conta atual?",
       "logoutScheduleDescription_one": "{{count}} tarefa agendada será pausada e continuará quando você entrar de novo.",
       "logoutScheduleDescription_other": "{{count}} tarefas agendadas serão pausadas e continuarão quando você entrar de novo.",

@@ -15429,6 +15429,7 @@
       "syncing": "方察登門之態…",
       "syncFailed": "部分名籍之態暫不能更",
       "switchFailed": "易換未成，請重登此名籍",
+      "sharedExecution": "此機正為他人代行差事，若繼續，所行將止。",
       "runningTaskTitle": "斷差事而易名籍？",
       "runningTaskDescription": "今有差事方行。易名籍將先斷此等差事，未竟之執行不復繼續。",
       "runningTaskConfirm": "斷差事並易之",
@@ -26748,6 +26749,7 @@
     },
     "confirm": {
       "logoutTitle": "辭出",
+      "logoutLocalInterruption": "退出後，本機所行差事將止。",
       "logoutDescription": "確欲辭出今之名籍乎？",
       "logoutScheduleDescription_one": "{{count}} 定時差事將暫止，復登門則續。",
       "logoutScheduleDescription_other": "{{count}} 定時差事將暫止，復登門則續。",

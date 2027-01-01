@@ -15429,6 +15429,7 @@
       "syncing": "ログイン状態を確認中…",
       "syncFailed": "一部のアカウント状態を更新できませんでした",
       "switchFailed": "切り替えに失敗しました。このアカウントに再度ログインしてください",
+      "sharedExecution": "この端末はデバイス共有で他のユーザーのタスクを実行中です。続けると、そのタスクは中断されます。",
       "runningTaskTitle": "実行中のタスクを停止してアカウントを切り替えますか？",
       "runningTaskDescription": "現在実行中のタスクがあります。アカウントを切り替えると先に停止され、未完了の処理は続行されません。",
       "runningTaskConfirm": "停止して切り替え",
@@ -26748,6 +26749,7 @@
     },
     "confirm": {
       "logoutTitle": "ログアウト",
+      "logoutLocalInterruption": "ログアウトすると、この端末で実行中のローカルタスクが中断されます。",
       "logoutDescription": "現在のアカウントからログアウトしますか？",
       "logoutScheduleDescription_one": "スケジュールタスク {{count}} 件が一時停止し、再ログインすると再開します。",
       "logoutScheduleDescription_other": "スケジュールタスク {{count}} 件が一時停止し、再ログインすると再開します。",
