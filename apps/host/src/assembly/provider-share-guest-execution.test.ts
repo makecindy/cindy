@@ -157,6 +157,8 @@ interface HostedRegionLedger {
   allocateReply: Promise<void> | null;
   sends: string[];
   opens: Array<string | null>;
+  onOpen: ((resume: string | null) => void) | null;
+  failNextSend: boolean;
   aborts: number;
   closed: number;
   failAllocate: boolean;
@@ -192,6 +194,10 @@ function createHostedRemotePeer(
         async send(message: UserMessage) {
           const text = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
           ledger.sends.push(`${deviceId}:${text}`);
+          if (ledger.failNextSend) {
+            ledger.failNextSend = false;
+            throw new Error('synthetic connection lost after the message left');
+          }
           running = true;
           if (ledger.holdNextSend) {
             ledger.holdNextSend = false;
@@ -294,7 +300,11 @@ function createHostedRemotePeer(
       }
       const req = payload.args?.[0];
       const open = req as { op?: string; payload?: { json?: { options?: { resumeSessionId?: string } } } };
-      if (open.op === 'open') ledger.opens.push(open.payload?.json?.options?.resumeSessionId ?? null);
+      if (open.op === 'open') {
+        const resume = open.payload?.json?.options?.resumeSessionId ?? null;
+        ledger.opens.push(resume);
+        ledger.onOpen?.(resume);
+      }
       void host.handle(frame.src!, req).then(
         (result: unknown) => {
           try { client.sendInvokeResult(frame.src!, frame.id!, { ok: true, result } satisfies InvokeResultPayload); } catch {}
@@ -436,6 +446,8 @@ function emptyLedger(): HostedRegionLedger {
     allocateReply: null,
     sends: [],
     opens: [],
+    onOpen: null,
+    failNextSend: false,
     aborts: 0,
     closed: 0,
     failAllocate: false,
@@ -1448,6 +1460,7 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
   const quiet = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => quiet };
   const db = () => getCurrentDbClientSnapshot()!.client;
   const codexStarts: number[] = [];
+  const engineHooks: Array<() => boolean> = [];
   const tasks = createHostSharedModelTasks({
     source: {
       session: w.shareSession,
@@ -1460,7 +1473,7 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
     held: () => w.state.held, holdGeneration: () => w.state.holdGeneration,
   }, {
     deviceStarter: async () => { throw new Error('unused'); }, readProviderGroupBinding: () => null,
-    codexPath: () => { codexStarts.push(1); return path.join(w.workDir, 'codex-is-not-launched'); },
+    codexPath: () => { codexStarts.push(1); if (engineHooks[0]?.()) engineHooks.shift(); return path.join(w.workDir, 'codex-is-not-launched'); },
     rgPath: () => path.join(w.workDir, 'rg'), mcpProviders: [], prepareMcpBridge: async () => null, disabledSkillPaths: () => [],
   });
   t.after(() => tasks.dispose());
@@ -1504,7 +1517,13 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
   } as unknown as Parameters<typeof createHostRuntimeSelection>[0]);
   const { resolveSharedHandoffWindow, captureSharedAccess } = hostRuntimeSelectionQueueHooks(() => selection, { isSessionRestarting: () => false });
 
-  const persistMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
+  const storeMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
+  const savedHooks: Array<() => unknown> = [];
+  const persistMessage: typeof storeMessage = async (...args) => {
+    const saved = await storeMessage(...args);
+    if ((args[1] as { clientId?: string }).clientId === 'current') await savedHooks.shift()?.();
+    return saved;
+  };
   const queue = createInputQueue({
     getMaker: () => maker,
     hub: { publish() {} },
@@ -1541,7 +1560,7 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
   };
   const rows = () => db().drizzle.select().from(messages).where(eq(messages.sessionId, SESSION_ID)).all();
   return {
-    ...w, maker, queue, patch, message, rows, catalogReads, catalogHooks, codexStarts,
+    ...w, maker, queue, patch, message, rows, catalogReads, catalogHooks, savedHooks, codexStarts, engineHooks,
     nativeId: () => db().drizzle.select().from(sessions).where(eq(sessions.id, SESSION_ID)).get()!.sdkSessionId,
     markers: () => rows().filter(row => row.role === 'context_rebuild').length,
     handoffs: () => rows().filter(row => row.role === 'context_rebuild').map(row => String((JSON.parse(row.content) as { handoff: string }).handoff)),
@@ -1707,3 +1726,62 @@ for (const [kind, text] of [['a text and picture message', 'again-question'], ['
     assert.doesNotMatch(w.handoffs()[0]!, /again-question|only-picture/);
   });
 }
+
+const regrants: Array<[string, (w: SharedResumeWorld) => void]> = [
+  ['the new conversation has not yet captured access', w => {
+    w.engineHooks.push(() => {
+      if (w.markers() === 0) return false;
+      w.state.accessEpoch++;
+      return true;
+    });
+  }],
+  ['the new conversation is being opened', w => {
+    w.sameLedger.onOpen = resume => {
+      if (resume !== null) return;
+      w.sameLedger.onOpen = null;
+      w.state.accessEpoch++;
+    };
+  }],
+  ['the message is about to be sent', w => { w.savedHooks.push(() => { w.state.accessEpoch++; }); }],
+];
+
+for (const [moment, regrantDuring] of regrants) {
+  test(`a share granted again while ${moment} does not continue the old attempt`, async t => {
+    const w = await sharedResumeWorld(t);
+    await w.seedGoneConversation();
+    regrantDuring(w);
+
+    await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+    await w.failed();
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+
+    assert.deepEqual([w.sameLedger.sends.length, w.markers()], [0, 1]);
+    assert.equal(w.maker.getSession(SESSION_ID), undefined);
+
+    await w.queue.retryLastError(SESSION_ID);
+    await waitFor(() => w.sameLedger.sends.length === 1, 'an explicit retry is delivered');
+    assert.match(w.sameLedger.sends[0]!, /earlier-fact-149 /);
+    assert.equal(occurrences(w.sameLedger.sends[0]!, 'current-question'), 1);
+  });
+}
+
+test('a retried message whose delivery became unknown stays in the handed-over history', async t => {
+  const w = await sharedResumeWorld(t);
+  await w.seedGoneConversation();
+  await w.refuseMarkers();
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await w.failed();
+  await w.allowMarkers();
+
+  w.sameLedger.failNextSend = true;
+  await w.queue.retryLastError(SESSION_ID);
+  await waitFor(() => w.sameLedger.sends.length === 1, 'the retried message leaves');
+  await w.failed();
+  assert.equal(w.rows().filter(row => row.clientId === 'current').length, 1);
+  assert.equal(w.sameLedger.sends.length, 1);
+
+  await w.sameExecPeer.loseRunRecords(path.join(w.workDir, 'records-after-restart'));
+  await w.queue.retryLastError(SESSION_ID);
+  await waitFor(() => w.handoffs().length === 2, 'history is handed over again');
+  assert.match(w.handoffs()[1]!, /current-question/);
+});

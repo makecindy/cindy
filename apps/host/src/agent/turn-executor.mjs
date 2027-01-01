@@ -111,6 +111,9 @@ export function publishAgentEvent(hub, sessionId, event, fields) {
   hub.publish({ ...clientEvent, sessionId, event: clientEvent, ...fields });
 }
 
+const UNSENT_ATTEMPTS_PER_TASK = 64;
+const UNSENT_TASKS = 256;
+
 export function createTurnExecutor(deps) {
   const turns = new Map();
   const pendingExclusiveTurns = new Map();
@@ -1277,36 +1280,59 @@ export function createTurnExecutor(deps) {
   });
   const statDirectory = workingDirectory.statDirectory;
   const undispatchedInputs = new Map();
-  const noteInputDispatch = (sessionId, turn, delivered) => {
-    const ownIds = [turn.clientId, turn.sendOpts.persistUserMessage?.clientId,
-      ...(turn.sendOpts[QUEUED_TURN_BATCH] ?? []).map(row => row?.clientId)].filter(Boolean);
-    const known = undispatchedInputs.get(sessionId) ?? new Map();
-    if (delivered) {
-      for (const id of ownIds) known.delete(id);
+  const noteInputDispatch = (sessionId, turn, outcome) => {
+    if (outcome === 'accepted') {
+      undispatchedInputs.delete(sessionId);
       return;
     }
-    const lineage = new Set(ownIds);
-    for (const id of deps.activeInputClientIds?.(sessionId) ?? []) {
-      for (const earlier of known.get(id) ?? []) lineage.add(earlier);
+    const ownIds = [turn.clientId, turn.sendOpts.persistUserMessage?.clientId,
+      ...(turn.sendOpts[QUEUED_TURN_BATCH] ?? []).map(row => row?.clientId)].filter(Boolean);
+    const record = undispatchedInputs.get(sessionId) ?? { attempts: new Map(), maybeSent: new Set() };
+    const lineage = new Set(outcome === 'unsent' ? ownIds : []);
+    for (const id of [...ownIds, ...deps.activeInputClientIds?.(sessionId) ?? []]) {
+      for (const earlier of record.attempts.get(id) ?? []) lineage.add(earlier);
     }
-    for (const id of ownIds) known.set(id, lineage);
-    undispatchedInputs.set(sessionId, known);
+    for (const id of ownIds) {
+      record.attempts.set(id, lineage);
+      if (outcome === 'unknown') record.maybeSent.add(id);
+    }
+    undispatchedInputs.delete(sessionId);
+    if (record.attempts.size > UNSENT_ATTEMPTS_PER_TASK) return;
+    undispatchedInputs.set(sessionId, record);
+    if (undispatchedInputs.size > UNSENT_TASKS) undispatchedInputs.delete(undispatchedInputs.keys().next().value);
   };
   const withoutUndispatchedInput = (sessionId, page) => {
-    const known = undispatchedInputs.get(sessionId);
-    if (!known) return page;
-    const excluded = new Set((deps.activeInputClientIds?.(sessionId) ?? []).flatMap(id => [...known.get(id) ?? []]));
+    const record = undispatchedInputs.get(sessionId);
+    if (!record) return page;
+    const excluded = new Set((deps.activeInputClientIds?.(sessionId) ?? [])
+      .flatMap(id => [...record.attempts.get(id) ?? []])
+      .filter(id => !record.maybeSent.has(id)));
     return { ...page, messages: page.messages.filter(message =>
       !(message.role === 'user' && message.clientId && excluded.has(message.clientId))) };
   };
+  const releaseStaleRebuiltSession = async ({ grant, session }) => {
+    try {
+      grant.assertCurrent();
+    } catch (error) {
+      await withRehydrateCloseSuppressed(session.id, () => deps.getMaker().closeSessionIfCurrent(session, 'runtime-refresh'));
+      throw error;
+    }
+  };
   const captureSharedGrant = agentDeviceId => {
     try {
-      return { agentDeviceId, assertCurrent: deps.captureSharedAccess(agentDeviceId) };
+      const assertCaptured = deps.captureSharedAccess(agentDeviceId);
+      return { agentDeviceId, assertCurrent: () => {
+        try {
+          assertCaptured();
+        } catch {
+          throwIpcError('PRECONDITION_FAILED', 'Shared access changed while this message was being prepared; send it again');
+        }
+      } };
     } catch (error) {
       return { agentDeviceId, assertCurrent: () => { throw error; } };
     }
   };
-  const sharedResumeRecoveryDeps = (assertStartCurrent, expectedRoute) => {
+  const sharedResumeRecoveryDeps = (assertStartCurrent, expectedRoute, onCommitted) => {
     const owner = deps.getOwner();
     const assertCurrent = () => {
       assertStartCurrent();
@@ -1323,14 +1349,18 @@ export function createTurnExecutor(deps) {
       },
       listMessages: async id => withoutUndispatchedInput(id, await readReplayHistoryPage(id)),
       resolveHandoffWindow: (id, route) => deps.resolveSharedHandoffWindow?.(id, route) ?? null,
-      commit: (id, handoff, meta) => commitContextRebuildWithPorts({
-        now: Date.now,
-        createId: randomUUID,
-        tx: (name, args) => {
-          assertCurrent();
-          return owner.client.tx(name, args);
-        },
-      }, id, handoff, { ...meta, expectedRoute }),
+      commit: async (id, handoff, meta) => {
+        const committed = await commitContextRebuildWithPorts({
+          now: Date.now,
+          createId: randomUUID,
+          tx: (name, args) => {
+            assertCurrent();
+            return owner.client.tx(name, args);
+          },
+        }, id, handoff, { ...meta, expectedRoute });
+        onCommitted();
+        return committed;
+      },
       setPending: (id, handoff, generation) => deps.pendingHandoff.set(id, handoff, generation),
       publish: id => deps.hub.publish({ type: 'session_changed', sessionId: id, patch: { sdkSessionId: null, contextTokens: 0 } }),
     };
@@ -1399,6 +1429,7 @@ export function createTurnExecutor(deps) {
       const turn = previous?.running ? previous : undefined;
       turn?.check();
       assertAccess?.();
+      turn?.rebuiltGrant?.assertCurrent();
       if (nativeHistoryResume) opts.vendorOptions = { ...opts.vendorOptions, _cindyRequireNativeResume: true };
       const preparing = (async () => {
         const stored = await readExecutionSession(opts.id);
@@ -1430,6 +1461,7 @@ export function createTurnExecutor(deps) {
           && isProviderShareAgentDeviceId(startOpts.agentDeviceId)
           && !nativeHistoryResume && !turn?.group && !stored.botId && !stored.orcaRole
           && Boolean(startOpts.resumeSessionId && deps.pendingHandoff && deps.getOwner && deps.captureSharedAccess);
+        let rebuiltGrant;
         const grant = recoversSharedResume ? turn?.sharedGrant ?? captureSharedGrant(startOpts.agentDeviceId) : null;
         const session = await (recoversSharedResume
           ? withSharedSessionResumeRecovery(startOpts, start, sharedResumeRecoveryDeps(() => {
@@ -1444,8 +1476,20 @@ export function createTurnExecutor(deps) {
             agentDeviceId: startOpts.agentDeviceId,
             providerId: startOpts.providerId ?? null,
             model: startOpts.model,
+          }, () => {
+            rebuiltGrant = grant;
+            if (turn) turn.rebuiltGrant = grant;
           }))
-          : start());
+          : start()).catch(error => {
+            (turn?.rebuiltGrant ?? grant)?.assertCurrent();
+            throw error;
+          });
+        const boundGrant = turn?.rebuiltGrant ?? rebuiltGrant;
+        if (boundGrant) {
+          const rebuilt = { grant: boundGrant, session };
+          await releaseStaleRebuiltSession(rebuilt);
+          if (turn) turn.rebuilt = rebuilt;
+        }
         opts.resumeSessionId = startOpts.resumeSessionId;
         opts.vendorOptions = startOpts.vendorOptions;
         if (turn?.groupAccountKey) liveGroupAccount.set(session, turn.groupAccountKey);
@@ -1509,6 +1553,7 @@ export function createTurnExecutor(deps) {
       deps.getTaskRuntimePlugins?.()?.assertTaskPromptCurrent(id);
       const turn = turns.get(id);
       turn.check();
+      turn.rebuiltGrant?.assertCurrent();
       await turn.sendOpts.beforeProviderStart?.();
       const stored = await readExecutionSession(id);
       assertLocalProvider(id, turn.createOpts);
@@ -1528,6 +1573,7 @@ export function createTurnExecutor(deps) {
       assertTaskAcceptsInput(id);
       const turn = turns.get(id);
       turn.check();
+      turn.rebuiltGrant?.assertCurrent();
       assertLocalProvider(id, turn.createOpts);
     },
     onProviderDispatch: id => {
@@ -1741,7 +1787,8 @@ export function createTurnExecutor(deps) {
       return await dispatchSelectedRoute(sessionId, turn, message, sendOpts);
     } catch (error) {
       turn.running = false;
-      if (isConfirmedUndispatched(turn, error)) noteInputDispatch(sessionId, turn, false);
+      noteInputDispatch(sessionId, turn, isConfirmedUndispatched(turn, error) ? 'unsent' : 'unknown');
+      if (turn.rebuilt) await releaseStaleRebuiltSession(turn.rebuilt).catch(() => {});
       await settleUndispatchedMarker(sessionId, turn, error);
       throw error;
     }
@@ -1988,12 +2035,11 @@ export function createTurnExecutor(deps) {
     setSendToSessionLockStage(sessionId, 'host-dispatch-turn');
     const result = await dispatchSelected(sessionId, turn, message, sendOpts);
     try {
-      if (result.accepted) noteInputDispatch(sessionId, turn, true);
-      else if (isConfirmedUndispatched(turn, null, result.reason === 'provider-rejected-before-dispatch')) {
-        noteInputDispatch(sessionId, turn, false);
-      }
+      noteInputDispatch(sessionId, turn, result.accepted ? 'accepted'
+        : isConfirmedUndispatched(turn, null, result.reason === 'provider-rejected-before-dispatch') ? 'unsent' : 'unknown');
       if (!result.accepted) {
         turn.running = false;
+        if (turn.rebuilt) await releaseStaleRebuiltSession(turn.rebuilt).catch(() => {});
         await settleUndispatchedMarker(sessionId, turn, null, result.reason === 'provider-rejected-before-dispatch');
       } else if (deps.isCurrent() && deps.sent) {
         await historyFor(sessionId).enqueueDurableWrite(`draft-commit:${sessionId}`,
