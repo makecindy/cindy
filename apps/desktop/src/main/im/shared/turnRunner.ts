@@ -8,8 +8,12 @@ import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPe
 import {
   evaluateImBotTurn,
   resolveImBotExecutionActor,
+  resolveImBotTurnEffectivePermissionMode,
+  resolveImBotTurnPermissionPolicy,
+  shouldBlockImBotGuestMemoryWithoutTurnPolicy,
   shouldHardDenyChannelDestructive,
 } from '../../policy/executionPolicyBridgeCore.js';
+import { blockSharedGuestMemoryForTurn } from '../../maker-host/sharedGuestMemoryGuard.js';
 import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
@@ -19,11 +23,11 @@ import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { captureChannelAccount } from './openChannelSession';
 import { beginTemporaryImPermission, withImPermissionAttempt } from './temporaryTurnPermission';
 import { imText } from './imText';
-import { imChatIdOfLane } from './chatLanes.js';
-import { imChatMemberSettingsBotId, imCompanionChatSettingsBotId } from './guestGate.js';
+import { imChatIdOfLane, imChatSettingsKeyOfLane } from './chatLanes.js';
+import { imCompanionSettingsKey } from './guestGate.js';
 import { imChatMembersAllowed, readImChatSettings } from './chatSettingsStore.js';
-import { imChatSource } from './chatSources.js';
-import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
+import { withCompanionImDmRouteOverride } from './chatOverrides.js';
+import { IM_CHAT_DM_KEY, isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { taskMoveImNotice } from './taskMoveNotice.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { getSessionRuntimeStartOverride } from '../../maker-ipc/sessionRuntimeControl';
@@ -339,6 +343,7 @@ interface TurnState extends MediaCollection {
   releaseHeadlessSetupTurn: (() => void) | null;
   interactionRouteLease: InteractionRouteLease | null;
   hostTurnLeaseRelease: (() => void) | null;
+  guestMemoryGuardRelease: (() => void) | null;
   groupHistoryAccessRelease: (() => void) | null;
   channelToolScopeRelease: (() => void) | null;
   terminalKind: 'done' | 'aborted' | 'error';
@@ -383,7 +388,7 @@ interface QueuedSend {
   onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
   prePersistedUserMessage?: { sessionId: string; clientId: string };
   guestCapped?: boolean;
-  companionGroup?: { botId: string; companionId: string; chatId: string };
+  chatSettingsTarget?: { botId: string; companionId: string | null; chatId: string };
 }
 
 type DetachDrainOutcome = 'rewire' | 'cancelled';
@@ -653,7 +658,10 @@ export interface ImTurnRunnerDeps {
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
   ) => Promise<boolean | void>;
-  personalGuests?: { queueLimit: number };
+  personalGuests?: {
+    queueLimit: number;
+    isMemberAllowed?: (botContextId: string, chatId: string, companionId: string | null) => boolean;
+  };
 }
 
 const PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set([
@@ -758,7 +766,7 @@ export function createTurnRunner(
         });
         return { sendResult, outcome };
       };
-      return await (item.companionGroup || channel === 'dingtalk'
+      return await (item.chatSettingsTarget || channel === 'dingtalk'
         ? withImPermissionAttempt(session, dispatch)
         : dispatch());
     } finally {
@@ -1236,11 +1244,15 @@ export function createTurnRunner(
         if (target.botOwned?.lane === 'channel') {
           coldWiringVendorOptions.set(target.row.id, adapter.buildVendorOptions(userId, target.scopeKey));
         }
+        const targetRowId = target.row.id;
+        const dmRouteOverride = target.botOwned?.lane === 'canonical' && isImChatSettingsChannel(channel)
+          ? readImChatSettings(channel, imCompanionSettingsKey(botContextId, target.botOwned.botId), IM_CHAT_DM_KEY)?.route ?? null
+          : null;
         try {
-          blocked = await deps.companion.prepareSend(target.row.id);
+          blocked = await withCompanionImDmRouteOverride(dmRouteOverride, () => deps.companion!.prepareSend!(targetRowId));
         } catch (err) {
           if (isImAccountScopeClosedError(err)) throw err;
-          const recovery = await tryColdPreDispatchRecovery(target.row.id, err, {
+          const recovery = await tryColdPreDispatchRecovery(targetRowId, err, {
             hasImages: turnHasImages,
             allowAccountSwitch: true,
             isCurrent,
@@ -1251,10 +1263,10 @@ export function createTurnRunner(
             blocked = null;
           } else if (recovery.kind === 'account-switched') {
             try {
-              blocked = await deps.companion.prepareSend(target.row.id);
+              blocked = await withCompanionImDmRouteOverride(dmRouteOverride, () => deps.companion!.prepareSend!(targetRowId));
             } catch (retryErr) {
               if (isImAccountScopeClosedError(retryErr)) throw retryErr;
-              const botFallbackRecovery = await tryColdPreDispatchRecovery(target.row.id, retryErr, {
+              const botFallbackRecovery = await tryColdPreDispatchRecovery(targetRowId, retryErr, {
                 hasImages: turnHasImages,
                 allowAccountSwitch: false,
                 isCurrent,
@@ -1395,8 +1407,9 @@ export function createTurnRunner(
   ): Promise<ImTurnDispatch> {
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
     const guestCapped = isPersonalGuest(args);
-    const companionChatId = deps.personalGuests && target.botOwned?.lane === 'channel' &&
-      isImChatSettingsChannel(channel) ? imChatIdOfLane(channel, userId) : null;
+    const chatSettingsKey = isImChatSettingsChannel(channel)
+      ? imChatSettingsKeyOfLane(channel, userId)
+      : null;
     const row = target.row;
     const cold = Boolean(preWire.row);
     let activeRow = preWire.row ?? row;
@@ -1630,6 +1643,7 @@ export function createTurnRunner(
       releaseHeadlessSetupTurn: null,
       interactionRouteLease: null,
       hostTurnLeaseRelease: null,
+      guestMemoryGuardRelease: null,
       groupHistoryAccessRelease: null,
       channelToolScopeRelease: null,
       terminalKind: 'done',
@@ -1848,8 +1862,12 @@ export function createTurnRunner(
           ? { requesterIsOwner: false }
           : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
-      ...(companionChatId && target.botOwned ? {
-        companionGroup: { botId: botContextId, companionId: target.botOwned.botId, chatId: companionChatId },
+      ...(chatSettingsKey ? {
+        chatSettingsTarget: {
+          botId: botContextId,
+          companionId: target.botOwned?.botId ?? null,
+          chatId: chatSettingsKey,
+        },
       } : {}),
       ...(args.onEarlyReject ? { onEarlyReject: args.onEarlyReject } : {}),
       ...(args.protectedContent === true ? { protectedContent: true } : {}),
@@ -2111,21 +2129,39 @@ export function createTurnRunner(
     };
   }
 
+  function readLiveChatSettings(item: Pick<QueuedSend, 'chatSettingsTarget'>) {
+    if (!item.chatSettingsTarget || !isImChatSettingsChannel(channel)) return null;
+    const { botId, companionId, chatId } = item.chatSettingsTarget;
+    return readImChatSettings(channel, imCompanionSettingsKey(botId, companionId), chatId);
+  }
+
+  function liveMemberPermission(item: Pick<QueuedSend, 'chatSettingsTarget'>): 'default' | 'all' | undefined {
+    if (!item.chatSettingsTarget || item.chatSettingsTarget.chatId === IM_CHAT_DM_KEY) return undefined;
+    return readLiveChatSettings(item)?.memberPermission === 'all' ? 'all' : 'default';
+  }
+
   function imBotPolicyInput(
-    item: Pick<QueuedSend, 'channelToolScope' | 'guestCapped'>,
+    item: Pick<QueuedSend, 'channelToolScope' | 'guestCapped' | 'chatSettingsTarget'>,
     isOwner: boolean | undefined,
   ): ImBotAdapterInput {
+    const stored = readLiveChatSettings(item);
+    const configuredPermissionMode = stored?.permissionMode ?? undefined;
+    const memberPermission = item.chatSettingsTarget && item.chatSettingsTarget.chatId !== IM_CHAT_DM_KEY
+      ? (stored?.memberPermission === 'all' ? 'all' as const : 'default' as const)
+      : undefined;
     return {
       channel: channel as ImBotAdapterChannel,
       isOwner,
-      chatKind: item.channelToolScope?.chatKind ?? 'group',
-      companion: adapter.isCompanionBot?.() === true,
+      chatKind: item.channelToolScope?.chatKind ?? (item.chatSettingsTarget?.chatId === IM_CHAT_DM_KEY ? 'direct' : 'group'),
+      companion: adapter.isCompanionBot?.() === true || Boolean(item.chatSettingsTarget?.companionId),
       guestCapped: item.guestCapped === true,
+      ...(configuredPermissionMode ? { configuredPermissionMode } : {}),
+      ...(memberPermission ? { memberPermission } : {}),
     };
   }
 
   function resolveImTurnExecutionActor(
-    item: Pick<QueuedSend, 'rowId' | 'requesterIsOwner' | 'channelToolScope' | 'guestCapped' | 'turnPermissionPolicy'>,
+    item: Pick<QueuedSend, 'rowId' | 'requesterIsOwner' | 'channelToolScope' | 'guestCapped' | 'turnPermissionPolicy' | 'chatSettingsTarget'>,
     effectiveTurnPolicy?: TurnPermissionPolicy,
   ): ExecutionActor {
     const isOwner = resolveLiveTurnRequesterIsOwner(item)
@@ -2140,59 +2176,104 @@ export function createTurnRunner(
     });
   }
 
-  function companionGroupPermission(
+  function chatTurnPermissionLimit(
     userId: string,
     item: QueuedSend,
     policy: TurnPermissionPolicy | undefined,
+    session: MakerSession,
   ): Parameters<typeof beginTemporaryImPermission>[3] {
-    if (!item.companionGroup || !isImChatSettingsChannel(channel)) return;
-    const { botId, companionId, chatId } = item.companionGroup;
+    if (!item.chatSettingsTarget || !isImChatSettingsChannel(channel)) return;
+    const { botId, companionId, chatId } = item.chatSettingsTarget;
     const groupChannel = channel;
-    const memberBotId = imChatMemberSettingsBotId(groupChannel, botId);
-    const companionSettingsBotId = imCompanionChatSettingsBotId(groupChannel, botId);
-    const groupMode = () => {
-      const configured = readImChatSettings(groupChannel, companionSettingsBotId, chatId)?.permissionMode;
-      return evaluateImBotTurn({
-        ...imBotPolicyInput(item, resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)),
-        configuredPermissionMode: configured === 'ask' || configured === 'auto' ? configured : undefined,
-      }).permissionModeCap;
+    const settingsBotId = imCompanionSettingsKey(botId, companionId);
+    const isOwner = resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope);
+    const readTarget = () => {
+      const stored = readImChatSettings(groupChannel, settingsBotId, chatId);
+      const configuredPermissionMode = stored?.permissionMode ?? undefined;
+      const memberPermission = chatId !== IM_CHAT_DM_KEY
+        ? (stored?.memberPermission === 'all' ? 'all' as const : 'default' as const)
+        : undefined;
+      const mode = resolveImBotTurnEffectivePermissionMode({
+        ...imBotPolicyInput(item, isOwner),
+        configuredPermissionMode,
+        ...(memberPermission ? { memberPermission } : {}),
+        basePermissionMode: session.stablePermissionModeState?.mode,
+      }) ?? undefined;
+      return { configuredPermissionMode, memberPermission, mode };
     };
-    const mode = groupMode();
+    const snapshot = readTarget();
+    if (!snapshot.configuredPermissionMode && !companionId && !item.guestCapped) return;
     return {
-      mode,
+      mode: snapshot.mode,
+      allowWiden: Boolean(snapshot.configuredPermissionMode),
       enforceTurnPolicy: Boolean(policy),
       isCurrent: () => {
         const current = im.getStatus();
         if (current.kind !== 'connected' || (adapter.getBotContextId?.() ?? current.appId) !== botId ||
-            companionId !== companionBotIdFor(botId, userId) || mode !== groupMode() ||
-            imCompanionChatSettingsBotId(groupChannel, botId) !== companionSettingsBotId) return false;
-        return !item.guestCapped || (imChatSource(groupChannel)?.members?.get(chatId) ??
-          imChatMembersAllowed(groupChannel, memberBotId, chatId));
+            (companionBotIdFor(botId, userId) ?? null) !== companionId) return false;
+        const live = readTarget();
+        if (live.mode !== snapshot.mode || live.memberPermission !== snapshot.memberPermission) return false;
+        if (!item.guestCapped || chatId === IM_CHAT_DM_KEY) return true;
+        return deps.personalGuests?.isMemberAllowed
+          ? deps.personalGuests.isMemberAllowed(botId, chatId, companionId)
+          : imChatMembersAllowed(groupChannel, settingsBotId, chatId);
       },
     };
   }
 
   async function resolveEffectiveTurnPolicy(
     item: QueuedSend,
-  ): Promise<TurnPermissionPolicy | undefined> {
+  ): Promise<{ policy: TurnPermissionPolicy | undefined; blockGuestMemory: boolean }> {
+    if (!item.turnPermissionPolicy) {
+      return { policy: undefined, blockGuestMemory: false };
+    }
+    const baseInput = imBotPolicyInput(item, false);
+    const memberPermission = liveMemberPermission(item);
     const keepsPolicyIn = (taskPermissionMode: string) =>
-      evaluateImBotTurn({ ...imBotPolicyInput(item, false), taskPermissionMode }).attachTurnPolicy;
-    if (!item.turnPermissionPolicy || keepsPolicyIn('bypassPermissions')) {
-      return item.turnPermissionPolicy;
-    }
-    try {
-      const row = await repo.peekSessionById(item.rowId);
-      if (row && !keepsPolicyIn(row.permissionMode)) {
-        log.info(
-          `turn policy skipped by channel (mode=${row.permissionMode}) session=${item.rowId.slice(-8)}`,
-        );
-        return undefined;
+      evaluateImBotTurn({ ...baseInput, taskPermissionMode }).attachTurnPolicy;
+    const needsRowPeek = memberPermission === 'all'
+      || baseInput.configuredPermissionMode !== undefined
+      || !keepsPolicyIn('bypassPermissions');
+    let baseMode: string | undefined;
+    if (needsRowPeek) {
+      try {
+        baseMode = (await repo.peekSessionById(item.rowId))?.permissionMode;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.warn(`resolveEffectiveTurnPolicy peek failed (keep policy): ${msg}`);
+        return { policy: item.turnPermissionPolicy, blockGuestMemory: false };
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.warn(`resolveEffectiveTurnPolicy peek failed (keep policy): ${msg}`);
     }
-    return item.turnPermissionPolicy;
+    const effectiveTaskMode = resolveImBotTurnEffectivePermissionMode({
+      ...baseInput,
+      basePermissionMode: baseMode,
+    }) ?? baseMode;
+    if (memberPermission === 'all') {
+      const policy = resolveImBotTurnPermissionPolicy({
+        ...baseInput,
+        taskPermissionMode: effectiveTaskMode,
+        origin: item.turnPermissionPolicy.origin,
+        onInteractionStateChange: item.onInteractionStateChange ?? item.turnPermissionPolicy.onInteractionStateChange,
+      });
+      const blockGuestMemory = !policy && shouldBlockImBotGuestMemoryWithoutTurnPolicy({
+        ...baseInput,
+        taskPermissionMode: effectiveTaskMode,
+      });
+      return { policy, blockGuestMemory };
+    }
+    if (effectiveTaskMode && !keepsPolicyIn(effectiveTaskMode)) {
+      log.info(
+        `turn policy skipped by channel (mode=${effectiveTaskMode}) session=${item.rowId.slice(-8)}`,
+      );
+      return {
+        policy: undefined,
+        blockGuestMemory: shouldBlockImBotGuestMemoryWithoutTurnPolicy({
+          ...baseInput,
+          taskPermissionMode: effectiveTaskMode,
+        }),
+      };
+    }
+    return { policy: item.turnPermissionPolicy, blockGuestMemory: false };
   }
 
   async function dispatchQueuedSend(
@@ -2306,11 +2387,19 @@ export function createTurnRunner(
         await resolveNotificationTarget(rowId, item.turn.scopeKey);
       }
       if (state.botLane && deps.companion?.prepareSend) {
+        const dmRouteOverride = item.chatSettingsTarget?.companionId
+          && item.chatSettingsTarget.chatId === IM_CHAT_DM_KEY
+          && isImChatSettingsChannel(channel)
+          ? readLiveChatSettings(item)?.route ?? null
+          : null;
         let blocked: string | null;
         if (deps.acquirePendingAgentSwitch) {
           expectedSessionCloses.set(rowId, { expectedSession: state.makerSession });
           try {
-            blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
+            blocked = await withCompanionImDmRouteOverride(
+              dmRouteOverride,
+              () => deps.companion!.prepareSend!(rowId, permissionWait.signal),
+            );
           } finally {
             expectedSessionCloses.delete(rowId);
           }
@@ -2320,7 +2409,10 @@ export function createTurnRunner(
             );
           }
         } else {
-          blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
+          blocked = await withCompanionImDmRouteOverride(
+            dmRouteOverride,
+            () => deps.companion!.prepareSend!(rowId, permissionWait.signal),
+          );
         }
         if (blocked) {
           const text = ui.agent.companionUnavailable?.(blocked) ?? ui.agent.runtimeError(blocked);
@@ -2480,7 +2572,8 @@ export function createTurnRunner(
           )
         : withPlanReconcile;
 
-      const effectiveTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const resolvedTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const effectiveTurnPolicy = resolvedTurnPolicy.policy;
 
 
       if (item.turn.terminalKind === 'aborted') {
@@ -2581,7 +2674,7 @@ export function createTurnRunner(
         ...autoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
-          const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
+          const limit = chatTurnPermissionLimit(userId, item, effectiveTurnPolicy, state.makerSession);
           if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(state.makerSession, cleanup => {
             item.turn.hostTurnLeaseRelease = cleanup;
@@ -2602,6 +2695,9 @@ export function createTurnRunner(
           });
           if (effectiveTurnPolicy) {
             item.turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
+          }
+          if (resolvedTurnPolicy.blockGuestMemory) {
+            item.turn.guestMemoryGuardRelease = blockSharedGuestMemoryForTurn(state.makerSession);
           }
           if (item.groupHistoryAccess) {
             item.turn.groupHistoryAccessRelease = beginGroupHistoryAccess({
@@ -4817,6 +4913,9 @@ export function createTurnRunner(
     const releaseHostLease = turn.hostTurnLeaseRelease;
     turn.hostTurnLeaseRelease = null;
     releaseHostLease?.();
+    const releaseGuestMemoryGuard = turn.guestMemoryGuardRelease;
+    turn.guestMemoryGuardRelease = null;
+    releaseGuestMemoryGuard?.();
   }
 
   function dropInteractionCard(requestId: string, reason: string): boolean {
@@ -5978,7 +6077,8 @@ export function createTurnRunner(
             effectiveHandoff,
           )
         : baseMsg;
-      const effectiveTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const retryResolvedTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const effectiveTurnPolicy = retryResolvedTurnPolicy.policy;
       if (!isStillCurrent()) return;
       turn.overloadRetryPending = false;
       turn.hadInTurnOverloadRetry = false;
@@ -6001,7 +6101,7 @@ export function createTurnRunner(
         ...retryAutoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
-          const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
+          const limit = chatTurnPermissionLimit(userId, item, effectiveTurnPolicy, state.makerSession);
           if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(
             state.makerSession,
@@ -6027,6 +6127,9 @@ export function createTurnRunner(
           });
           if (effectiveTurnPolicy) {
             turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
+          }
+          if (retryResolvedTurnPolicy.blockGuestMemory) {
+            turn.guestMemoryGuardRelease = blockSharedGuestMemoryForTurn(state.makerSession);
           }
           if (item.groupHistoryAccess) {
             turn.groupHistoryAccessRelease = beginGroupHistoryAccess({

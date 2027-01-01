@@ -249,7 +249,8 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
     expect(getDraft('session-b')).toBeUndefined();
   });
 
-  it('drops an in-flight commit failure when switching to another session before it rejects', async () => {
+  it.each([false, true])('drops an in-flight commit failure when switching sessions (push after commit: %s)', async (pushAfterCommit) => {
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
     let rejectCommit!: (err: Error) => void;
     const commit = vi.fn<() => Promise<ReviewCommitResult>>(
       () =>
@@ -260,7 +261,7 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
     stubElectronApi(commit);
 
     const view = renderReview('session-a');
-    await triggerCommit();
+    await triggerCommit(pushAfterCommit);
     await waitFor(() => expect(commit).toHaveBeenCalledOnce());
 
     view.rerender(
@@ -289,6 +290,8 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
     expect(screen.queryByRole('button', { name: 'rightSidebar.review.commit.askAgentFix' })).toBeNull();
     expect(screen.queryByText('rightSidebar.review.commit.failedTitle')).toBeNull();
     expect(getDraft('session-b')).toBeUndefined();
+    expect(toastError).not.toHaveBeenCalled();
+    toastError.mockRestore();
   });
 
   it('clears the commit failure notice and button when switching sessions or accounts', async () => {

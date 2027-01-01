@@ -12,6 +12,7 @@ import {
 
 import type { MentionedResource } from '@/lib/fileTypes';
 import { formatQuoteForSend } from '@/lib/chatQuotes';
+import { expandedIndentWidth, listItemPrefix } from '@/lib/composerListPrefix';
 import { formatMentionRef } from '@/lib/mentionRefFormat';
 import {
   parseProjectDeepLinkHref,
@@ -43,24 +44,8 @@ export interface SerializedComposerContent {
   slashCommandRanges: SlashCommandRange[];
 }
 
-type OrderedMarker = '.' | ')' | '、';
-
 const EMPTY_LIST_ITEM_MARKER_RE =
   /(?:^|\n)[ \t]*(?:[1-9]\d{0,8}[.)][ \t]+|[1-9]\d{0,8}、[ \t]*|[-+*•][ \t]+)$/;
-
-const TAB_SIZE = 4;
-
-function expandedIndentWidth(text: string): number {
-  let column = 0;
-  for (const character of text) {
-    if (character === '\t') {
-      column += TAB_SIZE - (column % TAB_SIZE);
-    } else {
-      column += 1;
-    }
-  }
-  return column;
-}
 
 function literalListContinuationPrefix(text: string): string | null {
   const match =
@@ -68,28 +53,6 @@ function literalListContinuationPrefix(text: string): string | null {
     text.match(/^([ \t]+)[1-9]\d?、[ \t]*/);
   if (!match) return null;
   return ' '.repeat(expandedIndentWidth(match[0]));
-}
-
-function orderedListMarker(node: ProseMirrorNode): OrderedMarker {
-  return node.attrs.marker === ')' || node.attrs.marker === '、' ? node.attrs.marker : '.';
-}
-
-function orderedListSeparator(node: ProseMirrorNode, marker: OrderedMarker): string {
-  if (marker === '、') return '';
-  return typeof node.attrs.separator === 'string' && /^[ \t]+$/.test(node.attrs.separator)
-    ? node.attrs.separator
-    : ' ';
-}
-
-function bulletListMarker(node: ProseMirrorNode): string {
-  const marker = node.attrs.marker;
-  return marker === '+' || marker === '*' || marker === '•' ? marker : '-';
-}
-
-function bulletListSeparator(node: ProseMirrorNode): string {
-  return typeof node.attrs.separator === 'string' && /^[ \t]+$/.test(node.attrs.separator)
-    ? node.attrs.separator
-    : ' ';
 }
 
 function serializeComposerDocument(
@@ -427,21 +390,11 @@ function serializeComposerDocument(
 
   const serializeList = (listNode: ProseMirrorNode, listPosition: number, indent: string) => {
     const isOrdered = listNode.type.name === 'orderedList';
-    const start =
-      typeof listNode.attrs.start === 'number' &&
-      Number.isInteger(listNode.attrs.start) &&
-      listNode.attrs.start > 0
-        ? listNode.attrs.start
-        : 1;
-    const marker = orderedListMarker(listNode);
-    const separator = orderedListSeparator(listNode, marker);
 
     listNode.forEach((item, itemOffset, itemIndex) => {
       if (item.type.name !== 'listItem') return;
       const itemPosition = listPosition + 1 + itemOffset;
-      const itemMarker = isOrdered
-        ? `${start + itemIndex}${marker}${separator}`
-        : `${bulletListMarker(listNode)}${bulletListSeparator(listNode)}`;
+      const itemMarker = listItemPrefix(listNode, isOrdered, itemIndex);
       const itemIndent = ' '.repeat(expandedIndentWidth(`${indent}${itemMarker}`));
       let firstParagraph = true;
 

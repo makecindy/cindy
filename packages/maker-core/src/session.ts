@@ -2051,6 +2051,16 @@ export class Session {
     return this.handle.model;
   }
 
+  getProviderId(): string | null | undefined {
+    return this.handle.getProviderId?.();
+  }
+
+  onModelRouteReconciled(
+    listener: (route: { model: string; providerId: string | null }) => void,
+  ): () => void {
+    return this.handle.onModelRouteReconciled?.(listener) ?? (() => {});
+  }
+
   get codexHostKey(): string | undefined {
     return this.handle.codexHostKey;
   }

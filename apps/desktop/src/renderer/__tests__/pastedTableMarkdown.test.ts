@@ -250,6 +250,150 @@ describe('pastedTableToMarkdown', () => {
     );
   });
 
+  it('preserves HTTP and HTTPS link destinations in Markdown cells', () => {
+    const html = [
+      '<table><tr><th>Metric</th><th>Link</th></tr>',
+      '<tr><td>Report</td><td><a href=https://example.com/report>Report</a></td></tr>',
+      '<tr><td>Query</td><td><a href="https://example.com/report?year=2026&amp;sort=asc">Query</a></td></tr>',
+      '<tr><td>Filter</td><td><a href="http://example.com/report)?filter=a|b&amp;page=2">[a|b]</a></td></tr>',
+      '<tr><td>Other</td><td><a href="/report">Relative</a> <a href="mailto:qa@example.com">Email</a></td></tr>',
+      '</table>',
+    ].join('');
+
+    const markdown = pastedTableToMarkdown(html);
+    expect(markdown).toContain('| Report | [Report](https://example.com/report) |');
+    expect(markdown).toContain('| Query | [Query](https://example.com/report?year=2026&sort=asc) |');
+    expect(markdown).toContain('| Other | Relative Email |');
+    expect(parseGfmTable(markdown!)).toMatchObject([
+      {
+        type: 'table',
+        children: [
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+          {
+            children: [
+              expect.anything(),
+              {
+                children: [
+                  {
+                    type: 'link',
+                    url: 'http://example.com/report)?filter=a|b&page=2',
+                    children: [{ type: 'text', value: '[a|b]' }],
+                  },
+                ],
+              },
+            ],
+          },
+          expect.anything(),
+        ],
+      },
+    ]);
+  });
+
+  it('keeps whitespace at the edges of a web link label between adjacent cell text', () => {
+    const html =
+      '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Report</td><td>Go<a href="https://example.com/report"> here </a>now</td></tr>' +
+      '<tr><td>Details</td><td>See<a href="https://example.com/report"><br>details<br></a>below</td></tr></table>';
+
+    const markdown = pastedTableToMarkdown(html);
+    expect(markdown).toContain('| Report | Go [here](https://example.com/report) now |');
+    expect(markdown).toContain('| Details | See [details](https://example.com/report) below |');
+  });
+
+  it('keeps backslashes before a pipe in the rendered web link label and destination', () => {
+    const html =
+      '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Report</td><td><a href="https://example.com/report?filter=x\\|y">x\\|y\\\\|z</a></td></tr></table>';
+
+    expect(parseGfmTable(pastedTableToMarkdown(html)!)).toMatchObject([
+      {
+        type: 'table',
+        children: [
+          expect.anything(),
+          {
+            children: [
+              expect.anything(),
+              {
+                children: [
+                  {
+                    type: 'link',
+                    url: 'https://example.com/report?filter=x\\|y',
+                    children: [{ type: 'text', value: 'x\\|y\\\\|z' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps literal exclamation marks before a web link from becoming image syntax', () => {
+    const html =
+      '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Plain</td><td>!<a href="https://example.com/report">Read</a></td></tr>' +
+      '<tr><td>Escaped</td><td><span>\\</span>!<a href="https://example.com/report">Read</a></td></tr>' +
+      '<tr><td>Separated</td><td>!<a href="https://example.com/report"> Read</a></td></tr></table>';
+    const link = {
+      type: 'link',
+      url: 'https://example.com/report',
+      children: [{ type: 'text', value: 'Read' }],
+    };
+
+    expect(parseGfmTable(pastedTableToMarkdown(html)!)).toMatchObject([
+      {
+        type: 'table',
+        children: [
+          expect.anything(),
+          { children: [expect.anything(), { children: [{ type: 'text', value: '!' }, link] }] },
+          { children: [expect.anything(), { children: [{ type: 'text', value: '!' }, link] }] },
+          { children: [expect.anything(), { children: [{ type: 'text', value: '! ' }, link] }] },
+        ],
+      },
+    ]);
+  });
+
+  it('preserves literal backslashes immediately before a web link across inline nodes', () => {
+    const href = 'https://example.com/report';
+    const html =
+      '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Single</td><td>path\\<a href="' + href + '">Read</a></td></tr>' +
+      '<tr><td>Split</td><td>path\\<span>\\</span><span>\\</span><a href="' + href + '">Read</a></td></tr>' +
+      '<tr><td>Double</td><td>path\\\\<a href="' + href + '">Read</a></td></tr></table>';
+    const link = { type: 'link', url: href, children: [{ type: 'text', value: 'Read' }] };
+
+    expect(parseGfmTable(pastedTableToMarkdown(html)!)).toMatchObject([
+      {
+        type: 'table',
+        children: [
+          expect.anything(),
+          { children: [expect.anything(), { children: [{ type: 'text', value: 'path\\' }, link] }] },
+          { children: [expect.anything(), { children: [{ type: 'text', value: 'path\\\\\\' }, link] }] },
+          { children: [expect.anything(), { children: [{ type: 'text', value: 'path\\\\' }, link] }] },
+        ],
+      },
+    ]);
+  });
+
+  it('round-trips a web link with a long backslash run in the query', () => {
+    const href = 'https://example.com/report?filter=' + '\\'.repeat(20_000) + 'end';
+    const html = '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Report</td><td><a href="' + href + '">Read</a></td></tr></table>';
+
+    expect(parseGfmTable(pastedTableToMarkdown(html)!)).toMatchObject([
+      {
+        type: 'table',
+        children: [
+          expect.anything(),
+          { children: [expect.anything(), { children: [{ type: 'link', url: href }] }] },
+        ],
+      },
+    ]);
+  });
+
   it('preserves deep links, project paths, and chat KaTeX cell content cleanly', () => {
     const sessionHref = 'xdt-maker://session/ee59672a-5591-48a7-a44d-aa97e3808c64';
     const projectHref = 'xdt-maker://project/%2FUsers%2Fdemo%2Frepo';

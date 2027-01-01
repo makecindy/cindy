@@ -215,3 +215,51 @@ test('a coverage run that dies of memory, or an analyzer killed outright, turns 
     assert.doesNotMatch(result.stdout, /检查通过/);
   }
 });
+
+function pullRequestCheckout(r, head) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hdg-ci-'));
+  created.push(cwd);
+  const git = (...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('fetch', '-q', '--no-tags', '--depth=2', pathToFileURL(r.dir).href, `+${head}:refs/remotes/pull/7/merge`);
+  git('checkout', '-q', '--detach', 'refs/remotes/pull/7/merge');
+  return cwd;
+}
+
+test('in a CI-style checkout with two commits and no origin/main, the real analyzer finishes with the comparison base the gate passes', async () => {
+  const scripts = path.resolve(import.meta.dirname, '..');
+  const realChecker = path.join(scripts, 'check-host-migration-direction.mjs');
+  const shards = pathToFileURL(path.join(scripts, 'host-channel-shards.mjs')).href;
+  const r = repo();
+  const base = r.change({
+    [CONFIG_REL_PATH]: JSON.stringify({ allowanceLines: 20, exemptions: [], gate: { approvers: POLICY.approvers, newPullRequestsFrom: '2020-01-01T00:00:00Z' } }),
+    'scripts/check-host-migration-direction.mjs': [
+      "import { spawnSync } from 'node:child_process';",
+      `const run = spawnSync(process.execPath, [${JSON.stringify(realChecker)}, ...process.argv.slice(2)], { stdio: 'inherit' });`,
+      'process.exit(run.status ?? 2);',
+      '',
+    ].join('\n'),
+    'scripts/host-channel-coverage.mjs': [
+      "import { execFileSync } from 'node:child_process';",
+      "import fs from 'node:fs';",
+      `import { readInventoryAt } from ${JSON.stringify(shards)};`,
+      'const args = process.argv.slice(2);',
+      "const flag = args.indexOf('--base');",
+      "const base = (flag >= 0 ? args[flag + 1] : undefined) ?? process.env.HOST_CHANNEL_BASE ?? execFileSync('git', ['merge-base', 'origin/main', 'HEAD'], { encoding: 'utf8' }).trim();",
+      'readInventoryAt(process.cwd(), base);',
+      "fs.writeFileSync(args[args.indexOf('--json') + 1], JSON.stringify({ rows: [] }));",
+      '',
+    ].join('\n'),
+  });
+  const head = r.change({ 'apps/desktop/src/main/demo/ipc.ts': 'export const demo = 1;\n' });
+  const cwd = pullRequestCheckout(r, head);
+  assert.notEqual(spawnStatus('git', ['-C', cwd, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']), 0);
+  assert.equal(execFileSync('git', ['-C', cwd, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).trim(), 'true');
+  const result = await runGate(cwd, {
+    BASE: base, EVENT_NAME: 'pull_request', PR_NUMBER: '7', PR_AUTHOR: 'alice', PR_CREATED_AT: '2021-01-01T00:00:00Z', PR_HEAD_SHA: head,
+    GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', GITHUB_API_URL: 'http://127.0.0.1:9', HOST_CHANNEL_BASE: undefined,
+  });
+  assert.doesNotMatch(result.stdout, /分析未完成|没有跑完/);
+  assert.match(result.stdout, /✓ Host 迁移方向检查通过/);
+  assert.equal(result.status, 0, result.stdout);
+});

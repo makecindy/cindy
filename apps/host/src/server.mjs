@@ -385,13 +385,16 @@ export function createHostServer(input) {
     if (activeRequests > waitingStops.size) return;
     for (const settle of [...waitingStops]) settle(true);
   };
-  const otherRequestsSettled = () => new Promise(resolve => {
+  const otherRequestsSettled = (waitMs = STOP_WHEN_IDLE_WAIT_MS) => new Promise(resolve => {
     const settle = idle => {
       clearTimeout(timer);
       waitingStops.delete(settle);
       resolve(idle);
     };
-    const timer = setTimeout(() => settle(false), STOP_WHEN_IDLE_WAIT_MS);
+    const bounded = Number.isFinite(waitMs)
+      ? Math.max(0, Math.min(STOP_WHEN_IDLE_WAIT_MS, Math.floor(waitMs)))
+      : STOP_WHEN_IDLE_WAIT_MS;
+    const timer = setTimeout(() => settle(false), bounded);
     waitingStops.add(settle);
     settleWaitingStops();
   });
@@ -519,7 +522,8 @@ export function createHostServer(input) {
         if (!deps.localMode) { send(response, 501, { error: 'UNSUPPORTED_CAPABILITY' }); return; }
         const ingressLogout = logoutGeneration;
         const assertLive = () => {
-          if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
+          if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed
+            || (deps.isStartupSettled?.() !== true && deps.isStartupRetrying?.() !== true))
             throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
         };
         const action = url.pathname === '/api/auth/enter-local' ? 'enter-local' : 'exit-local';
@@ -802,11 +806,18 @@ export function createHostServer(input) {
         }
         const intent = readControlStopIntent(body);
         if (!intent.ok) { send(response, 400, { error: intent.error }); return; }
-        if (body.whenIdle === true && !await otherRequestsSettled()) {
-          send(response, 409, { error: 'host_requests_active' }); return;
-        }
         if (body.unlessBusy === true && await tasksRunning()) {
           send(response, 409, { error: 'host_tasks_running' }); return;
+        }
+        if (body.whenIdle === true) {
+          const idleWaitMs = typeof body.idleWaitMs === 'number' && Number.isFinite(body.idleWaitMs)
+            ? body.idleWaitMs : STOP_WHEN_IDLE_WAIT_MS;
+          if (!await otherRequestsSettled(idleWaitMs)) {
+            send(response, 409, { error: 'host_requests_active' }); return;
+          }
+          if (body.unlessBusy === true && await tasksRunning()) {
+            send(response, 409, { error: 'host_tasks_running' }); return;
+          }
         }
         if (response.destroyed || response.closed) return;
         const claim = deps.claimStop(intent.intent);
@@ -1479,12 +1490,16 @@ export function createHostServer(input) {
         const health = await deps.probe();
         const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
         const release = localClient ? (deps.release ?? hostPackagedReleaseIdentity()) : undefined;
+        const rawLoginSession = localClient
+          ? (typeof deps.loginSession === 'function' ? deps.loginSession() : deps.loginSession)
+          : undefined;
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
         send(response, 200, { ...health,
           ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
           ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
           ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),
+          ...(typeof rawLoginSession === 'string' && rawLoginSession ? { loginSession: rawLoginSession } : {}),
           ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
           ...(pluginChromium === undefined ? {} : { pluginChromium }),
         });
