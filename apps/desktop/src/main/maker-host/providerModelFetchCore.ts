@@ -9,6 +9,7 @@ import type { DiscoveredModel } from '@cindy/model-providers';
 
 import {
   parseModelsListResponse,
+  vertexPublisherModelsUrl,
   isLoopbackProviderUrl,
   isOpenRouterModelsUrl,
   type AgentKind,
@@ -216,7 +217,8 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       ? deriveModelsDiscoveryUrl(spec.baseUrl, { clientVersion: codexCatalogVersion() })
       : explicit && modelsUrl?.origin === baseUrl.origin
       ? explicit : spec.wireProtocol === 'google-generative-ai'
-        ? `${spec.baseUrl.replace(/\/+$/, '')}/models` : deriveModelsDiscoveryUrl(
+        ? vertexPublisherModelsUrl(spec.baseUrl) ?? `${spec.baseUrl.replace(/\/+$/, '')}/models`
+        : deriveModelsDiscoveryUrl(
           spec.baseUrl,
           !explicit && spec.agent === 'codex'
             && (spec.wireProtocol ?? 'openai-responses') === 'openai-responses'
@@ -385,7 +387,7 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
           : await readLimitedBody(res, Math.min(spec.responseByteLimit, MAX_ERROR_BODY_BYTES));
       } catch {
       }
-      const cls = classifyProviderError({ status: res.status, bodyText });
+      const cls = classifyProviderError({ status: res.status, bodyText, isCatalogRequest: true });
       return { ok: false, code: cls.code, status: res.status, detail: cls.detail };
     }
     let json: unknown;
@@ -415,12 +417,18 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       if (!page.ok) { await page.body?.cancel(); throw new Error('catalog page failed'); }
       return parsePage(JSON.parse(await readLimitedBody(page, spec.responseByteLimit ?? 8 * 1024 * 1024)));
     }, discoverOpenRouterImages);
-    const emptyCatalogAllowed = url === 'https://ollama.com/v1/models'
+    const exactCatalogUrl = !res.redirected && (!res.url || res.url === url);
+    const voightCatalog = exactCatalogUrl && url === 'https://gateway.voight.xyz/v1/models';
+    const modelScopeCatalog = exactCatalogUrl && url === 'https://api-inference.modelscope.cn/v1/models';
+    const publicCatalog = voightCatalog || modelScopeCatalog;
+    const emptyCatalogAllowed = publicCatalog || url === 'https://ollama.com/v1/models'
       || url === 'https://inference.hinoki.security/v1/models';
     const catalogError = emptyCatalogAllowed && json !== null && typeof json === 'object'
-      && 'error' in json && json.error != null && json.error !== '';
+      && (('error' in json && json.error != null && json.error !== '')
+        || (publicCatalog && 'error_code' in json && json.error_code !== 0));
     const rawCatalogEmpty = emptyCatalogAllowed && json !== null && typeof json === 'object'
-      && 'data' in json && Array.isArray(json.data) && json.data.length === 0;
+      && 'data' in json && Array.isArray(json.data) && json.data.length === 0
+      && (!publicCatalog || ('object' in json && json.object === 'list'));
     let magpieEmpty = false;
     const endpoint = new URL(url);
     if (models?.length === 0 && !spec.allowEmpty && !emptyCatalogAllowed
@@ -479,7 +487,7 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       ok: true,
       models: issueModelSourceSnapshot(models, spec.agent, signature),
       ...(glmFlashProbe && { glmFlashProbe }),
-      complete: !commandCode && complete,
+      complete: !commandCode && !publicCatalog && complete,
     };
   }
 

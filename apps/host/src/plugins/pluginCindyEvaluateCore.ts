@@ -24,7 +24,7 @@ export interface HostEvaluationLease {
 }
 
 export interface HostPluginEvaluationPorts extends Pick<EvaluationServicePorts,
-  'ownerGeneration' | 'listModels' | 'ownModels' | 'requestUtilityText' | 'priceQuote' | 'fetch'> {
+  'ownerGeneration' | 'listModels' | 'ownModels' | 'requestUtilityText' | 'priceQuote' | 'fetch' | 'systemOne'> {
   prepareBilling(input: Parameters<EvaluationServicePorts['prepareBilling']>[0], assertWritable: () => void):
     ReturnType<EvaluationServicePorts['prepareBilling']>;
   canUseCindyGateway(): boolean;

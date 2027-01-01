@@ -47,6 +47,7 @@ export function createPluginContributionsStage5(ports: PluginContributionPorts) 
     detail: (...args: Parameters<ReturnType<typeof query>['myPluginDetail']>) => query().myPluginDetail(...args),
     releases: (...args: Parameters<ReturnType<typeof query>['myPluginReleases']>) => query().myPluginReleases(...args),
     submission: (...args: Parameters<ReturnType<typeof query>['myPluginSubmission']>) => query().myPluginSubmission(...args),
+    delist: (...args: Parameters<ReturnType<typeof query>['delistPlugin']>) => query().delistPlugin(...args),
     cancelReview: (...args: Parameters<ReturnType<typeof query>['cancelPluginReview']>) => query().cancelPluginReview(...args),
     reviewUpdates: () => reviewState().reviewUpdates(),
     organizationReviewUpdates: () => reviewState().organizationReviewUpdates(),

@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 
 import { Session, type AgentEvent, type AgentSessionHandle, type BackgroundTaskSnapshot, type StartSessionOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,6 +25,7 @@ import { newRecoveryArchiveRunId } from '../archiveIdentity';
 import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS } from '../workspaceNames';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
+import { installExecutionReporting } from '../../usage/companyTokenFacts';
 import { GoalController } from '../../goal-host/controller';
 import type { GoalState } from '../../goal-host/types';
 
@@ -502,6 +505,7 @@ let opens: number;
 function createHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0]> = {}) {
   return createRemoteAgentHost({
     readLimits: () => limits,
+    checkHostedReserve: async () => 'ok',
     isAgentAvailable: () => true,
     startHosted: async (input) => fakeAgent(input),
     isControllerAuthorized: () => true,
@@ -625,6 +629,60 @@ afterEach(async () => {
 });
 
 describe('remote connection pool with a real host', () => {
+  it.each([false, true])('frees uploaded task files once a run is open (company reporting=%s)', async reporting => {
+    v8.setFlagsFromString('--expose-gc');
+    const collect = vm.runInNewContext('gc') as () => void;
+    v8.setFlagsFromString('--no-expose-gc');
+    const uploaded: Array<WeakRef<object>> = [];
+    const retained = async () => {
+      for (let round = 0; round < 20 && uploaded.some(ref => ref.deref()); round += 1) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        collect();
+      }
+      return uploaded.filter(ref => ref.deref()).length;
+    };
+    if (reporting) installExecutionReporting({
+      available: () => true, direct: () => true, issue: async () => null, redeem: async () => undefined,
+      challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }),
+    });
+    try {
+      const pool = newPool();
+      const first = await startRemoteAgentSession('claude-code', {
+        sessionId: randomUUID(), workingDir: project, model: 'm1',
+      }, {
+        ...deps(pool),
+        collectProjectFiles: async () => {
+          const files = [{ path: 'AGENTS.md', data: Buffer.from('rules').toString('base64') }];
+          uploaded.push(new WeakRef(files));
+          return files;
+        },
+        collectPersonal: async () => {
+          const personal = { files: [{ path: '.claude/skills/demo/SKILL.md', data: Buffer.from('demo').toString('base64') }] };
+          uploaded.push(new WeakRef(personal));
+          return { personal, roots: [] };
+        },
+      });
+      opened.push(first);
+      const events = watch(first);
+      expect(uploaded).toHaveLength(2);
+      expect.soft(await retained(), 'connected').toBe(0);
+
+      const second = await start(pool);
+      await vi.waitFor(() => expect(scenario.closes).toBe(1));
+      expect.soft(await retained(), 'released while idle').toBe(0);
+
+      await second.close({ reason: 'navigation' });
+      expect(await ask(first, events, 'again')).toBe('ok:again');
+      expect(uploaded).toHaveLength(4);
+      expect.soft(await retained(), 'reconnected').toBe(0);
+
+      await first.close({ reason: 'navigation' });
+      expect.soft(await retained(), 'closed while the task still holds its handle').toBe(0);
+    } finally {
+      installExecutionReporting(undefined);
+    }
+  });
+
   it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED'])('requires manual retry when a shared poll ends with %s', async code => {
     const message = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
     let refused = false;
@@ -648,6 +706,55 @@ describe('remote connection pool with a real host', () => {
     });
     expect(classifyNetworkRecoveryReason(failure.data as { message: string; reason: string })).toBeNull();
     expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      code: 'REMOTE_AGENT_SHARE_UNAVAILABLE',
+      message: '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now',
+      terminalReason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+      recovery: null,
+    },
+    {
+      code: 'DEVICE_OFFLINE',
+      message: '[REMOTE_AGENT_UNAVAILABLE] target device offline',
+      terminalReason: 'remote_agent_lost',
+      recovery: 'remote-device',
+    },
+  ])('requires manual retry after a prolonged outage only for $code', async ({ code, message, terminalReason, recovery }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    let unavailable = false;
+    intercept = request => {
+      if (request.op !== 'poll' || !unavailable) return undefined;
+      throw Object.assign(new Error(message), { code });
+    };
+    try {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: randomUUID(), workingDir: project, model: 'm1',
+      }, { ...deps(), remoteRunRecovery: true });
+      opened.push(handle);
+      const watcher = watch(handle);
+      const sending = handle.send({ type: 'user', content: 'hold' }).catch(() => undefined);
+      await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+      unavailable = true;
+      await vi.advanceTimersByTimeAsync(200_000);
+      const failure = await watcher.until(event => event.type === 'error');
+      expect(failure.data).toMatchObject({
+        message, isTerminal: true, remoteCloseReason: 'unreachable', reason: terminalReason,
+      });
+      expect(classifyNetworkRecoveryReason(failure.data as { message: string; reason: string })).toBe(recovery);
+      unavailable = false;
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(watcher.seen.filter(event => event.type === 'error')).toHaveLength(1);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+      expect(opens).toBe(1);
+      scenario.releaseHold?.();
+      await sending;
+    } finally {
+      unavailable = false;
+      intercept = null;
+      vi.useRealTimers();
+    }
   });
 
   it.each(['eof', 'closed', 'detached', 'ended', 'superseded'] as const)(
@@ -1783,7 +1890,7 @@ describe('remote connection pool with a real host', () => {
       extraDirs: { supported: false as const, reason: 'not-implemented' as const },
       writableDirs: { supported: false as const, reason: 'not-implemented' as const },
     };
-    const hostWithUpgrade = createRemoteAgentHost({
+    const hostWithUpgrade = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => limits,
       isAgentAvailable: () => true,
       isControllerAuthorized: () => true,
@@ -1883,7 +1990,7 @@ describe('remote connection pool with a real host', () => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
     let peerSupportsWritableDirs = true;
-    const hostWithDowngrade = createRemoteAgentHost({
+    const hostWithDowngrade = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => limits,
       isAgentAvailable: () => true,
       isControllerAuthorized: () => true,

@@ -750,6 +750,18 @@ it('v2: carries long base64 strings as their bytes and hands every string back e
   expect(sent).toBeLessThan(JSON.stringify(message).length - 2 * (file.length - file.length * 3 / 4) + 1024);
 });
 
+it('keeps native file block decoding canonical at the fast path boundaries', () => {
+  const { canonicalBase64Bytes } = base64Codec({ Buffer });
+  for (const length of [16384, 349528, 524288, 524292]) {
+    const prefix = 'A'.repeat(length - 4);
+    const encoded = prefix + 'QQ==';
+    expect(canonicalBase64Bytes(encoded)?.at(-1)).toBe(65);
+    for (const suffix of ['QR==', 'Q===', 'QU-_', 'Q Q=', 'QQ=\n', 'ŁAAA']) {
+      expect(canonicalBase64Bytes(prefix + suffix)).toBeNull();
+    }
+  }
+});
+
 it.each(['buffer', 'atob', 'table'] as const)('v2: encodes and decodes body bytes the same with %s', (mode) => {
   const platform = mode === 'buffer' ? { Buffer } : mode === 'atob' ? { atob, btoa } : {};
   const { base64Of, canonicalBase64Bytes } = base64Codec(platform as Base64Platform);
@@ -1038,5 +1050,34 @@ it('rechecks playback demand on admission and never resends a previously dispatc
   await Promise.all(pending);
   expect(spy.mock.calls.map(call => call[2]?.lane ?? agentNetSessionLane(call[0], call[2]?.background)))
     .toEqual([...Array(6).fill('background'), 'normal']);
+  links.stop();
+});
+
+it('keeps remote-agent HTTP replies within the bulk cap so push and poll dispatch immediately', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const { links } = watchWorkerReads(caller, 'relay');
+  const dispatched: string[] = [];
+  const pending: Promise<unknown>[] = [];
+  for (let i = 0; i < 12; ++i) {
+    pending.push(links.invoke('peer', {
+      channel: 'maker:remote-agent:v1',
+      args: [{ op: 'reply', runId: 'run', requestId: `req-${i}`, payload: { json: { type: 'http', status: 200, headers: [] } } }],
+    }, 30_000, { beforeDispatch: () => dispatched.push(`reply-${i}`) }));
+  }
+  pending.push(links.invoke('peer', {
+    channel: 'maker:remote-agent:v1',
+    args: [{ op: 'push', runId: 'run', seq: 1, frames: [{ connId: 'c1', kind: 'message', data: '{}' }] }],
+  }, 30_000, { beforeDispatch: () => dispatched.push('push') }));
+  pending.push(links.invoke('peer', {
+    channel: 'maker:remote-agent:v1',
+    args: [{ op: 'poll', runs: [{ runId: 'run', cursor: 0 }] }],
+  }, 30_000, { beforeDispatch: () => dispatched.push('poll') }));
+  expect(dispatched).toEqual(['reply-0', 'reply-1', 'reply-2', 'reply-3', 'reply-4', 'reply-5', 'push', 'poll']);
+  for (let i = 0; i < pending.length; ++i) {
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: {} } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
   links.stop();
 });

@@ -3,18 +3,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { eq } from 'drizzle-orm';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, botSessionLinks, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostBotDirectory } from '../agent/bot-directory.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { botProfilesIpcBindings } from './bot-profiles.js';
+import { botProfilesIpcBindings, createBotProfilesDeviceLinkBindings } from './bot-profiles.js';
 import { HOST_IPC_RESULT_FIELDS, type HostIpcHandlerContext } from './index.js';
 
 const ownerId = 'fixture-companion-profile-get';
@@ -51,6 +52,20 @@ async function fixture(t: TestContext) {
     modelProjection: async () => [route],
   });
   const bindings = botProfilesIpcBindings({ botDirectory: directory });
+  const deviceLink = createBotProfilesDeviceLinkBindings({
+    botDirectory: directory,
+    captureWrite: () => () => {},
+    captureHome: async () => () => {},
+    createPorts: () => ({
+      readPrimaryRoute: async () => null,
+      onCreated() {},
+      userDataDir: profileDir,
+      syncBotLanePermission: async () => {},
+      syncBotLinkedLanePermissions: async () => {},
+      syncBotPermissionsByBotId: async () => {},
+    }),
+    isTurnRunning: () => false,
+  });
   const invoke = (botId: unknown, ctx: HostIpcHandlerContext = {
     caller: 'local', owner: getActiveDataOwnerPushStamp(),
     signal: new AbortController().signal,
@@ -68,7 +83,7 @@ async function fixture(t: TestContext) {
     await client.drizzle.insert(botProfileVersions).values({ id: id + '-v1', botId: id, version: 1,
       identitySource: 'Fixture identity', createdAt: 1, capabilitiesJson: JSON.stringify({ projectMode: false }) }).run();
   }
-  return { profileDir, client, invoke, addBot, bindings };
+  return { profileDir, client, invoke, addBot, bindings, deviceLink };
 }
 
 test('client mode serves the companion profile the session gate asks for', { timeout: 20_000 }, async t => {
@@ -103,6 +118,33 @@ test('rejects an unknown companion with NOT_FOUND instead of an empty profile', 
 
   await assert.rejects(host.invoke('missing'), /\[NOT_FOUND\]/);
   await assert.rejects(host.invoke('  '), /\[INVALID_PARAMS\]/);
+});
+
+test('lists and reopens existing private topics through device-link while the companion is paused', { timeout: 20_000 }, async t => {
+  const host = await fixture(t);
+  await host.addBot(bot);
+  const root = bot + '-session';
+  const topic = bot + '-topic';
+  await host.client.drizzle.insert(messages).values({ id: 'own', clientId: 'own', sessionId: root, role: 'user',
+    content: JSON.stringify({ text: 'Own message' }), createdAt: 100 }).run();
+  await host.client.drizzle.insert(sessions).values({ id: topic, source: 'bot', status: 'active', title: 'Topic',
+    createdAt: 1, updatedAt: 2 }).run();
+  await host.client.drizzle.insert(botSessionLinks).values({ id: 'topic-link', botId: bot, sessionId: topic, role: 'thread',
+    routeKey: `dm-thread:${root}:own`, createdAt: 2 }).run();
+  await host.client.drizzle.insert(messages).values({ id: 'reply', clientId: 'reply', sessionId: topic, role: 'user',
+    content: JSON.stringify({ text: 'Topic reply' }), createdAt: 200 }).run();
+  await host.client.drizzle.update(botProfiles).set({ status: 'paused' }).where(eq(botProfiles.id, bot)).run();
+
+  const listed = await host.deviceLink['local-db:bots:dm-thread:list']([{ botId: bot, rootSessionId: root }], () => {}) as
+    Array<{ sessionId: string; replyCount: number }>;
+  assert.deepEqual(listed.map(item => [item.sessionId, item.replyCount]), [[topic, 1]]);
+  const reopened = await host.deviceLink['local-db:bots:dm-thread:ensure'](
+    [{ botId: bot, rootSessionId: root, rootClientId: 'own' }], () => {});
+  assert.deepEqual(reopened, { ok: true, sessionId: topic, created: false });
+
+  await host.client.drizzle.update(botProfiles).set({ status: 'archived' }).where(eq(botProfiles.id, bot)).run();
+  await assert.rejects(host.deviceLink['local-db:bots:dm-thread:list']([{ botId: bot, rootSessionId: root }], () => {}),
+    /\[NOT_FOUND\]/);
 });
 
 test('registers the gate channel in the Host contract with its result shape', () => {

@@ -1,20 +1,34 @@
 import {
+  RICH_TEXT_WIDTH,
   RichAnswerStream,
   splitRichAnswer,
+  richAwaitedResults,
+  richEvaluate,
+  richHidden,
+  richLaidOut,
+  richReadsAwaited,
+  richRepeat,
+  richRepeatScope,
   richResolvedValues,
+  richShownLayout,
+  richSteps,
   richString,
   richNumber,
   richLabel,
   richMarkdown,
   richChart,
   richLinePlot,
+  richTableMarkdown,
   richVector,
   richVisualStyle,
+  richWithWidth,
+  richWrappedHeight,
   richColor,
   richOptions,
   richRange,
   richCalculationUnavailable,
   type RichNode,
+  type RichStepStatus,
   type RichValues,
   type RichPalette,
 } from "@cindy/maker-shared/rich-answer";
@@ -62,9 +76,181 @@ function shareRichTitle(node: RichNode): string {
   );
 }
 
-export function shareRichDocument(source: string, edited?: RichValues) {
-  const doc = new RichAnswerStream().update(source, true);
-  const values = richResolvedValues(doc, edited);
+const STEP_MARKS: Record<RichStepStatus, string> = {
+  done: "✓",
+  current: "●",
+  pending: "○",
+  failed: "✕",
+};
+
+const SHOWN_LAYOUT_KINDS = new Set(["stack", "row", "grid", "group", "tabs"]);
+
+export function shareRichDocument(
+  source: string,
+  edited?: RichValues,
+  width: number = RICH_TEXT_WIDTH,
+) {
+  const original = new RichAnswerStream().update(source, true);
+  const values = richResolvedValues(original, richWithWidth(edited ?? {}, width));
+  const awaited = richAwaitedResults(original, values);
+  const nodes = new Map<string, RichNode>();
+
+  const place = (id: string, scope: RichValues, suffix: string): string[] => {
+    const found = original.nodes.get(id);
+    if (!found) return [];
+    const laidOut = richLaidOut(found, scope);
+    if (richHidden(laidOut) || richReadsAwaited(laidOut, awaited)) return [];
+    const isHidden = (child: string) => {
+      const item = original.nodes.get(child);
+      if (!item) return false;
+      const shown = richLaidOut(item, scope);
+      return (
+        richHidden(shown) ||
+        (laidOut.kind !== "tabs" && richReadsAwaited(shown, awaited))
+      );
+    };
+    const node = SHOWN_LAYOUT_KINDS.has(laidOut.kind)
+      ? richShownLayout(laidOut, isHidden)
+      : laidOut;
+    const key = suffix ? `${id}${suffix}` : id;
+    const put = (
+      kind: RichNode["kind"],
+      props: Record<string, unknown>,
+      placedChildren: string[] = [],
+    ) => {
+      nodes.set(key, {
+        ...node,
+        id: key,
+        kind,
+        props,
+        children: placedChildren,
+      });
+      return [key];
+    };
+    if (node.kind === "table") {
+      return put("markdown", {
+        style: node.props.style,
+        caption: node.props.caption,
+        text: richTableMarkdown(node, scope),
+      });
+    }
+    if (node.kind === "steps") {
+      const text = [
+        richString(node, "label"),
+        ...richSteps(node, scope).map(
+          (step) =>
+            `${STEP_MARKS[step.status]} ${step.label}${step.detail ? ` · ${step.detail}` : ""}`,
+        ),
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return put("text", {
+        style: node.props.style,
+        caption: node.props.caption,
+        text,
+      });
+    }
+    if (node.kind === "badge") {
+      const label = richString(node, "label");
+      const hasValue =
+        node.props.value !== undefined || node.props.text !== undefined;
+      return put("text", {
+        style: node.props.style,
+        caption: node.props.caption,
+        text: hasValue ? richLabel(node, scope) : label,
+      });
+    }
+    if (node.kind === "repeat") {
+      const { items, as } = richRepeat(node, scope);
+      const heading = items.length
+        ? richString(node, "label")
+        : richString(node, "empty") || richString(node, "label");
+      const repeatChildren: string[] = [];
+      if (heading) {
+        const labelKey = `${key}#label`;
+        nodes.set(labelKey, {
+          ...node,
+          id: labelKey,
+          kind: "text",
+          props: { text: heading },
+          children: [],
+        });
+        repeatChildren.push(labelKey);
+      }
+      for (let index = 0; index < items.length; index += 1) {
+        const itemScope = richRepeatScope(
+          scope,
+          as,
+          items[index]!,
+          index,
+          items.length,
+        );
+        for (const child of node.children) {
+          repeatChildren.push(...place(child, itemScope, `${suffix}#${index}`));
+        }
+      }
+      if (!repeatChildren.length) return [];
+      return put(
+        "stack",
+        { style: node.props.style, caption: node.props.caption },
+        repeatChildren,
+      );
+    }
+    const props: Record<string, unknown> = { ...node.props };
+    if (suffix) {
+      props.bind = richString(node, "bind", id);
+      for (const [name, value] of Object.entries(props)) {
+        if (
+          name === "style" ||
+          (node.kind === "chart" && name === "data") ||
+          !value ||
+          typeof value !== "object" ||
+          Array.isArray(value)
+        ) {
+          continue;
+        }
+        const result = richEvaluate(value, scope);
+        if (result !== undefined) props[name] = result;
+      }
+      if (node.kind === "chart" && node.props.data !== undefined) {
+        if (Array.isArray(node.props.data)) {
+          props.data = node.props.data.map((entry) => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+              return entry;
+            }
+            const recordEntry = entry as Record<string, unknown>;
+            const evaluated = richEvaluate(recordEntry.value, scope);
+            return { ...recordEntry, value: evaluated };
+          });
+        } else {
+          const evaluated = richEvaluate(node.props.data, scope);
+          props.data = Array.isArray(evaluated) ? richChart(node, scope) : null;
+        }
+      }
+    }
+    const current = scope[richString(node, "bind", id)];
+    let sourceChildren = node.children;
+    if (node.kind === "details" && !current) {
+      sourceChildren = [];
+    } else if (node.kind === "tabs") {
+      const selected = node.children.includes(String(current))
+        ? String(current)
+        : node.children[0];
+      sourceChildren = selected ? [selected] : [];
+    }
+    return put(
+      node.kind,
+      props,
+      sourceChildren.flatMap((child) => place(child, scope, suffix)),
+    );
+  };
+
+  const roots = original.roots.flatMap((id) => place(id, values, ""));
+  const doc = {
+    ...original,
+    nodes: nodes as ReadonlyMap<string, RichNode>,
+    roots,
+  };
   const children = (node: RichNode) => {
     const current = values[richString(node, "bind", node.id)];
     if (node.kind === "details" && !current) return [];
@@ -82,14 +268,16 @@ export function shareRichDocument(source: string, edited?: RichValues) {
 export function conversationShareReadableBody(
   message: ConversationShareMessage,
   source: string,
+  width?: number,
 ): string {
   if (message.kind !== "assistant") return source;
   return splitRichAnswer(source)
     .map((part) => {
-      if (part.kind === "markdown") return part.source;
+      if (part.kind !== "rich") return part.source;
       const { doc, values, children } = shareRichDocument(
         part.source,
         message.richValues?.[part.key],
+        width,
       );
       const visit = (id: string): string => {
         const node = doc.nodes.get(id);
@@ -138,6 +326,7 @@ export function conversationShareReadableBody(
 export function conversationShareVideoSources(
   message: ConversationShareMessage,
   source: string,
+  width?: number,
 ): string[] {
   const sources: string[] = [];
   if (message.kind !== "assistant") return sources;
@@ -146,6 +335,7 @@ export function conversationShareVideoSources(
     const { doc, children } = shareRichDocument(
       part.source,
       message.richValues?.[part.key],
+      width,
     );
     const visit = (id: string) => {
       const node = doc.nodes.get(id);
@@ -229,8 +419,13 @@ export function layoutConversationShareRichAnswer(
   width: number,
   markdown: ShareMarkdownLayout,
   images?: ConversationShareMessage["images"],
+  documentWidth: number = width,
 ): ShareRichLayout {
-  const { doc, values, children } = shareRichDocument(source, edited);
+  const { doc, values, children } = shareRichDocument(
+    source,
+    edited,
+    documentWidth,
+  );
   const palette = sharePalette(colors);
   const result: ShareRichLayout = {
     textBlocks: [],
@@ -612,7 +807,7 @@ export function layoutConversationShareRichAnswer(
   for (const id of doc.roots)
     result.height += visit(id, x, y + result.height, width) + spacing.lg;
   result.height = Math.max(0, result.height - spacing.lg);
-  if (doc.issues)
+  if (doc.issues || doc.rejectedCount)
     result.height += text(
       i18n.t("message.richAnswer.incomplete"),
       x,
@@ -686,7 +881,7 @@ export function conversationShareRichHtml(
   layoutMarkdown: ShareMarkdownLayout,
   images?: ConversationShareMessage["images"],
 ): string {
-  const { doc, values, children } = shareRichDocument(source, edited);
+  const { doc, values, children } = shareRichDocument(source, edited, width);
   const palette = sharePalette(colors);
   const visit = (id: string, available: number): string => {
     const node = doc.nodes.get(id);
@@ -728,6 +923,10 @@ export function conversationShareRichHtml(
         : aside
           ? [0.7, 1.8]
           : [];
+      const wideColumns = Math.max(
+        1,
+        Math.round(weights.length || richNumber(node, "columns", 2)),
+      );
       const columns = Math.min(
         Math.max(1, node.children.length),
         Math.max(
@@ -737,10 +936,22 @@ export function conversationShareRichHtml(
               ? 1
               : mobile
                 ? richNumber(node, "mobileColumns", 1)
-                : weights.length || richNumber(node, "columns", 2),
+                : wideColumns,
           ),
         ),
       );
+      if (mobile) {
+        const wrappedHeight = richWrappedHeight(
+          visual,
+          node.children.length,
+          columns,
+          wideColumns,
+        );
+        if (wrappedHeight) {
+          style.height = wrappedHeight.height;
+          style.minHeight = wrappedHeight.minHeight;
+        }
+      }
       const gap = Number(visual.gap ?? spacing.sm);
       const tracks =
         !mobile && weights.length === columns
@@ -778,6 +989,7 @@ export function conversationShareRichHtml(
         seq: 1,
         op: "create",
         ...node,
+        id: "isolated",
         props: { ...node.props, style: undefined, caption: undefined },
       });
       content = shareRichLayoutMarkup(
@@ -789,6 +1001,8 @@ export function conversationShareRichHtml(
           0,
           available,
           layoutMarkdown,
+          images,
+          width,
         ),
         available,
       );
@@ -845,5 +1059,5 @@ export function conversationShareRichHtml(
       content += `<div style="font-size:${typeScale.footnote}px;line-height:1.5;color:${escape(colors.textSecondary)};margin-top:${spacing.xs}px">${escape(richString(node, "caption"))}</div>`;
     return `<div style="box-sizing:border-box;${css()}">${content}</div>`;
   };
-  return `<div style="display:flex;flex-direction:column;gap:${spacing.lg}px;min-width:0">${doc.roots.map((id) => visit(id, width)).join("")}${doc.issues ? `<div>${escape(i18n.t("message.richAnswer.incomplete"))}</div>` : ""}</div>`;
+  return `<div style="display:flex;flex-direction:column;gap:${spacing.lg}px;min-width:0">${doc.roots.map((id) => visit(id, width)).join("")}${doc.issues || doc.rejectedCount ? `<div>${escape(i18n.t("message.richAnswer.incomplete"))}</div>` : ""}</div>`;
 }

@@ -18,6 +18,7 @@ interface SnapshotMeta {
   frames?: Map<number, ElementFrame>;
   secureElements?: Set<number>;
   secureFocused?: boolean;
+  secureFocusUnknown?: boolean;
 }
 
 export interface WindowObservationScope {
@@ -153,7 +154,10 @@ export class WindowSnapshotTracker {
     const id = this.record(sessionId, from.pid, from.windowId, window.scope);
     this.registerAlias(id, driverSnapshotId);
     const meta = this.metaById.get(id);
-    if (meta) Object.assign(meta, { elements, indices: from.indices, secureElements, carried: true });
+    if (meta) Object.assign(meta, {
+      elements, indices: from.indices, secureElements, secureFocused: from.secureFocused === true,
+      secureFocusUnknown: from.secureFocusUnknown === true, carried: true,
+    });
     return id;
   }
 
@@ -199,10 +203,26 @@ export class WindowSnapshotTracker {
     meta.frames = new Map();
     meta.secureElements = new Set();
     meta.secureFocused = false;
+    meta.secureFocusUnknown = false;
+    let hasSecureElement = false;
+    let hasSecureWithoutFocusMetadata = false;
+    let hasFocusedElement = false;
     for (const element of elements.slice(0, 2000)) {
       const secure = isSecureElementMetadata(element);
-      if (secure && (element.focused === true || element.is_focused === true || element.isFocused === true)) {
-        meta.secureFocused = true;
+      let focus: boolean | undefined;
+      for (const field of [element?.focused, element?.is_focused, element?.isFocused]) {
+        if (typeof field !== 'boolean') continue;
+        if (field) {
+          focus = true;
+          break;
+        }
+        focus = false;
+      }
+      if (focus === true) hasFocusedElement = true;
+      if (secure) {
+        hasSecureElement = true;
+        if (focus === undefined) hasSecureWithoutFocusMetadata = true;
+        if (focus === true) meta.secureFocused = true;
       }
       if (typeof element?.element_index !== 'number') continue;
       meta.indices.add(element.element_index);
@@ -211,6 +231,8 @@ export class WindowSnapshotTracker {
       if (frame) meta.frames.set(element.element_index, frame);
       if (secure) meta.secureElements.add(element.element_index);
     }
+    meta.secureFocusUnknown = hasSecureElement && hasSecureWithoutFocusMetadata
+      && !meta.secureFocused && !hasFocusedElement;
   }
 
   isSecureElement(
@@ -220,8 +242,38 @@ export class WindowSnapshotTracker {
     index: number | undefined,
     snapshotId?: string,
   ): boolean {
+    if (index === undefined && windowId === undefined && snapshotId === undefined) {
+      return this.hasSecureWindowState(sessionId, pid, meta => meta.secureFocused === true);
+    }
     const meta = this.targetMeta(sessionId, pid, windowId, snapshotId);
     return index === undefined ? meta?.secureFocused === true : meta?.secureElements?.has(index) === true;
+  }
+
+  isSecureFocusUnknown(
+    sessionId: string | undefined,
+    pid: number,
+    windowId: number | undefined,
+    snapshotId?: string,
+  ): boolean {
+    if (windowId === undefined && snapshotId === undefined) {
+      return this.hasSecureWindowState(sessionId, pid, meta => meta.secureFocusUnknown === true);
+    }
+    return this.targetMeta(sessionId, pid, windowId, snapshotId)?.secureFocusUnknown === true;
+  }
+
+  private hasSecureWindowState(
+    sessionId: string | undefined,
+    pid: number,
+    matches: (meta: SnapshotMeta) => boolean,
+  ): boolean {
+    const sessionKey = sessionId ?? '';
+    const prefix = `${sessionKey}\u0000${pid}\u0000`;
+    for (const [key, window] of this.latestByWindow) {
+      if (!key.startsWith(prefix) || window.snapshotId === undefined) continue;
+      const meta = this.metaById.get(window.snapshotId);
+      if (meta?.sessionKey === sessionKey && meta.pid === pid && matches(meta)) return true;
+    }
+    return false;
   }
 
   isCarried(sessionId: string | undefined, pid: number, windowId: number | undefined, snapshotId?: string): boolean {

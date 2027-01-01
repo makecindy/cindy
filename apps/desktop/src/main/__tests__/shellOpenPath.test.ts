@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 vi.mock('electron', () => ({
@@ -6,11 +8,86 @@ vi.mock('electron', () => ({
 }));
 
 const {
-  isLocalOriginalForPluginOpen,
+  isLocalOriginalFile,
+  openTaskDirectoryInEditor,
+  resolveChatFileForReveal,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
 } = await import('../shellOpenPath.js');
+
+describe('openTaskDirectoryInEditor', () => {
+  function setup() {
+    return {
+      platform: 'darwin' as NodeJS.Platform,
+      requestIsCurrent: vi.fn(() => true),
+      isPathAllowed: vi.fn((target: string) => !target.startsWith('/blocked')),
+      realpath: vi.fn(async (target: string) => target),
+      stat: vi.fn(async () => ({ isDirectory: (): boolean => true })),
+      launch: vi.fn(async (_file: string, _args: string[]) => undefined),
+    };
+  }
+
+  it.each([
+    ['vscode', 'com.microsoft.VSCode'],
+    ['cursor', 'com.todesktop.230313mzl4w4u92'],
+  ])('launches only the registered %s app with the resolved directory as a single argument', async (editor, bundle) => {
+    const deps = setup();
+    const target = '/repo #2/.cindy-worktrees/分支 "A" & B';
+    deps.realpath.mockResolvedValue(target);
+    await expect(openTaskDirectoryInEditor('/alias', editor, deps)).resolves.toEqual({ success: true });
+    expect(deps.launch).toHaveBeenCalledExactlyOnceWith('/usr/bin/open', ['-b', bundle, target]);
+  });
+
+  it.each(['', 'com.example.other', 'toString', '__proto__', null, { app: 'cursor' }])('rejects unknown editor %j', async editor => {
+    const deps = setup();
+    await expect(openTaskDirectoryInEditor('/repo', editor, deps)).resolves.toMatchObject({ success: false });
+    expect(deps.realpath).not.toHaveBeenCalled();
+    expect(deps.launch).not.toHaveBeenCalled();
+  });
+
+  it.each(['relative', 'cindy-media://file', 'https://example.org', '/blocked/repo'])('rejects %s before reading the file system', async input => {
+    const deps = setup();
+    await expect(openTaskDirectoryInEditor(input, 'vscode', deps)).resolves.toMatchObject({ success: false });
+    expect(deps.realpath).not.toHaveBeenCalled();
+    expect(deps.launch).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the resolved path, directory type and active app session before opening', async () => {
+    const deps = setup();
+    const attempt = () => openTaskDirectoryInEditor('/repo', 'vscode', deps);
+    deps.realpath.mockResolvedValueOnce('/blocked/target');
+    await expect(attempt()).resolves.toMatchObject({ success: false });
+    expect(deps.stat).not.toHaveBeenCalled();
+    deps.stat.mockResolvedValueOnce({ isDirectory: () => false });
+    await expect(attempt()).resolves.toMatchObject({ success: false });
+    deps.stat.mockImplementationOnce(async () => {
+      deps.requestIsCurrent.mockReturnValue(false);
+      return { isDirectory: () => true };
+    });
+    await expect(attempt()).resolves.toMatchObject({ success: false });
+    expect(deps.launch).not.toHaveBeenCalled();
+  });
+
+  it('returns failure when the directory disappeared or the selected editor is unavailable', async () => {
+    const deps = setup();
+    deps.realpath.mockRejectedValueOnce(new Error('ENOENT'));
+    await expect(openTaskDirectoryInEditor('/repo', 'vscode', deps)).resolves.toEqual({ success: false });
+    expect(deps.launch).not.toHaveBeenCalled();
+    deps.launch.mockRejectedValueOnce(new Error('Application not found'));
+    await expect(openTaskDirectoryInEditor('/repo', 'vscode', deps)).resolves.toEqual({ success: false });
+    expect(deps.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('never launches on unsupported platforms or after a session boundary', async () => {
+    const deps = setup();
+    await expect(openTaskDirectoryInEditor('/repo', 'vscode', { ...deps, platform: 'linux' })).resolves.toMatchObject({ success: false });
+    deps.requestIsCurrent.mockReturnValue(false);
+    await expect(openTaskDirectoryInEditor('/repo', 'vscode', deps)).resolves.toMatchObject({ success: false });
+    expect(deps.realpath).not.toHaveBeenCalled();
+    expect(deps.launch).not.toHaveBeenCalled();
+  });
+});
 
 describe('resolveShellOpenPathTarget', () => {
   it('keeps absolute file paths unchanged', () => {
@@ -56,7 +133,7 @@ describe('resolveShellOpenPathTarget', () => {
   });
 });
 
-describe('isLocalOriginalForPluginOpen', () => {
+describe('isLocalOriginalFile', () => {
   const roots = [
     'C:\\Users\\a\\AppData\\Roaming\\Cindy\\remote-file-cache',
     'C:\\Users\\a\\AppData\\Roaming\\Cindy\\chat-attachment-cache',
@@ -71,8 +148,54 @@ describe('isLocalOriginalForPluginOpen', () => {
     ['a sibling folder sharing only a prefix', 'C:\\Users\\a\\AppData\\Roaming\\Cindy\\remote-file-cache-old\\a.docx',
       'C:\\Users\\a\\AppData\\Roaming\\Cindy\\remote-file-cache-old\\a.docx', true],
   ])('%s', (_label, input, resolved, expected) => {
-    expect(isLocalOriginalForPluginOpen(input, resolved, roots, 'win32')).toBe(expected);
+    expect(isLocalOriginalFile(input, resolved, roots, 'win32')).toBe(expected);
   });
+});
+
+it.each([
+  ['linux', '/custom/profile', '/project/remote-file-cache/archive.zip', true],
+  ['linux', '/custom/profile', '/custom/profile/chat-attachment-cache/owner/file.zip', false],
+  ['linux', '/custom/profile', '/custom/profile/Remote-File-Cache/file.zip', true],
+  ['darwin', '/Users/a/Library/Application Support/Cindy', '/Users/a/Library/Application Support/Cindy/remote-file-cache/a.dmg', false],
+  ['darwin', '/Users/a/Library/Application Support/Cindy', '/Users/a/Library/Application Support/Cindy/chat-attachment-cache/owner/abc.dmg', false],
+  ['win32', 'D:\\Custom Data', 'd:/CUSTOM DATA/Remote-file-cache/file.zip', false],
+  ['win32', 'D:\\Custom Data', '\\\\?\\D:\\Custom Data\\chat-attachment-cache\\owner\\file.zip', false],
+  ['win32', 'D:\\Custom Data', 'D:\\work\\Remote-file-cache\\file.zip', true],
+] as const)('checks %s profile boundaries for %s against %s', (platform, profile, file, allowed) => {
+  const roots = ['remote-file-cache', 'chat-attachment-cache'].map(dir => profile + '/' + dir);
+  expect(isLocalOriginalFile(file, file, roots, platform)).toBe(allowed);
+});
+
+it('reveals only allowed originals even with a custom profile, percent fallback and directory aliases', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-reveal-'));
+  try {
+    const profile = path.join(dir, 'custom profile');
+    const roots = ['remote-file-cache', 'chat-attachment-cache'].map(name => path.join(profile, name));
+    const reveal = (file: string) => resolveChatFileForReveal(file, roots, () => true);
+    for (const root of roots) {
+      const local = path.join(dir, 'work', path.basename(root), 'archive 1.zip');
+      const cached = path.join(root, 'owner', 'archive 1.zip');
+      for (const file of [local, cached]) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, 'archive');
+      }
+      expect(await reveal(local)).toBe(local);
+      expect(await reveal(local.replace('archive 1', 'archive%201'))).toBe(local);
+      expect(await reveal(cached)).toBeNull();
+      expect(await reveal(cached.replace('-cache', '-%63ache'))).toBeNull();
+      expect(await resolveLocalOriginalForPluginOpen(local, local.replace('archive 1', 'archive%201'), roots, () => true)).toBeNull();
+      expect(await reveal(cached.replace('archive 1', 'archive%201'))).toBeNull();
+      expect(await resolveChatFileForReveal(local, roots, () => false)).toBeNull();
+      const alias = path.join(dir, 'alias-' + path.basename(root));
+      await fs.symlink(path.dirname(cached), alias, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(await reveal(path.join(alias, path.basename(cached)))).toBeNull();
+    }
+    expect(await reveal(dir)).toBeNull();
+    expect(await reveal(path.join(dir, 'missing.zip'))).toBeNull();
+    expect(await reveal('relative.zip')).toBeNull();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 it('rejects a file whose resolved target is inside a relocated cache root', async () => {

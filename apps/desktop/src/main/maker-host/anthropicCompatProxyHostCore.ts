@@ -29,6 +29,7 @@ import {
   stripEncryptedContentFromBody,
   stripNonAnthropicFields,
   stripToolUseProviderSpecificFields,
+  stripUnparsedToolInput,
   type ProxyHandle,
   type RequestTransformCtx,
   type ResponseObserver,
@@ -38,7 +39,7 @@ import {
 
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, anthropicCatalogModelIds, isAnthropicWireModel } from './claude-gateway-config.js';
 import { getActiveCatalog } from './active-catalog.js';
-import { providerModelRecord, modelWithInterface, type Provider } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, providerModelRecord, modelWithInterface, type Provider, type ProviderModelRecord } from '@cindy/model-providers';
 import { invocationModelRecord, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { createClaudeProviderBridge } from './claude-provider-bridge.js';
 import { withCopilotModelForwardHeaders } from './copilot-account-url.js';
@@ -152,6 +153,26 @@ export interface AnthropicCompatProxyHostPorts {
   authorizeInbound?: import('@cindy/anthropic-compat-proxy').ProxyOptions['authorizeInbound'];
 }
 
+function omitProviderModelReasoning(row: ProviderModelRecord): ProviderModelRecord {
+  if (row.reasoning && row.execution.pi.compat?.requiresReasoningContentOnAssistantMessages === true) {
+    return {
+      ...row,
+      efforts: [],
+      defaultEffort: null,
+      execution: {
+        pi: {
+          ...row.execution.pi,
+          thinkingLevelMap: { ...row.execution.pi.thinkingLevelMap, off: null },
+          compat: { ...row.execution.pi.compat, thinkingFormat: 'openai', supportsReasoningEffort: false },
+        },
+      },
+    };
+  }
+  return { ...row, reasoning: false, efforts: [], defaultEffort: null };
+}
+
+const CLOSED_CLAUDE_REQUEST_SESSION_RETENTION_MS = 10 * 60_000;
+
 export function createAnthropicCompatProxyHost(ports: AnthropicCompatProxyHostPorts) {
 const imagePreprocessor = createInlineImagePreprocessor();
 const { createAttachmentRecovery, createRequestSizeController, outboundFetch, isOpenAiSubscriptionProviderId, createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSocketTransforms, isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId, getPiNativeSubscriptionHandler, getResponsesBridgeHandler, subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy, resolveDesktopOutboundProxy, claudeUpstreamEndpoint, readSilentEncryptedRetrySettings } = ports;
@@ -181,7 +202,10 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
     const base = route.upstreamOverride ?? routing.upstream;
     const protocol = routing.wireProtocol === 'openai-responses' ? 'openai-responses' : 'openai-chat';
     const requestPath = routing.requestPath ?? (protocol === 'openai-chat' ? '/chat/completions' : '/responses');
-    const row = nativeRow ?? providerModelRecord(model.id, base, protocol);
+    const rawRow = nativeRow ?? providerModelRecord(model.id, base, protocol);
+    const row = !nativeRow && rawRow && model.reasoningOverride === 'omit'
+      ? omitProviderModelReasoning(rawRow)
+      : rawRow;
     const thinkingFormat = row?.execution.pi.compat?.thinkingFormat;
     const handler = createClaudeProviderBridge({
       url: `${base.replace(/\/+$/, '')}/${requestPath.replace(/^\/+/, '')}`,
@@ -193,10 +217,12 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
       ...(row && (protocol === 'openai-chat' || model.api) ? { model: row, nativeUpstream: base } : {}),
       capabilities: {
         ...(model.supportsImageInput ? { imageInput: 'image_url' as const } : {}),
-        reasoningField: thinkingFormat === 'qwen' ? 'enable_thinking'
+        reasoningField: model.reasoningOverride === 'omit' ? 'none'
+          : thinkingFormat === 'qwen' ? 'enable_thinking'
           : thinkingFormat === 'zai' ? 'thinking.type' : 'reasoning_effort',
       },
       fetchImpl: outboundFetch,
+      onDiagnostic: diagnostic => log.warn('Claude provider bridge diagnostic', diagnostic),
     });
     return { ...route, localHandler: args => handler.handle({ ...args,
       ...(routing.modelInterface && isPlainObject(args.parsedBody) ? { parsedBody: { ...args.parsedBody, model: routing.modelInterface.wireModelId } } : {}),
@@ -224,6 +250,30 @@ function setClaudeProxySessionIdResolver(
   fn: (sdkSessionId: string) => string | null,
 ): void {
   _resolveCcSessionId = fn;
+}
+
+const openClaudeRequestSessions = new Map<string, number>();
+const closedClaudeRequestSessions = new Map<string, number>();
+function trackClaudeRequestSession(sdkSessionId: string): () => void {
+  openClaudeRequestSessions.set(sdkSessionId, (openClaudeRequestSessions.get(sdkSessionId) ?? 0) + 1);
+  closedClaudeRequestSessions.delete(sdkSessionId);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (openClaudeRequestSessions.get(sdkSessionId) ?? 1) - 1;
+    if (remaining > 0) {
+      openClaudeRequestSessions.set(sdkSessionId, remaining);
+      return;
+    }
+    openClaudeRequestSessions.delete(sdkSessionId);
+    const now = Date.now();
+    closedClaudeRequestSessions.set(sdkSessionId, now);
+    for (const [id, closedAt] of closedClaudeRequestSessions) {
+      if (now - closedAt < CLOSED_CLAUDE_REQUEST_SESSION_RETENTION_MS) break;
+      closedClaudeRequestSessions.delete(id);
+    }
+  };
 }
 
 function observeCcSessionId(sdkSessionId: string): string | null {
@@ -305,6 +355,10 @@ function refuseGuestProviderRoute(status: 401 | 403, code: string, message: stri
       res.end(payload);
     },
   };
+}
+
+function isRemovedProvider(providerId: string): boolean {
+  return ![...getActiveCatalog().providers, ...BUNDLED_CATALOG.providers].some(provider => provider.id === providerId);
 }
 
 function refuseGuestForeignRoute(wireModel: string): RoutingDecision {
@@ -728,6 +782,9 @@ function createModelRoutingTransform(): RoutingTransform {
     const ccSessionId = sdkSessionId && _resolveCcSessionId
       ? _resolveCcSessionId(sdkSessionId)
       : null;
+    if (!piSessionId && !guest && sdkSessionId && !ccSessionId && closedClaudeRequestSessions.has(sdkSessionId)) {
+      return refuseGuestProviderRoute(403, 'task_closed', 'This task has been closed.');
+    }
     const sessionId = piSessionId ?? (guest ? guest.sessionId : ccSessionId);
     if (sdkSessionId && !isClaudeContextUsageProbeUrl(ctx.url)) {
       recordClaudeApiActivity(
@@ -780,6 +837,10 @@ function createModelRoutingTransform(): RoutingTransform {
     ) {
       if (guest && !isOpenAiSubscriptionProviderId(selectedProviderId) && !isXaiSubscriptionProviderId(selectedProviderId)) {
         return refuseGuestProviderRoute(403, 'shared_provider_only', SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE);
+      }
+      if (explicitCustomProvider && isRemovedProvider(selectedProviderId) && !getSessionSubscriptionAccount(sessionId)) {
+        log.warn('the subscription account chosen for this task is no longer in the list; refusing the main account', { wireModel });
+        return refuseGuestProviderRoute(403, 'subscription_account_unavailable', '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The subscription account this task uses is unavailable');
       }
       const bridgeProviderId = isExclusiveXaiModelId(wireModel)
         ? (isXaiSubscriptionProviderId(selectedProviderId) ? selectedProviderId : 'xai')
@@ -1252,6 +1313,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           enabled: () => true,
           strip: stripEmptyAssistantMessagesFromBody,
         }),
+        stripUnparsedToolInput,
         repairToolExchangeAdjacency,
         dedupeDuplicateToolUseIds,
         stripToolUseProviderSpecificFields,
@@ -1360,5 +1422,5 @@ async function disposeAnthropicCompatProxy(): Promise<void> {
   return stop;
 }
 
-return { setClaudeProxyGatewayKeyReader, setClaudeProxyOAuthSpawnChecker, setClaudeProxySessionIdResolver, setClaudeProxyOwnerBoundaryPendingChecker, setClaudeProxyOwnerScopeKeyReader, piGatewayRequestAgent, createModelRoutingTransform, ensureAnthropicCompatProxyReady, isAnthropicCompatProxyHandleReady, getClaudeEndpoint, resolveClaudeAgentEndpoint, disposeAnthropicCompatProxy };
+return { setClaudeProxyGatewayKeyReader, setClaudeProxyOAuthSpawnChecker, setClaudeProxySessionIdResolver, trackClaudeRequestSession, setClaudeProxyOwnerBoundaryPendingChecker, setClaudeProxyOwnerScopeKeyReader, piGatewayRequestAgent, createModelRoutingTransform, ensureAnthropicCompatProxyReady, isAnthropicCompatProxyHandleReady, getClaudeEndpoint, resolveClaudeAgentEndpoint, disposeAnthropicCompatProxy };
 }

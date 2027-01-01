@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { AgentEvent, Session } from '@cindy/maker-core';
+import { acpHostProviderIdFromProviderId, type AgentEvent, type Session } from '@cindy/maker-core';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { bindUsageBroadcastPorts } from '../../../desktop/src/main/usageBroadcastPorts.ts';
 import { bindTurnUsagePorts } from '../../../desktop/src/main/maker-ipc/turnUsagePorts.ts';
@@ -22,7 +22,18 @@ import {
   broadcastModelMismatchPayload,
   recordModelMismatchOnMessage,
 } from '../../../desktop/src/main/modelMismatchBroadcasterCore.ts';
-import { recordCodexTurnUsage, recordModelTurnUsage, recordTurnSpend } from '../../../desktop/src/main/usageBroadcasterCore.ts';
+import {
+  rebroadcastTodaySpend,
+  recordCodexTurnUsage,
+  recordModelTurnUsage,
+  recordTurnSpend,
+  USAGE_TODAY_SPEND_CHANGED,
+} from '../../../desktop/src/main/usageBroadcasterCore.ts';
+import {
+  captureDataOwnerBroadcastScope,
+  isDataOwnerBroadcastScopeCurrent,
+  type DataOwnerBroadcastScope,
+} from '../../../desktop/src/main/device-link/broadcast-tap.ts';
 import { recordSessionAcpTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionAcpTurnUsageCore.ts';
 import { recordSessionClaudeTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionClaudeTurnUsageCore.ts';
 import { recordSessionCodexTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionCodexTurnUsageCore.ts';
@@ -33,6 +44,8 @@ import { ProductTurnUsageTargetTracker, ProductTurnWallClockTracker } from '../.
 import { readSessionModelForUsage, unpricedSubscriptionValueMarker } from '../../../desktop/src/main/maker-ipc/turnUsageSessionDefaults.ts';
 import { ClaudeOutputLagTimingGuard, type ModelUsageCumulative } from '../../../desktop/src/main/usage/modelUsageDelta.ts';
 import { getModelPriceQuote } from '../../../desktop/src/main/usage/modelPricingCore.ts';
+import { beginCompanyTurn } from '../../../desktop/src/main/usage/companyTokenFacts.ts';
+import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { readPriorUserRoundCost } from '../../../desktop/src/main/localDb/ipc/localHistoryViewReader.ts';
 import { patchMessageAgentMetaWithResultRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -40,15 +53,18 @@ import { applyScheduleRunCostMetaChange, recordScheduleRunCostDirect } from '../
 import { onUsagePricingChanged } from '../../../desktop/src/main/usage/pricingChanges.ts';
 import type { CodexProxyAuthInjection } from '../../../desktop/src/main/maker-host/codex-proxy-host.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
+import { settleHostCodexAccountUsage } from './codexAccountUsageCore.ts';
 import { notifyHostScheduleChanged } from './schedule-changed.ts';
 import type { HostUsagePricing } from './usage-pricing.ts';
 
 const log = createLogger('host-usage-recording');
+const TODAY_SPEND_REFRESH_MS = 5_000;
 
 type HistoryQueue = { enqueueDurableWrite<T>(label: string, fn: () => Promise<T> | T): Promise<T> };
 interface RecordingContext {
   sessionId: string;
   owner: CurrentDbClientSnapshot;
+  scope: DataOwnerBroadcastScope;
   history: HistoryQueue;
 }
 
@@ -71,6 +87,7 @@ export interface HostUsageRecordingOptions {
   codexProxyAuthInjection(): CodexProxyAuthInjection;
   isProfileHeld(): boolean;
   getOwner?: () => CurrentDbClientSnapshot | null;
+  recordPartyUsage?: (session: Session, event: AgentEvent) => void;
   onUsagePush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
 }
 
@@ -79,6 +96,8 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
   const context = new AsyncLocalStorage<RecordingContext>();
   let accepting = true;
   const tracked = new Set<Promise<unknown>>();
+  let closed = false;
+  let todaySpendTimer: NodeJS.Timeout | null = null;
   let retryDeferred = false;
   let quotaRefreshers: HostUsageQuotaRefreshers = {};
 
@@ -104,6 +123,23 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     void promise.then(() => tracked.delete(promise), () => tracked.delete(promise));
     return promise;
   }
+  function scheduleTodaySpendRefresh(): void {
+    if (closed || !accepting || todaySpendTimer) return;
+    todaySpendTimer = context.exit(() => setTimeout(() => {
+      todaySpendTimer = null;
+      void rebroadcastTodaySpend(captureDataOwnerBroadcastScope());
+    }, TODAY_SPEND_REFRESH_MS));
+    todaySpendTimer.unref();
+  }
+  function cancelTodaySpendRefresh(): void {
+    if (todaySpendTimer) clearTimeout(todaySpendTimer);
+    todaySpendTimer = null;
+  }
+  function pushTodaySpend(payload: unknown): void {
+    const scope = context.getStore()?.scope ?? captureDataOwnerBroadcastScope();
+    if (closed || !isDataOwnerBroadcastScopeCurrent(scope)) return;
+    options.onUsagePush!(USAGE_TODAY_SPEND_CHANGED, payload, scope.ownerStamp);
+  }
   const guardedWrite = <A extends unknown[], R>(port: string, write: (...args: A) => Promise<R>, dropped: R) =>
     (...args: A): Promise<R> => (writeAllowed(port) ? track(write(...args)) : Promise.resolve(dropped));
 
@@ -128,7 +164,8 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         isDestroyed: () => false,
         webContents: {
           send: (channel: string, payload?: unknown, ownerStamp?: unknown) => {
-            options.onUsagePush!(channel, payload, ownerStamp);
+            if (channel === USAGE_TODAY_SPEND_CHANGED) pushTodaySpend(payload);
+            else options.onUsagePush!(channel, payload, ownerStamp);
           },
         },
       }]
@@ -169,7 +206,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     getModelPriceQuote,
     broadcastSessionSpend,
     broadcastSessionTokens,
-    rebroadcastTodaySpend: async () => {},
+    rebroadcastTodaySpend: async () => scheduleTodaySpendRefresh(),
     rebroadcastCodexTodayUsage: () => {},
     broadcastSchedulerChanged: scheduleId => {
       const current = context.getStore();
@@ -207,14 +244,14 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     unpricedSubscriptionValueMarker,
   };
 
-  function retryPending(): Promise<void> {
-    if (!accepting) return Promise.resolve();
+  function retryPending(signal?: AbortSignal): Promise<void> {
+    if (!accepting || signal?.aborted) return Promise.resolve();
     if (options.isProfileHeld()) {
       retryDeferred = true;
       return Promise.resolve();
     }
     retryDeferred = false;
-    return retryPendingPiUsageReceipts();
+    return retryPendingPiUsageReceipts(signal);
   }
   const stopPricingRecovery = onUsagePricingChanged(() => { void retryPending(); });
 
@@ -234,12 +271,17 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         && !turnModelPromiseBySession.has(session.id)) {
         turnModelPromiseBySession.set(session.id, readSessionModelForUsage(session.id));
       }
+      if (accepting && session.agentKind === 'acp' && !wasInTurn && !session.remoteHostId && !session.agentDeviceId
+        && !acpHostProviderIdFromProviderId(getSessionProvider(session.id))?.startsWith('byok-')) {
+        beginCompanyTurn(session, getSessionProvider(session.id), 'acp', event.sessionTurnGeneration ?? session.getTurnGeneration());
+      }
       if ((event.source === 'pi' || event.source === 'codex' || event.source === 'claude-code')
         && (!wasInTurn || !turnUsageContextBySession.has(session.id))) {
-        turnUsageContextBySession.set(
-          session.id,
-          captureTurnUsageContext(session.id, undefined, event.source, session.model),
-        );
+        const turnContext = captureTurnUsageContext(session.id, undefined, event.source, session.model);
+        if (accepting && !session.remoteHostId && !session.agentDeviceId) {
+          beginCompanyTurn(turnContext, turnContext.providerId, event.source);
+        }
+        turnUsageContextBySession.set(session.id, turnContext);
       }
     },
 
@@ -275,12 +317,13 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       const completedTurnWallClockMs = event.type === 'done' && event.source === 'claude-code' && !isContinuationBoundary && !silentStopDone
         ? productTurnWallClockTracker.finish(session.id) : undefined;
       if (!accepting || !owner || owner !== getOwner()) return;
-      context.run({ sessionId: session.id, owner, history }, () => {
+      context.run({ sessionId: session.id, owner, scope: captureDataOwnerBroadcastScope(), history }, () => {
         recordSessionClaudeTurnUsage(recorderDeps, session, event, persistId, completedTurnWallClockMs, isContinuationBoundary);
         recordSessionCodexTurnUsage(recorderDeps, session, event, persistId);
         recordSessionPiTurnUsage(recorderDeps, session, event, persistId);
         recordSessionAcpTurnUsage(session, event, persistId);
       });
+      options.recordPartyUsage?.(session, event);
     },
 
     clear(sessionId: string): void {
@@ -297,15 +340,26 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     bindQuotaRefreshers(next: HostUsageQuotaRefreshers): void { quotaRefreshers = next; },
 
     retryPending,
-    onProfileReleased(): void { if (retryDeferred) void retryPending(); },
+    onProfileReleased(): void {
+      if (retryDeferred) void retryPending();
+      void settleHostCodexAccountUsage();
+    },
 
     async drain(): Promise<void> {
       accepting = false;
       while (tracked.size) await Promise.allSettled([...tracked]);
       await flushSessionPiTurnUsage();
+      cancelTodaySpendRefresh();
     },
-    open(): void { accepting = true; },
-    close(): void { stopPricingRecovery(); },
+    open(): void {
+      accepting = true;
+      closed = false;
+    },
+    close(): void {
+      closed = true;
+      stopPricingRecovery();
+      cancelTodaySpendRefresh();
+    },
   };
 }
 

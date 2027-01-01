@@ -87,6 +87,12 @@ describe('history window backfill wiring', () => {
   });
 });
 
+it('marks companion replies as read through the gate that closes while the topic list covers the chat', () => {
+  expect(readSource('app/sessions/[sessionId].tsx')).toContain(
+    'onCompanionReadThrough={companionReadThrough(companionChat, companionTopicsCovering, companionEntry.markReadThrough)}',
+  );
+});
+
 describe('live stream interruption wiring', () => {
   const source = readSource('src/device-link/DeviceLinkContext.tsx');
 

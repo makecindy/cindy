@@ -772,7 +772,7 @@ describe('removeWorktreeForSession', () => {
     });
 
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['rev-list', '--count', `${meta.sourceBranch}..${meta.branch}`],
+      ['rev-list', '--count', `refs/heads/${meta.sourceBranch}..refs/heads/${meta.branch}`],
       BASE_REPO,
     );
     expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
@@ -787,6 +787,7 @@ describe('removeWorktreeForSession', () => {
     expect(gitOperations.filter((op) => op !== 'config')).toEqual([
       'symbolic-ref',
       'worktree',
+      'rev-parse',
       'rev-parse',
       'rev-list',
       'for-each-ref',
@@ -1155,7 +1156,7 @@ describe('removeWorktreeForSession', () => {
         if (args[0] === 'branch') return { stdout: 'refs/heads/main\n', stderr: '' };
         if (args[0] === 'for-each-ref') return { stdout: 'main\n', stderr: '' };
         if (args[0] === 'worktree' && args[1] === 'list') return { stdout: '', stderr: '' };
-        if (args[0] === 'checkout' && args.includes(':(exclude).claude')) {
+        if (args[0] === 'checkout' && !args.includes('--')) {
           sawBgCheckout = true;
           bgCheckoutSignal = opts?.signal;
           return new Promise((_resolve, reject) => {

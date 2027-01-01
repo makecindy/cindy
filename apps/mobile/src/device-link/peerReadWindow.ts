@@ -7,7 +7,7 @@ const FIRST_INCREASE_MS = 1200;
 const SECOND_INCREASE_MS = 1100;
 const SLOW_BLOCK_MS = 1800;
 
-export function createMediaReadWindow(path: FileTransferPath | null, largeFile = false) {
+export function createMediaReadWindow(path: FileTransferPath | null) {
   let limit = filePeerStreamReadsInFlight(path);
   let fast = 0;
   let completed = 0;
@@ -22,12 +22,8 @@ export function createMediaReadWindow(path: FileTransferPath | null, largeFile =
         completed = fast = 0;
         return;
       }
-      if (limit >= (largeFile ? 3 : FILE_PEER_STREAM_READS_DIRECT)) return;
+      if (limit >= FILE_PEER_STREAM_READS_DIRECT) return;
       completed++;
-      if (largeFile) {
-        if (completed >= 2) limit++;
-        return;
-      }
       if (completed === 1) firstMs = ms;
       const flowing = completed === 2 && background && firstMs < FIRST_INCREASE_MS &&
         ms > firstMs && ms < SLOW_BLOCK_MS;

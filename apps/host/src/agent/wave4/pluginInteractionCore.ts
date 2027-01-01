@@ -266,6 +266,7 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     plugins: () => ports.plugins(),
     pluginBaseUrl: () => ports.pluginBaseUrl(),
     tempDir: ports.cardMailTempDir,
+    pendingAttachmentPaths: runtime => runtime.pendingMailAttachmentPaths(),
     now: ports.now,
     onCardActionAccepted: ports.onCardActionAccepted,
   });
@@ -277,12 +278,17 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     const handle = runtime.mountCardDelivery(delivery => {
       const cards = createPluginCards({
         ...delivery,
+        send(id, generation, event) {
+          const sent = delivery.send(id, generation, event);
+          if (sent && event.name === 'card-action' && !event.formChange) runtime.recordPluginCall?.(id, 'card-action', 'user');
+          return sent;
+        },
         admission: () => ports.lease(),
         holdGeneration: () => ports.admission.profileHoldGeneration(),
         usage: { recordAccepted: mailPicker.recordAccepted },
         available: route => runtime.taskPlugins.isPluginModelRouteAvailableNow(route),
         pick: mailPicker.pick,
-        stage: mailPicker.stage,
+        stage: (sessionId, bytes, ext) => mailPicker.stage(sessionId, bytes, ext, runtime),
         materialize: async () => unavailable('Card attachment upload requires mobile page transport'),
       });
       return {

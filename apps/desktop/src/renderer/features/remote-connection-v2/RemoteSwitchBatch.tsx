@@ -35,6 +35,13 @@ function candidates(nodes: readonly TopologyNode[], entries: ReadonlyMap<string,
     .sort((a, b) => Number(entries.get(a.id)?.kind === 'reverted') - Number(entries.get(b.id)?.kind === 'reverted') || a.name.localeCompare(b.name));
 }
 
+export function hasSwitchCandidates(
+  nodes: readonly TopologyNode[],
+  entries: ReadonlyMap<string, RemoteSwitchEntry>,
+): boolean {
+  return candidates(nodes, entries, 'agent-net').length > 0 || candidates(nodes, entries, 'device-link').length > 0;
+}
+
 function BatchPanel({
   target,
   nodes,

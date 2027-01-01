@@ -1,3 +1,5 @@
+import { createLongTaskReader } from './longTaskTime';
+import { startStallWork, type StallWork } from './stallWork';
 import type { AppStateStatus } from 'react-native';
 import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 
@@ -47,11 +49,12 @@ const defaultLifecycleDeps: JsStallLifecycleDeps = {
 
 function tickWhileForeground(
   deps: JsStallLifecycleDeps,
-  monitor: { resetBaseline(): void; tick(): void },
+  monitor: { resetBaseline(): void; pause?(): void; tick(): void },
 ): () => void {
   let timer: unknown = null;
   const pause = () => {
     if (timer === null) return;
+    monitor.pause?.();
     deps.clearInterval(timer);
     timer = null;
   };
@@ -107,14 +110,19 @@ export const SEVERE_JS_STALL_THRESHOLD_MS = 5_000;
 
 export const SEVERE_JS_STALL_COOLDOWN_MS = 60_000;
 
-export type RuntimeHealthSignal = { code: 'JS_STALL_BURST'; durationMs: number; stallCount: number; foregroundElapsedMs: number };
+export type StallTiming = StallWork & { longTaskMs?: number };
+export type RuntimeHealthSignal = { code: 'JS_STALL_BURST'; durationMs: number; stallCount: number; foregroundElapsedMs: number } & Partial<StallTiming>;
+
+const readLongTaskMs = createLongTaskReader();
 
 export function createSevereJsStallMonitor(deps: {
+  takeWork?(): StallWork | undefined;
+  readLongTaskMs?(from: number, to: number): number | undefined;
   reportHealth?(signal: RuntimeHealthSignal): void;
   now(): number;
   wallNow?(): number;
   isActive(): boolean;
-  report(stalledMs: number): void;
+  report(stalledMs: number, timing?: StallTiming): void;
   thresholdMs?: number;
   cooldownMs?: number;
 }) {
@@ -126,20 +134,21 @@ export function createSevereJsStallMonitor(deps: {
   let lastReportAt = -Infinity;
   let lastBurstAt = -Infinity;
   let foregroundAt = prevTickAt;
-  const stalls: { at: number; ms: number }[] = [];
+  const stalls: { at: number; ms: number; work: StallWork | undefined; longTaskMs: number | undefined }[] = [];
   function resetWindow(now: number) {
     foregroundAt = now;
     stalls.length = 0;
   }
-  function sampleHealth(now: number, stalledMs: number) {
+  function sampleHealth(now: number, stalledMs: number, work: StallWork | undefined) {
     if (!deps.reportHealth) return;
     const foregroundElapsedMs = now - foregroundAt;
     if (stalledMs < 1_000 || stalledMs >= threshold || now - lastBurstAt < 120_000) return;
     while (stalls.length && now - stalls[0]!.at > 60_000) stalls.shift();
-    stalls.push({ at: now, ms: stalledMs });
+    stalls.push({ at: now, ms: stalledMs, work, longTaskMs: deps.readLongTaskMs?.(now - stalledMs, now) });
     if (stalls.length < 3) return;
     lastBurstAt = now;
-    deps.reportHealth({ code: 'JS_STALL_BURST', durationMs: Math.max(...stalls.map(s => s.ms)),
+    const peak = stalls.reduce((a, b) => b.ms > a.ms ? b : a);
+    deps.reportHealth({ code: 'JS_STALL_BURST', durationMs: peak.ms, longTaskMs: peak.longTaskMs, ...peak.work,
       stallCount: stalls.length, foregroundElapsedMs });
     stalls.length = 0;
   }
@@ -156,30 +165,45 @@ export function createSevereJsStallMonitor(deps: {
       const clockSkewMs = (wall - prevWallAt) - (now - prevTickAt);
       prevTickAt = now;
       prevWallAt = wall;
+      const work = deps.takeWork?.();
       if (!deps.isActive() || classifyJsStallGap(stalledMs, clockSkewMs) === 'suspend-suspect') {
         resetWindow(now);
         return;
       }
-      sampleHealth(now, stalledMs);
+      sampleHealth(now, stalledMs, work);
       if (stalledMs < threshold || stalledMs < JS_STALL_REPORT_THRESHOLD_MS) return;
       if (now - lastReportAt < cooldown) return;
       lastReportAt = now;
-      deps.report(stalledMs);
+      if (work) deps.report(stalledMs, { ...work, longTaskMs: deps.readLongTaskMs?.(now - stalledMs, now) });
+      else deps.report(stalledMs);
     },
   };
 }
 
 export function startSevereJsStallMonitor(
-  report: (stalledMs: number) => void,
+  report: (stalledMs: number, timing?: StallTiming) => void,
   deps: JsStallLifecycleDeps = defaultLifecycleDeps,
   health?: { reportHealth(signal: RuntimeHealthSignal): void },
 ): () => void {
+  let work: ReturnType<typeof startStallWork> | undefined;
   const monitor = createSevereJsStallMonitor({
+    takeWork: () => work?.take(),
+    readLongTaskMs,
     ...health,
     now: deps.now,
     wallNow: deps.wallNow,
     isActive: () => deps.getAppState() === 'active',
     report,
   });
-  return tickWhileForeground(deps, monitor);
+  return tickWhileForeground(deps, {
+    tick: monitor.tick,
+    resetBaseline() {
+      monitor.resetBaseline();
+      if (health) work = startStallWork(deps.now);
+    },
+    pause() {
+      work?.stop();
+      work = undefined;
+    },
+  });
 }

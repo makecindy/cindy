@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { useRemoteSessionSync } from '../features/cc-agent/hooks/useRemoteSessionSync';
 import { RemoteSessionBanner } from '../features/cc-agent/RemoteSessionBanner';
 import { revokedDevicesStore } from '../features/device-link/revokedDevicesStore';
+import { getRemoteResourcePeerEpoch, invalidateRemoteResourcePeer } from '../features/device-link/remoteResourceCollectionCooldown';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 const mocks = vi.hoisted(() => {
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => {
   return {
     reconcile: vi.fn(async () => true),
     running: false,
+    lastEventAt: null as number | null,
     devices: ['host', 'neighbor'],
     deviceListeners,
     setDevices(next: string[]) {
@@ -28,10 +30,11 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     reconcileRemoteMessages: mocks.reconcile,
+    refreshRemoteQueue: vi.fn(),
     finalizeStuckRemoteTurn: mocks.finalize,
     getSnapshot: () => ({ agentStatus: { isRunning: mocks.running } }),
     subscribe: () => () => {},
-    getLastInboundEventAt: () => Date.now(),
+    getLastInboundEventAt: () => mocks.lastEventAt ?? Date.now(),
   },
 }));
 vi.mock('@/lib/logger', () => ({
@@ -86,6 +89,7 @@ function recoveryEvents() {
     onResponsivenessChanged: responsiveness.on,
   } });
   mocks.running = false;
+  mocks.lastEventAt = null;
   mocks.devices = ['host', 'neighbor'];
   mocks.reconcile.mockResolvedValue(true);
   return { control, reset, reopened, untrusted, status, presence, responsiveness, subscribe };
@@ -406,6 +410,39 @@ it('settles a completed remote turn after peer-reset history recovery', async ()
   expect(mocks.reconcile).toHaveBeenCalledWith('session', { force: true });
 });
 
+it('blocks subscribe and presence recovery while peer is revoked and skips busy-only presence when ready', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(hook.result.current.contentState).toBe('ready');
+  const callsAfterReady = events.subscribe.mock.calls.length;
+
+  await act(async () => {
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(events.subscribe).toHaveBeenCalledTimes(callsAfterReady);
+
+  await act(async () => {
+    revokedDevicesStore.markRevoked('host');
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    events.status.emit({ status: 'online' });
+    hook.result.current.resync();
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(hook.result.current.contentState).toBe('syncing');
+  expect(events.subscribe).toHaveBeenCalledTimes(callsAfterReady);
+
+  await act(async () => {
+    revokedDevicesStore.clearRevoked('host');
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(events.subscribe).toHaveBeenCalledTimes(callsAfterReady + 1);
+  expect(hook.result.current.contentState).toBe('ready');
+  hook.unmount();
+});
+
 it('keeps halted state when mount queryTurnRunning hits terminal error before in-flight subscribe or reconcile resolves and silences watchdog', async () => {
   vi.useFakeTimers();
   const events = recoveryEvents();
@@ -456,7 +493,7 @@ it.each(['subscribe', 'reconcile', 'reconcileForce', 'queryTurnRunning'] as cons
     if (source === 'subscribe') {
       events.subscribe.mockReturnValueOnce(staleSubscribe.promise).mockResolvedValue(undefined);
       await act(async () => {
-        events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+        hook.result.current.resync();
         await vi.advanceTimersByTimeAsync(0);
       });
     } else if (source === 'reconcile') {
@@ -574,7 +611,6 @@ it('recovers automatically after remote access revocation and restore when devic
   expect(hook.result.current.syncHalted).toBe(false);
 
   act(() => {
-    revokedDevicesStore.markRevoked('host');
     mocks.setDevices(['neighbor']);
   });
   expect(hook.result.current.contentState).toBe('syncing');
@@ -587,8 +623,10 @@ it('recovers automatically after remote access revocation and restore when devic
   expect(hook.result.current.contentState).toBe('syncing');
   expect(hook.result.current.syncHalted).toBe(true);
   expect(hook.result.current.suspectStall).toBe(false);
+  act(() => revokedDevicesStore.markRevoked('host'));
 
   await act(async () => {
+    revokedDevicesStore.clearRevoked('host');
     mocks.setDevices(['host', 'neighbor']);
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -606,7 +644,6 @@ it('fences an in-flight pre-restore revocation rejection on store reappearance a
   expect(hook.result.current.contentState).toBe('ready');
 
   act(() => {
-    revokedDevicesStore.markRevoked('host');
     mocks.setDevices(['neighbor']);
   });
   const preRestoreSubscribe = Promise.withResolvers<void>();
@@ -616,7 +653,9 @@ it('fences an in-flight pre-restore revocation rejection on store reappearance a
     await vi.advanceTimersByTimeAsync(0);
   });
 
+  act(() => revokedDevicesStore.markRevoked('host'));
   await act(async () => {
+    revokedDevicesStore.clearRevoked('host');
     mocks.setDevices(['host', 'neighbor']);
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -630,9 +669,11 @@ it('fences an in-flight pre-restore revocation rejection on store reappearance a
 
   events.subscribe.mockRejectedValueOnce(new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked again'));
   await act(async () => {
-    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    hook.result.current.resync();
     await vi.advanceTimersByTimeAsync(0);
   });
+  expect(hook.result.current.syncHalted).toBe(true);
+  act(() => revokedDevicesStore.markRevoked('host'));
   expect(hook.result.current.syncHalted).toBe(true);
 
   await act(async () => {
@@ -722,4 +763,100 @@ it('exposes a clickable RemoteSessionBanner resync action when halted and recove
       (call) => (call[1] as { freshHistory?: boolean } | undefined)?.freshHistory,
     ),
   ).toHaveLength(2);
+});
+
+it('does not let a late read of the previous session change which line the current one was read on', async () => {
+  vi.useFakeTimers();
+  recoveryEvents();
+  const hook = renderHook(({ session }) => useRemoteSessionSync(session, 'host'), { initialProps: { session: 'earlier' } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const late = Promise.withResolvers<boolean>();
+  mocks.reconcile.mockReturnValueOnce(late.promise);
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  invalidateRemoteResourcePeer('host');
+  hook.rerender({ session: 'current' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(hook.result.current.contentConnection).toBe(getRemoteResourcePeerEpoch('host'));
+  await act(async () => { late.resolve(true); });
+  expect(hook.result.current.contentConnection).toBe(getRemoteResourcePeerEpoch('host'));
+});
+
+const APP_NOT_RUNNING = () => new Error("Error invoking remote method 'device-link:subscribe': Error: CINDY_UPSTREAM_DISCONNECTED");
+
+it('reports a computer whose app is not running and clears it once a read succeeds', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  events.subscribe.mockRejectedValue(APP_NOT_RUNNING());
+  const view = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(view.result.current).toMatchObject({ appNotRunning: true, syncHalted: false, contentState: 'syncing' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+  expect(view.result.current.appNotRunning).toBe(true);
+  events.subscribe.mockResolvedValue(undefined);
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+  expect(view.result.current).toMatchObject({ appNotRunning: false, contentState: 'ready' });
+});
+
+it.each(['CINDY_APP_UPGRADING', '[DEVICE_LINK_DEVICE_OFFLINE] offline', '[DEVICE_LINK_TIMEOUT] timed out'])(
+  'does not report a closed app for %s', async (message) => {
+    vi.useFakeTimers();
+    const events = recoveryEvents();
+    events.subscribe.mockRejectedValue(new Error(message));
+    const view = renderHook(() => useRemoteSessionSync('session', 'host'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(view.result.current.appNotRunning).toBe(false);
+  },
+);
+
+it('notices the app closing under a synced task and recovers without user action', async () => {
+  vi.useFakeTimers();
+  recoveryEvents();
+  const view = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(view.result.current).toMatchObject({ appNotRunning: false, contentState: 'ready' });
+  mocks.reconcile.mockRejectedValue(APP_NOT_RUNNING());
+  await act(async () => { view.result.current.resync(); await vi.advanceTimersByTimeAsync(1_000); });
+  expect(view.result.current.appNotRunning).toBe(true);
+  mocks.reconcile.mockResolvedValue(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+  expect(view.result.current).toMatchObject({ appNotRunning: false, contentState: 'ready' });
+});
+
+it('shows the closed app in the remote task banner and keeps the ways out of a stuck run', () => {
+  const onResync = vi.fn();
+  const onFinalize = vi.fn();
+  const view = render(React.createElement(RemoteSessionBanner, { status: 'app-not-running', onResync, onFinalize }));
+  expect(view.getByText('ccAgent.remoteSession.appNotRunning')).toBeTruthy();
+  fireEvent.click(view.getByText('ccAgent.remoteSession.finalizeStuck'));
+  fireEvent.click(view.getByText('ccAgent.remoteSession.resync'));
+  expect(onFinalize).toHaveBeenCalledOnce();
+  expect(onResync).toHaveBeenCalledOnce();
+});
+
+it('notices on its own that the app closed while a task was running, without restarting the backoff for each failure', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  mocks.running = true;
+  mocks.lastEventAt = Date.now();
+  mocks.query.mockResolvedValue(true);
+  const view = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(view.result.current).toMatchObject({ appNotRunning: false, contentState: 'ready' });
+  events.subscribe.mockRejectedValue(APP_NOT_RUNNING());
+  mocks.query.mockRejectedValue(APP_NOT_RUNNING());
+  mocks.reconcile.mockRejectedValue(APP_NOT_RUNNING());
+  events.subscribe.mockClear();
+  await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+  expect(view.result.current).toMatchObject({ appNotRunning: true, suspectStall: true, contentState: 'syncing' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  expect(view.result.current.appNotRunning).toBe(true);
+  expect(events.subscribe.mock.calls.length).toBeLessThan(16);
+  events.subscribe.mockResolvedValue(undefined);
+  mocks.query.mockResolvedValue(true);
+  mocks.reconcile.mockResolvedValue(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+  expect(view.result.current).toMatchObject({ appNotRunning: false, suspectStall: false, contentState: 'ready' });
 });

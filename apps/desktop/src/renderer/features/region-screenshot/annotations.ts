@@ -63,7 +63,7 @@ export type StepAnnotation = Base & { kind: 'step'; at: RegionPoint; number: num
 export type Annotation = ShapeAnnotation | StrokeAnnotation | TextAnnotation | StepAnnotation;
 
 export interface AnnotationSource {
-  frame: CanvasImageSource;
+  frame: HTMLCanvasElement | HTMLImageElement;
   profiledPreview?: boolean;
   ratioX: number;
   ratioY: number;
@@ -99,7 +99,22 @@ function scratchCanvas(width: number, height: number, profiled?: boolean): Canva
   const canvas = profiled ? (previewScratch ??= document.createElement('canvas')) : (scratch ??= document.createElement('canvas'));
   canvas.width = Math.max(1, Math.ceil(width));
   canvas.height = Math.max(1, Math.ceil(height));
-  return canvas.getContext('2d', profiled ? previewCanvasOptions : undefined);
+  return canvas.getContext('2d', { ...(profiled ? previewCanvasOptions : {}), alpha: false });
+}
+
+function maskBounds(ctx: CanvasRenderingContext2D, rect: RegionRect, source: AnnotationSource): RegionRect | null {
+  const { a, d, e, f } = ctx.getTransform();
+  const { frame, offsetX = 0, offsetY = 0, ratioX, ratioY } = source;
+  const width = 'naturalWidth' in frame ? frame.naturalWidth : frame.width;
+  const height = 'naturalHeight' in frame ? frame.naturalHeight : frame.height;
+  const left = Math.max(rect.x, offsetX);
+  const top = Math.max(rect.y, offsetY);
+  const right = Math.min(rect.x + rect.width, offsetX + width / ratioX);
+  const bottom = Math.min(rect.y + rect.height, offsetY + height / ratioY);
+  if (right <= left || bottom <= top) return null;
+  const x = (Math.floor(left * a + e) - e) / a;
+  const y = (Math.floor(top * d + f) - f) / d;
+  return { x, y, width: (Math.ceil(right * a + e) - e) / a - x, height: (Math.ceil(bottom * d + f) - f) / d - y };
 }
 
 function drawMosaic(
@@ -132,39 +147,49 @@ function drawMosaic(
   ctx.restore();
 }
 
+function paddedAxis(start: number, end: number, limit: number) {
+  const left = Math.max(0, start);
+  const right = Math.min(limit, end);
+  return [
+    [0, 1, 0, left - start],
+    [left, right - left, left - start, right - left],
+    [limit - 1, 1, right - start, end - right],
+  ].filter((segment) => segment[3] > 0);
+}
+
 function drawBlur(
   ctx: CanvasRenderingContext2D,
   rect: RegionRect,
   size: AnnotationSize,
   source: AnnotationSource,
 ): void {
-  const radius = BLUR_RADIUS[size];
-  const margin = radius * 2;
-  const sx = (rect.x - margin - (source.offsetX ?? 0)) * source.ratioX;
-  const sy = (rect.y - margin - (source.offsetY ?? 0)) * source.ratioY;
-  const sw = (rect.width + margin * 2) * source.ratioX;
-  const sh = (rect.height + margin * 2) * source.ratioY;
-  const blurred = scratchCanvas(sw, sh, source.profiledPreview);
+  const { frame, ratioX, ratioY, offsetX = 0, offsetY = 0 } = source;
+  const radius = BLUR_RADIUS[size] * ratioX;
+  const margin = Math.ceil(radius * 3);
+  const x = (rect.x - offsetX) * ratioX;
+  const y = (rect.y - offsetY) * ratioY;
+  const left = Math.floor(x) - margin;
+  const top = Math.floor(y) - margin;
+  const right = Math.ceil(x + rect.width * ratioX) + margin;
+  const bottom = Math.ceil(y + rect.height * ratioY) + margin;
+  const blurred = scratchCanvas(right - left, bottom - top, source.profiledPreview);
   if (!blurred) return;
-  blurred.filter = `blur(${radius * source.ratioX}px)`;
-  blurred.drawImage(source.frame, sx, sy, sw, sh, 0, 0, sw, sh);
-  blurred.filter = 'none';
-  ctx.save();
+  const columns = paddedAxis(left, right, 'naturalWidth' in frame ? frame.naturalWidth : frame.width);
+  const rows = paddedAxis(top, bottom, 'naturalHeight' in frame ? frame.naturalHeight : frame.height);
+  blurred.imageSmoothingEnabled = false;
+  for (const [sx, sw, dx, dw] of columns) {
+    for (const [sy, sh, dy, dh] of rows) {
+      blurred.drawImage(frame, sx, sy, sw, sh, dx, dy, dw, dh);
+    }
+  }
+  blurred.globalCompositeOperation = 'copy';
+  blurred.filter = `blur(${radius}px)`;
+  blurred.drawImage(blurred.canvas, 0, 0);
   ctx.beginPath();
   ctx.rect(rect.x, rect.y, rect.width, rect.height);
   ctx.clip();
-  ctx.drawImage(
-    blurred.canvas,
-    0,
-    0,
-    sw,
-    sh,
-    rect.x - margin,
-    rect.y - margin,
-    rect.width + margin * 2,
-    rect.height + margin * 2,
-  );
-  ctx.restore();
+  ctx.drawImage(blurred.canvas, x - left, y - top, rect.width * ratioX, rect.height * ratioY,
+    rect.x, rect.y, rect.width, rect.height);
 }
 
 function drawArrow(
@@ -255,14 +280,12 @@ export function drawAnnotation(
       ctx.lineWidth = MARKER_WIDTH[annotation.size];
       drawStroke(ctx, annotation.points);
       break;
-    case 'mosaic': {
-      const r = shapeRect(annotation.from, annotation.to);
-      if (r.width >= 1 && r.height >= 1) drawMosaic(ctx, r, annotation.size, source);
-      break;
-    }
+    case 'mosaic':
     case 'blur': {
-      const r = shapeRect(annotation.from, annotation.to);
-      if (r.width >= 1 && r.height >= 1) drawBlur(ctx, r, annotation.size, source);
+      const bounds = maskBounds(ctx, shapeRect(annotation.from, annotation.to), source);
+      if (!bounds) break;
+      if (annotation.kind === 'blur') drawBlur(ctx, bounds, annotation.size, source);
+      else drawMosaic(ctx, bounds, annotation.size, source);
       break;
     }
     case 'text': {

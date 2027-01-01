@@ -134,6 +134,58 @@ describe('TelegramIM outbound v2', () => {
     expect(sends()).toHaveLength(1);
   });
 
+  it('returns success when revoked after all parts are delivered, and reports DELIVERY_UNKNOWN if revoked before trailing image upload', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-out-v2-img-'));
+    const imgPath = path.join(tmpDir, 'pic.png');
+    fs.writeFileSync(imgPath, 'png-bytes');
+    const fake = createFakeApi();
+    const im = new TelegramIM(createMockHost(tmpDir), {
+      ipc: false,
+      apiFactory: () => fake.api,
+      resolveImageUrl: (url) => (url === 'xdt-image://pic.png' ? imgPath : ''),
+    });
+    cleanups.push(async () => {
+      await im.dispose();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    await im.init();
+
+    const textSends = () => fake.calls.filter((c) => c.method === 'sendMessage');
+    const delivered = await im.sendOutboundMarkdown('g/-1001', 'done text', {
+      format: 'plain',
+      assertCurrent: () => {
+        if (textSends().length > 0) throw Object.assign(new Error('Task stopped'), { code: 'CALLER_CHANGED' });
+      },
+    });
+    expect(delivered.messageId).toBeTruthy();
+    expect(textSends()).toHaveLength(1);
+    expect(im.isKnownOwnMessage('-1001', delivered.messageId)).toBe(false);
+
+    const pollSends = () => fake.calls.filter((c) => c.method === 'sendPoll');
+    const poll = await im.sendOutboundPoll('g/-1001', {
+      question: 'Ready?',
+      options: ['Yes', 'No'],
+      assertCurrent: () => {
+        if (pollSends().length > 0) throw Object.assign(new Error('Task stopped'), { code: 'CALLER_CHANGED' });
+      },
+    });
+    expect(poll.messageId).toBeTruthy();
+    expect(pollSends()).toHaveLength(1);
+
+    const textCountBeforeImage = textSends().length;
+    await expect(
+      im.sendOutboundMarkdown('g/-1001', 'caption text\n\n![pic](xdt-image://pic.png)', {
+        assertCurrent: () => {
+          if (textSends().length > textCountBeforeImage) {
+            throw Object.assign(new Error('Task stopped'), { code: 'CALLER_CHANGED' });
+          }
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'DELIVERY_UNKNOWN' });
+    expect(textSends()).toHaveLength(textCountBeforeImage + 1);
+    expect(fake.calls.filter((c) => c.method === 'sendPhoto' || c.method === 'sendMediaGroup')).toHaveLength(0);
+  });
+
   it.each([
     ['sendPoll', (im: TelegramIM, guard: () => void) => im.sendOutboundPoll('g/-1001', {
       question: 'Ready?', options: ['Yes', 'No'], assertCurrent: guard,
@@ -162,6 +214,38 @@ describe('TelegramIM outbound v2', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps indented code fences around split code in the HTML fallback', async () => {
+    const { im, fake } = await setup();
+    fake.queueFailure('sendRichMessage', new TelegramApiError('sendRichMessage', 404, 'Not Found'));
+    const codeLines = Array.from(
+      { length: 130 },
+      (_, index) => `   const **value${index}** = "保持代码原样";`,
+    );
+    const markdown = [
+      '1. 运行下面的脚本：',
+      '',
+      '   ```ts',
+      ...codeLines,
+      '   ```',
+      '',
+      '2. 完成后查看输出。',
+    ].join('\n');
+
+    await im.sendMarkdownText('111', markdown);
+
+    const htmlMessages = fake.calls
+      .filter((call) => call.method === 'sendMessage')
+      .map((call) => String(call.params.text));
+    expect(htmlMessages.length).toBeGreaterThan(1);
+    for (const html of htmlMessages) {
+      expect(html).not.toContain('<b>');
+      if (html.includes('const **value')) expect(html).toContain('<pre><code');
+    }
+    const outsideCode = htmlMessages.join('\n').replace(/<pre>[\s\S]*?<\/pre>/g, '');
+    expect(outsideCode).toContain('1. 运行下面的脚本：');
+    expect(outsideCode).toContain('2. 完成后查看输出。');
   });
 
   it('prefers sendRichMessage for GFM tables, falls back to aligned HTML pre on 4xx, and latches on 404', async () => {

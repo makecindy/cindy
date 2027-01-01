@@ -270,13 +270,14 @@ async function recentMessagesWithClearedAt(
   snapshotUpperRowid: number | null,
   latestTurnIsInFlight: boolean,
   preferHookUserText: boolean,
+  client: DbClient = getDbClient(),
 ): Promise<RecentMessage[]> {
   if (limit <= 0 || snapshotUpperRowid == null) return [];
-  const db = getDbClient().drizzle;
+  const db = client.drizzle;
   const boundConds = titleHistoryBoundConditions(bounds);
   const conds = [
     eq(messages.sessionId, sessionId),
-    inArray(messages.role, ['user', 'assistant']),
+    sql`${messages.role} IN ('user', 'assistant')`,
     isNull(messages.rewindAt),
     ...boundConds,
   ];
@@ -293,10 +294,7 @@ async function recentMessagesWithClearedAt(
       TITLE_MESSAGE_MAX_RAW_SCAN - scannedRawRows,
     );
     const cursorCond = cursor
-      ? or(
-          lt(messages.createdAt, cursor.createdAt),
-          and(eq(messages.createdAt, cursor.createdAt), lt(messageRowid, cursor.rowid)),
-        )
+      ? sql`(${messages.createdAt}, ${messageRowid}) < (${cursor.createdAt}, ${cursor.rowid})`
       : undefined;
     const rows = (await db
       .select({
@@ -365,21 +363,39 @@ async function recentMessagesWithClearedAt(
   return selected;
 }
 
-async function firstUserMessageWithClearedAt(
+export async function recentConversationMessages(
   sessionId: string,
-  bounds: TitleHistoryBounds,
-  snapshotUpperRowid: number | null,
+  limit: number,
+  client: DbClient = getDbClient(),
+): Promise<RecentMessage[]> {
+  const [clearedAt, snapshot] = await Promise.all([
+    sessionClearedAt(sessionId, client),
+    client.drizzle.select({ rowid: sql<number | null>`max(${messageRowid})` })
+      .from(messages)
+      .where(eq(messages.sessionId, sessionId))
+      .get(),
+  ]);
+  return recentMessagesWithClearedAt(sessionId, limit, { clearedAt, sideChatCreatedAt: null }, snapshot?.rowid ?? null, false, true, client);
+}
+
+export async function firstUserMessageWithClearedAt(
+  sessionId: string,
+  clearedAt: number | null | TitleHistoryBounds,
+  snapshotUpperRowid: number | null | undefined,
   preferHookUserText: boolean,
+  client: DbClient = getDbClient(),
 ): Promise<OpeningMessage> {
-  if (snapshotUpperRowid == null) return { text: '', createdAt: null, rowid: null };
-  const db = getDbClient().drizzle;
+  if (snapshotUpperRowid === null) return { text: '', createdAt: null, rowid: null };
+  const db = client.drizzle;
   const conds = [
     eq(messages.sessionId, sessionId),
     eq(messages.role, 'user'),
+    sql`${messages.role} IN ('user', 'assistant')`,
     isNull(messages.rewindAt),
-    lte(messageRowid, snapshotUpperRowid),
-    ...titleHistoryBoundConditions(bounds),
   ];
+  if (snapshotUpperRowid !== undefined) conds.push(lte(messageRowid, snapshotUpperRowid));
+  if (typeof clearedAt === 'object' && clearedAt !== null) conds.push(...titleHistoryBoundConditions(clearedAt));
+  else if (clearedAt != null) conds.push(gt(messages.createdAt, clearedAt));
   const rows = await db
     .select({
       content: messages.content,

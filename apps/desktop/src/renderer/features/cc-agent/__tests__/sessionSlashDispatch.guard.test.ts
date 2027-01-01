@@ -10,6 +10,7 @@ import { startReviewOnDevice } from '../../../lib/startReviewOnDevice';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as slash from '../../../lib/slashCommands';
 import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../../lib/queueComposerEdit';
+import { toRemoteInputInvokeArgs } from '../../../../shared/remoteInputWire';
 
 const source = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
   new URL('../CCAgentSessionView.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -67,6 +68,8 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
     buildCreateOptsForCurrentSession: (_id: string, model: string, effort: string, permissionMode: string, workingDir: string) =>
       ({ model, effort, permissionMode, workingDir }),
     window: { setTimeout, electronAPI: { maker: { prewarmSession: create }, deviceLink: { invoke: create } } },
+    prewarmSessionOnDevice: (deviceId: string, id: string, createOpts: unknown) =>
+      create(deviceId, 'maker:session:prewarm', toRemoteInputInvokeArgs('maker:session:prewarm', [id, createOpts])),
     CINDY_MAKE_ENABLED: true, allCommandsRef: { current: [discovered] }, allCommandsSessionIdRef: { current: session.id },
     getHelpCommandsSnapshot: async () => [discovered],
     loadAllCommands: async () => ready ? [loaded] : runtimeOnly ? [] : [discovered],
@@ -404,7 +407,11 @@ it('waits for a cold skill before saving a queue edit and rebases its metadata',
   const update = vi.fn(async () => true);
   Object.assign(h.environment, {
     activeQueueComposerEdit: { clientId: 'queued', sessionId: 'cold', draftKey: 'draft' },
-    queueComposerEditSavingRef: { current: false }, queueComposerEditCleanupRef: { current: null },
+    queueComposerEditSavingRef: { current: false },
+    isQueueComposerEditSaving: () => false,
+    setQueueComposerEditSaving: vi.fn(() => true),
+    completeQueueComposerEditSession: vi.fn(),
+    discardQueueComposerEditSession: vi.fn(),
     rebaseQueueComposerEditContentAfterSlashCommandRewrite, updateQueueItemContent: update,
     clearComposerDraftAndNotify: vi.fn(), isCurrentQueueComposerEdit: () => false,
     hasComposerVoiceDictation: () => false,

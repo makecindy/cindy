@@ -42,6 +42,7 @@ export const APP_SHORTCUT_IDS = [
   'session-history-forward',
   'open-settings',
   'shortcut-cheatsheet',
+  'show-main-window',
   'region-screenshot',
   'archive-or-complete-task',
   'snooze-task',
@@ -70,6 +71,7 @@ export const APP_SHORTCUT_IDS = [
   'right-tab-next',
   'switch-split-pane',
   'open-browser-tab',
+  'reopen-closed-tab',
   'close-tab-or-window',
   'zoom-in',
   'zoom-out',
@@ -277,6 +279,18 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     rebindable: true,
     yieldsToUserBindings: true,
     getDefaultCombos: (platform) => [modCombo('Slash', platform)],
+  },
+  {
+    id: 'show-main-window',
+    scope: 'global',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.show-main-window.label',
+    descriptionKey: 'settings.shortcuts.items.show-main-window.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    platforms: ['darwin', 'win32', 'linux'],
+    linuxX11Only: true,
+    getDefaultCombos: (platform) => platform === 'win32' ? [modCombo('KeyC', platform, { alt: true })] : [],
   },
   {
     id: 'region-screenshot',
@@ -565,6 +579,16 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     getDefaultCombos: () => [],
   },
   {
+    id: 'reopen-closed-tab',
+    scope: 'app',
+    group: 'workspace',
+    labelKey: 'settings.shortcuts.items.reopen-closed-tab.label',
+    descriptionKey: 'settings.shortcuts.items.reopen-closed-tab.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyT', platform, { shift: true })],
+  },
+  {
     id: 'close-tab-or-window',
     scope: 'app',
     group: 'workspace',
@@ -801,6 +825,14 @@ function defaultYieldsToUserBindings(def: AppShortcutDefinition, platform: strin
   return def.yieldsToUserBindings === true || (def.linuxX11Only === true && platform === 'linux');
 }
 
+export function isAppShortcutOverrideYieldedToVoice(
+  id: AppShortcutId,
+  binding: AppShortcutCombo | null | undefined,
+  voice: readonly AppShortcutCombo[],
+): binding is AppShortcutCombo {
+  return id === 'show-main-window' && binding != null && voice.some(combo => appShortcutCombosEqual(combo, binding));
+}
+
 export function getEffectiveAppShortcuts(
   overrides: AppShortcutOverrides,
   platform: string,
@@ -824,6 +856,10 @@ export function getEffectiveAppShortcuts(
       continue;
     }
     if (override) {
+      if (isAppShortcutOverrideYieldedToVoice(def.id, override, yieldToCombos)) {
+        result.set(def.id, []);
+        continue;
+      }
       const shadowed =
         def.linuxX11Only === true &&
         platform === 'linux' &&
@@ -1360,8 +1396,14 @@ export function findYieldedAppShortcutReason(
   osRelease?: string,
 ): YieldedAppShortcutReason | null {
   const def = lookupShortcut(id);
-  if (!def || !defaultYieldsToUserBindings(def, platform) || overrides[id] !== undefined) return null;
-  if (!isAppShortcutAvailableOnPlatform(id, platform, linuxX11, osRelease)) return null;
+  if (!def || !isAppShortcutAvailableOnPlatform(id, platform, linuxX11, osRelease)) return null;
+  const override = overrides[id];
+  if (override !== undefined) {
+    return isAppShortcutOverrideYieldedToVoice(id, override, yieldToCombos)
+      ? { kind: 'voice' }
+      : null;
+  }
+  if (!defaultYieldsToUserBindings(def, platform)) return null;
   const defaults = def.getDefaultCombos(platform);
   if (defaults.length === 0) return null;
   const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11, osRelease).get(id) ?? [];

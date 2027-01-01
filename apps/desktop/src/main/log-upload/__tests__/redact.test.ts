@@ -263,6 +263,77 @@ describe('redact', () => {
       expect(out).toContain('text/plain');
     });
   });
+  describe('⚠️ 带前缀的字段名、命令行参数与常见令牌', () => {
+    const SECRET = 'ZZfakeValue0123456789abcdefXY';
+    const FORMS = [
+      `ANTHROPIC_AUTH_TOKEN=${SECRET}`,
+      `OPENAI_API_KEY=${SECRET}`,
+      `export DB_PASSWORD=${SECRET}`,
+      `authToken: ${SECRET}`,
+      `ctx { botToken: '${SECRET}' }`,
+      `userPassword="${SECRET}"`,
+      `AWS_SECRET_ACCESS_KEY=${SECRET}`,
+      `PROXY_AUTHORIZATION=Bearer ${SECRET}`,
+      `--token ${SECRET}`,
+      `--token=${SECRET}`,
+      `cli --api-key ${SECRET} --verbose`,
+      `cli --password "${SECRET} tail"`,
+      `args: [ '--auth-token', '${SECRET}' ]`,
+      `args ["--token","${SECRET}"]`,
+      `args [\\"--token\\",\\"${SECRET}\\"]`,
+      `clone failed: ${['glpat', SECRET].join('-')}`,
+      `probe ${['ya29', SECRET].join('.')}`,
+      `publish ${['npm', SECRET + SECRET].join('_')}`,
+    ];
+
+    it.each(FORMS)('%s', (input) => {
+      expect(redact(input)).not.toContain(SECRET);
+    });
+
+    it('保留字段名和其余参数供排查', () => {
+      expect(redact(`OPENAI_API_KEY=${SECRET} region=us`)).toBe(
+        'OPENAI_API_KEY=<redacted:sensitive-field> region=us',
+      );
+      expect(redact(`cli --token ${SECRET} --verbose`)).toBe(
+        'cli --token <redacted:sensitive-field> --verbose',
+      );
+    });
+
+    it.each([
+      'auth state hasToken=true hasRefreshToken=false',
+      'usage totalTokens=1200 tokenCount: 88 maxOutputTokens=4096',
+      'env npm_config_registry=https://registry.npmjs.org',
+      'cli --token --verbose',
+      'monkey=1 keyboard: us',
+    ])('不误伤状态与计数：%s', (input) => {
+      expect(redact(input)).toBe(input);
+    });
+  });
+});
+
+describe('截断的带引号敏感值', () => {
+  const secret = 'fake-secret-value';
+  const lines = `${secret}\\nline`.repeat(2_000);
+
+  it.each([
+    ['字段名', `token: "${lines}`],
+    ['带引号的键', `{"token":"${lines}`],
+    ['命令行参数', `tool --token "${lines}`],
+    ['转义引号里的命令行参数', `[\\"--api-key\\",\\"${lines}`],
+    ['Windows 路径', `tool --password "${'C\\dir'.repeat(2_000)}`],
+  ])('缺少闭合引号且转义符很多时仍能很快处理完：%s', (_name, text) => {
+    const start = performance.now();
+    redact(text);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
+  it.each([
+    ['token: "C:\\\\secret-dir\\" tail', 'token=<redacted:sensitive-field> tail'],
+    ['{"token":"secret\\\\"} tail', '{"token":<redacted:sensitive-field>} tail'],
+    ['tool --token "secret\\" tail', 'tool --token <redacted:sensitive-field> tail'],
+  ])('值以反斜杠结尾时仍连同引号一起抹掉：%s', (text, expected) => {
+    expect(redact(text)).toBe(expected);
+  });
 });
 
 describe('homeUserName', () => {

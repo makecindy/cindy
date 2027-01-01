@@ -1,5 +1,5 @@
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
-import type { AgentEvent, Session } from '@cindy/maker-core';
+import type { AgentEvent, Session, UserMessageEventData } from '@cindy/maker-core';
 import { commandImageItems } from '../cindy-media/commandImagePaths.js';
 import { persistSubagentTaskUpdate } from '../localDb/subagentRuns.js';
 import type { broadcastSubagentRunsChanged } from '../localDb/ipc/subagentRuns.js';
@@ -57,6 +57,7 @@ export function persistSessionStreamEventCore(
   const deferredProgressEngine = event.source === 'claude-code' || session.agentKind === 'acp';
   let persistId: string | undefined;
   let resolvedContent: string | undefined;
+  let toolResultIsError: boolean | undefined;
   let persistedOnly = false;
   if (event.type === 'error' && event.source === 'pi' && event.turnScope !== 'background'
       && isTerminalTurnErrorEvent(event)) {
@@ -92,7 +93,10 @@ export function persistSessionStreamEventCore(
       onAssistantSamplingAccepted(session.id);
     }
   }
-  if (event.type === 'text') {
+  if (event.type === 'user_message') {
+    persistedOnly = true;
+    deps.persistence.onEngineUserMessage(session.id, event.data as UserMessageEventData);
+  } else if (event.type === 'text') {
     const td = event.data as { text?: unknown; isFinal?: unknown; isFullText?: unknown } | null;
     if (typeof td?.text === 'string' && event.runtimeRecovery !== true) {
       deps.orcaTeamServiceForEvents?.captureWorkerText(session.id, td.text, {
@@ -122,12 +126,12 @@ export function persistSessionStreamEventCore(
       ...(deferredProgressInputId ? [deferredProgressInputId] as const : [] as const),
     );
     if (pluginProgress && event.source === 'codex' && persistId &&
-        deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId) {
-      flushAssistantBlock(session.id, eventAgentMeta);
+        deps.persistence.getSessionTextSnapshot(session.id, eventAgentMeta)?.persistId === persistId) {
+      flushAssistantBlock(session.id, eventAgentMeta, 'stream');
     }
     if (isFullAssistantTextBoundary(session.agentKind, event)
-      && (event.source === 'pi' || (persistId && deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId))) {
-      flushAssistantBlock(session.id, eventAgentMeta);
+      && (event.source === 'pi' || (persistId && deps.persistence.getSessionTextSnapshot(session.id, eventAgentMeta)?.persistId === persistId))) {
+      flushAssistantBlock(session.id, eventAgentMeta, 'stream');
     }
   } else if (event.type === 'tool_use') {
     const data = event.data as { toolUseId?: unknown; toolName?: unknown; input?: unknown; acpInputPatch?: unknown };
@@ -137,7 +141,7 @@ export function persistSessionStreamEventCore(
       if (progressEligible && deferredProgressEngine) {
         deps.persistence.promotePluginProgress?.(session.id, progressInput);
       }
-      flushAssistantBlock(session.id, eventAgentMeta);
+      flushAssistantBlock(session.id, eventAgentMeta, 'stream');
     }
     persistId = onToolUseEvent(
       session.id,
@@ -157,6 +161,7 @@ export function persistSessionStreamEventCore(
     );
     persistId = r?.persistId;
     resolvedContent = r?.content;
+    toolResultIsError = r?.toolResultIsError;
   } else if (event.type === 'tool_result_full') {
     const r = onToolResultFullEvent(
       session.id,
@@ -166,6 +171,7 @@ export function persistSessionStreamEventCore(
     );
     persistId = r?.persistId;
     resolvedContent = r?.content;
+    toolResultIsError = r?.toolResultIsError;
     const nativeMedia = (event.data as { processMedia?: NativeToolMedia[] }).processMedia;
     const processMedia = [
       ...(Array.isArray(nativeMedia) ? nativeMedia : []),
@@ -236,7 +242,12 @@ export function persistSessionStreamEventCore(
         });
       });
   }
-  return { persistId, resolvedContent, ...(persistedOnly ? { persistedOnly: true } : {}) };
+  return {
+    persistId,
+    resolvedContent,
+    ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
+    ...(persistedOnly ? { persistedOnly: true } : {}),
+  };
 }
 
 export type SessionStreamResult = ReturnType<typeof persistSessionStreamEventCore>;

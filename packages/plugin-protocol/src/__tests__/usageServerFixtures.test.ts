@@ -5,6 +5,7 @@ import {
   parsePluginUsageAck,
   parsePluginUsageBucketAck,
   parsePluginUsageCapabilities,
+  parsePluginUsageBatchAck,
   parsePluginUsageOperationsAck,
   PLUGIN_INSTALL_SOURCES,
   PLUGIN_USAGE_OPERATIONS_FORMAT,
@@ -72,15 +73,23 @@ it("matches the frozen operations enum, capability and acknowledgement from plug
   expect(PLUGIN_INSTALL_SOURCES).toEqual(operations.installSources);
   expect(PLUGIN_USAGE_OPERATIONS_FORMAT).toBe(operations.operations.request.format);
   const { capabilities, operations: { request, ack } } = operations;
-  const { operationsSchemaVersion, failedCountSchemaVersion, ...legacy } = capabilities;
+  const { operationsSchemaVersion, failedCountSchemaVersion, batchUsageVersion, ...legacy } = capabilities;
   expect(parsePluginUsageCapabilities(capabilities)).toEqual(capabilities);
   expect(parsePluginUsageCapabilities({ ...capabilities, operationsSchemaVersion: 2 }))
     .toStrictEqual({ ...legacy, failedCountSchemaVersion });
   expect(parsePluginUsageCapabilities({ ...capabilities, failedCountSchemaVersion: 2 }))
-    .toStrictEqual({ ...legacy, operationsSchemaVersion });
+    .toStrictEqual({ ...legacy, operationsSchemaVersion, batchUsageVersion });
   expect(parsePluginUsageOperationsAck(ack, request.events)).toEqual(ack);
   expect(() => parsePluginUsageOperationsAck({ ...ack, duplicate: [...ack.duplicate, ack.accepted[0]] }, request.events)).toThrow();
   expect(() => parsePluginUsageOperationsAck({ ...ack, accepted: ["not-in-the-batch"] }, request.events)).toThrow();
+});
+
+it.each(["operation", "usage"])("accepts a complete %s batch acknowledgement only for the original IDs", family => {
+  const { request, ack } = operations.batch[family];
+  expect(parsePluginUsageBatchAck(ack, request)).toEqual(ack);
+  expect(() => parsePluginUsageBatchAck({ ...ack, accepted: [] }, request)).toThrow();
+  expect(() => parsePluginUsageBatchAck({ ...ack, duplicate: ack.accepted }, request)).toThrow();
+  expect(() => parsePluginUsageBatchAck({ ...ack, accepted: ["another-batch"] }, request)).toThrow();
 });
 
 it.each(["bucketV1", "bucketV2"])("validates accepted and retried %s buckets against their original format", (name) => {

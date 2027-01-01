@@ -9,6 +9,7 @@ export const LOCAL_AGENT_CHANNELS = [
   'local-agent:revoke',
   'local-agent:set-create-visible-sessions',
   'local-agent:confirmation:answer',
+  'local-agent:confirmation:answer:v2',
 ] as const;
 export type LocalAgentChannel = typeof LOCAL_AGENT_CHANNELS[number];
 

@@ -84,20 +84,24 @@ export function SkillhubDetailRoute() {
     onDeleted: () => selected ? selectSource('local') : navigate(returnTo),
   });
 
-  const navigation = (beforeLeave: () => Promise<boolean> = async () => true, disabled = false) => (
+  const changeSource = (view: 'local' | 'market', beforeLeave?: () => Promise<boolean>, local = selected) => {
+    if (!beforeLeave) return selectSource(view, local);
+    void beforeLeave().then((ok) => { if (ok) selectSource(view, local); });
+  };
+  const navigation = (beforeLeave?: () => Promise<boolean>, disabled = false) => (
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-default)] px-4 py-2">
       <div className="flex items-center gap-1" role="group" aria-label={t('skillhub.unifiedDetail.contentSource')}>
         {selected && <Button variant={showingMarket ? 'secondary' : 'primary'} disabled={disabled} aria-pressed={!showingMarket}
-          onClick={() => { if (showingMarket) void beforeLeave().then((ok) => { if (ok) selectSource('local'); }); }}>{t('skillhub.unifiedDetail.local')}</Button>}
+          onClick={() => { if (showingMarket) changeSource('local', beforeLeave); }}>{t('skillhub.unifiedDetail.local')}</Button>}
         {(info || showingMarket) && <Button variant={showingMarket ? 'primary' : 'secondary'} disabled={disabled} aria-pressed={showingMarket}
-          onClick={() => { if (!showingMarket) void beforeLeave().then((ok) => { if (ok) selectSource('market'); }); }}>{t('skillhub.unifiedDetail.market')}</Button>}
+          onClick={() => { if (!showingMarket) changeSource('market', beforeLeave); }}>{t('skillhub.unifiedDetail.market')}</Button>}
       </div>
       {copies.length > 1 && (
         <Select label={t('skillhub.sidebar.marketInstalledHeading')} value={selected?.id ?? ''} disabled={disabled}
           className="max-w-sm"
           onValueChange={(value) => {
             const next = copies.find((copy) => copy.id === value);
-            if (next && next.id !== selected?.id) void beforeLeave().then((ok) => { if (ok) selectSource(showingMarket ? 'market' : 'local', next); });
+            if (next && next.id !== selected?.id) changeSource(showingMarket ? 'market' : 'local', beforeLeave, next);
           }} options={copies.map((copy) => ({ value: copy.id, label: `${copy.scope === 'global' ? t('skillhub.detail.scopeGlobal') : copy.projectRoot} · ${copy.discoveredPath ?? copy.absolutePath}` }))} />
       )}
       {showingMarket && selected && <span className="min-w-0 truncate text-xs text-[var(--text-secondary)]" title={selected.absolutePath}>{selected.absolutePath}</span>}
@@ -106,7 +110,7 @@ export function SkillhubDetailRoute() {
 
   return <>
     {!showingMarket && selected ? (
-      <SkillhubDetailView key={`${owner.generation}:${selected.id}`} entryOverride={selected} renderNavigation={navigation}
+      <SkillhubDetailView key={JSON.stringify([owner.dataOwnerId ?? owner.generation, selected.id])} entryOverride={selected} renderNavigation={navigation}
         onUninstalled={() => info ? selectSource('market', null) : navigate(returnTo)} />
     ) : showingMarket && market ? (
       <SkillhubMarketDetailView key={`${owner.generation}:${remoteName}:${catalogScope}`} skill={market} onClose={() => navigate(returnTo)}

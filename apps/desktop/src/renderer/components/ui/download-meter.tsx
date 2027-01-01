@@ -32,20 +32,21 @@ export function downloadPercentLabel(percent: number | null): number | null {
 
 export function formatDownloadEta(seconds: number, locale: string): string {
   const total = Math.max(1, Math.round(seconds));
+  const minutes = Math.round(total / 60);
   const parts: Array<[number, 'hour' | 'minute' | 'second']> =
-    total >= 3600
-      ? [
-          [Math.floor(total / 3600), 'hour'],
-          [Math.round((total % 3600) / 60), 'minute'],
-        ]
-      : total >= 600
-        ? [[Math.round(total / 60), 'minute']]
-        : total >= 60
-          ? [
-              [Math.floor(total / 60), 'minute'],
-              [total % 60, 'second'],
-            ]
-          : [[total, 'second']];
+    total >= 600
+      ? minutes >= 60
+        ? [
+            [Math.floor(minutes / 60), 'hour'],
+            [minutes % 60, 'minute'],
+          ]
+        : [[minutes, 'minute']]
+      : total >= 60
+        ? [
+            [Math.floor(total / 60), 'minute'],
+            [total % 60, 'second'],
+          ]
+        : [[total, 'second']];
   return parts
     .filter(([value], index) => index === 0 || value > 0)
     .map(([value, unit]) =>

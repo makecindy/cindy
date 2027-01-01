@@ -1,5 +1,6 @@
 import { imText } from './imText';
-import { describePermissionAction } from '@cindy/maker-shared/interaction';
+import { permissionPreviewLocalizer } from './permissionPreviewLocalizer';
+import { describePermissionAction, permissionPreviewText } from '@cindy/maker-shared/interaction';
 import {
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
   autoReviewReasonFromMetadata,
@@ -37,12 +38,12 @@ export function permissionOperationPreview(request: InteractionRequest): string 
   let text: string;
   try {
     const action = describePermissionAction(request.toolName, request.input ?? {});
-    text = action.kind === 'tool' ? JSON.stringify(request.input ?? {}, null, 2) : action.preview;
+    text = permissionPreviewText(
+      action.kind === 'tool' ? { preview: JSON.stringify(request.input ?? {}, null, 2) } : action,
+      { maxLength: TEXT_PERMISSION_PREVIEW_MAX, localizer: permissionPreviewLocalizer },
+    );
   } catch {
     return imText('imBot.text.shared.permission.previewUnserializable');
   }
-  if (!text) return '';
-  const clipped = text.length > TEXT_PERMISSION_PREVIEW_MAX
-    ? `${text.slice(0, TEXT_PERMISSION_PREVIEW_MAX)}\n${imText('imBot.text.shared.permission.previewTruncated')}` : text;
-  return clipped.replaceAll('`', '\\u0060');
+  return text.replaceAll('`', '\\u0060');
 }

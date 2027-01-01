@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  COMPUTER_TOOL_ERROR_CODES,
   extractToolResultDiagnostics,
   formatToolResultCompactionBytes,
   parseToolResultCompactionMarker,
@@ -45,6 +46,18 @@ describe('tool result compaction marker', () => {
 
 
 describe('tool result diagnostics', () => {
+  it('keeps every declared computer error code in the self-contained sanitizer', () => {
+    for (const errorCode of COMPUTER_TOOL_ERROR_CODES) {
+      expect(extractToolResultDiagnostics({ ok: false, errorCode })?.errorCode).toBe(errorCode);
+    }
+  });
+
+  it('sanitizes diagnostics without module-level references (it is serialized with toString())', async () => {
+    const { sanitizeToolResultDiagnostics } = await import('../toolResultCompaction.js');
+    const standalone = new Function(`return (${sanitizeToolResultDiagnostics.toString()})`)() as typeof sanitizeToolResultDiagnostics;
+    expect(standalone({ errorCode: 'STALE_SNAPSHOT' })?.errorCode).toBe('STALE_SNAPSHOT');
+  });
+
   it('preserves an automation closure receipt through archive compaction', () => {
     const previousFailure = { errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', firedAt: 100, laterRunSucceeded: true };
     const diagnostics = extractToolResultDiagnostics({ content: [{ type: 'text', text: JSON.stringify({
@@ -94,6 +107,7 @@ describe('tool result diagnostics', () => {
     'no_focused_text_input', 'window_not_key', 'delivery_failed', 'target_occluded', 'px_frame_mismatch', 'screen_locked',
     'app_unresponsive', 'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SECURE_FIELD_CHECK_UNAVAILABLE',
     'COMPUTER_DRIVER_UPDATING', 'POSTCONDITION_UNVERIFIABLE',
+    'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'zoom_context_missing', 'SYSTEM_DIALOG_REQUIRES_PERSON',
   ])(
     'retains the audited tool failure without retaining its private message: %s', errorCode => {
       const diagnostics = extractToolResultDiagnostics({
@@ -186,6 +200,35 @@ describe('tool result diagnostics', () => {
       .toEqual({ isError: true });
   });
 
+  it.each([
+    ['screenshot', 'SCREENSHOT_FRAME_UNVERIFIED'], ['upload', 'UPLOAD_PATH_NOT_ALLOWED'],
+    ['upload', 'UPLOAD_TARGET_UNSUPPORTED'], ['open', 'EXTENSION_TIMEOUT'], ['extract', 'CONTENT_NOT_READY'],
+  ])('retains fixed %s errors without carrying through arbitrary details', (action, error) => {
+    const failure = { action, ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      data: { error, message: 'PRIVATE', cause: 'PRIVATE', reason: 'PRIVATE' } };
+    const diagnostics = extractToolResultDiagnostics(failure);
+    expect(diagnostics).toEqual({ ok: false, errorCode: failure.errorCode, browserError: error });
+    expect(extractToolResultDiagnostics({ ...failure, ok: true })).toEqual({ ok: true, errorCode: failure.errorCode });
+    expect(extractToolResultDiagnostics({ ...failure, tool: 'click' })?.browserError).toBeUndefined();
+    expect(extractToolResultDiagnostics({ ...failure, data: { error: 'PRIVATE' } })?.browserError).toBeUndefined();
+  });
+
+  it('carries only fixed Chrome causes and document reasons through batch and read compaction', () => {
+    expect(extractToolResultDiagnostics(batchFailure({ ok: false, action: 'screenshot',
+      data: { error: 'CHROME_OPERATION_FAILED', cause: 'FRAME_NOT_READY', reason: 'PRIVATE' } })))
+      .toEqual({ ok: false, browserError: 'CHROME_OPERATION_FAILED', browserCause: 'FRAME_NOT_READY',
+        failedStep: 1, completed: 1, total: 3 });
+    expect(extractToolResultDiagnostics({ action: 'read', ok: false, pages: [
+      { ok: false, error: 'ADDRESS_UNVERIFIED', reason: 'DOCUMENT_UNAVAILABLE', cause: 'PRIVATE' },
+    ] })).toEqual({ ok: false, browserError: 'ADDRESS_UNVERIFIED', browserReason: 'DOCUMENT_UNAVAILABLE' });
+  });
+
+  it.each(['FILE_EXISTS', 'BROWSER_RENDER_TIMEOUT', 'BROWSER_SCREENSHOT_TOO_LARGE',
+    'BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE'])('keeps %s when render or screenshot fails', errorCode => {
+    expect(extractToolResultDiagnostics({ ok: false, action: 'render', errorCode, path: 'PRIVATE' }))
+      .toEqual({ ok: false, errorCode });
+  });
+
   it('keeps a browser act or read failure reason only from its own structured field', () => {
     expect(extractToolResultDiagnostics({ ok: false, action: 'act', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
       message: 'PRIVATE', data: { error: 'EVAL_BLOCKED_BY_PAGE' } }))
@@ -212,5 +255,25 @@ describe('tool result diagnostics', () => {
       data: { error: 'STALE_REF' } }), { ok: false, errorCode: 'STALE_SNAPSHOT' }],
   ])('extracts no browser reason from %s', (_name, text, expected) => {
     expect(extractToolResultDiagnostics(text)).toEqual(expected);
+  });
+
+  it('preserves canonical reserved media URLs on successful tool results through compaction and strips them on failures', () => {
+    const img = 'xdt-image://feishu-media-images/abc123.jpg';
+    const video = 'xdt-video://lizi-art-media-videos/clip.mp4';
+    const okJson = JSON.stringify({
+      ok: true,
+      xdt_image_urls: [img, 'xdt-image://sess-1/not-reserved.png', `${img}?v=1`, `${img}.xdt-meta.json`],
+      xdt_video_url: video,
+    });
+    const diagnostics = extractToolResultDiagnostics(okJson);
+    expect(diagnostics).toEqual({ ok: true, reservedMediaUrls: [img, video] });
+    const marker = { type: 'tool_result_compacted', version: 1, originalBytes: 256, compactedAt: 1, diagnostics };
+    expect(parseToolResultCompactionMarker(JSON.stringify(marker))?.diagnostics).toEqual(diagnostics);
+
+    expect(extractToolResultDiagnostics(`saved ${img}`)).toEqual({ reservedMediaUrls: [img] });
+    expect(extractToolResultDiagnostics({ ok: false, url: img })).toEqual({ ok: false });
+    expect(extractToolResultDiagnostics({ isError: true, url: img })).toEqual({ isError: true });
+    expect(extractToolResultDiagnostics(`<tool_use_error>failed ${img}</tool_use_error>`)).toEqual({ isError: true });
+    expect(extractToolResultDiagnostics({ status: 'failed', url: img })).toBeUndefined();
   });
 });

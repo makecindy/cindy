@@ -639,10 +639,67 @@ describe('resolveSendToSessionCreateRoute', () => {
     const pluginDeps = (opts: {
       local?: PluginEngineView[];
       remote?: () => Promise<PluginEngineView[]>;
+      localSettings?: (provider: { key: string }) => { disabledModels?: readonly string[] };
     } = {}) => ({
       ...routingDeps(),
       readLocalPluginEngines: vi.fn(() => opts.local ?? [agyEngine(), dshEngine()]),
       readDevicePluginEngines: vi.fn(opts.remote ?? (async () => [agyEngine()])),
+      ...(opts.localSettings ? { readLocalPluginEngineSettings: opts.localSettings } : {}),
+    });
+
+    it('treats an empty local catalog as unconfirmed without asking to reselect, while still rejecting disabled, default and known missing models', async () => {
+      const emptyCatalog = agyEngine({ models: [], defaultModelAllowed: false });
+      const localSettings = (disabled: readonly string[]) => () => ({ disabledModels: disabled });
+      const resolveWith = (
+        model: string,
+        localSettingsOf: (provider: { key: string }) => { disabledModels?: readonly string[] },
+        deps = pluginDeps({ local: [emptyCatalog], localSettings: localSettingsOf }),
+      ) => resolveSendToSessionCreateRoute({
+        source: fableSource(),
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model },
+      }, deps);
+
+      const unconfirmed = await resolveWith('gemini-4-neon', localSettings(['gemini-no-levels']));
+      expect(unconfirmed).toMatchObject({ ok: false, errorCode: 'MODEL_CATALOG_UNCONFIRMED' });
+      if (unconfirmed.ok) throw new Error('expected rejection');
+      expect(unconfirmed.message).toContain('模型列表暂无法确认');
+      expect(unconfirmed.message).toContain('稍后刷新重试');
+      expect(unconfirmed.message).not.toContain('重新选择模型');
+
+      expect(await resolveWith('gemini-no-levels', localSettings(['gemini-no-levels']))).toMatchObject({
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: expect.stringContaining('已在「设置 → 模型供应商」中关闭'),
+      });
+      expect(await resolveWith('default', localSettings(['gemini-no-levels']))).toMatchObject({
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: expect.stringContaining('没有开放默认模型'),
+      });
+
+      const partialCatalog = agyEngine({
+        models: [{ id: 'gemini-no-levels', displayName: 'No Levels' }],
+        defaultModelAllowed: false,
+      });
+      const settings = localSettings(['gemini-4-neon']);
+      expect(await resolveWith('neon-typo', settings, pluginDeps({ local: [partialCatalog], localSettings: settings }))).toMatchObject({
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: expect.stringContaining('没有开放这个模型'),
+      });
+      expect(await resolveSendToSessionCreateRoute({
+        source: fableSource(),
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        requestedAgentDeviceId: 'device-b',
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+      }, pluginDeps({ remote: async () => [emptyCatalog], localSettings: localSettings(['gemini-no-levels']) }))).toMatchObject({
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: expect.stringContaining('没有开放这个模型'),
+      });
     });
 
     it('resolves built-in → local plugin engine with explicit model & effort and clears inherited Fast', async () => {

@@ -32,6 +32,7 @@ import type { McpProviderContext } from '@cindy/maker-core';
 import type { McpAppRecord } from '../../shared/mcpApps.js';
 import {
   AppConnection,
+  hasBearerChallenge,
   mcpAppInitializeDiagnostic,
   type AppServerConfig,
   type McpAppInitializeDiagnostic,
@@ -41,6 +42,7 @@ import { toolVisibleTo, uiToolUri } from './protocol.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('mcp-apps');
+const MCP_APP_PROXY_REQUEST_TIMEOUT_MS = 10 * 60_000;
 
 function initializeFailureData(error: unknown): McpAppInitializeDiagnostic | undefined {
   if (error instanceof Error && error.message.startsWith('MCP_APP_')) return undefined;
@@ -51,6 +53,13 @@ function initializeFailureData(error: unknown): McpAppInitializeDiagnostic | und
     category: diagnostic.category,
     hasAuthChallenge: diagnostic.hasAuthChallenge,
   };
+}
+
+function initializeFailureMessage(data: McpAppInitializeDiagnostic | undefined): string {
+  if (!data) return 'MCP_APP_INITIALIZE_FAILED';
+  return data.httpStatus !== undefined
+    ? `MCP_APP_INITIALIZE_FAILED: HTTP ${data.httpStatus} ${data.category}`
+    : `MCP_APP_INITIALIZE_FAILED: ${data.category}`;
 }
 
 function modelToolResult<T extends { _meta?: unknown }>(result: T) {
@@ -118,7 +127,7 @@ class AppProxyServer extends McpServer {
               id: message.id,
               error: {
                 code: ErrorCode.InternalError,
-                message: 'MCP_APP_INITIALIZE_FAILED',
+                message: initializeFailureMessage(data),
                 ...(data ? { data } : {}),
               },
             };
@@ -134,13 +143,16 @@ class AppProxyServer extends McpServer {
   }
 }
 
-export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer'>) {
-const { getMcpAppsHost, readAppServer } = ports;
+export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer' | 'appServerRegistration'> & {
+  reportInitialize?(owner: object, registration: object | undefined, id: string, revision: string, issue?: import('../../shared/customMcp.js').CustomMcpInitializeIssue): void;
+}) {
+const { getMcpAppsHost, readAppServer, appServerRegistration } = ports;
 function createAppServerProxy(
   readConfig: () => AppServerConfig,
   context: McpProviderContext,
 ): McpServer {
   const config = readConfig();
+  const registration = appServerRegistration(config.id);
   const liveRevision = appServerRevision(config);
   const host = getMcpAppsHost();
   const owner = host.captureOwner();
@@ -184,13 +196,18 @@ function createAppServerProxy(
   const requestOptions = (
     request: Request,
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
+    keepAliveOnProgress = false,
   ) => {
     const token = request.params?._meta?.progressToken;
     return {
       signal: extra.signal,
+      timeout: MCP_APP_PROXY_REQUEST_TIMEOUT_MS,
+      resetTimeoutOnProgress: true,
       onprogress:
         token === undefined
-          ? undefined
+          ? keepAliveOnProgress
+            ? () => {}
+            : undefined
           : (progress: Progress) => {
               try {
                 assertCurrent();
@@ -210,7 +227,20 @@ function createAppServerProxy(
     };
   };
   const server: AppProxyServer = new AppProxyServer(config.id, async () => {
-    const client = await currentClient();
+    const client = await currentClient().catch((error: unknown) => {
+      const data = initializeFailureData(error);
+      if (!config.plugin && data) {
+        assertCurrent();
+        const category = data.category === 'unauthorized' ? (hasBearerChallenge(error) ? 'oauth' : 'unauthorized')
+          : data.category === 'http_server_error' ? 'server'
+          : data.category === 'network_error' ? 'network' : undefined;
+        ports.reportInitialize?.(owner, registration, config.id, liveRevision, category && {
+          category, ...(data.httpStatus !== undefined ? { httpStatus: data.httpStatus } : {}),
+        });
+      }
+      throw error;
+    });
+    if (!config.plugin) ports.reportInitialize?.(owner, registration, config.id, liveRevision);
     return {
       capabilities: client.getServerCapabilities() ?? {},
       instructions: client.getInstructions(),
@@ -224,7 +254,7 @@ function createAppServerProxy(
     const result = await client.request(
       request as ClientRequest,
       ResultSchema,
-      requestOptions(request, extra),
+      requestOptions(request, extra, request.method === 'tasks/result'),
     );
     assertCurrent();
     if (request.method === 'tasks/result') return modelToolResult(result);
@@ -295,7 +325,7 @@ function createAppServerProxy(
       result = (await client.callTool(
         request.params,
         CallToolResultSchema,
-        requestOptions(request, extra),
+        requestOptions(request, extra, true),
       )) as CallToolResult;
       assertCurrent();
     } catch (error) {

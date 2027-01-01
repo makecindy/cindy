@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createWindowsDriveRootLister } from '../../fsBrowse/windowsDrives.js';
 import {
@@ -89,7 +89,7 @@ describe('win32NativeProbe pure helpers', () => {
     ]);
 
     expect(formatted).toBe(
-      '100|1|4096|500|639000000000000000|node.exe --flag  next\n200|100|0|||worker.exe',
+      '100|1|4096|500|639000000000000000|C:\\node.exe|node.exe --flag  next\n200|100|0||||worker.exe',
     );
   });
 
@@ -178,6 +178,11 @@ describe('win32NativeProbe pure helpers', () => {
 });
 
 describe('win32NativeProbe terminatePinnedProcessTree', () => {
+  beforeAll(() => {
+    vi.stubGlobal('process', Object.create(process, { pid: { value: 99_999 } }));
+    return () => vi.unstubAllGlobals();
+  });
+
   interface FakeProc {
     pid: number;
     ppid: number;

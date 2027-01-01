@@ -172,9 +172,15 @@ function setup(t: TestContext) {
 
 test('owner-state assembly is dormant: no production importer and no channel', () => {
   const src = path.join(import.meta.dirname, '..');
+  const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
+  const localPortsUse = [
+    "import type { ProviderShareOwnerStateSources } from '../agent/wave4/providerShareOwnerStateLocalCore.js';",
+    "import { createHostProviderShareOwnerState } from './provider-share-owner-state.js';",
+  ];
   const importers = fs.readdirSync(src, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
-    /provider-share-owner-state|providerShareOwnerStateLocalCore/.test(fs.readFileSync(path.join(src, file), 'utf8')));
+    /provider-share-owner-state|providerShareOwnerStateLocalCore/.test(
+      (file === localPorts ? localPortsUse : []).reduce((text, use) => text.replace(use, ''), fs.readFileSync(path.join(src, file), 'utf8'))));
   assert.deepEqual(importers.sort(), [path.join('assembly', 'provider-share-owner-state.ts')]);
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
 });

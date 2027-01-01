@@ -30,7 +30,7 @@ import {
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
-import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
+import { createDeviceLinkSettingsStore, getRemoteControlAccountForSession } from '../../../desktop/src/main/device-link/settings-store.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
@@ -225,7 +225,7 @@ async function startController(t: TestContext, url: string, name: string) {
   return controller;
 }
 
-async function fixture(context: TestContext, alias = false) {
+async function fixture(context: TestContext, alias = false, handover = true) {
   const t = lifoCleanup(context);
   const prior = process.env.CINDY_HOST_APP_DATA_DIR;
   t.after(() => {
@@ -314,6 +314,7 @@ async function fixture(context: TestContext, alias = false) {
   });
   const desktopSettings = createDeviceLinkSettingsStore({
     getUserDataDir: () => profile,
+    getRemoteControlAccount: getRemoteControlAccountForSession,
     ...createAvailabilityPolicy(async () => {}),
     preserveUnreadable: false,
   });
@@ -346,7 +347,7 @@ async function fixture(context: TestContext, alias = false) {
   const captured: typeof backlog = [];
   const services: ProviderDirectoryServices = {
     profileDir: requested,
-    sessionControlAdmission: { profile, current: () => lease },
+    sessionControlAdmission: handover ? { profile, current: () => lease } : undefined,
     taskWriteAdmission: { profileHoldGeneration: () => holdGen },
     account: { authenticated: true, get realm() { return region; } },
     accountUser: { id: OWNER, passportId: 'guest-passport' },
@@ -710,6 +711,68 @@ test('the assembled directory retires an accepted share before its delayed catal
   assert.equal(f.sharePeer.held.length, 1);
   f.sharePeer.finish();
   await f.host.drainGuardedDeviceReads();
+});
+
+test('the share list still names this region when the other region cannot be read, and asks to be read again', async t => {
+  const f = await fixture(t);
+  f.fault = true;
+  const partial = await f.raw('peer-region-down', false);
+  assert.ok(partial.ok);
+  const { ready, shares } = partial.result as { ready: boolean; shares: Array<{ shareId: string; status: string }> };
+  assert.equal(ready, false);
+  assert.deepEqual(shares.map(row => [row.shareId, row.status]), [['share-a', 'active']]);
+  assert.equal(f.host.peerRegionShare('away'), null);
+  f.fault = false;
+  const complete = await f.raw('peer-region-back', false);
+  assert.ok(complete.ok);
+  const full = complete.result as { ready: boolean; shares: Array<{ shareId: string }> };
+  assert.equal(full.ready, true);
+  assert.deepEqual(full.shares.map(row => row.shareId).sort(), ['away', 'share-a']);
+  assert.deepEqual(['away', 'share-a'].map(id => f.host.peerRegionShare(id)), [true, false]);
+});
+
+test('a Host started on its own, with no profile handed over from Desktop, still lists received shares and their models', async t => {
+  const f = await fixture(t, false, false);
+  const reply = await f.raw('standalone');
+  assert.ok(reply.ok, JSON.stringify(reply));
+  const { ready, shares } = reply.result as { ready: boolean; shares: Array<{ shareId: string; catalog?: { providers: unknown[] } }> };
+  assert.equal(ready, true);
+  assert.deepEqual(shares.map(row => row.shareId).sort(), ['away', 'share-a']);
+  assert.equal(shares.find(row => row.shareId === 'share-a')?.catalog?.providers.length, 1, JSON.stringify(shares));
+  await assert.doesNotReject(readHostRemoteContextWindowCatalog(f.services, f.host, 'share:share-a'));
+  f.hold();
+  f.detach();
+  assert.equal((await f.raw('standalone-detached')).ok, false);
+});
+
+test('four overlapping share list reads all get the list', async t => {
+  const f = await fixture(t);
+  f.sharePeer.state.hold = true;
+  const replies = [f.raw('burst-1')];
+  await until(() => f.sharePeer.held.length === 1);
+  replies.push(...[2, 3, 4].map(index => f.raw(`burst-${index}`, false)));
+  f.sharePeer.finish();
+  for (const reply of await Promise.all(replies)) {
+    assert.ok(reply.ok);
+    const { ready, shares } = reply.result as { ready: boolean; shares: Array<{ shareId: string }> };
+    assert.equal(ready, true);
+    assert.deepEqual(shares.map(row => row.shareId).sort(), ['away', 'share-a']);
+  }
+});
+
+test('two overlapping share list reads both get the list', async t => {
+  const f = await fixture(t);
+  f.sharePeer.state.hold = true;
+  const first = f.raw('overlap-1');
+  await until(() => f.sharePeer.held.length === 1);
+  const second = f.raw('overlap-2', false);
+  f.sharePeer.finish();
+  for (const reply of await Promise.all([first, second])) {
+    assert.ok(reply.ok);
+    const { ready, shares } = reply.result as { ready: boolean; shares: Array<{ shareId: string }> };
+    assert.equal(ready, true);
+    assert.deepEqual(shares.map(row => row.shareId).sort(), ['away', 'share-a']);
+  }
 });
 
 test('disabled peers do not disclose metadata or suppress another region or share', async t => {

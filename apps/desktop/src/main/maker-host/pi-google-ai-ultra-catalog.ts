@@ -272,14 +272,22 @@ function resolveFallbackUltraModels(
     });
 }
 
+const serverUltraProviderByProjected = new WeakMap<Provider, Provider | undefined>();
+
+function resolveServerUltraProvider(catalog: Catalog | undefined): Provider | undefined {
+  const raw = catalog?.providers.find((provider) => provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER);
+  if (!raw) return undefined;
+  return serverUltraProviderByProjected.has(raw)
+    ? serverUltraProviderByProjected.get(raw)
+    : raw;
+}
+
 function resolveUltraModels(
   catalog: Catalog | undefined,
   bundledModels?: readonly PiBundledGoogleAiUltraModel[],
 ): readonly ResolvedUltraModel[] {
   const registry = catalog?.modelRegistry;
-  const serverProvider = catalog?.providers.find(
-    (provider) => provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
-  );
+  const serverProvider = resolveServerUltraProvider(catalog);
   const serverPiModels = serverProvider?.models.pi;
   const uniqueBundled = dedupeBundledModels(bundledModels);
 
@@ -316,9 +324,7 @@ export function withPiGoogleAiUltra(
   catalog: Catalog,
   bundledModels?: readonly PiBundledGoogleAiUltraModel[],
 ): Catalog {
-  const serverProvider = catalog.providers.find(
-    (item) => item.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
-  );
+  const serverProvider = resolveServerUltraProvider(catalog);
   const resolved = resolveUltraModels(catalog, bundledModels);
   const providerName = serverProvider?.name?.trim() || PI_GOOGLE_AI_ULTRA_NAME;
   const provider: Provider = {
@@ -338,6 +344,7 @@ export function withPiGoogleAiUltra(
     },
     models: { pi: resolved.map(item => item.catalog) },
   };
+  serverUltraProviderByProjected.set(provider, serverProvider);
   const existingIndex = catalog.providers.findIndex(item => item.id === provider.id);
   const providers = existingIndex >= 0
     ? catalog.providers.map((item, index) => (index === existingIndex ? provider : item))
@@ -350,9 +357,7 @@ export function buildPiGoogleAiUltraProvider(
   bundledModels?: readonly PiBundledGoogleAiUltraModel[],
   catalog?: Catalog,
 ): PiNativeProviderSpec {
-  const serverProvider = catalog?.providers.find(
-    (item) => item.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
-  );
+  const serverProvider = resolveServerUltraProvider(catalog);
   const resolved = resolveUltraModels(catalog, bundledModels);
   return {
     id: PI_GOOGLE_AI_ULTRA_PROVIDER,

@@ -10,6 +10,7 @@ import {
   MODEL_FAVORITES_CHANGED,
   MODEL_FAVORITES_GET,
   PROTOCOL_VERSION,
+  providerShareGuestPeer,
 } from '@cindy/device-link';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import { CLAUDE_QUOTA_STATE_READ } from '../../desktop/src/shared/claudeQuotaState.ts';
@@ -38,6 +39,7 @@ import {
   unbindNativeProviderAuth,
 } from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { accountOwnerPrefix, readPool, updatePool, writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
+import { runPluginEngineAccountCommand } from '../../desktop/src/main/plugin-engine-accounts/runtime.ts';
 import { createSubscriptionProvider } from '../../desktop/src/main/subscription-accounts/placement.ts';
 import { codexAccountDisplayKey } from '../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import {
@@ -49,6 +51,7 @@ import { decodeUsageDeviceRowsResponse } from '../../desktop/src/main/usage/usag
 import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.ts';
 import {
   createHostDefaultClaudeSubscriptionUsagePort,
+  registerHostUsageAndPluginChannels,
   resolveHostPooledCodexAuthEnv,
   resolveHostPooledCodexAuthState,
 } from './device-link-usage-plugins.ts';
@@ -63,7 +66,9 @@ import {
 import { activeOwnerScopeKey, beginAppSessionBoundary } from '../../desktop/src/main/appSessionState.ts';
 import { bindUsageBroadcastPorts } from '../../desktop/src/main/usageBroadcastPorts.ts';
 import { setActiveLedgerCurrency } from '../../desktop/src/main/usage/ledgerCurrency.ts';
+import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
+import { setActiveHostSubscriptionAccounts } from './agent/subscriptionAccountsCore.ts';
 import { resetHostModelFavoritesForTest } from './agent/model-favorites.ts';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHostDeviceLink } from './device-link.ts';
@@ -125,6 +130,7 @@ const codexRateLimitReads = [];
 let onBeforeCodexRateLimitReturn = null;
 let onReadCodexAccountIdentity = null;
 let claudeSubscriptionReaderOverride = null;
+let pluginEngineAccountCommandOverride = null;
 let orgAccount = true;
 let enterpriseEndpoint = 'https://model-access.test';
 let enterpriseQuotaPayload = {
@@ -270,6 +276,12 @@ before(async () => {
           };
         },
       },
+    },
+    subscriptionAccounts: {
+      runPluginEngineAccountCommand: (command) =>
+        pluginEngineAccountCommandOverride
+          ? pluginEngineAccountCommandOverride(command)
+          : runPluginEngineAccountCommand(command),
     },
     modelCatalog: {
       assertReceivedShareNotRemoved(shareId) {
@@ -575,6 +587,28 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   assert.equal(secretRejected.ok, false);
   assert.match(secretRejected.error.message, /\[PERMISSION_DENIED\]/);
 
+  pluginEngineAccountCommandOverride = async () => {
+    throw new Error('account_mismatch');
+  };
+  try {
+    const mismatch = await controller.invoke('host', {
+      channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+      args: [{
+        action: 'login',
+        providerId: 'acp-plugin:antigravity:agy',
+        accountId: 'default',
+        loginKey: 'renew-1',
+      }],
+    });
+    assert.equal(mismatch.ok, false, JSON.stringify(mismatch));
+    assert.equal(
+      mismatch.error.message,
+      '[SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH] Sign in again with the selected account',
+    );
+  } finally {
+    pluginEngineAccountCommandOverride = null;
+  }
+
   const poolQuota = await controller.invoke('host', {
     channel: 'maker:subscription-pool:quota',
     args: ['anthropic'],
@@ -627,6 +661,50 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   });
   assert.equal(poolSched.ok, true, JSON.stringify(poolSched));
   assert.equal(poolSched.result.scheduling, null);
+});
+
+test('the owner\'s phone changes accounts through the same commands as the window, while guests and a held profile are refused first', async () => {
+  const ran = [];
+  const deactivate = setActiveHostSubscriptionAccounts({ read: async () => null, cooling: () => undefined, running: () => 0, change: async command => {
+    ran.push(command.action);
+    if (command.action === 'remove') throw new Error('Account is in use');
+    return 'anthropic';
+  } });
+  const request = { action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true };
+  const invoke = args => controller.invoke('host', { channel: SUBSCRIPTION_ACCOUNTS_CHANNEL, args: [args] });
+  try {
+    const changed = await invoke(request);
+    assert.equal(changed.ok, true, JSON.stringify(changed));
+    assert.deepEqual([changed.result.providerId, ran.splice(0)], ['anthropic', ['configure']]);
+
+    const inUse = await invoke({ action: 'remove', providerId: 'anthropic', accountId: 'default' });
+    assert.match(inUse.error.message, /\[SUBSCRIPTION_ACCOUNT_FAILED\]/);
+    assert.deepEqual(ran.splice(0), ['remove']);
+
+    held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+    const refused = await invoke(request);
+    held = null;
+    assert.match(refused.error.message, /Desktop holds this profile/);
+
+    const handlers = new Map();
+    const guests = registerHostUsageAndPluginChannels({
+      registry: { register: (channel, handler) => { handlers.set(channel, handler); } },
+      current: () => true, assertCurrent() {}, refuseWhileHeld() {}, isProfileHeld: () => false, isControllerAuthorized: () => true,
+      emitScoped() {}, setRemoteSubscriptionUsageReaders() {}, defaultCatalogLocations: async () => ({ status: 'complete', locations: [] }), defaultCatalogInvoke: async () => ({}),
+    });
+    try {
+      for (const caller of [{ controllerDeviceId: 'guest', sharedTask: {} }, { controllerDeviceId: providerShareGuestPeer('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'peer') }]) {
+        await assert.rejects(async () => runDeviceLinkInvokeContext({ channel: SUBSCRIPTION_ACCOUNTS_CHANNEL, ...caller },
+          () => handlers.get(SUBSCRIPTION_ACCOUNTS_CHANNEL)([request])), { code: 'PERMISSION_DENIED' });
+      }
+    } finally {
+      guests.dispose();
+    }
+    assert.deepEqual(ran, [], 'nothing ran for a guest or while held');
+  } finally {
+    held = null;
+    deactivate();
+  }
 });
 
 test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end', async () => {
@@ -1205,6 +1283,36 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
     claudeSubscriptionReaderOverride = null;
     held = null;
   }
+
+  let cacheOnlyFp = 'fp-claude-a';
+  let cacheOnlySyncs = 0;
+  const cacheOnlyLiveOptions = [];
+  const cacheOnlyPort = createHostDefaultClaudeSubscriptionUsagePort({
+    activeOwnerScopeKey,
+    isProfileHeld: () => false,
+    hasClaudeNativeLogin: () => true,
+    currentAccountFingerprint: () => cacheOnlyFp,
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    readLive: async (options) => {
+      cacheOnlyLiveOptions.push(options);
+      return snapshotA;
+    },
+    syncForCredentialChange: async () => {
+      cacheOnlySyncs += 1;
+    },
+    markActivity: () => {},
+    triggerRefresh: () => {},
+  });
+  cacheOnlyPort.noteRecorded();
+  const cacheOnlySame = await cacheOnlyPort.readSnapshot('anthropic', { cacheOnly: true });
+  assert.equal(cacheOnlySame?.accountFingerprint, 'fp-claude-a');
+  assert.deepEqual(cacheOnlyLiveOptions, [{ cacheOnly: true }]);
+  assert.equal(cacheOnlySyncs, 0);
+  cacheOnlyFp = 'fp-claude-b';
+  const cacheOnlyChanged = await cacheOnlyPort.readSnapshot('anthropic', { cacheOnly: true });
+  assert.equal(cacheOnlyChanged, null, 'cacheOnly must return null on switched account without triggering sync');
+  assert.equal(cacheOnlySyncs, 0);
+  assert.equal(cacheOnlyLiveOptions.length, 1);
 
   const midWriteAcctId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000033`;
   await updatePool('openai', pool => ({
