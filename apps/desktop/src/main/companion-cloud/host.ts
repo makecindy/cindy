@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { saveAgentInputQueueSnapshot } from '../localDb/agentInputQueueSnapshots.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { broadcastBotProfileChanged, createBotProfile, getBotMemoryService, setBotProfileAvatar, updateBotProfile } from '../localDb/ipc/bots.js';
 import { decodeBotAvatarImage } from '../localDb/ipc/botAvatarSelection.js';
@@ -32,6 +33,12 @@ type DesktopPorts = Pick<CompanionCloudHostPorts, 'deliverToCanonical' | 'discar
   'rebuildContext' | 'isTurnActive' | 'listDevices' | 'probeCompanionCloud' | 'homeLink' | 'selfDeviceId' | 'stopTurn' | 'log'> & {
   ensureCanonicalSession(botId: string, options?: { allowMissingModel?: boolean }): Promise<string | { sessionId: string; missingModel?: boolean }>;
   observeClearBoundary?: (sessionId: string, clearedAtMs: number) => void;
+  clearSessionRuntime?: (
+    sessionId: string,
+    clearedAtMs: number,
+    recheckBoundary: () => Promise<boolean>,
+    persistClear: () => Promise<void>,
+  ) => Promise<boolean>;
 };
 
 export function createCompanionCloudHost(input: DesktopPorts) {
@@ -48,18 +55,41 @@ export function createCompanionCloudHost(input: DesktopPorts) {
     },
     ensureCanonicalSession: (botId, _fence, options) => input.ensureCanonicalSession(botId, options),
     async applySessionClearedAt(sessionId, clearedAtMs, fence) {
-      fence.assertCurrent();
-      const [row] = await getDbClient().drizzle
-        .select({ clearedAt: sessions.clearedAt })
-        .from(sessions)
-        .where(eq(sessions.id, sessionId))
-        .limit(1);
-      fence.assertCurrent();
-      const current = typeof row?.clearedAt === 'number' && Number.isFinite(row.clearedAt) ? row.clearedAt : null;
-      if (current !== null && current >= clearedAtMs) return false;
-      await clearSessionContextInDb(sessionId, clearedAtMs);
-      fence.assertCurrent();
+      const readCurrentClearedAt = async (): Promise<number | null> => {
+        fence.assertCurrent();
+        const [row] = await getDbClient().drizzle
+          .select({ clearedAt: sessions.clearedAt })
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
+        fence.assertCurrent();
+        return typeof row?.clearedAt === 'number' && Number.isFinite(row.clearedAt) ? row.clearedAt : null;
+      };
+      const current = await readCurrentClearedAt();
+      if (current !== null && current >= clearedAtMs) {
+        input.observeClearBoundary?.(sessionId, current);
+        return false;
+      }
+      const recheckBoundary = async (): Promise<boolean> => {
+        const latest = await readCurrentClearedAt();
+        if (latest !== null && latest >= clearedAtMs) {
+          input.observeClearBoundary?.(sessionId, latest);
+          return false;
+        }
+        return true;
+      };
+      const persistClear = async () => {
+        fence.assertCurrent();
+        await clearSessionContextInDb(sessionId, clearedAtMs);
+        fence.assertCurrent();
+      };
+      if (input.clearSessionRuntime) {
+        return input.clearSessionRuntime(sessionId, clearedAtMs, recheckBoundary, persistClear);
+      }
       input.observeClearBoundary?.(sessionId, clearedAtMs);
+      fence.assertCurrent();
+      await saveAgentInputQueueSnapshot(sessionId, [], false, false, fence.assertCurrent);
+      await persistClear();
       return true;
     },
     restoreMemory: (botId, filename, raw) => getBotMemoryService().restoreRaw(botId, filename, raw),
