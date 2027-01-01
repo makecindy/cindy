@@ -34,6 +34,14 @@ import {
   visibleMessageTextForConversationSearch,
 } from './conversationSearch.pure';
 import { buildSnippetFromContent, SNIPPET_SOURCE_MAX_CHARS } from './cjkSeg';
+import {
+  CLOUD_HISTORY_MULTI_BLOCK_GLOB,
+  CLOUD_HISTORY_PREFIX_END,
+  CLOUD_HISTORY_PREFIX_START,
+  listCloudHistoryRowids,
+  listNewestCloudReplyIds,
+  readCloudReplies,
+} from './cloudHistoryRows';
 import { createRankedFtsReader } from './rankedFtsHits';
 import { resolveStoredWorkingDirCandidates } from './workingDirHistoryFilter';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
@@ -60,9 +68,6 @@ const MAX_VISIBLE_FTS_PAGES = 4;
 const CONTEXT_BATCH_SIZE = 16;
 const BUDGET_CONTEXT_BATCH_SIZE = 8;
 const QUERY_EMBED_TIMEOUT_MS = 3_000;
-const CLOUD_HISTORY_PREFIX_START = 'cloud-history:';
-const CLOUD_HISTORY_PREFIX_END = 'cloud-history;';
-const CLOUD_HISTORY_MULTI_BLOCK_GLOB = '[[]*{*}*,*{*';
 
 interface ArmRow {
   messageId: string;
@@ -602,9 +607,29 @@ async function runFtsArm(
     return new Map(fullRows.map((row) => [row.id, row.content]));
   };
 
+  let cloudRowids: number[] | null = null;
+  const loadCloudRowids = async (): Promise<number[]> => {
+    if (cloudRowids) return cloudRowids;
+    const scope = buildSessionFilter(args, workdirCandidates, 's.id');
+    const tasks = await resolveClient().query<{ id: string }>(
+      `SELECT s.id AS id FROM sessions s${scope.conds.length > 0 ? ` WHERE ${scope.conds.join(' AND ')}` : ''}`,
+      scope.params,
+    );
+    cloudRowids = await listCloudHistoryRowids(resolveClient, tasks.map((task) => task.id));
+    return cloudRowids;
+  };
+
   stageLoop: for (let stageIndex = 0; stageIndex < stages.length; stageIndex += 1) {
     const stage = stages[stageIndex]!;
     const isCloudStage = stage.cloudHistoryOnly === true;
+    if (isCloudStage) {
+      try {
+        if ((await loadCloudRowids()).length === 0) continue;
+      } catch (e) {
+        handleQueryError(e);
+        break;
+      }
+    }
     const needsProjection = filterVisible || isCloudStage;
     const maxPages = needsProjection ? MAX_VISIBLE_FTS_PAGES : 1;
     const queryLimit = needsProjection ? limit + 1 : limit;
@@ -760,54 +785,42 @@ async function runFtsArm(
     let stageAccepted = 0;
     let stageTruncated = false;
     const scanRowCap = MAX_VISIBLE_FTS_PAGES * limit;
-    const querySql = `
-    SELECT m.id          AS messageId,
+    const replyFilter = { clause, params };
+    const replySelect = `m.id          AS messageId,
            m.session_id  AS sessionId,
            m.role        AS role,
            m.created_at  AS createdAt,
            m.client_id   AS clientId,
            m.agent_meta  AS agentMeta,
            length(m.content) AS contentLength,
-           substr(m.content, 1, ?) AS content
-      FROM (
-        SELECT m.id AS messageId, m.created_at AS createdAt
-          FROM sessions s
-          CROSS JOIN messages m
-         WHERE m.session_id = s.id
-           AND m.role = 'assistant'
-           AND m.client_id >= ?
-           AND m.client_id < ?
-           AND m.content GLOB ?
-           AND ${clause}
-         ORDER BY m.created_at DESC, m.id DESC
-         LIMIT ?
-      ) picked
-      JOIN messages m ON m.id = picked.messageId
-     ORDER BY picked.createdAt DESC, picked.messageId DESC`;
-    const queryParams = [
-      SNIPPET_SOURCE_MAX_CHARS,
-      CLOUD_HISTORY_PREFIX_START,
-      CLOUD_HISTORY_PREFIX_END,
-      CLOUD_HISTORY_MULTI_BLOCK_GLOB,
-      ...params,
-      scanRowCap + 1,
-    ];
+           substr(m.content, 1, ?) AS content`;
 
-    const scanClient = resolveClient();
-    let scanRows: FtsQueryRow[] | null = null;
+    let replyIds: string[] = [];
     try {
-      scanRows = await scanClient.query<FtsQueryRow>(querySql, queryParams);
+      replyIds = await listNewestCloudReplyIds(
+        resolveClient,
+        await loadCloudRowids(),
+        replyFilter,
+        scanRowCap + 1,
+      );
     } catch (e) {
       handleQueryError(e);
     }
 
-    for (let page = 0; scanRows !== null && page < MAX_VISIBLE_FTS_PAGES; page += 1) {
+    for (let page = 0; replyIds.length > 0 && page < MAX_VISIBLE_FTS_PAGES; page += 1) {
       const pageStart = page * limit;
-      const hasMoreRows = scanRows.length > pageStart + limit;
-      const pageRows = scanRows.slice(pageStart, pageStart + limit);
+      const hasMoreRows = replyIds.length > pageStart + limit;
 
+      let pageRows: FtsQueryRow[];
       let fullContentById: Map<string, string> | null = null;
       try {
+        pageRows = await readCloudReplies<FtsQueryRow>(
+          resolveClient(),
+          replyIds.slice(pageStart, pageStart + limit),
+          replySelect,
+          [SNIPPET_SOURCE_MAX_CHARS],
+          replyFilter,
+        );
         fullContentById = await hydratePageLongContents(pageRows, true);
       } catch (e) {
         handleQueryError(e);
@@ -991,14 +1004,14 @@ async function runVectorArm(
 const MESSAGE_COLUMNS = { sessionId: 'm.session_id', role: 'm.role' };
 const RANKED_HIT_COLUMNS = { sessionId: 's.id', role: 'ranked.role' };
 
-function buildFilterClause(
+function buildSessionFilter(
   args: SearchChatHistoryQueryArgs,
   workdirCandidates: string[] | null,
-  columns: typeof MESSAGE_COLUMNS = MESSAGE_COLUMNS,
-): { clause: string; params: unknown[] } {
-  const conds: string[] = ['m.rewind_at IS NULL'];
-  if (args.remoteVisibleOnly) conds.push(remoteVisibleSessionSql('s'));
+  sessionIdColumn: string,
+): { conds: string[]; params: unknown[] } {
+  const conds: string[] = [];
   const params: unknown[] = [];
+  if (args.remoteVisibleOnly) conds.push(remoteVisibleSessionSql('s'));
   if (args.teammateId) {
     conds.push(
       's.id IN (SELECT hcf.session_id FROM bot_session_links hcf WHERE hcf.bot_id = ?)',
@@ -1010,7 +1023,7 @@ function buildFilterClause(
     params.push(args.source);
   }
   if (args.sessionIds && args.sessionIds.length > 0) {
-    conds.push(`${columns.sessionId} IN (${args.sessionIds.map(() => '?').join(',')})`);
+    conds.push(`${sessionIdColumn} IN (${args.sessionIds.map(() => '?').join(',')})`);
     params.push(...args.sessionIds);
   }
   if (args.workdir) {
@@ -1020,14 +1033,6 @@ function buildFilterClause(
       conds.push(`s.working_dir IN (${workdirCandidates.map(() => '?').join(',')})`);
       params.push(...workdirCandidates);
     }
-  }
-  if (args.fromMs !== null) {
-    conds.push('m.created_at >= ?');
-    params.push(args.fromMs);
-  }
-  if (args.toMs !== null) {
-    conds.push('m.created_at < ?');
-    params.push(args.toMs);
   }
   if (args.agentKind) {
     conds.push('s.agent_kind = ?');
@@ -1044,6 +1049,25 @@ function buildFilterClause(
   if (args.sessionActivityFromMs !== undefined && args.sessionActivityFromMs !== null) {
     conds.push('(s.updated_at >= ? OR (s.user_send_at IS NOT NULL AND s.user_send_at >= ?))');
     params.push(args.sessionActivityFromMs, args.sessionActivityFromMs);
+  }
+  return { conds, params };
+}
+
+function buildFilterClause(
+  args: SearchChatHistoryQueryArgs,
+  workdirCandidates: string[] | null,
+  columns: typeof MESSAGE_COLUMNS = MESSAGE_COLUMNS,
+): { clause: string; params: unknown[] } {
+  const scope = buildSessionFilter(args, workdirCandidates, columns.sessionId);
+  const conds: string[] = ['m.rewind_at IS NULL', ...scope.conds];
+  const params: unknown[] = [...scope.params];
+  if (args.fromMs !== null) {
+    conds.push('m.created_at >= ?');
+    params.push(args.fromMs);
+  }
+  if (args.toMs !== null) {
+    conds.push('m.created_at < ?');
+    params.push(args.toMs);
   }
   if (args.excludeCleared === true) {
     conds.push('(s.cleared_at IS NULL OR m.created_at > s.cleared_at)');

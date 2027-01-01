@@ -386,12 +386,12 @@
   "taskMove": {
     "sourceProjects": "任务所在电脑的项目",
     "offline": "离线",
+    "wakes": "移动时自动唤醒",
     "loading": "加载中…",
     "retry": "加载失败，重试",
     "moved": "任务已移动",
     "failed": "无法移动任务。请停止任务，检查目标目录后重试。",
     "otherComputers": "在另一台电脑继续",
-    "remoteAgentUnavailable": "Agent 在另一台电脑运行，暂不能移动完整任务。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "这一轮结束后再移",
@@ -406,13 +406,19 @@
         "remoteControl": "未开启远程控制",
         "upgrade": "需要更新 Cindy",
         "model": "没有可用于此任务的模型",
+        "sourceUpgrade": "任务所在电脑需要更新 Cindy",
         "unreachable": "无法连接"
       },
+      "offlineCount_one": "{{count}} 台电脑离线",
+      "offlineCount_other": "{{count}} 台电脑离线",
+      "borrowsModel": "{{name}} 上没有适用于此任务的模型，到达后会继续使用 {{source}} 提供的模型。请让 {{source}} 保持开机并联网。",
       "sourceUpgrade": "请先更新任务所在电脑上的 Cindy，再移动任务。",
       "autoContinue": "到达后自动继续",
       "autoContinueOn": "任务到达后立即从中断处接着做。",
       "autoContinueOff": "任务会在那台电脑上等你发下一条消息。",
       "running": "任务正在运行",
+      "queued": "还有消息在排队，全部处理完后会自动移动。",
+      "waking": "正在唤醒 {{name}}…",
       "whenRunning": {
         "wait": "这一轮结束后再移（期间发新消息就留在这里）",
         "stop": "立即停止并移走"
@@ -420,7 +426,8 @@
       "bindings": "以下内容留在这台电脑上，任务移走后会暂停。如有需要，请在那台电脑上重新设置：",
       "bindingsMove": "以下内容会跟着任务移过去，在那台电脑上继续生效：",
       "leavesBehind": "不会带走：项目文件夹以外的内容、正在运行的进程和服务，以及这台电脑上的登录状态和设置。",
-      "start": "移到 {{name}}"
+      "start": "移到 {{name}}",
+      "choose": "选择一台电脑"
     },
     "bindings": {
       "schedule": "自动化",
@@ -439,12 +446,14 @@
     },
     "banner": {
       "waiting": "这一轮结束后，任务将移到 {{name}}。",
+      "waitingQueue": "排队的消息全部处理完后，任务将移到 {{name}}。",
+      "waitingDirectory": "其他任务正在使用同一个文件夹，等它们结束后会自动移到 {{name}}。",
       "keepHere": "留在这里",
       "moving": "正在移到 {{name}}…",
       "movingProgress": "正在移到 {{name}}… {{percent}}%",
       "movingLocked": "移动结束前不接收新消息。",
       "cancel": "取消移动",
-      "confirming": "无法确认 {{name}} 是否已收到此任务。确认之前，这里保持锁定。",
+      "confirming": "正在确认 {{name}} 是否已收到此任务，确认后会自动继续。在此之前，这里保持锁定。",
       "interrupted": "移到 {{name}} 的过程被中断了。",
       "retry": "重试",
       "moved": "此任务已移到 {{name}} 继续，这里只读。",
@@ -462,6 +471,8 @@
     "divider": {
       "moved": "已从 {{from}} 移到 {{to}}",
       "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
+      "modelHost": "模型仍由 {{host}} 提供，请让它保持开机并联网。",
+      "needsModel": "这里没有可用于此任务的模型，请先选择模型再继续。",
       "anotherComputer": "另一台电脑"
     },
     "headerChip": {
@@ -525,7 +536,6 @@
       "MIGRATION_PATH_COLLISION": "与另一个文件仅大小写不同",
       "MIGRATION_UNSUPPORTED_ENTRY": "特殊文件（如套接字、管道），无法移动"
     },
-    "selectedComputer": "所选电脑",
     "estimating": "正在统计文件数量和大小…",
     "fileSummary": "项目文件：{{count}} 个，共 {{size}}",
     "changesSummary": "只传代码改动：{{count}} 个文件，共 {{size}}。依赖、构建产物等被 Git 忽略的文件不带，.worktreeinclude 里列出的除外。",
@@ -21058,6 +21068,7 @@
       "acpInlineMediaLimit": "对话中的图片等媒体总量已超出引擎上限。",
       "continueWithText": "仅用文字继续",
       "acpUnreadableMedia": "引擎无法读取对话中的文件或媒体。请先发送纯文字消息继续。如果仍然失败，请新建任务。",
+      "acpUnreadableMediaNewTask": "引擎无法读取对话中的文件或媒体。请在 {{appName}} 中新建任务。",
       "acpExecutorStepInterrupted": "插件引擎内部执行状态异常，本轮回复已中断。在此任务中重试或继续，Cindy 会自动重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",

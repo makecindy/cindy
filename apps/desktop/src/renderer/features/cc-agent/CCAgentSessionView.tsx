@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
@@ -2295,8 +2296,7 @@ function CCAgentSessionContent({
     && !session.remoteHostId;
   const scheduleSessionInfo = useAutomationScheduleSessionInfo(sessionId);
   const pluginEngineSwitchEligible = pluginEngineOnTaskComputer && !!sessionId && !readOnly
-    && isPluginEngineSwitchSourceAllowed(session.source)
-    && session.status !== 'archived';
+    && isPluginEngineSwitchSourceAllowed(session.source);
   const localPluginEngines = usePluginEngines(!pluginEngineDeviceId && (pluginEngineTask || pluginEngineSwitchEligible));
   const remotePluginCatalogue = useRemotePluginEngines(
     pluginEngineOnTaskComputer && !readOnly && (pluginEngineTask || pluginEngineSwitchEligible)
@@ -4438,8 +4438,7 @@ function CCAgentSessionContent({
     options?: PluginEngineSwitchOptions,
   ): Promise<boolean> => {
     if (!sessionId || !session || !pluginEngineSwitchEligible || remoteWritesBlocked) {
-      if (session?.status === 'archived') options?.onFailure?.(t('modelGroups.picker.taskGone'));
-      else if (remoteWritesBlocked) options?.onFailure?.(t('ccAgent.remoteSession.actionsUnavailable'));
+      if (remoteWritesBlocked) options?.onFailure?.(t('ccAgent.remoteSession.actionsUnavailable'));
       return false;
     }
     if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
@@ -5948,12 +5947,12 @@ function CCAgentSessionContent({
     });
   }, [sessionId, messageReadAloud.stopForVoiceMode, openVoiceSettings, t]);
 
-  const handleStopSession = useCallback(() => {
+  const handleStopSession = useCallback((trigger: TurnStopTrigger) => {
     if (remoteSessionUnavailable) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    stopSession();
+    stopSession(trigger);
   }, [remoteSessionUnavailable, stopSession, t]);
 
   useEffect(() => {

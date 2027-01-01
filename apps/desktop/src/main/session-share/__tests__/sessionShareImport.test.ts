@@ -890,6 +890,90 @@ describe('sessionShareImport', () => {
     });
   });
 
+  describe('a moved task whose model stays on another computer', () => {
+    const migrationId = '11111111-2222-4333-a444-555555555555';
+    const draftPrefs = {
+      model: 'opus', providerId: 'source-provider', permissionMode: 'ask', agentDeviceId: 'laptop', handoffOnly: true as const,
+    };
+    type Written = {
+      session: { agentKind: string; model: string; providerId: string | null; agentDeviceId?: string; sdkSessionId: string | null };
+      messages: Array<{ role: string; content: string }>;
+      orca?: { workers: Array<{ session: Written['session']; messages: Written['messages'] }> };
+    };
+    const written = () =>
+      dbMock.txCalls.find((call) => call.name === 'session.importShare')!.args as Written;
+    const handoffs = (messages: Written['messages']) =>
+      messages.filter((message) => message.content.includes('context_rebuild') || message.role === 'context_rebuild');
+    const open = async (overrides: BundleOverrides) => {
+      const inspect = await inspectShareFile(await writeBundleFile(await buildBundle(overrides)));
+      if (inspect.encrypted) throw new Error('unexpected encrypted fixture');
+      return {
+        draftId: inspect.draftId, workingDir: newWorkdir, projectsRootOverride: projectsRoot,
+        piSessionsRootOverride: piSessionsRoot, sharedMediaRootOverride: sharedMediaRoot,
+      };
+    };
+
+    it.each(['cc', 'codex', 'pi'] as const)('hands a %s conversation over instead of resuming it here', async (agentKind) => {
+      await commitShareImport({ ...(await open({ agentKind })), draftPrefs },
+        { sessionId: migrationId, workingDir: newWorkdir });
+      expect(written().session).toMatchObject({
+        model: 'opus', providerId: 'source-provider', agentDeviceId: 'laptop', sdkSessionId: null,
+      });
+      expect(handoffs(written().messages)).toHaveLength(1);
+      expect(codexMock.importCalls).toHaveLength(0);
+      expect(await fsp.readdir(projectsRoot).catch(() => [])).toEqual([]);
+    });
+
+    it('accepts a plugin-engine task here without that plugin', async () => {
+      const providerId = 'acp-plugin:demo:lead';
+      await commitShareImport(
+        { ...(await open({ agentKind: 'acp', providerId, session: { providerId } })), draftPrefs: { ...draftPrefs, providerId } },
+        { sessionId: migrationId, workingDir: newWorkdir, availableAcpProviders: new Set() },
+      );
+      expect(written().session).toMatchObject({ providerId, agentDeviceId: 'laptop' });
+      expect(handoffs(written().messages)).toHaveLength(1);
+    });
+
+    it('keeps the choice of each team member separate', async () => {
+      await commitShareImport(
+        await open({ agentKind: 'cc', orcaWorker: { agentKind: 'codex', snapshot: { migrationSourceId: 'source-w', workspaceKind: 'project' } } }),
+        {
+          sessionId: migrationId, workingDir: newWorkdir,
+          workers: [{ sourceSessionId: 'source-w', sessionId: 'target-w', workingDir: newWorkdir }],
+          memberPrefs: new Map([['target-w', draftPrefs]]),
+        },
+      );
+      const [worker] = written().orca!.workers;
+      expect(written().session.sdkSessionId).toEqual(expect.any(String));
+      expect(written().session).not.toHaveProperty('agentDeviceId');
+      expect(handoffs(written().messages)).toHaveLength(0);
+      expect(worker.session).toMatchObject({ agentDeviceId: 'laptop', sdkSessionId: null });
+      expect(handoffs(worker.messages)).toHaveLength(1);
+    });
+
+    it('can continue a plugin-engine conversation on a built-in engine', async () => {
+      const providerId = 'acp-plugin:demo:lead';
+      await commitShareImport(
+        {
+          ...(await open({ agentKind: 'acp', providerId, session: { providerId } })),
+          draftPrefs: { model: 'gpt', providerId: 'local', permissionMode: 'ask', agentKind: 'codex', handoffOnly: true },
+        },
+        { sessionId: migrationId, workingDir: newWorkdir, availableAcpProviders: new Set() },
+      );
+      expect(written().session).toMatchObject({
+        agentKind: 'codex', model: 'gpt', providerId: 'local', permissionMode: 'ask', sdkSessionId: null,
+      });
+      expect(handoffs(written().messages)).toHaveLength(1);
+    });
+
+    it('never lets an ordinary shared file choose another computer', async () => {
+      await commitShareImport({ ...(await open({ agentKind: 'cc' })), draftPrefs: { ...draftPrefs, agentKind: 'codex' } });
+      expect(written().session).not.toHaveProperty('agentDeviceId');
+      expect(written().session.agentKind).toBe('cc');
+      expect(written().session.sdkSessionId).toEqual(expect.any(String));
+    });
+  });
+
   it.each(['cc', 'pi'] as const)('repairs a partial %s migration transcript on retry', async agentKind => {
     const filePath = await writeBundleFile(await buildBundle({ agentKind }));
     const migration = { sessionId: '11111111-2222-4333-a444-555555555555', workingDir: newWorkdir };

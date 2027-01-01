@@ -54,7 +54,7 @@ export function buildMessageEditAttachments(
 }
 
 export const MESSAGE_EDIT_RUNNING_RETRY = { attempts: 20, delayMs: 750 } as const;
-export const MESSAGE_EDIT_STOP_OPTIONS = { keepQueue: true, pauseQueue: true } as const;
+export const MESSAGE_EDIT_STOP_OPTIONS = { keepQueue: true, pauseQueue: true, stopTrigger: 'edit-message' } as const;
 
 export async function commitMessageEditRewind<T>(input: {
   rewindCommit: (opts: { requireLatestUser: true; allowFileRestore?: false }) => Promise<T>;

@@ -1880,7 +1880,7 @@ it('dispatches only one Android Stop before the busy state commits and allows a 
   act(() => root!.render(createElement(StopButton)));
   const button = () => target.querySelector<HTMLButtonElement>('[data-testid="session.stopButton"]')!;
   act(() => { button().click(); button().click(); });
-  expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId, { keepQueue: true, pauseQueue: true });
+  expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
   expect(button().disabled).toBe(true);
   await act(async () => failStop(new Error('fixture connection interrupted')));
   expect(setError).toHaveBeenLastCalledWith('fixture connection interrupted');

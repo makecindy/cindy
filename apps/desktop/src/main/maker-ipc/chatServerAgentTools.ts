@@ -53,6 +53,8 @@ import {
   type Room,
   type Snapshot,
 } from './chatServerGroupCore.js';
+import { botGroupMessageHeadline } from '@cindy/maker-shared/botGroupChat';
+import { describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 
 const MAX_ROOM_PAGES = 10;
@@ -185,6 +187,11 @@ export type GroupActorTargetLookup =
 
 export interface GroupChatAgentService {
   groupAvatar?: GroupAvatarPorts;
+  resolveDirectAttachmentTarget?(input: {
+    groupId?: string;
+    defaultGroupId?: string;
+    targetMessageId?: string;
+  }): Promise<GroupToolOutcome>;
   defaultGroupForSession(sessionId: string): string | undefined;
   canPostAsGroupBuddy?(actorId: string, botId: string): boolean;
   resolveSessionGroupBinding(sessionId: string): { groupId: string; threadRootId?: string; sender: 'assistant' } | undefined;
@@ -1456,6 +1463,33 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           })),
           next_before_seq: nextBeforeSeq,
         };
+      }),
+
+    resolveDirectAttachmentTarget: input =>
+      runSafe(async () => {
+        await ports.ensureReady();
+        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
+        const { room } = await ports.recentSnapshot(roomId);
+        if (!isGroupRoom(room)) throw new Error('NOT_A_GROUP');
+        if (room.dissolved_at) throw new Error('CONVERSATION_DISSOLVED');
+        if (room.archived) throw new Error('CONVERSATION_ARCHIVED');
+        const group = { groupName: room.name, isExternal: room.external !== false };
+        if (!input.targetMessageId) return group;
+        const read = (id: string) => readSingleMessage(roomId, id).catch(error => {
+          if (error instanceof Error && 'status' in error && (error.status === 404 || error.status === 410)) return null;
+          throw error;
+        });
+        const target = await read(chatId.parse(input.targetMessageId));
+        if (!target || target.deleted || target.origin === 'system') {
+          throw new AgentGroupToolError('TARGET_MESSAGE_UNAVAILABLE', '目标消息不可用。');
+        }
+        const root = target.threadRootId ? await read(target.threadRootId) : target;
+        if (!root || root.deleted) throw new AgentGroupToolError('THREAD_ROOT_UNAVAILABLE', '话题根消息不可用。');
+        const title = botGroupMessageHeadline({ title: root.title, content: threadPreviewText(root) }).trim()
+          || threadPreviewAttachments(root, attachmentLabel).map(file => file.name).join(', ').trim()
+          || describeBotGroupThreadRootFallback(root)?.text;
+        if (!title || title === root.id || title === target.id) return group;
+        return { ...group, threadTitle: Array.from(title).slice(0, 120).join('') };
       }),
 
     sendMessage: input =>
