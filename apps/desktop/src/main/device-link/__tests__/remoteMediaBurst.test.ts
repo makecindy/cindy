@@ -46,8 +46,9 @@ vi.mock('../index', () => ({ remoteInvoke }));
 const openMediaStream = vi.hoisted(() => vi.fn());
 const downloadToBuffer = vi.hoisted(() => vi.fn());
 const downloadToFile = vi.hoisted(() => vi.fn());
+const removeRemote = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('../mediaTransfer.desktop', () => ({
-  downloadToBuffer, downloadToFile, openMediaStream, removeRemote: vi.fn(async () => {}),
+  downloadToBuffer, downloadToFile, openMediaStream, removeRemote,
 }));
 vi.mock('../remoteMediaCacheStore', () => ({
   lookup: () => undefined,
@@ -119,9 +120,13 @@ function uploadsInstead(link: ReturnType<typeof connect>, size = 3, mimeType = '
   });
 }
 
-const stalledDownload = () => new Promise<never>((_resolve, reject) => {
-  setTimeout(() => reject(new Error('OSS_DOWNLOAD_STALLED')), 12_000);
-});
+const downloadsFrom = (storage: (url: string) => Promise<Response>) => createMediaTransfer({
+  fetch: storage,
+  deviceLinkApiFetch: async (_path: string, init: { body: { key: string } }) => ({ getUrl: init.body.key }),
+  requireAppCapability: () => {},
+} as unknown as MediaTransferPorts).downloadToBuffer;
+const noHeaders = () => new Promise<never>(() => {});
+const stuckDownload = downloadsFrom(noHeaders);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -271,7 +276,7 @@ describe('a burst of remote images', () => {
     const link = connect(1_000);
     uploadsInstead(link);
     downloadToBuffer.mockImplementation((key: string) =>
-      key.includes('stuck-') ? stalledDownload() : Promise.resolve({ bytes: Buffer.from('png') }));
+      key.includes('stuck-') ? stuckDownload(key) : Promise.resolve({ bytes: Buffer.from('png') }));
     for (let i = 0; i < 4; i++) void handleRemoteMedia(toRequestedRemoteMediaUrl(image('stuck', `stuck-${i}`)), null);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(downloadToBuffer).toHaveBeenCalledTimes(4);
@@ -279,16 +284,21 @@ describe('a burst of remote images', () => {
       handleRemoteMedia(image('stuck', 'thumbnail'), null),
       handleRemoteMedia(toRequestedRemoteMediaUrl(image('stuck', 'opened')), null),
     ];
+    const shown: number[] = [];
+    for (const read of later) void read.then((response) => shown.push(response.status));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(shown).toEqual([200, 200]);
     await vi.runAllTimersAsync();
-    for (const response of await Promise.all(later)) expect(response.status).toBe(200);
   });
 
   it('waits for a place again before asking for another upload, and gives it back while that downloads', async () => {
     const link = connect(1_000);
     uploadsInstead(link);
     downloadToBuffer.mockImplementation((key: string) =>
-      key.endsWith('#again') ? stalledDownload() : Promise.reject(new Error('404')));
+      key.endsWith('#again') ? stuckDownload(key) : Promise.reject(new Error('404')));
     for (let i = 0; i < 30; i++) void handleRemoteMedia(image('again', `${i}`), null);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(downloadToBuffer.mock.calls.filter(([key]) => key.endsWith('#again')).length).toBeGreaterThan(3);
     await vi.runAllTimersAsync();
     expect(link.calls.filter((call) => call.request.skipCache)).toHaveLength(30);
     expect(link.peakMedia()).toBe(3);
@@ -301,8 +311,10 @@ describe('a burst of remote images', () => {
       return { ok: true, result: { ossKey: 'object', size: args[0].skipCache ? 3 : 65 * 1024 * 1024, mimeType: 'image/png' } };
     });
     openMediaStream.mockRejectedValue(new Error('404'));
-    downloadToBuffer.mockImplementation(stalledDownload);
+    downloadToBuffer.mockImplementation(stuckDownload);
     for (let i = 0; i < 10; i++) void handleRemoteMedia(image('replaced', `${i}`), null);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(downloadToBuffer.mock.calls.length).toBeGreaterThan(3);
     await vi.runAllTimersAsync();
     expect(downloadToBuffer).toHaveBeenCalledTimes(10);
     expect(link.peakMedia()).toBe(3);
@@ -449,17 +461,11 @@ describe('a burst of remote images', () => {
 describe('a remote image whose download from storage stops', () => {
   const storage = vi.fn<(url: string) => Promise<Response>>();
   const halfBody = () => new Response(new ReadableStream({ start: (c) => c.enqueue(Uint8Array.of(1)) }));
-  const noHeaders = () => new Promise<never>(() => {});
   const picture = () => Promise.resolve(new Response('png'));
 
   beforeEach(() => {
     storage.mockReset();
-    const transfer = createMediaTransfer({
-      fetch: (url: string) => storage(url),
-      deviceLinkApiFetch: async (_path: string, init: { body: { key: string } }) => ({ getUrl: init.body.key }),
-      requireAppCapability: () => {},
-    } as unknown as MediaTransferPorts);
-    downloadToBuffer.mockImplementation(transfer.downloadToBuffer);
+    downloadToBuffer.mockImplementation(downloadsFrom((url) => storage(url)));
   });
 
   it.each([['no response headers', noHeaders], ['half a body', halfBody]])('asks the other computer again and shows the image (%s)', async (_case, stop) => {
@@ -536,6 +542,29 @@ describe('a remote image whose download from storage stops', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect((await Promise.race([encrypted, Promise.resolve(undefined)]))?.status).toBe(200);
       await vi.runAllTimersAsync();
+    } finally {
+      installAgentNetMediaBackend(null);
+    }
+  });
+
+  it('still removes an encrypted image from storage when its route settles during the download', async () => {
+    const link = connect(100);
+    let route = 'recovering';
+    installAgentNetMediaBackend({
+      guard: () => { const selected = route; return () => { if (route !== selected) throw new Error('AGENT_NET_OWNER_CHANGED'); }; },
+      available: () => true, cacheScope: () => 'test',
+      upload: async () => null, remove: async () => {},
+      open: async () => { route = 'recovered'; return new Response('png'); },
+    });
+    try {
+      remoteInvoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+        await link.invoke(device, channel, args);
+        return { ok: true, result: { ossKey: 'agent-net-v3/encrypted-reference', size: 3, mimeType: 'image/png' } };
+      });
+      const opened = handleRemoteMedia(image('recovered', 'encrypted'), null);
+      await vi.runAllTimersAsync();
+      expect((await opened).status).toBe(200);
+      expect(removeRemote).toHaveBeenCalledExactlyOnceWith('agent-net-v3/encrypted-reference', undefined);
     } finally {
       installAgentNetMediaBackend(null);
     }

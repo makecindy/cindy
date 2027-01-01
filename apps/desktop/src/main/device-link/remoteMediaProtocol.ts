@@ -651,16 +651,15 @@ async function downloadLocalEntry(
   fetched: MediaFetchResult,
   assertCurrent: () => void,
 ): Promise<RemoteMediaEntry | PeerStreamFileResult> {
-  const assertRoute = captureAgentNetMediaGuard();
+  const assertRoute = isAgentNetMediaReference(fetched.ossKey) ? undefined : captureAgentNetMediaGuard();
   let versioned: ReturnType<typeof remoteFileVersionCache> = null;
   try { versioned = remoteFileVersionCache(deviceId, origUrl, { ...fetched, assertCacheCurrent: assertCurrent }); } catch { }
   try {
-    const download = () => downloadToBuffer(fetched.ossKey);
-    const { bytes } = await (isAgentNetMediaReference(fetched.ossKey) ? download() : withStorageConnection(() => {
+    const { bytes } = await (assertRoute ? withStorageConnection(() => {
       assertCurrent();
       assertRoute();
-      return download();
-    }));
+      return downloadToBuffer(fetched.ossKey);
+    }) : downloadToBuffer(fetched.ossKey));
     assertCurrent();
     await versioned?.put(bytes).catch(() => undefined);
     assertCurrent();
