@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { useTranslation } from 'react-i18next';
 import { Platform } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { retainComposerAttachmentFile } from './durableOutboxFiles';
+import { createSessionUploadDraftStore, isUploadScopeCurrent, type SessionUploadScope } from './sessionUploadDraft';
 import * as ImagePicker from 'expo-image-picker';
 import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { AttachmentCopyError, attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
+import { AttachmentCopyError, attachmentFailureDiagnostic, attachmentFailureMessage, attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -40,11 +41,14 @@ import {
   getSentAttachmentThumbUri,
 } from '@/session/sentAttachmentThumbStore';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 
 export interface UseMobileLocalAttachmentsOptions {
   upload?: MobileLocalAttachmentUploadDeps['upload'];
   attachmentScopeKey?: string;
+  draftOwner?: SessionUploadScope['owner'];
+  keepUploadsOnLeave?: () => boolean;
   deviceId?: string;
   getAccessToken: () => Promise<string | null>;
   getAttachmentCount: () => number;
@@ -76,7 +80,23 @@ async function deletePickerCacheCopies(uris: readonly string[], directory: 'Docu
   }));
 }
 
+async function readPickedFileSize(uri: string, reported: number | null | undefined): Promise<number | null> {
+  const fallback = typeof reported === 'number' && Number.isFinite(reported) && reported > 0 ? reported : 0;
+  try {
+    const info = await FileSystem.getInfoAsync(uri);
+    if (!info.exists || info.isDirectory) return null;
+    return typeof info.size === 'number' && Number.isFinite(info.size) && info.size > 0 ? info.size : fallback;
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    mobileDebugLog('warn', 'files', 'picked file size unavailable', {
+      stage: 'stat', code: typeof code === 'string' && /^ERR_[A-Z0-9_]{1,60}$/.test(code) ? code : 'UNKNOWN',
+    });
+    return fallback;
+  }
+}
+
 export interface UseMobileLocalAttachmentsResult {
+  canKeepUploadDraft: () => boolean;
   getUploadPreview: MobileLocalAttachmentUploadController['claimableTasks'];
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
@@ -109,6 +129,174 @@ export interface UseMobileLocalAttachmentsResult {
   watchForNewAttachments: (getAttachments: () => readonly Pick<RemoteSerializedAttachment, 'id'>[]) => () => boolean;
 }
 
+function createUploadBatch(upload: UseMobileLocalAttachmentsOptions['upload']) {
+  let listener: {
+    optionsRef: { current: UseMobileLocalAttachmentsOptions };
+    setPendingUploads: (value: readonly PendingLocalAttachmentUpload[]) => void;
+  } | undefined;
+  let pending: readonly PendingLocalAttachmentUpload[] = [];
+  let failure: { id: string; message: string } | undefined;
+  let detachedTokenProvider: UseMobileLocalAttachmentsOptions['getAccessToken'] | undefined;
+  let disposed = false;
+  const waiting: Parameters<UseMobileLocalAttachmentsOptions['onUploaded']>[] = [];
+  const attachmentScopeGenerationRef = { current: 0 };
+  const getToken = () => listener?.optionsRef.current.getAccessToken() ?? detachedTokenProvider?.() ?? Promise.resolve(null);
+  const pastedImageLocalUris = new Set<string>();
+  const deferredCleanupEntries = new Map<string, {
+    uris: readonly string[];
+    cleanup: (uris: readonly string[]) => Promise<void>;
+  }>();
+  const cleanupPastedImageLocalUris = async (uris: readonly string[]): Promise<void> => {
+    await deleteLocalUris(uris);
+    for (const uri of uris) pastedImageLocalUris.delete(uri);
+  };
+  const uploadedSources = new Map<string, MobileLocalAttachmentUploadCandidate & { localId: string }>();
+  const stagingUris = new Set<string>();
+  const stagingOwner = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const controller = createMobileLocalAttachmentUploadController({
+    preprocess: preprocessMobileImageForUpload,
+    statSize: statMobileAttachmentFileSize,
+    assertSize: (size, candidate) => {
+      if (candidate.kind === 'image') assertMobileImageSize(size);
+      else assertMobileDocumentSize(size);
+    },
+    upload: upload ?? ((candidate, fileUri, opts) => uploadMobileAttachmentFromFile(candidate, fileUri, { ...opts, sharedTaskId: candidate.sharedTaskId, deviceId: candidate.deviceId })),
+    discard: (attachment, token) => discardMobileUploadedAttachment(attachment, {
+      getToken: () => token === undefined ? getToken() : Promise.resolve(token),
+    }),
+    onPendingChange: (next) => {
+      pending = next;
+      listener?.setPendingUploads(next);
+      if (failure && !next.some(item => item.localId === failure?.id && item.failed)) failure = undefined;
+    },
+    onUploaded: async (attachment, candidate, uploadedUri, localId, localUris, isActive) => {
+      const optionsRef = listener?.optionsRef;
+      const candidateScopeKey = candidate.attachmentScopeKey;
+      if (optionsRef && candidateScopeKey != null && (
+        optionsRef.current.attachmentScopeKey !== candidateScopeKey
+        || candidate.attachmentScopeGeneration !== attachmentScopeGenerationRef.current
+      )) {
+        if (!isActive()) return;
+        discardMobileUploadedAttachment(attachment, { getToken });
+        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+        try { candidate.onAbandoned?.(); } catch { }
+        return;
+      }
+      let deliveredCandidate = candidate;
+      if (candidate.kind === 'image' && candidate.cleanupLocalUris) {
+        const ossRef = attachment.url ?? attachment.path;
+        const durablePreviewUri = ossRef ? getSentAttachmentThumbUri(ossRef) : null;
+        if (durablePreviewUri) deliveredCandidate = { ...candidate, uri: durablePreviewUri };
+      }
+      if (!isActive()) {
+        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+        return;
+      }
+      const stageUri = await retainComposerAttachmentFile(stagingOwner, attachment.id, uploadedUri, attachment.size)
+        .catch((cause: unknown) => { throw new AttachmentCopyError(i18n.t('composer.upload.copyFailed'), { cause }); });
+      stagingUris.add(stageUri);
+      if (!isActive()) {
+        await FileSystem.deleteAsync(stageUri, { idempotent: true });
+        stagingUris.delete(stageUri);
+        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+        return;
+      }
+      uploadedSources.set(attachment.id, {
+        ...candidate, localId, uri: stageUri, name: attachment.name, mimeType: attachment.mimeType,
+        size: attachment.size, resolve: undefined, skipPreprocess: true, cleanupLocalUris: undefined,
+        onAbandoned: undefined, onConsumed: undefined,
+      });
+      if (listener) listener.optionsRef.current.onUploaded(attachment, deliveredCandidate, localId);
+      else waiting.push([attachment, deliveredCandidate, localId]);
+      if (candidate.cleanupLocalUris) {
+        if (candidate.kind === 'file' || deliveredCandidate.uri !== candidate.uri) {
+          void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+        } else {
+          deferredCleanupEntries.set(attachment.id, { uris: localUris, cleanup: candidate.cleanupLocalUris });
+        }
+      }
+    },
+    onFailed: (err, localId, candidate, at) => {
+      const optionsRef = listener?.optionsRef;
+      const candidateScopeKey = candidate.attachmentScopeKey;
+      if (optionsRef && candidateScopeKey != null && (
+        optionsRef.current.attachmentScopeKey !== candidateScopeKey
+        || candidate.attachmentScopeGeneration !== attachmentScopeGenerationRef.current
+      )) return;
+      const diagnostic = attachmentFailureDiagnostic(err, (key) => i18n.t(key));
+      if (diagnostic.report) {
+        recordMediaUploadFailureDiagnostic({
+          error: diagnostic.error,
+          uploadKind: candidate.kind,
+          mimeType: candidate.mimeType,
+          sizeBytes: candidate.size,
+          stage: 'composer',
+          at,
+        });
+      }
+      const message = attachmentUploadFailureKey(err) === 'composer.upload.interrupted'
+        && (!optionsRef || (optionsRef.current.draftOwner && optionsRef.current.keepUploadsOnLeave?.()))
+        ? i18n.t('composer.attachments.uploadFailed', { name: candidate.name })
+        : attachmentFailureMessage(err, (key) => i18n.t(key));
+      failure = { id: localId, message };
+      optionsRef?.current.onError(message, { uploadLocalId: localId });
+    },
+    isRetryableError: isAutoRecoveringRemoteError,
+  });
+
+  function dispose(discardOrphans = false) {
+    if (disposed) return;
+    disposed = true;
+    listener = undefined;
+    for (const [attachment, candidate, localId] of waiting) {
+      if (pending.some(upload => upload.localId === localId)) continue;
+      try { candidate.onAbandoned?.(); } catch { }
+      if (discardOrphans && detachedTokenProvider) {
+        discardMobileUploadedAttachment(attachment, { getToken: detachedTokenProvider });
+      }
+    }
+    detachedTokenProvider = undefined;
+    waiting.length = 0;
+    controller.dispose();
+    const deferredCleanups = [...deferredCleanupEntries.values()];
+    deferredCleanupEntries.clear();
+    for (const entry of deferredCleanups) {
+      const releasable = entry.uris.filter((uri) => !controller.isRetainingUri(uri));
+      if (releasable.length > 0) void entry.cleanup(releasable).catch(() => undefined);
+    }
+    const pastedUris = [...pastedImageLocalUris].filter((uri) => !controller.isRetainingUri(uri));
+    void deleteLocalUris([...stagingUris]);
+    stagingUris.clear();
+    uploadedSources.clear();
+    pastedImageLocalUris.clear();
+    if (pastedUris.length > 0) void deleteLocalUris(pastedUris);
+  }
+
+  return {
+    controller, uploadedSources, pastedImageLocalUris, stagingUris,
+    deferredCleanupEntries, cleanupPastedImageLocalUris, attachmentScopeGenerationRef,
+    dispose, waitForIdle: controller.waitForIdle,
+    isDisposed: () => disposed,
+    hasDraft: () => pending.some(item => !item.failed) || waiting.length > 0,
+    attach(next: NonNullable<typeof listener>) {
+      listener = next;
+      detachedTokenProvider = undefined;
+      if (pending.length) next.setPendingUploads(pending);
+      if (failure) next.optionsRef.current.onError(failure.message, { uploadLocalId: failure.id });
+    },
+    detach() {
+      detachedTokenProvider = listener?.optionsRef.current.getAccessToken;
+      listener = undefined;
+    },
+    deliverCompleted() {
+      if (!listener || !waiting.length) return;
+      for (const args of waiting.splice(0)) listener.optionsRef.current.onUploaded(...args);
+    },
+  };
+}
+
+const drafts = createSessionUploadDraftStore<ReturnType<typeof createUploadBatch>>();
+
 export function useMobileLocalAttachments(
   options: UseMobileLocalAttachmentsOptions,
 ): UseMobileLocalAttachmentsResult {
@@ -116,15 +304,6 @@ export function useMobileLocalAttachments(
   const [pendingUploads, setPendingUploads] = useState<readonly PendingLocalAttachmentUpload[]>([]);
   const pickerBusyRef = useRef(false);
   const disposedRef = useRef(false);
-  const pastedImageLocalUrisRef = useRef(new Set<string>());
-  const deferredCleanupEntriesRef = useRef(new Map<string, {
-    uris: readonly string[];
-    cleanup: (uris: readonly string[]) => Promise<void>;
-  }>());
-  const cleanupPastedImageLocalUris = async (uris: readonly string[]): Promise<void> => {
-    await deleteLocalUris(uris);
-    for (const uri of uris) pastedImageLocalUrisRef.current.delete(uri);
-  };
   const [pastePlaceholderCount, setPastePlaceholderCount] = useState(0);
   const [imageSelectionRevision, setImageSelectionRevision] = useState(0);
   const pastePlaceholderBatchesRef = useRef<number[]>([]);
@@ -133,13 +312,46 @@ export function useMobileLocalAttachments(
   const pastePlaceholderWaitersRef = useRef<(() => void)[]>([]);
   const optionsRef = useRef(options);
   optionsRef.current = options;
-  const attachmentScopeGenerationRef = useRef(0);
+  const [batch, setBatch] = useState(() => createUploadBatch(options.upload));
+  const batchRef = useRef(batch);
+  const { controller, uploadedSources, pastedImageLocalUris, stagingUris,
+    deferredCleanupEntries, cleanupPastedImageLocalUris, attachmentScopeGenerationRef } = batch;
+  const [scope] = useState(() => options.draftOwner && options.deviceId && options.attachmentScopeKey
+    ? { owner: options.draftOwner, deviceId: options.deviceId, sessionId: options.attachmentScopeKey }
+    : undefined);
+  const canKeepUploadDraft = useCallback(() => {
+    const latest = optionsRef.current;
+    return !!scope && isUploadScopeCurrent(scope) && latest.draftOwner === scope.owner
+      && latest.attachmentScopeKey === scope.sessionId && latest.deviceId === scope.deviceId
+      && !!latest.keepUploadsOnLeave?.() && batchRef.current.hasDraft();
+  }, [scope]);
+  useLayoutEffect(() => {
+    const active = (scope && drafts.take(scope)) ?? (batchRef.current.isDisposed()
+      ? createUploadBatch(optionsRef.current.upload) : batchRef.current);
+    if (active !== batchRef.current) {
+      batchRef.current.dispose();
+      batchRef.current = active;
+      setBatch(active);
+    }
+    disposedRef.current = false;
+    active.attach({ optionsRef, setPendingUploads });
+    return () => {
+      disposedRef.current = true;
+      if (scope && canKeepUploadDraft()) {
+        active.detach();
+        if (drafts.keep(scope, active)) return;
+      }
+      active.dispose();
+    };
+  }, [scope, canKeepUploadDraft]);
+  useLayoutEffect(() => { batch.deliverCompleted(); }, [batch]);
+
   const attachmentScopeKey = options.attachmentScopeKey;
   const attachmentScopeGeneration = attachmentScopeGenerationRef.current;
-  const isAttachmentScopeActive = () => attachmentScopeKey == null || (
+  const isAttachmentScopeActive = () => !disposedRef.current && (attachmentScopeKey == null || (
     optionsRef.current.attachmentScopeKey === attachmentScopeKey
     && attachmentScopeGenerationRef.current === attachmentScopeGeneration
-  );
+  ));
 
   const getPastePlaceholderTotal = () =>
     pastePlaceholderBatchesRef.current.reduce((sum, n) => sum + n, 0);
@@ -198,92 +410,6 @@ export function useMobileLocalAttachments(
     optionsRef.current.onError(t('composer.upload.clipboardReadFailed'));
   };
 
-  const uploadedSourcesRef = useRef(new Map<string, MobileLocalAttachmentUploadCandidate & { localId: string }>());
-  const stagingUrisRef = useRef(new Set<string>());
-  const stagingOwnerRef = useRef(`${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  const controller = useMemo(() => createMobileLocalAttachmentUploadController({
-    preprocess: preprocessMobileImageForUpload,
-    statSize: statMobileAttachmentFileSize,
-    assertSize: (size, candidate) => {
-      if (candidate.kind === 'image') assertMobileImageSize(size);
-      else assertMobileDocumentSize(size);
-    },
-    upload: options.upload ?? ((candidate, fileUri, opts) => uploadMobileAttachmentFromFile(candidate, fileUri, { ...opts, sharedTaskId: candidate.sharedTaskId, deviceId: candidate.deviceId })),
-    discard: (attachment, token) => discardMobileUploadedAttachment(attachment, {
-      getToken: () => token === undefined ? optionsRef.current.getAccessToken() : Promise.resolve(token),
-    }),
-    onPendingChange: setPendingUploads,
-    onUploaded: async (attachment, candidate, uploadedUri, localId, localUris, isActive) => {
-      const candidateScopeKey = candidate.attachmentScopeKey;
-      if (candidateScopeKey != null && (
-        optionsRef.current.attachmentScopeKey !== candidateScopeKey
-        || candidate.attachmentScopeGeneration !== attachmentScopeGenerationRef.current
-      )) {
-        if (!isActive()) return;
-        discardMobileUploadedAttachment(attachment, {
-          getToken: () => optionsRef.current.getAccessToken(),
-        });
-        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
-        try { candidate.onAbandoned?.(); } catch { }
-        return;
-      }
-      let deliveredCandidate = candidate;
-      if (candidate.kind === 'image' && candidate.cleanupLocalUris) {
-        const ossRef = attachment.url ?? attachment.path;
-        const durablePreviewUri = ossRef ? getSentAttachmentThumbUri(ossRef) : null;
-        if (durablePreviewUri) deliveredCandidate = { ...candidate, uri: durablePreviewUri };
-      }
-      if (!isActive()) {
-        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
-        return;
-      }
-      const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size)
-        .catch((cause: unknown) => { throw new AttachmentCopyError(i18n.t('composer.upload.copyFailed'), { cause }); });
-      stagingUrisRef.current.add(stageUri);
-      if (!isActive()) {
-        await FileSystem.deleteAsync(stageUri, { idempotent: true });
-        stagingUrisRef.current.delete(stageUri);
-        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
-        return;
-      }
-      uploadedSourcesRef.current.set(attachment.id, {
-        ...candidate, localId, uri: stageUri, name: attachment.name, mimeType: attachment.mimeType,
-        size: attachment.size, resolve: undefined, skipPreprocess: true, cleanupLocalUris: undefined,
-        onAbandoned: undefined, onConsumed: undefined,
-      });
-      optionsRef.current.onUploaded(attachment, deliveredCandidate, localId);
-      if (candidate.cleanupLocalUris) {
-        if (candidate.kind === 'file' || deliveredCandidate.uri !== candidate.uri) {
-          void candidate.cleanupLocalUris(localUris).catch(() => undefined);
-        } else {
-          deferredCleanupEntriesRef.current.set(attachment.id, { uris: localUris, cleanup: candidate.cleanupLocalUris });
-        }
-      }
-    },
-    onFailed: (err, localId, candidate) => {
-      const candidateScopeKey = candidate.attachmentScopeKey;
-      if (candidateScopeKey != null && (
-        optionsRef.current.attachmentScopeKey !== candidateScopeKey
-        || candidate.attachmentScopeGeneration !== attachmentScopeGenerationRef.current
-      )) return;
-      const diagnostic = attachmentFailureDiagnostic(err, (key) => i18n.t(key));
-      if (diagnostic.report) {
-        recordMediaUploadFailureDiagnostic({
-          error: diagnostic.error,
-          uploadKind: candidate.kind,
-          mimeType: candidate.mimeType,
-          sizeBytes: candidate.size,
-          stage: 'composer',
-        });
-      }
-      optionsRef.current.onError(
-        attachmentFailureMessage(err, (key) => i18n.t(key)),
-        { uploadLocalId: localId },
-      );
-    },
-    isRetryableError: isAutoRecoveringRemoteError,
-  }), []);
-
   const discardAllPendingUploads = useCallback(() => {
     controller.removeAll();
     pastePlaceholderBatchesRef.current = [];
@@ -303,7 +429,7 @@ export function useMobileLocalAttachments(
       && attachmentScopeGenerationRef.current === attachmentScopeGeneration
     ) attachmentScopeGenerationRef.current += 1;
     discardAllPendingUploads();
-  }, [attachmentScopeGeneration, attachmentScopeKey, discardAllPendingUploads]);
+  }, [attachmentScopeGeneration, attachmentScopeGenerationRef, attachmentScopeKey, discardAllPendingUploads]);
 
   const enqueueUploads = (
     candidates: readonly MobileLocalAttachmentUploadCandidate[],
@@ -331,26 +457,12 @@ export function useMobileLocalAttachments(
   };
 
   useEffect(() => () => {
-    disposedRef.current = true;
-    controller.dispose();
-    const deferredCleanups = [...deferredCleanupEntriesRef.current.values()];
-    deferredCleanupEntriesRef.current.clear();
-    for (const entry of deferredCleanups) {
-      const releasable = entry.uris.filter((uri) => !controller.isRetainingUri(uri));
-      if (releasable.length > 0) void entry.cleanup(releasable).catch(() => undefined);
-    }
-    const pastedUris = [...pastedImageLocalUrisRef.current].filter((uri) => !controller.isRetainingUri(uri));
-    void deleteLocalUris([...stagingUrisRef.current]);
-    stagingUrisRef.current.clear();
-    uploadedSourcesRef.current.clear();
-    pastedImageLocalUrisRef.current.clear();
-    if (pastedUris.length > 0) void deleteLocalUris(pastedUris);
     if (pastePlaceholderTimerRef.current) {
       clearTimeout(pastePlaceholderTimerRef.current);
       pastePlaceholderTimerRef.current = null;
     }
     flushPastePlaceholderWaiters();
-  }, [controller]);
+  }, []);
 
   const waitForPendingUploadsInScope = async (): Promise<{ failedCount: number }> => {
     if (!isAttachmentScopeActive()) return { failedCount: 0 };
@@ -456,13 +568,17 @@ export function useMobileLocalAttachments(
       if (limit <= 0) return;
       const candidates: MobileLocalAttachmentUploadCandidate[] = picked.assets
         .slice(0, limit)
-        .map((asset, index) => {
+        .map((asset, index): MobileLocalAttachmentUploadCandidate => {
           if (asset.type !== 'video') return { kind: 'image', ...buildMobileImageAttachmentCandidate(asset, index) };
           const uri = asset.uri.trim();
           if (!uri) throw new Error(t('composer.upload.noFileRead'));
           return { kind: 'file', uri,
             name: asset.fileName?.trim() || uri.split('/').pop()?.split(/[?#]/)[0] || `video-${index + 1}`,
             size: asset.fileSize ?? 0, mimeType: asset.mimeType || undefined };
+        })
+        .map((candidate) => candidate.resolve ? candidate : {
+          ...candidate,
+          resolve: async () => ({ size: await readPickedFileSize(candidate.uri, candidate.size) ?? candidate.size }),
         });
       if (candidates.length === 0 || !isAttachmentScopeActive()) return;
       enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() });
@@ -475,7 +591,7 @@ export function useMobileLocalAttachments(
         ['composer.upload.noFileRead', 'composer.upload.noImageRead'] as const
       ).some(key => error.message === i18n.t(key) || error.message === t(key));
       if (diagnostic.report && !alreadyLocalized) {
-        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'image', stage: 'composer' });
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'image', stage: 'composer', at: { phase: 'source' } });
       }
       optionsRef.current.onError(attachmentFailureMessage(
         error,
@@ -510,20 +626,10 @@ export function useMobileLocalAttachments(
         optionsRef.current.onError(t('composer.upload.noFileRead'));
         return;
       }
-      let size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
-        ? asset.size
-        : 0;
-      try {
-        const FileSystem = await import('expo-file-system/legacy');
-        const info = await FileSystem.getInfoAsync(uri);
-        if (!info.exists || info.isDirectory) {
-          optionsRef.current.onError(t('composer.upload.noFileRead'));
-          return;
-        }
-        if (typeof info.size === 'number' && Number.isFinite(info.size) && info.size > 0) {
-          size = info.size;
-        }
-      } catch {
+      const size = await readPickedFileSize(uri, asset.size);
+      if (size === null) {
+        optionsRef.current.onError(t('composer.upload.noFileRead'));
+        return;
       }
       if (!isAttachmentScopeActive()) return;
       if (getRemainingSlots() <= 0) {
@@ -543,7 +649,7 @@ export function useMobileLocalAttachments(
       if (!isAttachmentScopeActive()) return;
       const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
       if (diagnostic.report) {
-        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer' });
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer', at: { phase: 'source' } });
       }
       optionsRef.current.onError(attachmentFailureMessage(error, key => t(key), 'composer.upload.noFileRead'));
     } finally {
@@ -559,7 +665,7 @@ export function useMobileLocalAttachments(
       if (ownedUris.length > 0) void deleteLocalUris(ownedUris);
       return;
     }
-    for (const uri of ownedUris) pastedImageLocalUrisRef.current.add(uri);
+    for (const uri of ownedUris) pastedImageLocalUris.add(uri);
     const replacesPastePlaceholder = getPastePlaceholderTotal() > 0;
     shiftPastePlaceholderBatch();
     const claimed = claimAttachmentSlots();
@@ -596,10 +702,12 @@ export function useMobileLocalAttachments(
   };
 
   return {
+    canKeepUploadDraft,
     getUploadPreview: controller.claimableTasks,
     beginOutboxAttachmentHandoff: async () => {
       for (;;) {
         await controller.waitForDelivering();
+        if (disposedRef.current) throw new Error(i18n.t('composer.upload.cancelled'));
         try { return controller.beginHandoff(); }
         catch (error) {
           if (!(error instanceof Error) || error.message !== 'ATTACHMENT_DELIVERING') throw error;
@@ -607,31 +715,31 @@ export function useMobileLocalAttachments(
       }
     },
     insertUploadedAttachment: (current, attachment) => {
-      const order = uploadedSourcesRef.current.get(attachment.id)?.incomingShareOrder;
+      const order = uploadedSources.get(attachment.id)?.incomingShareOrder;
       if (!order) return [...current, attachment];
       let position = current.length;
       for (let i = 0; i < current.length; i++) {
-        const other = uploadedSourcesRef.current.get(current[i].id)?.incomingShareOrder;
+        const other = uploadedSources.get(current[i].id)?.incomingShareOrder;
         if (other?.batchId !== order.batchId) continue;
         position = i + 1;
         if (other.index > order.index) { position = i; break; }
       }
       return [...current.slice(0, position), attachment, ...current.slice(position)];
     },
-    getUploadedSource: (id) => uploadedSourcesRef.current.get(id),
-    getUploadedAttachmentId: (localId) => [...uploadedSourcesRef.current].find(([, source]) => source.localId === localId)?.[0],
+    getUploadedSource: (id) => uploadedSources.get(id),
+    getUploadedAttachmentId: (localId) => [...uploadedSources].find(([, source]) => source.localId === localId)?.[0],
     releaseUploadedSources: (ids) => {
       for (const id of ids) {
-        const deferred = deferredCleanupEntriesRef.current.get(id);
+        const deferred = deferredCleanupEntries.get(id);
         if (deferred) {
-          deferredCleanupEntriesRef.current.delete(id);
+          deferredCleanupEntries.delete(id);
           const releasable = deferred.uris.filter((uri) => !controller.isRetainingUri(uri));
           if (releasable.length > 0) void deferred.cleanup(releasable).catch(() => undefined);
         }
-        const source = uploadedSourcesRef.current.get(id);
+        const source = uploadedSources.get(id);
         if (!source) continue;
-        uploadedSourcesRef.current.delete(id);
-        stagingUrisRef.current.delete(source.uri);
+        uploadedSources.delete(id);
+        stagingUris.delete(source.uri);
         void deleteLocalUris([source.uri]);
       }
     },
@@ -671,7 +779,7 @@ export function useMobileLocalAttachments(
     hasAttachmentInput: () => isAttachmentScopeActive() && (pickerBusyRef.current || getPendingSlotCount() > 0),
     watchForNewAttachments: (getAttachments) => {
       const currentKeys = () => new Set([
-        ...getAttachments().map(({ id }) => uploadedSourcesRef.current.get(id)?.localId ?? id),
+        ...getAttachments().map(({ id }) => uploadedSources.get(id)?.localId ?? id),
         ...controller.claimableTasks().map(({ localId }) => localId),
       ]);
       const initialKeys = currentKeys();

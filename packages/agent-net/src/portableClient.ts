@@ -1030,42 +1030,55 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   private supportsRelayProbe = false;
   private controllerProbe?: ControllerProbe;
   private earlyProbeTimer?: ReturnType<typeof setTimeout>;
-  private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeProbe: { timer: ReturnType<typeof setTimeout>; expire(): void; deadline: number } | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private lastProbeAt = -Infinity;
   private lastInboundAt = -Infinity;
   private relayConnectMs: number | null = null;
 
   relayProbeAgeMs(): number | null {
-    return this.probeTimer === null ? null : performance.now() - this.lastProbeAt;
+    return this.activeProbe === null ? null : performance.now() - this.lastProbeAt;
   }
   probeRelay(controller?: ControllerProbe): void {
     const now = performance.now();
-    if (!this.supportsRelayProbe || this.closed || this.probeTimer || now - this.lastProbeAt < RELAY_PROBE_TIMEOUT_MS) return;
+    if (!this.supportsRelayProbe || this.closed) return;
+    if (this.activeProbe) {
+      if (controller && !this.controllerProbe && this.lastInboundAt <= this.lastProbeAt) {
+        this.watchControllerProbe(controller, now);
+      }
+      return;
+    }
+    if (now - this.lastProbeAt < RELAY_PROBE_TIMEOUT_MS) return;
     const timeoutMs = relayProbeTimeoutMs(RELAY_PROBE_TIMEOUT_MS, this.relayRttMs, this.relayConnectMs);
     this.lastProbeAt = now;
-    this.controllerProbe = controller;
     const expire = () => {
+      if (this.activeProbe?.expire !== expire) return;
       if (performance.now() - now > 2 * timeoutMs) { this.clearProbe(); return; }
+      const watching = this.controllerProbe;
       this.controllerProbe = undefined;
       this.clearProbe();
-      controller?.onResult('timeout');
+      watching?.onResult('timeout');
       this.close();
       this.emitClose(1006);
     };
-    this.probeTimer = setTimeout(expire, timeoutMs);
-    (this.probeTimer as { unref?: () => void }).unref?.();
-    if (controller) {
-      const earlyMs = relayProbeTimeoutMs(Math.max(3000, 4 * (controller.rttMs ?? 0)), this.relayRttMs, this.relayConnectMs);
-      if (earlyMs < timeoutMs) {
-        this.earlyProbeTimer = setTimeout(() => {
-          if (performance.now() - now <= 2 * earlyMs && controller.allowRecovery()) expire();
-        }, earlyMs);
-        (this.earlyProbeTimer as { unref?: () => void }).unref?.();
-      }
-    }
+    const timer = setTimeout(expire, timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.activeProbe = { timer, expire, deadline: now + timeoutMs };
     try { this.ws.send('{"type":"relay-probe"}'); } catch { this.close(); this.emitClose(1006); return; }
-    controller?.onResult('started');
+    if (controller) this.watchControllerProbe(controller, now);
+  }
+  private watchControllerProbe(controller: ControllerProbe, now: number): void {
+    const probe = this.activeProbe;
+    if (!probe) return;
+    this.controllerProbe = controller;
+    const earlyMs = relayProbeTimeoutMs(Math.max(3000, 4 * (controller.rttMs ?? 0)), this.relayRttMs, this.relayConnectMs);
+    if (now + earlyMs < probe.deadline) {
+      this.earlyProbeTimer = setTimeout(() => {
+        if (this.activeProbe === probe && performance.now() - now <= 2 * earlyMs && controller.allowRecovery()) probe.expire();
+      }, earlyMs);
+      (this.earlyProbeTimer as { unref?: () => void }).unref?.();
+    }
+    controller.onResult('started');
   }
   private clearProbe(answered = false): void {
     clearTimeout(this.earlyProbeTimer);
@@ -1074,14 +1087,14 @@ class PortableUplink extends SocketEvents implements SocketUplink {
     this.controllerProbe = undefined;
     if (controller && !answered) this.lastProbeAt = -Infinity;
     controller?.onResult(answered ? 'answered' : 'kept');
-    if (this.probeTimer !== null) clearTimeout(this.probeTimer);
-    this.probeTimer = null;
+    if (this.activeProbe !== null) clearTimeout(this.activeProbe.timer);
+    this.activeProbe = null;
   }
   private startKeepalive(): void {
     if (this.keepaliveTimer !== null || this.closed || !this.supportsRelayProbe) return;
     this.keepaliveTimer = setInterval(() => {
       if (this.closed) { this.clearKeepalive(); return; }
-      if (this.probeTimer !== null) return;
+      if (this.activeProbe !== null) return;
       if (performance.now() - this.lastInboundAt < RELAY_KEEPALIVE_INTERVAL_MS) return;
       this.probeRelay();
     }, RELAY_KEEPALIVE_INTERVAL_MS);
@@ -1167,7 +1180,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
             if (message.type === 'relay-pong' && receivedHello && uplink.supportsRelayProbe) {
               const now = performance.now();
               uplink.lastInboundAt = now;
-              if (uplink.probeTimer !== null) {
+              if (uplink.activeProbe !== null) {
                 uplink.relayRttMs = Math.max(0, Math.round(now - uplink.lastProbeAt));
               }
               uplink.clearProbe(true);

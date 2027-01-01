@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from "react";
+import { useCallback, useState, type ComponentProps } from "react";
 import { ComposerAttachmentPreview } from "./ComposerAttachmentPreview";
 import { buildMediaPayload } from "./messagePayload";
 import type { MobileMessageGalleryImage } from "./messageGallery";
@@ -26,6 +26,7 @@ export function useComposerPendingImagePreview({
     { ...imagePage(item.localId, item.name, item.previewUri), pendingUpload: true },
   ]);
   const open = (id: string) => setSelection({ id, pending: pending.map(item => item.localId) });
+  const close = useCallback(() => setSelection(null), []);
   const images: (MobileMessageGalleryImage & { attachmentId: string })[] = [];
   if (selection) {
     const delivered = new Map(selection.pending.map(id => [getUploadedAttachmentId(id), id]));
@@ -37,6 +38,7 @@ export function useComposerPendingImagePreview({
   const initial = images.find(item => item.key === selection?.id) ?? temporary.find(item => item.key === selection?.id);
   return {
     open,
+    close,
     temporary,
     active: !!initial,
     host: initial ? (
@@ -46,7 +48,7 @@ export function useComposerPendingImagePreview({
         images={images}
         temporary={temporary}
         selectedId={initial.key}
-        onClose={() => setSelection(null)}
+        onClose={close}
       />
     ) : null,
   };

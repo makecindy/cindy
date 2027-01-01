@@ -40,6 +40,8 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
 
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { makerChatStore } from '@/lib/makerChatStore';
+import * as sessionService from '@/lib/sessionService';
+import { clearSessionStarting, getStartingSessionIds, markSessionStarting } from '@/lib/sessionStartingStore';
 import { confirmRemoteUsers, projectRemoteUsers } from '@/lib/remoteUserHandoff';
 
 const DEVICE = 'lucca-host';
@@ -104,7 +106,8 @@ function setupRemoteHarness(options?: {
   const localCreated = emitter<{ sessionId: string; message: Message }>();
   const presence = emitter<{ deviceId: string; online: boolean }>();
   const status = emitter<{ status: string; directDataDeviceIds?: string[] }>();
-  const localStop = vi.fn(async () => makeProjection());
+  const localStop = vi.fn(async (_sid: string, _opts?: unknown) => makeProjection());
+  const localResume = vi.fn(async () => makeProjection());
   const localEnqueue = vi.fn(async (_sid: string, queued: AgentInputQueuedMessage) =>
     makeProjection({ pendingQueue: [], queueSnapshot: { host: 'local', sequence: ++sequence, dispatchClientId: queued.clientId } }),
   );
@@ -181,6 +184,7 @@ function setupRemoteHarness(options?: {
         getProjection: vi.fn(async () => makeProjection()),
         enqueue: localEnqueue,
         stop: localStop,
+        resume: localResume,
       },
       onEvent: noop,
       onStatusChanged: noop,
@@ -250,6 +254,259 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   dataOwnerTesting.reset();
+});
+
+describe('Stop pressed before the message is acknowledged', () => {
+  const stopChoice = { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' } as const;
+
+  it('stops a remote message again once the computer acknowledges it, and leaves a message sent afterwards alone', async () => {
+    const enqueueGate = Promise.withResolvers<void>();
+    const h = setupRemoteHarness({ enqueueGate: enqueueGate.promise });
+    const stops = () => h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:stop').map(([, , args]) => args?.[1]);
+
+    await makerChatStore.sendMessage(h.sessionId, 'stop me', 'acp-model', 'medium', 'default', '/work');
+    await h.advance(0);
+    makerChatStore.stopSession(h.sessionId, stopChoice);
+    await h.advance(0);
+    expect(stops()).toHaveLength(1);
+
+    await makerChatStore.sendMessage(h.sessionId, 'keep me', 'acp-model', 'medium', 'default', '/work');
+    enqueueGate.resolve();
+    await h.advance(1_000);
+
+    expect(h.enqueuedItems.map((item) => item.text)).toEqual(['stop me', 'keep me']);
+    expect(stops()).toEqual([expect.objectContaining(stopChoice), expect.objectContaining(stopChoice)]);
+  });
+
+  it('stops a remote message that is accepted while a Resume is in flight when that Resume then fails', async () => {
+    const enqueueGate = Promise.withResolvers<void>();
+    const resumeGate = Promise.withResolvers<void>();
+    const h = setupRemoteHarness({ enqueueGate: enqueueGate.promise });
+    const base = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (deviceId, channel, args) => {
+      if (channel === 'maker:input:resume') {
+        await resumeGate.promise;
+        throw new Error('offline');
+      }
+      return base(deviceId, channel, args);
+    });
+    const stops = () => h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:stop').length;
+
+    await makerChatStore.sendMessage(h.sessionId, 'stop me', 'acp-model', 'medium', 'default', '/work');
+    await h.advance(0);
+    makerChatStore.stopSession(h.sessionId, stopChoice);
+    makerChatStore.resumeQueue(h.sessionId);
+    await h.advance(0);
+    enqueueGate.resolve();
+    await h.advance(1_000);
+    resumeGate.resolve();
+    await h.advance(1_000);
+
+    expect(stops()).toBe(2);
+  });
+
+  it.each([
+    ['stops a local message again once it is accepted', false, 2],
+    ['drops the pending stop when the queue is resumed first', true, 1],
+  ] as const)('%s', async (_label, resumeFirst, expectedStops) => {
+    const h = setupRemoteHarness();
+    const localSessionId = `local-stop-before-ack-${++serial}`;
+    const gate = Promise.withResolvers<void>();
+    const enqueue = h.localEnqueue.getMockImplementation()!;
+    h.localEnqueue.mockImplementationOnce(async (...args) => { await gate.promise; return enqueue(...args); });
+
+    const sending = makerChatStore.sendMessage(localSessionId, 'stop me', 'acp-model', 'medium', 'default', '/work');
+    await h.advance(0);
+    makerChatStore.stopSession(localSessionId, stopChoice);
+    if (resumeFirst) makerChatStore.resumeQueue(localSessionId);
+    await h.advance(0);
+    expect(h.localStop).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    await sending;
+    await h.advance(0);
+
+    expect(h.localStop).toHaveBeenCalledTimes(expectedStops);
+    expect(h.localStop).toHaveBeenLastCalledWith(localSessionId, expect.objectContaining(stopChoice));
+    makerChatStore.purgeSession(localSessionId);
+  });
+
+  it('keeps the pending stop when the Resume that would have dropped it fails', async () => {
+    const h = setupRemoteHarness();
+    const localSessionId = `local-stop-resume-refused-${++serial}`;
+    const gate = Promise.withResolvers<void>();
+    const enqueue = h.localEnqueue.getMockImplementation()!;
+    h.localEnqueue.mockImplementationOnce(async (...args) => { await gate.promise; return enqueue(...args); });
+    const input = (globalThis as unknown as { electronAPI: { maker: { input: Record<string, unknown> } } }).electronAPI.maker.input;
+    input.resume = vi.fn(async () => { throw new Error('offline'); });
+
+    const sending = makerChatStore.sendMessage(localSessionId, 'stop me', 'acp-model', 'medium', 'default', '/work');
+    await h.advance(0);
+    makerChatStore.stopSession(localSessionId, stopChoice);
+    makerChatStore.resumeQueue(localSessionId);
+    await h.advance(0);
+    gate.resolve();
+    await sending;
+    await h.advance(0);
+
+    expect(h.localStop).toHaveBeenCalledTimes(2);
+    makerChatStore.purgeSession(localSessionId);
+  });
+
+  it('still stops a message that is accepted while a Resume is in flight and then fails', async () => {
+    const h = setupRemoteHarness();
+    const localSessionId = `local-stop-accepted-during-resume-${++serial}`;
+    const sendGate = Promise.withResolvers<void>();
+    const resumeGate = Promise.withResolvers<void>();
+    const enqueue = h.localEnqueue.getMockImplementation()!;
+    h.localEnqueue.mockImplementationOnce(async (...args) => { await sendGate.promise; return enqueue(...args); });
+    const input = (globalThis as unknown as { electronAPI: { maker: { input: Record<string, unknown> } } }).electronAPI.maker.input;
+    input.resume = vi.fn(async () => { await resumeGate.promise; throw new Error('offline'); });
+
+    const sending = makerChatStore.sendMessage(localSessionId, 'stop me', 'acp-model', 'medium', 'default', '/work');
+    await h.advance(0);
+    makerChatStore.stopSession(localSessionId, stopChoice);
+    makerChatStore.resumeQueue(localSessionId);
+    await h.advance(0);
+    sendGate.resolve();
+    await sending;
+    await h.advance(0);
+    expect(h.localStop).toHaveBeenCalledTimes(2);
+
+    resumeGate.resolve();
+    await h.advance(0);
+    makerChatStore.purgeSession(localSessionId);
+  });
+
+  describe('Continue and Retry', () => {
+    const continuing = () => vi.mocked(sessionService.get).mockResolvedValue({
+      agentKind: 'acp', remoteHostId: null, sdkSessionId: null, workingDir: '/work',
+      model: 'acp-model', effort: 'medium', permissionMode: 'default',
+    } as never);
+
+    it('stops a continuation again once the computer accepts it when Stop was pressed while it was being sent', async () => {
+      const h = setupRemoteHarness();
+      const localSessionId = `continue-stop-before-ack-${++serial}`;
+      continuing();
+      const gate = Promise.withResolvers<void>();
+      const enqueue = h.localEnqueue.getMockImplementation()!;
+      h.localEnqueue.mockImplementationOnce(async (...args) => { await gate.promise; return enqueue(...args); });
+
+      const sending = makerChatStore.sendUiTrigger(localSessionId, 'continue please');
+      await h.advance(0);
+      expect(h.localEnqueue).toHaveBeenCalledTimes(1);
+      makerChatStore.stopSession(localSessionId, stopChoice);
+      await h.advance(0);
+      expect(h.localStop).toHaveBeenCalledTimes(1);
+      gate.resolve();
+      await sending;
+      await h.advance(0);
+
+      expect(h.localStop).toHaveBeenCalledTimes(2);
+      makerChatStore.purgeSession(localSessionId);
+    });
+
+    it.each([
+      ['a retry', 'retry'],
+      ['a queue resume', 'resume'],
+    ] as const)('stops %s again once the computer accepts it when Stop was pressed while it was in flight', async (_label, action) => {
+      const h = setupRemoteHarness();
+      const localSessionId = `${action}-stop-in-flight-${++serial}`;
+      const idle = await h.localStop.getMockImplementation()!(localSessionId);
+      const gate = Promise.withResolvers<void>();
+      const accepted = async () => { await gate.promise; return idle; };
+      const input = (globalThis as unknown as { electronAPI: { maker: { input: Record<string, unknown> } } }).electronAPI.maker.input;
+      if (action === 'retry') input.retryLastError = vi.fn(accepted);
+      else input.resume = vi.fn(accepted);
+
+      const running = action === 'retry'
+        ? makerChatStore.retryLastError(localSessionId)
+        : Promise.resolve(makerChatStore.resumeQueue(localSessionId));
+      await h.advance(0);
+      makerChatStore.stopSession(localSessionId, stopChoice);
+      await h.advance(0);
+      expect(h.localStop).toHaveBeenCalledTimes(1);
+      gate.resolve();
+      await running;
+      await h.advance(0);
+
+      expect(h.localStop).toHaveBeenCalledTimes(2);
+      makerChatStore.purgeSession(localSessionId);
+    });
+
+    it('does not show a stopped retry as starting again', async () => {
+      const h = setupRemoteHarness();
+      const localSessionId = `retry-stopped-not-starting-${++serial}`;
+      const idle = await h.localStop.getMockImplementation()!(localSessionId);
+      const gate = Promise.withResolvers<void>();
+      const input = (globalThis as unknown as { electronAPI: { maker: { input: Record<string, unknown> } } }).electronAPI.maker.input;
+      input.retryLastError = vi.fn(async () => {
+        await gate.promise;
+        return { ...idle, pendingQueue: [{ clientId: 'retried', text: 'again', createOpts: {} }], queuePaused: false };
+      });
+
+      const retrying = makerChatStore.retryLastError(localSessionId);
+      await h.advance(0);
+      makerChatStore.stopSession(localSessionId, stopChoice);
+      await h.advance(0);
+      gate.resolve();
+      await retrying;
+      await h.advance(0);
+
+      expect(h.localStop).toHaveBeenCalledTimes(2);
+      expect(getStartingSessionIds().has(localSessionId)).toBe(false);
+      makerChatStore.purgeSession(localSessionId);
+    });
+
+    it('leaves the error alone when Stop cancelled the continuation before it was sent', async () => {
+      const h = setupRemoteHarness();
+      const localSessionId = `continue-cancelled-${++serial}`;
+      continuing();
+      const recovery = makerChatStore.beginRecoveryWindow(localSessionId);
+      makerChatStore.stopSession(localSessionId, stopChoice);
+
+      await makerChatStore.continueAfterSilentStop(localSessionId);
+      await h.advance(0);
+
+      expect(h.localEnqueue).not.toHaveBeenCalled();
+      recovery.end();
+      makerChatStore.purgeSession(localSessionId);
+    });
+
+    it('brings the starting state back when stopping a local message that is still starting cannot be delivered', async () => {
+      const h = setupRemoteHarness();
+      const localSessionId = `local-stop-rejected-${++serial}`;
+      markSessionStarting(localSessionId, 'starting-message');
+      h.localStop.mockRejectedValueOnce(new Error('local stop failed'));
+
+      makerChatStore.stopSession(localSessionId, stopChoice);
+      expect(getStartingSessionIds().has(localSessionId)).toBe(false);
+      await h.advance(0);
+
+      expect(getStartingSessionIds().has(localSessionId)).toBe(true);
+      clearSessionStarting(localSessionId);
+      makerChatStore.purgeSession(localSessionId);
+    });
+
+    it('does not send a continuation or retry after Stop was pressed while the recovery was still being prepared', async () => {
+      const h = setupRemoteHarness();
+      const localSessionId = `continue-stop-while-preparing-${++serial}`;
+      continuing();
+      const recovery = makerChatStore.beginRecoveryWindow(localSessionId);
+
+      makerChatStore.stopSession(localSessionId, stopChoice);
+      await makerChatStore.sendUiTrigger(localSessionId, 'continue please');
+      await makerChatStore.retryLastError(localSessionId);
+      await h.advance(0);
+      expect(h.localEnqueue).not.toHaveBeenCalled();
+
+      expect(recovery.stopped()).toBe(true);
+      recovery.end();
+      await makerChatStore.sendUiTrigger(localSessionId, 'continue again');
+      await h.advance(0);
+      expect(h.localEnqueue).toHaveBeenCalledTimes(1);
+      makerChatStore.purgeSession(localSessionId);
+    });
+  });
 });
 
 describe('remote pre-persist Stop optimistic retirement', () => {
