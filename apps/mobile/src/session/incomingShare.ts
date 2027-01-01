@@ -24,6 +24,7 @@ export interface IncomingShareBatch {
   payloads: readonly ResolvedSharePayload[];
   acknowledge: () => void;
   discard?: () => void;
+  persistFileRemoval?: (uri: string) => Promise<void> | undefined;
   hasNativeId?: boolean;
   expiresAt?: number;
   owner: MobileAuthOwnerGeneration;
@@ -33,6 +34,7 @@ export interface IncomingShareBatch {
 
 export interface StageIncomingShareBatchOptions {
   discard?: () => void;
+  persistFileRemoval?: (uri: string) => Promise<void> | undefined;
   hasNativeId?: boolean;
   expiresAt?: number;
 }
@@ -57,6 +59,7 @@ const pendingNativeReads = new Set<Set<string>>();
 const dismissedNativeIds = new Map<string, number>();
 const dismissedLegacyIds = new Map<string, number>();
 const legacyFirstSeenAt = new Map<string, number>();
+let pendingPartialRemovals = new WeakSet<object>();
 let ledgerHydrated = false;
 let ledgerHydrating: Promise<void> | null = null;
 let ledgerPersistChain: Promise<void> = Promise.resolve();
@@ -226,6 +229,7 @@ type IncomingShareNative = {
   getSharedPayloadCreatedAt?(payloads: SharePayload[]): number | undefined;
   clearSharedPayloads(expected: SharePayload[]): void;
   discardSharedPayloads?(expected: SharePayload[]): void;
+  persistSharedPayloadFileRemoval?(expected: SharePayload[], uri: string): Promise<void> | undefined;
   rejectUnreadableSharedPayloads?(): void;
 };
 
@@ -369,6 +373,7 @@ export function stageIncomingShareBatch(
     payloads: [...payloads],
     acknowledge,
     ...(options.discard ? { discard: options.discard } : {}),
+    ...(options.persistFileRemoval ? { persistFileRemoval: options.persistFileRemoval } : {}),
     ...(options.hasNativeId ? { hasNativeId: true } : {}),
     ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
     owner: getMobileAuthOwner(),
@@ -383,7 +388,7 @@ export function selectIncomingShareDestination(id: string, destination: string, 
   const index = pendingBatches.findIndex((batch) => batch.id === id);
   if (index < 0) return false;
   const batch = pendingBatches[index]!;
-  if (batch.destination || !isMobileAuthOwnerCurrent(batch.owner)) return false;
+  if (batch.destination || !isMobileAuthOwnerCurrent(batch.owner) || pendingPartialRemovals.has(batch.stageToken ?? batch)) return false;
   pendingBatches[index] = { ...batch, destination, newSessionDevice };
   refreshCurrentBatch();
   emit();
@@ -460,27 +465,48 @@ export function incomingShareGroupDestination(deviceId: string, groupId: string)
   return JSON.stringify([deviceId, 'bot-group', groupId]);
 }
 
-export function removeIncomingSharePayload(id: string, payloadIndex: number): boolean {
+export function removeIncomingSharePayload(id: string, payloadIndex: number): boolean | Promise<boolean> {
   if (getMobileAuthOwner().switching) return false;
-  const index = pendingBatches.findIndex((batch) => batch.id === id);
-  if (index < 0) return false;
-  const batch = pendingBatches[index]!;
-  if (!isMobileAuthOwnerCurrent(batch.owner) || batch.destination) return false;
-  if (payloadIndex < 0 || payloadIndex >= batch.payloads.length) return false;
-  if (batch.payloads.length === 1) {
-    return discardIncomingShareBatch(id);
-  }
+  const batch = pendingBatches.find((item) => item.id === id);
+  if (!batch || !isMobileAuthOwnerCurrent(batch.owner) || batch.destination) return false;
+  const token = batch.stageToken ?? batch;
+  const removals = pendingPartialRemovals;
+  if (removals.has(token) || payloadIndex < 0 || payloadIndex >= batch.payloads.length) return false;
+  if (batch.payloads.length === 1) return discardIncomingShareBatch(id);
+
   const removed = batch.payloads[payloadIndex]!;
-  pendingBatches[index] = {
-    ...batch,
-    payloads: batch.payloads.filter((_, currentIndex) => currentIndex !== payloadIndex),
+  const uri = isFilePayload(removed) ? removed.contentUri ?? removed.value : undefined;
+  const update = () => {
+    const index = pendingBatches.findIndex((item) => (item.stageToken ?? item) === token && item.payloads === batch.payloads);
+    const live = pendingBatches[index];
+    if (!live || live.destination || !isMobileAuthOwnerCurrent(live.owner)) return false;
+    pendingBatches[index] = {
+      ...live,
+      payloads: live.payloads.filter((_, currentIndex) => currentIndex !== payloadIndex),
+    };
+    refreshCurrentBatch();
+    emit();
+    return true;
   };
-  refreshCurrentBatch();
-  emit();
-  if (isFilePayload(removed)) {
-    void deleteIncomingSharedFiles([removed.contentUri ?? removed.value]).catch(() => undefined);
+  const persist = uri ? batch.persistFileRemoval?.(uri) : undefined;
+  if (!persist) {
+    if (!update()) return false;
+    if (uri) void deleteIncomingSharedFiles([uri]).catch(() => undefined);
+    return true;
   }
-  return true;
+
+  const updateWhenOwnerResolves = () => {
+    if (!getMobileAuthOwner().switching) return update();
+    return new Promise<void>((resolve) => {
+      const unsubscribe = subscribeMobileAuthOwner(() => {
+        if (getMobileAuthOwner().switching) return;
+        unsubscribe();
+        resolve();
+      });
+    }).then(update);
+  };
+  removals.add(token);
+  return persist.then(updateWhenOwnerResolves, () => false).finally(() => removals.delete(token));
 }
 
 function finalizeConsumedBatch(consumed: IncomingShareBatch): void {
@@ -497,7 +523,8 @@ export function consumeIncomingShareBatch(id: string): boolean {
   const index = pendingBatches.findIndex((batch) => batch.id === id);
   if (index < 0) return false;
   const consumed = pendingBatches[index]!;
-  if (!consumed.owner.accountKey || !isMobileAuthOwnerCurrent(consumed.owner)) return false;
+  if (!consumed.owner.accountKey || !isMobileAuthOwnerCurrent(consumed.owner)
+    || pendingPartialRemovals.has(consumed.stageToken ?? consumed)) return false;
   try {
     consumed.acknowledge();
   } catch (error) {
@@ -723,6 +750,9 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
     native.clearSharedPayloads(raw);
   }, id, {
     discard: () => discardNativeShare(native, raw, id),
+    ...(native.persistSharedPayloadFileRemoval
+      ? { persistFileRemoval: (uri) => native.persistSharedPayloadFileRemoval?.(raw, uri) }
+      : {}),
     hasNativeId: !!nativeId,
     expiresAt,
   });
@@ -824,6 +854,7 @@ export function __resetIncomingShareForTest(): void {
   listeners.clear();
   rejectedNativeSnapshots = new WeakMap();
   pendingNativeReads.clear();
+  pendingPartialRemovals = new WeakSet();
   dismissedNativeIds.clear();
   dismissedLegacyIds.clear();
   legacyFirstSeenAt.clear();
