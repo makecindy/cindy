@@ -133,18 +133,18 @@ function setup(t: TestContext) {
   return { lifecycle, state, rows, port, scope, models, visibility, usage, data, calls, group, deferred, dir };
 }
 
-test('owner access assembly is loaded only by the owner activation, without an IPC entry, writer, implicit registration or poll', async t => {
+test('owner access assembly is loaded only by the cutover and the owner activation, without a writer, implicit registration or poll', async t => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-owner-access|createHostProviderShareOwnerAccess|createProviderShareOwnerAccessCore/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(readers.sort(), ['agent/wave4/providerShareOwnerAccessCore.ts', 'assembly/provider-share-owner-access.ts', 'assembly/provider-share-owner-activation.ts']
+  assert.deepEqual(readers.sort(), ['agent/wave4/providerShareOwnerAccessCore.ts', 'assembly/provider-share-cutover.ts', 'assembly/provider-share-owner-access.ts', 'assembly/provider-share-owner-activation.ts']
     .map(file => path.normalize(file)));
   for (const file of readers) {
     assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'), /setProviderShareAccess|installProviderShareUsageStore/);
   }
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
   const f = setup(t);
   assert.equal(f.port.hasShares(), false);
   assert.equal(f.port.guestAccess(peer), null);

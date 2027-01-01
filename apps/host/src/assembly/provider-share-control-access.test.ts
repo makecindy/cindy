@@ -6,7 +6,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, REMOTE_AGENT_CHANNEL, providerShareGuestPeer, providerShareHostPeer } from '@cindy/device-link';
 import { groupFastPolicyStore } from '../../../desktop/src/main/provider-group/fastPolicyStore.js';
 import { hostSessionIdFor } from '../../../desktop/src/main/remote-agent/host/sessionIdentity.js';
-import { groupHost, MINI } from '../test-support/provider-share-cutover-group.js';
+import { groupHost, manualSweeps, MINI, sharingHost } from '../test-support/provider-share-cutover-group.js';
 import { cutoverHost, type CutoverHostOptions } from '../test-support/provider-share-cutover-host.js';
 import { GUEST_DEVICE, MODEL_ALLOWED } from '../test-support/provider-share-device-link-owner.js';
 import { until } from '../test-support/provider-share-relay.js';
@@ -14,54 +14,6 @@ import { DEVICE, MEMBER, PROVIDER } from '../test-support/provider-share-world.j
 
 const CHECK = '/api/device-link/provider-shares/delegations/check';
 const FRIEND_DESK = 'owner-desk', FRIEND_SHARE = 'share-of-owner-desk';
-
-function manualSweeps(t: TestContext) {
-  const open = globalThis.setInterval, sweeps = new Set<() => void>();
-  t.mock.method(globalThis, 'setInterval', ((run: () => void, ms?: number, ...rest: unknown[]) => {
-    if (ms !== 5_000 && ms !== 60_000) return open(run, ms, ...rest as []);
-    sweeps.add(run);
-    return open(() => {}, ms);
-  }) as typeof open);
-  return () => { for (const run of [...sweeps]) run(); };
-}
-
-async function sharingHost(t: TestContext, options: CutoverHostOptions = {}) {
-  const sweep = manualSweeps(t);
-  const h = await cutoverHost(t, options);
-  await h.begin();
-  h.desktopCommits();
-  async function startedBy(ask: () => Promise<unknown>) {
-    const before = h.maker.runs.length;
-    await ask();
-    await until(() => h.maker.runs.length > before, 'the task to start');
-    return h.maker.runs[before]!;
-  }
-  const open = (sessionId: string) => ({ op: 'open', runId: randomUUID(), agentKind: 'claude-code', payload: { json: {
-    sessionId, virtualWorkspace: true, workspace: { workingDir: h.f.profile, platform: process.platform, shell: 'zsh' },
-    options: { providerId: PROVIDER, model: MODEL_ALLOWED },
-  } } });
-  async function computer(device: string, share?: { shareId: string; memberId: string }) {
-    const client = h.relay.spawnClient(device, share);
-    await until(() => client.getStatus() === 'online', `${device} to connect`);
-    const target = share ? providerShareHostPeer(share.shareId, DEVICE) : DEVICE;
-    await client.openLink(target, {
-      controllerName: device, protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: share ? [PROVIDER_SHARE_RELAY_CAPABILITY] : [],
-    }, 3_000);
-    return async (request: object) => {
-      const reply = await client.invoke(target, { channel: REMOTE_AGENT_CHANNEL, args: [request] }, 3_000);
-      assert.equal(reply.ok, true, JSON.stringify(reply));
-    };
-  }
-  const guestTask = async (sessionId: string) => {
-    const guest = await h.guest(GUEST_DEVICE);
-    return startedBy(() => guest.talk(sessionId));
-  };
-  const ownTask = async (device: string) => {
-    const ask = await computer(device);
-    return startedBy(() => ask(open(`task-of-${device}`)));
-  };
-  return { ...h, sweep, computer, startedBy, open, guestTask, ownTask };
-}
 
 test('turning remote control off ends every task run from elsewhere at once', async t => {
   const h = await sharingHost(t);

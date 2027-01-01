@@ -51,6 +51,7 @@ export type DeviceLinkShareRemoteAgentHostDeps = Pick<
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
   | 'fastPolicy'
+  | 'recordOwnerUsage'
   | 'settleContextWindowBudget'
   | 'getTextGenerator'
   | 'textAdmission'
@@ -218,7 +219,7 @@ export function createProviderShareDeviceLinkInboundCore(
   }
 
   const textAdmission = () => liveHost()?.builtin?.textAdmission ?? notBound();
-  const builtinProxy: Required<HostBuiltinRemoteHosting> = {
+  const builtinProxy: Required<Omit<HostBuiltinRemoteHosting, 'recordOwnerUsage'>> = {
     isAgentAvailable: kind => liveHost()?.builtin?.isAgentAvailable(kind) ?? false,
     startHosted: async input => {
       const token = liveToken();
@@ -536,6 +537,7 @@ export function createProviderShareDeviceLinkInboundCore(
             return result;
           },
         } : {}),
+        ...(host.builtin?.recordOwnerUsage ? { recordOwnerUsage: host.builtin.recordOwnerUsage } : {}),
         ...(hasSettleBudget && baseHostDeps.settleContextWindowBudget ? {
           settleContextWindowBudget: (...args) => {
             if (!isTokenActive()) notBound();

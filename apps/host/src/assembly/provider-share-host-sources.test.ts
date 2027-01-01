@@ -572,11 +572,11 @@ test('stopping while the registration waits for another process never writes it,
   assert.deepEqual([a.calls.map(call => call.action), a.registered()], [['policy'], {}]);
 });
 
-test('nothing loads the share sources yet', () => {
+test('only the cutover loads the share sources', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = (pattern: RegExp) => fs.readdirSync(root, { recursive: true }).map(String)
     .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') && pattern.test(fs.readFileSync(path.join(root, file), 'utf8'))).sort();
   const own = path.join('assembly', 'provider-share-host-sources.ts');
-  assert.deepEqual(users(/provider-share-host-sources|createHostShare(?:Admission|VaultSources|CrossRegion|Availability)\b/), [own]);
+  assert.deepEqual(users(/provider-share-host-sources|createHostShare(?:Admission|VaultSources|CrossRegion|Availability)\b/), [path.join('assembly', 'provider-share-cutover.ts'), own]);
   assert.deepEqual(users(/providerShareHostNetworkCore|createShareHostNetwork\b/), [path.join('agent', 'wave4', 'providerShareHostNetworkCore.ts'), own]);
 });

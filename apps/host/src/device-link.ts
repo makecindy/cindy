@@ -567,6 +567,7 @@ export interface HostDeviceLinkPorts {
       | 'readHostedSessionProvider'
       | 'purgeHostedTranscripts'
       | 'fastPolicy'
+      | 'recordOwnerUsage'
       | 'settleContextWindowBudget'
       | 'getTextGenerator'
       | 'textAdmission'

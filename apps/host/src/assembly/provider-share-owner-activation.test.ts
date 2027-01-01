@@ -617,7 +617,7 @@ async function createOwnerActivationHarness(t: TestContext) {
   };
 }
 
-test('nothing loads the owner activation yet; it type-checks directly against D3 owner.compose, and shares single session and B6 usage writer', async t => {
+test('owner activation is loaded only by the cutover, type-checks directly against D3 owner.compose, and shares single session and B6 usage writer', async t => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
@@ -627,10 +627,11 @@ test('nothing loads the owner activation yet; it type-checks directly against D3
     readers.sort(),
     [
       'agent/wave4/providerShareOwnerActivationCore.ts',
+      'assembly/provider-share-cutover.ts',
       'assembly/provider-share-owner-activation.ts',
     ].map(f => path.normalize(f)),
   );
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
   for (const key of Object.keys(HOST_SHARE_DELEGATION_PORT_CLASSES) as Array<keyof typeof HOST_SHARE_DELEGATION_PORT_CLASSES>) {
     assert.equal(HOST_DISPATCH_PORTS_WHILE_HELD[key], 'unbound');
     assert.equal(HOST_SHARE_DELEGATION_PORT_CLASSES[key], 'read');

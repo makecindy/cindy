@@ -669,13 +669,13 @@ export function createProviderShareOwnerInboundCore(
       );
       return !isHeld() && isPinnedCurrent(pinned) ? resolvedId : null;
     },
-    isAllowed(providerId, controller, model, sessionId) {
+    isAllowed(providerId, controller, model, sessionId, purpose) {
       if (!isProviderSharePeer(controller)) {
-        return normal.builtin?.providerAccess.isAllowed(providerId, controller, model, sessionId) ?? false;
+        return normal.builtin?.providerAccess.isAllowed(providerId, controller, model, sessionId, purpose) ?? false;
       }
       if (isHeld()) return false;
       const pinned = resolveActiveSession();
-      return !!pinned && pinned.session.guest.providerAccess.isAllowed(providerId, controller, model, sessionId);
+      return !!pinned && pinned.session.guest.providerAccess.isAllowed(providerId, controller, model, sessionId, purpose);
     },
     async models(kind, providerId, controller, sessionId) {
       if (!isProviderSharePeer(controller)) {

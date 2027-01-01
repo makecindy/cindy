@@ -93,13 +93,13 @@ function fixture() {
   return { api, inputs, state, authority, ticket, start, calls };
 }
 
-test('nothing consumes the proof assembly yet', () => {
+test('the proof assembly is consumed only by the cutover', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-executor-proof|createHostShareExecutorProof/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users.sort(), ['provider-share-executor-proof.ts'].map(file => path.join('assembly', file)));
-  assert.equal(findHostIpcEntry('provider-share:command'), undefined);
+  assert.deepEqual(users.sort(), ['provider-share-cutover.ts', 'provider-share-executor-proof.ts'].map(file => path.join('assembly', file)));
+  assert.ok(findHostIpcEntry('provider-share:command'));
 });
 
 test('the executor proof port is scoped to one live owner device and share', () => {

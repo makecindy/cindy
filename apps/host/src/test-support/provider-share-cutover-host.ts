@@ -12,6 +12,7 @@ import { DEVICE_LINK_SETTINGS_FILE } from '../../../desktop/src/main/device-link
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { createProfileHoldNotifier } from '../agent/profile-hold.js';
+import { createHostProviderPartyUsage } from '../agent/provider-party-usage.js';
 import { createHostBuiltinRemoteHosting, type HostBuiltinRemoteHostingPorts } from '../agent/remote-agent-builtin-hosting.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { readHostBoundSubscriptionReserveHold } from '../device-link-usage-plugins.js';
@@ -69,7 +70,11 @@ export async function cutoverHost(t: TestContext, options: CutoverHostOptions = 
   const writable = new Set<() => void>();
   const settingsWritten = new Set<(version: string | undefined) => void>();
   const links: Link[] = [];
+  const usage = createHostProviderPartyUsage({
+    isProfileHeld: () => f.state.held, holdGeneration: () => f.state.hold, selfDeviceId: () => DEVICE, bindingOf: () => null,
+  });
   const builtinHosting = createHostBuiltinRemoteHosting({
+    partyUsage: usage,
     getMaker: () => maker.maker as never,
     readProviders: async () => [makeProviderView(PROVIDER, [MODEL_ALLOWED])],
     isRemoteProviderInvocationAllowed: id => id === PROVIDER,
@@ -255,5 +260,5 @@ export async function cutoverHost(t: TestContext, options: CutoverHostOptions = 
     f.state.held = false;
     for (const listener of [...writable]) listener();
   };
-  return { f, relay, maker, agents, fastChanged, sharedModels, sharedModelGroup, get tasks() { return sharedModelTasks!; }, get accounts() { return accounts ?? assert.fail('the agents own the accounts'); }, cutover, groupCutover, links, attachedWhenServerIsAsked, begin, guest, hold, release, desktopCommits, link: () => link };
+  return { f, relay, maker, agents, usage, fastChanged, sharedModels, sharedModelGroup, get tasks() { return sharedModelTasks!; }, get accounts() { return accounts ?? assert.fail('the agents own the accounts'); }, cutover, groupCutover, links, attachedWhenServerIsAsked, begin, guest, hold, release, desktopCommits, link: () => link };
 }

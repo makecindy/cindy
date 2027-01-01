@@ -6,6 +6,7 @@ import { getSessionProvider } from '../../../desktop/src/main/maker-host/session
 import type { RunUsageRecord } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import { createProviderPartyUsageStore, type ProviderPartyUsageStore } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { createPartyUsageFileWriter } from './party-usage-file.js';
 
 type Usage = Parameters<ProviderPartyUsageStore['record']>;
 interface Entry { file: string; at: number; usage: Usage }
@@ -19,12 +20,13 @@ export function createHostProviderPartyUsage(options: {
   bindingOf: SessionProviderPartyUsageDeps['bindingOf'];
 }) {
   const unsaved = new Set<Entry>();
+  const files = createPartyUsageFileWriter();
   let current: { key: string; store: ProviderPartyUsageStore } | null = null;
   let clock = Date.now();
   let writing: Promise<void> | null = null;
   let failing = false;
   const usageFile = () => ownerScopedUserDataPath('provider-usage-by-party.json');
-  const keyOf = (file: string) => JSON.stringify([file, options.holdGeneration()]);
+  const keyOf = (file: string) => JSON.stringify([file, options.holdGeneration(), files.othersWrote(file)]);
 
   function add(store: ProviderPartyUsageStore, entry: Entry): void {
     clock = entry.at;
@@ -48,10 +50,13 @@ export function createHostProviderPartyUsage(options: {
     try {
       while (!options.isProfileHeld()) {
         const file = usageFile();
-        const batch = [...unsaved].filter(entry => entry.file === file);
-        if (!batch.length) break;
-        await open(file).flush();
-        for (const entry of batch) unsaved.delete(entry);
+        const pending = () => [...unsaved].filter(entry => entry.file === file);
+        if (!pending().length) break;
+        await files.write(file, async () => {
+          const batch = pending();
+          await open(file).flush();
+          for (const entry of batch) unsaved.delete(entry);
+        });
         failing = false;
       }
     } catch (error) {

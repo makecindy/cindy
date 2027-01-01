@@ -291,18 +291,18 @@ async function harness(t: TestContext, space: Space = workspace(t), options: Opt
 
 const admitted = (h: Awaited<ReturnType<typeof harness>>) => 'access' in h.runtime.admission.view.guestAccess(GUEST);
 
-test('only the guest execution and the owner activation load the guest runtime, and an unbound runtime refuses every guest entry', async t => {
+test('only the cutover and the owner activation load the guest runtime, and an unbound runtime refuses every guest entry', async t => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') && /provider-share-guest-runtime|createHostShareGuestRuntime|createShareGuestAdmission|createShareRunHostEffects|createShareDirectLeaseClock/
       .test(fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(readers.sort(), [
     'agent/wave4/providerShareDirectLeaseClockCore.ts', 'agent/wave4/providerShareDirectSourcesCore.ts', 'agent/wave4/providerShareGuestAdmissionCore.ts',
-    'agent/wave4/providerShareRunHostEffectsCore.ts', 'assembly/provider-share-cutover-execution.ts',
+    'agent/wave4/providerShareRunHostEffectsCore.ts', 'assembly/provider-share-cutover-execution.ts', 'assembly/provider-share-cutover.ts',
     'assembly/provider-share-direct-guest.ts', 'assembly/provider-share-guest-runtime.ts',
     'assembly/provider-share-owner-activation.ts',
   ].map(file => path.normalize(file)));
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 
   const h = await harness(t, undefined, { bind: false, recover: false });
   await assert.rejects(h.runtime.admission.recover(), /unavailable/);
