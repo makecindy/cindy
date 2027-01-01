@@ -247,6 +247,14 @@ describe('remote text production wiring', () => {
   });
 });
 
+describe('remote reserve production wiring', () => {
+  it('lets Desktop and Host load the model catalog before giving up on a saved reserve', () => {
+    expect(call(read(desktopIndex), 'installRemoteAgentHost(')).toMatch(/refreshModelCatalog:\(\)=>refreshAutoModelGroupRoutes\(\)[,}]/);
+    expect(call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting('))
+      .toContain('requireInheritedReserve:id=>requireInheritedAutoReservePercent(id,()=>hostModelGroups.refresh())');
+  });
+});
+
 describe('Host main.ts wiring', () => {
   it('resumes interrupted invitations only after credentials and chat connections are attached', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -332,6 +340,10 @@ describe('Host main.ts wiring', () => {
     const stopBoundary = call(stop, 'finishHostShutdown(');
     assert.ok(stopBoundary.startsWith('finishHostShutdown(ownerBoundary,server,{'));
     assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
+    const prepare = call(stopBoundary, 'prepare:asyncerrors=>{');
+    assert.ok(stop.indexOf('const remoteDesktopClosed = hostRemoteDesktop?.close(remoteDesktopCloseLimitMsForStop(owner));') < stop.indexOf('finishHostShutdown('));
+    assert.ok(prepare.includes('constsettled=awaitPromise.allSettled([startup,remoteDesktopClosed,'), 'a clean exit waits for remote desktop to finish writing');
+    assert.ok(prepare.includes("errors.push(...settled.filter(result=>result.status==='rejected').map(result=>result.reason));"));
     const dispose = call(stopBoundary, 'dispose:async()=>{');
     const reap = dispose.indexOf('reapCodexToolTreesSync();');
     const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerGroupCutover.close]){try{awaitclose();}');
@@ -401,7 +413,7 @@ describe('Host main.ts wiring', () => {
     assert.deepEqual(checks, checks.filter(at => at > 0).sort((a, b) => a - b));
     assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    if (unattended) await assertUnattendedDesktopIdle(unattended);\n    await runLoginCommand(process.argv.slice(3));"));
     assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
-    assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await new Promise<void>\(resolve => setImmediate\(resolve\)\);\n    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
+    assert.match(main, /const openSavedAccount = async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await new Promise<void>\(resolve => setImmediate\(resolve\)\);\n    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
     assert.ok(rules.includes("const SCUTIL_PATH = '/usr/sbin/scutil';\n"));
     assert.equal(rules.split('execFile(').length - 1, 1);
@@ -562,7 +574,7 @@ describe('Host engine assembly (runtime.ts) against the desktop construction sit
     const desktop = read(desktopIndex);
     const host = read(path.join(hostAgent, 'runtime.ts'));
     const asHost = (text: string) => text.replaceAll('desktopMakerLogger', 'LOGGER').replaceAll('getPluginRegistry()', 'createPluginRegistry()');
-    for (const start of ['createCommandConcurrencyGate({', 'mergeClaudeHooks(']) {
+    for (const start of ['sharedCommandGate(', 'sharedCodexCommandGate(', 'mergeClaudeHooks(']) {
       assert.equal(call(host, start), asHost(call(desktop, start)), start);
     }
   });
@@ -1963,7 +1975,9 @@ describe('Desktop provider writers', () => {
       'assembly/device-link-settings-observation-runtime.ts', 'assembly/provider-share-boundary.ts',
       'assembly/settings-observation-links.ts', 'device-link/settingsObservationLinksCore.ts',
     ],
-    onHostMainWindowConnected: ['assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts'],
+    onHostMainWindowConnected: [
+      'assembly/remote-desktop.ts', 'assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts',
+    ],
   };
 
   function hostShareBoundaryProblem(rawFiles: ReadonlyMap<string, string>): string | null {

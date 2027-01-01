@@ -77,11 +77,11 @@ function fixture(t: test.TestContext) {
   return { root, sqlite, options, service, ops: service.operations, controls };
 }
 
-test('all twenty internal operations refuse missing admission before touching their resources', async t => {
+test('all twenty-two internal operations refuse missing admission before touching their resources', async t => {
   const { root, options } = fixture(t);
   const before = fs.readdirSync(root);
   const blocked = assembleWorktreeAutomation({ ...options, admission: undefined });
-  assert.equal(Object.keys(blocked.operations).length, 20);
+  assert.equal(Object.keys(blocked.operations).length, 22);
   for (const operation of Object.values(blocked.operations)) {
     await assert.rejects(Reflect.apply(operation, undefined, []), { code: 'PRECONDITION_FAILED' });
   }

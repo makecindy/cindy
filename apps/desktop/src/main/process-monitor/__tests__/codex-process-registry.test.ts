@@ -7,6 +7,7 @@ import {
   _resetCodexProcessRegistryForTests,
   listCodexProcessReapTargets,
   listRegisteredLocalAgentProcesses,
+  listTaskExecutorProcesses,
   normalizeProcessExecutable,
   readInitialTaskHostIdentity,
   registerAgentProcess,
@@ -45,8 +46,12 @@ describe('codex process registry', () => {
     expect(listRegisteredLocalAgentProcesses()).toEqual([]);
     expect(listCodexProcessReapTargets()).toEqual([]);
     expect(resolveCodexProcessRole(307)).toBeNull();
+    const unregisterEngine = registerCodexProcessRole(308, 'task-host', undefined, 'a');
+    expect(listTaskExecutorProcesses()).toEqual([{ pid: 307, kind: 'codex' }]);
+    unregisterEngine();
     first.emit('exit', 0, null);
     expect(resolveAgentProcessRegistration(307)).toBeNull();
+    expect(listTaskExecutorProcesses()).toEqual([]);
     trackTaskExecutionProcess(second, 'claude', 'test');
     first.emit('close', 0, null);
     const replacement = resolveAgentProcessRegistration(307);

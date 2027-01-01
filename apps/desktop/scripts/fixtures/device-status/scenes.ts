@@ -19,6 +19,7 @@ export interface Scene {
     standby?: boolean;
   };
   access?: { control?: boolean; desktop?: boolean; accessibility?: boolean; localNetwork?: boolean; ssh?: boolean };
+  windowsDesktop?: { windowsSupport: 'ready'; windowsPersistentApproval: boolean };
   relay?: Partial<SelfHostedRelayState>;
   listing?: 'loading' | 'failed';
   unread?: boolean;
@@ -164,6 +165,15 @@ export function buildScene(name: string, zh: boolean): Scene {
       return { fleet: fleet(calm), page: { tab: 'this-device' }, access: { control: false } };
     case 'self-permission':
       return { fleet: fleet(calm), page: { tab: 'this-device' }, access: { accessibility: false, localNetwork: false } };
+    case 'self-windows-persistent':
+    case 'self-windows-session': {
+      const selfName = zh ? '工作室电脑' : 'Studio PC';
+      return {
+        fleet: fleet(calm, { platform: 'win32', name: selfName, selfName, deviceInfo: { osVersion: '11', memoryGb: 32 } }),
+        page: { tab: 'this-device' },
+        windowsDesktop: { windowsSupport: 'ready', windowsPersistentApproval: name === 'self-windows-persistent' },
+      };
+    }
     case 'self-removed':
       return { fleet: fleet(calm), page: { tab: 'this-device' }, link: { status: 'stopped', issue: issue('device-removed', { rejoinable: true }) } };
     case 'self-twin':

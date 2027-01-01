@@ -43,8 +43,8 @@
     - 接近 `durationMs`：这段时间几乎都有长任务占着 JS 线程，任务里等待原生调用的时间也算在内。
     - 接近 0：已结束并记录下来的长任务只覆盖了很少的超期时间。优先查心跳送达晚了（Android 的定时器依赖界面线程）、进程被短暂挂起或短任务连续占用，但不能排除频繁检查让出的长渲染：只要每次检查的间隔都短于 50 毫秒，它就不会被记为长任务。
     - 没有这个字段：未知，不等于 0。系统不支持、读取失败或缓冲记录可能不完整时都不带。
-- `frameHandleMs` 是分发设备连接消息的用时，不含传输帧解码和请求结果返回后的后续处理。`messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时。`cryptoMs` 是设备连接签名和验签的用时。
-- `phase` 和 `phaseMs` 给出下表各阶段中累计耗时最大的一项及其毫秒数。并列取表中靠前的一项。全部为零报 `none`，未采到完整计时则两项都省略。各阶段和上述三项同步计时互斥，嵌套工作只计入最内层，范围是两次心跳之间的整段时间（含正常的首秒和短任务）。不能从 `longTaskMs` 直接扣减。长任务覆盖多而这些计时都低时，继续查 React 渲染、原生布局和其他未覆盖的同步调用。
+- `messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时。`cryptoMs` 是设备连接签名和验签的用时。
+- `phase` 和 `phaseMs` 给出下表各阶段中累计耗时最大的一项及其毫秒数。并列取表中靠前的一项。全部为零报 `none`，未采到完整计时则两项都省略。各阶段和上述两项同步计时互斥，嵌套工作只计入最内层，范围是两次心跳之间的整段时间（含正常的首秒和短任务）。不能从 `longTaskMs` 直接扣减。长任务覆盖多而 `unclassifiedMs` 仍接近 `durationMs` 时，继续查传输帧解码、请求结果处理、垃圾回收和其他同步原生调用。
 
 | 阶段 | 计时范围 |
 | --- | --- |
@@ -55,6 +55,12 @@
 | `history_fit` | 历史快照写盘前的裁剪、消息整理，含读取待写快照时的整理 |
 | `history_json` | 历史视图与会话磁盘缓存主体的 JSON 解析和序列化 |
 | `history_fs` | 历史和消息缓存同步检查文件、列目录、建目录、移动和删除，含等待同步原生调用的时间，不含异步读写等待 |
+| `history_compare` | 历史刷新时逐条比较新旧内容是否相同 |
+| `react_render` | React 执行的组件渲染、提交和副作用，含提交时在 JS 线程上做的原生布局，不含已单独计时的嵌套工作，也不含 Suspense 限速后由定时器补做的提交 |
+| `frame_handle` | 分发设备连接消息，不含传输帧解码和请求结果返回后的后续处理。旧版本单独记为 `frameHandleMs` |
+
+- `unclassifiedMs` 是 `durationMs` 减去上表各阶段和上述两项计时的总和，最低为 0，表示卡顿里至少有这么久没有归类。阶段计时含正常的首秒，所以实际未归类时长可能更多。没有 `phase` 时也没有这一项。
+- `react_render` 在渲染器加载时接入。没接上时整条记录不带 `phase`、`phaseMs` 和 `unclassifiedMs`，不会报成 0。
 
 内存事件另带 `heapSizeMiBTotal`（JS 堆已向系统申请的容量）、`externalMiBTotal`（JS 对象持有的堆外内存）、`historyConsumerCount`（使用历史窗口的任务页数）、`storeSubscriberCount`、`historyMessageCount`（所有历史窗口和展开详情里保留的消息条数）和 `detachedCount`（没有页面在用的历史窗口数）。
 
@@ -147,7 +153,7 @@
 - `meta.channel=device-link:remote-desktop:v1`（主窗口里的远程桌面入口，不含远程桌面窗口自己的请求）另看两项，取值都来自固定清单，没有 `meta.kind` 的是旧版本：
   - `meta.kind` 是请求项。`capabilities`、`screens`、`sessions` 是后台探测，没打开远程桌面也会发；`forceStop`、`lockScreen` 是用户操作；`other` 是清单外。
   - `meta.code` 只在连接错误码是 `IPC_ERROR` 时按下列清单分类，认不出时沿用其他通道的取值，都不匹配为 `OTHER`：
-    - `HOST_NOT_SUPPORTED`：对方是没有远程桌面功能的 Host。它上线时会声明未开启，正常不会被探测。出现时先查发起方当时有没有拿到这个声明。
+    - `HOST_NOT_SUPPORTED`：对方是没有远程桌面功能的 Host（旧版本，或没有随正式桌面应用安装）。它上线时会声明未开启，正常不会被探测。出现时先查发起方当时有没有拿到这个声明。
     - `DESKTOP_DELEGATED_TO_DAEMON`：对方已把远程桌面交给后台服务，请求却送到了主程序。`REMOTE_DAEMON_NOT_CONNECTED`：对方主程序转交时，后台服务已断开。
     - `DESKTOP_UNAVAILABLE`、`DESKTOP_DISABLED`：对方没开远程控制或远程桌面，或不允许这台电脑。对方关着远程桌面时，`capabilities` 会正常返回未开启，不算失败。
     - `PEER_COMMAND_FAILED`、`PEER_COMMAND_MISSING`：对方处理请求时，要用的本机命令执行失败（含没有执行权限），或命令不存在。
@@ -171,7 +177,11 @@
 - `SYNC_PEER_APP_SWITCHING`：主程序被新的连接接替、后台服务正在停止，或刚接上还不能处理请求。
 - `SYNC_PEER_APP_TIMEOUT`：后台服务没有按时等到主程序的回复，不能确认主程序是否收到或执行过请求。手机收到它时不会像 `SYNC_INVOKE_TIMEOUT` 那样立即重发订阅。
 
+`SYNC_PEER_APP_DB_NOT_READY` 表示请求已到 Cindy 主程序，但当时没有打开的账号数据库，例如刚启动、正在换账号或已退出登录。`SYNC_IPC_ERROR` 表示收到了电脑返回的错误，但没有更细的分类。
+
 `SYNC_BAD_REQUEST` 表示中转服务或连接层认为请求格式不对。
+
+手机新建任务页的 `project catalog read failed` 用同一组 `reason`，没有 `reason` 的是旧版本。一次读取最多请求 3 次，只在全部失败后记一条：`reason` 是最后一次的原因，`durationMs` 是含重试等待的总时长，`retryCount` 是连续失败的读取次数，不是请求次数。所以约 30 秒的记录可能是先超时、再被立即拒绝，不能只凭 `reason` 排除超时。
 
 ### 排查 Android 进程退出
 

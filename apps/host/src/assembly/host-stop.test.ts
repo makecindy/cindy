@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { requestControlledHostStop } from '../../../desktop/src/main/hostAttachConsistencyCore.ts';
 import { HostStopDrainError, remoteEdgeHandoffAllowed, type HostStopOwner } from '../agent/hostStopCore.ts';
 import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
 import { finishHostShutdown, MAC_SHUTDOWN_CUT_REQUESTS_MS } from '../finish-host-shutdown.ts';
@@ -194,15 +199,69 @@ function terminalPorts(t: TestContext, server: Parameters<typeof finishHostShutd
   return { calls, ports, report };
 }
 
-async function businessInFlight(t: TestContext) {
+async function businessInFlight(t: TestContext, deps: Record<string, unknown> = {}) {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const host = await receiver(t, { async listSessions() { entered.resolve(); await release.promise; return []; } });
+  const host = await receiver(t, { async listSessions() { entered.resolve(); await release.promise; return []; }, ...deps });
   const business = fetch(host.origin + '/sessions', { headers: { authorization: 'Bearer ' + token } });
   t.after(async () => { release.resolve(); await Promise.allSettled([business]); });
   await entered.promise;
   return { ...host, release: release.resolve, business };
 }
+
+test('real HTTP requestControlledHostStop with idleWaitMs < requestTimeoutMs receives requests_active during a 10s request', { timeout: 15_000 }, async t => {
+  const realInstanceId = randomUUID();
+  const profile = realpathSync(mkdtempSync(join(tmpdir(), 'cindy-stop-idle-wait-')));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const owners: HostStopOwner[] = [];
+  const hostStop = assembleHostStop(owner => { owners.push(owner); }, signals(), new AbortController().signal);
+  const server = createHostServer({
+    token,
+    instanceId: realInstanceId,
+    claimStop: hostStop.claimStop,
+    relaunchActivity: { blockingActivity: async () => ({ busy: false }) },
+    async listSessions() {
+      entered.resolve();
+      const slowTimeout = AbortSignal.timeout(10_000);
+      await Promise.race([
+        release.promise,
+        new Promise<void>(resolve => { slowTimeout.addEventListener('abort', () => resolve(), { once: true }); }),
+      ]);
+      return [];
+    },
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    release.resolve();
+    server.closeAllConnections();
+    server.close();
+  });
+  const baseUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const endpoint = { instanceId: realInstanceId, baseUrl, pid: process.pid };
+  writeFileSync(join(profile, 'host-api-token'), token);
+  writeFileSync(join(profile, 'host-endpoint.json'), JSON.stringify(endpoint));
+
+  const slowRequest = fetch(baseUrl + '/sessions', { headers: { authorization: 'Bearer ' + token } });
+  await entered.promise;
+
+  const startedAt = performance.now();
+  const outcome = await requestControlledHostStop(profile, endpoint, {
+    upgrade: false,
+    whenIdle: true,
+    unlessBusy: true,
+    idleWaitMs: 3_000,
+    requestTimeoutMs: 6_000,
+    timeoutMs: 30_000,
+  });
+  const elapsedMs = performance.now() - startedAt;
+  assert.deepEqual(outcome, { status: 'unconfirmed', reason: 'requests_active', statusCode: 409 });
+  assert.equal(owners.length, 0);
+  assert.ok(elapsedMs >= 2_500 && elapsedMs < 5_500, `expected ~3s idleWaitMs reply, got ${elapsedMs}ms`);
+  release.resolve();
+  assert.equal((await slowRequest).status, 200);
+});
 
 test('a request still running at the drain deadline fails the stop, skips the clean record and cannot flip to success later', { timeout: 5000 }, async t => {
   const host = await businessInFlight(t);
@@ -346,6 +405,22 @@ test('a stop that must not interrupt tasks is refused while one runs or cannot b
 
   const signedOut = await receiver(t, { isCleanlySignedOutIdle: () => true });
   assert.equal((await signedOut.stop(request)).status, 202);
+});
+
+test('unlessBusy rejects immediately before waiting on otherRequestsSettled when a task is already running', { timeout: 5000 }, async t => {
+  let checks = 0;
+  const host = await businessInFlight(t, {
+    relaunchActivity: { blockingActivity: async () => { checks += 1; return { busy: true }; } },
+  });
+  const startedAt = performance.now();
+  assert.deepEqual(
+    await host.stop({ upgrade: false, reason: 'user', whenIdle: true, unlessBusy: true }),
+    { status: 409, body: { error: 'host_tasks_running' } },
+  );
+  assert.equal(checks, 1);
+  assert.ok(performance.now() - startedAt < 2_000);
+  host.release();
+  assert.equal((await host.business).status, 200);
 });
 
 test('windows-shutdown uses tightened requestGraceMs (1500ms) while ordinary stops keep the default 5000ms grace', { timeout: 5000 }, async t => {
@@ -563,4 +638,29 @@ test('withdrawing an accepted control stop claim leaves later ordinary stops abl
   await wired.ordinaryStopSettled();
   assert.deepEqual(drainedOwners, [{ source: 'control', intent: 'upgrade', handoff: false }]);
   assert.deepEqual(counts, { clean: 1, close: 1, afterClose: 1, failed: 0 });
+});
+
+test('local authenticated /health exposes loginSession while unauthenticated and cross-origin callers do not see it', async t => {
+  const host = await receiver(t, {
+    probe: async () => ({ status: 'ok', service: 'cindy-host' }),
+    loginSession: 'darwin-audit:100003',
+  });
+  const local = await fetch(host.origin + '/health', { headers: { authorization: 'Bearer ' + token } });
+  assert.equal(local.status, 200);
+  assert.equal((await local.json() as { loginSession?: unknown }).loginSession, 'darwin-audit:100003');
+
+  const unauth = await fetch(host.origin + '/health');
+  assert.equal(unauth.status, 200);
+  assert.equal((await unauth.json() as { loginSession?: unknown }).loginSession, undefined);
+
+  const sameOriginWeb = await fetch(host.origin + '/health', {
+    headers: { authorization: 'Bearer ' + token, origin: host.origin },
+  });
+  assert.equal(sameOriginWeb.status, 200);
+  assert.equal((await sameOriginWeb.json() as { loginSession?: unknown }).loginSession, undefined);
+
+  const crossOrigin = await fetch(host.origin + '/health', {
+    headers: { authorization: 'Bearer ' + token, origin: 'http://127.0.0.1:9999' },
+  });
+  assert.equal(crossOrigin.status, 403);
 });

@@ -2316,7 +2316,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {TEAMMATE_VIEWS.map(({ mode, label, Icon }) => (
-                <DropdownMenuItem key={mode} onSelect={() => changeViewMode(mode)}>
+                <DropdownMenuItem key={mode} role="menuitemradio" aria-checked={viewMode === mode} onSelect={() => changeViewMode(mode)}>
                   <Icon size={15} />
                   <span>{t(label)}</span>
                   {viewMode === mode && <Check size={15} className="ml-auto" />}

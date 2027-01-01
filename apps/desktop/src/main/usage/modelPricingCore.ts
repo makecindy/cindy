@@ -68,6 +68,9 @@ let gatewayCurrencyConflictScope: string | null = null;
 let activeLedgerCurrencySnapshot: MoneyCurrency | null = null;
 const hydratedScopes = new Set<string>();
 const hydrateInflightByScope = new Map<string, Promise<ModelPricingCatalog | null>>();
+let diskWriteChain: Promise<void> = Promise.resolve();
+let closed = false;
+let closeWaiters = new Set<() => void>();
 
 function resolveGatewayAccountCurrency(
   models: readonly ModelAccessGatewayModel[],
@@ -272,7 +275,24 @@ async function writeDiskCache(
   }
 }
 
+function scheduleDiskCacheWrite(
+  scope: string,
+  pricing: ModelPricingCatalog,
+  accountCurrency: MoneyCurrency | null,
+  fetchedAt: number,
+  currencyConflict: boolean,
+): Promise<void> {
+  if (closed) return Promise.resolve();
+  const task = diskWriteChain.then(async () => {
+    if (closed) return;
+    await writeDiskCache(scope, pricing, accountCurrency, fetchedAt, currencyConflict);
+  });
+  diskWriteChain = task.catch(() => undefined);
+  return task;
+}
+
 async function hydrateFromDisk(scope: string): Promise<ModelPricingCatalog | null> {
+  if (closed) return cacheScope === scope ? cache : null;
   if (hydratedScopes.has(scope)) return cacheScope === scope ? cache : null;
   const existing = hydrateInflightByScope.get(scope);
   if (existing) return existing;
@@ -281,6 +301,7 @@ async function hydrateFromDisk(scope: string): Promise<ModelPricingCatalog | nul
       const raw = JSON.parse(
         await fs.readFile(diskCachePath(), 'utf8'),
       ) as Partial<DiskCachePayload>;
+      if (closed) return null;
       if (
         raw.version !== DISK_CACHE_VERSION ||
         raw.scope !== scope ||
@@ -326,7 +347,9 @@ async function hydrateFromDisk(scope: string): Promise<ModelPricingCatalog | nul
       }
       return null;
     } finally {
-      hydratedScopes.add(scope);
+      if (!closed) {
+        hydratedScopes.add(scope);
+      }
       hydrateInflightByScope.delete(scope);
     }
   })();
@@ -367,7 +390,7 @@ function replaceGatewayModelPricing(
   if (previousEffectiveCurrency !== activeLedgerCurrencySnapshot) {
     onLedgerCurrencyChanged();
   }
-  const persist = options?.persist !== false;
+  const persist = options?.persist !== false && !closed;
   if (persist) {
     rememberAccountCurrency(
       authenticatedUserId ?? getCurrentDbClientUserId(),
@@ -380,7 +403,7 @@ function replaceGatewayModelPricing(
   cacheAt = Date.now();
   if (persist) {
     hydratedScopes.add(scope);
-    void writeDiskCache(scope, pricing, gatewayAccountCurrency, cacheAt, gatewayCurrencyConflictScope === scope);
+    void scheduleDiskCacheWrite(scope, pricing, gatewayAccountCurrency, cacheAt, gatewayCurrencyConflictScope === scope);
   }
   broadcastPricing(pricing);
   return pricing;
@@ -414,17 +437,21 @@ async function getGatewayModelPricing(): Promise<ModelPricingCatalog | null> {
 const PRICING_SYNC_WAIT_MS = 3_000;
 
 async function waitForModelPricingSync(): Promise<void> {
-  if (!modelSyncInflight) return;
+  if (closed || !modelSyncInflight) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let wakeOnClose: (() => void) | undefined;
   try {
     await Promise.race([
       modelSyncInflight.catch(() => undefined),
       new Promise<void>((resolve) => {
+        wakeOnClose = resolve;
+        closeWaiters.add(resolve);
         timer = setTimeout(resolve, PRICING_SYNC_WAIT_MS);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+    if (wakeOnClose) closeWaiters.delete(wakeOnClose);
   }
 }
 
@@ -458,6 +485,7 @@ async function getGatewayModelPricingForModel(): Promise<ModelPricingCatalog | n
 }
 
 async function prewarmModelPricing(): Promise<void> {
+  if (closed) return;
   try {
     await hydrateAccountCurrency();
   } catch (err) {
@@ -466,12 +494,27 @@ async function prewarmModelPricing(): Promise<void> {
       err instanceof Error ? err.message : String(err),
     );
   }
+  if (closed) return;
   try {
     await getGatewayModelPricing();
   } catch (err) {
     log.debug('prewarm model pricing failed:', err instanceof Error ? err.message : String(err));
   }
   activeLedgerCurrencySnapshot = currentLedgerCurrency();
+}
+
+function open(): void {
+  closed = false;
+}
+
+async function drain(): Promise<void> {
+  closed = true;
+  for (const wake of [...closeWaiters]) wake();
+  closeWaiters.clear();
+  while (hydrateInflightByScope.size > 0) {
+    await Promise.allSettled([...hydrateInflightByScope.values()]);
+  }
+  await diskWriteChain;
 }
 
 function __resetModelPricingCacheForTesting(): void {
@@ -485,12 +528,16 @@ function __resetModelPricingCacheForTesting(): void {
   activeLedgerCurrencySnapshot = null;
   hydratedScopes.clear();
   hydrateInflightByScope.clear();
+  diskWriteChain = Promise.resolve();
+  closed = false;
+  for (const wake of [...closeWaiters]) wake();
+  closeWaiters.clear();
 }
 
 return {
   replaceGatewayModelPricing, clearGatewayModelPricing, trackGatewayModelPricingSync,
   isModelPricingRefreshInFlight, getGatewayModelPricing, getGatewayAccountCurrency,
   getGatewayMediaBillingCurrency, getGatewayModelPricingForModel, prewarmModelPricing,
-  __resetModelPricingCacheForTesting,
+  open, drain, __resetModelPricingCacheForTesting,
 };
 }
