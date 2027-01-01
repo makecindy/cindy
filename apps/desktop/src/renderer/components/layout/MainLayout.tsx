@@ -1098,12 +1098,16 @@ function MainLayoutContent() {
           payload.orgImConnect === 'wecom' || payload.orgImConnect === 'dingtalk'
             ? payload.orgImConnect
             : null;
+        let intentRequested = false;
         void openSettingsNavigation(payload.target, (route) => {
           if (getDataOwnerGeneration() !== owner) return;
-          if (orgImConnect) requestOrgImConnect(orgImConnect, requestedAt, owner);
+          if (orgImConnect) {
+            requestOrgImConnect(orgImConnect, requestedAt, owner);
+            intentRequested = true;
+          }
           navigate(route);
         }).catch(() => {
-          if (orgImConnect) clearOrgImConnectIntent(orgImConnect, owner);
+          if (orgImConnect && intentRequested) clearOrgImConnectIntent(orgImConnect, owner);
           if (getDataOwnerGeneration() !== owner) return;
           toast.error(t('settings.navigation.unavailable'));
         });
