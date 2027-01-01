@@ -89,6 +89,7 @@ describe('resolveIMessageLaneScope', () => {
     const hold = new Promise<void>(resolve => { releaseGuest = resolve; });
     const fakeCoordinator = {
       getAcceptedInputProvenance: () => ({ clientId: 'c1' }),
+      getActiveDirectTurn: () => null,
       isActiveInputOwnerAuthored: () => false,
       isActiveInputAccountScoped: () => true,
       getGeneration: () => 1,

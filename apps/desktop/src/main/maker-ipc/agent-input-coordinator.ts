@@ -172,7 +172,7 @@ import {
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
   visibleReplayClientId,
 } from './queuedInputOrigin.js';
-import type { DirectTurnInput } from './directTurnSend.js';
+import type { DirectTurnInput, TrackedDirectTurn } from './directTurnSend.js';
 import { DEVICE_INPUT_ORIGIN, isDeviceInputSource, type DeviceInputOrigin } from './mobileClientPromptNote.js';
 import type {
   DesktopSessionDispatchFailure,
@@ -1598,9 +1598,9 @@ export class AgentInputCoordinator {
   private readonly undeliveredActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
-  private readonly directTurns = new WeakMap<object, { generation: number; input: DirectTurnInput; signal: AbortSignal }>();
+  private readonly directTurns = new WeakMap<object, { generation: number; input: TrackedDirectTurn; signal: AbortSignal }>();
 
-  trackDirectTurn(runtime: object, generation: number, input: DirectTurnInput, signal: AbortSignal): () => void {
+  trackDirectTurn(runtime: object, generation: number, input: TrackedDirectTurn, signal: AbortSignal): () => void {
     const turn = { generation, input, signal };
     this.directTurns.set(runtime, turn);
     return () => {
@@ -1608,17 +1608,13 @@ export class AgentInputCoordinator {
     };
   }
 
-  private readActiveDirectTurn(sessionId: string): DirectTurnInput | null {
+  getActiveDirectTurn(sessionId: string): TrackedDirectTurn | null {
     if (this.states.get(sessionId)?.activeTurn) return null;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     const turn = runtime ? this.directTurns.get(runtime) : undefined;
     if (!turn || turn.signal.aborted || turn.generation !== this.deps.getTurnGeneration?.(sessionId)) return null;
     const terminal = this.readObservedCurrentTurnTerminal(sessionId);
     return terminal && terminal.kind !== 'none' && terminal.generation === turn.generation ? null : turn.input;
-  }
-
-  getActiveDirectTurnClientId(sessionId: string): string | undefined {
-    return this.readActiveDirectTurn(sessionId)?.clientId;
   }
 
   rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
@@ -2036,7 +2032,7 @@ export class AgentInputCoordinator {
   isActiveInputAccountScoped(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
     if (item) return !item.directSessionRecovery && isAccountScopedInput(item);
-    const direct = this.readActiveDirectTurn(sessionId);
+    const direct = this.getActiveDirectTurn(sessionId);
     return !!direct && isAccountScopedInput(direct);
   }
 

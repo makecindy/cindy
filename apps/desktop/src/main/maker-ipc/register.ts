@@ -15677,6 +15677,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
       peerInbox?: AgentInputQueuedMessage['peerInbox'];
       channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
+      botTaskCoordination?: BotTaskCoordination;
       persistedText?: string;
       trustedDirectRecovery?: boolean;
       recoveryItem?: (session: Session, clientId: string) => Promise<AgentInputQueuedMessage>;
@@ -15744,6 +15745,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           feishuGuestScope: source?.feishuGuestScope,
           peerInbox: source?.peerInbox,
           channelGuestInput: source?.channelGuestInput,
+          botTaskCoordination: source?.botTaskCoordination,
         }, {
           ...opts,
           onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved, channelReplyRequestFor(source?.autoReviewUserText)),
@@ -16093,6 +16095,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       feishuGuestScope: params.feishuGuestScope,
       peerInbox: params.peerInbox,
       channelGuestInput: params.channelGuestInput,
+      botTaskCoordination: params.botTaskCoordination,
       persistedText: extractPlainText(persistedContent ?? message),
       ...((canRecoverDirectSessionOrigin(queuedOrigin)
         && typeof params.autoReviewUserText === 'object'

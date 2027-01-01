@@ -13,7 +13,11 @@ const RECEIPT_ROUTE_ARG_KEYS: ReadonlySet<string> = new Set([
   'receipt_status',
 ]);
 
-export function dispatchReplyTargetOf(item: AgentInputQueuedMessage | null | undefined): string | undefined {
+type DispatchReplySource = Partial<Pick<AgentInputQueuedMessage,
+  'origin' | 'sourcePlugin' | 'botTaskCoordination' | 'sharedTaskAuthor' | 'feishuGuestScope' | 'channelGuestInput'
+  | 'directSessionRecovery'>>;
+
+export function dispatchReplyTargetOf(item: DispatchReplySource | null | undefined): string | undefined {
   const origin = item?.origin;
   if (!item || origin?.kind !== 'session') return undefined;
   const sender = origin.senderSessionId;

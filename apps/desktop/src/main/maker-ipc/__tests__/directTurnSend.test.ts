@@ -8,7 +8,7 @@ import { readTaskActionInput } from '../taskActionInput.js';
 
 const id = 'target';
 const message: UserMessage = { type: 'user', content: 'hello' };
-const session = { kind: 'session' as const };
+const session = { kind: 'session' as const, senderSessionId: 'sender', displayText: 'hello' };
 
 function setup() {
   let generation = 0;
@@ -59,7 +59,7 @@ describe('direct turn input', () => {
     ['another task', { autoReviewUserText: { kind: 'agent-request' } }, { kind: 'automation', surface: 'session-handoff' }],
     ['another task without a receipt', {}, { kind: 'automation', surface: 'session-handoff' }],
     ['an Orca worker start', orcaWorkerReadyInput(id), { kind: 'automation', surface: 'session-handoff' }],
-    ['a schedule', { origin: { kind: 'scheduler' }, autoReviewUserText: { kind: 'agent-request' } },
+    ['a schedule', { origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'S' }, autoReviewUserText: { kind: 'agent-request' } },
       { kind: 'automation', surface: 'scheduler' }],
     ['a plugin', { origin: undefined, sourcePlugin: { pluginId: 'p' } }, { kind: 'automation', surface: 'plugin-task' }],
     ['the owner', { origin: undefined, autoReviewUserText: 'hello' }, { kind: 'owner', surface: 'desktop' }],

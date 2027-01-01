@@ -3,15 +3,19 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { resolveExecutionActorFromTurnContext } from '../policy/executionPolicyBridgeCore.js';
 
 export interface DirectTurnInput extends Partial<Pick<AgentInputQueuedMessage,
-  'sourcePlugin' | 'sharedTaskAuthor' | 'feishuGuestScope' | 'peerInbox' | 'channelGuestInput'>> {
+  'origin' | 'sourcePlugin' | 'sharedTaskAuthor' | 'feishuGuestScope' | 'peerInbox' | 'channelGuestInput'
+  | 'botTaskCoordination'>> {
   clientId: string;
-  origin?: { kind: string };
   autoReviewUserText?: unknown;
+}
+
+export interface TrackedDirectTurn extends DirectTurnInput {
+  automatic: boolean;
 }
 
 export interface DirectTurnTracker {
   getInputAbortSignal(sessionId: string): AbortSignal;
-  trackDirectTurn(runtime: object, generation: number, input: DirectTurnInput, signal: AbortSignal): () => void;
+  trackDirectTurn(runtime: object, generation: number, input: TrackedDirectTurn, signal: AbortSignal): () => void;
 }
 
 interface DirectTurnSession {
@@ -21,7 +25,7 @@ interface DirectTurnSession {
 }
 
 export function orcaWorkerReadyInput(sessionId: string): DirectTurnInput {
-  return { clientId: `orca-worker-ready:${sessionId}`, origin: { kind: 'orca' } };
+  return { clientId: `orca-worker-ready:${sessionId}`, origin: { kind: 'orca', senderLabel: 'Cindy' } };
 }
 
 function directTurnActor(sessionId: string, input: DirectTurnInput) {
@@ -46,17 +50,19 @@ export async function sendDirectTurn(
   input: DirectTurnInput,
   opts: SessionSendOptions,
 ): Promise<SessionSendResult> {
+  const executionActor = directTurnActor(session.id, input);
   const signal = tracker?.getInputAbortSignal(session.id);
   let release: (() => void) | undefined;
   try {
     const result = await session.send(message, {
       ...opts,
-      executionActor: directTurnActor(session.id, input),
+      executionActor,
       onDispatching: () => {
         opts.onDispatching?.();
         const generation = session.getTurnGeneration?.();
         if (tracker && signal && generation !== undefined) {
-          release = tracker.trackDirectTurn(session, generation, input, signal);
+          release = tracker.trackDirectTurn(session, generation,
+            { ...input, automatic: executionActor.kind !== 'owner' }, signal);
         }
       },
     });
