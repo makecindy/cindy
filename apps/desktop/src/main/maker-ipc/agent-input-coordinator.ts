@@ -172,6 +172,7 @@ import {
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
   visibleReplayClientId,
 } from './queuedInputOrigin.js';
+import type { DirectTurnInput } from './directTurnSend.js';
 import { DEVICE_INPUT_ORIGIN, isDeviceInputSource, type DeviceInputOrigin } from './mobileClientPromptNote.js';
 import type {
   DesktopSessionDispatchFailure,
@@ -1564,6 +1565,15 @@ type DirectInputReceipt = {
   acpLeadExecuted?: true;
 };
 
+function isAccountScopedInput(item: Omit<DirectTurnInput, 'clientId'>): boolean {
+  return !item.sharedTaskAuthor
+    && !item.feishuGuestScope
+    && !item.peerInbox
+    && !item.channelGuestInput
+    && item.sourcePlugin?.relay?.sender?.isOwner !== false
+    && !(item.sourcePlugin?.pluginId && readPeerSource(item.sourcePlugin.pluginId));
+}
+
 export type DirectInputRecoveryReceipt = (() => void) & { confirm?: () => void };
 
 export class AgentInputCoordinator {
@@ -1588,6 +1598,28 @@ export class AgentInputCoordinator {
   private readonly undeliveredActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
+  private readonly directTurns = new WeakMap<object, { generation: number; input: DirectTurnInput; signal: AbortSignal }>();
+
+  trackDirectTurn(runtime: object, generation: number, input: DirectTurnInput, signal: AbortSignal): () => void {
+    const turn = { generation, input, signal };
+    this.directTurns.set(runtime, turn);
+    return () => {
+      if (this.directTurns.get(runtime) === turn) this.directTurns.delete(runtime);
+    };
+  }
+
+  private readActiveDirectTurn(sessionId: string): DirectTurnInput | null {
+    if (this.states.get(sessionId)?.activeTurn) return null;
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const turn = runtime ? this.directTurns.get(runtime) : undefined;
+    if (!turn || turn.signal.aborted || turn.generation !== this.deps.getTurnGeneration?.(sessionId)) return null;
+    const terminal = this.readObservedCurrentTurnTerminal(sessionId);
+    return terminal && terminal.kind !== 'none' && terminal.generation === turn.generation ? null : turn.input;
+  }
+
+  getActiveDirectTurnClientId(sessionId: string): string | undefined {
+    return this.readActiveDirectTurn(sessionId)?.clientId;
+  }
 
   rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
     if (item.createOpts.orcaRole !== 'worker' && !isOrcaPeerDeliveryItem(item)) return () => {};
@@ -2003,14 +2035,9 @@ export class AgentInputCoordinator {
 
   isActiveInputAccountScoped(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    return !!item
-      && !item.sharedTaskAuthor
-      && !item.directSessionRecovery
-      && !item.feishuGuestScope
-      && !item.peerInbox
-      && !item.channelGuestInput
-      && item.sourcePlugin?.relay?.sender?.isOwner !== false
-      && !(item.sourcePlugin?.pluginId && readPeerSource(item.sourcePlugin.pluginId));
+    if (item) return !item.directSessionRecovery && isAccountScopedInput(item);
+    const direct = this.readActiveDirectTurn(sessionId);
+    return !!direct && isAccountScopedInput(direct);
   }
 
   hasQueuedWorkerUserInput(sessionId: string): boolean {
@@ -7863,6 +7890,7 @@ export class AgentInputCoordinator {
     let directAcpLeadReceipt: DirectInputReceipt | undefined;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     if (runtime && meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime)) {
+      if (this.directTurns.get(runtime)?.generation === meta.sessionTurnGeneration) this.directTurns.delete(runtime);
       const receipt = this.directInputReceipts.get(runtime);
       if (receipt && receipt.generation === meta.sessionTurnGeneration) {
         this.directInputReceipts.delete(runtime);

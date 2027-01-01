@@ -119,8 +119,8 @@ describe('sendToSession ordering', () => {
     );
 
     expect(helperBlock).toContain('const result = await resolveCollabDispatchResult(');
-    expect(helperBlock).toContain('const sendResult = await session.send(outgoingMessage, {');
-    expectOrder(helperBlock, 'params.onSendAttempt();', 'await session.send(outgoingMessage, {');
+    expect(helperBlock).toContain('const sendResult = await sendDirectTurn(deps.directTurns, session, outgoingMessage, {');
+    expectOrder(helperBlock, 'params.onSendAttempt();', 'await sendDirectTurn(deps.directTurns, session, outgoingMessage, {');
     expect(helperBlock).toContain('planMode: false,');
     expect(helperBlock).toContain('throwOnStartFailure: true,');
     expect(helperBlock).toContain('onAccepted: async () => {');
@@ -221,8 +221,8 @@ describe('sendToSession ordering', () => {
       'async function enqueueSendToSessionMessage',
     );
 
-    expect(createWorkerReadyBlock).toContain(
-      "session.send({ type: 'user', content: ORCA_WORKER_READY_MESSAGE }, { planMode: false })",
+    expect(createWorkerReadyBlock).toMatch(
+      /sendDirectTurn\(inputCoordinator, session, \{ type: 'user', content: ORCA_WORKER_READY_MESSAGE \},\s+orcaWorkerReadyInput\(session\.id\), \{ planMode: false \}\)/,
     );
     expect(workerReadyPlaceholderBlock).toMatch(/planMode: false,\s+throwOnStartFailure: true,/);
     expect(workerReadyPlaceholderBlock).toContain('await assertCurrent?.();');
@@ -394,8 +394,8 @@ describe('sendToSession ordering', () => {
     expect(orcaInterAgentDispatcherSource).toContain('resolveCollabDispatchResult');
     expect(helperBlock).toContain('Promise<(CollabDirectDispatchResult & { reportRejected?: true }) | null>');
     expect(helperBlock).toContain('const result = await resolveCollabDispatchResult(');
-    expect(helperBlock).toContain('const sendResult = await session.send(outgoingMessage, {');
-    expectOrder(helperBlock, 'params.onSendAttempt();', 'await session.send(outgoingMessage, {');
+    expect(helperBlock).toContain('const sendResult = await sendDirectTurn(deps.directTurns, session, outgoingMessage, {');
+    expectOrder(helperBlock, 'params.onSendAttempt();', 'await sendDirectTurn(deps.directTurns, session, outgoingMessage, {');
     expect(helperBlock).toContain('planMode: false,');
     expect(helperBlock).toContain('throwOnStartFailure: true,');
     expect(helperBlock).not.toContain('await session.send(agentMessage, {');
@@ -494,7 +494,7 @@ describe('sendToSession ordering', () => {
     expect(helperBlock).toContain('const pendingHandoff = await agentHandoffPending.peek(session.id);');
     expect(helperBlock).toContain('prependHandoffToUserMessage(');
     expect(helperBlock).toContain("{ type: 'user', content: message },");
-    expect(helperBlock).toContain('const sendResult = await session.send(outgoingMessage, {');
+    expect(helperBlock).toContain('const sendResult = await sendDirectTurn(inputCoordinator, session, outgoingMessage, {');
     expect(helperBlock).toContain('agentHandoffPending.consume(session.id);');
     expect(helperBlock).toContain('if (turnChangeSetStarted && !dispatched) {');
     expect(helperBlock).toContain('clearPendingTurnChangeSets(session.id);');

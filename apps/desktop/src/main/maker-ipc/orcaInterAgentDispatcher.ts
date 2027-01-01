@@ -41,6 +41,7 @@ import type {
 import { isOrcaPeerCollabEnabled } from './orcaPeerCollabMode.js';
 import { formatOrcaPeerAgentText, rebuildQueuedOrcaPeerMessage } from './orcaTurnAttribution.js';
 import { runAcceptedCallback, runAcceptedRollback } from './acceptedCallbackRunner.js';
+import { sendDirectTurn, type DirectTurnTracker } from './directTurnSend.js';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from './agentHandoff.js';
 
 const defaultLog = createLogger('maker-ipc');
@@ -208,6 +209,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   createId: () => string;
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
+  directTurns?: DirectTurnTracker;
   directWorkerRecovery?: {
     getInputAbortSignal(sessionId: string): AbortSignal;
     tagDirectWorkerCreateOpts?(sessionId: string, createOpts: AgentInputCreateOpts): Promise<void>;
@@ -1257,7 +1259,9 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
     async () => {
       params.onSendAttempt();
       try {
-        const sendResult = await session.send(outgoingMessage, {
+        const sendResult = await sendDirectTurn(deps.directTurns, session, outgoingMessage, {
+          clientId, origin, autoReviewUserText: { kind: 'delegated-continuation' },
+        }, {
           planMode: false,
           throwOnStartFailure: true,
           [AUTO_REVIEW_SOURCE_CONTENT]: '',

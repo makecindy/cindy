@@ -1692,6 +1692,7 @@ import {
 import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourceGroupThread, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
 import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin, isKeyedScriptDelivery } from './queuedInputOrigin.js';
+import { orcaWorkerReadyInput, sendDirectTurn } from './directTurnSend.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
 import {
   attemptHandoffSteer,
@@ -13342,7 +13343,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     withSessionLock: withSendToSessionLock,
     sendWorkerReadyMessage: (session) => {
       observeFireAndForgetSendOutcome(
-        session.send({ type: 'user', content: ORCA_WORKER_READY_MESSAGE }, { planMode: false }),
+        sendDirectTurn(inputCoordinator, session, { type: 'user', content: ORCA_WORKER_READY_MESSAGE },
+          orcaWorkerReadyInput(session.id), { planMode: false }),
         {
           owner: 'orca-worker-ready',
           entrypoint: 'CREATE_SESSION',
@@ -15669,9 +15671,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     anchorClientId: string,
     opts: SessionSendOptions,
     source?: {
-      origin?: unknown;
-      sourcePlugin?: unknown;
+      origin?: AgentInputQueuedMessage['origin'];
+      sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
       autoReviewUserText?: unknown;
+      feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+      peerInbox?: AgentInputQueuedMessage['peerInbox'];
+      channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
       persistedText?: string;
       trustedDirectRecovery?: boolean;
       recoveryItem?: (session: Session, clientId: string) => Promise<AgentInputQueuedMessage>;
@@ -15731,7 +15736,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const turnIntent = hostWakeRouteFor(session.id, anchorClientId) ?? channelTurnSourceFor(source?.origin, false);
       try {
         const interruptedAckAt = Math.max(0, Date.now() - 1);
-        const sendResult = await session.send(outgoingMessage, {
+        const sendResult = await sendDirectTurn(inputCoordinator, session, outgoingMessage, {
+          clientId: anchorClientId,
+          origin: source?.origin,
+          sourcePlugin: source?.sourcePlugin,
+          autoReviewUserText: source?.autoReviewUserText,
+          feishuGuestScope: source?.feishuGuestScope,
+          peerInbox: source?.peerInbox,
+          channelGuestInput: source?.channelGuestInput,
+        }, {
           ...opts,
           onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved, channelReplyRequestFor(source?.autoReviewUserText)),
           onAccepted: async (signal) => {
@@ -16077,6 +16090,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       origin: queuedOrigin,
       sourcePlugin,
       autoReviewUserText: params.autoReviewUserText,
+      feishuGuestScope: params.feishuGuestScope,
+      peerInbox: params.peerInbox,
+      channelGuestInput: params.channelGuestInput,
       persistedText: extractPlainText(persistedContent ?? message),
       ...((canRecoverDirectSessionOrigin(queuedOrigin)
         && typeof params.autoReviewUserText === 'object'
@@ -21318,6 +21334,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isOrcaPeerCollabEnabled: () => isOrcaPeerCollabSettingEffectivelyEnabled(),
     shouldDeferRemoteAutoBridge,
     planOrcaRosterNote: id => orcaTeamRosterNotes.plan(id),
+    directTurns: {
+      getInputAbortSignal: id => inputCoordinator.getInputAbortSignal(id),
+      trackDirectTurn: (runtime, generation, input, signal) =>
+        inputCoordinator.trackDirectTurn(runtime, generation, input, signal),
+    },
     directWorkerRecovery: {
       getInputAbortSignal: id => inputCoordinator.getInputAbortSignal(id),
       tagDirectWorkerCreateOpts: (sessionId, createOpts) => tagDirectSessionModelGroupInput(sessionId, createOpts),
@@ -22465,8 +22486,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!workerSession) {
         throw new Error(`worker session ${workerSessionId} not found for ready placeholder`);
       }
-      const sendResult = await workerSession.send(
+      const sendResult = await sendDirectTurn(
+        inputCoordinator,
+        workerSession,
         { type: 'user', content: ORCA_WORKER_READY_MESSAGE },
+        orcaWorkerReadyInput(workerSessionId),
         {
           planMode: false,
           throwOnStartFailure: true,

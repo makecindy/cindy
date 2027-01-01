@@ -3079,3 +3079,23 @@ it('invokes onDirectSendSettled on both accepted and failed live dispatches', as
   expect(failRes.ok).toBe(false);
   expect(settled).toEqual(['target-session', 'target-session']);
 });
+
+it('marks a message sent straight to an idle member as automation and tracks its turn', async () => {
+  const release = vi.fn();
+  const trackDirectTurn = vi.fn(() => release);
+  const signal = new AbortController().signal;
+  const live = Object.assign(createLiveSession(async (_message, opts) => {
+    await opts?.onAccepted?.();
+    opts?.onDispatching?.();
+    return { accepted: true };
+  }), { getTurnGeneration: () => 3 });
+  const h = createHarness({ getLiveSession: () => live, directTurns: { getInputAbortSignal: () => signal, trackDirectTurn } });
+  await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    targetSessionId: 'target-session', rawContent: 'Review changes', source: 'lead', senderLabel: 'Lead',
+    meta: { source: 'test', context: 'direct' },
+  })).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
+  expect(live.send.mock.calls[0]?.[1]?.executionActor).toEqual({ version: 1, kind: 'automation', surface: 'session-handoff' });
+  expect(trackDirectTurn).toHaveBeenCalledExactlyOnceWith(live, 3,
+    expect.objectContaining({ clientId: 'client-1', origin: expect.objectContaining({ kind: 'orca' }) }), signal);
+  expect(release).not.toHaveBeenCalled();
+});
