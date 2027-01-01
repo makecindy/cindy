@@ -21057,6 +21057,7 @@
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
       "acpInlineMediaLimit": "所谈图像诸物，合计已逾引擎之限。",
       "continueWithText": "仅以文字续行",
+      "acpFileOutsideWorkdir": "此插件惟收会话工作目录内之文件。去其附件，复发文字。",
       "acpUnreadableMedia": "引擎未能读取对话中文件或影音。可先发文字以续，若仍不成，另起差事。",
       "acpUnreadableMediaNewTask": "引擎未能读取对话中文件或影音。请于 {{appName}} 另起差事。",
       "acpExecutorStepInterrupted": "法器引擎内部执行状态有异，本轮回复中断。于此差事重试或续行，Cindy 自当重建引擎进程。",

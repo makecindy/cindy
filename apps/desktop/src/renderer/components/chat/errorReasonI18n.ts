@@ -141,6 +141,10 @@ export function errorReasonI18nKey(
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
   if (isAcpSpeedUnavailableError(message)) return 'chat.errorBanner.acpSpeedUnavailable';
   if (isAcpInlineMediaLimit(message, reason)) return 'chat.errorBanner.acpInlineMediaLimit';
+  if (reason === 'acp-request-failed' &&
+      message === 'ACP session/prompt failed (-32602): Invalid params: File resource must be inside the session working directory.') {
+    return 'chat.errorBanner.acpFileOutsideWorkdir';
+  }
   if (shouldExplainUnreadableAcpMedia(message, reason)) {
     return sessionSource && IM_SESSION_SOURCES.has(sessionSource)
       ? 'chat.errorBanner.acpUnreadableMediaNewTask'

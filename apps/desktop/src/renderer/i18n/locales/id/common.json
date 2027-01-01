@@ -21153,6 +21153,7 @@
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
       "acpInlineMediaLimit": "Ukuran total gambar dan media lain dalam percakapan ini melebihi batas mesin.",
       "continueWithText": "Lanjutkan dengan teks saja",
+      "acpFileOutsideWorkdir": "Plugin ini hanya menerima file dari direktori kerja sesi. Hapus lampiran, lalu kirim ulang teksnya.",
       "acpUnreadableMedia": "Mesin tidak dapat membaca file atau media dalam percakapan ini. Kirim pesan berisi teks saja untuk melanjutkan. Jika masih gagal, buat tugas baru.",
       "acpUnreadableMediaNewTask": "Mesin tidak dapat membaca file atau media dalam percakapan ini. Buat tugas baru di {{appName}}.",
       "acpExecutorStepInterrupted": "Mesin Plugin mengalami kesalahan status eksekusi internal sehingga balasan ini terputus. Coba lagi atau lanjutkan di tugas ini untuk memulai proses mesin yang baru.",

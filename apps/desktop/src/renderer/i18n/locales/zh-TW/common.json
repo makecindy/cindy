@@ -21065,6 +21065,7 @@
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
       "acpInlineMediaLimit": "對話中的圖片等媒體總量已超出引擎上限。",
       "continueWithText": "僅用文字繼續",
+      "acpFileOutsideWorkdir": "此外掛只接受工作階段工作目錄內的檔案。請移除附件，再傳送文字。",
       "acpUnreadableMedia": "引擎無法讀取對話中的檔案或媒體。請先傳送純文字訊息繼續。如果仍然失敗，請建立新任務。",
       "acpUnreadableMediaNewTask": "引擎無法讀取對話中的檔案或媒體。請在 {{appName}} 中建立新任務。",
       "acpExecutorStepInterrupted": "插件引擎內部執行狀態異常，本輪回覆已中斷。在此任務中重試或繼續，Cindy 會自動重建引擎程序。",

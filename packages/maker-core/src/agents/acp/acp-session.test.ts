@@ -5076,6 +5076,48 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  it('preserves the ACP file location rejection for prompt and steering', async () => {
+    const peerMessage = 'Invalid params: File resource must be inside the session working directory.';
+    const rejectFileLocation = () => {
+      throw Object.assign(new Error(peerMessage), { code: -32602 });
+    };
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: { image: true } },
+          _meta: { steering: { supported: true } },
+        }),
+        '_session/steering': rejectFileLocation,
+      },
+    });
+    const { session, events } = await open(agent);
+    const input = {
+      type: 'user' as const,
+      content: [{ type: 'text' as const, text: 'Original text' }, { type: 'file' as const, path: NOTES }],
+    };
+    try {
+      await session.send(input);
+      await vi.waitFor(() => expect(agent.prompts.length).toBe(1));
+      const prompt = agent.prompts[0]!.params.prompt as AcpRecord[];
+      expect(prompt[0]?.text).toBe('Original text');
+      expect(prompt[1]?.type).toBe('resource_link');
+      await expect(session.steer(input)).rejects.toThrow(
+        `No active turn to steer: ACP _session/steering failed (-32602): ${peerMessage}`,
+      );
+      expect(events.some(event => event.type === 'error')).toBe(false);
+      agent.prompts[0]!.settle.reject(Object.assign(new Error(peerMessage), { code: -32602 }));
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+      const error = asRecord(events.at(-1)?.data);
+      expect(error.reason).toBe('acp-request-failed');
+      expect(error.message).toBe(`ACP session/prompt failed (-32602): ${peerMessage}`);
+      expect(error.unreadableMedia).toBeUndefined();
+      expect(agent.prompts.length).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);

@@ -554,6 +554,37 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
   });
 
+  const fileScopeError = 'ACP session/prompt failed (-32602): Invalid params: File resource must be inside the session working directory.';
+
+  it.each(['live', 'restored', 'history'])('explains the ACP file location rejection (%s)', kind => {
+    const reason = 'acp-request-failed';
+    const retry = vi.fn();
+    const resume = vi.fn();
+    render(kind === 'live'
+      ? <ErrorBanner agentKind="acp" errorReason={reason} error={fileScopeError} onRetry={retry} retryText="Original text" />
+      : kind === 'restored'
+        ? <ErrorTailErrorBanner agentKind="acp" errorReason={reason} errorText={fileScopeError} onContinue={resume} onDismiss={vi.fn()} />
+        : <MemoryRouter><ErrorMessageCard message={fileScopeError} reason={reason} onRetry={resume} /></MemoryRouter>);
+    expect(screen.queryByText('chat.errorBanner.acpFileOutsideWorkdir')).not.toBeNull();
+    expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
+    expect(retry).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [fileScopeError, undefined],
+    [fileScopeError, 'provider-rejected'],
+    [fileScopeError.replace('-32602', '-32603'), 'acp-request-failed'],
+    ['ACP session/prompt failed (-32602)', 'acp-request-failed'],
+    [fileScopeError.replace('session working directory', 'plugin directory'), 'acp-request-failed'],
+    [fileScopeError.replace('session/prompt', '_session/steering'), 'acp-request-failed'],
+    [`The message quoted: ${fileScopeError}`, 'acp-request-failed'],
+    [`${fileScopeError} /private/tmp/example.gif`, 'acp-request-failed'],
+  ])('keeps unrelated errors out of the ACP file location guidance (%#)', (error, reason) => {
+    render(<MemoryRouter><ErrorMessageCard message={error} reason={reason} /></MemoryRouter>);
+    expect(screen.queryByText('chat.errorBanner.acpFileOutsideWorkdir')).toBeNull();
+  });
+
   const mediaError = 'ACP session/prompt failed (-32603): mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
 
   const unreadable = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';

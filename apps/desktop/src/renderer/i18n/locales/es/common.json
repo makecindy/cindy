@@ -21404,6 +21404,7 @@
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
       "acpInlineMediaLimit": "Las imágenes y otros archivos multimedia de esta conversación superan el límite de tamaño del motor.",
       "continueWithText": "Continuar solo con texto",
+      "acpFileOutsideWorkdir": "El complemento solo acepta archivos del directorio de trabajo de la sesión. Quita el adjunto y vuelve a enviar el texto.",
       "acpUnreadableMedia": "El motor no pudo leer un archivo o contenido multimedia de la conversación. Envía un mensaje de solo texto para continuar. Si el problema persiste, inicia una tarea nueva.",
       "acpUnreadableMediaNewTask": "El motor no pudo leer un archivo o contenido multimedia de la conversación. Inicia una tarea nueva en {{appName}}.",
       "acpExecutorStepInterrupted": "El motor del complemento encontró un error interno de estado de ejecución e interrumpió esta respuesta. Vuelve a intentarlo o continúa en esta tarea para iniciar un nuevo proceso del motor.",
