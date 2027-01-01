@@ -24,7 +24,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { codexEffortDescription, filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { codexEffortDescription, filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { isGeneratedRoomReply, roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -3926,6 +3926,25 @@ test('group settings: computer groups update local membership, protect the last 
   assert.equal(app.state.cloudCompanion, undefined);
 });
 
+test('AI attribution distinguishes bot turns from people, system notices and unknown senders on the same side of a room', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { isGeneratedRoomReply, serverMessage } = await import('data:text/javascript;base64,' +
+    Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#room-attribution');
+  const incoming = roomMessage(1, 'other', 1);
+  const project = (overrides, group = true) => serverMessage({ ...incoming, ...overrides }, { group, actor: 'other' }, 'self');
+  const human = project({ author: { kind: 'human', name: 'Writer' } });
+  assert.equal(human.role, 'assistant');
+  assert.equal(isGeneratedRoomReply(human, true), false);
+  assert.equal(isGeneratedRoomReply(project({ authorId: 'self' }), true), false);
+  assert.equal(isGeneratedRoomReply(project({ author: undefined }), true), false);
+  assert.equal(isGeneratedRoomReply(project({ origin: 'system' }), true), false);
+  assert.equal(isGeneratedRoomReply(project({}), true), true);
+  assert.equal(isGeneratedRoomReply({ ...project({}), continued: true }, true), true);
+  assert.equal(isGeneratedRoomReply(project({ author: undefined }, false), false), true);
+  assert.equal(isGeneratedRoomReply(project({ authorId: 'self' }, false), false), false);
+});
+
 test('sent group mentions keep their identity and styles across Chat Server and computer history', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -3962,6 +3981,8 @@ test('sent group mentions keep their identity and styles across Chat Server and 
       messages: [{ id: 'local', sequence: 1, kind: 'message', authorKind: 'bot', content: '@Anna', createdAt: 23,
         mentions: { all: false, botIds: ['helper'] } }] },
   }] }), 'legacy', 'en');
+  assert.equal(hosted.messages[0].bot, true);
+  assert.equal(hosted.messages[0].interactive, true);
   assert.equal(roomMessageBlocks(hosted.messages[0], members, false)[0].spans[0].memberId, 'helper');
   assert.equal(roomMessageBlocks(serverMessage(roomMessage(13, 'helper', 0), { actor: 'helper' }, 'self'), members, true), undefined);
 });

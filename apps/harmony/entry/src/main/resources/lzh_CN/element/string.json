@@ -62,6 +62,7 @@
     {"name": "permission", "value": "许可"},
     {"name": "task_record", "value": "行事记"},
     {"name": "no_hosts", "value": "无可用之机"},
+    {"name": "ai_generated", "value": "内容由AI生成"},
     {"name": "no_tasks", "value": "尚无差事之录"},
     {"name": "microphone_reason", "value": "录言为可改之稿"},
     {"name": "operation_failed", "value": "操作未成，请再试"},

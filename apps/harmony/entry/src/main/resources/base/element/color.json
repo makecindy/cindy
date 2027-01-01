@@ -5,6 +5,8 @@
     { "name": "accessible_error", "value": "#973966" },
     { "name": "accessible_awaiting", "value": "#00685D" },
     { "name": "group_mention_text", "value": "#1D4ED8" },
+    { "name": "group_ai_badge", "value": "#216449" },
+    { "name": "group_ai_badge_surface", "value": "#E0F1E7" },
     {
       "name": "splash",
       "value": "#FFFFFF"

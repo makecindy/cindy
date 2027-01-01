@@ -329,6 +329,10 @@
       "value": "利用できるコンピューターがありません"
     },
     {
+      "name": "ai_generated",
+      "value": "AIが生成したコンテンツ"
+    },
+    {
       "name": "no_tasks",
       "value": "タスクはまだありません"
     },

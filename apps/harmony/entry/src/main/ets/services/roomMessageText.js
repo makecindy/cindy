@@ -46,6 +46,10 @@ function mentionSpans(runs, context) {
   return parts;
 }
 
+export function isGeneratedRoomReply(row, group) {
+  return row.role === 'assistant' && row.interactive === true && (!group || row.bot === true);
+}
+
 export function roomMessageBlocks(row, members, serverBacked) {
   if (!row.mentions) return undefined;
   const own = row.role === 'user';

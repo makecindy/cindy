@@ -329,6 +329,14 @@
       "value": "暂无可用电脑"
     },
     {
+      "name": "group_ai_badge",
+      "value": "AI"
+    },
+    {
+      "name": "ai_generated",
+      "value": "内容由AI生成"
+    },
+    {
       "name": "no_tasks",
       "value": "暂无任务"
     },

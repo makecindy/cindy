@@ -329,6 +329,10 @@
       "value": "暫無可用電腦"
     },
     {
+      "name": "ai_generated",
+      "value": "內容由AI生成"
+    },
+    {
       "name": "no_tasks",
       "value": "尚無任務紀錄"
     },

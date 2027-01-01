@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { CompanionMessageActions, MessageActionGlyph, MessageCopyButton } from './CompanionMessageActions';
+import { generatedReplyImage } from './Controls';
 import { shareMessageImage } from './ShareMessage';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { Row as Message, UsagePart } from '../services/workspace';
@@ -101,7 +102,9 @@ export struct MessageFooter {
       if (this.companion) {
         MenuItem({ content: $r('app.string.message_copy') }).onClick(() => this.copy(this.text()))
         MenuItem({ content: $r('app.string.room_share_image') }).onClick(() => {
-          shareMessageImage(this.getUIContext(), 'task-body-' + this.row.id).catch(() => this.getUIContext().getPromptAction().showToast({ message: $r('app.string.message_share_error') }));
+          shareMessageImage(this.getUIContext(), 'task-body-' + this.row.id,
+            this.row.role === 'assistant' ? generatedReplyImage.bind(this) : undefined)
+            .catch(() => this.getUIContext().getPromptAction().showToast({ message: $r('app.string.message_share_error') }));
         })
       }
       if ((this.row.editPlacement === 'menu' || (this.companion && !!this.row.editPlacement)) && !this.editing) {
