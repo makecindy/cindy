@@ -31,10 +31,11 @@ import {
   type CutoverEndpoint,
 } from '../host-cutover-launch';
 import { cutoverProofV2, parseCutoverReleaseIdentity } from '../hostReleaseIdentityCore';
+import { explainMissingHost } from '../handoverFailureCore';
 import { linuxCutoverPaths, publishLinuxRecord, publishLinuxRetirement, readLinuxCutover } from '../linuxCutoverBinding';
 import { recoveryMessage, recoveryStage, unavailableHost } from '../profileHandoverRecovery';
 import {
-  createProfileHandoverLauncher, managedBinding, managedRoute, readManagedReceipt, runManagedCoordinator,
+  createProfileHandoverLauncher, managedBinding, managedRoute, readManagedReceipt, runManagedCoordinator, switchedByPackagedHost,
   type ProfileHandoverPorts,
 } from '../profileHandoverLauncher';
 import { spawnNotStartedError } from '../profileHandoverRecoveryCore';
@@ -614,6 +615,35 @@ posixReceipt('G2 macOS quietSinceBoot=false with unchanged fingerprint returns R
   })).toBe('CLIENT');
   expect(isHostProfileAdopted(f.target)).toBe(true);
 });
+
+const packagedSwitchStaysKnown = async (platform: 'win32' | 'darwin' | 'linux') => {
+  const f = await createCutoverFixture(platform);
+  const retired = await exitedChild(0);
+  const binding = managedBinding(f.context());
+  expect(switchedByPackagedHost(f.context())).toBe(false);
+  expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
+  f.state.boot = platform + ':' + randomUUID();
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+  f.state.started = Date.now() - 1_000;
+  const endpoint = { instanceId: randomUUID(), pid: process.pid + 42091, baseUrl: 'http://127.0.0.1:42091' };
+  let live: { crash(): Promise<void> } | undefined;
+  expect(await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      live = await f.admitAndServe(endpoint);
+      return { pid: endpoint.pid, exitCode: null, signalCode: null };
+    },
+  })).toBe('CLIENT');
+  await live!.crash();
+  f.state.version = '1.2.4';
+  const shown = explainMissingHost(unavailableHost(f.target), () => switchedByPackagedHost(f.context()));
+  expect(recoveryMessage(shown, key => key)).toBe('profileHandover.HOST_NOT_INCLUDED\n\n[PH-PACKAGE]');
+  expect(switchedByPackagedHost({ ...f.context(), appData: join(f.appData, 'missing') })).toBe(false);
+};
+const packagedSwitchTitle = 'a computer switched by the Host inside the app is still known after %s opens another version';
+it.each(['win32'] as const)(packagedSwitchTitle, packagedSwitchStaysKnown);
+posixReceipt.each(['darwin'] as const)(packagedSwitchTitle, packagedSwitchStaysKnown);
+linuxOwnedDirectory.each(['linux'] as const)(packagedSwitchTitle, packagedSwitchStaysKnown);
 
 const spawnFailureRollsBack = async (platform: 'win32' | 'darwin' | 'linux') => {
   const f = await createCutoverFixture(platform);

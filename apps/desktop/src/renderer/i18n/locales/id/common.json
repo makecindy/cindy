@@ -80,6 +80,7 @@
     "WRITER_STILL_RUNNING": "Versi lama atau proses Cindy lain masih menggunakan profil ini. Tutup sepenuhnya, termasuk dari baki sistem, lalu coba lagi.",
     "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi folder profil atau layanan latar belakang. Simpan berkas, periksa lokasi profil, lalu kirim kode di bawah ke tim dukungan.",
     "HOST_OFFLINE": "Layanan latar belakang Cindy tidak terhubung. Jalankan layanan di komputer ini, lalu buka Cindy.",
+    "HOST_NOT_INCLUDED": "Versi Cindy ini tidak menyertakan layanan latar belakang yang diperlukan untuk membuka data Anda di komputer ini. Data Anda masih ada dan tidak berubah. Pasang kembali versi yang Anda gunakan sebelumnya, lalu buka Cindy lagi. Jika penginstal itu sudah tidak ada, kirim kode di bawah ke tim dukungan.",
     "HOST_BUSY": "Layanan latar belakang Cindy sedang dimulai atau sibuk. Coba lagi sebentar lagi. Jika tetap tidak merespons, kirim kode di bawah ke tim dukungan.",
     "KEYCHAIN_UNREADABLE": "Cindy tidak dapat membaca info masuk Anda di Mac ini, jadi belum dibuka. Info masuk dan data Anda tidak berubah. Buka kunci Mac, lalu buka kembali Cindy. Jika macOS menanyakan apakah Cindy boleh memakai rantai kunci, pilih Izinkan. Jika pesan ini muncul lagi, kirim kode di bawah ke tim dukungan.",
     "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual.",
