@@ -394,7 +394,11 @@ function shouldDiscardIdempotentCache(error: unknown): boolean {
   if (error instanceof WriteGuardError || error instanceof AgentGroupToolError) return true;
   if (error instanceof Error && error.message === 'OWNER_CHANGED') return true;
   if (error instanceof ChatResponseError) {
-    return error.status >= 400 && error.status < 500 && error.status !== 429 && error.status !== 409;
+    return error.status >= 400
+      && error.status < 500
+      && error.status !== 408
+      && error.status !== 429
+      && error.status !== 409;
   }
   return isPermanentAttachmentUploadError(error);
 }
@@ -555,22 +559,31 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       await guard.prepare?.();
       guard.check?.();
     };
-    await assertCurrent();
-    const prepared = await prepareExplicitGroupAttachments(
-      { sessionId: callerSessionId, attachments: parsed, assertCurrent },
-      ports.attachments,
-    );
-    await assertCurrent();
-    if (!idempotency) {
-      return ports.uploadMedia(
-        roomId,
-        `agent-tool:${operationId}`,
-        prepared.attachments,
-        authorActorId,
-        assertCurrent,
+    let prepared: Awaited<ReturnType<typeof prepareExplicitGroupAttachments>>;
+    let fingerprints: string[] = [];
+    try {
+      await assertCurrent();
+      prepared = await prepareExplicitGroupAttachments(
+        { sessionId: callerSessionId, attachments: parsed, assertCurrent },
+        ports.attachments,
       );
+      await assertCurrent();
+      if (!idempotency) {
+        return ports.uploadMedia(
+          roomId,
+          `agent-tool:${operationId}`,
+          prepared.attachments,
+          authorActorId,
+          assertCurrent,
+        );
+      }
+      fingerprints = await fingerprintExplicitAttachments(prepared.attachments, assertCurrent);
+    } catch (error) {
+      if (idempotency && shouldDiscardIdempotentCache(error)) {
+        partialAttachmentUploads.delete(idempotency.cacheKey);
+      }
+      throw error;
     }
-    const fingerprints = await fingerprintExplicitAttachments(prepared.attachments, assertCurrent);
     const partial = partialAttachmentUploads.get(idempotency.cacheKey);
     if (
       partial
@@ -582,10 +595,14 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     }
     const reusedBlocks = partial ? new Map(partial.uploadedBlocks) : undefined;
     const partialUploaded = new Map<number, ChatContentBlock>(reusedBlocks);
+    let uploadErrors: readonly unknown[] = [];
     const uploadOptions: ChatMediaUploadOptions = {
       ...(reusedBlocks?.size ? { reusedBlocks } : {}),
       onPartialUploaded: (index, _attachment, block) => {
         partialUploaded.set(index, block);
+      },
+      onPartialFailed: errors => {
+        uploadErrors = errors;
       },
     };
     try {
@@ -600,7 +617,8 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         uploadOptions,
       );
     } catch (error) {
-      if (shouldDiscardIdempotentCache(error)) {
+      const allErrors = uploadErrors.length ? uploadErrors : [error];
+      if (allErrors.some(shouldDiscardIdempotentCache)) {
         partialAttachmentUploads.delete(idempotency.cacheKey);
       } else if (partialUploaded.size > 0) {
         savePartialAttachmentUpload(

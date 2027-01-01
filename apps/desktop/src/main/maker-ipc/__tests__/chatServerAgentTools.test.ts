@@ -2584,6 +2584,192 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         attachments: [{ media_id: 'media-a.pdf-4', name: 'a.pdf' }],
       });
       expect(uploadedNames).toEqual(['a.pdf']);
+
+      const cPath = path.join(workDir, 'c.pdf');
+      await fs.writeFile(cPath, Buffer.from('%PDF-1.7\nc1'));
+      let failB503 = true;
+      let failC400 = true;
+      const mixedUploadedNames: string[] = [];
+      const mixedAttempts = new Map<string, number>();
+      const mixedMediaCore = createChatMediaCore(
+        {
+          fetch: vi.fn(async () => new Response('', { status: 200 })),
+          readMedia: async () => { throw new Error('unexpected readMedia'); },
+          supportedMime: () => true,
+          cacheGeneration: () => 0,
+          captureCacheValidity: () => () => {},
+          isTransientGetTransportReset: () => false,
+          persistentImageCache: () => null,
+        },
+        async (route, _method, data) => {
+          if (route.endsWith('/media')) {
+            const body = data as { name: string };
+            mixedUploadedNames.push(body.name);
+            const attempt = (mixedAttempts.get(body.name) ?? 0) + 1;
+            mixedAttempts.set(body.name, attempt);
+            if (body.name === 'b.pdf' && failB503) {
+              failB503 = false;
+              throw new ChatResponseError('SERVICE_UNAVAILABLE', 503);
+            }
+            if (body.name === 'c.pdf' && failC400) {
+              failC400 = false;
+              throw new ChatResponseError('INVALID_MEDIA', 400);
+            }
+            const id = `mixed-${body.name}-${attempt}`;
+            return { id, uploadUrl: `https://upload.example.test/${id}` } as never;
+          }
+          if (route.endsWith('/complete')) return {} as never;
+          throw new Error(`unexpected ${route}`);
+        },
+        () => true,
+        'https://chat.example.test',
+      );
+      const mixedHarness = createHarness({
+        uploadMedia: (...args) => mixedMediaCore.upload(...args),
+        attachments: { blobStore, prepareReplyImages },
+      });
+
+      const mixedFail = await mixedHarness.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '混合失败不锁键',
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asTeammate: true,
+        idempotencyKey: 'idem-mixed-503-400',
+      });
+      expect(mixedFail.ok).toBe(false);
+
+      await fs.writeFile(cPath, Buffer.from('%PDF-1.7\nc2'));
+      mixedUploadedNames.length = 0;
+      const mixedRetry = await mixedHarness.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '混合失败不锁键',
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asTeammate: true,
+        idempotencyKey: 'idem-mixed-503-400',
+      });
+      expect(mixedRetry).toMatchObject({
+        ok: true,
+        attachments: [
+          { media_id: 'mixed-a.pdf-2', name: 'a.pdf' },
+          { media_id: 'mixed-b.pdf-2', name: 'b.pdf' },
+          { media_id: 'mixed-c.pdf-2', name: 'c.pdf' },
+        ],
+      });
+      expect(mixedUploadedNames).toHaveLength(3);
+
+      let failBTimeout = true;
+      const timeoutUploadedNames: string[] = [];
+      const timeoutAttempts = new Map<string, number>();
+      const timeoutMediaCore = createChatMediaCore(
+        {
+          fetch: vi.fn(async () => new Response('', { status: 200 })),
+          readMedia: async () => { throw new Error('unexpected readMedia'); },
+          supportedMime: () => true,
+          cacheGeneration: () => 0,
+          captureCacheValidity: () => () => {},
+          isTransientGetTransportReset: () => false,
+          persistentImageCache: () => null,
+        },
+        async (route, _method, data) => {
+          if (route.endsWith('/media')) {
+            const body = data as { name: string };
+            timeoutUploadedNames.push(body.name);
+            const attempt = (timeoutAttempts.get(body.name) ?? 0) + 1;
+            timeoutAttempts.set(body.name, attempt);
+            if (body.name === 'b.pdf' && failBTimeout) {
+              failBTimeout = false;
+              throw new ChatResponseError('REQUEST_TIMEOUT', 408);
+            }
+            const id = `timeout-${body.name}-${attempt}`;
+            return { id, uploadUrl: `https://upload.example.test/${id}` } as never;
+          }
+          if (route.endsWith('/complete')) return {} as never;
+          throw new Error(`unexpected ${route}`);
+        },
+        () => true,
+        'https://chat.example.test',
+      );
+      const timeoutHarness = createHarness({
+        uploadMedia: (...args) => timeoutMediaCore.upload(...args),
+        attachments: { blobStore, prepareReplyImages },
+      });
+
+      const timeoutFirst = await timeoutHarness.service.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '408 复用与前置撤权清理',
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asBotId: 'bot-nova',
+        idempotencyKey: 'idem-timeout-then-preupload-revoke',
+      });
+      expect(timeoutFirst.ok).toBe(false);
+
+      await expect(
+        timeoutHarness.service.sendMessage({
+          callerSessionId: 'bot-private',
+          groupId: ROOM_ALPHA,
+          text: '408 复用与前置撤权清理',
+          attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+          asBotId: 'bot-nova',
+          idempotencyKey: 'idem-timeout-then-preupload-revoke',
+          beforeWrite: () => {
+            throw new GroupToolDenial('AUTHORIZATION_REVOKED');
+          },
+        }),
+      ).rejects.toThrow(GroupToolDenial);
+
+      await fs.writeFile(cPath, Buffer.from('%PDF-1.7\nc3'));
+      timeoutUploadedNames.length = 0;
+      const afterPreuploadRevoke = await timeoutHarness.service.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '408 复用与前置撤权清理',
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asBotId: 'bot-nova',
+        idempotencyKey: 'idem-timeout-then-preupload-revoke',
+      });
+      expect(afterPreuploadRevoke).toMatchObject({
+        ok: true,
+        attachments: [
+          { media_id: 'timeout-a.pdf-2', name: 'a.pdf' },
+          { media_id: 'timeout-b.pdf-2', name: 'b.pdf' },
+          { media_id: 'timeout-c.pdf-2', name: 'c.pdf' },
+        ],
+      });
+      expect(timeoutUploadedNames).toHaveLength(3);
+
+      failBTimeout = true;
+      timeoutUploadedNames.length = 0;
+      const timeoutOnlyFirst = await timeoutHarness.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '408 保留部分缓存',
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asTeammate: true,
+        idempotencyKey: 'idem-timeout-reuse',
+      });
+      expect(timeoutOnlyFirst.ok).toBe(false);
+
+      timeoutUploadedNames.length = 0;
+      const timeoutOnlyRetry = await timeoutHarness.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '408 保留部分缓存',
+        attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+        asTeammate: true,
+        idempotencyKey: 'idem-timeout-reuse',
+      });
+      expect(timeoutUploadedNames).toEqual(['b.pdf']);
+      expect(timeoutOnlyRetry).toMatchObject({
+        ok: true,
+        attachments: [
+          { media_id: 'timeout-a.pdf-3', name: 'a.pdf' },
+          { media_id: 'timeout-b.pdf-4', name: 'b.pdf' },
+          { media_id: 'timeout-c.pdf-3', name: 'c.pdf' },
+        ],
+      });
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

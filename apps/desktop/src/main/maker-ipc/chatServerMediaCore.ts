@@ -23,6 +23,7 @@ export type ChatUploadAttachment = BotGroupAttachment & {
 export interface ChatMediaUploadOptions {
   reusedBlocks?: ReadonlyMap<number, ChatContentBlock>;
   onPartialUploaded?: (index: number, attachment: ChatUploadAttachment, block: ChatContentBlock) => void;
+  onPartialFailed?: (errors: readonly unknown[]) => void;
 }
 
 export const CHAT_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
@@ -124,15 +125,24 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
       await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, attachments.length) }, worker));
       const failed = results.find(result => result.status === 'rejected');
       if (failed) {
-        if (uploadOptions?.onPartialUploaded) {
+        if (uploadOptions?.onPartialUploaded || uploadOptions?.onPartialFailed) {
           await checkUpload();
           for (const attachment of attachments) {
             attachment.assertCurrent?.();
           }
-          for (let index = 0; index < results.length; index += 1) {
-            const result = results[index]!;
-            if (result.status === 'fulfilled' && result.value) {
-              uploadOptions.onPartialUploaded(index, attachments[index]!, result.value);
+          if (uploadOptions.onPartialFailed) {
+            const errors: unknown[] = [];
+            for (const result of results) {
+              if (result.status === 'rejected') errors.push(result.reason);
+            }
+            uploadOptions.onPartialFailed(errors);
+          }
+          if (uploadOptions.onPartialUploaded) {
+            for (let index = 0; index < results.length; index += 1) {
+              const result = results[index]!;
+              if (result.status === 'fulfilled' && result.value) {
+                uploadOptions.onPartialUploaded(index, attachments[index]!, result.value);
+              }
             }
           }
         }

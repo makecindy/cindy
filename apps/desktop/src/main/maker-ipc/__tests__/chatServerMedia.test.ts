@@ -782,4 +782,45 @@ describe('chat private media', () => {
     expect(onPartialUploaded).not.toHaveBeenCalled();
   });
 
+  it('reports every rejected error via onPartialFailed while keeping the first error as the thrown reason', async () => {
+    const t = uploadServer();
+    const api: ChatApi = vi.fn(async (route, method, data, actor) => {
+      if (route.endsWith('/media') && (data as Prepare).name === 'b.pdf') {
+        throw new ChatResponseError('SERVICE_UNAVAILABLE', 503);
+      }
+      if (route.endsWith('/media') && (data as Prepare).name === 'c.pdf') {
+        throw new ChatResponseError('INVALID_MEDIA', 400);
+      }
+      return t.api(route, method, data, actor);
+    }) as unknown as ChatApi;
+    const files = ['a.pdf', 'b.pdf', 'c.pdf'].map(name => ({
+      ...attachment,
+      id: name,
+      name,
+      category: 'file' as const,
+      mimeType: 'application/pdf',
+      size: 10,
+      url: null,
+      readBytes: async () => Buffer.from(`%PDF-1.7\n${name}`),
+    }));
+    const onPartialFailed = vi.fn();
+    const onPartialUploaded = vi.fn();
+    const media = createChatMedia(api, () => true, 'https://chat.example.test');
+
+    await expect(
+      media.upload('room', 'op-mixed-errors', files, 'actor', undefined, undefined, undefined, {
+        onPartialUploaded,
+        onPartialFailed,
+      }),
+    ).rejects.toMatchObject({ message: 'SERVICE_UNAVAILABLE', status: 503 });
+
+    expect(onPartialUploaded).toHaveBeenCalledTimes(1);
+    expect(onPartialFailed).toHaveBeenCalledTimes(1);
+    const reported = onPartialFailed.mock.calls[0]?.[0] as ChatResponseError[];
+    expect(reported.map(err => [err.message, err.status])).toEqual([
+      ['SERVICE_UNAVAILABLE', 503],
+      ['INVALID_MEDIA', 400],
+    ]);
+  });
+
 });
