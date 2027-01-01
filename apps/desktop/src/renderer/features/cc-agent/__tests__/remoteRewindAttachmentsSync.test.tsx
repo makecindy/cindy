@@ -178,8 +178,7 @@ describe('remote rewind attachments with draft sync', () => {
   const other = () => byHost({ op: 'setText', sessionKey: 'another-session', text: `x${Math.random()}` });
   const put = async (s: string, text: JSONContent | null, attachments: AttachedFile[]) => {
     saveDraft(s, { text, attachments });
-    // real-wait: wait for the 400ms draft text persist debounce to fire.
-    await new Promise((r) => setTimeout(r, 650));
+    flushComposerDraftPersistence();
     await settle();
   };
   const start = async (s: string) => {

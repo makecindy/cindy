@@ -62,7 +62,7 @@ import { createLogger } from '@/lib/logger';
 import { isRemoteMaterializationValid } from '@/lib/messageAttachmentPayload';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
-import { rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
+import { isRemoteMediaUrl, rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '../../shared/ipcError';
 
 const log = createLogger('composerDraftSyncBridge');
@@ -445,17 +445,22 @@ function isRemoteDraftBaseImageMaterialized(
   return true;
 }
 
+function storedOnlyOnAnotherDevice(file: AttachedFile): boolean {
+  if (!file.remoteTargetDeviceId || (file.url && !isRemoteMediaUrl(file.url))) return false;
+  if (!isRemoteMaterializationValid(file, file.remoteTargetDeviceId)) return true;
+  return file.remoteStagedPath !== undefined && file.path === file.remoteStagedPath;
+}
+
 function toHostAttachmentInput(
   file: AttachedFile,
   target: DraftSyncTarget,
   prevSignature?: string,
 ): OutboundDraftAttachmentInput | null {
   if (
-    file.remoteTargetDeviceId &&
-    (target.kind !== 'remote' || file.remoteTargetDeviceId !== target.deviceId)
-  ) {
-    return null;
-  }
+    file.remoteTargetDeviceId !== undefined &&
+    (target.kind !== 'remote' || file.remoteTargetDeviceId !== target.deviceId) &&
+    storedOnlyOnAnotherDevice(file)
+  ) return null;
   const category = toDraftAttachmentCategory(file.category);
   const annotations = normalizedDraftAttachmentAnnotations(file);
   if (target.kind === 'remote') {
@@ -1324,7 +1329,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ? undefined
         : new Set(adapter.getDraftSnapshot(localKey).attachments
             .filter((att) =>
-              (!previouslySynced?.has(att.id) || (Boolean(remoteDeviceId) && !previouslySynced.get(att.id)?.signature)) &&
+              (!previouslySynced?.has(att.id) || (!previouslySynced.get(att.id)?.signature && (Boolean(remoteDeviceId) || storedOnlyOnAnotherDevice(att)))) &&
               !hostAttachmentIds.has(att.id) &&
               !pendingRemovedIds?.has(att.id) &&
               !cancelledAddIds?.has(att.id))
@@ -2777,6 +2782,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (target.kind === 'local' && hasPendingLegacy) continue;
       const upload = getPendingAttachmentUpload(key, file, target, prevMap);
       if (!upload) {
+        if (target.kind === 'local' && storedOnlyOnAnotherDevice(file) && !prevMap.has(file.id)) {
+          syncedAttachmentIdsByKey.set(key, prevMap.set(file.id, { signature: '' }));
+        }
         if (target.kind === 'remote' && isRemoteMaterializationValid(file, target.deviceId)) forgetRemoval(file.id);
         continue;
       }
