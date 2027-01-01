@@ -3178,7 +3178,7 @@ describe('two-stage topic delivery boundaries', () => {
     await runner.run(); await runner.run();
     expect(client.shareToMain).toHaveBeenCalledOnce();
     expect(accessLost).not.toHaveBeenCalled();
-    expect(store.getSnapshot()[0].chat?.shareToMain).toMatchObject({ state: 'failed', error: 'TOPIC_LOCKED' });
+    expect(store.getSnapshot()[0].chat?.shareToMain).toMatchObject({ state: 'failed', error: 'THREAD_SHARE_FAILED' });
     expect(store.getSnapshot()[0].suspended).toBeFalsy();
   });
 
