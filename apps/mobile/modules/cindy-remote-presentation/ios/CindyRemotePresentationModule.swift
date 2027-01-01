@@ -73,11 +73,11 @@ public class CindyRemotePresentationModule: Module {
       AsyncFunction("receive") { (view: RemoteDesktopVideoView, message: [String: Any]) in
         view.receive(message)
       }
-      AsyncFunction("sendInput") { (view: RemoteDesktopVideoView, message: [String: Any]) -> Bool in
-        view.sendInput(message)
+      AsyncFunction("sendInput") { (view: RemoteDesktopVideoView, message: [String: Any], promise: Promise) in
+        view.sendInput(message) { sent in promise.resolve(sent) }
       }
-      AsyncFunction("sendRequest") { (view: RemoteDesktopVideoView, message: [String: Any]) -> Bool in
-        view.sendRequest(message)
+      AsyncFunction("sendRequest") { (view: RemoteDesktopVideoView, message: [String: Any], promise: Promise) in
+        view.sendRequest(message) { sent in promise.resolve(sent) }
       }
     }
     AsyncFunction("readClipboard") { () -> String in

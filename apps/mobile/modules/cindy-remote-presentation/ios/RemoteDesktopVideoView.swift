@@ -100,6 +100,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     }
     inactiveObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
+      self.receiver?.cancelPendingSends()
       self.receiver?.resetStats()
       self.receiver?.updateFirstFrameDeadline(active: false)
       self.reportPresentationState("willResignActive")
@@ -290,13 +291,19 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     }
     current.begin(fallbackServers: config["iceServers"] as? [[String: Any]] ?? [])
   }
-  func sendInput(_ message: [String: Any]) -> Bool {
-    guard !presenting, message["epoch"] as? String == configuration?["epoch"] as? String else { return false }
-    return receiver?.sendInput(message) == true
+  func sendInput(_ message: [String: Any], completion: @escaping (Bool) -> Void) {
+    guard !presenting, let receiver, message["epoch"] as? String == receiver.epoch else {
+      completion(false)
+      return
+    }
+    receiver.sendInput(message, completion: completion)
   }
-  func sendRequest(_ message: [String: Any]) -> Bool {
-    guard !presenting, message["epoch"] as? String == configuration?["epoch"] as? String else { return false }
-    return receiver?.sendRequest(message) == true
+  func sendRequest(_ message: [String: Any], completion: @escaping (Bool) -> Void) {
+    guard !presenting, let receiver, message["epoch"] as? String == receiver.epoch else {
+      completion(false)
+      return
+    }
+    receiver.sendRequest(message, completion: completion)
   }
   private func emit(_ value: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: value),
@@ -538,6 +545,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     guard !privacyActive, wantsPresentation || automaticPresentation, receiver != nil else {
       controller.stopPictureInPicture(); return
     }
+    receiver?.cancelPendingSends()
     presenting = true
     updateInlineVisibility()
     receiver?.replyToViewChallenge()
