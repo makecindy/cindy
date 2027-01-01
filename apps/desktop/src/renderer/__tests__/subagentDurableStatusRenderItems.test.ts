@@ -64,4 +64,22 @@ describe('buildRenderItems — durable Subagent status', () => {
     const { items } = buildRenderItems(messages, taskUpdates);
     expect(topLevelAgentTask(groupWorkRuns(items, false))).toBeUndefined();
   });
+
+  it('marks a call with neither result nor record as stopped only when told the list is complete', () => {
+    const lost = messages.filter((message) => message.clientId !== 'agent-receipt');
+    const card = (unrecordedSubagentsStopped: boolean) => buildRenderItems(lost, undefined, undefined, {
+      subagentRunStatuses: buildSubagentRunStatusIndex([]),
+      unrecordedSubagentsStopped,
+    }).items.find((item) => item.type === 'agent_task');
+    expect(card(true)).toMatchObject({ durableStatus: 'stopped' });
+    expect(card(false)).not.toHaveProperty('durableStatus');
+  });
+
+  it('leaves a call that already has a result to the result itself', () => {
+    const { items } = buildRenderItems(messages, undefined, undefined, {
+      subagentRunStatuses: buildSubagentRunStatusIndex([]),
+      unrecordedSubagentsStopped: true,
+    });
+    expect(items.find((item) => item.type === 'agent_task')).not.toHaveProperty('durableStatus');
+  });
 });
