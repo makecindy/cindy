@@ -993,7 +993,7 @@ describe('what a computer offers to another one of the same account', () => {
     expect(listed.providers[1]).toEqual({ id: 'openai', remoteInvocationEnabled: true });
   });
 
-  it('leaves out the plugin engines the table says the asking computer does not use through here', () => {
+  it('marks the plugin engines the table says the asking computer does not use through here, and keeps them listed', () => {
     const engines = [{ providerId: 'plugin-engine:a' }, { providerId: 'plugin-engine:b' }];
     const asked: string[] = [];
     const result = __testing.withPluginEngineListingFor(engines, 'laptop-2', (requester, providerId) => {
@@ -1001,7 +1001,7 @@ describe('what a computer offers to another one of the same account', () => {
       return providerId !== 'plugin-engine:b';
     });
     expect(asked).toEqual(['laptop-2:plugin-engine:a', 'laptop-2:plugin-engine:b']);
-    expect(result).toEqual([{ providerId: 'plugin-engine:a' }]);
+    expect(result).toEqual([{ providerId: 'plugin-engine:a' }, { providerId: 'plugin-engine:b', notForThisComputer: true }]);
     expect(engines).toHaveLength(2);
     expect(__testing.withPluginEngineListingFor(engines, 'laptop-2', () => true)).toBe(engines);
     expect(__testing.withPluginEngineListingFor(null, 'laptop-2', () => false)).toBe(null);

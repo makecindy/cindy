@@ -228,6 +228,20 @@ describe('smart routing follows the account', () => {
     expect(laptop.file()!.before!.routes.map((item) => item.name)).toEqual(['Code', 'Writing', 'Only here']);
   });
 
+  it('keeps this computer as it is when both setups together do not fit in the route limit', async () => {
+    const many = (prefix: string) => Array.from({ length: 20 }, (_, index) => route(`${prefix}${index}`, `${prefix} ${index}`));
+    const studio = createComputer(server, STUDIO, { routes: many('s') });
+    const laptop = createComputer(server, LAPTOP, { routes: many('l') });
+    studio.start();
+    await settle();
+    laptop.start();
+    await settle();
+    expect(laptop.names()).toEqual(many('l').map((item) => item.name));
+    expect(laptop.warnings).toContain('model groups do not fit together, so this computer keeps its own');
+    expect(laptop.file()?.joined ?? false).toBe(false);
+    expect(studio.names()).toEqual(many('s').map((item) => item.name));
+  });
+
   it('points a kept route at the renamed copy when an id clashes with a different route on the account', async () => {
     const studio = createComputer(server, STUDIO, { routes: [route('b', 'Night')] });
     const laptop = createComputer(server, LAPTOP, {

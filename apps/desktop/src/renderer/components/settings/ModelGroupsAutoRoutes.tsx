@@ -268,7 +268,7 @@ const confirmedSubscriptionProvider = (provider: Provider) => usableProvider(pro
 const usableLocalPluginEngine = (engine: PluginEngineView) =>
   !engine.suspended && isPluginEngineSelectable(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 const usableRemotePluginEngine = (engine: PluginEngineView) =>
-  isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
+  engine.notForThisComputer !== true && isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 
 function remoteGroupAccountCount(
   members: readonly { target: RemoteAccountPoolTarget; pool: SubscriptionPoolView | undefined }[],

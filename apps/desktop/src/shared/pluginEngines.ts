@@ -110,6 +110,7 @@ export interface PluginEngineView {
   defaultPermissionMode: PluginEnginePermissionModeId;
   remoteUse?: { supported: boolean; enabled: boolean; shareSupported?: boolean };
   hostToolsOnly?: true;
+  notForThisComputer?: true;
   hidden?: true;
   suspended?: true;
   declaredName?: string;

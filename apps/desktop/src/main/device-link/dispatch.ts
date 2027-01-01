@@ -7559,11 +7559,15 @@ function withPluginEngineListingFor(
   allowed: (requesterDeviceId: string, providerId: string) => boolean,
 ): unknown {
   if (!Array.isArray(result)) return result;
-  const next = result.filter((engine: unknown) => {
-    const providerId = engine && typeof engine === 'object' ? (engine as { providerId?: unknown }).providerId : undefined;
-    return typeof providerId !== 'string' || allowed(requesterDeviceId, providerId);
+  let changed = false;
+  const next = result.map((engine: unknown) => {
+    if (!engine || typeof engine !== 'object' || Array.isArray(engine)) return engine;
+    const providerId = (engine as { providerId?: unknown }).providerId;
+    if (typeof providerId !== 'string' || allowed(requesterDeviceId, providerId)) return engine;
+    changed = true;
+    return { ...(engine as Record<string, unknown>), notForThisComputer: true };
   });
-  return next.length === result.length ? result : next;
+  return changed ? next : result;
 }
 
 function projectProviderListForShare(

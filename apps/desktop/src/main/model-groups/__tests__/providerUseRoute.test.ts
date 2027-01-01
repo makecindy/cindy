@@ -211,6 +211,17 @@ describe('a running task and the provider use table', () => {
     await expect(removed.send(removed.running(runsOn))).resolves.toMatchObject({ action: 'switch', target: { providerId: 'other' } });
   });
 
+  it('keeps a remote task in a provider route with the settings of the account that is on, not of the first account row', async () => {
+    const members = [{ providerId: 'cur', accountId: 'a', off: true }, { providerId: 'cur', accountId: 'b' }, { providerId: 'other' }];
+    const tasks = world({ table: { cur: direct, other: direct }, rows: [row('other')], members });
+    await expect(tasks.send(tasks.running(STUDIO))).resolves.toMatchObject({ action: 'keep' });
+    const allOff = world({
+      table: { cur: direct, other: direct }, rows: [row('other')],
+      members: [{ providerId: 'cur', accountId: 'a', off: true }, { providerId: 'cur', accountId: 'b', off: true }, { providerId: 'other' }],
+    });
+    await expect(allOff.send(allOff.running(STUDIO))).resolves.toMatchObject({ action: 'switch', target: { providerId: 'other' } });
+  });
+
   it('still leaves a source the group itself no longer has', async () => {
     const tasks = world({ table: { cur: via(STUDIO), other: direct }, rows: [row('other')] });
     await expect(tasks.send(tasks.running())).resolves.toMatchObject({ action: 'switch', target: { providerId: 'other' } });

@@ -118,8 +118,11 @@ function keepRunningMember(
   config: ModelGroupsConfig,
 ): ModelGroupPlacedRoute {
   const members = config.sourceRoutes?.find((route) => route.id === configured.parent?.id)?.sources ?? [];
-  const at = members.findIndex((member) => member.providerId === running.providerId && !member.agentDeviceId
-    && (!member.accountId || !running.accountId || member.accountId === running.accountId));
+  const matching = members.flatMap((member, index) => member.providerId === running.providerId && !member.agentDeviceId
+    && (!member.accountId || !running.accountId || member.accountId === running.accountId) ? [index] : []);
+  const at = matching.find((index) => running.accountId && members[index].accountId === running.accountId)
+    ?? matching.find((index) => !members[index].off)
+    ?? matching[0] ?? -1;
   const decision = at >= 0 && !isProviderShareAgentDeviceId(running.agentDeviceId) ? providerUseFor(running.providerId) : null;
   if (!decision || decision.mode === 'off') return placed;
   if ((decision.mode === 'via' ? decision.via : null) === (running.agentDeviceId || null)) return placed;

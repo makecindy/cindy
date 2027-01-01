@@ -567,6 +567,14 @@ export function createModelGroupSync(ports: ModelGroupSyncPorts): ModelGroupSync
     unlisted = new Set();
 
     const shown = showModelGroups(liveUnits(next), next.order.refs, self);
+    const shownIds = { route: new Set(shown.routes.map((item) => item.id)), source: new Set((shown.sourceRoutes ?? []).map((item) => item.id)) };
+    const overflow = [...liveUnits(next).values()].some((unit) =>
+      unit.kind !== 'auto' && !(unit.kind === 'route' ? shownIds.route : shownIds.source).has(unit.id));
+    if (overflow) {
+      if (lastFailure !== 'OVERFLOW') ports.log.warn('model groups do not fit together, so this computer keeps its own');
+      lastFailure = 'OVERFLOW';
+      return 'unready';
+    }
     if (!isDeepStrictEqual(splitModelGroups(shown), splitModelGroups(local.config))) {
       const result = await ports.store.write(shown, { expectedRevision: local.revision, assertCurrent: () => assertCurrent(at) });
       assertCurrent(at);

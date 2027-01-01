@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { resolveActivePluginEngine, type PluginEngineChoice } from '../pluginEngineSelection';
+import { remotePluginEngineChoices, resolveActivePluginEngine, type PluginEngineChoice } from '../pluginEngineSelection';
+import type { PluginEngineView } from '../../../shared/pluginEngines';
 
 const XAI_OAUTH_ACCOUNT = 'grok-account';
 
@@ -84,5 +85,19 @@ describe('resolveActivePluginEngine saved remote model', () => {
   it('never borrows the same engine from this computer when the remote one is missing', () => {
     expect(resolveActivePluginEngine([local], saved)).toBeNull();
     expect(resolveActivePluginEngine([remote], { ...saved, deviceId: undefined })).toBeNull();
+  });
+});
+
+describe('remotePluginEngineChoices and the provider use table', () => {
+  const engine = (key: string, extra: Partial<PluginEngineView> = {}): PluginEngineView => ({
+    key, providerId: `acp-plugin:${key}`, ghostId: key.split(':')[0]!, harnessId: 'h', name: key,
+    availability: { state: 'available' }, models: [{ id: 'm', displayName: 'M' }],
+    permissionModes: [], defaultPermissionMode: 'ask', remoteUse: { supported: true, enabled: true }, ...extra,
+  });
+
+  it('leaves out an engine the table says this computer does not use through the other one', () => {
+    const catalogues = new Map([['studio', [engine('a:h'), engine('b:h', { notForThisComputer: true })]]]);
+    const choices = remotePluginEngineChoices([{ deviceId: 'studio' }] as never, catalogues, (id) => id);
+    expect(choices.map((choice) => choice.key)).toEqual(['a:h']);
   });
 });

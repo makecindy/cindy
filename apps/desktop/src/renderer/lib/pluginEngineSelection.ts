@@ -387,6 +387,7 @@ export function remotePluginEngineChoices(
     (catalogues.get(device.catalogueKey ?? device.deviceId) ?? [])
       .filter((engine) =>
         !!pluginEngineKeyFromProviderId(engine.providerId)
+        && engine.notForThisComputer !== true
         && isPluginEngineOfferedRemotely(engine)
         && (engine.models.length > 0 || engine.defaultModelAllowed !== false))
       .map((engine) => {
