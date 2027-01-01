@@ -287,14 +287,12 @@ const imageBudget = createDraftImageBudget({
 });
 
 function storeDraft(key: string, draft: ComposerDraft): void {
-  const suggestion = composerSuggestionPrefixes.get(key);
-  if (suggestion && draft.text !== drafts.get(key)?.text) {
-    const blocks = normalizedDraftBlocks(draft.text);
-    if (!suggestion.every((block, index) =>
-      blocks[index] && block === composerSuggestionBlockKey(blocks[index])
-    )) {
-      composerSuggestionPrefixes.delete(key);
-    }
+  const snapshot = draft.text && composerSuggestionSnapshots.get(draft.text);
+  const suggestion = snapshot && snapshot.key === key ? snapshot.prefix : composerSuggestionPrefixes.get(key);
+  if (suggestion && draft.text && suggestionMatchesDraft(suggestion, draft.text)) {
+    rememberComposerSuggestionPrefix(key, suggestion, draft.text);
+  } else if (suggestion) {
+    composerSuggestionPrefixes.delete(key);
   }
   const order = localAttachmentOrders.get(key);
   if (!draft.attachments.length) localAttachmentOrders.delete(key);
@@ -1469,6 +1467,19 @@ export function moveDraftToSession(
 
 const voiceDictatedDraftKeys = new Set<string>();
 const composerSuggestionPrefixes = new Map<string, string[]>();
+const composerSuggestionSnapshots = new WeakMap<JSONContent, { key: string; prefix: string[] }>();
+
+function rememberComposerSuggestionPrefix(key: string, prefix: string[], text: JSONContent): void {
+  composerSuggestionPrefixes.set(key, prefix);
+  composerSuggestionSnapshots.set(text, { key, prefix });
+}
+
+function suggestionMatchesDraft(prefix: readonly string[], text: JSONContent): boolean {
+  const blocks = normalizedDraftBlocks(text);
+  return prefix.every((block, index) =>
+    blocks[index] && block === composerSuggestionBlockKey(blocks[index])
+  );
+}
 
 function composerSuggestionBlockKey(block: JSONContent): string {
   if (block.type === 'orderedList') {
@@ -1485,7 +1496,9 @@ export function getComposerSuggestionPrefixLength(sessionId: string): number {
 }
 
 export function setComposerSuggestionPrefix(sessionId: string, blocks: readonly JSONContent[]): void {
-  composerSuggestionPrefixes.set(draftKey(sessionId), blocks.map(composerSuggestionBlockKey));
+  const key = draftKey(sessionId);
+  const text = drafts.get(key)?.text;
+  if (text && blocks.length > 0) rememberComposerSuggestionPrefix(key, blocks.map(composerSuggestionBlockKey), text);
 }
 
 export function invalidateEditedComposerSuggestion(
@@ -1501,6 +1514,8 @@ export function invalidateEditedComposerSuggestion(
     return previous && current && previous.eq(current);
   })) {
     composerSuggestionPrefixes.delete(key);
+    const text = drafts.get(key)?.text;
+    if (text) composerSuggestionSnapshots.delete(text);
   }
 }
 
