@@ -986,7 +986,7 @@ function createChatServer(
       departureCheckRunning = true;
       for (const roomId of ownDepartures) checkingDepartures.add(roomId);
       ownDepartures.clear();
-      void (reconcileInFlight ?? Promise.resolve()).catch(() => undefined).then(() => reconcileRooms()).catch(error => {
+      void (reconcileInFlight ?? Promise.resolve()).then(() => reconcileRooms()).catch(error => {
         backgroundGate.observe(error);
         const serverRetryAt = error instanceof ChatResponseError ? error.retryAt ?? error.serviceRetryAt ?? 0 : 0;
         departureRetryAt = Math.max(Date.now() + OWN_DEPARTURE_RETRY_MS, backgroundGate.until, serverRetryAt);

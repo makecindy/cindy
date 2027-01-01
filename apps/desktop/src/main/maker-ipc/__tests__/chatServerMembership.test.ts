@@ -698,6 +698,28 @@ describe('Chat Server membership notices', () => {
       expect(archiveGroupLanes).toHaveBeenCalledExactlyOnceWith(roomId, expect.any(Function));
     });
 
+    it('waits as advised when the older list read it was queued behind fails', async () => {
+      hidden = true;
+      const socket = await connect();
+      const gate = Promise.withResolvers<void>();
+      listFailure = { status: 503, headers: { 'retry-after': '120' } };
+      listGate = gate.promise;
+      fixture.handle.mockClear();
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      member = false;
+      await own(socket, 'left');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(listReads()).toBe(1);
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(listReads()).toBe(1);
+      listFailure = undefined;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(listReads()).toBe(2);
+      expect(archiveGroupLanes).toHaveBeenCalledExactlyOnceWith(roomId, expect.any(Function));
+    });
+
     it('does not retry a failed check for a group rejoined while it was pending', async () => {
       hidden = true;
       const socket = await connect();
