@@ -4,9 +4,10 @@ import type { InputDeliveryReceipt } from '@cindy/device-link';
 
 import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current';
 import { agentInputQueueSnapshots, messages, sessions } from './schema';
+import { nonTerminalBoundaryMessageSql } from './sessionTerminal.js';
 import { createLogger } from '../logger';
 import {
-  isUncertainPeerSteerItem,
+  isUncertainIsolatedQueueItem,
   sanitizeQueuedMessageForPersistence,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
@@ -62,6 +63,10 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
     return;
   }
   return isRestorableQueuedMessage(value) ? withoutSnapshotMetadata(value) : undefined;
+}
+
+export function hasRestorableQueueSnapshotItem(value: unknown): boolean {
+  return !!readSnapshotItem(value);
 }
 
 function isQueuedMessageShape(value: unknown): value is AgentInputQueuedMessage {
@@ -200,29 +205,71 @@ async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: str
 export function hasInputDeliveryCancellation(sessionId: string, clientId: string): boolean {
   return cancelledDeliveryIds.get(queueKey(queueOwner(), sessionId))?.has(clientId) === true;
 }
-async function chainWrite(sessionId: string, kind: 'snapshot' | 'cancellation', op: (owner: CurrentDbClientSnapshot) => Promise<void>, check?: () => void): Promise<void> {
+const _writeNodePrevious = new WeakMap<Promise<void>, Promise<void>>();
+const _abortedWriteResults = new WeakSet<Promise<void>>();
+const _settledSuccessWriteResults = new WeakSet<Promise<void>>();
+const _abortedBeforeCommitErrors = new WeakSet<object>();
+export function isAbortedBeforeSnapshotCommit(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && _abortedBeforeCommitErrors.has(error);
+}
+async function chainWrite(
+  sessionId: string,
+  kind: 'snapshot' | 'cancellation',
+  op: (owner: CurrentDbClientSnapshot, guard?: () => void, markCommitted?: () => void) => Promise<void>,
+  check?: () => void,
+): Promise<void> {
   const owner = queueOwner();
   const sid = sessionId;
   sessionId = queueKey(owner, sid);
   const prev = _writeChains.get(sessionId) ?? Promise.resolve();
+  const previousLatest = kind === 'snapshot' ? _latestWriteResults.get(sessionId) : undefined;
+  let abortedBeforeCommit = false;
+  let committed = false;
+  const guardedCheck = check ? () => {
+    try {
+      check();
+    } catch (error) {
+      if (!committed) {
+        abortedBeforeCommit = true;
+        if (typeof error === 'object' && error !== null) _abortedBeforeCommitErrors.add(error);
+      }
+      throw error;
+    }
+  } : undefined;
   const opResult = prev.then(async () => {
     assertQueueOwner(owner);
-    check?.();
-    if (pendingCancellations.has(queueKey(owner, sid))) await flushCancellations(owner, sid, check);
-    await op(owner);
+    guardedCheck?.();
+    if (pendingCancellations.has(queueKey(owner, sid))) await flushCancellations(owner, sid, guardedCheck);
+    await op(owner, guardedCheck, () => { committed = true; });
     assertQueueOwner(owner);
   });
   void opResult.catch(() => undefined);
   const chainNext = opResult.catch(() => undefined).finally(() => {
     if (_writeChains.get(sessionId) === chainNext) _writeChains.delete(sessionId);
   });
+  if (kind === 'snapshot' && previousLatest) _writeNodePrevious.set(opResult, previousLatest);
   if (kind === 'snapshot') void opResult.then(
     () => {
+      _settledSuccessWriteResults.add(opResult);
+      _writeNodePrevious.delete(opResult);
       if (_latestWriteResults.get(sessionId) === opResult) {
         _latestWriteResults.delete(sessionId);
       }
     },
-    () => undefined,
+    () => {
+      if (!abortedBeforeCommit) {
+        _writeNodePrevious.delete(opResult);
+        return;
+      }
+      _abortedWriteResults.add(opResult);
+      if (_latestWriteResults.get(sessionId) !== opResult) return;
+      let candidate = _writeNodePrevious.get(opResult);
+      while (candidate && (_abortedWriteResults.has(candidate) || _settledSuccessWriteResults.has(candidate))) {
+        candidate = _writeNodePrevious.get(candidate);
+      }
+      if (candidate) _latestWriteResults.set(sessionId, candidate);
+      else _latestWriteResults.delete(sessionId);
+    },
   );
   _writeChains.set(sessionId, chainNext);
   if (kind === 'snapshot') _latestWriteResults.set(sessionId, opResult);
@@ -284,7 +331,7 @@ export async function readInputDeliveryReceipts(
   const provisional = new Set<string>();
   for (const value of raw) {
     const item = readDeliveryReceiptPendingItem(value);
-    if (!item || isUncertainPeerSteerItem(item)) continue;
+    if (!item || isUncertainIsolatedQueueItem(item)) continue;
     const ids = item.unsentGeneration ? unsent : pending;
     ids.add(item.clientId);
     if (item.origin?.kind === 'orca' && (item.orcaBatchDispatch === 'preparing' || item.orcaBatchDispatch === 'unconfirmed')) {
@@ -346,13 +393,14 @@ export function saveAgentInputQueueSnapshot(
   queuePausedByUser = false,
   beforeCommit?: () => void,
 ): Promise<void> {
-  return chainWrite(sessionId, 'snapshot', async (owner) => {
+  return chainWrite(sessionId, 'snapshot', async (owner, guard, markCommitted) => {
     try {
       const db = owner.client.drizzle;
       if (items.length === 0 && !orcaReportsStopped) {
         await writeSnapshotQuery(owner, db
           .delete(agentInputQueueSnapshots)
-          .where(eq(agentInputQueueSnapshots.sessionId, sessionId)), beforeCommit);
+          .where(eq(agentInputQueueSnapshots.sessionId, sessionId)), guard);
+        markCommitted?.();
         return;
       }
       const persistableItems = items.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
@@ -408,21 +456,22 @@ export function saveAgentInputQueueSnapshot(
         .onConflictDoUpdate({
           target: agentInputQueueSnapshots.sessionId,
           set: { payload, updatedAt: now },
-        }), beforeCommit);
+        }), guard);
+      markCommitted?.();
       const mergedIds = new Set(persistableItems.flatMap(item =>
         Array.isArray(item.mergedDeliveryClientIds) ? item.mergedDeliveryClientIds.filter(id => typeof id === 'string' && id !== item.clientId) : []));
       if (mergedIds.size > 0) {
         await writeSnapshotQuery(owner, db.update(sessions).set({ listMessageCount: null })
-          .where(eq(sessions.id, sessionId)), beforeCommit);
+          .where(eq(sessions.id, sessionId)), guard);
       }
       for (const clientId of mergedIds) {
         assertQueueOwner(owner);
         await writeSnapshotQuery(owner, db.insert(messages).values({ id: randomUUID(), sessionId, clientId,
-          role: 'message_tombstone', content: 'null', createdAt: now, rewindAt: now }).onConflictDoNothing(), beforeCommit);
+          role: 'message_tombstone', content: 'null', createdAt: now, rewindAt: now }).onConflictDoNothing(), guard);
       }
       if (mergedIds.size > 0) {
         await writeSnapshotQuery(owner, db.update(sessions).set({ listMessageCount: null })
-          .where(eq(sessions.id, sessionId)), beforeCommit);
+          .where(eq(sessions.id, sessionId)), guard);
       }
     } catch (err) {
       log.warn('saveAgentInputQueueSnapshot failed', {
@@ -473,6 +522,7 @@ const pendingErrorTail = `EXISTS (
     WHERE tail.session_id = session.id
       AND tail.rewind_at IS NULL
       AND tail.created_at > COALESCE(session.cleared_at, 0)
+      AND ${nonTerminalBoundaryMessageSql('tail')}
     ORDER BY tail.created_at DESC, tail.rowid DESC
     LIMIT 1
   )
@@ -518,6 +568,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
                IN ('claude-code', 'codex', 'pi', 'acp')
            AND COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'
            AND COALESCE(json_extract(item.value, '$.orcaPeerDelivery.steerState'), '') <> 'uncertain'
+           AND COALESCE(json_extract(item.value, '$.orcaPeerDelivery.deliveryState'), '') <> 'uncertain'
          ELSE 0 END
        )
        AND NOT EXISTS (
@@ -817,8 +868,17 @@ export async function readPersistedInputReceiptStates(
       result.set(row.clientId, 'accepted');
     }
   }
+  const owner = getCurrentDbClientSnapshot();
+  const key = owner ? queueKey(owner, sessionId) : null;
+  const cancelledSet = key ? cancelledDeliveryIds.get(key) : undefined;
+  const pendingMap = key ? pendingCancellations.get(key) : undefined;
   for (const clientId of clientIds) {
-    if (!result.has(clientId)) result.set(clientId, 'absent');
+    if (!result.has(clientId)) {
+      result.set(
+        clientId,
+        cancelledSet?.has(clientId) || pendingMap?.has(clientId) ? 'removed' : 'absent',
+      );
+    }
   }
   return result;
 }

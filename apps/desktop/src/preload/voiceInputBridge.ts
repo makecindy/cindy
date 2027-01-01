@@ -156,7 +156,34 @@ type VoiceInputModelSelectionPatchWire = {
   refinerProviderChain?: string[] | null;
 };
 
+const VOICE_INPUT_QUIT_FLUSH_CHANNEL = 'voice-input:flush-pending-settings';
+const pendingSettingsFlushListeners = new Set<() => Promise<unknown> | void>();
+let pendingSettingsFlushRegistered = false;
+
+function ensurePendingSettingsFlushListener(): void {
+  if (pendingSettingsFlushRegistered) return;
+  pendingSettingsFlushRegistered = true;
+  ipcRenderer.on(VOICE_INPUT_QUIT_FLUSH_CHANNEL, (event) => {
+    const port = event.ports[0];
+    const tasks = [...pendingSettingsFlushListeners].map((listener) => {
+      try {
+        return Promise.resolve(listener());
+      } catch {
+        return Promise.resolve();
+      }
+    });
+    void Promise.allSettled(tasks).finally(() => {
+      try {
+        port?.postMessage('done');
+      } finally {
+        port?.close();
+      }
+    });
+  });
+}
+
 export function createVoiceInputBridge() {
+  ensurePendingSettingsFlushListener();
   const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
   const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
   const fanOutVoiceInputEvent = createIpcFanOut('voice-input:event');
@@ -319,6 +346,13 @@ export function createVoiceInputBridge() {
       throwVoiceInputSyncError(result);
     },
     onDataChanged: fanOutVoiceInputDataChanged,
+    onFlushPendingSettings: (listener: () => Promise<unknown> | void): (() => void) => {
+      ensurePendingSettingsFlushListener();
+      pendingSettingsFlushListeners.add(listener);
+      return () => {
+        pendingSettingsFlushListeners.delete(listener);
+      };
+    },
     speakerFilter: {
       getStatus: (): Promise<VoiceSpeakerFilterStatus> =>
         ipcRenderer.invoke(VOICE_SPEAKER_FILTER_CHANNELS.getStatus),
@@ -370,7 +404,9 @@ export function createVoiceInputBridge() {
       ipcRenderer.invoke('voice-input:global-paste', { text, rawTranscriptText }),
     restoreGlobalPasteTargetFocus: (): Promise<VoiceInputGlobalResult> =>
       ipcRenderer.invoke('voice-input:global-restore-target-focus'),
-    closeGlobalOverlay: (options?: { preservePasteTarget?: boolean }): Promise<{ ok: true }> =>
+    closeGlobalOverlay: (
+      options?: { preservePasteTarget?: boolean; restorePasteTarget?: boolean },
+    ): Promise<{ ok: true }> =>
       ipcRenderer.invoke('voice-input:global-overlay-close', options),
     showGlobalOverlay: (): Promise<VoiceInputGlobalResult> =>
       ipcRenderer.invoke('voice-input:global-overlay-show-passive'),

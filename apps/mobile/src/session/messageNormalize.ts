@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 import {
@@ -183,6 +183,7 @@ export interface NormalizedRemoteMessage {
   sharedAuthorMemberId?: string;
   sharedAuthorAccountId?: string;
   isSyntheticTrigger?: boolean;
+  hasOpenQuestion?: boolean;
 }
 
 export interface NormalizedSessionOrigin {
@@ -228,6 +229,7 @@ export interface NormalizedToolMedia {
   cacheKey?: string;
   previewable: boolean;
   actions?: NormalizedToolMediaActions;
+  cardId?: string;
 }
 
 export interface NormalizedToolMediaActionButton {
@@ -387,8 +389,14 @@ export function normalizeRemoteMessages(
       if (interactionTool && !options.includeInteractionTools) continue;
       const identity = parseMessageToolUse(message);
       const dispatchTool = orcaDispatchToolFromCall(identity.mcpToolName ?? identity.toolName, identity.input);
-      const orcaDispatchEvidence = dispatchTool && identity.toolUseId
-        ? projectOrcaDispatchReceipt(dispatchTool, toolResultPairing.rawResultsByToolUseId?.get(identity.toolUseId))
+      const receipt = repeatedReceipts.get(message);
+      const rawDispatchResult = receipt
+        ? receipt.rawResult
+        : identity.toolUseId
+          ? toolResultPairing.rawResultsByToolUseId?.get(identity.toolUseId)
+          : undefined;
+      const orcaDispatchEvidence = dispatchTool
+        ? projectOrcaDispatchReceipt(dispatchTool, rawDispatchResult)
         : undefined;
       const dispatchCard = buildOrcaDispatchCard(dispatchTool?.tool ?? tool.toolName, dispatchTool?.input ?? tool.input);
       if (dispatchCard) {
@@ -403,11 +411,10 @@ export function normalizeRemoteMessages(
           orcaDispatchEvidence,
           align: 'agent',
           createdAt: message.createdAt,
-          settledAt: toolResultPairing.resultCreatedAtFor(message, tool),
+          settledAt: receipt ? receipt.at : toolResultPairing.resultCreatedAtFor(message, tool),
         });
         continue;
       }
-      const receipt = dispatchTool ? undefined : repeatedReceipts.get(message);
       const secondaryBody = receipt ? receipt.body : toolResultContentFor(message, tool, toolResultPairing);
       const toolResultIsError = receipt ? receipt.isError : toolResultPairing.resultIsErrorFor(message, tool);
       const projection = projectToolResult(message, tool, secondaryBody, identity.mcpToolName ?? identity.toolName);
@@ -439,6 +446,10 @@ export function normalizeRemoteMessages(
     if (message.role === 'ask_user') {
       const ask = normalizeAskUser(message, options.pendingQuestionIds, relocatedAskCreatedAt.get(message));
       if (ask) result.push(ask);
+      else if (readRecord(message.content)?.status === 'pending') {
+        const asked = result.findLast(row => row.kind === 'user');
+        if (asked) asked.hasOpenQuestion = true;
+      }
       continue;
     }
 
@@ -464,7 +475,7 @@ export function normalizeRemoteMessages(
       const toolLoop = parseMobileToolLoopErrorDetails(c?.toolLoop);
       const actionRequired = errorReason === ACP_ACTION_REQUIRED_REASON ? readAcpActionRequiredDetails(c?.actionRequired) : undefined;
       const guidance =
-        (!actionRequired ? describeAgentAuthError(rawText) : null) ??
+        (!actionRequired && errorReason !== ACP_POLICY_REFUSAL_REASON ? describeAgentAuthError(rawText) : null) ??
         localizeAgentError(
           c?.reason,
           toolLoop,
@@ -843,6 +854,7 @@ interface ReusedToolPresentation {
   settled: boolean;
   exact: boolean;
   body?: string;
+  rawResult?: unknown;
   isError?: boolean;
   at?: string;
 }
@@ -910,6 +922,7 @@ function repeatedToolReceipts(
       }
       view.exact = true;
       view.settled = true;
+      view.rawResult = row.content;
       if (row.createdAt) view.at = row.createdAt;
       const text = toolResultContentToPreview(row.content);
       if (!shouldHideToolResult(previous.name, text)) {

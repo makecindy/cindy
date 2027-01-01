@@ -5332,6 +5332,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
     handle.setInteractionResolver?.(resolver as never);
 
+    for (const id of ['returned-1', 'returned-2']) {
+      firePermissionRequest(id, 'write', { path: `/tmp/${id}.txt` });
+      expect(await waitForResponse(id)).toMatchObject({ id, confirmed: false });
+    }
+    expect(resolver).not.toHaveBeenCalled();
     firePermissionRequest('policy-gray', 'write', {
       path: '/tmp/outside-gray.txt',
     });
@@ -6011,5 +6016,88 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       id: 'r6',
       confirmed: true,
     });
+  });
+
+  it('passes the derived session retention secret only to local main Pi processes and never to subagents or remote spawns', async () => {
+    const derivedHex = 'fedcba9876543210'.repeat(4);
+    const previousInherited = process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET;
+    process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET = '9'.repeat(64);
+    try {
+      const localDeps = buildDeps();
+      localDeps.derivePiModelRequestRetentionSecret = vi.fn((sessionId: string) =>
+        sessionId === 's-retention' ? derivedHex : undefined,
+      );
+      const localHandle = await new PiAgent(localDeps).startSession({
+        sessionId: 's-retention',
+        workingDir: cwd,
+        model: 'm',
+      });
+      try {
+        expect(captured.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET).toBe(derivedHex);
+        expect(JSON.parse(captured.env.CINDY_PI_SECRET_ENV_NAMES ?? '[]')).toContain(
+          'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET',
+        );
+        const runId = '00000000-0000-4000-8000-000000000099';
+        const runRoot = captured.env.CINDY_PI_SUBAGENT_RUN_ROOT!;
+        const ownerId = captured.env.CINDY_PI_SUBAGENT_OWNER_ID!;
+        const runDir = path.join(runRoot, runId);
+        mkdirSync(runDir, { recursive: true });
+        writeFileSync(path.join(runDir, 'runner.cjs'), "'use strict';\n", 'utf8');
+        writeFileSync(path.join(runDir, 'config.json'), '{}\n', 'utf8');
+        writeFileSync(path.join(runDir, 'status.json'), `${JSON.stringify({
+          version: 1,
+          runId,
+          taskId: 'retention-subagent',
+          parentSessionId: 's-retention',
+          runtimeOwnerId: ownerId,
+          runnerInstanceId: `launch-pending-${runId}`,
+          state: 'queued',
+          startedAt: Date.now(),
+          updatedAt: Date.now(),
+          tasks: [{
+            childId: `${runId}-1`,
+            sessionId: `${runId}-1`,
+            agent: 'scout',
+            status: 'queued',
+          }],
+        })}\n`, 'utf8');
+        fireSubagentRunnerRequest('r-retention-subagent', 'launch', runId);
+        const launchResponse = await waitForResponse('r-retention-subagent');
+        expect(JSON.parse(String(launchResponse.value))).toEqual({ ok: true, confirmed: true });
+        expect(captured.runnerLaunches).toHaveLength(1);
+        expect(captured.runnerLaunches[0]!.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET).toBeUndefined();
+      } finally {
+        await localHandle.close();
+      }
+
+      const fallbackHandle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 's-retention-none',
+        workingDir: cwd,
+        model: 'm',
+      });
+      try {
+        expect(captured.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET).toBeUndefined();
+      } finally {
+        await fallbackHandle.close();
+      }
+
+      const remoteDeps = buildDeps();
+      remoteDeps.derivePiModelRequestRetentionSecret = vi.fn(() => derivedHex);
+      const remoteHandle = await new PiAgent(remoteDeps).startSession({
+        sessionId: 's-retention-remote',
+        workingDir: cwd,
+        model: 'm',
+        remoteHostId: 'ssh-box',
+      });
+      try {
+        expect(remoteDeps.derivePiModelRequestRetentionSecret).not.toHaveBeenCalled();
+        expect(captured.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET).toBeUndefined();
+      } finally {
+        await remoteHandle.close();
+      }
+    } finally {
+      if (previousInherited === undefined) delete process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET;
+      else process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET = previousInherited;
+    }
   });
 });

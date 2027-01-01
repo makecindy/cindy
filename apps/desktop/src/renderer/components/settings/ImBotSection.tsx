@@ -6,6 +6,7 @@ import {
   Feather,
   Gamepad2,
   Hash,
+  Joystick,
   MessageCircle,
   Plus,
   Send,
@@ -65,7 +66,7 @@ export function isImBotSettingsApp(value: string | null): value is ImBotSettings
 }
 
 type ImBotApp = DeepLinkImBotApp;
-type PersonalApp = Exclude<ImBotApp, 'slack' | 'x'>;
+type PersonalApp = Exclude<ImBotApp, 'slack' | 'taptap' | 'x'>;
 
 interface AppDef {
   id: ImBotApp;
@@ -82,6 +83,7 @@ const APPS: readonly AppDef[] = [
   { id: 'telegram', icon: Send, official: 'telegram', personal: true },
   { id: 'slack', icon: Hash, official: 'slack', personal: false },
   { id: 'discord', icon: Gamepad2, official: 'discord', personal: true },
+  { id: 'taptap', icon: Joystick, official: 'taptap', personal: false },
   { id: 'x', icon: AtSign, official: 'x', personal: false },
 ];
 
@@ -348,7 +350,7 @@ function ImBotPages({
       }));
     }
     if (parts.length > 0) return { inUse: true, hint: <ImBotStatusText tone={tone}>{parts.join(' · ')}</ImBotStatusText> };
-    const hintKey = app.id === 'slack' || app.id === 'x' || app.id === 'wechat'
+    const hintKey = app.id === 'slack' || app.id === 'x' || app.id === 'taptap' || app.id === 'wechat'
       ? `settings.imBot.list.hint.${app.id}`
       : officialVisible(app) ? 'settings.imBot.list.hint.both' : 'settings.imBot.list.hint.personal';
     return { inUse: false, hint: t(hintKey) };
@@ -446,7 +448,7 @@ function ImBotPages({
     const mine = def.personal ? personal[def.id as PersonalApp] : null;
     const theirs = def.official && officialVisible(def) ? official[def.official] : undefined;
     const officialAdded = !!theirs && (theirs.enabled || theirs.linked);
-    const companionRows = def.id === 'wechat' || def.id === 'x' || def.id === 'slack' ? null : def.id;
+    const companionRows = def.id === 'wechat' || def.id === 'x' || def.id === 'taptap' || def.id === 'slack' ? null : def.id;
     const hasCompanionBots = companionConnections.some((conn) => conn.channel === def.id);
     const personalName = mine?.name ?? t('settings.imBot.ways.personal');
     const personalSetupHint = () => {
@@ -552,7 +554,8 @@ function ImBotPages({
         </>
       );
     } else if (nav.page === 'official') {
-      content = appHeader(t('settings.imBot.ways.official'), <OfficialBadge />);
+      const officialTitle = t('settings.imBot.ways.official');
+      content = appHeader(def.id === 'taptap' ? `${appName(def.id)} · ${officialTitle}` : officialTitle, <OfficialBadge />);
       if (def.official && officialVisible(def)) officialShow = def.official;
     } else {
       if (nav.page === 'personal') {

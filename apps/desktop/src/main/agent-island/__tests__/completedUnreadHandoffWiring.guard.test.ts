@@ -12,17 +12,17 @@ describe('completed unread handoff wiring', () => {
     }
   });
 
-  it('adds restored rows only to the complete active-session list', () => {
+  it('adds publishable activity rows only to the complete active-session list', () => {
     const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const handler = source.slice(source.indexOf('ipcMain.handle(MAKER_INVOKE.LIST_ACTIVE'));
     const complete = handler.indexOf('snapshotVersion === 2');
-    const restored = handler.indexOf('listRestoredActiveSessions()');
+    const publishable = handler.indexOf('listPublishableActiveSessions()');
     const legacy = handler.indexOf('return sessionsList;');
     expect(complete).toBeGreaterThan(0);
-    expect(restored).toBeGreaterThan(complete);
-    expect(restored).toBeLessThan(handler.indexOf("format: 'active-sessions-v2'"));
-    expect(legacy).toBeGreaterThan(restored);
-    expect(handler.indexOf('listRestoredActiveSessions()', restored + 1)).toBe(-1);
+    expect(publishable).toBeGreaterThan(complete);
+    expect(publishable).toBeLessThan(handler.indexOf("format: 'active-sessions-v2'"));
+    expect(legacy).toBeGreaterThan(publishable);
+    expect(handler.indexOf('listPublishableActiveSessions()', publishable + 1)).toBe(-1);
   });
 
   it('tracks only the user\'s own input at the entry and clears it only once the input is accepted', () => {
@@ -38,7 +38,7 @@ describe('completed unread handoff wiring', () => {
     for (const hook of ['onSteerAccepted: async (sessionId, item) => {', 'onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {']) {
       const at = source.indexOf(hook);
       expect(at, hook).toBeGreaterThan(0);
-      expect(source.slice(at).split('\n')[1]).toBe('      noteRestoredQuestionInputAccepted(sessionId, item.clientId);');
+      expect(source.slice(at).split('\n')[1]).toBe('      if (!item.sharedTaskAuthor && !item.channelGuestInput) noteRestoredQuestionInputAccepted(sessionId, item.clientId);');
     }
     expect(source).toContain('noteAsyncQuestionReplyClientId, noteUserAnswer: trackRestoredQuestionInput,');
     expect(source.match(/trackRestoredQuestionInput\(/g)).toHaveLength(2);
@@ -97,6 +97,7 @@ describe('completed unread handoff wiring', () => {
       expect(body, handler).toContain('      } finally {\n        settleRestoredQuestionFollowUp(sid, parsed.clientId);\n      }\n    },');
       expect(body.split('settleRestoredQuestionFollowUp(sid, parsed.clientId);'), handler).toHaveLength(3);
     }
+    expect(source).toContain("if (typeof clientId === 'string' && !getDeviceLinkInvokeContext()?.sharedTask) {");
     expect(source).toContain('getAgentIslandService()?.claimRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other),\n        (opts as { restoredQuestion?: unknown } | undefined)?.restoredQuestion === true);');
     expect(source).toContain('getAgentIslandService()?.settleRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other));');
   });

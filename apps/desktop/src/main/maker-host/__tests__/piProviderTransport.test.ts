@@ -971,14 +971,38 @@ describe('native provider failure diagnostics', () => {
   });
 
   it.each([
+    { code: 'context_length_exceeded', type: 'invalid_request_error', message: 'private prompt' },
+    { type: 'context_length_exceeded', message: 'private prompt' },
+    { error: { code: 'context_length', message: 'private prompt' } },
+    { error: { type: 'context_length', message: 'private prompt' } },
+  ])('normalizes alternate context rejection fields only for opted-in callers: %j', async body => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(body), { status: 400 }));
+    for (const acceptAlternateContextErrors of [false, true]) {
+      const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', acceptAlternateContextErrors, fetchImpl });
+      const text = await (await send('https://unused.invalid', request())).text();
+      const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+      const failure = events.find(event => event.type === 'response.failed');
+      expect(classifyCodexError({ message: failure.response.error.message }).reason)
+        .toBe(acceptAlternateContextErrors ? 'context-overflow' : undefined);
+      expect(text).toContain('HTTP 400');
+      expect(text).not.toContain('private prompt');
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
     JSON.stringify({ error: { type: 'invalid_request_error', message: 'context_length_exceeded private prompt' } }),
+    JSON.stringify({ error: { code: 'invalid_request_error', message: 'Invalid tool schema in private prompt: "Your input exceeds the context window of this model."' } }),
+    JSON.stringify({ type: 'invalid_request_error', param: 'context_length', message: 'context_length_exceeded private prompt' }),
+    JSON.stringify({ code: 'context_length_exceeded', error: { type: 'invalid_request_error' } }),
+    JSON.stringify({ error: { code: 'CONTEXT_TOO_LONG', message: 'private prompt' } }),
     JSON.stringify({ error: { code: 'secret-fixture-key', type: 'private_type', message: 'private prompt' } }),
     JSON.stringify({ error: [{ code: 'context_length_exceeded' }] }),
     '{"error":{"code":"context_length_exceeded"},"private":"' + 'x'.repeat(NATIVE_ADAPTER_ERROR_BODY_LIMIT) + '"}',
     '{"error":{"code":"context_length_exceeded"}',
   ])('keeps unproven or incomplete rejection reasons generic (%#)', async body => {
     const fetchImpl = vi.fn(async () => new Response(body, { status: 400, headers: { 'content-type': 'application/json' } }));
-    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', fetchImpl });
+    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', acceptAlternateContextErrors: true, fetchImpl });
     const text = await (await send('https://unused.invalid', request())).text();
     expect(text).toContain('category=request_rejected');
     expect(text).not.toMatch(/context_length_exceeded|secret-fixture-key|private_type|private prompt/);

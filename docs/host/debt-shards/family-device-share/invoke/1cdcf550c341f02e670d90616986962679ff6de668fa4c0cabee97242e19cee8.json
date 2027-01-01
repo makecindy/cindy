@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "device-share:prepare-project",
+  "row": "| `device-share:prepare-project` | invoke | contract | — | 0 | `device-link/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

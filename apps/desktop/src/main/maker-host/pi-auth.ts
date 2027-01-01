@@ -52,6 +52,9 @@ class DesktopPiAuthAdapter implements AuthAdapter {
           (provider) => provider.id === storageProviderId && provider.runtimes.pi,
         );
         if (custom) {
+          if (custom.runtimes.pi?.headersState === 'unknown') {
+            return { authenticated: false, errorReason: 'pi_native_headers_unreadable' };
+          }
           const method = custom.auth?.method ?? 'apiKey';
           if (method === 'none') {
             return { authenticated: true, identity: custom.name, authSource: 'api-key' };

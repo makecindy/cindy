@@ -39,6 +39,16 @@ export const CINDY_MEDIA_IPC = [
     }),
   },
   {
+    channel: 'image-cache:preview-size',
+    contractVersion: 1,
+    audience: ['local'],
+    sender: 'trusted-app-renderer',
+    nativeOnly: true,
+    access: 'read',
+    params: [object({ url: { ...text, nonBlank: true, maxLength: 4096 } })],
+    result: object({ width: number, height: number }),
+  },
+  {
     channel: 'image-cache:read-base64',
     contractVersion: 1,
     audience: ['local'],

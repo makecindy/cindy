@@ -7,6 +7,10 @@ export default {
   real: 'useFileContent reloads, FileBodyView load/save error branches, product typography, themes and translations',
   notCovered: 'Filesystem/IPC, full sidebar interaction and OS clipboard; these require full mock-client acceptance',
   cases: {
+    'late-save': {
+      about: 'A delayed save receipt preserves the newer external change warning and local edits',
+      viewport: { width: 540, height: 320 },
+    },
     'external-change': {
       about: 'External disk modification while editing a code file shows an immediate warning and blocks the first manual save',
       viewport: { width: 480, height: 320 },
@@ -35,6 +39,24 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'late-save') {
+      const editor = page.locator('.cm-content');
+      const draft = 'const version = 1; const draft = 3;';
+      const alert = page.getByRole('alert');
+      await editor.fill('const version = 1; const draft = 2;');
+      await editor.press(ui.platform === 'darwin' ? 'Meta+s' : 'Control+s');
+      try {
+        await editor.fill(draft);
+        await ui.emit('file-event', { workdir: '/fixture', relPath: 'src/app.ts', type: 'change' });
+        await alert.waitFor({ state: 'visible' });
+      } finally {
+        assert.equal(await ui.emit('save-receipt', {}), 1);
+      }
+      await ui.capture('final');
+      assert.equal(await editor.textContent(), draft);
+      if (ui.role === 'after') assert.equal(await alert.isVisible(), true);
+      return;
+    }
     if (ui.case === 'external-change') {
       const editor = page.locator('.cm-content');
       await editor.fill('const version = 1; const localEdit = true;');

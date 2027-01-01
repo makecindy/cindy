@@ -72,6 +72,14 @@
       "extends": "production-global",
       "env": { "CINDY_MOBILE_CARPLAY": "1" }
     },
+    "testflight-voice-keyboard": {
+      "extends": "testflight",
+      "env": { "CINDY_MOBILE_VOICE_KEYBOARD": "1" }
+    },
+    "testflight-global-voice-keyboard": {
+      "extends": "testflight-global",
+      "env": { "CINDY_MOBILE_VOICE_KEYBOARD": "1" }
+    },
     "adhoc": {
       "distribution": "internal",
       "channel": "staging",

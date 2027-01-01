@@ -1,5 +1,6 @@
 import { DeviceLinkError } from '@cindy/device-link';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../model-visibility-mirror.js';
 
 const h = vi.hoisted(() => ({
   catalog: { modelRegistry: {} },
@@ -11,9 +12,7 @@ const h = vi.hoisted(() => ({
 
 
 vi.mock('@cindy/model-providers', async (importOriginal) => ({
-  findCatalogModel: (await importOriginal<typeof import('@cindy/model-providers')>()).findCatalogModel,
-  connectedProvidersForAgent: (await importOriginal<typeof import('@cindy/model-providers')>()).connectedProvidersForAgent,
-  actualSourceIdForModel: (await importOriginal<typeof import('@cindy/model-providers')>()).actualSourceIdForModel,
+  ...(await importOriginal<typeof import('@cindy/model-providers')>()),
   effectiveSourceIdForModel: h.effectiveSourceIdForModel,
   getModel: vi.fn(() => null),
   isExclusiveXaiModelId: (model: string | null | undefined) =>
@@ -116,7 +115,29 @@ describe('resolveDefaultScheduleRoute', () => {
     );
   });
 
+  afterEach(clearModelVisibilityMirror);
+
+  it.each([true, false])('uses only visible Pi defaults when Flash visibility is %s', async (flashVisible) => {
+    setModelVisibilityMirror({
+      'pi:mimo-token-plan:mimo-v2.6-pro-ultraspeed': false,
+      'pi:mimo-token-plan:mimo-v2.6-flash': flashVisible,
+    });
+    h.listProviders.mockResolvedValue([{
+      id: 'mimo-token-plan', name: 'MiMo Token Plan', connected: true, source: 'user',
+      auth: { method: 'apiKey' },
+      agents: ['pi'], routing: { pi: {} }, models: { pi: [
+        { id: 'mimo-v2.6-pro-ultraspeed', sortOrder: 0, newSessionDefault: ['pi'] },
+        { id: 'mimo-v2.6-flash', sortOrder: 1 },
+      ] },
+    }]);
+
+    await expect(resolveDefaultScheduleRoute('pi', 'mimo-token-plan')).resolves.toEqual(
+      flashVisible ? { model: 'mimo-v2.6-flash', providerId: 'mimo-token-plan' } : null,
+    );
+  });
+
   it('uses a trusted provider snapshot so scheduler fire can claim native subscriptions', async () => {
+    setModelVisibilityMirror({ 'claude-code:anthropic:claude-first-fire': false });
     await expect(
       resolveDefaultScheduleRoute('claude-code', null, 'claude-first-fire'),
     ).resolves.toEqual({ model: 'claude-first-fire', providerId: 'anthropic' });

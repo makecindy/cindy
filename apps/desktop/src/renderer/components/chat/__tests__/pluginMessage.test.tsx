@@ -272,6 +272,38 @@ it('keeps independent notes around a transformed paragraph and cell until the au
   expect(container.querySelector('td')?.textContent).toBe('Before Active After');
 });
 
+it('keeps tabs inside Markdown cells from adding TSV columns across plugin changes', async () => {
+  const content = '| Code | Label |\n| --- | --- |\n| `a\tb` | left&#9;right |';
+  const surface = new PluginMessageSurface('s', 'm', content, () => readMessageBlocks(content, true), true);
+  const { container } = await act(async () => mounted(surface, content));
+  const copy = () => tableToTsv(container)?.split('\n').map(row => row.split('\t'));
+  const original = [['Code', 'Label'], ['a b', 'left right']];
+  const before = copy();
+
+  const action = entry('transform');
+  const { version, blocks } = await surface.prepare(action);
+  const cells = blocks.filter(block => block.kind === 'tableCell' && block.row === 1);
+  expect(cells.map(cell => cell.text)).toEqual(['a\tb', 'left\tright']);
+  const signal = new AbortController().signal;
+  await act(() => surface.publish(action, {
+    version, items: cells.map(({ id }) => ({ block: id, position: 'after', text: 'Note' })),
+  }, signal));
+  expect(screen.getAllByText('Note')).toHaveLength(2);
+  const appended = copy();
+
+  await act(() => surface.publish(action, {
+    version, items: cells.map(({ id }) => ({ block: id, position: 'replace', text: 'Edited' })),
+  }, signal));
+  expect(screen.getAllByText('Edited')).toHaveLength(2);
+  const replaced = copy();
+
+  fireEvent.click(screen.getByText('pluginUi.restoreOriginal'));
+  expect(screen.queryByText('Edited')).toBeNull();
+  expect({ before, appended, replaced, restored: copy() }).toEqual({
+    before: original, appended: original, replaced: original, restored: original,
+  });
+});
+
 it('copies bare paths from replaced cells while keeping them out of the plugin body', async () => {
   const posixPath = '/fixture/report.txt';
   const windowsPath = 'C:\\fixture\\report.txt';

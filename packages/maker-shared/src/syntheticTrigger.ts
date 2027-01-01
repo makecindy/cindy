@@ -1,4 +1,5 @@
 import { parseAgentErrorCode, requiresAgentErrorConfigurationChange } from './errorRedaction.js';
+import type { ToolLoopErrorKind } from './toolLoopError.js';
 
 export const UI_ACTION_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
 
@@ -86,6 +87,36 @@ export const CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT =
 
 export function isRemoteRunEndedContinuationPrompt(text: string): boolean {
   return text.startsWith(REMOTE_RUN_ENDED_CONTINUATION_BASE);
+}
+
+export interface ToolLoopRecoverySummary {
+  kind: ToolLoopErrorKind;
+  count: number;
+  toolName?: string;
+}
+
+const TOOL_LOOP_PATTERN_HINTS: Record<ToolLoopErrorKind, string> = {
+  consecutive: 'the same call repeated with identical arguments',
+  pingpong: 'a small set of calls alternating with each other',
+  rotation: 'a small set of calls rotating through each other',
+  contract: 'the same call failing the same way repeatedly',
+};
+
+const TOOL_LOOP_RECOVERY_TOOL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+export function buildToolLoopRecoveryNote(summary: ToolLoopRecoverySummary): string {
+  const toolName = summary.toolName && TOOL_LOOP_RECOVERY_TOOL_NAME_PATTERN.test(summary.toolName)
+    ? summary.toolName
+    : undefined;
+  const tool = toolName ? `, tool \`${toolName}\`` : '';
+  return '[CINDY_TOOL_LOOP_RECOVERY v1]\n'
+    + 'The previous turn was stopped by the repeated tool call guard, not by a transient failure.\n'
+    + `Guard counters: ${summary.count} repeated calls, pattern ${summary.kind}`
+    + ` (${TOOL_LOOP_PATTERN_HINTS[summary.kind]})${tool}.\n`
+    + 'Do not repeat the same call with the same arguments. Re-read the current file or state and'
+    + ' check the actual difference before editing again, then either apply a correct change or'
+    + ' state why the task cannot progress. If the conversation is too large or this approach is'
+    + ' wrong, say so and ask for a compacted or new task instead of retrying.';
 }
 
 const CONTINUATION_PROMPTS = [
