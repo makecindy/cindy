@@ -68,7 +68,7 @@ vi.mock('../pendingMarkers', () => ({
 }));
 
 import { __testing as logUploadTesting, initLogUploadService } from '../index';
-import { __testing as storeTesting } from '../logUploadSettingsStore';
+import { __testing as storeTesting, isCrashAutoUploadEnabled } from '../logUploadSettingsStore';
 
 const upload = (options?: unknown) =>
   mocks.handlers.get('log-upload:upload-now')!({}, options);
@@ -121,6 +121,34 @@ afterEach(() => {
 });
 
 describe('manual log upload IPC', () => {
+  it('uses the saved opt-out even if an earlier settings read cached defaults', async () => {
+    writeFileSync(settingsFile(), JSON.stringify({ crashAutoUploadEnabled: false }));
+    const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+    });
+    expect(isCrashAutoUploadEnabled({ enabled: true, source: 'beta' })).toBe(true);
+    read.mockRestore();
+    mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: true });
+    expect(logUploadTesting.evaluateAutoDiagnosticsPolicy()).toBe('off');
+    await expect(settings()).resolves.toMatchObject({ crashAutoUploadEnabled: false, crashAutoUploadCustomized: true });
+    logUploadTesting.handleFatalShutdown('test-crash');
+    expect(mocks.collect).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('treats a transient settings read failure as unknown and recovers in the same process', () => {
+    writeFileSync(settingsFile(), JSON.stringify({ crashAutoUploadEnabled: false }));
+    mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: true });
+    const open = vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+    });
+    expect(logUploadTesting.evaluateAutoDiagnosticsPolicy()).toBe('unknown');
+    open.mockRestore();
+    expect(logUploadTesting.evaluateAutoDiagnosticsPolicy()).toBe('off');
+    writeFileSync(settingsFile(), JSON.stringify({ crashAutoUploadEnabled: true }));
+    expect(logUploadTesting.evaluateAutoDiagnosticsPolicy()).toBe('on');
+  });
+
   it.each([
     [false, false, true],
     [true, true, false],

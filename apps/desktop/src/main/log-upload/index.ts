@@ -43,10 +43,7 @@ import { sendLogs } from './logSink';
 import { resolveLogUploadTarget } from './logUploadTarget';
 import {
   clearCrashAutoUploadOverride,
-  isCrashAutoUploadCustomized,
-  isCrashAutoUploadEnabled,
-  isLogUploadSettingsReadable,
-  refreshLogUploadSettingsFromDisk,
+  inspectLogUploadSettings,
   setCrashAutoUploadEnabled,
 } from './logUploadSettingsStore';
 import { PendingMarkerStore, type MarkerFs } from './pendingMarkers';
@@ -139,7 +136,6 @@ const gateDeps: ConsentGateDeps = {
   isTargetConfigured: () => currentTarget() !== null,
   refreshFromDisk: () => {
     refreshAnalyticsSettingsFromDisk();
-    refreshLogUploadSettingsFromDisk();
   },
   readPrivacyConsentAccepted: () => {
     if (!isAnalyticsConsentRecordReadable()) {
@@ -148,10 +144,11 @@ const gateDeps: ConsentGateDeps = {
     return readAnalyticsSettings().privacyConsentAccepted;
   },
   readCrashAutoUploadEnabled: () => {
-    if (!isLogUploadSettingsReadable()) {
+    const settings = inspectLogUploadSettings();
+    if (settings.status !== 'ready') {
       throw new Error('log-upload settings record is present but unreadable');
     }
-    return isCrashAutoUploadEnabled();
+    return settings.value.crashAutoUploadEnabled;
   },
 };
 
@@ -390,7 +387,6 @@ export async function uploadPerformanceTraceReport(
 
 async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
   refreshAnalyticsSettingsFromDisk();
-  refreshLogUploadSettingsFromDisk();
   const targetConfigured = currentTarget() !== null;
   const privacyConsentAccepted = readAnalyticsSettings().privacyConsentAccepted;
   const privacyConsent = targetConfigured && !privacyConsentAccepted
@@ -398,11 +394,13 @@ async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
     : null;
   const manualConsent = privacyConsent === false ? await readManualConsent() : null;
   const channelDefault = readAutoDiagnosticsDefaultForDisplay();
+  const settings = inspectLogUploadSettings(channelDefault);
+  if (settings.status !== 'ready') throw new Error('log-upload settings record is unreadable');
   return {
     targetConfigured,
     privacyConsentAccepted,
-    crashAutoUploadEnabled: isCrashAutoUploadEnabled(channelDefault),
-    crashAutoUploadCustomized: isCrashAutoUploadCustomized(),
+    crashAutoUploadEnabled: settings.value.crashAutoUploadEnabled,
+    crashAutoUploadCustomized: settings.sources.crashAutoUploadEnabled === 'override',
     autoDiagnosticsDefaultEnabled: channelDefault.enabled,
     autoDiagnosticsDefaultSource: channelDefault.source,
     manualUploadAvailable: targetConfigured &&
@@ -663,7 +661,9 @@ export function initLogUploadService(): void {
       return throwIpcError('INTERNAL', 'failed to reset log upload settings');
     }
     try {
-      if (!isCrashAutoUploadEnabled()) {
+      const settings = inspectLogUploadSettings();
+      if (settings.status !== 'ready') throw new Error('log-upload settings record is unreadable');
+      if (!settings.value.crashAutoUploadEnabled) {
         clearCrashBackfillRetry();
         ensureMarkerStore().clearAll();
       }

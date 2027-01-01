@@ -18,7 +18,7 @@ import {
 const log = desktopMakerLogger.child('log-upload-settings');
 const MAX_SETTINGS_BYTES = 64 * 1024;
 
-export function inspectLogUploadSettings() {
+export function inspectLogUploadSettings(displayDefault?: AutoDiagnosticsDefault) {
   const result = inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
     validate: (raw) => {
       if (classifyProbe(JSON.stringify(raw)) !== 'valid') throw new Error('Invalid setting');
@@ -28,7 +28,7 @@ export function inspectLogUploadSettings() {
   const customized = result.sources.crashAutoUploadEnabled === 'override';
   let channelDefault: AutoDiagnosticsDefault;
   try {
-    channelDefault = customized ? { enabled: false, source: 'stable' } : readAutoDiagnosticsDefault();
+    channelDefault = customized ? { enabled: false, source: 'stable' } : displayDefault ?? readAutoDiagnosticsDefault();
   } catch {
     return { status: 'unreadable' as const };
   }
