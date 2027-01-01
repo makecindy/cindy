@@ -86,6 +86,7 @@ import {
 } from '@/lib/chatQuotes';
 import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
 import { structuredQueueDocument } from '@/lib/queueComposerEdit';
+import { hasFenceMarkerNearRanges } from '@/lib/composerListDocument';
 import { ChatImageView } from './ChatImageView';
 import { UserImageStrip } from './UserImageStrip';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
@@ -867,10 +868,10 @@ export function UserMessage({
     if (draftRefs.length > 0 || draftPasted.length > 0) {
       const doc = structuredQueueDocument({ chatMessage: { quotesEncoded, agentReferences: draftRefs, pastedTextRanges: draftPasted } }, ghostBody);
       const hasListMultilinePaste = (node: typeof doc, inList = false): boolean =>
-        Boolean(node && (node.type === 'pastedTextChip' ? inList && /[\r\n]/.test(String(node.attrs?.text ?? '')) : node.content?.some((child) => hasListMultilinePaste(child, inList || node.type === 'bulletList' || node.type === 'orderedList' ||
+        Boolean(node && (node.type === 'pastedTextChip' ? inList && /[\r\n]|^(?:\s|[-+*•]|\d+[.)、]|>)/.test(String(node.attrs?.text ?? '')) : node.content?.some((child) => hasListMultilinePaste(child, inList || node.type === 'bulletList' || node.type === 'orderedList' ||
           (/^[ \t]+(?:[-+*•]|\d+[.)、])/.test(node.content?.[0]?.text ?? '') &&
             Boolean(node.content?.some((sibling) => sibling.type === 'composerQuote')))))));
-      if (!hasListMultilinePaste(doc)) return doc;
+      if (!hasListMultilinePaste(doc) && !hasFenceMarkerNearRanges(ghostBody, draftPasted)) return doc;
     }
     return quotesEncoded ? quoteSegmentsToComposerDocument(quoteSegments) : undefined;
   }, [content, forwardedDraftBody, ghostBody, ghostBodySourceStart, ghostSplit, pastedTextRanges, quoteSegments, quotesEncoded, validAgentReferences]);

@@ -63,7 +63,7 @@ import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentInputReference } from '../../../../shared/agentInputQueue';
 
-const DRAFT_SESSION_IDS = ['source-session', 'fork-structured', 'fork-prefix', 'fork-directive', 'fork-quotes', 'fork-indented-list', 'fork-forwarded'];
+const DRAFT_SESSION_IDS = ['source-session', 'fork-structured', 'fork-prefix', 'fork-directive', 'fork-quotes', 'fork-indented-list', 'fork-fence-table', 'fork-forwarded'];
 
 function createComposerEditor(doc: JSONContent | null | undefined): Editor {
   const normalized = doc ? normalizeComposerDocumentJSON(doc) : { type: 'doc', content: [{ type: 'paragraph' }] };
@@ -332,12 +332,12 @@ describe('UserMessage structured reference and pasted-text draft restore on rewi
     expect(serializeDraft(getDraft('fork-forwarded')?.text).text).toBe(content);
   });
 
-  it('falls back to plain text for multiline list pastes and keeps chips outside lists or for single-line list pastes', async () => {
+  it('falls back to plain text for multiline list pastes or fenced pastes and keeps ordinary pastes as chips', async () => {
     const cases = [
       { content: '1. see cindy://session/ref-list?message=msg-list line1\n   line2', paste: 'line1\n   line2', chip: 0 },
       { content: '- item alpha\n  beta', paste: 'alpha\n  beta', chip: 0 },
       { content: '- outer nested1\n    nested2\n    nested3\n  - child', paste: 'nested1\n    nested2\n    nested3', chip: 0 },
-      { content: '```ts\nconst x = 1;\nconst y = 2;\n```', paste: 'const x = 1;\nconst y = 2;', chip: 1 },
+      { content: '```ts\nconst x = 1;\nconst y = 2;\n```', paste: 'const x = 1;\nconst y = 2;', chip: 0 },
       { content: 'Review this block:\nfirst\nsecond', paste: 'first\nsecond', chip: 1 },
       { content: '1. check inline value', paste: 'inline value', chip: 1 },
     ];
@@ -409,6 +409,38 @@ describe('UserMessage structured reference and pasted-text draft restore on rewi
       await triggerForkAndConfirm('fork-indented-list');
       expect(serializeDraft(getDraft('fork-indented-list')?.text).text, item.label).toBe(sent.text);
       view.unmount();
+    }
+  });
+
+  it('falls back for fence-adjacent or unsafe list pastes and keeps chips elsewhere on rewind and fork', async () => {
+    const quote = formatQuoteForSend({ text: 'quoted line', sourcePath: 'src/app.ts', startLine: 1, endLine: 2 });
+    const quotedItem = quote.split('\n').map((line) => `  ${line}`).join('\n');
+    const cases = [
+      { label: 'manual open, paste closes', content: '```ts\nconst x = 1;\n```', paste: 'const x = 1;\n```', chips: 0, quotes: 0 },
+      { label: 'paste opens, manual closes', content: '```ts\nconst x = 1;\n```', paste: '```ts\nconst x = 1;', chips: 0, quotes: 0 },
+      { label: 'tilde fence', content: '~~~py\nx = 1\n~~~', paste: 'x = 1\n~~~', chips: 0, quotes: 0 },
+      { label: 'half marker in paste', content: 'pasted\n```ts\nconst x = 1;\n```', paste: 'pasted\n``', chips: 0, quotes: 0 },
+      { label: 'fence then quoted list item', content: '```ts\nconst x = 1;\n```\n- item\n' + quotedItem, paste: 'const x = 1;\n', chips: 0, quotes: 1, quotesEncoded: true },
+      { label: 'full code block paste', content: '```ts\nconst x = 1;\nconst y = 2;\n```', paste: '```ts\nconst x = 1;\nconst y = 2;\n```', chips: 0, quotes: 0 },
+      { label: 'paste inside fence away from markers', content: '```ts\nmanual before\nconst x = 1;\nconst y = 2;\nmanual after\n```', paste: 'const x = 1;\nconst y = 2;', chips: 1, quotes: 0 },
+      { label: 'inline backticks outside fence', content: 'Use `tick` here', paste: 'Use `tick` here', chips: 1, quotes: 0 },
+      { label: 'list paste starts with marker', content: '- item - pasted', paste: '- pasted', chips: 0, quotes: 0 },
+      { label: 'list paste starts with quote marker', content: '- item > quoted', paste: '> quoted', chips: 0, quotes: 0 },
+      { label: 'list paste starts with whitespace', content: '- item  indented', paste: ' indented', chips: 0, quotes: 0 },
+    ];
+    for (const item of cases) {
+      for (const target of ['source-session', 'fork-fence-table'] as const) {
+        discardDraft(target);
+        mocks.rewindCommit.mockClear();
+        const view = renderUserMessage({ content: item.content, quotesEncoded: item.quotesEncoded, pastedTextRanges: [makeRange(item.content, item.paste, 'Pasted text')] });
+        if (target === 'source-session') await triggerRewindAndConfirm();
+        else await triggerForkAndConfirm(target);
+        const doc = getDraft(target)?.text;
+        expect(serializeDraft(doc).text, item.label).toBe(item.content);
+        expect(collectNodesByType(doc, 'pastedTextChip'), item.label).toHaveLength(item.chips);
+        expect(collectNodesByType(doc, COMPOSER_QUOTE_NODE_TYPE), item.label).toHaveLength(item.quotes);
+        view.unmount();
+      }
     }
   });
 });
