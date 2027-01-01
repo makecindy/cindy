@@ -4146,7 +4146,6 @@ function setTimeoutRecoveryState(sessionId: string, next: 'ready' | 'stopped' | 
     if (!record.timeoutRecovery) continue;
     pauseChanged ||= (record.timeoutRecovery === 'stopped') !== (next === 'stopped');
     record.timeoutRecovery = next;
-    // Continuing (resume or a new message) drops a pending stop on a recovered send.
     if (next !== 'stopped') record.stopOnArrival = undefined;
   }
   if (!pauseChanged) return;
@@ -17220,7 +17219,6 @@ function resumeQueue(sessionId: string): void {
   resumed
     .finally(() => settleLocalEnqueue(sessionId, pendingResume))
     .then(({ projection }) => {
-      // A Stop pressed while the resume was in flight may have reached the host before it.
       if (pendingResume.stopOnArrival && !isQueueEffectivelyPaused(projection)) {
         requestSessionStop(sessionId, pendingResume.stopOnArrival);
       }
@@ -18940,14 +18938,10 @@ function settleLocalEnqueue(sessionId: string, entry: LocalEnqueue): void {
 function stopSendsOnArrival(sessionId: string, opts: StopSessionOpts): void {
   for (const entry of localEnqueuesInFlight.get(sessionId) ?? []) entry.stopOnArrival = opts;
   for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
-    // A held ('stopped') record is already paused by an earlier stop; every other unaccepted send
-    // (including unconfirmed or timed-out ones) can still be accepted later and must be stopped then.
     if (!record.accepted && record.timeoutRecovery !== 'stopped') record.stopOnArrival = opts;
   }
 }
 
-// Continue/Retry show Stop while the view is still preparing the recovery (for example rebuilding
-// the subscription session). A Stop pressed in that window must cancel the recovery, not race it.
 const recoveryWindows = new Map<string, { count: number; stopped: boolean }>();
 
 function beginRecoveryWindow(sessionId: string): () => void {
@@ -19072,7 +19066,6 @@ function requestSessionStop(sessionId: string, opts?: StopSessionOpts, arrivedCl
       if (!beforeAgentStatus?.isRunning) {
         markSessionStarting(sessionId, startingClientId);
         setState(sessionId, (s) => ({ ...s, turnStoppedByUser: false }));
-        // The warning names the other computer, so it only fits a remote session.
         if (remoteDeviceId) toast.warning(i18n.t('ccAgent.remoteSession.stopNotDelivered'));
         return;
       }
@@ -19432,7 +19425,6 @@ function retryLastError(
       pendingLocalRetryIntents.delete(sessionId);
       if (!sessions.has(sessionId)) return;
       const retryTookEffect = projection.error === null && projection.recovery === null;
-      // A Stop pressed while the retry was in flight may have reached the host before it.
       const stoppedAfterRetry = retryTookEffect && pendingRetry.stopOnArrival !== undefined;
       if (stoppedAfterRetry) requestSessionStop(sessionId, pendingRetry.stopOnArrival);
       if (retryTookEffect) {
@@ -19486,7 +19478,6 @@ function continueAfterSilentStop(sessionId: string): Promise<void> {
   disposeLiveErrorPersist(sessionId);
   return sendUiTriggerSent(sessionId, CONTINUE_AFTER_ERROR_PROMPT).then(
     (sent) => {
-      // A Stop cancelled the continuation before it was sent: the error stays.
       if (!sent) return;
       setState(sessionId, (s) => ({
         ...s,
@@ -21354,12 +21345,9 @@ import {
 import { isContinuationMessage, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
 export { UI_ACTION_TRIGGER_PREFIX };
 
-// Resolves true when the trigger was sent, false when a Stop cancelled it first.
 function sendUiTriggerCore(sessionId: string, prompt: string): Promise<boolean> {
   if (isRecoveryStopped(sessionId)) return Promise.resolve(false);
   _disposedLiveErrorIntents.delete(sessionId);
-  // Tracked from the start (including session lookup) so a Stop pressed while the continuation is
-  // still being prepared or sent is applied when it arrives instead of being lost.
   const localEnqueue = trackLocalEnqueue(sessionId, '');
   const state = getOrCreateState(sessionId);
   const remoteDeviceId = getStickySessionDeviceId(sessionId);

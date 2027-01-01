@@ -60,9 +60,12 @@ export class StopRequest {
     this.changed();
   }
   hide() {
-    if (!this.current) return;
-    this.current.visible = false;
+    const request = this.current;
+    if (!request) return undefined;
+    const wasVisible = request.visible;
+    request.visible = false;
     this.settle();
+    return wasVisible && this.current === request ? request : undefined;
   }
   settle() { if (!this.current?.work) this.end(); }
   end() {
@@ -83,7 +86,7 @@ export class TaskStop {
   begin() {
     const message = outgoingMessage('');
     this.outgoing = message;
-    this.request.hide();
+    message.hidden = this.request.hide();
     this.ws.show({});
     return message;
   }
@@ -119,6 +122,10 @@ export class TaskStop {
   }
   finish(message) {
     if (!message) return;
+    if (!message.sent && message.hidden && this.request.current === message.hidden) {
+      message.hidden.visible = true;
+      this.ws.show({});
+    }
     if (!message.sent) {
       if (this.messages.get(message.id) === message) this.messages.delete(message.id);
       message.settle(false);
@@ -146,7 +153,6 @@ export class TaskStop {
     const pending = [this.outgoing, this.resuming].filter(Boolean);
     return this.request.press(pending, running || !!this.starting || !this.outgoing);
   }
-  // A resume or retry is outgoing work too: a Stop pressed before the computer accepts it is sent again afterwards.
   resume() {
     this.request.end();
     this.resuming?.settle(false);
@@ -154,7 +160,6 @@ export class TaskStop {
     starting.message = this.resuming = outgoingMessage('resume');
     return starting;
   }
-  // Settles only the resume that `starting` belongs to, so a late answer never clears a newer resume.
   resumed(starting, delivered) {
     const message = starting?.message;
     if (!message) return;

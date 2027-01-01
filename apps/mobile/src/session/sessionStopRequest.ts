@@ -26,8 +26,6 @@ const isDelivered = (request: SessionStopRequest) => request.inFlight === 0 && r
 
 export function createSessionStopRequests() {
   const requests = new Map<string, SessionStopRequest>();
-  // Resume and Retry show Stop before the computer answers; a Stop pressed in that window can reach the
-  // computer first, so it is sent again once the request is accepted.
   const pendingStarts = new Map<string, Set<PendingStart>>();
   const lastSends = new Map<string, () => Promise<unknown>>();
   const listeners = new Set<() => void>();

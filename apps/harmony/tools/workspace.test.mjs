@@ -5296,6 +5296,41 @@ test('a late answer to an older Resume does not clear a newer pending Resume', a
   assert.equal(ws.taskStop.resuming, undefined);
 });
 
+test('an older paused queue projection does not undo a Resume that is still travelling', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  ws.push('maker:input:projection', { sessionId: 't', pendingQueue: [{ clientId: 'q1', text: 'waiting' }], queuePaused: true });
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [false, true]);
+  resume.release();
+  await resuming;
+});
+
+test('a Resume the computer accepted is not reported as failed when the follow-up read fails', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const read = hold('maker:input:get-projection');
+  const resuming = ws.control(true);
+  await read.entered;
+  read.fail('INVOKE_TIMEOUT');
+  await resuming;
+});
+
+test('a follow-up that is not sent leaves the waiting Stop visible', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const gate = hold('maker:input:enqueue');
+  const sending = ws.send('first');
+  await gate.entered;
+  const stopped = ws.control(false);
+  assert.equal(ws.state.stopping, true);
+  const second = ws.taskStop.begin();
+  assert.equal(ws.state.stopping, false);
+  ws.taskStop.finish(second);
+  assert.equal(ws.state.stopping, true);
+  gate.release();
+  await Promise.all([sending, stopped]);
+});
+
 test('a Resume that is not accepted does not send Stop again', async t => {
   const { ws, hold, count } = await respondingWorkspace(t);
   const resume = hold('maker:input:resume');

@@ -35,7 +35,7 @@ function queueView(ws,projection,items = projection.pendingQueue) {
       detail:list(r.files).map(f => f.name).filter(Boolean).join(', '),edit:!actions.edit.disabled,steer:!actions.steer.disabled,
       remove:!actions.remove.disabled,up:!actions.moveUp.disabled,down:!actions.moveDown.disabled}];
   });
-  return {queue,queuedInputs:items.length,paused:ws.queuePaused && !!items.length};
+  return {queue,queuedInputs:items.length,paused:ws.queuePaused && !!items.length && !ws.taskStop?.resuming};
 }
 export function queueProjection(ws,projection) {
   if (!projection || typeof projection !== 'object') return;

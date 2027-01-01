@@ -10262,7 +10262,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           next.delete(clientId);
           return next;
         });
-        // A host push may already have put the row back while the removal was pending.
         if (current.pendingQueue.some((item) => item.clientId === clientId)) return current;
         const next = [...current.pendingQueue];
         next.splice(Math.min(index, next.length), 0, removed);

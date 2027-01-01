@@ -2007,7 +2007,8 @@ export class Workspace {
       throw error;
     }
     this.taskStop.resumed(starting, true);
-    await this.refreshInput(version);
+    try { await this.refreshInput(version); }
+    catch (error) { if (version === this.version) this.report(error); }
     this.scheduleHistory();
   }
   async sendStop() {
@@ -3533,7 +3534,7 @@ export class Workspace {
         if (!['NOT_FOUND','CHANNEL_NOT_ALLOWED'].includes(error.code)) throw error;
       }
     }
-    if (this.taskStop.outgoing?.id !== pending.id) this.taskStop.uncertain(pending.id, receipt?.state !== 'unknown');
+    if (this.taskStop.outgoing?.id !== pending.id) this.taskStop.uncertain(pending.id);
     const retryable = receipt?.state === 'unknown' && pending.retrySafe === true;
     this.show({ retryable, delivery: retryable ? feedbackText('send_not_received') : feedbackText('send_receipt') });
     return retryable;
@@ -3739,7 +3740,7 @@ export class Workspace {
       }
     } catch (error) {
       if (version === this.version) {
-        this.taskStop.uncertain(clientId);
+        this.taskStop.uncertain(clientId, isTransientRemoteError(error));
         this.show({ retryable: false, delivery: feedbackText('send_receipt'), pendingLabel: pending.text || pending.attachments?.[0]?.name || '附件' });
       }
       throw error;
