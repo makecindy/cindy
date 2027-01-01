@@ -483,4 +483,23 @@ describe('MakerMemoryEntrySheet', () => {
     ]);
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it('shows the date of a version whose fraction an engine cannot parse', async () => {
+    const parse = Date.parse;
+    const strict = vi.spyOn(Date, 'parse').mockImplementation((text) => (/\.\d{4,}/.test(text) ? Number.NaN : parse(text)));
+    const detail = { filename: 'user_a.md', type: 'user', title: 'A', body: 'B', updatedAt: '2020-03-04T11:00:00.000123456789012345Z' };
+    h.translate = (key, values) => `${key} ${JSON.stringify(values ?? {})}`;
+    h.invoke.mockResolvedValueOnce({ effects: [], result: { ok: true, value: {
+      scopeKey: '__user__', scope: { scopeKey: '__user__', kind: 'user', count: 1 }, detail,
+    } } });
+    try {
+      await act(async () => {
+        root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={{ filename: 'user_a.md', title: 'A', scope: 'user' }} />);
+      });
+      await settle();
+      expect(host.textContent).toContain('Mar 4');
+    } finally {
+      strict.mockRestore();
+    }
+  });
 });

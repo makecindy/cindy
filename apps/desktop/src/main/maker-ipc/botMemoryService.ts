@@ -1,7 +1,9 @@
 import {
   buildBotMemoryScopeKey,
+  isCurrentMemoryVersion,
   isSafeMemoryMarkdownFilename,
   MemoryError,
+  memoryRecordVersion,
   parseFilename,
   PROJECT_MEMORY_HARD_BYTES,
   type MakerMemoryStore,
@@ -98,7 +100,7 @@ function toDetail(record: MemoryRecord): BotMemoryDetail {
     type,
     title: record.frontmatter.title,
     body: record.body,
-    updatedAt: record.frontmatter.updatedAt,
+    updatedAt: memoryRecordVersion(record),
   };
 }
 
@@ -232,7 +234,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
 
   async function readCurrent(store: MakerMemoryStore, filename: string, expected: string) {
     const current = await store.read(filename).catch(translateStoreError);
-    if (current.frontmatter.updatedAt !== expected) {
+    if (!isCurrentMemoryVersion(current, expected)) {
       throwIpcError('PRECONDITION_FAILED', BOT_MEMORY_CHANGED);
     }
     return current;

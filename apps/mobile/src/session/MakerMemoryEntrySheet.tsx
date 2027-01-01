@@ -524,7 +524,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
         ? t('message.learning.memoryScopeProject')
         : tr('memoryEntries');
 
-  const updatedTimestamp = detail ? Date.parse(detail.updatedAt) : Number.NaN;
+  const updatedTimestamp = Date.parse(detail?.updatedAt?.replace(/(\.\d{3})\d+/, '$1') ?? '');
   const formattedTime = Number.isFinite(updatedTimestamp)
     ? companionMemoryDate(updatedTimestamp, i18n.language, tr('memoryToday'), true)
     : '';

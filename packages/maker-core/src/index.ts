@@ -128,6 +128,8 @@ export {
   parseFilename,
   findCoreHeading,
   isSafeMemoryMarkdownFilename,
+  isCurrentMemoryVersion,
+  memoryRecordVersion,
   validateSlug,
   SSH_SCOPE_KEY_PREFIX,
   type MemoryStorageMeta,
