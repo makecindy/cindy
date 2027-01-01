@@ -830,20 +830,26 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   assert.deepEqual(h.persisted.find(row => row.clientId === result.clientId)?.agentMeta?.origin, request.origin);
 });
 
-test('steering a queued scheduled input hands off the visible prompt and settles its run without discarding it', async t => {
+test('steering a queued scheduled input keeps per-fire data, strips run context, and settles its run without discarding it', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());
   await enqueue(h, 'scheduled-task', { clientId: 'user', text: 'user input' });
   const bridge = h.queue.schedulerQueue();
   const steered = [];
   let discarded = 0;
+  const body = 'stored schedule prompt\n\nPre-run check output:\nfail\n\n[Webhook trigger]\n{"pr":42}';
+  const text = `${body}\n\n---\n[Scheduled run context]\nschedule: 「Fixture」(schedule_id: schedule)\nfiredAtEpochMs: 1700000000000\n\n---\n[Silent scheduled run]\nCall schedule_notify_current_run.`;
   const result = await bridge.enqueuePrompt(scheduledInput({
+    text,
     onSteered: () => steered.push(result.clientId), onDiscarded: () => discarded++,
   }));
   assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), true);
   assert.equal(await h.queue.steer('scheduled-task',
-    { clientId: result.clientId, text: 'scheduled input' }, undefined, { removeFromQueue: true }), true);
-  assert.equal(h.maker.getSession('scheduled-task').sent.at(-1), 'steer:stored schedule prompt');
+    { clientId: result.clientId, text }, undefined, { removeFromQueue: true }), true);
+  const sent = h.maker.getSession('scheduled-task').sent.at(-1);
+  assert.equal(sent, `steer:${body}`);
+  assert.ok(!sent.includes('[Scheduled run context]'));
+  assert.ok(!sent.includes('schedule_notify_current_run'));
   assert.deepEqual(steered, [result.clientId]);
   assert.equal(discarded, 0);
   assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), false);
@@ -4507,6 +4513,7 @@ for (const [kind, handoff] of [
   ['hook scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'hook:connection', scheduleName: 'Hook', runId: 'run' } })],
   ['plugin', trustedHandoff({ sourcePlugin: { pluginId: 'plugin', name: 'Plugin' } })],
   ['silent', trustedHandoff({ origin: { kind: 'orca', senderSessionId: 'lead', senderLabel: 'Lead' }, silent: true })],
+  ['silent scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Script' }, silent: true })],
   ['Feishu card', trustedHandoff({ feishuCardReply: { cardId: 'card', inputDigest: 'digest' }, feishuGuestScope: 'mutating' })],
   ['Cindy message', trustedHandoff({ peerInbox: { messageId: 'message' } })],
 ]) {

@@ -80,7 +80,7 @@ import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGua
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isRealAutomationOrigin, sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
-import { isHiddenPendingQueueClientId, queueItemVisibleSource, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, isStoredRowSteerBlocked, stripScheduledRunContext, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../shared/worktreeProvisioning.js';
 
@@ -4919,7 +4919,7 @@ export class AgentInputCoordinator {
         ? extractAutoReviewComposerQuotes(item.persistedContent)
         : [];
       const taskReceiptContinuation = isSessionAgentRequestReceipt(item, sessionId);
-      const automationHandoffText = handsOffAutomationPrompt ? queueItemVisibleSource(item).text : null;
+      const automationHandoffText = handsOffAutomationPrompt ? stripScheduledRunContext(item.text) : null;
       const steerMessage = buildMakerUserMessage(
         automationHandoffText === null ? item : { ...item, text: automationHandoffText },
         referenceContexts,
@@ -8619,6 +8619,7 @@ export class AgentInputCoordinator {
       const projected = this.toProjectedItem(item);
       if (this.orcaBatchDispatch.has(item)) projected.pendingBatchDispatch = true;
       if (waitingForDevice === item.clientId) projected.waitingForRemoteAccount = true;
+      if (isStoredRowSteerBlocked(item)) projected.steerBlocked = true;
       return projected;
     });
     const groupSwitchHeld = isProviderGroupSwitchHoldLive(state);
@@ -8789,6 +8790,7 @@ export class AgentInputCoordinator {
     delete projected.hostAcceptedAtMs;
     delete projected.pendingBatchDispatch;
     delete projected.waitingForRemoteAccount;
+    delete projected.steerBlocked;
     delete projected.orcaReportDelivery;
     delete projected.orcaReportDeliveryFence;
     delete projected.mergedDeliveryClientIds;

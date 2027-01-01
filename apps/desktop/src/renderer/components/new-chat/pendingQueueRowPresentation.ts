@@ -82,7 +82,7 @@ export function getPendingQueueRowPresentation(entry: QueuedMessage): PendingQue
           })()
         : null,
     canEdit: canEditQueuedMessage(entry),
-    canSteer: !isPendingEnqueue && (isOrca || isScheduler || isSession || !isMachineGenerated) && !isSyntheticTrigger && !isHiddenQueueItem,
+    canSteer: !isPendingEnqueue && entry.steerBlocked !== true && (isOrca || isScheduler || isSession || !isMachineGenerated) && !isSyntheticTrigger && !isHiddenQueueItem,
     isSyntheticTrigger,
     syntheticKind: isSyntheticTrigger ? (isContinueTrigger ? 'continue' : 'generic') : null,
   };

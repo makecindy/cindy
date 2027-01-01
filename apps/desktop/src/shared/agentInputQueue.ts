@@ -414,6 +414,7 @@ export interface AgentInputQueuedMessage {
   expiresAtMs?: number;
   directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;
+  steerBlocked?: true;
   manualMergeSections?: ManualQueueSection[];
   pendingBatchDispatch?: true;
   taskActionRequiresAuthorization?: true;

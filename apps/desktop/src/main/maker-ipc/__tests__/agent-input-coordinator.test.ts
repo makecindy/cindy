@@ -3287,22 +3287,57 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(row?.agentMeta).toMatchObject({ sourceDevice, sourcePlugin: { pluginId: 'gh-1' }, origin });
   });
 
-  it('hands a stored automation row off as its visible prompt and reports the stored row on steer acceptance', async () => {
+  it('hands a stored automation row off with per-fire data intact and strips run-bound context', async () => {
     const h = createHarness();
     const sid = 'automation-steer';
     h.setRunning(true);
     const origin = { kind: 'scheduler' as const, scheduleId: 'schedule-1', scheduleName: 'Nightly', runId: 'run-1' };
-    const projection = h.coordinator.enqueue(sid, makeItem('automation-steer-input', '[Scheduled run context]\n检查测试结果。', {
+    const wrappedText = [
+      '检查测试结果。',
+      '',
+      'Pre-run check output:',
+      '{"exitCode":1}',
+      '',
+      '[Webhook trigger]',
+      '{"pr":42}',
+      '',
+      '---',
+      '[Scheduled run context]',
+      'schedule: 「Nightly」(schedule_id: schedule-1)',
+      'firedAtEpochMs: 1700000000000',
+      '',
+      '---',
+      '[Silent scheduled run]',
+      'Call schedule_notify_current_run.',
+    ].join('\n');
+    const projection = h.coordinator.enqueue(sid, makeItem('automation-steer-input', wrappedText, {
       origin,
       persistedContent: '检查测试结果。',
     }));
     await expect(h.coordinator.steer(sid, projection.pendingQueue[0]!, { removeFromQueue: true })).resolves.toBe(true);
     await flush();
-    expect(JSON.stringify(h.steerToAgent.mock.calls[0]?.[1])).not.toContain('Scheduled run context');
-    expect(JSON.stringify(h.steerToAgent.mock.calls[0]?.[1])).toContain('检查测试结果。');
+    const payload = JSON.stringify(h.steerToAgent.mock.calls[0]?.[1]);
+    expect(payload).toContain('检查测试结果。');
+    expect(payload).toContain('Pre-run check output:');
+    expect(payload).toContain('[Webhook trigger]');
+    expect(payload).toContain('42');
+    expect(payload).not.toContain('[Scheduled run context]');
+    expect(payload).not.toContain('schedule_notify_current_run');
     expect(h.onQueuedPromptSteered).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'automation-steer-input', origin }));
     expect(h.coordinator.hasQueuedItemWhere(sid, (item) => item.clientId === 'automation-steer-input')).toBe(true);
     expect(h.coordinator.hasQueuedItemWhere(sid, (item) => item.clientId === 'automation-steer-input', { includeRecovery: true, excludeSteered: true })).toBe(false);
+  });
+
+  it('projects steerBlocked without leaking raw silent on a silent automation row', () => {
+    const h = createHarness();
+    const sid = 'silent-automation-projection';
+    h.setRunning(true);
+    const projection = h.coordinator.enqueue(sid, makeItem('silent-auto', 'silent script dispatch', {
+      origin: { kind: 'scheduler', scheduleId: 'sch-script', scheduleName: 'Script' },
+      silent: true,
+    }));
+    expect(projection.pendingQueue[0]?.steerBlocked).toBe(true);
+    expect(projection.pendingQueue[0]?.silent).toBeUndefined();
   });
 
   it('carries the voice dictation marker through drain, steer and queued-row steer', async () => {
@@ -5299,7 +5334,7 @@ describe('agent-chosen control steering', () => {
     await h.coordinator.ensureQueueRestored(sid);
     h.coordinator.enqueue(sid, makeItem('human', 'user instruction'));
     const origin = { kind: 'scheduler' as const, scheduleId: 'sch-daily', scheduleName: 'Daily', runId: 'run-1' };
-    h.coordinator.enqueue(sid, makeItem('automated', '[Scheduled run context]\nsch-daily', {
+    h.coordinator.enqueue(sid, makeItem('automated', '检查本次改动的测试结果。\n\n[Webhook trigger]\n{"event":"ci"}\n\n---\n[Scheduled run context]\nschedule: 「Daily」(schedule_id: sch-daily)\nfiredAtEpochMs: 1700000000000\n\n---\n[Silent scheduled run]\nCall schedule_notify_current_run.', {
       origin,
       persistedContent: '检查本次改动的测试结果。',
     }));
@@ -5308,7 +5343,9 @@ describe('agent-chosen control steering', () => {
     expect(await h.coordinator.steer(sid, automated!, { removeFromQueue: true })).toBe(true);
     expect(h.steerToAgent).toHaveBeenCalledOnce();
     expect(JSON.stringify(h.steerToAgent.mock.calls[0])).toContain('检查本次改动的测试结果。');
+    expect(JSON.stringify(h.steerToAgent.mock.calls[0])).toContain('[Webhook trigger]');
     expect(JSON.stringify(h.steerToAgent.mock.calls[0])).not.toContain('[Scheduled run context]');
+    expect(JSON.stringify(h.steerToAgent.mock.calls[0])).not.toContain('schedule_notify_current_run');
     expect(h.onQueuedPromptSteered).toHaveBeenCalledWith(sid, expect.objectContaining({
       clientId: 'automated', origin, persistedContent: '检查本次改动的测试结果。',
     }));

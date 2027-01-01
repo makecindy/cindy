@@ -228,9 +228,39 @@ export function buildQueuePanelSummary(
   };
 }
 
+export const SCHEDULED_RUN_CONTEXT_MARKER = '\n\n---\n[Scheduled run context]\n';
+
+export function stripScheduledRunContext(text: string): string | null {
+  const index = text.lastIndexOf(SCHEDULED_RUN_CONTEXT_MARKER);
+  if (index <= 0) return null;
+  const tail = text.slice(index + SCHEDULED_RUN_CONTEXT_MARKER.length);
+  if (!/(?:^|\n)firedAtEpochMs: \d+(?:\n|$)/.test(tail)) return null;
+  const head = text.slice(0, index);
+  return head.trim().length > 0 ? head : null;
+}
+
+export function isStoredRowSteerBlocked(row: {
+  silent?: unknown;
+  feishuCardReply?: unknown;
+  feishuGuestScope?: unknown;
+  peerInbox?: unknown;
+  channelGuestInput?: unknown;
+}): boolean {
+  return Boolean(
+    row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox || row.channelGuestInput,
+  );
+}
+
 export function buildQueueRowPresentation(input: {
   busy?: boolean;
-  item: { clientId: string; origin?: unknown; text?: string; sourcePlugin?: unknown; held?: unknown };
+  item: {
+    clientId: string;
+    origin?: unknown;
+    text?: string;
+    sourcePlugin?: unknown;
+    held?: unknown;
+    steerBlocked?: unknown;
+  };
   originalIndex: number;
   projection: QueueRowProjectionLike;
   queueLength: number;
@@ -260,7 +290,7 @@ export function buildQueueRowPresentation(input: {
   const autoSentEditReason = autoSent
     ? presentationText(localizer, 'message.queuePresentation.row.autoSentEditOnlyDisabled', '自动发送的消息不支持编辑。')
     : null;
-  const autoSentSteerReason = autoSent && !isRealAutomationOrigin(input.item.origin)
+  const autoSentSteerReason = (input.item.steerBlocked === true || (autoSent && !isRealAutomationOrigin(input.item.origin)))
     ? presentationText(localizer, 'message.queuePresentation.row.autoSentEditDisabled', '自动发送的消息不支持编辑或插话发送。')
     : null;
   const orcaEditReason = orcaOrigin || sessionOrigin

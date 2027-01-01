@@ -10,13 +10,16 @@ import {
   isOrcaQueueItem,
   isQueueMoveAnchorStaleError,
   isQueueEffectivelyPaused,
+  isStoredRowSteerBlocked,
   mapVisibleQueueTargetIndex,
   queueItemVisibleText,
   queueMoveAnchor,
   queueMoveTargetIndex,
   readQueueHoldReleaseTarget,
   readQueueMoveAnchor,
+  SCHEDULED_RUN_CONTEXT_MARKER,
   stopOptionsForProjection,
+  stripScheduledRunContext,
 } from '../queue.js';
 import {
   CONTINUE_AFTER_ERROR_PROMPT,
@@ -399,6 +402,20 @@ describe('shared queue presentation model', () => {
         queueLength: 2,
       }).actions.steer.disabled,
     ).toBe(true);
+    expect(
+      buildQueueRowPresentation({
+        item: { ...queued('q-1'), text: 'silent prompt', origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Script' }, steerBlocked: true },
+        originalIndex: 0,
+        projection,
+        queueLength: 2,
+      }).actions.steer.disabled,
+    ).toBe(true);
+    expect(isStoredRowSteerBlocked({ silent: true })).toBe(true);
+    expect(isStoredRowSteerBlocked({ feishuCardReply: { cardId: 'c' } })).toBe(true);
+    expect(isStoredRowSteerBlocked({ feishuGuestScope: 'mutating' })).toBe(true);
+    expect(isStoredRowSteerBlocked({ peerInbox: { messageId: 'm' } })).toBe(true);
+    expect(isStoredRowSteerBlocked({ channelGuestInput: true })).toBe(true);
+    expect(isStoredRowSteerBlocked({})).toBe(false);
     const pluginItem = { ...queued('q-2'), text: 'run', sourcePlugin: { pluginId: 'ghost-github', name: 'GitHub' } };
     expect(isAutoSentQueueItem(pluginItem)).toBe(true);
     const pluginRow = buildQueueRowPresentation({ item: pluginItem, originalIndex: 0, projection, queueLength: 1 });
@@ -510,6 +527,15 @@ describe('queueItemVisibleText', () => {
       persistedContent: 'heartbeat prompt',
       origin: { kind: 'scheduler', scheduleId: 's' },
     })).toBe('heartbeat prompt');
+  });
+
+  it('strips only the trailing scheduled run context while preserving check output and webhook metadata', () => {
+    const body = 'Check PR\n\nPre-run output:\nCI failed on job 1\n\n[Webhook trigger]\n{"pr":42}';
+    const wrapped = `${body}${SCHEDULED_RUN_CONTEXT_MARKER}schedule: 「CI」(schedule_id: s1)\nfiredAtEpochMs: 1700000000000\n\n---\n[Silent scheduled run]\nCall schedule_notify_current_run.`;
+    expect(stripScheduledRunContext(wrapped)).toBe(body);
+    expect(stripScheduledRunContext('plain script prompt')).toBeNull();
+    expect(stripScheduledRunContext(`mentions${SCHEDULED_RUN_CONTEXT_MARKER}without timestamp`)).toBeNull();
+    expect(stripScheduledRunContext(`${SCHEDULED_RUN_CONTEXT_MARKER}firedAtEpochMs: 1700000000000`)).toBeNull();
   });
 
   it.each([

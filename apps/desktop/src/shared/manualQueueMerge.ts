@@ -8,7 +8,7 @@ type MergeCandidate = Pick<AgentInputQueuedMessage,
   'workingDir' | 'sourceDevice' | 'fromDeviceLinkClient' | 'fromMobileClient' | 'vendorOptions' |
   'createOpts' | 'recoveryCheckpoint' | 'retrySourceClientId' | 'directSessionRecovery' |
   'autoReviewUserText' | 'toolsDisabled' | 'agentOmitsTriggerPrefix' | 'sessionReferencesRequireTrustedSnapshot' |
-  'waitingForRemoteAccount' | 'supersedesUserClientId' | 'bypassGhostHooks' | 'expiresAtMs' | 'sessionRefs' | 'agentReferences' |
+  'waitingForRemoteAccount' | 'steerBlocked' | 'supersedesUserClientId' | 'bypassGhostHooks' | 'expiresAtMs' | 'sessionRefs' | 'agentReferences' |
   'voiceDictation' | 'userName' | 'uiLanguage' | 'classicalStyle'
 > & {
   chatMessage: Pick<AgentInputQueuedMessage['chatMessage'], 'pastedTextRanges' | 'slashCommandRanges' | 'quotesEncoded'>;
@@ -24,7 +24,7 @@ export function canManuallyMergePair(first: MergeCandidate, second: MergeCandida
     !item.pendingBatchDispatch && !item.orcaReportDelivery && !item.remoteDelivery &&
     !item.recoveryCheckpoint && !item.retrySourceClientId && !item.directSessionRecovery &&
     typeof item.autoReviewUserText !== 'object' && !item.toolsDisabled && !item.agentOmitsTriggerPrefix &&
-    !item.waitingForRemoteAccount && !item.supersedesUserClientId && !item.bypassGhostHooks && item.expiresAtMs === undefined &&
+    !item.waitingForRemoteAccount && !item.steerBlocked && !item.supersedesUserClientId && !item.bypassGhostHooks && item.expiresAtMs === undefined &&
     !item.sessionRefs?.length && !item.agentReferences?.length &&
     !item.chatMessage.pastedTextRanges?.length && !item.chatMessage.slashCommandRanges?.length &&
     !item.sessionReferencesRequireTrustedSnapshot && !item.text.trimStart().startsWith('/')) &&

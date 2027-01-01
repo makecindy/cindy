@@ -599,6 +599,20 @@ describe('getPendingQueueRowPresentation', () => {
       canEdit: false,
       canSteer: true,
     });
+
+    const blocked = getPendingQueueRowPresentation(
+      queuedMessage({
+        text: 'silent script dispatch',
+        steerBlocked: true,
+        origin: {
+          kind: 'scheduler',
+          scheduleId: 'sch-script',
+          scheduleName: 'Script dispatch',
+        },
+      }),
+    );
+    expect(blocked.canEdit).toBe(false);
+    expect(blocked.canSteer).toBe(false);
   });
 
   it('falls back to queued text when orca display text is absent', () => {
