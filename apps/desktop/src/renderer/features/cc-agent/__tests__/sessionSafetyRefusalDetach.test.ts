@@ -494,6 +494,28 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     expect(retryLastError).toHaveBeenCalledExactlyOnceWith('user-1');
   });
 
+  it('retries an active-turn recovery after a directly applied selection but not a revision-bound one', async () => {
+    const retryLastError = vi.fn(async () => {});
+    const build = () => sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryRef: { current: { nonce: 7, sessionId: 's1', recoveryClientId: 'user-1' } },
+      isSafetyRefusalOffer: false,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => 'user-1',
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry: vi.fn(async () => {}),
+      retryLastError,
+      errorReason: 'model-context-usage-unknown',
+      sessionId: 's1',
+      makerChatStore: { getSnapshot: () => ({ inputRecovery: { kind: 'active-turn', item: { clientId: 'user-1' } } }) },
+    });
+
+    await build()({ requestNonce: 7, expectedSwitchRevision: 3 });
+    expect(retryLastError).not.toHaveBeenCalled();
+
+    await build()({ requestNonce: 7, directSelectionApplied: true });
+    expect(retryLastError).toHaveBeenCalledExactlyOnceWith('user-1');
+  });
+
   it('auto-retries on tail card when a live safety refusal settles to tail after model switch', () => {
     const activeSafetyRefusalRef: { current: SafetyRefusalActiveIdentity | null } = {
       current: { surface: 'live', liveInstanceId: 'inst-1', persistedMessageId: null },

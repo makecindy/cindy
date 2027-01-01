@@ -6205,13 +6205,14 @@ function CCAgentSessionContent({
     await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
     if (getCurrentRecoveryClientId() !== pending.recoveryClientId) return;
     const recovery = makerChatStore.getSnapshot(sessionId).inputRecovery;
-    if (recovery?.kind !== 'queue-head') return;
     if (options.expectedSwitchRevision !== undefined) {
+      if (recovery?.kind !== 'queue-head') return;
       await retryLastError(pending.recoveryClientId, {
         expectedQueueHeadClientId: pending.recoveryClientId,
         expectedSwitchRevision: options.expectedSwitchRevision,
       });
     } else {
+      if (recovery?.kind !== 'queue-head' && recovery?.kind !== 'active-turn') return;
       await retryLastError(pending.recoveryClientId);
     }
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, isSafetyRefusalOffer, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError, sessionId]);
