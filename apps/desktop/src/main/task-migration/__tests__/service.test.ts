@@ -2869,6 +2869,13 @@ describe('resumable cross-computer copy', () => {
       expect(readTaskMoveState('fork')).toBeNull();
     });
 
+    it('still rejects an unreadable queue when the other computer could not pass it on', async () => {
+      state.noAnyModelTarget = true;
+      state.rows.get('A')!.get('fork')!.payload = '{not json';
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_QUEUED');
+      expect(readTaskMoveState('fork')).toBeNull();
+    });
+
     it('moves with its queued messages once a stopped queue stays quiet', async () => {
       state.queueQuietMs = 20;
       state.rows.get('A')!.get('fork')!.payload = queued;

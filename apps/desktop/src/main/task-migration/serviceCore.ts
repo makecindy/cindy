@@ -412,6 +412,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     const since = { waitingForTurn: Date.now() };
     const busy = members.some((member) => isMemberBusy(member.id));
     const queued = await hasQueuedInput(scope, members);
+    // 读不出的排队消息：对方不会带着走也无从报告，旧端只能照旧拒绝，免得悄悄丢消息。
+    if (!partial && (await hasUnreadableQueue(scope, members))) throw new Error('MIGRATION_TASK_QUEUED');
     if (busy)
       return queued
         ? { ...since, waitingFor: 'queue', ...(partial ? { mayCarryQueue: true as const } : {}) }
@@ -430,6 +432,11 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   async function hasQueuedInput(scope: Scope, members: SourceSession[]): Promise<boolean> {
     for (const member of members)
       if ((await persistedQueuedInputState(scope, member.id)) === 'queued') return true;
+    return false;
+  }
+  async function hasUnreadableQueue(scope: Scope, members: SourceSession[]): Promise<boolean> {
+    for (const member of members)
+      if ((await persistedQueuedInputState(scope, member.id)) === 'corrupt') return true;
     return false;
   }
   function isMemberBusy(sessionId: string): boolean {
