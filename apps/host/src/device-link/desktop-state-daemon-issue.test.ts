@@ -56,6 +56,13 @@ function fixture(t: TestContext) {
   return { host, published, deviceLinkPublished, clear };
 }
 
+test('Host owns the relay connection while the daemon holds it on its behalf, and not while remote control is off', t => {
+  const { host } = fixture(t);
+  assert.equal(host.ownsRelayConnection(), false);
+  host.setDelegatedToDaemon(true, null, null);
+  assert.equal(host.ownsRelayConnection(), true);
+});
+
 test('delegated daemon edge issues reach desktopState and the stamped connection-issue push, and clear on recovery', async t => {
   const { host, deviceLinkPublished, clear } = fixture(t);
 

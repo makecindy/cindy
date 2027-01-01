@@ -632,10 +632,10 @@ subscribeSelfHostedRelayRoute(() => {
   emit();
 });
 
-export const forgetRemoteResource = (userId: string, resourceId: string) => update(userId, s => {
+export const forgetRemoteResource = (userId: string, resourceId: string, deviceId?: string) => update(userId, s => {
   let changed = false;
   for (const id of Object.keys(s.items)) {
-    const filtered = s.items[id]!.filter(row => row.item.ref.id !== resourceId);
+    const filtered = s.items[id]!.filter(row => row.item.ref.id !== resourceId || (!!deviceId && row.host.deviceId !== deviceId));
     if (filtered.length !== s.items[id]!.length) {
       s.items[id] = filtered;
       changed = true;
@@ -650,7 +650,8 @@ export const forgetRemoteResource = (userId: string, resourceId: string) => upda
   }
   for (const map of [s.read, s.readSequences ?? {}]) for (const key of Object.keys(map)) {
     try {
-      if (JSON.parse(key)[1] === resourceId) {
+      const [readDeviceId, readResourceId] = JSON.parse(key);
+      if (readResourceId === resourceId && (!deviceId || readDeviceId === deviceId)) {
         delete map[key];
         changed = true;
       }

@@ -471,6 +471,37 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
                 return { stage: rollback === 'reboot' ? 'awaiting_system_reboot' : 'endpoint' };
               }
               stage = 'startup';
+              if (error.kind === 'exit-reboot' && platform !== 'linux') {
+                const snap = ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+                const expectedBinding = binding();
+                const decision = evaluateAdoptedReboot({
+                  platform,
+                  adopted: isHostProfileAdopted(target),
+                  hostState: ports.hostState(plan),
+                  ledgerStage: recoveryStage(unavailableHost(target)),
+                  exitCode: error.exitCode ?? null,
+                  signalCode: null,
+                  currentBoot: boot,
+                  machine,
+                  expectedScope: profileWitnessScope(source, platform),
+                  expectedBinding,
+                  transport: snap.transport,
+                  witness: snap.reboot,
+                  existingCheckpoint: checkpoint,
+                });
+                if (decision.allow) {
+                  verify(false);
+                  const next = Object.freeze({ ...checkpoint, started: true, recovery: decision.recovery });
+                  await publish(next);
+                  verify(false);
+                  const rechecked = ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+                  requireMatch(rechecked.reboot && rechecked.reboot.boot === decision.recovery.boot &&
+                    rechecked.reboot.fingerprint === decision.recovery.fingerprint &&
+                    (platform !== 'win32' || rechecked.reboot.clean === null) &&
+                    ports.hostState(plan) === 'absent' && !present(endpointFile) && isHostProfileAdopted(target));
+                  return { stage: 'awaiting_system_reboot' };
+                }
+              }
             }
             throw error;
           }

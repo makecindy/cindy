@@ -46,6 +46,10 @@ export function setClaudeProxySessionIdResolver(
   desktopProxy.setClaudeProxySessionIdResolver(fn);
 }
 
+export function trackClaudeRequestSession(sdkSessionId: string): () => void {
+  return desktopProxy.trackClaudeRequestSession(sdkSessionId);
+}
+
 export function setClaudeProxyOwnerBoundaryPendingChecker(fn: () => boolean): void {
   desktopProxy.setClaudeProxyOwnerBoundaryPendingChecker(fn);
 }
