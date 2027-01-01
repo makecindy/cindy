@@ -928,3 +928,552 @@ test('settings appearance, classical script, voice and diagnostics restore saved
   assert.equal(storage.get('interfaceLocale'), 'zh-Hant-x-lzh');
   assert.equal(applied.at(-1), 'lzh');
 });
+
+test('dictation retries denied microphone through settings only after prior denial and aborts if cancelled', async t => {
+  let permissionResponse = { authResults: [-1], dialogShownResults: [true] };
+  let settingsHandler = async () => [0];
+  let pendingPermission = null;
+  const settingsCalls = [];
+  let engineCreated = 0;
+  globalThis.harmonyDictationPermAccess = {
+    createAtManager: () => ({
+      requestPermissionsFromUser: async (_ctx, perms) => {
+        if (pendingPermission) return pendingPermission(perms);
+        return permissionResponse;
+      },
+      requestPermissionOnSetting: async (_ctx, perms) => {
+        settingsCalls.push(perms);
+        return settingsHandler(perms);
+      },
+    }),
+  };
+  globalThis.harmonyDictationPermAudio = {
+    createAudioCapturer: async () => ({
+      on() {}, off() {}, start: async () => {}, stop: async () => {}, release: async () => {},
+    }),
+    AudioSampleFormat: { SAMPLE_FORMAT_S16LE: 1 },
+    AudioEncodingType: { ENCODING_TYPE_RAW: 0 },
+    SourceType: { SOURCE_TYPE_VOICE_RECOGNITION: 1 },
+    InterruptType: { INTERRUPT_TYPE_BEGIN: 1, INTERRUPT_TYPE_END: 2 },
+    InterruptHint: { INTERRUPT_HINT_NONE: 0, INTERRUPT_HINT_RESUME: 1, INTERRUPT_HINT_PAUSE: 2, INTERRUPT_HINT_STOP: 3, INTERRUPT_HINT_DUCK: 4 },
+  };
+  globalThis.harmonyDictationPermSpeech = {
+    createEngine: async () => {
+      engineCreated++;
+      let listener;
+      return {
+        setListener: next => { listener = next; },
+        startListening: () => { listener?.onStart?.(); },
+        writeAudio() {},
+        finish() {},
+        cancel() {},
+        shutdown() {},
+      };
+    },
+  };
+  t.after(() => {
+    delete globalThis.harmonyDictationPermAccess;
+    delete globalThis.harmonyDictationPermAudio;
+    delete globalThis.harmonyDictationPermSpeech;
+  });
+  const ports = {
+    '@ohos.abilityAccessCtrl': 'export default globalThis.harmonyDictationPermAccess',
+    '@ohos.multimedia.audio': 'export default globalThis.harmonyDictationPermAudio',
+    '@ohos.util': 'export default { generateRandomUUID: () => "dictation-perm-id" }',
+    '@hms.ai.speechRecognizer': 'export default globalThis.harmonyDictationPermSpeech',
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/dictation.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'dictation-perm-ports', setup(builder) {
+      builder.onResolve({ filter: /^@(?:ohos|hms)\./ }, args => ({ path: args.path, namespace: 'port' }));
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, args => ({ contents: ports[args.path] }));
+    } }],
+  });
+  const { dictation } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const runToCompletion = () => new Promise(resolve => {
+    dictation({}, () => {}, (text, error) => resolve({ text, error }));
+  });
+
+  const firstDenied = await runToCompletion();
+  assert.deepEqual(firstDenied, { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(settingsCalls.length, 0);
+  assert.equal(engineCreated, 0);
+
+  permissionResponse = { authResults: [2], dialogShownResults: [false] };
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(settingsCalls.length, 0);
+
+  permissionResponse = { authResults: [], dialogShownResults: [false] };
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(settingsCalls.length, 0);
+
+  permissionResponse = { authResults: [-1], dialogShownResults: [false] };
+  settingsHandler = async () => [-1];
+  const stillDenied = await runToCompletion();
+  assert.deepEqual(stillDenied, { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.deepEqual(settingsCalls, [['ohos.permission.MICROPHONE']]);
+
+  let clock = 1000000;
+  const warnings = [];
+  const originalWarn = console.warn;
+  const originalNow = Date.now;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  Date.now = () => clock;
+  t.after(() => {
+    console.warn = originalWarn;
+    Date.now = originalNow;
+  });
+
+  pendingPermission = async () => {
+    const err = new Error('request permission secret token');
+    err.code = '12100001';
+    throw err;
+  };
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(settingsCalls.length, 1);
+  assert.deepEqual(warnings, ['[audioAccess.requestPermissionsFromUser] code=12100001']);
+  assert.ok(!warnings[0].includes('secret token'));
+
+  pendingPermission = async () => {
+    const err = new Error('non numeric secret');
+    err.code = 'E_PERMISSION_DENIED';
+    throw err;
+  };
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(warnings.at(-1), '[audioAccess.requestPermissionsFromUser] code=UNKNOWN');
+  assert.ok(!warnings.at(-1).includes('non numeric secret'));
+  pendingPermission = null;
+  warnings.length = 0;
+
+  settingsHandler = async () => {
+    const err = new Error('dialog unavailable secret detail');
+    err.code = 12100012;
+    throw err;
+  };
+  const settingsFailed = await runToCompletion();
+  assert.deepEqual(settingsFailed, { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(settingsCalls.length, 2);
+  assert.deepEqual(warnings, ['[audioAccess.requestPermissionOnSetting] code=12100012']);
+  assert.ok(!warnings[0].includes('secret detail'));
+
+  clock += 30000;
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(warnings.length, 1);
+
+  clock += 30000;
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.deepEqual(warnings, [
+    '[audioAccess.requestPermissionOnSetting] code=12100012',
+    '[audioAccess.requestPermissionOnSetting] code=12100012',
+  ]);
+
+  settingsHandler = async () => {
+    const err = new Error('untrusted raw error');
+    err.code = 'bad code\nwith newline';
+    throw err;
+  };
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(warnings.at(-1), '[audioAccess.requestPermissionOnSetting] code=UNKNOWN');
+  assert.ok(!warnings.at(-1).includes('untrusted raw error'));
+
+  settingsHandler = async () => {
+    const err = new Error('float code error');
+    err.code = 12.5;
+    throw err;
+  };
+  const beforeFloatWarnings = warnings.length;
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(warnings.length, beforeFloatWarnings);
+
+  clock += 100000;
+  warnings.length = 0;
+  for (let i = 1; i <= 17; i++) {
+    clock += 10;
+    settingsHandler = async () => {
+      const err = new Error(`burst-${i}`);
+      err.code = 30000 + i;
+      throw err;
+    };
+    assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  }
+  assert.equal(warnings.length, 17);
+  for (const activeCode of [30002, 30010, 30017]) {
+    settingsHandler = async () => {
+      const err = new Error(`repeat-${activeCode}`);
+      err.code = activeCode;
+      throw err;
+    };
+    assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  }
+  assert.equal(warnings.length, 17);
+
+  settingsHandler = async () => [0];
+  let recordingHandle;
+  const started = await new Promise(resolve => {
+    recordingHandle = dictation({}, status => { if (status === '录音中') resolve(status); }, () => {});
+  });
+  assert.equal(started, '录音中');
+  assert.equal(engineCreated, 1);
+  recordingHandle.cancel();
+
+  let releasePending;
+  pendingPermission = () => new Promise(resolve => { releasePending = resolve; });
+  const beforeCancelCalls = settingsCalls.length;
+  const cancelledResult = new Promise(resolve => {
+    const handle = dictation({}, () => {}, (text, error) => resolve({ text, error }));
+    handle.cancel();
+  });
+  releasePending({ authResults: [-1], dialogShownResults: [false] });
+  assert.deepEqual(await cancelledResult, { text: '', error: '' });
+  await new Promise(setImmediate);
+  assert.equal(settingsCalls.length, beforeCancelCalls);
+});
+
+test('dictation ignores audio ducking, preserves recognized text on interruption, and detaches listeners', async t => {
+  let capturerEvents = new Map();
+  let offCalls = [];
+  let listener;
+  let throwWriteAudio = false;
+  let engineFinished = 0;
+  let stopped = 0;
+  let released = 0;
+  let startCapturer = async () => {};
+  globalThis.harmonyDictationIntAccess = {
+    createAtManager: () => ({
+      requestPermissionsFromUser: async () => ({ authResults: [0], dialogShownResults: [true] }),
+    }),
+  };
+  globalThis.harmonyDictationIntAudio = {
+    createAudioCapturer: async () => {
+      capturerEvents = new Map();
+      offCalls = [];
+      return {
+        on: (event, fn) => capturerEvents.set(event, fn),
+        off: event => offCalls.push(event),
+        start: () => startCapturer(),
+        stop: async () => { stopped++; },
+        release: async () => { released++; },
+      };
+    },
+    AudioSampleFormat: { SAMPLE_FORMAT_S16LE: 1 },
+    AudioEncodingType: { ENCODING_TYPE_RAW: 0 },
+    SourceType: { SOURCE_TYPE_VOICE_RECOGNITION: 1 },
+    InterruptType: { INTERRUPT_TYPE_BEGIN: 1, INTERRUPT_TYPE_END: 2 },
+    InterruptHint: { INTERRUPT_HINT_NONE: 0, INTERRUPT_HINT_RESUME: 1, INTERRUPT_HINT_PAUSE: 2, INTERRUPT_HINT_STOP: 3, INTERRUPT_HINT_DUCK: 4, INTERRUPT_HINT_UNDUCK: 5 },
+  };
+  globalThis.harmonyDictationIntSpeech = {
+    createEngine: async () => ({
+      setListener: next => { listener = next; },
+      startListening: () => { listener?.onStart?.(); },
+      writeAudio: () => { if (throwWriteAudio) throw new Error('write failed'); },
+      finish: () => { engineFinished++; },
+      cancel: () => {},
+      shutdown: () => {},
+    }),
+  };
+  t.after(() => {
+    delete globalThis.harmonyDictationIntAccess;
+    delete globalThis.harmonyDictationIntAudio;
+    delete globalThis.harmonyDictationIntSpeech;
+  });
+  const ports = {
+    '@ohos.abilityAccessCtrl': 'export default globalThis.harmonyDictationIntAccess',
+    '@ohos.multimedia.audio': 'export default globalThis.harmonyDictationIntAudio',
+    '@ohos.util': 'export default { generateRandomUUID: () => "dictation-int-id" }',
+    '@hms.ai.speechRecognizer': 'export default globalThis.harmonyDictationIntSpeech',
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/dictation.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'dictation-int-ports', setup(builder) {
+      builder.onResolve({ filter: /^@(?:ohos|hms)\./ }, args => ({ path: args.path, namespace: 'port' }));
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, args => ({ contents: ports[args.path] }));
+    } }],
+  });
+  const { dictation } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+
+  const startSession = () => {
+    let completed = null;
+    let resolveStarted;
+    const ready = new Promise(resolve => { resolveStarted = resolve; });
+    const handle = dictation({}, status => { if (status === '录音中') resolveStarted(); }, (text, error) => {
+      completed = { text, error };
+    });
+    return { ready, handle, getCompleted: () => completed };
+  };
+
+  const s1 = startSession();
+  await s1.ready;
+  listener.onResult('dictation-int-id', { result: '明天下午三点', isFinal: true });
+  listener.onResult('dictation-int-id', { result: '开会', isFinal: false });
+  capturerEvents.get('audioInterrupt')({ eventType: 1, hintType: 4 });
+  capturerEvents.get('audioInterrupt')({ eventType: 1, hintType: 0 });
+  capturerEvents.get('audioInterrupt')({ eventType: 2, hintType: 3 });
+  assert.equal(s1.getCompleted(), null);
+  capturerEvents.get('audioInterrupt')({ eventType: 1, hintType: 2 });
+  assert.deepEqual(s1.getCompleted(), { text: '明天下午三点开会', error: '录音已中断' });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(offCalls.includes('audioInterrupt'));
+  assert.ok(offCalls.includes('readData'));
+  assert.equal(stopped, 1);
+  assert.equal(released, 1);
+
+  throwWriteAudio = true;
+  const s2 = startSession();
+  await s2.ready;
+  listener.onResult('dictation-int-id', { result: '已识别前段', isFinal: true });
+  capturerEvents.get('readData')(new ArrayBuffer(640));
+  assert.deepEqual(s2.getCompleted(), { text: '已识别前段', error: '录音已中断' });
+  throwWriteAudio = false;
+
+  const s3 = startSession();
+  await s3.ready;
+  listener.onResult('dictation-int-id', { result: '即将完成', isFinal: false });
+  s3.handle.finish();
+  capturerEvents.get('audioInterrupt')({ eventType: 1, hintType: 3 });
+  assert.equal(s3.getCompleted(), null);
+  listener.onComplete('dictation-int-id');
+  assert.deepEqual(s3.getCompleted(), { text: '即将完成', error: '' });
+
+  const s4 = startSession();
+  await s4.ready;
+  listener.onResult('dictation-int-id', { result: '主动取消丢弃', isFinal: false });
+  s4.handle.cancel();
+  assert.deepEqual(s4.getCompleted(), { text: '', error: '' });
+  await new Promise(setImmediate);
+
+  for (const action of ['cancel', 'finish']) {
+    const startEntered = Promise.withResolvers();
+    const startGate = Promise.withResolvers();
+    startCapturer = () => {
+      startEntered.resolve();
+      return startGate.promise;
+    };
+    const beforeStopped = stopped;
+    const beforeReleased = released;
+    const statuses = [];
+    let completed = null;
+    const handle = dictation({}, status => statuses.push(status), (text, error) => {
+      completed = { text, error };
+    });
+    await startEntered.promise;
+    handle[action]();
+    assert.deepEqual(completed, { text: '', error: '' });
+    assert.equal(stopped, beforeStopped);
+    assert.equal(released, beforeReleased);
+    startGate.resolve();
+    await new Promise(setImmediate);
+    assert.equal(stopped, beforeStopped + 1);
+    assert.equal(released, beforeReleased + 1);
+    assert.ok(offCalls.includes('audioInterrupt'));
+    assert.ok(offCalls.includes('readData'));
+    assert.ok(!statuses.includes('录音中'));
+  }
+
+  const recognizedEntered = Promise.withResolvers();
+  const recognizedGate = Promise.withResolvers();
+  startCapturer = () => {
+    recognizedEntered.resolve();
+    return recognizedGate.promise;
+  };
+  const beforeRecStopped = stopped;
+  const beforeRecReleased = released;
+  const beforeEngineFinished = engineFinished;
+  const recStatuses = [];
+  let recCompleted = null;
+  const recHandle = dictation({}, status => recStatuses.push(status), (text, error) => {
+    recCompleted = { text, error };
+  });
+  await recognizedEntered.promise;
+  listener.onResult('dictation-int-id', { result: '挂起期间已识别', isFinal: false });
+  recHandle.finish();
+  assert.equal(engineFinished, beforeEngineFinished + 1);
+  assert.equal(recCompleted, null);
+  assert.ok(recStatuses.includes('正在转写'));
+  assert.equal(stopped, beforeRecStopped);
+  assert.equal(released, beforeRecReleased);
+  recognizedGate.resolve();
+  await new Promise(setImmediate);
+  assert.equal(stopped, beforeRecStopped + 1);
+  assert.equal(released, beforeRecReleased + 1);
+  assert.deepEqual(recStatuses, ['录音中', '正在转写']);
+  listener.onComplete('dictation-int-id');
+  assert.deepEqual(recCompleted, { text: '挂起期间已识别', error: '' });
+  startCapturer = async () => {};
+});
+
+test('call permission guides prior denial through settings and call audio reports device-specific interruptions', async t => {
+  let permResult = { authResults: [-1], dialogShownResults: [true] };
+  let settingsResult = async () => [0];
+  const settingsCalls = [];
+  const micEvents = new Map();
+  const speakerEvents = new Map();
+  const micOff = [];
+  const speakerOff = [];
+  let micStarts = 0;
+  let micReleases = 0;
+  let speakerReleases = 0;
+  let speakerStartHook = async () => {};
+  let micReleaseHook = async () => {};
+  let speakerReleaseHook = async () => {};
+  globalThis.harmonyCallIntAccess = {
+    createAtManager: () => ({
+      requestPermissionsFromUser: async () => permResult,
+      requestPermissionOnSetting: async (_ctx, perms) => {
+        settingsCalls.push(perms);
+        return settingsResult(perms);
+      },
+    }),
+  };
+  globalThis.harmonyCallIntAudio = {
+    createAudioCapturer: async () => ({
+      on: (event, fn) => micEvents.set(event, fn),
+      off: event => micOff.push(event),
+      start: async () => { micStarts++; },
+      stop: async () => {},
+      release: () => { micReleases++; return micReleaseHook(); },
+    }),
+    createAudioRenderer: async () => ({
+      on: (event, fn) => speakerEvents.set(event, fn),
+      off: event => speakerOff.push(event),
+      start: () => speakerStartHook(),
+      stop: async () => {},
+      release: () => { speakerReleases++; return speakerReleaseHook(); },
+      flush: async () => {},
+    }),
+    AudioSampleFormat: {}, AudioEncodingType: {}, SourceType: {}, StreamUsage: {}, AudioDataCallbackResult: { VALID: 0 },
+    InterruptType: { INTERRUPT_TYPE_BEGIN: 1, INTERRUPT_TYPE_END: 2 },
+    InterruptHint: { INTERRUPT_HINT_NONE: 0, INTERRUPT_HINT_RESUME: 1, INTERRUPT_HINT_PAUSE: 2, INTERRUPT_HINT_STOP: 3, INTERRUPT_HINT_DUCK: 4 },
+  };
+  t.after(() => {
+    delete globalThis.harmonyCallIntAccess;
+    delete globalThis.harmonyCallIntAudio;
+  });
+  const ports = {
+    '@ohos.abilityAccessCtrl': 'export default globalThis.harmonyCallIntAccess',
+    '@ohos.multimedia.audio': 'export default globalThis.harmonyCallIntAudio',
+    '@ohos.util': 'export default { Base64Helper: class { decodeSync() { return new Uint8Array(0); } } }',
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/callAudio.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'call-int-ports', setup(builder) {
+      builder.onResolve({ filter: /^@ohos\./ }, args => ({ path: args.path, namespace: 'port' }));
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, args => ({ contents: ports[args.path] }));
+    } }],
+  });
+  const { callAudio, callPermission } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+
+  assert.equal(await callPermission({}), 'denied');
+  assert.equal(settingsCalls.length, 0);
+
+  permResult = { authResults: [-1], dialogShownResults: [false] };
+  assert.equal(await callPermission({}), 'granted');
+  assert.deepEqual(settingsCalls, [['ohos.permission.MICROPHONE']]);
+
+  const callWarnings = [];
+  const originalCallWarn = console.warn;
+  console.warn = (...args) => callWarnings.push(args.join(' '));
+  t.after(() => { console.warn = originalCallWarn; });
+
+  settingsResult = async () => { throw new Error('settings closed private detail'); };
+  assert.equal(await callPermission({}), 'denied');
+  assert.deepEqual(callWarnings, ['[audioAccess.requestPermissionOnSetting] code=UNKNOWN']);
+  assert.ok(!callWarnings[0].includes('private detail'));
+  assert.equal(await callPermission({}, () => false), 'denied');
+  assert.equal(settingsCalls.length, 2);
+
+  const errors = [];
+  const openCall = () => callAudio({
+    sampleRate: 16000, playbackSampleRate: 24000,
+    canStart: () => true,
+    onChunk() {}, onPlaybackLevel() {}, onPlaybackFinished() {},
+    onError: (error, recovery) => errors.push({ message: error.message, recovery }),
+  });
+  const micFailure = { message: 'AUDIO_INTERRUPTED', recovery: { canRetry: true, playbackFailed: false } };
+  const speakerFailure = { message: 'AUDIO_INTERRUPTED', recovery: { canRetry: true, playbackFailed: true } };
+  const pause = { eventType: 1, hintType: 2 };
+  const stop = { eventType: 1, hintType: 3 };
+
+  const micFirst = await openCall();
+  micEvents.get('audioInterrupt')({ eventType: 1, hintType: 4 });
+  speakerEvents.get('audioInterrupt')({ eventType: 1, hintType: 0 });
+  assert.deepEqual(errors, []);
+  micEvents.get('audioInterrupt')(stop);
+  micEvents.get('audioInterrupt')(pause);
+  assert.deepEqual(errors, [micFailure]);
+  speakerEvents.get('audioInterrupt')(pause);
+  speakerEvents.get('audioInterrupt')(stop);
+  assert.deepEqual(errors, [micFailure, speakerFailure]);
+  await micFirst.stop();
+  assert.deepEqual(micOff.splice(0).sort(), ['audioInterrupt', 'readData']);
+  assert.deepEqual(speakerOff.splice(0).sort(), ['audioInterrupt', 'writeData']);
+
+  errors.length = 0;
+  const speakerFirst = await openCall();
+  speakerEvents.get('audioInterrupt')(stop);
+  micEvents.get('audioInterrupt')(stop);
+  speakerEvents.get('audioInterrupt')(pause);
+  assert.deepEqual(errors, [speakerFailure]);
+  await speakerFirst.stop();
+  assert.deepEqual(micOff.splice(0).sort(), ['audioInterrupt', 'readData']);
+  assert.deepEqual(speakerOff.splice(0).sort(), ['audioInterrupt', 'writeData']);
+
+  const chunks = [];
+  const mutedCall = await callAudio({
+    sampleRate: 16000, playbackSampleRate: 24000,
+    canStart: () => true,
+    captureState: () => ({ muted: true }),
+    onChunk: chunk => chunks.push(chunk),
+    onPlaybackLevel() {}, onPlaybackFinished() {},
+    onError() {},
+  });
+  micEvents.get('readData')(new ArrayBuffer(320));
+  assert.equal(chunks.length, 0);
+  await mutedCall.setCaptureMuted(false);
+  micEvents.get('readData')(new ArrayBuffer(320));
+  assert.equal(chunks.length, 1);
+  micReleaseHook = () => { throw new Error('sync mic release failure'); };
+  speakerReleaseHook = () => { throw new Error('sync speaker release failure'); };
+  await mutedCall.stop();
+  micReleaseHook = async () => {};
+  speakerReleaseHook = async () => {};
+
+  for (const mode of ['abort', 'canStart']) {
+    const speakerEntered = Promise.withResolvers();
+    const speakerGate = Promise.withResolvers();
+    speakerStartHook = () => {
+      speakerEntered.resolve();
+      return speakerGate.promise;
+    };
+    const abortController = new AbortController();
+    let allowStart = true;
+    const beforeMicStarts = micStarts;
+    const beforeMicReleases = micReleases;
+    const beforeSpeakerReleases = speakerReleases;
+    const opening = callAudio({
+      sampleRate: 16000, playbackSampleRate: 24000,
+      signal: mode === 'abort' ? abortController.signal : undefined,
+      canStart: () => allowStart,
+      onChunk() {}, onPlaybackLevel() {}, onPlaybackFinished() {},
+      onError() {},
+    });
+    await speakerEntered.promise;
+    if (mode === 'abort') {
+      abortController.abort();
+      await new Promise(setImmediate);
+      assert.equal(micReleases, beforeMicReleases + 1);
+      assert.equal(speakerReleases, beforeSpeakerReleases + 1);
+    } else {
+      allowStart = false;
+    }
+    speakerGate.resolve();
+    await assert.rejects(opening, /CALL_CANCELLED/);
+    assert.equal(micStarts, beforeMicStarts);
+    assert.equal(micReleases, beforeMicReleases + 1);
+    assert.equal(speakerReleases, beforeSpeakerReleases + 1);
+  }
+  speakerStartHook = async () => {};
+});

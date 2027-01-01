@@ -7346,6 +7346,281 @@ test('backgrounding pauses a companion call and aborts in-flight audio startup',
   app.foreground();await app.endCompanionCall();
 });
 
+async function companionCallAudioFixture(t, tag, permissionManager, hooks = {}) {
+  const microphones = [], speakers = [], operations = [];
+  const makeDevice = (started, startHook) => {
+    const events = new Map();
+    return {
+      on: (event, listener) => events.set(event, listener),
+      off: event => events.delete(event),
+      start: async () => {
+        if (startHook) await startHook(started.length, events);
+        started.push(events);
+      },
+      stop: async () => {},
+      release: async () => {},
+      flush: async () => {},
+    };
+  };
+  globalThis.harmonyCallGuardAccess = { createAtManager: () => permissionManager };
+  globalThis.harmonyCallGuardAudio = {
+    createAudioCapturer: async () => makeDevice(microphones, hooks.onMicStart),
+    createAudioRenderer: async () => makeDevice(speakers, hooks.onSpeakerStart),
+    AudioSampleFormat: {}, AudioEncodingType: {}, SourceType: {}, StreamUsage: {}, AudioDataCallbackResult: { VALID: 0 },
+    InterruptType: { INTERRUPT_TYPE_BEGIN: 1 },
+    InterruptHint: { INTERRUPT_HINT_PAUSE: 2, INTERRUPT_HINT_STOP: 3 },
+  };
+  t.after(() => {
+    delete globalThis.harmonyCallGuardAccess;
+    delete globalThis.harmonyCallGuardAudio;
+    delete globalThis.harmonyPorts;
+  });
+  const ports = {
+    '@ohos.abilityAccessCtrl': 'export default globalThis.harmonyCallGuardAccess',
+    '@ohos.multimedia.audio': 'export default globalThis.harmonyCallGuardAudio',
+    '@ohos.util': 'export default {Base64Helper:class {decodeSync(){return new Uint8Array(0);}}}',
+  };
+  const adapter = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/callAudio.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'call-guard-ports', setup(builder) {
+      builder.onResolve({ filter: /^@ohos\./ }, args => ({ path: args.path, namespace: 'port' }));
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, args => ({ contents: ports[args.path] }));
+    } }],
+  });
+  const { callAudio, callPermission } = await import('data:text/javascript;base64,' + Buffer.from(adapter.outputFiles[0].text).toString('base64') + '#' + tag);
+  const app = await roomFixture(tag, async () => assert.fail());
+  app.show({ device: 'computer', task: 'session-a', taskCompanion: { id: 'bot' }, linked: true });
+  app.ready = true;
+  app.native = { callPermission, callAudio };
+  app.client = { async invoke(_peer, { args: [op] }, _timeout, opts) {
+    opts.beforeDispatch();
+    operations.push(op);
+    return { ok: true, result: op.op === 'start' ? { callId: op.callId, sessionId: app.state.task, inputGeneration: 1, playInteractionSound: false } : {} };
+  } };
+  t.after(() => app.endCompanionCall());
+  return { app, microphones, speakers, operations };
+}
+
+test('a companion call restores its speaker after a microphone interruption while muted', async t => {
+  const { app, microphones, speakers, operations } = await companionCallAudioFixture(t, 'companion-call-interrupt', {
+    requestPermissionsFromUser: async () => ({ authResults: [0] }),
+  });
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  await app.beginCompanionCall();
+  await app.muteCompanionCall();
+  assert.equal(app.state.callPhase, 'listening');
+  assert.equal(app.state.callMuted, true);
+  assert.equal(microphones.length, 1);
+  assert.equal(speakers.length, 1);
+
+  const interruption = { eventType: 1, hintType: 3 };
+  microphones[0].get('audioInterrupt')(interruption);
+  t.mock.timers.tick(350);
+  await new Promise(setImmediate);
+  assert.equal(microphones.length, 1);
+  assert.equal(speakers.length, 1);
+  assert.equal(app.state.callMuted, true);
+
+  speakers[0].get('audioInterrupt')(interruption);
+  t.mock.timers.tick(350);
+  await new Promise(setImmediate);
+  assert.equal(microphones.length, 2);
+  assert.equal(speakers.length, 2);
+  assert.ok(speakers[1].has('writeData'));
+  assert.equal(app.state.callMuted, true);
+  assert.equal(app.state.callPhase, 'listening');
+  assert.deepEqual(operations.map(({ op }) => op), ['start', 'set-muted']);
+});
+
+test('a companion call aligns capture mute when unmuted during speaker recovery restart', async t => {
+  const secondSpeakerEntered = Promise.withResolvers();
+  const secondSpeakerGate = Promise.withResolvers();
+  const { app, microphones, speakers, operations } = await companionCallAudioFixture(
+    t,
+    'companion-call-unmute-during-restart',
+    { requestPermissionsFromUser: async () => ({ authResults: [0] }) },
+    {
+      onSpeakerStart: async index => {
+        if (index === 1) {
+          secondSpeakerEntered.resolve();
+          await secondSpeakerGate.promise;
+        }
+      },
+    },
+  );
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  await app.beginCompanionCall();
+  await app.muteCompanionCall();
+  assert.equal(app.state.callMuted, true);
+
+  speakers[0].get('audioInterrupt')({ eventType: 1, hintType: 3 });
+  t.mock.timers.tick(350);
+  await secondSpeakerEntered.promise;
+
+  await app.muteCompanionCall();
+  assert.equal(app.state.callMuted, false);
+
+  secondSpeakerGate.resolve();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(microphones.length, 2);
+  assert.equal(speakers.length, 2);
+
+  const frame = new Uint8Array(new Int16Array(1280).fill(1000).buffer);
+  microphones[1].get('readData')(frame.buffer);
+  microphones[1].get('readData')(frame.buffer);
+  await new Promise(setImmediate);
+  const audioOps = operations.filter(({ op }) => op === 'audio');
+  assert.ok(audioOps.length >= 1);
+  assert.deepEqual(operations.filter(({ op }) => op === 'set-muted').map(({ muted }) => muted), [true, false]);
+});
+
+test('beginCompanionCall skips settings after hangup, backgrounding, background round trip, or task switch', async t => {
+  const settingsCalls = [];
+  let permissionRequestCount = 0;
+  let permissionRequested = Promise.withResolvers();
+  const { app, microphones, speakers, operations } = await companionCallAudioFixture(t, 'companion-call-permission-guard', {
+    requestPermissionsFromUser: () => {
+      permissionRequestCount++;
+      const decision = Promise.withResolvers();
+      permissionRequested.resolve(decision);
+      return decision.promise;
+    },
+    requestPermissionOnSetting: async (_ctx, perms) => { settingsCalls.push(perms); return [0]; },
+  });
+  const beginPermissionRequest = async () => {
+    permissionRequested = Promise.withResolvers();
+    const call = app.beginCompanionCall();
+    const decision = await permissionRequested.promise;
+    return {
+      call,
+      deny: () => decision.resolve({ authResults: [-1], dialogShownResults: [false] }),
+      reject: error => decision.reject(error),
+    };
+  };
+
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const earlyCount = permissionRequestCount;
+  const earlyRoundTrip = app.beginCompanionCall();
+  app.background();
+  app.foreground();
+  await earlyRoundTrip;
+  assert.equal(permissionRequestCount, earlyCount);
+  assert.deepEqual(settingsCalls, []);
+  assert.deepEqual(operations, []);
+  assert.equal(microphones.length, 0);
+  assert.equal(speakers.length, 0);
+  await app.endCompanionCall();
+
+  const hungUp = await beginPermissionRequest();
+  const hungUpController = app.callController;
+  let hungUpSettled = false;
+  hungUp.call.finally(() => { hungUpSettled = true; });
+  await app.endCompanionCall();
+  await new Promise(setImmediate);
+  assert.equal(hungUpSettled, true);
+  assert.equal(hungUpController.listeners.size, 0);
+  hungUp.deny();
+  await new Promise(setImmediate);
+  assert.deepEqual(settingsCalls, []);
+
+  const originalCallPermission = app.native.callPermission;
+  const latePermissionEntered = Promise.withResolvers();
+  const latePermissionDecision = Promise.withResolvers();
+  app.native.callPermission = () => {
+    latePermissionEntered.resolve();
+    return latePermissionDecision.promise;
+  };
+  const lateRejectCall = app.beginCompanionCall();
+  await latePermissionEntered.promise;
+  const lateRejectController = app.callController;
+  let lateRejectSettled = false;
+  lateRejectCall.finally(() => { lateRejectSettled = true; });
+  await app.endCompanionCall();
+  await new Promise(setImmediate);
+  assert.equal(lateRejectSettled, true);
+  assert.equal(lateRejectController.listeners.size, 0);
+  latePermissionDecision.reject(new Error('late permission channel failure'));
+  await new Promise(setImmediate);
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(settingsCalls, []);
+  app.native.callPermission = originalCallPermission;
+
+  for (const returnBeforeDecision of [false, true]) {
+    const paused = await beginPermissionRequest();
+    assert.equal(app.state.callPhase, 'connecting');
+    app.background();
+    assert.equal(app.state.callPhase, 'paused');
+    if (returnBeforeDecision) app.foreground();
+    paused.deny();
+    await paused.call;
+    assert.deepEqual(settingsCalls, []);
+    assert.equal(app.state.callPhase, 'paused');
+    assert.deepEqual(operations, []);
+    assert.equal(microphones.length, 0);
+    assert.equal(speakers.length, 0);
+    app.foreground();
+    await app.endCompanionCall();
+  }
+
+  const switched = await beginPermissionRequest();
+  app.version++;
+  app.show({ task: 'session-b' });
+  switched.deny();
+  await switched.call;
+  assert.deepEqual(settingsCalls, []);
+  await app.endCompanionCall();
+
+  const active = await beginPermissionRequest();
+  active.deny();
+  await active.call;
+  assert.deepEqual(settingsCalls, [['ohos.permission.MICROPHONE']]);
+  assert.equal(app.state.callPhase, 'listening');
+  await app.endCompanionCall();
+});
+
+test('a rejected permission request cannot tear down a replacement companion call', async t => {
+  const firstRequest = Promise.withResolvers();
+  const firstDecision = Promise.withResolvers();
+  let permissionRequests = 0;
+  const { app, operations } = await companionCallAudioFixture(t, 'companion-call-replacement', {
+    requestPermissionsFromUser: async () => ({ authResults: [0] }),
+  });
+  app.native.callPermission = () => {
+    if (++permissionRequests === 1) {
+      firstRequest.resolve();
+      return firstDecision.promise;
+    }
+    return Promise.resolve('granted');
+  };
+
+  const oldCall = app.beginCompanionCall();
+  let oldCallSettled = false;
+  oldCall.finally(() => { oldCallSettled = true; });
+  await firstRequest.promise;
+  firstDecision.reject(new Error('permission request closed'));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(oldCallSettled, false);
+  const ending = app.endCompanionCall();
+  const replacement = app.beginCompanionCall();
+  await Promise.all([ending, replacement, oldCall]);
+  assert.equal(oldCallSettled, true);
+  assert.equal(app.state.callPhase, 'listening');
+  assert.deepEqual(operations.map(({ op }) => op), ['start']);
+
+  await app.endCompanionCall();
+  app.native.callPermission = () => Promise.reject(new Error('active permission failure'));
+  await assert.rejects(app.beginCompanionCall(), /active permission failure/);
+  assert.equal(app.callController, undefined);
+});
+
 test('park accounts and restore across restarts without exposing tokens or deleting another account’s drafts',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const vault=new Map(), refreshes=[], invalid=new Set();

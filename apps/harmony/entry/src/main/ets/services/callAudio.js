@@ -1,6 +1,6 @@
 import audio from '@ohos.multimedia.audio';
-import access from '@ohos.abilityAccessCtrl';
 import util from '@ohos.util';
+import { isAudioInterruption, requestMicrophonePermission } from './audioAccess';
 
 const PLAYBACK_LEVEL_INTERVAL_MS = 50;
 const PCM16_MONO_BYTES_PER_SAMPLE = 2;
@@ -32,16 +32,18 @@ function playbackLevel(buffer, byteOffset, byteLength) {
   return Math.min(1, (3.5 / 32768) * Math.sqrt(energy / samples.length));
 }
 
-export async function callPermission(context) {
-  const result = await access.createAtManager().requestPermissionsFromUser(context, ['ohos.permission.MICROPHONE']);
-  return result.authResults?.[0] === 0 ? 'granted' : 'denied';
+export function callPermission(context, shouldContinue) {
+  return requestMicrophonePermission(context, shouldContinue);
 }
 
 export async function callAudio(options) {
+  const initialCapture = options.captureState?.();
   let microphone,
     speaker,
     closed = false,
-    muted = false,
+    micInterrupted = false,
+    speakerInterrupted = false,
+    muted = initialCapture?.muted === true,
     buffered = 0,
     playId = null,
     played = 0,
@@ -57,26 +59,56 @@ export async function callAudio(options) {
     sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE,
     encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW,
   });
+  const deviceCleanups = new WeakMap();
+  const isCancelled = () => closed || options.signal?.aborted === true || !options.canStart();
+  const releaseDevice = (device, events) => {
+    if (!device) return Promise.resolve();
+    const existing = deviceCleanups.get(device);
+    if (existing) return existing;
+    const cleanup = (async () => {
+      for (const event of events) {
+        try {
+          device.off?.(event);
+        } catch {}
+      }
+      try {
+        await device.stop();
+      } catch {
+      } finally {
+        try {
+          await device.release();
+        } catch {}
+      }
+    })();
+    deviceCleanups.set(device, cleanup);
+    return cleanup;
+  };
+  let detachAbort = () => {};
   const stop = async () => {
-    if (closed) return;
     closed = true;
+    detachAbort();
     cue = undefined;
     pendingFinish = null;
     queue.length = 0;
     buffered = 0;
-    await Promise.all(
-      [microphone, speaker].map(async (device) => {
-        if (!device) return;
-        try {
-          await device.stop();
-        } catch {
-        } finally {
-          await device.release().catch(() => {});
-        }
-      }),
-    );
+    await Promise.all([
+      releaseDevice(microphone, ['readData', 'audioInterrupt']),
+      releaseDevice(speaker, ['writeData', 'audioInterrupt']),
+    ]);
   };
+  const onAbort = () => {
+    void stop();
+  };
+  if (options.signal) {
+    options.signal.addEventListener?.('abort', onAbort, { once: true });
+    detachAbort = () => {
+      try {
+        options.signal.removeEventListener?.('abort', onAbort);
+      } catch {}
+    };
+  }
   try {
+    if (isCancelled()) throw Error('CALL_CANCELLED');
     microphone = await audio.createAudioCapturer({
       streamInfo: stream(options.sampleRate),
       capturerInfo: {
@@ -84,6 +116,7 @@ export async function callAudio(options) {
         capturerFlags: 0,
       },
     });
+    if (isCancelled()) throw Error('CALL_CANCELLED');
     speaker = await audio.createAudioRenderer({
       streamInfo: stream(options.playbackSampleRate),
       rendererInfo: {
@@ -91,7 +124,7 @@ export async function callAudio(options) {
         rendererFlags: 0,
       },
     });
-    if (!options.canStart()) {
+    if (isCancelled()) {
       throw Error('CALL_CANCELLED');
     }
     microphone.on('readData', (pcm) => {
@@ -109,10 +142,18 @@ export async function callAudio(options) {
         timestampSource: 'delivery',
       });
     });
-    microphone.on('audioInterrupt', (event) => {
-      if (!closed && event.eventType === audio.InterruptType.INTERRUPT_TYPE_BEGIN)
-        options.onError(Error('AUDIO_INTERRUPTED'));
-    });
+    const handleMicInterrupt = (event) => {
+      if (closed || micInterrupted || speakerInterrupted || !isAudioInterruption(audio, event)) return;
+      micInterrupted = true;
+      options.onError?.(Error('AUDIO_INTERRUPTED'), { canRetry: true, playbackFailed: false });
+    };
+    const handleSpeakerInterrupt = (event) => {
+      if (closed || speakerInterrupted || !isAudioInterruption(audio, event)) return;
+      speakerInterrupted = true;
+      options.onError?.(Error('AUDIO_INTERRUPTED'), { canRetry: true, playbackFailed: true });
+    };
+    microphone.on('audioInterrupt', handleMicInterrupt);
+    speaker.on('audioInterrupt', handleSpeakerInterrupt);
     speaker.on('writeData', (buffer) => {
       const dest = new Uint8Array(buffer);
       dest.fill(0);
@@ -156,13 +197,17 @@ export async function callAudio(options) {
       return audio.AudioDataCallbackResult.VALID;
     });
     await speaker.start();
+    if (isCancelled()) throw Error('CALL_CANCELLED');
     await microphone.start();
-    if (!options.canStart()) throw Error('CALL_CANCELLED');
+    if (isCancelled()) throw Error('CALL_CANCELLED');
   } catch (error) {
     await stop();
     throw error;
+  } finally {
+    detachAbort();
   }
   return {
+    captureRound: initialCapture?.round,
     stop,
     setCaptureMuted: async (value) => {
       muted = value;

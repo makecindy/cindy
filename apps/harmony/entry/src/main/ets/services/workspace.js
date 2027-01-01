@@ -109,6 +109,7 @@ export class Workspace {
     this.navigationEpoch = 0;
     this.voiceTake = 0;
     this.authEpoch = 0;
+    this.backgroundEpoch = 0;
     this.nameRevision = 0;
     this.sessionWrite = Promise.resolve();
     this.state = { ...hostView, ...companionDisplayDefaults, shareLabel: '', shareText: '', shareFiles: [], pushStatus: '', pushEnabled: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '', relay: '', devices: [], error: '' };
@@ -1285,16 +1286,60 @@ export class Workspace {
     const deviceId=this.state.device, sessionId=this.state.task;
     if(!buddy?.id || !deviceId || !sessionId || !this.ready || !this.state.linked || isSharedTaskPeer(deviceId) || this.recording || this.callController || this.backgrounded)
       throw feedbackError('action_unavailable');
+    const epoch = this.authEpoch;
+    const bgEpoch = this.backgroundEpoch;
+    let permissionAttempt = 0;
     const controller=new MobileVoiceCallController({
       deviceId, botId:buddy.id, sessionId, locale:this.locale, createCallId:()=>util.generateRandomUUID(true),
       isAudioSupported:()=>!!this.native?.callAudio,
-      requestMicPermission:async()=>{
-        if(this.backgrounded){if(this.callController===controller)void controller.pauseForBackground();return 'dismissed';}
-        if(this.callController!==controller)return 'dismissed';
-        const permission=await this.native.callPermission(this.context);
-        if(this.backgrounded){if(this.callController===controller)void controller.pauseForBackground();return 'dismissed';}
-        if(this.callController!==controller)return 'dismissed';
-        return permission;
+      requestMicPermission: async () => {
+        const attempt = ++permissionAttempt;
+        let invalidated = false;
+        let unsubscribe = () => {};
+        let cancelWait;
+        const cancelPromise = new Promise(resolve => { cancelWait = resolve; });
+        const invalidate = () => {
+          if (invalidated) return;
+          invalidated = true;
+          unsubscribe();
+          if (this.cancelCallPermissionWait === invalidate) this.cancelCallPermissionWait = undefined;
+          cancelWait('dismissed');
+        };
+        const isCurrentCall = () => !invalidated && permissionAttempt === attempt && !this.backgrounded &&
+          this.backgroundEpoch === bgEpoch && this.callController === controller &&
+          controller.getSnapshot().phase === 'connecting' && this.client === client &&
+          this.state.device === deviceId && this.version === version &&
+          this.state.task === sessionId && this.session?.id === owner && this.authEpoch === epoch;
+        unsubscribe = controller.subscribe(() => {
+          if (controller.getSnapshot().phase !== 'connecting') invalidate();
+        });
+        this.cancelCallPermissionWait = invalidate;
+        try {
+          if (this.backgrounded && this.callController === controller) void controller.pauseForBackground();
+          if (!isCurrentCall()) return 'dismissed';
+          let permissionPromise;
+          try {
+            permissionPromise = Promise.resolve(this.native.callPermission(this.context, isCurrentCall));
+          } catch (error) {
+            if (!isCurrentCall()) return 'dismissed';
+            throw error;
+          }
+          const settledPermission = permissionPromise.then(
+            value => ({ ok: true, value }),
+            error => ({ ok: false, error }),
+          );
+          const raceResult = await Promise.race([
+            settledPermission,
+            cancelPromise.then(value => ({ ok: true, value })),
+          ]);
+          if (this.backgrounded && this.callController === controller) void controller.pauseForBackground();
+          if (!isCurrentCall()) return 'dismissed';
+          if (!raceResult.ok) throw raceResult.error;
+          return raceResult.value;
+        } finally {
+          unsubscribe();
+          if (this.cancelCallPermissionWait === invalidate) this.cancelCallPermissionWait = undefined;
+        }
       },
       startAudio:options=>this.native.callAudio({...options,canStart:()=>!this.backgrounded && this.callController===controller && options.canStart()}),
       shouldPlayCue:()=>!this.backgrounded && this.callController===controller, shouldEmitLevel:()=>false,
@@ -1311,12 +1356,20 @@ export class Workspace {
     this.callController=controller;
     const publish=()=>{if(controller===this.callController){const {phase,muted,error,transcript,callRecord,modelName,voice}=controller.getSnapshot();const turns=Array.isArray(callRecord?.turns)?callRecord.turns.map(t=>({id:String(t.id||''),role:t.role==='user'?'user':'assistant',text:String(t.text||''),at:Number(t.at)||0,failed:t.failed===true})):[];this.show({callPhase:phase,callMuted:muted,callError:error,callText:transcript,callTurns:turns,callModelName:modelName||'',callVoice:voice||''});}};
     this.callSubscription=controller.subscribe(publish);
-    try {await controller.start();} catch(e){await this.endCompanionCall();throw e;}
+    try {
+      await controller.start();
+    } catch (e) {
+      if (this.callController === controller) {
+        await this.endCompanionCall();
+        throw e;
+      }
+    }
   }
   async endCompanionCall() {
     const active=this.callController;
     if(!active)return;
     this.callSubscription?.();this.callSubscription=undefined;this.callController=undefined;
+    this.cancelCallPermissionWait?.();
     this.show({callPhase:'',callMuted:false,callText:'',callError:'',callTurns:[],callModelName:'',callVoice:''});
     await active.end();
   }
@@ -3982,6 +4035,10 @@ export class Workspace {
   setBackgrounded(backgrounded) {
     if (this.backgrounded === backgrounded) return;
     this.backgrounded = backgrounded;
+    if (backgrounded) {
+      this.backgroundEpoch++;
+      this.cancelCallPermissionWait?.();
+    }
     if (this.state.backgrounded !== backgrounded) this.show({ backgrounded });
     const version = this.version;
     const watch = this.taskWatch;
@@ -3999,10 +4056,13 @@ export class Workspace {
     });
   }
   background() {
+    const wasBackgrounded = Boolean(this.backgrounded);
     this.setBackgrounded(true);
+    if (wasBackgrounded) this.backgroundEpoch++;
     this.peerRecovery?.pause();
     this.cancelDiscovery();
     this.cancelVoice();
+    this.cancelCallPermissionWait?.();
     this.callController?.pauseForBackground?.().catch(() => {});
   }
   refreshHomeOnReturn() {
