@@ -167,11 +167,13 @@ export function useSharedTaskTasks(): void {
             if (lostHost) lostHost.offlineBackoff = offlineBackoff;
             if (isDeterministicRemoteRefusalError(error)) {
               linked.delete(peer);
+              cancelRecoveryTimer(peer);
               recordSharedTaskPeerRemoteDisabled(peer);
             } else if (read.recovered && (peerOffline || peerUnreachable) && !earlyRetryUsed.has(peer)) {
               earlyRetryUsed.add(peer);
               clearSharedTaskHostRemoteDisabled(peer);
             } else if (offlineBackoff || peerUnreachable) {
+              cancelRecoveryTimer(peer);
               recordSharedTaskPeerUnreachable(peer);
             }
             remoteProjectsStore.markDeviceDisconnected(peer);

@@ -610,8 +610,10 @@ it('keeps the early retry when a recovered read fails with an ordinary error', a
   expect(state.openLink).toHaveBeenCalledTimes(3);
 });
 
+const remoteDisabled = '[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled';
+
 it('keeps the remote control cooldown when a recovered read fails with an ordinary error', async () => {
-  state.openLink.mockRejectedValueOnce(new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled'));
+  state.openLink.mockRejectedValueOnce(new Error(remoteDisabled));
   state.openLink.mockImplementation(async () => {
     state.hostSession?.({ deviceId: peer, connected: true });
     throw new Error(readTimedOut);
@@ -699,6 +701,56 @@ it('keeps a postponed recovery read when the link resets without another signal'
   await failRecoveries(4);
   await act(async () => { state.peerReset?.({ deviceId: peer }); });
   await advance(30_000);
+  expect(state.invoke).toHaveBeenCalledTimes(4);
+});
+
+it.each([
+  ['refused', remoteDisabled, 4 * 60_000],
+  ['unreachable', peerNotConnected, 45_000],
+])('reads once when one recovery sends two signals and the read is %s', async (_outcome, message, quietMs) => {
+  await failRecoveries(2);
+  await hostSignal(false);
+  await advance(1_000);
+  state.invoke.mockRejectedValue(new Error(message));
+  await act(async () => {
+    state.hostSession?.({ deviceId: peer, connected: true });
+    state.peerReopened?.({ deviceId: peer });
+  });
+  expect(state.invoke).toHaveBeenCalledTimes(3);
+  await advance(quietMs);
+  expect(state.invoke).toHaveBeenCalledTimes(3);
+});
+
+it.each(['membership change', 'reconnect'])('keeps the remote control cooldown when a %s reads before a postponed recovery read', async trigger => {
+  await failRecoveries(4);
+  state.invoke.mockRejectedValue(new Error(remoteDisabled));
+  await act(async () => {
+    if (trigger === 'reconnect') state.status?.({ status: 'online' });
+    else notifySharedTaskMembershipChanged();
+  });
+  expect(state.invoke).toHaveBeenCalledTimes(4);
+  await advance(4 * 60_000);
+  expect(state.invoke).toHaveBeenCalledTimes(4);
+});
+
+it('still catches up on a postponed recovery read when an earlier read fails with an ordinary error', async () => {
+  await failRecoveries(4);
+  state.invoke.mockRejectedValueOnce(new Error(readTimedOut));
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(state.invoke).toHaveBeenCalledTimes(4);
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await advance(30_000);
+  expect(state.invoke).toHaveBeenCalledTimes(5);
+});
+
+it('keeps the remote control cooldown across a remount after a postponed recovery read', async () => {
+  await failRecoveries(4);
+  state.invoke.mockRejectedValue(new Error(remoteDisabled));
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(state.invoke).toHaveBeenCalledTimes(4);
+  await act(async () => root.unmount());
+  root = createRoot(document.createElement('div'));
+  await render();
   expect(state.invoke).toHaveBeenCalledTimes(4);
 });
 
