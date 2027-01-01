@@ -24,6 +24,27 @@ afterEach(() => {
 });
 
 describe('xAI API sync through the actual picker import', () => {
+  it('uses bundled Grok 5 Beta specs only for an account that discovers the model', () => {
+    const betaId = 'grok-5-beta';
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const modelFor = (providerId: string, agent: typeof agents[number]) => getActiveCatalog().providers
+      .find(provider => provider.id === providerId)?.models[agent]
+      ?.find(model => model.id === (agent === 'pi' ? betaId : `xai/${betaId}`));
+    setActiveCatalog(BUNDLED_CATALOG);
+    setCustomProviders([buildUserProvider({ id: 'grok-work', name: 'Work',
+      auth: { method: 'oauth', native: 'xai' }, runtimes: {} })]);
+    for (const agent of agents) expect(modelFor('xai', agent)).toBeUndefined();
+
+    setXaiDiscoveredModels(parseXaiAccountModels({ data: [{ id: betaId, api_backend: 'responses' }] }));
+    for (const agent of agents) {
+      expect(modelFor('xai', agent)).toMatchObject({
+        contextWindow: 576_000, maxOutput: 128_000, nativeApi: 'openai-responses',
+        efforts: ['low', 'medium', 'high', 'max'],
+      });
+      expect(modelFor('grok-work', agent)).toBeUndefined();
+    }
+  });
+
   it('keeps Fast targets default-off when the loaded server catalog predates the client mapping', () => {
     const oldCatalog = structuredClone(BUNDLED_CATALOG);
     const fastId = 'xai/grok-4.7-build-fast';

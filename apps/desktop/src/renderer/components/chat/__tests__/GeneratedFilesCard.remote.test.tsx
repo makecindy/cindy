@@ -194,6 +194,21 @@ it('shows the cover of a delivered video and keeps the icon until or unless it l
   expect(container.querySelector('img')).toBeNull();
 });
 
+it.each([
+  ['photo.png', '?preview=1024'],
+  ['moving.gif', ''],
+])('loads the small version of a delivered picture when one exists (%s)', (name, suffix) => {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { fileBrowser: { chatStat: vi.fn() } } });
+  const { container } = render(
+    <ChatSessionFileProvider value={remoteTask}>
+      <GeneratedFilesCard files={[{ name, path: `/exports/${name}`, source: 'tool', delivered: true }]} turnStartMs={null} turnEndMs={null} />
+    </ChatSessionFileProvider>,
+  );
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    buildRemoteMediaUrl(origin, `xdt-file://local/?path=%2Fexports%2F${name}`) + suffix,
+  );
+});
+
 it('keeps a delivered batch visible without probing and folds it back to five rows', () => {
   const chatStat = vi.fn();
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { fileBrowser: { chatStat } } });
