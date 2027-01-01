@@ -67,7 +67,7 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     if (m.kind === 'ask_user' && m.askUserCard?.status === 'answered') {
       const { requestId, classification, answerImageCount } = m.askUserCard;
       if (requestId && (visibleReplies.has(requestId) || addedCards.has(requestId))) continue;
-      const answer = answeredQuestionPreview(classification, answerImageCount ?? 0);
+      const answer = answeredQuestionPreview({ ...classification, items: classification.items.filter((entry) => entry.answerItems.length) }, answerImageCount ?? 0);
       if (!answer) continue;
       questions.push({ clientId: m.source.clientId, rowKey: item.key, isAnswer: true, ...answer, createdAtMs,
         ...(requestId && { answerRequestId: requestId }),

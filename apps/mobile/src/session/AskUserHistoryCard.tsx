@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import { OwnedSharedTasksContext } from './ownedSharedTasks';
 import { isSharedHomeSession } from './sharedHomeGroup';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -53,6 +53,7 @@ interface AskUserHistoryCardProps {
   restored?: boolean;
   notice?: string | null;
   onAnswerChange?: () => void;
+  answerImages?: ReactNode;
 }
 
 export function AskUserHistoryCard({
@@ -67,6 +68,7 @@ export function AskUserHistoryCard({
   restored = false,
   notice = null,
   onAnswerChange,
+  answerImages,
 }: AskUserHistoryCardProps) {
   const { sessions } = useContext(OwnedSharedTasksContext);
   const styles = useThemedStyles(makeStyles);
@@ -272,6 +274,7 @@ export function AskUserHistoryCard({
                     ) : <Text key={ansIndex} selectable style={styles.answerText}>{displayLabel}</Text>;
                   })
                 )}
+                {index === classification.items.length - 1 ? answerImages : null}
               </View>
               {showInlineToggleOnAnswer ? followUpToggle : null}
             </View>}
