@@ -1,4 +1,5 @@
 import { and, desc, eq, gt, gte, isNull, or, sql } from 'drizzle-orm';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import type { AgentSwitchBoundaryContent } from '../maker-ipc/sessionAgentSwitchHandler.js';
 import { estimateHandoffTokens, handoffPreviewText, type UserReplayHandoff } from '../maker-ipc/agentHandoff.js';
@@ -141,6 +142,24 @@ export async function findPendingAgentHandoffEntry(sessionId: string): Promise<{
     .limit(1);
   if (userAfter) return null;
   return { text };
+}
+
+export async function hasPendingSharedRecoveryHandoff(sessionId: string): Promise<boolean> {
+  const db = getDbClient().drizzle;
+  const [sessRow] = await db
+    .select({ clearedAt: sessions.clearedAt, agentDeviceId: sessions.agentDeviceId })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (!sessRow || !isProviderShareAgentDeviceId(sessRow.agentDeviceId)) return false;
+  const boundary = await findLatestAgentHandoffBoundary(sessionId, sessRow.clearedAt, db);
+  if (boundary?.role !== 'context_rebuild') return false;
+  try {
+    const marker = JSON.parse(boundary.content) as { reason?: unknown; consumed?: unknown } | null;
+    return marker?.reason === 'native-session-recovery' && marker.consumed === false;
+  } catch {
+    return false;
+  }
 }
 
 export async function findPendingForkOrigin(sessionId: string): Promise<string | null> {

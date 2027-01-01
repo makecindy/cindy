@@ -4506,6 +4506,7 @@ function createHarness(opts?: {
   onStoppedTurnRelease?: AgentInputCoordinatorDeps['onStoppedTurnRelease'];
   restoreLocalTaskActionGuard?: AgentInputCoordinatorDeps['restoreLocalTaskActionGuard'];
   captureLiveQuotaRecovery?: ConstructorParameters<typeof AgentInputCoordinator>[1];
+  requiresExplicitResend?: AgentInputCoordinatorDeps['requiresExplicitResend'];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -4727,6 +4728,7 @@ function createHarness(opts?: {
     isResumableTurnErrorCandidate,
     onResumableTurnErrorDiscarded,
     onUsageLimitedTurnError,
+    requiresExplicitResend: opts?.requiresExplicitResend,
     bindSchedulerRetryDispatch: opts?.bindSchedulerRetryDispatch,
     onSchedulerQueueHeadRetryClaim: opts?.onSchedulerQueueHeadRetryClaim,
     onScheduledStartupRejected: opts?.onScheduledStartupRejected,
@@ -33549,5 +33551,20 @@ describe('session-running retry ownership', () => {
     await flush();
     expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('fb1');
     expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('turn');
+  });
+});
+
+describe('turns that require an explicit resend', () => {
+  it.each([false, true])('arm automatic turn and quota replay only when allowed (required: %s)', async (required) => {
+    const h = createHarness({ requiresExplicitResend: () => required });
+    const sid = 'explicit-resend';
+    h.coordinator.enqueue(sid, makeItem('a', 'one'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'five-hour limit', { sdkError: 'rate_limit' });
+    await flush();
+    expect(h.onResumableTurnError).toHaveBeenCalledTimes(required ? 0 : 1);
+    expect(h.onUsageLimitedTurnError).toHaveBeenCalledTimes(required ? 0 : 1);
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
   });
 });

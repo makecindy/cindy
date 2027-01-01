@@ -2378,6 +2378,17 @@ function contextRebuild(db: Database.Database, args: unknown, assertCommit?: () 
       : expectNumber(payload.expectedClearedAt, 'expectedClearedAt');
   const transaction = db.transaction(() => {
     assertCommit?.();
+    if (payload.expectedRoute !== undefined) {
+      const route = asRecord(payload.expectedRoute, 'expectedRoute');
+      const current = db.prepare(
+        "SELECT 1 FROM sessions WHERE id = ? AND agent_kind = ? AND agent_device_id = ? AND provider_id IS ? AND model = ? AND status = 'active' AND orca_role IS NULL AND remote_host_id IS NULL AND NOT EXISTS (SELECT 1 FROM bot_session_links WHERE session_id = sessions.id AND archived_at IS NULL)",
+      ).get(sessionId, expectString(route.agentKind, 'expectedRoute.agentKind'),
+        expectString(route.agentDeviceId, 'expectedRoute.agentDeviceId'), nullableString(route.providerId),
+        expectString(route.model, 'expectedRoute.model'));
+      if (!current) {
+        throw Object.assign(new Error(`Session route changed: ${sessionId}`), { code: 'PRECONDITION_FAILED' });
+      }
+    }
     let timestamp = markerCreatedAt;
     if (payload.manualAcp !== undefined) {
       const condition = asRecord(payload.manualAcp, 'manualAcp');

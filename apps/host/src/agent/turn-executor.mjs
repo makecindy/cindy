@@ -18,11 +18,14 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/ma
 import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
 import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatReplyQuoteNote.ts';
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
-import { readAutoReviewHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { hasPendingSharedRecoveryHandoff } from '../../../desktop/src/main/localDb/agentHandoffPendingQueries.ts';
+import { readAutoReviewHistoryPage, readReplayHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
 import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap, SESSION_ACTIVE_VERIFIED } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
 import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
+import { withSharedSessionResumeRecovery } from '../../../desktop/src/main/maker-ipc/sharedSessionResumeRecovery.ts';
+import { QUEUED_TURN_BATCH } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
 import { isMobileControllerInvoke, runOutsideSharedTaskInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
@@ -46,6 +49,7 @@ import { peekGoalInactiveNote } from '../../../desktop/src/main/goal-host/inacti
 import { createTurnModelAttribution } from '../../../desktop/src/main/maker-ipc/turnModelAttribution.ts';
 import { patchMessageAgentMetaWithResultRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb/contextRebuildPersistence.ts';
 import { orcaTeamRosterNotes } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import { latestVisiblePreview } from '../../../desktop/src/main/localDb/latestMessageText.ts';
 import { sessionListPreviewPatch } from '../../../desktop/src/main/sessionTaskSummary.logic.ts';
@@ -107,6 +111,9 @@ export function publishAgentEvent(hub, sessionId, event, fields) {
   const clientEvent = redactEventForRenderer(event);
   hub.publish({ ...clientEvent, sessionId, event: clientEvent, ...fields });
 }
+
+const UNSENT_ATTEMPTS_PER_TASK = 64;
+const UNSENT_TASKS = 256;
 
 export function createTurnExecutor(deps) {
   const turns = new Map();
@@ -1273,6 +1280,96 @@ export function createTurnExecutor(deps) {
     log,
   });
   const statDirectory = workingDirectory.statDirectory;
+  const undispatchedInputs = new Map();
+  const undeliveredSharedHandoffs = new Map();
+  const holdsRestoredInputs = async sessionId => Boolean(deps.getOwner?.()) && hasPendingSharedRecoveryHandoff(sessionId);
+  const noteInputDispatch = (sessionId, turn, outcome) => {
+    if (outcome === 'accepted') {
+      undeliveredSharedHandoffs.delete(sessionId);
+      undispatchedInputs.delete(sessionId);
+      return;
+    }
+    const ownIds = [turn.clientId, turn.sendOpts.persistUserMessage?.clientId,
+      ...(turn.sendOpts[QUEUED_TURN_BATCH] ?? []).map(row => row?.clientId)].filter(Boolean);
+    const record = undispatchedInputs.get(sessionId) ?? { attempts: new Map(), maybeSent: new Set() };
+    const lineage = new Set(outcome === 'unsent' ? ownIds : []);
+    for (const id of [...ownIds, ...deps.activeInputClientIds?.(sessionId) ?? []]) {
+      for (const earlier of record.attempts.get(id) ?? []) lineage.add(earlier);
+    }
+    for (const id of ownIds) {
+      record.attempts.set(id, lineage);
+      if (outcome === 'unknown') record.maybeSent.add(id);
+    }
+    undispatchedInputs.delete(sessionId);
+    if (record.attempts.size > UNSENT_ATTEMPTS_PER_TASK) return;
+    undispatchedInputs.set(sessionId, record);
+    if (undispatchedInputs.size > UNSENT_TASKS) undispatchedInputs.delete(undispatchedInputs.keys().next().value);
+  };
+  const withoutUndispatchedInput = (sessionId, page) => {
+    const record = undispatchedInputs.get(sessionId);
+    if (!record) return page;
+    const excluded = new Set((deps.activeInputClientIds?.(sessionId) ?? [])
+      .flatMap(id => [...record.attempts.get(id) ?? []])
+      .filter(id => !record.maybeSent.has(id)));
+    return { ...page, messages: page.messages.filter(message =>
+      !(message.role === 'user' && message.clientId && excluded.has(message.clientId))) };
+  };
+  const releaseStaleRebuiltSession = async ({ grant, session }) => {
+    try {
+      grant.assertCurrent();
+    } catch (error) {
+      await withRehydrateCloseSuppressed(session.id, () => deps.getMaker().closeSessionIfCurrent(session, 'runtime-refresh'));
+      throw error;
+    }
+  };
+  const captureSharedGrant = agentDeviceId => {
+    try {
+      const assertCaptured = deps.captureSharedAccess(agentDeviceId);
+      return { agentDeviceId, assertCurrent: () => {
+        try {
+          assertCaptured();
+        } catch {
+          throwIpcError('PRECONDITION_FAILED', 'Shared access changed while this message was being prepared; send it again');
+        }
+      } };
+    } catch (error) {
+      return { agentDeviceId, assertCurrent: () => { throw error; } };
+    }
+  };
+  const sharedResumeRecoveryDeps = (assertStartCurrent, expectedRoute, onCommitted) => {
+    const owner = deps.getOwner();
+    const assertCurrent = () => {
+      assertStartCurrent();
+      if (!owner || deps.getOwner() !== owner) throw new Error('Host account changed during resume recovery');
+    };
+    return {
+      assertCurrent,
+      readGeneration: id => deps.pendingHandoff.readGeneration(id),
+      getSessionRow: async id => {
+        await histories.get(id)?.drain();
+        assertCurrent();
+        const [row] = await owner.client.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+        return row;
+      },
+      listMessages: async id => withoutUndispatchedInput(id, await readReplayHistoryPage(id)),
+      resolveHandoffWindow: (id, route) => deps.resolveSharedHandoffWindow?.(id, route) ?? null,
+      commit: async (id, handoff, meta) => {
+        const committed = await commitContextRebuildWithPorts({
+          now: Date.now,
+          createId: randomUUID,
+          tx: (name, args) => {
+            assertCurrent();
+            return owner.client.tx(name, args);
+          },
+        }, id, handoff, { ...meta, expectedRoute });
+        onCommitted();
+        deps.pendingHandoff.reload(id);
+        return committed;
+      },
+      setPending: (id, handoff, generation) => deps.pendingHandoff.set(id, handoff, generation),
+      publish: id => deps.hub.publish({ type: 'session_changed', sessionId: id, patch: { sdkSessionId: null, contextTokens: 0 } }),
+    };
+  };
   const transactionDeps = {
     planOrcaRosterNote: id => orcaTeamRosterNotes.plan(id),
     applyPendingAgentSwitch: deps.applyPendingAgentSwitch,
@@ -1337,6 +1434,7 @@ export function createTurnExecutor(deps) {
       const turn = previous?.running ? previous : undefined;
       turn?.check();
       assertAccess?.();
+      turn?.rebuiltGrant?.assertCurrent();
       if (nativeHistoryResume) opts.vendorOptions = { ...opts.vendorOptions, _cindyRequireNativeResume: true };
       const preparing = (async () => {
         const stored = await readExecutionSession(opts.id);
@@ -1360,9 +1458,53 @@ export function createTurnExecutor(deps) {
         const signal = routeStartupSignal && turnSignal ? AbortSignal.any([routeStartupSignal, turnSignal])
           : routeStartupSignal ?? turnSignal;
         const taskPlugins = deps.getTaskRuntimePlugins?.();
-        const session = await runOutsideSharedTaskInvokeContext(() => taskPlugins
-          ? taskPlugins.createSessionWithRuntimePlugins({ ...opts }, signal)
-          : deps.getMaker().createSession({ ...opts }, signal));
+        const startOpts = { ...opts };
+        if (isProviderShareAgentDeviceId(startOpts.agentDeviceId) && await holdsRestoredInputs(opts.id)) {
+          undeliveredSharedHandoffs.set(opts.id, undeliveredSharedHandoffs.get(opts.id) ?? new Set());
+        }
+        undeliveredSharedHandoffs.get(opts.id)?.add(turn?.clientId);
+        const start = async () => {
+          if (undeliveredSharedHandoffs.has(opts.id)) await deps.persistInputHold?.(opts.id);
+          return runOutsideSharedTaskInvokeContext(() => taskPlugins
+            ? taskPlugins.createSessionWithRuntimePlugins({ ...startOpts }, signal)
+            : deps.getMaker().createSession({ ...startOpts }, signal));
+        };
+        const recoversSharedResume = startOpts.agentKind === 'codex'
+          && isProviderShareAgentDeviceId(startOpts.agentDeviceId)
+          && !nativeHistoryResume && !turn?.group && !stored.botId && !stored.orcaRole
+          && Boolean(startOpts.resumeSessionId && deps.pendingHandoff && deps.getOwner && deps.captureSharedAccess);
+        let rebuiltGrant;
+        const grant = recoversSharedResume ? turn?.sharedGrant ?? captureSharedGrant(startOpts.agentDeviceId) : null;
+        const session = await (recoversSharedResume
+          ? withSharedSessionResumeRecovery(startOpts, start, sharedResumeRecoveryDeps(() => {
+            deps.assertCurrent();
+            assertAccess?.();
+            turn?.check();
+            signal?.throwIfAborted();
+            if (grant.agentDeviceId !== startOpts.agentDeviceId) throw new Error('Task computer changed during resume recovery');
+            grant.assertCurrent();
+          }, {
+            agentKind: 'codex',
+            agentDeviceId: startOpts.agentDeviceId,
+            providerId: startOpts.providerId ?? null,
+            model: startOpts.model,
+          }, () => {
+            undeliveredSharedHandoffs.set(opts.id, new Set([turn?.clientId]));
+            rebuiltGrant = grant;
+            if (turn) turn.rebuiltGrant = grant;
+          }))
+          : start()).catch(error => {
+            (turn?.rebuiltGrant ?? grant)?.assertCurrent();
+            throw error;
+          });
+        const boundGrant = turn?.rebuiltGrant ?? rebuiltGrant;
+        if (boundGrant) {
+          const rebuilt = { grant: boundGrant, session };
+          await releaseStaleRebuiltSession(rebuilt);
+          if (turn) turn.rebuilt = rebuilt;
+        }
+        opts.resumeSessionId = startOpts.resumeSessionId;
+        opts.vendorOptions = startOpts.vendorOptions;
         if (turn?.groupAccountKey) liveGroupAccount.set(session, turn.groupAccountKey);
         deps.assertCurrent();
         turn?.check();
@@ -1424,6 +1566,7 @@ export function createTurnExecutor(deps) {
       deps.getTaskRuntimePlugins?.()?.assertTaskPromptCurrent(id);
       const turn = turns.get(id);
       turn.check();
+      turn.rebuiltGrant?.assertCurrent();
       await turn.sendOpts.beforeProviderStart?.();
       const stored = await readExecutionSession(id);
       assertLocalProvider(id, turn.createOpts);
@@ -1443,6 +1586,7 @@ export function createTurnExecutor(deps) {
       assertTaskAcceptsInput(id);
       const turn = turns.get(id);
       turn.check();
+      turn.rebuiltGrant?.assertCurrent();
       assertLocalProvider(id, turn.createOpts);
     },
     onProviderDispatch: id => {
@@ -1656,6 +1800,8 @@ export function createTurnExecutor(deps) {
       return await dispatchSelectedRoute(sessionId, turn, message, sendOpts);
     } catch (error) {
       turn.running = false;
+      noteInputDispatch(sessionId, turn, isConfirmedUndispatched(turn, error) ? 'unsent' : 'unknown');
+      if (turn.rebuilt) await releaseStaleRebuiltSession(turn.rebuilt).catch(() => {});
       await settleUndispatchedMarker(sessionId, turn, error);
       throw error;
     }
@@ -1737,18 +1883,22 @@ export function createTurnExecutor(deps) {
     });
   }
 
+  function isConfirmedUndispatched(turn, error, rejectedBeforeDispatch = false) {
+    return !(error instanceof TurnDispatchUnconfirmedError) && (!turn.vendorDispatchStarted
+      || turn.providerDispatchRejected
+      || rejectedBeforeDispatch
+      || error instanceof TurnDispatchRejectedError
+      || error instanceof TurnPermissionPolicyUnsupportedError
+      || isUndispatchedRemoteInput(error));
+  }
+
   async function settleUndispatchedMarker(sessionId, turn, error, rejectedBeforeDispatch = false) {
     if (turns.get(sessionId) === turn && turn.userAbortSettled && turn.abortRequested && !deps.isStoppingRuntime()
       && !turn.terminal && deps.getMaker()?.getSession(sessionId)?.isTurnRunning?.() !== true) {
       await finish(sessionId, turn);
       return;
     }
-    const confirmedUndispatched = !turn.vendorDispatchStarted
-      || turn.providerDispatchRejected
-      || rejectedBeforeDispatch
-      || error instanceof TurnDispatchRejectedError
-      || error instanceof TurnPermissionPolicyUnsupportedError
-      || isUndispatchedRemoteInput(error);
+    const confirmedUndispatched = isConfirmedUndispatched(turn, error, rejectedBeforeDispatch);
     if (turns.get(sessionId) !== turn || (turn.terminal && !turn.interruptedByShutdown)
       || !(turn.markerWritten || turn.carriesUnclosedUndispatchedMarker) || !confirmedUndispatched
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
@@ -1859,6 +2009,12 @@ export function createTurnExecutor(deps) {
       turn.dbKind = dbKind(createOpts.agentKind);
       applySessionRuntimeOverrideForStart(createOpts, Boolean(turn.group));
       check();
+      if (createOpts.agentKind === 'codex' && isProviderShareAgentDeviceId(createOpts.agentDeviceId) && deps.captureSharedAccess) {
+        turn.sharedGrant = captureSharedGrant(createOpts.agentDeviceId);
+        if (!turn.group && !stored.botId && !stored.orcaRole && await holdsRestoredInputs(sessionId)) {
+          turn.rebuiltGrant = turn.sharedGrant;
+        }
+      }
       if (turn.group) assertHostTaskExecutionSupported({ ...createOpts, agentDeviceId: null }, { ...stored, agentDeviceId: null });
       else {
         assertHostTaskExecutionSupported(createOpts, stored);
@@ -1890,13 +2046,17 @@ export function createTurnExecutor(deps) {
           bindTurnSession(sessionId, session);
         }
       }
+      if (session && turn.rebuiltGrant) turn.rebuilt = { grant: turn.rebuiltGrant, session };
       setSessionProvider(sessionId, createOpts.providerId ?? null);
     })();
     setSendToSessionLockStage(sessionId, 'host-dispatch-turn');
     const result = await dispatchSelected(sessionId, turn, message, sendOpts);
     try {
+      noteInputDispatch(sessionId, turn, result.accepted ? 'accepted'
+        : isConfirmedUndispatched(turn, null, result.reason === 'provider-rejected-before-dispatch') ? 'unsent' : 'unknown');
       if (!result.accepted) {
         turn.running = false;
+        if (turn.rebuilt) await releaseStaleRebuiltSession(turn.rebuilt).catch(() => {});
         await settleUndispatchedMarker(sessionId, turn, null, result.reason === 'provider-rejected-before-dispatch');
       } else if (deps.isCurrent() && deps.sent) {
         await historyFor(sessionId).enqueueDurableWrite(`draft-commit:${sessionId}`,
@@ -1934,6 +2094,11 @@ export function createTurnExecutor(deps) {
 
   return {
     send,
+    requiresExplicitResend: (sessionId, clientId) => clientId === undefined
+      ? undeliveredSharedHandoffs.has(sessionId)
+      : undeliveredSharedHandoffs.get(sessionId)?.has(clientId) === true,
+    holdsRestoredInputs,
+    noteSessionCleared: sessionId => { undeliveredSharedHandoffs.delete(sessionId); },
     startPorts: {
       buildCreateOptsWithStderr: transactionDeps.buildCreateOptsWithStderr,
       checkWorkDirExists: transactionDeps.checkWorkDirExists,

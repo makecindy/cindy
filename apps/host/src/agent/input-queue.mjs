@@ -741,6 +741,7 @@ export function createInputQueue(deps) {
       turnNotificationRegistry,
       runtimeOwner: () => owner ?? null,
       getAutoResume: () => autoResume,
+      persistInputHold: id => coordinator.persistQueueNow(id),
       productTurn,
       isAutoResumeHeld,
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
