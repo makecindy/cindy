@@ -167,7 +167,7 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
     try {
       const cached = handleStreamEvent(EMPTY_SESSION_STATE, {
         sessionId: 'live-session', type: 'error', source: 'pi', data: { message, isTerminal: true },
-      }).usageLimitRecovery;
+      }).usageLimitRecovery ?? null;
       expect(cached?.resetAtMs).toBe(t2);
       const saved = mapServerMessages([row])[0];
       const view = (bound: typeof saved | undefined) => (
@@ -218,7 +218,7 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
           onContinue={vi.fn()} onDismiss={vi.fn()} />
         <ErrorMessageCard message={saved.content} usageResetAt={saved.errorUsageResetAt}
           modelGroupRecoveryStop={saved.modelGroupRecoveryStop} />
-      </I18nextProvider>,
+      </I18nextProvider>
     );
     const timed = `请求受限 · 可在 ${resetAt} 后重试。`;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(resetAtMs - 1000);
