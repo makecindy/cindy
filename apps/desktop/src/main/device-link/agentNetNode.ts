@@ -551,7 +551,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
         return false;
       }
     },
-    noteIdentityRefused,
+    identityRefused, noteIdentityRefused,
     prefersPrimary(payload: unknown): boolean {
       const value = payload as { capabilities?: string[]; transportAttestation?: { enabled?: unknown } } | null;
       const mode = value?.transportAttestation?.enabled;

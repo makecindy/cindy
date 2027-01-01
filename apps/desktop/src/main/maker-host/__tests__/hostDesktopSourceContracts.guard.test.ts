@@ -340,6 +340,10 @@ describe('Host main.ts wiring', () => {
     const stopBoundary = call(stop, 'finishHostShutdown(');
     assert.ok(stopBoundary.startsWith('finishHostShutdown(ownerBoundary,server,{'));
     assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
+    const prepare = call(stopBoundary, 'prepare:asyncerrors=>{');
+    assert.ok(stop.indexOf('const remoteDesktopClosed = hostRemoteDesktop?.close(remoteDesktopCloseLimitMsForStop(owner));') < stop.indexOf('finishHostShutdown('));
+    assert.ok(prepare.includes('constsettled=awaitPromise.allSettled([startup,remoteDesktopClosed,'), 'a clean exit waits for remote desktop to finish writing');
+    assert.ok(prepare.includes("errors.push(...settled.filter(result=>result.status==='rejected').map(result=>result.reason));"));
     const dispose = call(stopBoundary, 'dispose:async()=>{');
     const reap = dispose.indexOf('reapCodexToolTreesSync();');
     const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerShareCutover.close,providerGroupCutover.close]){try{awaitclose();}');
@@ -1974,7 +1978,9 @@ describe('Desktop provider writers', () => {
       'assembly/provider-share-cutover-production.ts', 'assembly/provider-share-cutover.ts',
       'assembly/settings-observation-links.ts', 'device-link/settingsObservationLinksCore.ts', 'main.ts',
     ],
-    onHostMainWindowConnected: ['assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts'],
+    onHostMainWindowConnected: [
+      'assembly/remote-desktop.ts', 'assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts',
+    ],
     createHostProviderShareCutover: ['assembly/provider-share-cutover-production.ts', 'assembly/provider-share-cutover.ts'],
     wireHostProviderShareCutover: ['assembly/provider-share-cutover-production.ts', 'main.ts'],
     createHostShareGuestExecution: ['assembly/provider-share-guest-execution.ts', 'assembly/shared-model-tasks.ts'],
