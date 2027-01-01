@@ -467,9 +467,9 @@ function getSafeOwnerPushStamp(): ReturnType<typeof broadcastTap.getSafeDataOwne
   }
 }
 
-let sessionStatusPatchedListener: ((sessionId: string) => void) | null = null;
+let sessionStatusPatchedListener: ((sessionId: string, deleted: boolean) => void) | null = null;
 
-export function setSessionStatusPatchedListener(next: ((sessionId: string) => void) | null): void {
+export function setSessionStatusPatchedListener(next: ((sessionId: string, deleted: boolean) => void) | null): void {
   sessionStatusPatchedListener = next;
 }
 
@@ -538,7 +538,7 @@ export function broadcastSessionPatched(
   }
   if (patch.status !== undefined && !isProvisionalSession(sessionId)) {
     try {
-      sessionStatusPatchedListener?.(sessionId);
+      sessionStatusPatchedListener?.(sessionId, patch.status === 'deleted' && isOwnerScopeCurrent(ownerScope ?? null));
     } catch {
     }
   }
@@ -2735,7 +2735,7 @@ export async function setSessionProviderIdInDb(
 
 export async function setSessionSourceInDb(
   sessionId: string,
-  source: 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook',
+  source: 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | 'taptap-hook',
 ): Promise<void> {
   invalidateSessionGetFlight(sessionId);
   try {

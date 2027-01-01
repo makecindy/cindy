@@ -138,6 +138,7 @@ export function customProviderCredentialFingerprint(providerId: string, agent: A
 export interface ProviderOAuthTokenReadOptions {
   forceRefresh?: boolean;
   staleToken?: string;
+  userInitiated?: boolean;
 }
 
 type ProviderOAuthTokenReader = (

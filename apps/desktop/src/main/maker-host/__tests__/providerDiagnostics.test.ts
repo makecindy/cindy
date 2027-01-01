@@ -2264,7 +2264,7 @@ describe('saved Grok subscription probes', () => {
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'pong' }] }],
     }));
     const result = await testProviderConnection({ kind: 'saved', providerId: account.id, agent }, send);
-    expect(readToken).toHaveBeenCalledWith(account.id, agent, undefined);
+    expect(readToken).toHaveBeenCalledWith(account.id, agent, { userInitiated: true });
     expect(readKey).not.toHaveBeenCalled();
     expect(result.ok).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);

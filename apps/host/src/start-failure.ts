@@ -22,10 +22,16 @@ export class HostSignInRequiredError extends Error {
   }
 }
 
-function isSignInServiceUnreachable(error: unknown): boolean {
-  if (error instanceof HostRefreshDeferredError) return error.networkFailure;
-  return error instanceof AuthApiError && error.statusCode === 0
-    && (error.code === 'NETWORK_ERROR' || error.code === 'REQUEST_TIMEOUT');
+const BUSY_SERVICE_STATUSES: ReadonlySet<number | undefined> = new Set([429, 502, 503, 504, 520, 521, 522, 523, 524]);
+
+export function readTemporarySignInFailure(error: unknown): { answered: boolean; retryAt?: number } | null {
+  if (error instanceof HostRefreshDeferredError) {
+    if (error.networkFailure) return { answered: false };
+    return BUSY_SERVICE_STATUSES.has(error.status) ? { answered: true, retryAt: error.retryAt } : null;
+  }
+  if (!(error instanceof AuthApiError) || error.code === 'CREDENTIAL_STORE_UNAVAILABLE') return null;
+  if (error.statusCode === 0) return error.code === 'NETWORK_ERROR' || error.code === 'REQUEST_TIMEOUT' ? { answered: false } : null;
+  return BUSY_SERVICE_STATUSES.has(error.statusCode) ? { answered: true, retryAt: error.retryAt } : null;
 }
 
 export function classifyHostStartFailure(error: unknown): HostStartFailureReason | null {
@@ -37,7 +43,7 @@ export function classifyHostStartFailure(error: unknown): HostStartFailureReason
   if (error instanceof OwnerDatabaseError) {
     return error.code === 'DB_SCHEMA_LOCKED' ? 'HOST_DATABASE_LOCKED' : 'HOST_DATABASE_UNAVAILABLE';
   }
-  if (isSignInServiceUnreachable(error)) return 'HOST_SIGN_IN_SERVICE_UNREACHABLE';
+  if (readTemporarySignInFailure(error)) return 'HOST_SIGN_IN_SERVICE_UNREACHABLE';
   return 'HOST_START_FAILED';
 }
 

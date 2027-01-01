@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { mountPage } from '../../ui-page/harness';
+import { mountPage, subscription } from '../../ui-page/harness';
 import { parseGitDiff } from '../../../src/main/git-review/diffParser';
 import { ReviewTabBody } from '../../../src/renderer/features/right-sidebar/plugins/review/ReviewTabBody';
 import type { ReviewState } from '../../../src/renderer/features/right-sidebar/plugins/review';
@@ -50,6 +50,9 @@ function Fixture() {
 }
 
 void mountPage({
-  host: { gitReview: { get: async () => data, commits: async () => ({ commits: [] }) } },
+  host: {
+    gitReview: { get: async () => data, commits: async () => ({ commits: [] }) },
+    maker: { listTurnChangeSets: async () => [], onTurnChangeSetUpdated: subscription('turn-changes') },
+  },
   render: () => <Fixture />,
 });

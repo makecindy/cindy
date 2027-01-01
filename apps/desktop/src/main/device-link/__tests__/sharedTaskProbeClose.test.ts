@@ -7,7 +7,7 @@ import { DeviceLinkClient, DeviceLinkError, SHARED_TASK_CAPABILITY, sharedTaskHo
 import { desktopTransferCodec } from '../transferCodec';
 import { ensureInvokeLinkReady } from '../linkRecovery';
 import { routeLinkCloseForReopen } from '../transportTimeoutReopen';
-import { createResponsivenessTracker, type ResponsivenessTrackerDeps } from '../responsivenessTracker';
+import { buildDeviceResponsivenessProbeArgs, createResponsivenessTracker, type ResponsivenessTrackerDeps } from '../responsivenessTracker';
 
 const main = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const ipc = ts.createSourceFile('ipc.ts', readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -41,14 +41,16 @@ type Api = {
   tearDown(): void;
 };
 
-async function setup({ preparesSession = false } = {}) {
+async function setup({ preparesSession = false, provesIdentity = false } = {}) {
+  let identity: 'ready' | 'needed' = 'ready';
+  const relaySession = {};
   const sent: Envelope[] = [];
   const held: Envelope[] = [];
   const hold = new Set<string>();
   let push: (env: object) => void = () => {};
   const answer = (env: Envelope) => push({
     v: 1, id: env.id, src: 'host', dst: 'self',
-    sharedTask: { sharedTaskId: 'shared-task', source: { role: 'host' }, target: { role: 'guest', memberId: 'member' } },
+    ...(env.sharedTask && { sharedTask: { sharedTaskId: 'shared-task', source: { role: 'host' }, target: { role: 'guest', memberId: 'member' } } }),
     ...(env.kind === 'link-open' ? { kind: 'link-accept', payload: { appVersion: 'test', allowlistHash: 'test' } }
       : { kind: 'invoke-result', payload: { ok: true, result: null } }),
   });
@@ -78,6 +80,8 @@ async function setup({ preparesSession = false } = {}) {
       };
     },
     logger: { info() {}, debug() {}, warn() {}, error() {} },
+    ...(provesIdentity && { frameAuth: () => ({ sign: () => ({ signature: 'unit' }), verify: () => true,
+      peerChallenge: { session: relaySession, state: () => identity } }) }),
     timing: { pingIntervalMs: 600_000, requestTimeoutMs: 20_000 },
   });
   const dials: Array<(connected: boolean) => void> = [];
@@ -116,19 +120,22 @@ async function setup({ preparesSession = false } = {}) {
   client.start();
   await settle();
   expect(client.getStatus()).toBe('online');
-  const close = () => api.handleCloseLink({
+  const close = (peer = shared) => api.handleCloseLink({
     clearDeviceResponsiveness: tracker.clearDevice, closeLink: api.closeRemoteLink,
-  }, shared);
-  const startProbe = async () => {
+  }, peer);
+  const probeSilentPeer = async (peer: string) => {
     for (let i = 0; i < 3; i++) {
-      await tracker.guardInvoke(shared, 'local-db:sessions:get', async () => {
+      await tracker.guardInvoke(peer, 'local-db:sessions:get', async () => {
         throw new DeviceLinkError('INVOKE_TIMEOUT', 'timed out');
       }).catch(noop);
     }
-    expect(tracker.isUnresponsive(shared)).toBe(true);
+    expect(tracker.isUnresponsive(peer)).toBe(true);
     now += 60_000;
     tracker.probeTick();
     await settle();
+  };
+  const startProbe = async () => {
+    await probeSilentPeer(shared);
     expect(lookups).toHaveLength(1);
   };
   const reopen = async () => {
@@ -138,8 +145,16 @@ async function setup({ preparesSession = false } = {}) {
   };
   return {
     dials,
-    hostCloses: (reason: string) => api.handleInboundControlFrame({ kind: 'link-close', src: shared, payload: { reason } }),
-    reopen, api, client, tracker, changes, hold, close, startProbe,
+    hostCloses: (reason: string, peer = shared) => api.handleInboundControlFrame({ kind: 'link-close', src: peer, payload: { reason } }),
+    reopen, api, client, tracker, changes, hold, close, startProbe, probeSilentPeer,
+    needIdentity: () => { identity = 'needed'; },
+    proveIdentity: async () => {
+      identity = 'ready';
+      push({ v: 1, kind: 'push', id: 'auth-response', src: 'host', payload: { channel: deviceLink.RELAY_AUTH_CHANNEL, payload: { type: 'response' } } });
+      await settle();
+    },
+    listReads: (limit: unknown) => sent.filter(env => env.kind === 'invoke' && env.dst === 'host' && !env.sharedTask
+      && (env.payload as InvokePayload).args?.[0] === limit).length,
     count: (kind: Envelope['kind']) => sent.filter(env => env.kind === kind && env.dst === 'host' && env.sharedTask?.sharedTaskId === 'shared-task').length,
     probesSent: () => sent.filter(env => env.kind === 'invoke' && (env.payload as InvokePayload).args?.[0] === 'session').length,
     release: async () => { hold.clear(); for (const env of held.splice(0)) answer(env); await settle(); },
@@ -299,5 +314,47 @@ describe('shared task recovery probe while a session is being prepared', () => {
     waitingProbe(false);
     await settle();
     expect(h.probesSent()).toBe(expected);
+  });
+});
+
+describe('recovery probe of the same account while the relay checks who the computer is', () => {
+  const computer = 'host';
+  const [probeLimit] = buildDeviceResponsivenessProbeArgs();
+  let h: Awaited<ReturnType<typeof setup>>;
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    h = await setup({ provesIdentity: true });
+    const opened = h.api.openRemoteLink(computer, { explicit: true });
+    await settle();
+    await opened;
+    h.needIdentity();
+  });
+  afterEach(() => { h.tracker.resetAll(); h.client.stop(); vi.useRealTimers(); });
+
+  it('sends one probe and recovers when the link stays open', async () => {
+    await h.probeSilentPeer(computer);
+    expect(h.listReads(probeLimit)).toBe(0);
+    await h.proveIdentity();
+    expect(h.listReads(probeLimit)).toBe(1);
+    expect(h.tracker.isUnresponsive(computer)).toBe(false);
+    expect(h.changes).toHaveBeenLastCalledWith(computer, false, true);
+  });
+
+  it.each([
+    ['this computer', () => h.close(computer)],
+    ['the other computer', () => h.hostCloses('toggle-off', computer)],
+  ] as const)('does not send the waiting probe after %s closes the link', async (_who, closeLink) => {
+    await h.probeSilentPeer(computer);
+    closeLink();
+    await h.proveIdentity();
+    expect(h.listReads(probeLimit)).toBe(0);
+  });
+
+  it('still merges identical task list reads while a probe is waiting', async () => {
+    await h.probeSilentPeer(computer);
+    const reads = [1, 2].map(() => h.client.invoke(computer, { channel: 'local-db:sessions:list', args: [50, 'all'] }));
+    await h.proveIdentity();
+    await expect(Promise.all(reads)).resolves.toMatchObject([{ ok: true }, { ok: true }]);
+    expect([h.listReads(50), h.listReads(probeLimit)]).toEqual([1, 1]);
   });
 });

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import {
   isDeterministicRemoteRefusalError,
+  isPeerOfflineError,
+  isTransientPeerUnreachableError,
   parseSharedTaskPeer,
   RemoteDisabledPeerCooldown,
   sharedTaskHostPeer,
@@ -18,7 +20,8 @@ import { useDeviceLinkActions } from './useDeviceLinkActions';
 import { useSharedTaskApi } from './useSharedTaskApi';
 import { endSharedTaskAccess } from './remoteAccessTargets';
 import { filterVisibleSharedTasks, leaveHiddenSharedTask } from './sharedTaskVisibility';
-import { onSharedTaskMembershipChanged } from './sharedTaskMembershipSignal';
+import { forgetSharedTaskHostSessions, isSharedTaskHostSessionLost, onSharedTaskHostSessionReady, onSharedTaskHostSessionsReset } from './sharedTaskHostSession';
+import { onSharedTaskListRefresh, onSharedTaskMembershipChanged } from './sharedTaskMembershipSignal';
 
 type SharedTaskList = Awaited<ReturnType<ReturnType<typeof useSharedTaskApi>['list']>>;
 
@@ -35,6 +38,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
   const status = sharedTaskConnection?.status ?? primaryStatus;
   const knownShares = useRef(new Set<string>());
   const [owned, setOwned] = useState<{ owner: ReturnType<typeof getMobileAuthOwner>; tasks: SharedTaskListItem[] } | null>(null);
+  useEffect(() => onSharedTaskListRefresh(() => { void api.retryHost?.(); }), [api]);
   useEffect(() => {
     if (!isAuthenticated || status !== 'online' || sharedTaskAvailable !== true) {
       setOwned(null);
@@ -45,11 +49,19 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
     const sourceCache = new Map<string, string | null>();
-    const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
+    const offlineHosts = new Set<string>();
+    let readingPeer: string | null = null;
+    let bypassNextPoll = false;
+    let membershipVersion = 0;
+    const poll = async (): Promise<number | null> => {
       if (!current()) return null;
+      const bypassCooldown = bypassNextPoll;
+      bypassNextPoll = false;
+      const listedVersion = membershipVersion;
+      const latest = () => current() && listedVersion === membershipVersion;
       try {
         const all = await api.list();
-        if (!current()) return null;
+        if (!latest()) return null;
         const visibleOwned = await filterVisibleSharedTasks(
           all.filter(task => task.ownerAccountId === owner.accountId),
           owner.accountId,
@@ -58,16 +70,16 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
           api.leave,
           {
             cooldown: remoteDisabledCooldown,
-            bypassRemoteDisabledCooldown: fresh,
+            bypassRemoteDisabledCooldown: bypassCooldown,
             sourceCache,
             getPresenceAvailability,
           },
         );
-        if (!current()) return null;
+        if (!latest()) return null;
         const directory = readDeviceList
           ? await readDeviceList().catch(() => null)
           : null;
-        if (!current()) return null;
+        if (!latest()) return null;
         const liveHosts = directory && !directory.stale && !directory.partial
           ? new Set(directory.devices.map(device => device.deviceId))
           : null;
@@ -79,6 +91,14 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
         });
         const tasks = all.filter(task => task.ownerAccountId !== owner.accountId);
         const peers = new Set(tasks.map((task) => sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId)));
+        const isGone = (peer: string) => !peers.has(peer) && !all.authorityIncomplete
+          && !all.unavailableSharedTaskIds?.includes(parseSharedTaskPeer(peer)?.sharedTaskId ?? '');
+        forgetSharedTaskHostSessions(isGone);
+        for (const peer of offlineHosts) {
+          if (!isGone(peer)) continue;
+          offlineHosts.delete(peer);
+          remoteDisabledCooldown.recordReachable(peer);
+        }
         for (const task of remoteSessionStore.getSessions()) {
           const peer = task.deviceLinkDeviceId;
           const share = peer ? parseSharedTaskPeer(peer) : null;
@@ -94,7 +114,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
           knownShares.current.delete(sharedTaskId);
         }
         for (const task of tasks) {
-          if (!current()) return null;
+          if (!latest()) return null;
           const peer = sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId);
           try {
             if (!CINDY_MAKE_ENABLED && isCindyMakeSource(task.sessionSource)) {
@@ -106,14 +126,16 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
               await leaveHiddenSharedTask(task, closeLink, api.leave, current);
               continue;
             }
-            if (!fresh && remoteDisabledCooldown.shouldSkip(peer)) {
+            if (!bypassCooldown && remoteDisabledCooldown.shouldSkip(peer)) {
               continue;
             }
+            readingPeer = peer;
             await openLink(peer);
-            if (!current()) return null;
+            if (!latest()) return null;
             const session = await invoke<RemoteSession>(peer, 'local-db:sessions:get', [task.sessionId]);
-            if (!current()) return null;
+            if (!latest()) return null;
             if (session.id !== task.sessionId) continue;
+            offlineHosts.delete(peer);
             remoteDisabledCooldown.recordReachable(peer);
             if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
               await leaveHiddenSharedTask(task, closeLink, api.leave, current);
@@ -121,9 +143,17 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
             }
             remoteSessionStore.setDeviceSessions(peer, task.title, [session]);
           } catch (error) {
-            if (current() && isDeterministicRemoteRefusalError(error)) {
+            if (!latest()) return null;
+            if (isDeterministicRemoteRefusalError(error)) {
+              offlineHosts.delete(peer);
               remoteDisabledCooldown.recordDisabled(peer);
+            } else if (isSharedTaskHostSessionLost(peer)
+              && (isPeerOfflineError(error) || isTransientPeerUnreachableError(error))) {
+              offlineHosts.add(peer);
+              remoteDisabledCooldown.recordUnreachable(peer);
             }
+          } finally {
+            readingPeer = null;
           }
         }
         return all.length;
@@ -133,12 +163,32 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
       }
     };
     const poller = startSharedTaskListPoller({ poll, isVisible: () => AppState.currentState === 'active' });
-    const offMembership = onSharedTaskMembershipChanged(() => poller.refresh());
+    const refreshNow = () => {
+      bypassNextPoll = true;
+      poller.refresh();
+    };
+    const offMembership = onSharedTaskMembershipChanged(() => {
+      membershipVersion += 1;
+      refreshNow();
+    });
+    const offRefresh = onSharedTaskListRefresh(refreshNow);
+    const offHostSession = onSharedTaskHostSessionReady(peer => {
+      if (!current() || !offlineHosts.delete(peer)) return;
+      remoteDisabledCooldown.recordReachable(peer);
+      if (readingPeer !== peer) poller.refresh();
+    });
+    const offHostReset = onSharedTaskHostSessionsReset(() => {
+      for (const peer of offlineHosts) remoteDisabledCooldown.recordReachable(peer);
+      offlineHosts.clear();
+    });
     const subscription = AppState.addEventListener('change', () => poller.visibilityChanged());
     return () => {
       disposed = true;
       poller.dispose();
       offMembership();
+      offRefresh();
+      offHostSession();
+      offHostReset();
       subscription.remove();
     };
   }, [accountGeneration, api, closeLink, getPresenceAvailability, invoke, isAuthenticated, openLink, readDeviceList, sharedTaskAvailable, status]);

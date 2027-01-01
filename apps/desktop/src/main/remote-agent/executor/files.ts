@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { getDefaultImageResizer } from '@cindy/maker-core';
 
+import { findClosestEditMatch, formatEditDiff } from './editFeedback';
 import { onLines } from './lines';
 
 export const EXECUTOR_RAW_READ_MAX_BYTES = 16 * 1024 * 1024;
@@ -467,7 +468,12 @@ async function readImage(absPath: string, displayPath = absPath): Promise<ToolRe
   if (!(await resizer.validateBuffer(data))) {
     return textResult(`Image file ${displayPath} could not be decoded.`, true);
   }
-  return { content: [{ type: 'image', data: data.toString('base64'), mimeType: mime }] };
+  return {
+    content: [
+      { type: 'text', text: `Image ${displayPath} [${mime}]` },
+      { type: 'image', data: data.toString('base64'), mimeType: mime },
+    ],
+  };
 }
 
 function formatVideoTooLarge(size: number, maxBytes: number): string {
@@ -688,7 +694,13 @@ export async function ccEdit(
   const replacement = crlf ? edit.newString.replace(/\r\n/g, '\n') : edit.newString;
   const matches = countOccurrences(text, needle);
   if (matches === 0) {
-    return textResult(`String to replace not found in file.\nString: ${oldString}`, true);
+    const closest = findClosestEditMatch(text, needle);
+    return textResult(
+      closest
+        ? `String to replace not found in file.\nString: ${oldString}\n\n${closest}`
+        : `String to replace not found in file.\nString: ${oldString}`,
+      true,
+    );
   }
   if (matches > 1 && !input.replace_all) {
     return textResult(
@@ -702,7 +714,12 @@ export async function ccEdit(
   await hooks.beforeWrite(absPath);
   await fsp.writeFile(absPath, content, 'utf8');
   readState.record(absPath, (await fsp.stat(absPath)).mtimeMs);
-  return textResult(`The file ${displayPath} has been updated successfully.`);
+  const diff = formatEditDiff(text, updated);
+  return textResult(
+    diff
+      ? `The file ${displayPath} has been updated successfully.\n\nChanged lines (- old, + new):\n${diff}`
+      : `The file ${displayPath} has been updated successfully.`,
+  );
 }
 
 export interface CcNotebookEditInput {

@@ -7,6 +7,7 @@ import { StartupAutoContinuePending } from '../startupAutoContinuePending.js';
 import { captureOrcaDeliveryBaselines, evaluateOrcaDeliveryScope } from '../orcaTeamService.js';
 import { classifyStartupWorkerProviderProbeFailure, createStartupWorkerProviderReachability } from '../startupWorkerProviderReachability.js';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
+import { createHeldRequests, loadHostConnectivity } from './hostConnectivityHarness.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler.js';
@@ -50,43 +51,272 @@ import {
   type AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
 
-describe('host outbound connectivity probe diagnostics', () => {
+describe('host outbound connectivity probe', () => {
+  it.each(['network-change', 'system-resume', 'device-link-connected'] as const)(
+    'lets unreachable Codex accounts be read again before tasks resume on %s', source => {
+      const { networkChanged, ports } = loadHostConnectivity();
+      networkChanged(source);
+      expect(ports.retryUnreachableSubscriptionAccounts).toHaveBeenCalledOnce();
+      expect(ports.networkRecoveryAutoResume.notifyNetworkChanged).toHaveBeenCalledExactlyOnceWith(source);
+      expect(ports.retryUnreachableSubscriptionAccounts.mock.invocationCallOrder[0])
+        .toBeLessThan(ports.networkRecoveryAutoResume.notifyNetworkChanged.mock.invocationCallOrder[0]);
+    });
+
   it.each([
-    ['system-offline', null, false],
     ['gateway-5xx', 503, false],
     ['timeout', null, false],
     ['transport', null, false],
     [null, 500, true],
     [null, 401, true],
-  ] as const)('preserves the verdict and only logs the controlled reason %s (%s)', async (reason, status, online) => {
-    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-    const start = source.indexOf('let activeConnectivityProbe:');
-    const end = source.indexOf('const networkRecoveryStore =', start);
-    const body = transpileModule(source.slice(start, end).replace('export async function', 'async function')
-      + 'return checkHostOutboundConnectivity;', { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
-    const info = vi.fn();
-    const outboundFetch = vi.fn(async () => {
-      if (reason === 'timeout') throw new DOMException('sensitive endpoint', 'TimeoutError');
-      if (reason === 'transport') throw new Error('sensitive endpoint');
-      return { status };
-    });
-    const ports = {
-      net: { isOnline: () => reason !== 'system-offline' },
-      getClientEndpoint: () => 'https://sensitive-endpoint.invalid/private',
-      outboundFetch,
-      OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS: 4_000,
-      log: { info },
-    };
-    const check: () => Promise<boolean> = new Function(...Object.keys(ports), body)(...Object.values(ports));
-    expect(await check()).toBe(online);
-    if (reason) {
-      expect(info).toHaveBeenCalledExactlyOnceWith('outbound connectivity probe failed', { reason });
-      expect(await check()).toBe(false);
-      expect(info).toHaveBeenCalledOnce();
-    } else {
-      expect(info).not.toHaveBeenCalled();
+  ] as const)('keeps the verdict and logs the real reason %s (%s) whatever the system reports', async (reason, status, online) => {
+    for (const systemReportedOffline of [true, false]) {
+      const info = vi.fn();
+      const outboundFetch = vi.fn(async () => {
+        if (reason === 'timeout') throw new DOMException('sensitive endpoint', 'TimeoutError');
+        if (reason === 'transport') throw new Error('sensitive endpoint');
+        return { status };
+      });
+      const { check } = loadHostConnectivity({
+        net: { isOnline: () => !systemReportedOffline }, outboundFetch, log: { info },
+      });
+      expect(await check()).toBe(online);
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      if (reason) {
+        expect(info).toHaveBeenCalledExactlyOnceWith('outbound connectivity probe failed', { reason, systemReportedOffline });
+        expect(await check()).toBe(false);
+        expect(info).toHaveBeenCalledOnce();
+      } else {
+        expect(info).not.toHaveBeenCalled();
+      }
     }
-    if (reason === 'system-offline') expect(outboundFetch).not.toHaveBeenCalled();
+  });
+
+  it('logs again within the throttle window when the system state behind the same failure changes', async () => {
+    let systemOnline = true;
+    const { check, ports } = loadHostConnectivity({
+      net: { isOnline: () => systemOnline }, outboundFetch: vi.fn(async () => ({ status: 503 })),
+    });
+    await check();
+    systemOnline = false;
+    await check();
+    expect(ports.log.info.mock.calls.map(([, fields]) => fields)).toEqual([
+      { reason: 'gateway-5xx', systemReportedOffline: false },
+      { reason: 'gateway-5xx', systemReportedOffline: true },
+    ]);
+  });
+
+  it('trusts a successful probe while the system keeps reporting offline, then notices a real outage', async () => {
+    let reachable = true;
+    const outboundFetch = vi.fn(async () => {
+      if (!reachable) throw new Error('ENOTFOUND');
+      return { status: 200 };
+    });
+    const { check, isOffline, ports } = loadHostConnectivity({ net: { isOnline: () => false }, outboundFetch });
+    await expect(check()).resolves.toBe(true);
+    expect(ports.log.info).not.toHaveBeenCalled();
+    expect(isOffline()).toBe(false);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000);
+    try {
+      reachable = false;
+      await expect(check()).resolves.toBe(false);
+      expect(isOffline()).toBe(true);
+      expect(ports.networkRecoveryAutoResume.notifyOutboundOffline).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('shares one request between concurrent callers while the system reports offline', async () => {
+    const outboundFetch = vi.fn(async () => { throw new Error('ENOTFOUND'); });
+    const { check } = loadHostConnectivity({ net: { isOnline: () => false }, outboundFetch });
+    await expect(Promise.all([check(), check(), check()])).resolves.toEqual([false, false, false]);
+    expect(outboundFetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('falls back to the system state %s when there is no address to probe', async (systemOnline) => {
+    const { check, ports } = loadHostConnectivity({ net: { isOnline: () => systemOnline }, getClientEndpoint: () => '' });
+    await expect(check()).resolves.toBe(systemOnline);
+    expect(ports.outboundFetch).not.toHaveBeenCalled();
+    expect(ports.log.info.mock.calls).toEqual(systemOnline ? [] : [
+      ['outbound connectivity probe failed', { reason: 'no-probe-address', systemReportedOffline: true }],
+    ]);
+  });
+
+  it('ignores a shared probe failure that is older than a connectivity confirmation', async () => {
+    let fail!: (error: Error) => void;
+    const outboundFetch = vi.fn(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const { check, confirm, isOffline, ports } = loadHostConnectivity({ outboundFetch });
+    const pending = check();
+    confirm();
+    const later = check();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000);
+    try {
+      fail(new Error('ETIMEDOUT'));
+      await expect(Promise.all([pending, later])).resolves.toEqual([false, false]);
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      expect(isOffline()).toBe(false);
+      expect(ports.networkRecoveryAutoResume.notifyOutboundOffline).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([true, false])('replaces a success older than a reported outage with one fresh probe (reachable: %s)', async (reachable) => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure, isOffline } = loadHostConnectivity({ outboundFetch });
+    const first = check();
+    noteFailure({ message: 'getaddrinfo ENOTFOUND' });
+    const joined = check();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000);
+    try {
+      requests[0].resolve({ status: 200 });
+      await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+      const late = check();
+      if (reachable) requests[1].resolve({ status: 200 });
+      else requests[1].reject(new Error('ENOTFOUND'));
+      await expect(Promise.all([first, joined, late])).resolves.toEqual([reachable, reachable, reachable]);
+      expect(outboundFetch).toHaveBeenCalledTimes(2);
+      expect(isOffline()).toBe(!reachable);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('gives up after one fresh probe when outages keep being reported, and recovers once they stop', async () => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure } = loadHostConnectivity({ outboundFetch });
+    const pending = check();
+    noteFailure({ message: 'ECONNREFUSED' });
+    noteFailure({ message: 'ECONNREFUSED' });
+    requests[0].resolve({ status: 200 });
+    await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+    noteFailure({ message: 'ECONNREFUSED' });
+    requests[1].resolve({ status: 200 });
+    await expect(pending).resolves.toBe(false);
+    expect(outboundFetch).toHaveBeenCalledTimes(2);
+    const next = check();
+    requests[2].resolve({ status: 200 });
+    await expect(next).resolves.toBe(true);
+    expect(outboundFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['a newer outage', ['outage'], false],
+    ['a newer outage followed by a confirmation', ['outage', 'confirm'], true],
+  ] as const)('gives every caller the same verdict when %s arrives after a probe is accepted', async (_name, events, online) => {
+    const accepted = Promise.withResolvers<void>();
+    const { check, noteFailure, confirm, ports } = loadHostConnectivity();
+    ports.networkRecoveryAutoResume.notifyOutboundProbeSucceeded.mockImplementationOnce(() => accepted.resolve());
+    const first = check();
+    await accepted.promise;
+    for (const event of events) {
+      if (event === 'confirm') confirm();
+      else noteFailure({ message: 'ENOTFOUND' });
+    }
+    const joined = check();
+    await expect(Promise.all([first, joined])).resolves.toEqual([online, online]);
+    expect(ports.outboundFetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a success that crosses a network change after an earlier outage without treating it as fresh evidence', async () => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure, networkChanged, isOffline, ports } = loadHostConnectivity({ outboundFetch });
+    noteFailure({ message: 'ENOTFOUND' });
+    const pending = check();
+    networkChanged();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000);
+    try {
+      requests[0].resolve({ status: 200 });
+      await expect(pending).resolves.toBe(true);
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      expect(isOffline()).toBe(true);
+      expect(ports.networkRecoveryAutoResume.notifyOutboundProbeSucceeded).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([true, false])('probes again for a caller that joins after a network change (reachable: %s)', async (reachable) => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure, networkChanged } = loadHostConnectivity({ outboundFetch });
+    noteFailure({ message: 'ENOTFOUND' });
+    const first = check();
+    networkChanged();
+    const joined = check();
+    expect(outboundFetch).toHaveBeenCalledOnce();
+    requests[0].resolve({ status: 200 });
+    await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+    if (reachable) requests[1].resolve({ status: 200 });
+    else requests[1].reject(new Error('ENOTFOUND'));
+    await expect(Promise.all([first, joined])).resolves.toEqual([true, reachable]);
+    expect(outboundFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not repeat a failed probe when an outage was reported meanwhile', async () => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure } = loadHostConnectivity({ outboundFetch });
+    const pending = check();
+    noteFailure({ message: 'ENOTFOUND' });
+    requests[0].reject(new Error('ENOTFOUND'));
+    await expect(pending).resolves.toBe(false);
+    expect(outboundFetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a confirmation', ['confirm']],
+    ['an outage followed by a confirmation', ['outage', 'confirm']],
+    ['an unreachable remote device', ['remote']],
+  ] as const)('keeps a success when %s arrives during the probe', async (_name, events) => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure, confirm, isOffline } = loadHostConnectivity({ outboundFetch });
+    const pending = check();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      events.forEach((event, index) => {
+        clock.mockReturnValue(now + (index + 1) * 1_000);
+        if (event === 'confirm') confirm();
+        else noteFailure({ message: event === 'outage' ? 'ENOTFOUND' : '[REMOTE_AGENT_DEVICE_UNREACHABLE] not reachable' });
+      });
+      clock.mockReturnValue(now + 10_000);
+      requests[0].resolve({ status: 200 });
+      await expect(pending).resolves.toBe(true);
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      expect(isOffline()).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('does not resume interrupted tasks at startup on a success older than a reported outage', async () => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure } = loadHostConnectivity({ outboundFetch });
+    const resumeSessionNow = vi.fn(async () => true);
+    const parkForNetworkRecovery = vi.fn(async () => true);
+    const runner = new StartupInterruptedAutoResumeRunner({
+      isAutoResumeEnabled: () => true,
+      listCandidates: async () => [{ sessionId: 's1', interruptedAt: 1 }],
+      isEligible: async () => true, isAutoResumeStopped: async () => false, isStillEligible: async () => true,
+      probeConnectivity: check, resumeSessionNow, parkForNetworkRecovery,
+      now: () => 0, setTimer: (fn) => { fn(); return {}; }, clearTimer: () => {}, log: () => {},
+    });
+    const run = runner.run();
+    await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledOnce());
+    noteFailure({ message: 'ENOTFOUND' });
+    requests[0].resolve({ status: 200 });
+    await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+    requests[1].reject(new Error('ENOTFOUND'));
+    await run;
+    expect(resumeSessionNow).not.toHaveBeenCalled();
+    expect(parkForNetworkRecovery).toHaveBeenCalledExactlyOnceWith('s1');
+  });
+
+  it('only treats local outages as evidence against this computer being online', () => {
+    const { noteFailure, ports } = loadHostConnectivity();
+    noteFailure({ code: 'REMOTE_AGENT_DEVICE_UNREACHABLE', message: '[REMOTE_AGENT_DEVICE_UNREACHABLE] not reachable' });
+    expect(ports.networkRecoveryAutoResume.notifyOutboundOffline).not.toHaveBeenCalled();
+    noteFailure({ message: 'getaddrinfo ENOTFOUND' });
+    expect(ports.networkRecoveryAutoResume.notifyOutboundOffline).toHaveBeenCalledOnce();
   });
 });
 
@@ -1258,6 +1488,182 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h2.service.getRecoveryBudget('suspend-session')).toBeNull();
     expect(h2.service.hasWaitingSession('suspend-session')).toBe(false);
     expect(h2.activeTimers()).toHaveLength(0);
+  });
+
+  it.each([
+    ['LAZY_CREATE_FAILED', { code: 'LAZY_CREATE_FAILED', message: 'failed' }],
+    ['acp-request-failed', { reason: 'acp-request-failed', message: 'failed' }],
+    ['upstream-server-error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }],
+  ])('probes before treating %s as an outage while the system reports offline', async (_name, signals) => {
+    for (const online of [true, false]) {
+      const h = createHarness({ isSystemReportedOffline: () => true, probeConnectivity: vi.fn(async () => online) });
+      const token = h.nextToken();
+      await expect(h.service.onRecoverableError('s1', signals, token)).resolves.toBe(!online);
+      expect(h.deps.probeConnectivity).toHaveBeenCalledOnce();
+      expect(h.deps.cancel).toHaveBeenCalledTimes(online ? 1 : 0);
+      expect(h.service.hasWaitingSession('s1')).toBe(!online);
+    }
+  });
+
+  it('does not probe for errors that no outage could explain or when the system reports online', async () => {
+    const offline = createHarness({ isSystemReportedOffline: () => true });
+    await expect(offline.service.onRecoverableError('s1', { errorStatus: 401, message: 'Unauthorized' }, offline.nextToken())).resolves.toBe(false);
+    expect(offline.deps.probeConnectivity).not.toHaveBeenCalled();
+    const online = createHarness({ isSystemReportedOffline: () => false });
+    await expect(online.service.onRecoverableError('s1', { reason: 'acp-request-failed', message: 'failed' }, online.nextToken())).resolves.toBe(false);
+    expect(online.deps.probeConnectivity).not.toHaveBeenCalled();
+  });
+
+  it('discards a successful probe when an outage arrives before the sample is stored', async () => {
+    const result = Promise.withResolvers<boolean>();
+    const probeConnectivity = vi.fn(async () => false).mockReturnValueOnce(result.promise);
+    const h = createHarness({ probeConnectivity });
+    await h.service.onRecoverableError('s1', { message: 'ECONNREFUSED' }, h.nextToken());
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    const joined = h.service.probeWaitingConnectivity();
+    result.resolve(true);
+    h.service.notifyOutboundOffline();
+    await h.flushMicrotasks();
+    await h.advanceBy(0);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('s1')?.onlineAttempts).toBe(0);
+    await expect(joined).resolves.toBe(false);
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS - 1);
+    expect(probeConnectivity).toHaveBeenCalledOnce();
+    await h.advanceBy(1);
+    expect(probeConnectivity).toHaveBeenCalledTimes(2);
+    await expect(h.service.probeWaitingConnectivity()).resolves.toBe(false);
+    expect(probeConnectivity).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['sample', 'confirmation'])('does not spend an attempt if an outage invalidates a cached %s before scheduling', async source => {
+    const probeConnectivity = vi.fn(async () => false);
+    if (source === 'sample') probeConnectivity.mockResolvedValueOnce(true);
+    const h = createHarness({ probeConnectivity });
+    await h.service.onRecoverableError('s1', { message: 'ECONNREFUSED' }, h.nextToken());
+    if (source === 'sample') await expect(h.service.probeWaitingConnectivity()).resolves.toBe(true);
+    else h.service.notifyConnectivityConfirmed();
+    const pass = h.advanceBy(source === 'sample' ? NETWORK_RECOVERY_PROBE_BACKOFF_MS[0] : 500);
+    h.service.notifyOutboundOffline();
+    await pass;
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('s1')?.onlineAttempts).toBe(0);
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS - 1);
+    expect(probeConnectivity).toHaveBeenCalledTimes(source === 'sample' ? 1 : 0);
+    await h.advanceBy(1);
+    expect(probeConnectivity).toHaveBeenCalledTimes(source === 'sample' ? 2 : 1);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    h.service.notifyConnectivityConfirmed();
+    await h.advanceBy(500);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  it.each(['recheck', 'network change'])('accepts a fresh success after an outage during a shared %s', async source => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const h = createHarness({ probeConnectivity: () => host.check() });
+    const host = loadHostConnectivity({ outboundFetch, networkRecoveryAutoResume: h.service });
+    await h.service.onRecoverableError('s1', { message: 'ECONNREFUSED' }, h.nextToken());
+    const old = source === 'network change' ? host.check() : null;
+    if (old) host.networkChanged();
+    await h.advanceBy(old ? NETWORK_RECOVERY_EVENT_DEBOUNCE_MS : NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    host.noteFailure({ message: 'ENOTFOUND' });
+    if (old) {
+      requests[0].reject(new Error('ENOTFOUND'));
+      await expect(old).resolves.toBe(false);
+    } else requests[0].resolve({ status: 200 });
+    await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+    const joined = h.service.probeWaitingConnectivity();
+    requests[1].resolve({ status: 200 });
+    await expect(joined).resolves.toBe(true);
+    await h.advanceBy(0);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(outboundFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops staggered continuations and drops the online result once a real outage is reported', async () => {
+    let online = true;
+    const h = createHarness({ probeConnectivity: vi.fn(async () => online) });
+    for (const id of ['s1', 's2', 's3']) {
+      await h.service.onRecoverableError(id, { message: 'ECONNREFUSED' }, h.nextToken());
+    }
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.deps.probeConnectivity).toHaveBeenCalledOnce();
+
+    online = false;
+    h.service.notifyOutboundOffline();
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledTimes(2);
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[1] - 1);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+
+    online = true;
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[1] + NETWORK_RECOVERY_STAGGER_STEP_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([true, false])('makes a wait that joins another probe follow the fresh result after an outage (reachable: %s)', async (reachable) => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const h: ReturnType<typeof createHarness> = createHarness({ probeConnectivity: vi.fn(() => host.check()) });
+    const host = loadHostConnectivity({ outboundFetch, networkRecoveryAutoResume: h.service });
+    await h.service.onRecoverableError('s1', { message: 'ECONNREFUSED' }, h.nextToken());
+    const fromAnotherCaller = host.check();
+    host.noteFailure({ message: 'ENOTFOUND' });
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledOnce();
+    expect(outboundFetch).toHaveBeenCalledOnce();
+
+    requests[0].resolve({ status: 200 });
+    await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+    await h.advanceBy(1_000);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    if (reachable) requests[1].resolve({ status: 200 });
+    else requests[1].reject(new Error('ENOTFOUND'));
+    await expect(fromAnotherCaller).resolves.toBe(reachable);
+    await h.flushMicrotasks();
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[1] - 1_000);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(reachable ? 1 : 0);
+    expect(outboundFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps continuing other tasks while one address keeps failing on a working network', async () => {
+    const h = createHarness({ probeConnectivity: vi.fn(async () => true) });
+    for (const id of ['s1', 's2', 's3', 's4']) {
+      await h.service.onRecoverableError(id, { message: 'ECONNREFUSED' }, h.nextToken());
+    }
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    for (let i = 0; i < 20; i += 1) {
+      h.service.notifyOutboundOffline();
+      await h.advanceBy(1_000);
+    }
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(4);
+    expect(h.service.waitingCount).toBe(0);
+  });
+
+  it('keeps the failed probe result and its backoff when more outages are reported', async () => {
+    const h = createHarness();
+    await h.service.onRecoverableError('s1', { message: 'ECONNREFUSED' }, h.nextToken());
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledOnce();
+    for (let i = 0; i < 5; i += 1) {
+      h.service.notifyOutboundOffline();
+      await expect(h.service.probeWaitingConnectivity()).resolves.toBe(false);
+    }
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[1] - 1);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledOnce();
+    await h.advanceBy(1);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+
+  it('does not let a recent confirmation outlive a newly reported outage', async () => {
+    const h = createHarness();
+    h.service.notifyConnectivityConfirmed();
+    await expect(h.service.probeWaitingConnectivity()).resolves.toBe(true);
+    h.service.notifyOutboundOffline();
+    await expect(h.service.probeWaitingConnectivity()).resolves.toBe(false);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledOnce();
   });
 
   it('drops stale offline connectivity probes without clobbering newer recovery or re-arming after user action or suspend', async () => {
@@ -2737,7 +3143,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         if (atClassifiedCandidate) await blockBatch();
         return false;
       },
-      probeHostOutboundConnectivity: async () => {
+      checkHostOutboundConnectivity: async () => {
         if (atProbe) await blockBatch();
         return online;
       },

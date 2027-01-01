@@ -1,3 +1,4 @@
+import { COMMAND_PERMISSION_CHANGED_MESSAGE, type AdmitCommand } from '../../maker-host/command-admission.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -49,9 +50,12 @@ export interface ExecServerRelayDeps {
   workspace: ExecutorWorkspace;
   httpServers?: readonly ConfiguredHttpServer[];
   authorize(action: ExecutorAction): ExecutorGateDecision;
+  permissionVersion?(): number;
   confirm?(action: ExecutorAction, signal: AbortSignal, onPrompt?: () => void): Promise<boolean>;
   push(frames: RemoteAgentPushFrame[], timing: PushTiming): Promise<void>;
   env?: NodeJS.ProcessEnv;
+  commandLimits?(localEnv: NodeJS.ProcessEnv): Record<string, string>;
+  admitCommand?: AdmitCommand;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
   now?: () => number;
   onProcessesEnded?(): void;
@@ -96,6 +100,7 @@ interface Connection {
   output?: Promise<void>;
   processes: Set<string>;
   starting: Map<string, string>;
+  permits: Map<string, () => void>;
   overlays: Map<string, ManagedSkillOverlayRequest>;
   batchReassembly: Map<string, BatchMetadataReassembly>;
   discoveries: Map<string, DiscoveryRequest>;
@@ -475,6 +480,7 @@ function projectExecServerResult(value: unknown, projection: ExecutorAgentProjec
 }
 
 export class ExecServerRelay {
+  private queuedStarts = new AbortController();
   private readonly connections = new Map<string, Connection>();
   private droppedVariablesLogged = false;
   private outbox: RemoteAgentPushFrame[] = [];
@@ -584,6 +590,7 @@ export class ExecServerRelay {
       closed: false,
       processes: new Set(),
       starting: new Map(),
+      permits: new Map(),
       overlays: new Map(),
       batchReassembly: new Map(),
       reads: new Map(),
@@ -707,11 +714,15 @@ export class ExecServerRelay {
       }
     }
     const id = message.id;
-    const write = () => {
+    const send = () => {
       if (read) read.phase = 'awaiting-child-reply';
       const params = mapExecServerFileData(message.params, this.deps.workspace, message.method);
       connection.child.stdin.write(JSON.stringify({ ...message, params }) + '\n');
     };
+    const start = message.method === 'process/start' ? actions.find((action) => action.kind === 'exec') : undefined;
+    const write = start?.kind === 'exec' && this.deps.admitCommand
+      ? () => { void this.startWhenAdmitted(connId, connection, id, start, send); }
+      : send;
     if (connection.queue) {
       this.enqueue(connection, () => this.deliver(connId, connection, id, write, actions));
       return;
@@ -782,7 +793,7 @@ export class ExecServerRelay {
   }
 
   private startParams(connection: Connection, params: unknown): Record<string, unknown> {
-    const start = localStartEnvironment(params, connection.env);
+    const start = localStartEnvironment(params, connection.env, this.deps.commandLimits?.(connection.env));
     if (start.dropped > 0 && !this.droppedVariablesLogged) {
       this.droppedVariablesLogged = true;
       this.deps.log?.warn('remote agent: exec-server start variables not applied', { dropped: start.dropped });
@@ -863,6 +874,49 @@ export class ExecServerRelay {
     if (!connection.closed) write();
   }
 
+  cancelQueuedStarts(): void {
+    const previous = this.queuedStarts;
+    this.queuedStarts = new AbortController();
+    previous.abort();
+  }
+
+  private async startWhenAdmitted(
+    connId: string,
+    connection: Connection,
+    id: unknown,
+    action: Extract<ExecutorAction, { kind: 'exec' }>,
+    send: () => void,
+  ): Promise<void> {
+    const key = JSON.stringify(id);
+    const permissionVersion = this.deps.permissionVersion?.();
+    const permit = await this.deps.admitCommand!({
+      command: action.command, background: true, signal: AbortSignal.any([connection.abort.signal, this.queuedStarts.signal]),
+    });
+    const processId = connection.starting.get(key);
+    if (connection.closed) {
+      permit.release();
+      return;
+    }
+    const cancelled = permit.status !== 'admitted';
+    if (cancelled || (permissionVersion !== this.deps.permissionVersion?.() && !this.deps.authorize(action).ok)) {
+      permit.release();
+      const hadWork = this.hasWork();
+      this.reject(connId, id, {
+        ok: false, reason: cancelled ? 'This command was cancelled before it started.' : COMMAND_PERMISSION_CHANGED_MESSAGE,
+      });
+      this.settleWork(hadWork);
+      return;
+    }
+    if (processId === undefined) permit.release();
+    else connection.permits.set(processId, permit.release);
+    send();
+  }
+
+  private releasePermit(connection: Connection, processId: string): void {
+    connection.permits.get(processId)?.();
+    connection.permits.delete(processId);
+  }
+
   private trackOutbound(connection: Connection, line: string): void {
     if (!line.includes('"process/') && !(connection.starting.size && line.length < 64 * 1024)) return;
     let message: { id?: unknown; method?: unknown; params?: { processId?: unknown }; result?: unknown; error?: unknown };
@@ -879,6 +933,7 @@ export class ExecServerRelay {
       const hadWork = this.hasWork();
       connection.starting.delete(key);
       if (message.error === undefined) connection.processes.add(processId);
+      else this.releasePermit(connection, processId);
       this.settleWork(hadWork);
       return;
     }
@@ -886,6 +941,7 @@ export class ExecServerRelay {
       const processId = message.params.processId;
       const hadWork = this.hasWork();
       connection.processes.delete(processId);
+      this.releasePermit(connection, processId);
       for (const [key, starting] of connection.starting) if (starting === processId) connection.starting.delete(key);
       this.settleWork(hadWork);
     }
@@ -1029,6 +1085,7 @@ export class ExecServerRelay {
     connection.closed = true;
     for (const resolve of connection.configReads.values()) resolve(null);
     connection.configReads.clear();
+    for (const processId of [...connection.permits.keys()]) this.releasePermit(connection, processId);
     connection.abort.abort();
     this.connections.delete(connId);
     try {

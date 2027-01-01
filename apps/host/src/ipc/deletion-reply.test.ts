@@ -27,6 +27,7 @@ import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { addHostIpcReplyCheck } from '../ipc-reply-checks.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { resolveHostRegion } from '../profile-path.mjs';
+import { createAccountLeaveGuard } from '../../../desktop/src/main/device-link/accountLeaveCore.js';
 import { createHostServer } from '../server.mjs';
 import { createDeletionReplyOwner, getHostDocumentLifetime } from './document-lifetime.ts';
 
@@ -89,7 +90,7 @@ const expiresAt = '2099-01-01T00:00:00.000Z';
 const pending = { status: 'pending', requestedAt: '2026-01-01T00:00:00.000Z', deleteAfter: expiresAt };
 const serverRoot = 'https://auth.example.invalid';
 
-async function fixture(t: TestContext, enabled = true) {
+async function fixture(t: TestContext, enabled = true, shared = false) {
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'deletion-')));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
   const importSource = path.join(tmp, 'empty');
@@ -201,7 +202,13 @@ async function fixture(t: TestContext, enabled = true) {
   const route = createHostIpcRoute(deps);
   type ControllerSender = Parameters<typeof confirmations.connect>[1];
   type DocumentDeliver = Parameters<ReturnType<typeof confirmations.connect>['registerDocument']>[2];
+  const leave = createAccountLeaveGuard(() => JSON.stringify(getActiveDataOwnerPushStamp()), () => shared);
   const server = createHostServer({
+    authorizeLogout: (body: unknown, source?: AbortSignal) => leave.start('logout', body, source),
+    authAccounts: {
+      list: (body: Parameters<typeof leave.preview>[0], source?: AbortSignal) =>
+        body.leaveAction ? leave.preview(body, source) : { accounts: [], mutationAllowed: true },
+    },
     token, instanceId: 'host', events: createEventHub(), nativeWindowPublicKey: publicKey,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerReady: () => !!getActiveDataOwnerPushStamp().dataOwnerId,
@@ -283,6 +290,9 @@ async function fixture(t: TestContext, enabled = true) {
     assert.ok(typeof opened.body.result === 'string');
     ticket = opened.body.result;
     return { post, id, ticket, document, headers,
+      auth: (route: string, body: object) => fetch(base + route, {
+        method: 'POST', headers: { ...headers, 'x-cindy-ipc-document': document }, body: JSON.stringify(body),
+      }),
       retire: () => post(null, [], { operation: 'retire', ticket }),
       async disconnect() {
         const closed = once(requireValue(peers.get(id)), 'close');
@@ -304,6 +314,23 @@ async function fixture(t: TestContext, enabled = true) {
     expire() { offset += DOCUMENT_LIFETIME_MS + 1; },
     replaceLease() { lease = { ...real }; },
     switchInstance() { deps.instanceId = 'other'; } };
+}
+
+for (const route of ['/api/auth/logout', '/logout']) {
+  test('shared execution approval requires the issuing live account window on ' + route, async t => {
+    const { page, open } = await fixture(t, true, true);
+    const list = '/api/auth/accounts/list';
+    const preview = await page.auth(list, { leaveAction: 'logout' });
+    assert.equal(preview.status, 200);
+    const value: unknown = await preview.json();
+    assert.ok(isObject(value) && value.hasSharedExecution === true && typeof value.sharedExecutionReceipt === 'string');
+    const proof = { sharedExecutionConfirmed: true, sharedExecutionReceipt: value.sharedExecutionReceipt };
+    assert.deepEqual(await (await page.auth(list, {})).json(), { accounts: [], mutationAllowed: true });
+    const other = await open();
+    assert.equal((await other.auth(route, proof)).status, 409);
+    assert.equal((await page.auth(route, proof)).status, 200);
+    assert.equal((await page.auth(route, proof)).status, 409);
+  });
 }
 
 test('D1 settlement permits only the issuing HTTP reply across hold, never continued access', async t => {

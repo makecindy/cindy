@@ -24,6 +24,7 @@ import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/schedul
 import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
+import { shouldKeepSilentDispatchOpen } from '../../../desktop/src/main/scheduler-host/quietRunArchiveCore.js';
 import type { PluginAutomationAccountFactory } from '../../../desktop/src/main/device-link/pluginAutomationHostCore.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
@@ -441,9 +442,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           checkModelRoute: (...args) => verdictForModelRouteWithProviders(listProvidersForFire, ...args),
           async resolveDefaultModelRoute(agent, provider, model) {
             const views = await listProvidersForFire();
-            const draft = model?.trim() ? null : await getHostNewTaskDraftSelection(agent);
+            const explicitModel = model?.trim();
+            const draft = explicitModel ? null : await getHostNewTaskDraftSelection(agent);
             assertOwner();
-            return resolveDefaultScheduleRouteFromProviders(views, () => draft, agent, provider, model);
+            const candidates = explicitModel ? views : visibleDiscoveryProviders(views, readHostModelVisibility);
+            return resolveDefaultScheduleRouteFromProviders(candidates, () => draft, agent, provider, model);
           },
           async resolveRouteCopyCapabilities(agent, provider, model) {
             const views = await listProvidersForFire().catch(() => null);
@@ -542,6 +545,27 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();
       const guarded = guardTeammateProject(runner);
+      const quietArchiveBase = {
+        ...ports.quietArchive,
+        shouldKeepOpen: undefined,
+        assertOwner,
+        isProfileHeld: () => Boolean(ports.profileHold()),
+        hasInflightScheduledRun: (id: string, excludeRunId?: string) => hasInflightRunForSession(id, excludeRunId),
+        afterDeleteUnused: async (id: string) => {
+          await releaseCancelledScheduledWorktree(id).catch(error => {
+            ports.logger.warn?.('[scheduler-host] release unused scheduled worktree failed (non-fatal)', {
+              sessionId: id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+          await ports.quietArchive.afterDeleteUnused?.(id);
+        },
+      };
+      const targetArchive = createHostQuietRunArchive(quietArchiveBase);
+      const perRoundArchive = createHostQuietRunArchive({
+        ...quietArchiveBase,
+        shouldKeepOpen: ports.quietArchive.shouldKeepOpen ?? shouldKeepSilentDispatchOpen,
+      });
       return withQuietRunArchive({
         async fire(schedule, ctx) {
           return fireProviders.run({ signal: ctx.signal }, async () => {
@@ -564,21 +588,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           });
         },
       }, {
-        ...createHostQuietRunArchive({
-          ...ports.quietArchive,
-          assertOwner,
-          isProfileHeld: () => Boolean(ports.profileHold()),
-          hasInflightScheduledRun: (id, excludeRunId) => hasInflightRunForSession(id, excludeRunId),
-          afterDeleteUnused: async id => {
-            await releaseCancelledScheduledWorktree(id).catch(error => {
-              ports.logger.warn?.('[scheduler-host] release unused scheduled worktree failed (non-fatal)', {
-                sessionId: id,
-                error: error instanceof Error ? error.message : String(error),
-              });
-            });
-            await ports.quietArchive.afterDeleteUnused?.(id);
-          },
-        }),
+        archiveIfUntouched: (...args) => targetArchive.archiveIfUntouched(...args),
+        archivePerRoundIfUntouched: (...args) => perRoundArchive.archiveIfUntouched(...args),
+        deleteUnusedIfUntouched: (...args) => targetArchive.deleteUnusedIfUntouched(...args),
         isRunSilenced: runId => isRunSilenced(runId),
         isRunQuietFailure: runId => isRunQuietFailure(runId),
         warn: (message, meta) => ports.logger.warn?.(message, meta),

@@ -1,6 +1,6 @@
 import { HomeHeaderGlassButton } from "./HomeHeaderGlassButton";
 import { useState } from "react";
-import { Share as ShareIcon, X } from "lucide-react-native";
+import { FileText, Share as ShareIcon, X } from "lucide-react-native";
 import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
@@ -18,21 +18,28 @@ import {
 
 export function ShareSelectionBar({
   busy,
+  busyTarget,
   count,
   onCancel,
   onShare,
+  onShareMarkdown,
 }: {
   busy?: boolean;
+  busyTarget?: "image" | "markdown";
   count: number;
   onCancel(): void;
   onShare(): void;
+  onShareMarkdown?: () => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { width, fontScale } = useWindowDimensions();
   const [barWidth, setBarWidth] = useState<number | null>(null);
-  const stacked = (barWidth ?? width) / fontScale < 360;
+  const stacked = (barWidth ?? width) / fontScale < (onShareMarkdown ? 520 : 360);
+  const actionDisabled = busy === true || count === 0;
+  const imageBusy = busy === true && busyTarget !== "markdown";
+  const markdownBusy = busy === true && busyTarget === "markdown";
 
   const cancelIcon = (
     <X
@@ -64,12 +71,12 @@ export function ShareSelectionBar({
     <Pressable
       accessibilityLabel={t("session.shareImage.share")}
       accessibilityRole="button"
-      accessibilityState={{ disabled: busy === true || count === 0 }}
-      disabled={busy === true || count === 0}
+      accessibilityState={{ disabled: actionDisabled }}
+      disabled={actionDisabled}
       onPress={onShare}
       style={({ pressed }) => [
         styles.shareButton,
-        (busy || count === 0) && styles.disabled,
+        actionDisabled && styles.disabled,
         pressed && styles.pressed,
       ]}
       testID="session.shareImage.share"
@@ -80,12 +87,38 @@ export function ShareSelectionBar({
         strokeWidth={iconStroke.regular}
       />
       <Text ellipsizeMode="tail" numberOfLines={1} style={styles.shareLabel}>
-        {busy
+        {imageBusy
           ? t("session.shareImage.generating")
           : t("session.shareImage.share")}
       </Text>
     </Pressable>
   );
+  const shareMarkdownButton = onShareMarkdown ? (
+    <Pressable
+      accessibilityLabel={t("session.shareImage.shareMarkdown")}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: actionDisabled }}
+      disabled={actionDisabled}
+      onPress={onShareMarkdown}
+      style={({ pressed }) => [
+        styles.shareMarkdownButton,
+        actionDisabled && styles.disabled,
+        pressed && styles.pressed,
+      ]}
+      testID="session.shareImage.shareMarkdown"
+    >
+      <FileText
+        color={colors.textPrimary}
+        size={iconSize.sm}
+        strokeWidth={iconStroke.regular}
+      />
+      <Text ellipsizeMode="tail" numberOfLines={1} style={styles.shareMarkdownLabel}>
+        {markdownBusy
+          ? t("session.shareImage.generating")
+          : t("session.shareImage.shareMarkdown")}
+      </Text>
+    </Pressable>
+  ) : null;
 
   return (
     <View
@@ -98,13 +131,28 @@ export function ShareSelectionBar({
         {countLabel}
       </View>
       <View style={[styles.action, stacked && styles.stackedAction]}>
+        {onShareMarkdown ? (
+          <ShareImageNativeButton
+            label={
+              markdownBusy
+                ? t("session.shareImage.generating")
+                : t("session.shareImage.shareMarkdown")
+            }
+            disabled={actionDisabled}
+            onPress={onShareMarkdown}
+            testID="session.shareImage.shareMarkdown"
+            variant="secondary"
+          >
+            {shareMarkdownButton}
+          </ShareImageNativeButton>
+        ) : null}
         <ShareImageNativeButton
           label={
-            busy
+            imageBusy
               ? t("session.shareImage.generating")
               : t("session.shareImage.share")
           }
-          disabled={busy === true || count === 0}
+          disabled={actionDisabled}
           onPress={onShare}
         >
           {shareButton}
@@ -137,8 +185,15 @@ const makeStyles = (colors: ThemeColors) =>
     },
     stacked: { flexDirection: "column", alignItems: "stretch" },
     fullWidth: { flex: 0 },
-    action: { flexShrink: 0 },
-    stackedAction: { alignSelf: "flex-end" },
+    action: {
+      alignItems: "center",
+      flexDirection: "row",
+      flexShrink: 0,
+      flexWrap: "wrap",
+      gap: spacing.sm,
+      justifyContent: "flex-end",
+    },
+    stackedAction: { alignSelf: "stretch" },
     titleText: {
       color: colors.textPrimary,
       fontSize: typeScale.body,
@@ -158,12 +213,33 @@ const makeStyles = (colors: ThemeColors) =>
       flexDirection: "row",
       justifyContent: "center",
       gap: spacing.sm,
+      maxWidth: "100%",
       minHeight: 44,
       minWidth: 112,
       paddingHorizontal: spacing.lg,
     },
     shareLabel: {
       color: colors.ctaText,
+      fontSize: typeScale.body,
+      fontWeight: fontWeight.medium,
+      lineHeight: lineHeight.body,
+    },
+    shareMarkdownButton: {
+      alignItems: "center",
+      backgroundColor: colors.surfaceElevated,
+      borderColor: colors.border,
+      borderRadius: radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      flexDirection: "row",
+      justifyContent: "center",
+      gap: spacing.sm,
+      maxWidth: "100%",
+      minHeight: 44,
+      minWidth: 112,
+      paddingHorizontal: spacing.lg,
+    },
+    shareMarkdownLabel: {
+      color: colors.textPrimary,
       fontSize: typeScale.body,
       fontWeight: fontWeight.medium,
       lineHeight: lineHeight.body,
