@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -226,6 +226,109 @@ afterAll(() => {
 });
 
 describe('guest adoption snapshot', () => {
+  it.runIf(process.platform !== 'win32')('keeps an extensionless executable and its arguments on the adopted workspace', async () => {
+    const userData = path.join(dir, 'extensionless-schedule');
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
+    const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
+    const script = path.join(guest, 'job fixture');
+    const unrelated = path.join(userData, 'unrelated directory');
+    const suffix = ` "literal arg" ${shellQuotePath(unrelated)}`;
+    const fixture = (label: string) => `#!${process.execPath}\nconsole.log(JSON.stringify({ protocol: 'cindy-script/1', type: 'complete', resultText: ${JSON.stringify(label)} + ':' + process.argv.slice(2).join(':') }))\n`;
+    mkdirSync(guest, { recursive: true });
+    writeFileSync(script, fixture('guest'), { mode: 0o700 });
+    const target = freshDb();
+    const db = createBetterSqliteDatabase(target);
+    try {
+      const storage = new DrizzleScheduleStorage(() => drizzle(db), vi.fn());
+      const scheduler = new Scheduler({ storage, runner: { fire: vi.fn() } });
+      const command = shellQuotePath(script) + suffix;
+      const saved = await scheduler.create({
+        name: 'Fixture', prompt: '', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true,
+        agentKind: 'codex', workspaceKind: 'project', workingDir: guest, executionMode: 'script',
+        useWorktree: false, manual: true, scriptConfig: { command, capabilities: [], timeoutMs: 3000 },
+        notify: { desktop: false, feishu: false },
+      });
+      expect(saved.scriptConfig?.command).toBe(command);
+      const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+        projects: false, memory: false, partners: true,
+      });
+      await pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
+      const adoptedScript = path.join(owner, 'job fixture');
+      writeFileSync(adoptedScript, fixture('account'));
+      const schedule = scheduleToCamel(drizzle(db).select().from(schedules).get()!);
+      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      expect(await runner.fire(schedule, {
+        runId: 'fixture-direct', firedAt: 1, signal: new AbortController().signal,
+      })).toMatchObject({ resultText: `account:literal arg:${unrelated}` });
+      expect(schedule.scriptConfig?.command).toBe(shellQuotePath(adoptedScript) + suffix);
+      expect(readFileSync(script, 'utf8')).toBe(fixture('guest'));
+    } finally {
+      db.close();
+    }
+  });
+
+  it('checks mixed-case project configs only when the actual loader reaches them', async () => {
+    const userData = path.join(dir, 'case-spelled-project');
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
+    const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
+    const canonical = path.join(guest, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    const alias = path.join(guest, '.CINDY', 'Automations', 'Schedules.json');
+    mkdirSync(path.dirname(alias), { recursive: true });
+    const script = path.join(guest, 'check.cjs');
+    writeFileSync(script, 'fixture');
+    const raw = JSON.stringify({ version: 1, schedules: [{
+      id: 'fixture', name: 'Fixture', prompt: 'Fixture', cronExpr: '0 9 * * *',
+      preRunHook: { command: `node ${shellQuotePath(script)}` },
+    }] });
+    writeFileSync(alias, raw);
+    const caseInsensitive = existsSync(canonical);
+    if (!caseInsensitive) {
+      mkdirSync(path.dirname(canonical), { recursive: true });
+      writeFileSync(canonical, '{"version":1,"schedules":[]}');
+    }
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: false, memory: false, partners: true,
+    });
+    const db = createBetterSqliteDatabase(freshDb());
+    const loader = new ProjectAutomationLoader({
+      scheduler: {} as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+      storage: { list: async () => [] }, getDb: () => drizzle(db), logger: {},
+    });
+    try {
+      const loaded = await loader.loadProjectSchedules(owner);
+      expect(loaded?.length).toBe(caseInsensitive ? 1 : 0);
+      const check = () => assertCopiedProjectScheduleBindings(workspaces, ownerScopedPath(userData, 'local-v1', 'bots'));
+      if (caseInsensitive) expect(check).toThrow(/cannot publish/i);
+      else expect(check).not.toThrow();
+      expect(readFileSync(alias, 'utf8')).toBe(raw);
+      if (caseInsensitive) {
+        const other = path.join(owner, 'other-file');
+        writeFileSync(other, raw);
+        const { dev, ino } = lstatSync(other, { bigint: true });
+        const distinct = workspaces.map((workspace) => ({
+          ...workspace,
+          projectAutomationFiles: [{
+            source: alias, target: path.join(owner, '.CINDY', 'Automations', 'Schedules.json'),
+            staged: other, identity: `${dev}:${ino}`,
+          }],
+        }));
+        expect(() => assertCopiedProjectScheduleBindings(distinct, ownerScopedPath(userData, 'local-v1', 'bots')))
+          .not.toThrow();
+      }
+      const existing = ownerScopedPath(userData, 'owner-b', 'bots', 'bot-1', 'workspace', ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      mkdirSync(path.dirname(existing), { recursive: true });
+      writeFileSync(existing, '{"version":1,"schedules":[]}');
+      const retained = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-b', {
+        projects: false, memory: false, partners: true,
+      });
+      expect(() => assertCopiedProjectScheduleBindings(retained, ownerScopedPath(userData, 'local-v1', 'bots')))
+        .not.toThrow();
+      expect(readFileSync(existing, 'utf8')).toBe('{"version":1,"schedules":[]}');
+    } finally {
+      db.close();
+    }
+  });
+
   it('runs a retained script-mode schedule against the independently copied script', async () => {
     const userData = path.join(dir, 'script-schedule-accounts');
     const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');

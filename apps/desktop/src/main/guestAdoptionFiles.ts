@@ -174,7 +174,9 @@ async function removeIfStill(file: string, created: fs.BigIntStats): Promise<voi
   if (current && current.dev === created.dev && current.ino === created.ino) await removeIfPresent(file);
 }
 
-async function copyExclusively(stage: string, target: string, journal: CopyJournal): Promise<boolean> {
+async function copyExclusively(
+  stage: string, target: string, journal: CopyJournal, onCopy?: (identity: string) => void,
+): Promise<boolean> {
   journal.checkWritable();
   await journal.record({ copy: target, stage, mode: 'creating' });
   journal.checkWritable();
@@ -188,11 +190,13 @@ async function copyExclusively(stage: string, target: string, journal: CopyJourn
   let unrecorded: fs.BigIntStats | null = null;
   try {
     unrecorded = await handle.stat({ bigint: true });
+    const identity = directoryIdentity(unrecorded);
     await journal.record({ copy: target, stage, mode: 'copy' });
     unrecorded = null;
     journal.checkWritable();
     await handle.writeFile(await fs.promises.readFile(stage));
     await handle.datasync();
+    onCopy?.(identity);
     return true;
   } finally {
     await handle.close();
@@ -206,7 +210,10 @@ async function copyExclusively(stage: string, target: string, journal: CopyJourn
   }
 }
 
-async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal, transform?: (raw: string) => string): Promise<string | null> {
+async function copyFileIfAbsent(
+  source: string, target: string, journal: CopyJournal, transform?: (raw: string) => string,
+  onCopy?: (identity: string) => void,
+): Promise<string | null> {
   journal.checkWritable();
   if (!(await pathExists(source)) || (await pathExists(target))) return null;
   const stage = journal.nextStage();
@@ -224,12 +231,13 @@ async function copyFileIfAbsent(source: string, target: string, journal: CopyJou
   journal.checkWritable();
   try {
     await fs.promises.link(stage, target);
+    onCopy?.(directoryIdentity(await fs.promises.lstat(stage, { bigint: true })));
     return stage;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code ?? '';
     if (code === 'EEXIST') return null;
     if (!HARD_LINK_UNSUPPORTED.includes(code)) throw error;
-    return await copyExclusively(stage, target, journal) ? stage : null;
+    return await copyExclusively(stage, target, journal, onCopy) ? stage : null;
   }
 }
 
@@ -276,14 +284,14 @@ type WorkspaceCopy = {
   excluded: string[];
   linkedCheckouts: string[];
   uncopiedFiles: string[];
-  projectAutomationFiles: Array<{ source: string; target: string; staged: string }>;
+  projectAutomationFiles: Array<{ source: string; target: string; staged: string; identity: string }>;
 };
 
 function isProjectAutomationFile(file: string): boolean {
   const [directory, folder, name] = PROJECT_AUTOMATION_REL_SEGMENTS;
   const parent = path.dirname(file);
-  return path.basename(file) === name && path.basename(parent) === folder &&
-    [directory, '.xdmaker'].includes(path.basename(path.dirname(parent)));
+  return path.basename(file).toLowerCase() === name && path.basename(parent).toLowerCase() === folder &&
+    [directory, '.xdmaker'].includes(path.basename(path.dirname(parent)).toLowerCase());
 }
 
 async function readGitText(file: string): Promise<string | null> {
@@ -491,10 +499,14 @@ async function copyDirectoryIfPresent(
           return raw;
         });
       } else {
-        const staged = await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
+        const configCandidate = workspace && !inGitMetadata && isProjectAutomationFile(from);
+        let identity: string | undefined;
+        const staged = await copyFileIfAbsent(from, to, journal,
+          entry.name === metadata?.name ? metadata.rewrite : undefined,
+          configCandidate ? (value) => { identity = value; } : undefined);
         if (!staged) workspace?.uncopiedFiles.push(from);
-        else if (workspace && !inGitMetadata && isProjectAutomationFile(from)) {
-          workspace.projectAutomationFiles.push({ source: from, target: to, staged });
+        else if (workspace && identity !== undefined) {
+          workspace.projectAutomationFiles.push({ source: from, target: to, staged, identity });
         }
       }
     } else {

@@ -591,7 +591,7 @@ function workspaceScheduleCommandRebinder(
   const guestProfile = guestPartnerRoot ? path.dirname(guestPartnerRoot) : undefined;
   const inGuestProfile = guestAdoptionPathMatcher(guestProfile ? [guestProfile, realLocalPath(guestProfile) ?? guestProfile] : []);
   const leftInPlace = guestAdoptionPathMatcher(workspaces.flatMap(({ uncopiedFiles }) => uncopiedFiles ?? []));
-  return (command: string, cwd: string | null) =>
+  return (command: string, cwd: string | null, allowDirectExecutable = false) =>
     rebindPreRunHookScript(command, (script, canRewrite) => {
       const absolute = path.isAbsolute(script);
       if (!absolute && (!cwd || !path.isAbsolute(cwd))) return script;
@@ -619,7 +619,18 @@ function workspaceScheduleCommandRebinder(
         throw unavailableScheduleBinding();
       }
       return !absolute && path.resolve(map(cwd!), script) === target ? script : target;
-    });
+    }, allowDirectExecutable);
+}
+
+function projectAutomationLookup(root: string, segments: readonly string[]) {
+  let current = root;
+  for (const segment of segments.slice(0, -1)) {
+    current = path.join(current, segment);
+    const stat = lstatSync(current, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return undefined;
+    if (!stat.isDirectory()) return null;
+  }
+  return lstatSync(path.join(current, segments[segments.length - 1]!), { bigint: true, throwIfNoEntry: false });
 }
 
 export function assertCopiedProjectScheduleBindings(
@@ -630,10 +641,16 @@ export function assertCopiedProjectScheduleBindings(
   if (!configs.length) return;
   const rebind = workspaceScheduleCommandRebinder(workspaces, guestPartnerRoot);
   const projectDir = (file: string) => path.resolve(file, '../../..');
-  for (const { source, target, staged } of configs) {
+  for (const { source, target, staged, identity } of configs) {
     const cwd = projectDir(source);
-    if (path.basename(path.dirname(path.dirname(source))) === '.xdmaker' &&
-        lstatSync(path.join(projectDir(target), ...PROJECT_AUTOMATION_REL_SEGMENTS), { throwIfNoEntry: false })) continue;
+    const targetRoot = projectDir(target);
+    const canonical = projectAutomationLookup(targetRoot, PROJECT_AUTOMATION_REL_SEGMENTS);
+    const legacy = path.basename(path.dirname(path.dirname(source))).toLowerCase() === '.xdmaker';
+    if (legacy && canonical !== undefined) continue;
+    const selected = legacy
+      ? projectAutomationLookup(targetRoot, ['.xdmaker', ...PROJECT_AUTOMATION_REL_SEGMENTS.slice(1)])
+      : canonical;
+    if (!selected?.isFile() || `${selected.dev}:${selected.ino}` !== identity) continue;
     const raw = readFileSync(staged, 'utf8');
     let config: unknown;
     try {
@@ -690,7 +707,7 @@ function rewriteWorkspaceScheduleBindings(
         continue;
       }
       if (typeof config?.command !== 'string') continue;
-      const command = rebind(config.command, row.scriptCwd);
+      const command = rebind(config.command, row.scriptCwd, true);
       if (command !== config.command) {
         if (row.source === 'project') throw unavailableScheduleBinding();
         updateScript?.run(JSON.stringify({ ...config, command }), row.rowid);

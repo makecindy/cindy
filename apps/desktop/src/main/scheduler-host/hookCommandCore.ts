@@ -312,6 +312,7 @@ export function shellQuotePath(p: string): string {
 export function rebindPreRunHookScript(
   command: string,
   rebind: (scriptPath: string, canRewrite: boolean) => string,
+  allowDirectExecutable = false,
 ): string {
   const managed = parseCindyNodeScriptPath(command);
   if (managed) {
@@ -329,8 +330,9 @@ export function rebindPreRunHookScript(
     if (!shape || (index && !/\s$/.test(prefix))) continue;
     const scriptPath = shellTokenPath(token[1], token[2], token[3]);
     const extension = path.extname(scriptPath).toLowerCase();
-    if (!extension || (!shape.prefix && !scriptPath.includes('/') && !scriptPath.includes('\\'))) continue;
-    const supported = shape.extensions.has(extension) ||
+    const directExecutable = allowDirectExecutable && index === 0 && !extension && !shape.prefix && path.isAbsolute(scriptPath);
+    if (!directExecutable && (!extension || (!shape.prefix && !scriptPath.includes('/') && !scriptPath.includes('\\')))) continue;
+    const supported = directExecutable || shape.extensions.has(extension) ||
       (process.platform !== 'win32' && !shape.prefix && extension === '.mjs');
     const binding = rebind(scriptPath, supported && tokenizeSimpleHookCommand(command)?.[index] === scriptPath);
     if (binding === scriptPath) return command;
