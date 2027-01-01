@@ -1653,7 +1653,7 @@ function emit(level: LogLevel, scope: string, args: unknown[]): void {
   }
 
   if (level === 'warn' && !isAgentScope(scope) && mainSlot.dir) {
-    const folded = foldRepeatedWarnLine(scope, msg, !hasStructuredContext(args));
+    const folded = foldRepeatedWarnLine(scope, msg, !scope.startsWith('r:') && !hasStructuredContext(args));
     if (folded === null) return;
     msg = folded;
   }

@@ -126,6 +126,21 @@ it('带结构化上下文的重复告警每次都留痕,只有纯文本告警按
   expect(text.split('repeated plain warning').length - 1).toBe(1);
 });
 
+it('渲染进程转发来的重复告警每次留痕,不按纯文本折叠', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,折叠窗口需从全新模块状态开始
+  vi.resetModules();
+  const { initLogger, flushMainLogSync, writeFromRenderer } = await import('../logger.js');
+  const dir = path.join(root, 'renderer-warn');
+  initLogger({ isDev: false, level: 'trace', logDir: dir });
+  const line = 'open failed {"code":"PRECONDITION_FAILED","remoteCode":null,"hasSharedRecovery":false}';
+  writeFromRenderer('warn', 'side-chat', line);
+  writeFromRenderer('warn', 'side-chat', line);
+  flushMainLogSync();
+  const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+  const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+  expect(text.split('open failed').length - 1).toBe(2);
+});
+
 it('部分写入后失败时不把已落盘的字节退回当日预算', async () => {
   // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
   vi.resetModules();
