@@ -72,6 +72,15 @@ describe('ImageLightbox while the full image loads', () => {
     expect(fullImage().parentElement?.style.height).toBe('200px');
   });
 
+  it('never shows the thumbnail larger than the thumbnail itself when the original size is unknown', () => {
+    vi.stubGlobal('innerWidth', 3000);
+    vi.stubGlobal('innerHeight', 2000);
+    render(<ImageLightbox src={REMOTE} onClose={vi.fn()} />);
+    load(thumbnail()!, 1024, 640);
+    expect(fullImage().parentElement?.style.width).toBe('1024px');
+    expect(fullImage().parentElement?.style.height).toBe('640px');
+  });
+
   it('keeps the thumbnail behind the retry message when the full image fails', () => {
     render(<ImageLightbox src={REMOTE} onClose={vi.fn()} />);
     load(thumbnail()!, 1024, 640);

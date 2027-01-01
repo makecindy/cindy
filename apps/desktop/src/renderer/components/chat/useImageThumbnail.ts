@@ -1,5 +1,4 @@
 import { useLayoutEffect, useState, type RefObject } from 'react';
-import { COMPOSER_IMAGE_PREVIEW_LONG_EDGE } from '../../../shared/composerImagePreview';
 import { containImageSize, type ImageDimensions } from './imageDisplaySize';
 
 export function fitThumbnail(
@@ -8,16 +7,7 @@ export function fitThumbnail(
   maxWidth: number,
   maxHeight: number,
 ): ImageDimensions | null {
-  if (original) return containImageSize(original, maxWidth, maxHeight);
-  const downscaled = Math.max(thumbnail.width, thumbnail.height) >= COMPOSER_IMAGE_PREVIEW_LONG_EDGE;
-  const grow = downscaled
-    ? Math.max(1, maxWidth / thumbnail.width, maxHeight / thumbnail.height)
-    : 1;
-  return containImageSize(
-    { width: thumbnail.width * grow, height: thumbnail.height * grow },
-    maxWidth,
-    maxHeight,
-  );
+  return containImageSize(original ?? thumbnail, maxWidth, maxHeight);
 }
 
 export function useImageThumbnail(
