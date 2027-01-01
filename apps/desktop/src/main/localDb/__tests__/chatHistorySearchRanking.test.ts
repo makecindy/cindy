@@ -420,6 +420,27 @@ describe('history FTS ranking through production search', () => {
     expect(result.poolCapped).toBe(true);
   });
 
+  it('bounds escaped word candidates and keeps session, role, clear and rewind filters', async () => {
+    const args: SearchArgs = {
+      ...defaults, query: 'quartz', sessionIds: ['a', 'cleared'], roles: ['user'],
+      excludeCleared: true, filterVisibleConversationHits: true, ftsPoolLimit: 2,
+    };
+    add('outside', 'b', 'user', 2000, '\nquartz');
+    add('wrong-role', 'a', 'assistant', 2000, '\nquartz');
+    add('past', 'cleared', 'user', 3000, '\nquartz');
+    add('undone', 'a', 'user', 2000, '\nquartz', 3000);
+    add('valid', 'a', 'user', 2000, 'stone\nquartz');
+    for (let i = 0; i < 7; i++) add('prefix-' + i, 'a', 'user', 2000, 'nquartz');
+    const lastPage = await searchChatHistoryHybrid(args);
+    expect(lastPage.hits.map(hit => hit.messageId)).toEqual(['valid']);
+    expect(lastPage.poolCapped).toBe(false);
+
+    add('more-noise', 'a', 'user', 2000, 'nquartz');
+    const capped = await searchChatHistoryHybrid(args);
+    expect(capped.hits).toEqual([]);
+    expect(capped.poolCapped).toBe(true);
+  });
+
   it('recovers underscore identifiers immediately after JSON-escaped newline or tab without admitting scattered noise', async () => {
     for (let i = 0; i < 80; i++) {
       add(`noise-scatter-${i}`, 'a', 'assistant', 5000 + i, 'iOS app build and manifest.json');

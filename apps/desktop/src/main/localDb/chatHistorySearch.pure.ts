@@ -322,6 +322,11 @@ export function buildMessagesFtsMatch(
   return buildMessagesFtsMatchForTokens(extractMessagesFtsTokens(query), join);
 }
 
+export function buildJsonWhitespaceFtsMatch(query: string): string | null {
+  if (query.length > FTS_TOKEN_CHAR_CAP || !/^[a-zA-Z]+$/.test(query)) return null;
+  return joinQuotedTokens(['n', 't', 'r'].map(prefix => quoteFtsToken(prefix + query)), 'OR');
+}
+
 export function buildRawSubTokenOrMessagesFtsMatchForTokens(
   tokens: readonly string[],
 ): string | null {
