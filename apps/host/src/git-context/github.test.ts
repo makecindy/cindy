@@ -1800,7 +1800,9 @@ test('default gh account switch fences an older GitHub read before recovery', as
 test('status reset isolates queued transport work from stale requests', async () => {
   const gates = Array.from({ length: 6 }, () => Promise.withResolvers<void>());
   const allStarted = Promise.withResolvers<void>();
+  const queuedTokenRead = Promise.withResolvers<void>();
   let fetches = 0;
+  let tokenReads = 0;
   const reader = createHostPullRequestReader({
     deviceId: () => 'fixture-host',
     listGhLogins: async () => null,
@@ -1808,8 +1810,11 @@ test('status reset isolates queued transport work from stale requests', async ()
     capture: () => ({
       key: 'fixture-scope', held: false, holdGeneration: 0,
       check() {}, checkGithub() {}, checkWrite() {},
-      readToken: async () => ({ ok: true, token: 'fixture-token', source: 'gh-cli' }),
-      fetchGithub: async (input) => {
+      readToken: async () => {
+        if (++tokenReads === 7) queuedTokenRead.resolve();
+        return { ok: true, token: 'fixture-token', source: 'gh-cli' };
+      },
+      fetchGithub: async () => {
         const index = fetches++;
         if (index === 5) allStarted.resolve();
         if (index < 6) await gates[index]!.promise;
@@ -1821,10 +1826,11 @@ test('status reset isolates queued transport work from stale requests', async ()
   const ctx = () => ({ owner: ownerA, signal: new AbortController().signal });
   const active = Array.from({ length: 6 }, (_, index) => reader.resolve(ctx(), 'fixture/demo', index + 1));
   await allStarted.promise;
-  const queued = reader.resolve(ctx(), 'fixture/demo', 7);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  const queued = Promise.resolve(reader.resolve(ctx(), 'fixture/demo', 7));
+  await queuedTokenRead.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
   reader.invalidateStatuses();
-  const fresh = reader.resolve(ctx(), 'fixture/demo', 7);
+  const fresh = Promise.resolve(reader.resolve(ctx(), 'fixture/demo', 7));
   gates[0]!.resolve();
   const result = await fresh;
   assert.equal(result.ok, true);
