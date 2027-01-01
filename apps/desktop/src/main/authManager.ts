@@ -6911,7 +6911,7 @@ export async function dispatchLoginAction(action: unknown, source?: AbortSignal)
   loginActionPromiseEpoch = loginFlowEpoch;
   try {
     const result = await run;
-    if (loginFlowEpoch !== dispatchLoginFlowEpoch || !acceptsLoginDocument(source) || source?.aborted)
+    if ((parsedAction.type !== 'reset' && loginFlowEpoch !== dispatchLoginFlowEpoch) || !acceptsLoginDocument(source) || source?.aborted)
       return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     return result;
   } finally {
