@@ -2381,8 +2381,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   ]);
   const selectedDraft = useMemo(() => {
     const withPlugin = applyPluginEnginePick(draft, pluginEnginePick);
-    if (!effectiveModelGroupId) return withPlugin;
-    return {
+    if (effectiveModelGroupId) return {
       ...withPlugin,
       modelGroup: {
         id: effectiveModelGroupId,
@@ -2390,7 +2389,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ...(modelGroupDraftEffort ? { effort: modelGroupDraftEffort } : {}),
       },
     };
-  }, [draft, pluginEnginePick, effectiveModelGroupId, effectiveModelGroupName, modelGroupDraftEffort]);
+    if (!recoveredPluginRouteId) return withPlugin;
+    return {
+      ...withPlugin,
+      modelGroup: {
+        id: recoveredPluginRouteId,
+        ...(activeDraftSourceRoute?.name ? { name: activeDraftSourceRoute.name } : {}),
+      },
+    };
+  }, [draft, pluginEnginePick, effectiveModelGroupId, effectiveModelGroupName, modelGroupDraftEffort, recoveredPluginRouteId, activeDraftSourceRoute?.name]);
   const voiceStartPendingSeqRef = useRef(0);
   const voiceStartedOnPressInRef = useRef(false);
   const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS);
@@ -5305,7 +5312,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const sendAttachments = [...attachmentsRef.current];
       const uploadPreview = getUploadPreview();
       const legacyPlan = effectiveDraft.permissionMode === 'plan';
-      const validation = validateNewSessionDraft(effectiveDraft, {
+      const validationDraft = !effectiveModelGroupId && recoveredPluginRouteId
+        ? { ...effectiveDraft, modelGroup: { id: recoveredPluginRouteId, ...(activeDraftSourceRoute?.name ? { name: activeDraftSourceRoute.name } : {}) } }
+        : effectiveDraft;
+      const validation = validateNewSessionDraft(validationDraft, {
         attachmentCount: sendAttachments.length + uploadPreview.length,
         failedAttachmentName: uploadPreview.find(upload => upload.failed && !upload.retryableFailure)?.name,
       });
@@ -6251,7 +6261,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setModelSheetOpen(true);
       return;
     }
-    if (!effectiveModelGroupId && !(pluginEnginePick?.model ?? remoteAgentPick?.model ?? draft.model).trim()) {
+    if (!effectiveModelGroupId && !recoveredPluginRouteId && !(pluginEnginePick?.model ?? remoteAgentPick?.model ?? draft.model).trim()) {
       setGoalError(t('session.new.enterModel'));
       return;
     }

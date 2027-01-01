@@ -25,7 +25,7 @@ import { hasUncreatedHostSession, type DurableOutboxRecord } from '@/session/dur
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { mobileSourceRouteForModel } from '@/session/sourceRouteProviders';
-import { applyPluginEnginePick, applyRemoteAgentPick, buildRemoteCreateSessionOptions, resolveSubmitGuardCatalog } from '@/session/newSession';
+import { applyPluginEnginePick, applyRemoteAgentPick, buildRemoteCreateSessionOptions, resolveSubmitGuardCatalog, validateNewSessionDraft } from '@/session/newSession';
 import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeReconciliation';
 import type { NewSessionCreationParams } from '@/session/newSessionCreation';
 import { newSessionDraft } from './fixtures/newSession';
@@ -62,7 +62,7 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
     }).outputText);
   }
   if (ts.isVariableDeclaration(node) && (node.name.getText(sourceFile) === 'handleHoldToTalkAction'
-    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession', 'activeDraftSourceRoute', 'recoveredPluginEngineRoute'].includes(node.name.getText(sourceFile)))
+    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession', 'activeDraftSourceRoute', 'recoveredPluginEngineRoute', 'selectedDraft'].includes(node.name.getText(sourceFile)))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     const callbackName = node.name.getText(sourceFile);
@@ -1711,6 +1711,38 @@ it('carries a retained recovered plugin route into submission', async () => {
   expect(creation.modelRoute).toMatchObject({ routeId: pluginRoute.id, isSourceRoute: true, requiresRouted: true });
   expect(creation.draft.effort).toBe('high');
   expect(creation.draft.permissionMode).toBe('ask');
+});
+
+it('accepts create validation for a recovered plugin route without a built-in model', async () => {
+  const pluginRoute = {
+    id: 'src:plugin:M', name: 'Plugin', parent: { id: 'plugin', name: 'Plugin' },
+    candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:demo', model: 'M', agentDeviceId: 'peer-1' }],
+  };
+  const draft = newSessionDraft({ agentKind: 'codex', providerId: 'openai', model: '', workspaceKind: 'dialogue' });
+  const routeBindings = {
+    draft,
+    pluginEnginePick: null,
+    effectiveModelGroupId: null,
+    effectiveModelGroupName: null,
+    modelGroupDraftEffort: null,
+    recoveredPluginRouteId: pluginRoute.id,
+    activeDraftSourceRoute: pluginRoute,
+    applyPluginEnginePick,
+  };
+  const selectedDraft = pageCallback('selectedDraft', routeBindings)();
+  expect(validateNewSessionDraft({ ...selectedDraft, firstMessage: 'run' }, {})).toBeNull();
+  const h = routedMessage({
+    draft,
+    pluginEnginePick: null,
+    pluginEngineChoice: { controlledDeviceId: 'd1', permissionMode: 'ask', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
+    hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [pluginRoute] },
+    validateNewSessionDraft,
+  });
+  await h.createMessageSession();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith(null);
+  expect(h.persistNewSessionCreationDraft).toHaveBeenCalledOnce();
+  const creation = h.persistNewSessionCreationDraft.mock.calls[0]![0].record.creation!;
+  expect(creation.modelRoute).toMatchObject({ routeId: pluginRoute.id, isSourceRoute: true, requiresRouted: true });
 });
 
 it('resolves a recovered plugin route locally when the host does not enforce requiresRouted', async () => {
