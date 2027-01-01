@@ -79,6 +79,7 @@ export function createDeviceShareOwner(profile: string, node: Pick<AgentNetNode,
           && s.guestSubject === request.scope.guestSubject);
       }
       active = { host, key, check: live, verify };
+      void host.resumeRevokedCleanup().catch(() => undefined);
     }
     return active.host;
   }
@@ -98,7 +99,7 @@ export function createDeviceShareOwner(profile: string, node: Pick<AgentNetNode,
       if (!active) return null;
       const grant = node.scopedPeerTarget(peer)?.delegation;
       const member = node.currentMember();
-      if (!grant?.scope || !member || grant.kind !== 'device-share' || grant.executors !== undefined
+      if (!grant?.scope || grant.expiresAt <= Date.now() || !member || grant.kind !== 'device-share' || grant.executors !== undefined
         || grant.networkId !== member.certificate.networkId || grant.hostDeviceId !== member.identity.deviceId
         || grant.resourceId !== remote.shareId || grant.guestDeviceId !== remote.deviceId || grant.scope.memberId !== remote.memberId
         || !verifyDelegation(member.rootPublicKey, grant) || !active.host.policy(remote.shareId)) return null;
@@ -108,6 +109,7 @@ export function createDeviceShareOwner(profile: string, node: Pick<AgentNetNode,
   }
   return {
     close,
+    hasSharedExecution: () => active?.host.hasSharedExecution() ?? false,
     host() { return active?.host ?? denied(); },
     capture(peer: string) {
       const enabled = captureDeviceShareAccess(readSettings);
@@ -192,6 +194,7 @@ export function createDeviceShareOwner(profile: string, node: Pick<AgentNetNode,
         host.update(command.shareId, null);
         await confirmDeviceShareRevocation(() => revoke(command.shareId), ensure,
           async () => !(await list()).some(row => row.shareId === command.shareId));
+        void host.cleanupRevoked(command.shareId).catch(() => undefined);
         return { ok: true };
       }
       const rows = await list();

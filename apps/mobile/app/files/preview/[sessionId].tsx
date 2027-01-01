@@ -34,6 +34,7 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
+import { protectPeerMedia } from '@/device-link/peerFileRegistry';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { formatRemoteError } from '@/device-link/remoteStatus';
@@ -261,6 +262,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const [imageZoomed, setImageZoomed] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [markdownLightbox, setMarkdownLightbox] = useState<MarkdownLightboxSession | null>(null);
+  const [imageDraggedAway, setImageDraggedAway] = useState(false);
 
   const activeCloseRef = useRef<(() => void) | null>(null);
   const closePreview = useCallback(() => {
@@ -269,10 +271,16 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
     setLightboxUrl(null);
     goBackGuarded(router);
   }, [router, screenFocused]);
+  const closeAfterDrag = useCallback(() => {
+    setImageDraggedAway(true);
+    closePreview();
+  }, [closePreview]);
 
   useLayoutEffect(() => {
     activeCloseRef.current = screenFocused ? closePreview : null;
-    if (!screenFocused) {
+    if (screenFocused) {
+      setImageDraggedAway(false);
+    } else {
       setLightboxUrl(null);
       setMarkdownLightbox(null);
     }
@@ -954,7 +962,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
         pagingEnabled
         renderItem={({ item, index }) => (
           <View style={{ width: pageWidth }}>
-            <FilePreviewPage
+            {imageDraggedAway ? <View style={styles.draggedAwayPage} testID="filePreview.draggedAway" /> : <FilePreviewPage
               deviceId={deviceId}
               absolutePathOf={absolutePathOf}
               retainPlayer={index === pageIndex}
@@ -1005,7 +1013,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
               onOpenLightbox={setLightboxUrl}
               imageOverlay={screenFocused && index === pageIndex && lightboxImages.length > 0 ? (
                 <ImageLightbox
-                  embedded={{ onZoomChange: setImageZoomed, width: pageWidth }}
+                  embedded={{ onDragAway: closeAfterDrag, onZoomChange: setImageZoomed, width: pageWidth }}
                   images={lightboxImages}
                   initialUrl={lightboxImages[0].url}
                   onShareImage={() => downloadAndShare(current)}
@@ -1017,7 +1025,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
               recoveryEpoch={recoveryEpoch}
               targetLine={item.relPath === (singleAbsPath ?? initialRelPath) ? targetLine : null}
               workdir={workdir}
-            />
+            />}
           </View>
         )}
         scrollEnabled={!imageZoomed && !/\.(glb|gltf|mmd|mermaid|drawio|dio)$/i.test(current.relPath) &&
@@ -1480,7 +1488,7 @@ function PdfPreviewPage({
     })
       .then(async (url) => {
         if (abort.signal.aborted) return;
-        if (!model) return { uri: url, release() {} };
+        if (!model) return { uri: url, release: protectPeerMedia(url) };
         const uri = await downloadRemoteMediaShareTemp(
           url,
           shareMimeForFileName(item.name),
@@ -2196,6 +2204,7 @@ const makeStyles = (colors: ThemeColors) => {
     },
     truncText: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     textPage: { flex: 1 },
+    draggedAwayPage: { backgroundColor: colors.surface, flex: 1 },
     codeList: { flex: 1 },
     codeContent: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
     codeLine: { flexDirection: 'row', gap: spacing.sm + 2 },

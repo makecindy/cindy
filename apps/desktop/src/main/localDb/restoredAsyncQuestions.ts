@@ -17,6 +17,18 @@ function readCard(content: string): { requestId?: unknown; delivery?: unknown; s
   }
 }
 
+function isOwnerFollowUpMeta(raw: string | null | undefined): boolean {
+  if (!raw) return true;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const meta = parsed as { sharedTaskAuthor?: unknown; channelGuestInput?: unknown };
+    return !meta.sharedTaskAuthor && !meta.channelGuestInput;
+  } catch {
+    return false;
+  }
+}
+
 const hasDisplayableQuestion = (questions: unknown) => Array.isArray(questions) && questions.some((item) =>
   item && typeof item === 'object' && typeof (item as { question?: unknown }).question === 'string'
   && (item as { question: string }).question.trim().length > 0);
@@ -32,12 +44,13 @@ export async function verifyRestoredAsyncQuestions<T extends RestoredQuestionRef
     createdAt: messages.createdAt, rewindAt: messages.rewindAt })
     .from(messages)
     .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, cards.map((card) => card.clientId))));
-  const followUps = await db.select({ clientId: messages.clientId, createdAt: messages.createdAt })
+  const followUps = await db.select({ clientId: messages.clientId, createdAt: messages.createdAt, agentMeta: messages.agentMeta })
     .from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), isNull(messages.rewindAt),
       like(messages.clientId, `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}%`)));
   const answered = new Set(followUps.flatMap((row) => {
-    const requestId = row.createdAt > clearedAt ? parseAskUserFollowUpClientId(row.clientId) : null;
+    const requestId = row.createdAt > clearedAt && isOwnerFollowUpMeta(row.agentMeta)
+      ? parseAskUserFollowUpClientId(row.clientId) : null;
     return requestId ? [requestId] : [];
   }));
   const byClientId = new Map(rows.map((row) => [row.clientId, row]));

@@ -238,6 +238,45 @@ describe('PtyManager.create', () => {
     expect(dataPayloads[0].target).toBe(ownerNew);
   });
 
+  it('resizes after switching owners and sends synchronous redraws only to the new owner', () => {
+    const mgr = makeManager();
+    const a = makeFakeWebContents() as unknown as WebContents;
+    const b = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner: a });
+    const pty = lastSpawn!;
+    vi.mocked(pty.resize).mockImplementation((cols, rows) => {
+      pty.__resizes.push({ cols, rows });
+      pty.__triggerData('redraw');
+    });
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 120, rows: 40, owner: b });
+    expect(dataPayloads.map((entry) => entry.target)).toEqual([b]);
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 120, rows: 40, owner: b });
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner: a });
+    expect(pty.__resizes).toEqual([{ cols: 120, rows: 40 }, { cols: 80, rows: 24 }]);
+    expect(dataPayloads.map((entry) => entry.target)).toEqual([b, a]);
+    expect(allSpawns).toHaveLength(1);
+  });
+
+  it('reattaches even if resizing fails, and does not resize without both dimensions or after exit', () => {
+    const mgr = makeManager();
+    const a = makeFakeWebContents() as unknown as WebContents;
+    const b = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner: a });
+    const pty = lastSpawn!;
+    const resize = vi.mocked(pty.resize);
+    mgr.create({ id: 't1', cwd: '/tmp', owner: b });
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 120, owner: b });
+    expect(resize).not.toHaveBeenCalled();
+    resize.mockImplementationOnce(() => { throw new Error('resize failed'); });
+    expect(() => mgr.create({ id: 't1', cwd: '/tmp', cols: 120, rows: 40, owner: b })).not.toThrow();
+    expect(resize).toHaveBeenCalledTimes(1);
+    pty.__triggerData('output');
+    expect(dataPayloads.at(-1)?.target).toBe(b);
+    pty.__triggerExit({ exitCode: 0 });
+    expect(() => mgr.create({ id: 't1', cwd: '/tmp', cols: 100, rows: 30, owner: a })).toThrow(/already exists/);
+    expect(resize).toHaveBeenCalledTimes(1);
+  });
+
   it('同 id 已 exit 时再 create 抛错(需走显式 restart)', () => {
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;

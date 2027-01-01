@@ -1564,7 +1564,12 @@ function SelectMenuItem({
   onSelect: () => void;
 }) {
   return (
-    <DropdownMenuItem onSelect={onSelect} className={MENU_ITEM_CLASS}>
+    <DropdownMenuItem
+      role="menuitemradio"
+      aria-checked={selected}
+      onSelect={onSelect}
+      className={MENU_ITEM_CLASS}
+    >
       <span className="truncate">{label}</span>
       {selected && <Check size={15} className="ml-auto shrink-0 text-[var(--text-primary)]" />}
     </DropdownMenuItem>

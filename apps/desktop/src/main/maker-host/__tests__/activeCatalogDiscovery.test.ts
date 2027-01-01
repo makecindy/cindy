@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyCustomModelEdit } from '../../../shared/customModelEdit.js';
 import { mapCodexModelsToCatalog } from '../codexModelMapping.js';
+import { fastModelId } from '../model-fast-mode.js';
 
 import {
   BUNDLED_CATALOG,
@@ -1170,6 +1171,32 @@ describe('active-catalog discovered augment', () => {
       defaultEffort: 'high',
     });
   });
+
+  it.each(['xai', 'grok-second'].flatMap(id => (['claude-code', 'codex', 'pi'] as const).map(agent => [id, agent] as const)))(
+    'leaves Fast undeclared for %s/%s until that account list is known', (providerId, agent) => {
+      const account = buildUserProvider({
+        id: 'grok-second', name: 'Second Grok', auth: { method: 'oauth', native: 'xai' }, runtimes: {},
+      });
+      setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, account] });
+      const other = providerId === 'xai' ? account.id : 'xai';
+      const id = agent === 'pi' ? 'grok-4.7' : 'xai/grok-4.7';
+      const fast = () => getActiveCatalog().providers.find(p => p.id === providerId)!
+        .models[agent]!.find(m => m.id === id)!.supportsFastMode;
+      const members = (...ids: string[]) => ids.map(model => ({ id: model, contextWindow: 500_000 }));
+      setXaiDiscoveredModels(members('xai/grok-4.7', 'xai/grok-4.7-build-fast'), other);
+      for (const unknown of [null, []]) {
+        setXaiDiscoveredModels(unknown, providerId);
+        expect(fast()).toBeUndefined();
+        expect(fastModelId(providerId, agent, id)).toBeUndefined();
+      }
+      setXaiDiscoveredModels(members('xai/grok-4.7'), providerId);
+      expect(fast()).toBe(false);
+      setXaiDiscoveredModels(members('xai/grok-4.7', 'xai/grok-4.7-build-fast'), providerId);
+      expect(fast()).toBe(true);
+      expect(fastModelId(providerId, agent, id)).toBeTruthy();
+      setXaiDiscoveredModels(null, account.id);
+      setXaiDiscoveredModels(null);
+    });
 
   it('empty xAI discovery is treated as no snapshot and cannot erase server-declared models', () => {
     setActiveCatalog(BUNDLED_CATALOG);

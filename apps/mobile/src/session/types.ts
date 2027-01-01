@@ -1,3 +1,4 @@
+import type { AppNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import type { MobileSessionAgentSwitchIntent } from '@cindy/maker-shared/device-link-contract';
@@ -127,7 +128,8 @@ export interface RemoteSession {
     | 'session.sideChat.waitForReply'
     | 'session.sideChat.unavailable'
     | 'message.queue.codexResumeNotReady'
-    | 'session.sideChat.createFailed';
+    | 'session.sideChat.createFailed'
+    | AppNotRunningI18nKey;
 }
 
 export interface RemoteSessionModelGroupBinding {

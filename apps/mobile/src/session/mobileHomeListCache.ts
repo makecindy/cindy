@@ -1,4 +1,4 @@
-import { timedStallWork } from '@/debug/stallWork';
+import { timedLocalStallWork, timedStallWork } from '@/debug/stallWork';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { utf8ByteLength } from './utf8ByteLength';
 export { utf8ByteLength } from './utf8ByteLength';
@@ -486,17 +486,13 @@ export function cacheConfirmedHomeSessionStatus(
   }).catch(() => undefined);
 }
 
-async function writeHomeListSnapshot(
+const prepareHomeListSnapshot = timedLocalStallWork('home_snapshot', function (
   userId: string,
   snapshot: HomeListSnapshot,
   scopeKey: string,
+  ownerKey: string,
   deletionsAtWriteStart: ReadonlyMap<string, symbol>,
-): Promise<void> {
-  if (!userId.trim()) return;
-  if (scopeKey !== userId) await claimLegacyHomeListScopeDirect(userId, scopeKey).catch(() => false);
-  const storageKey = storageKeyForUser(userId, scopeKey);
-  const ownerKey = JSON.stringify([userId, scopeKey]);
-  const epoch = writeEpoch;
+): string | undefined {
   const deletions = getHomeDeviceDeletions(scopeKey);
   const scheduleIndex = Object.fromEntries(snapshot.scheduleIndex ?? []);
   const inboxSignals = Object.fromEntries(snapshot.inboxSignals ?? []);
@@ -518,12 +514,27 @@ async function writeHomeListSnapshot(
     normalizeSnapshotDevices(grouped),
     MAX_CACHED_HOME_LIST_BYTES - utf8ByteLength(serialize([])) - UPDATED_AT_BYTES,
   );
-  if (devices.length === 0 && scopeKey === userId) {
+  if (devices.length === 0 && scopeKey === userId) return undefined;
+  return serialize(devices);
+});
+
+async function writeHomeListSnapshot(
+  userId: string,
+  snapshot: HomeListSnapshot,
+  scopeKey: string,
+  deletionsAtWriteStart: ReadonlyMap<string, symbol>,
+): Promise<void> {
+  if (!userId.trim()) return;
+  if (scopeKey !== userId) await claimLegacyHomeListScopeDirect(userId, scopeKey).catch(() => false);
+  const storageKey = storageKeyForUser(userId, scopeKey);
+  const ownerKey = JSON.stringify([userId, scopeKey]);
+  const epoch = writeEpoch;
+  const contentSerialized = prepareHomeListSnapshot(userId, snapshot, scopeKey, ownerKey, deletionsAtWriteStart);
+  if (contentSerialized === undefined) {
     lastPersistedContentByUser.delete(ownerKey);
     await AsyncStorage.removeItem(storageKey).catch(() => undefined);
     return;
   }
-  const contentSerialized = serialize(devices);
   if (epoch !== writeEpoch) return;
   if (lastPersistedContentByUser.get(ownerKey) === contentSerialized) return;
   const serialized = `${contentSerialized.slice(0, -1)},"updatedAt":${Date.now()}}`;

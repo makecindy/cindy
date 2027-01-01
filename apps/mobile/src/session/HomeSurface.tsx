@@ -162,6 +162,8 @@ import { RemoteAccessGuide } from '@/components/RemoteAccessGuide';
 import { RecapTicket } from '@/recap/RecapTicket';
 import { DrawerUsage } from '@/widgets/UsageDashboard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
+import { HomeDrawerEdgeContext } from './homeDrawerEdge';
+import { useHomeDrawerPull } from './useHomeDrawerPull';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
 import { promptTestFlightUpdate } from '@/update/useTestFlightUpdatePrompt';
 import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
@@ -241,6 +243,7 @@ import {
   useDeviceLinkPresenceBatchEffect,
 } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { refreshSharedTaskList } from '@/device-link/sharedTaskMembershipSignal';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
   hasActiveControlledReader,
@@ -288,7 +291,7 @@ import { ConnectionRecoveryProgress, ConnectionRejoinButton } from '@/components
 import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { useMobileDeviceRejoin } from '@/device-link/deviceRejoin';
 import { ConnectionNoticeOverlay, useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
-import { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
+import { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeAppNotRunningDeviceId, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { revokedDevicesStore, useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -410,10 +413,14 @@ import {
   createHomeHydrateRerunTracker,
   diffHomeDeviceSyncScope,
   HomeDeviceSyncLimiter,
+  isHomeDeviceSyncFailed,
   readHomeSessionList,
   resolveHomeDeviceSyncIds,
   runHomeDeviceSyncBatch,
+  type HomeDeviceConnectionState,
 } from '@/session/homeDeviceSync';
+import { useHomeDeviceConnectionUpdates } from '@/session/useHomeDeviceConnectionUpdates';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
 import { releaseYieldingHome, useYieldToOpeningBody } from '@/session/homeYield';
 import { createHomeListFreshness, planHomeListFocusReturn } from '@/session/homeListFreshness';
 import { serializeNewSessionDeviceOptions } from '@/session/newSession';
@@ -597,7 +604,6 @@ function estimateHomeProjectChildHeight(
 
 type RemoteListStatusFilter = Extract<RemoteSessionStatusFilter, 'active' | 'archived' | 'all'>;
 type HomeSyncRequest = { visible?: boolean; merged?: boolean; afterStale?: boolean };
-type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed';
 const EMPTY_INBOX_COLLAPSED: ReadonlySet<string> = new Set();
 
 type ProjectHeaderLayout = { height: number; key: string; y: number };
@@ -1230,9 +1236,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setDeviceOptionsTarget(null);
   }, [accountGeneration]);
 
-  const updateDeviceConnectionState = useCallback((deviceId: string, state: HomeDeviceConnectionState) => {
-    setDeviceConnectionStates((current) => updateHomeDeviceConnectionState(current, deviceId, state));
-  }, []);
+  const updateDeviceConnectionState = useHomeDeviceConnectionUpdates(setDeviceConnectionStates, homeSyncTargetDeviceIdsRef);
 
   const isCurrentHomeSyncTarget = useCallback((deviceId: string, generation?: number) => {
     const selected = selectedDeviceIdRef.current;
@@ -1697,7 +1701,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const offline = isDeviceOfflineError(err);
       homeListFreshnessRef.current.invalidate(device.deviceId);
       if (offline) markDeviceOffline(device.deviceId);
-      updateDeviceConnectionState(device.deviceId, 'failed');
+      updateDeviceConnectionState(device.deviceId, isPeerAppNotRunningError(err) ? 'appNotRunning' : 'failed');
       return {
         failure: { deviceId: device.deviceId, deviceName: device.name, error: formatRemoteError(err) },
         offline,
@@ -2071,6 +2075,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const scope = displayOrderScopeRef.current;
     validatedHomeCollectionsRef.current = { key: '', at: new Map() };
     setHomeCollectionsRefreshNonce((nonce) => nonce + 1);
+    refreshSharedTaskList();
     const completion = loadHome({ visible: true }).then(async () => {
       while (syncInFlightRef.current) await syncInFlightRef.current;
       if (homeAccountGenerationRef.current !== owner || displayOrderScopeRef.current !== scope) return;
@@ -3454,7 +3459,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => applyHomeContentFilters(sharedGroup.home, contentFilters, filterTick || Date.now()),
     [contentFilters, filterTick, sharedGroup.home],
   );
-  const teammatesSectionVisible = indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived';
+  const teammatesSectionVisible = displayedStatus !== 'archived'
+    && (indexedSearch.activeFilterCount === 0 || !shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status));
   const hideTeammatesEmptyState =
     teammatesSectionVisible &&
     !searchQuery.trim() &&
@@ -3620,7 +3626,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const homeRecoveringDeviceIds = new Set(homeSyncDeviceIds.filter((id) => unresponsiveDevices.has(id)
     || recoveringDeviceIds.has(id) || rawDeviceConnectionStates[id] === 'syncing'));
   const homeDeviceUnresponsive = homeSyncDeviceIds.some((id) => unresponsiveDevices.has(id));
-  const { error: connectionError, deviceRecovery: homeDeviceRecovery } = resolveHomeConnectionFeedback(error, homeRecoveringDeviceIds, describeRemoteError);
+  const { error: homeError, deviceRecovery: homeErrorRecovery } = resolveHomeConnectionFeedback(error, homeRecoveringDeviceIds, describeRemoteError);
+  const appNotRunningDeviceId = resolveHomeAppNotRunningDeviceId(homeSyncDeviceIds, rawDeviceConnectionStates, unresponsiveDevices);
+  const homeDeviceRecovery = homeErrorRecovery && appNotRunningDeviceId === null;
+  const appNotRunningName = appNotRunningDeviceId && !selectedDeviceId ? homeDeviceNameMap.get(appNotRunningDeviceId) : null;
+  const appNotRunningCopy = appNotRunningDeviceId
+    ? `${t('deviceLink.remoteError.appNotRunning')}${appNotRunningName ? ` · ${appNotRunningName}` : ''}` : null;
+  const connectionError = homeError ?? appNotRunningCopy;
   const initialHomeSettled = deviceIdentityCacheReady && lastSyncedAt !== null;
   const restoreListPosition = useCallback(() => {
     if (scrollRestored.current || !homeListCacheHydrated || !listViewportHeight.current) return;
@@ -3714,8 +3726,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const connectionTitle = healthCopy?.title ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncing')
     : connectionError ? t('devices.list.syncFailed') : homeConnectionTitle(status, t));
   const connectionCopy = healthCopy?.hint ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncingHint') : connectionError);
+  const connectionAppNotRunning = appNotRunningCopy !== null && connectionCopy === appNotRunningCopy;
   const emptyStateTitle = initialHomeError ? t('devices.list.syncFailed') : home.emptyTitle;
-  const emptyStateCopy = initialHomeError ? (connectionError ?? t('devices.list.requestFailed')) : home.emptyCopy;
+  const emptyStateCopy = initialHomeError
+    ? (connectionAppNotRunning ? undefined : connectionError ?? t('devices.list.requestFailed')) : home.emptyCopy;
   const homeListItemCount = sharedRows.length + sections.reduce((count, section) => count + section.data.length, 0);
   const hasDeviceSections = sections.some(section => section.key.startsWith('device:'));
   const showRemoteGuide = homeListItemCount === 0 && !hasDeviceSections
@@ -3745,7 +3759,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       && deviceModels.some((device) => device.canOpen
         && !recoveringDeviceIds.has(device.deviceId)
         && !unresponsiveDevices.has(device.deviceId)
-        && rawDeviceConnectionStates[device.deviceId] !== 'failed'
+        && !isHomeDeviceSyncFailed(rawDeviceConnectionStates[device.deviceId])
         && device.deviceId === taskSuggestionsDeviceId),
   });
   const newSessionDeviceOptions = useMemo(
@@ -5177,7 +5191,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           ) : showRemoteGuide && home.emptyNoDevice ? (
             <RemoteAccessGuide
               context={home.emptyNoDevice}
-              copy={emptyStateCopy}
+              copy={emptyStateCopy ?? home.emptyCopy}
               onRecheck={() => void loadHome({ visible: true })}
               onRetryAccess={retryRevokedGuideDevices}
               rechecking={refreshing}
@@ -5209,6 +5223,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             <MainWindowEmptyState
               centered
               copy={emptyStateCopy}
+              copyNumberOfLines={emptyStateCopy === appNotRunningCopy ? 2 : undefined}
               style={{
                 marginTop: spacing.xxl,
                 minHeight: windowLayout.emptyMinHeight,
@@ -5237,10 +5252,26 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     </HomeListViewportContext.Provider>
     </HomeRowDisplayContext.Provider>
   );
+  const drawerPull = useHomeDrawerPull({
+    enabled: !sidebarNavigation && active && screenFocused && homeAppActive && !yielding
+      && !searchVisible && !chromeMenuOpen && !deviceMenuOpen && !accountSwitcherOpen
+      && !projectDrag && !pinnedDrag && !projectOptionsTarget && !deviceOptionsTarget && !pinnedOptionsOpen
+      && !actionSheetSession && !renameSessionTarget && !snoozeSessionTarget && !revokedTipDeviceId,
+    systemGestureLeft: homeGeometry.systemGestureLeft,
+    listLeft: edgePadding.paddingLeft,
+    onBegin: () => swipeRegistry.closeOpenRow(),
+    onOpen: openChromeMenu,
+  });
   const homeListNode = (
     <WallpaperContext.Provider value={listWallpaper}>
       <OrcaLeadRunningSessions.Provider value={orcaLeadRunningIds}>
-        <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+        <HomeDrawerEdgeContext.Provider value={drawerPull.rowInset}>
+          <GestureDetector gesture={drawerPull.gesture}>
+            <View collapsable={false} style={{ flex: 1 }}>
+              <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+            </View>
+          </GestureDetector>
+        </HomeDrawerEdgeContext.Provider>
       </OrcaLeadRunningSessions.Provider>
     </WallpaperContext.Provider>
   );
@@ -5405,8 +5436,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           testID="connection.banner"
         >
           <StatusDot tone={connectionTone} pulsing={!networkUnavailable && !activeConnectionIssue && status === 'connecting'} />
-          <Text ellipsizeMode="tail" numberOfLines={1} style={styles.connectionText} testID="connection.title">
-            {connectionCopy ? `${connectionTitle} · ${connectionCopy}` : connectionTitle}
+          <Text ellipsizeMode="tail" numberOfLines={connectionAppNotRunning ? 2 : 1} style={styles.connectionText} testID="connection.title">
+            {connectionAppNotRunning ? connectionCopy : connectionCopy ? `${connectionTitle} · ${connectionCopy}` : connectionTitle}
           </Text>
           {homeRejoin.visible ? (
             <ConnectionRejoinButton busy={homeRejoin.busy} onPress={homeRejoin.run} />
@@ -5488,7 +5519,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         topOffset={chromeHeight}
         visible={deviceMenuOpen}
       />}</MountOnFirstOpen>
-      <MountOnFirstOpen open={chromeMenuOpen}>{() => <HomeChromeDrawer
+      <MountOnFirstOpen open={chromeMenuOpen || drawerPull.pulling}>{() => <HomeChromeDrawer
+        pulling={drawerPull.pulling}
+        pullProgress={drawerPull.progress}
         accountAvatar={user && <View accessible accessibilityRole="image"
           accessibilityLabel={t('deviceLink.avatarConnection.label')} accessibilityValue={{ text: avatarValue }}>
           <HomeConnectionAvatar size="regular" imageUrl={avatarImage} name={avatarName}
@@ -7009,7 +7042,7 @@ function HomeSessionRowInner({
   const preview = group
     ? null
     : buildRemoteSessionCardPreview(
-        loadedMessagePreview === undefined || loadedMessagePreview === item.messagePreview
+        loadedMessagePreview === undefined || loadedMessagePreview === item.messagePreview || 'searchFocusClientId' in item
           ? item
           : { ...item, messagePreview: loadedMessagePreview },
         { running, pinnedCard: pinnedView === 'card', runningStep },
@@ -7583,20 +7616,6 @@ function homeConnectionTitle(status: 'online' | 'connecting' | 'stopped', t: TFu
   if (status === 'connecting') return t('devices.list.connection.connecting');
   if (status === 'stopped') return t('devices.list.connection.disconnected');
   return '';
-}
-
-function updateHomeDeviceConnectionState(
-  current: Record<string, HomeDeviceConnectionState>,
-  deviceId: string,
-  state: HomeDeviceConnectionState,
-): Record<string, HomeDeviceConnectionState> {
-  if (state === 'idle') {
-    if (!(deviceId in current)) return current;
-    const { [deviceId]: _removed, ...next } = current;
-    return next;
-  }
-  if (current[deviceId] === state) return current;
-  return { ...current, [deviceId]: state };
 }
 
 function pruneHomeDeviceConnectionStates(

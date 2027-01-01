@@ -246,7 +246,7 @@ export function useRemoteResourceSession(
         const denied = ['NOT_FOUND', 'FORBIDDEN', 'PERMISSION_DENIED', 'ACCESS_REVOKED', 'DEVICE_REVOKED'];
         if (denied.includes(String(code)) || denied.some(value => message.includes(`[${value}]`))) {
           setDisplay(null);
-          if (user?.id) void forgetRemoteResource(user.id, resourceId);
+          if (user?.id) void forgetRemoteResource(user.id, resourceId, deviceId);
           if (notFound && opensAsTask()) openAsTask(); else openResourceResolver();
         }
       }

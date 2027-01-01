@@ -223,9 +223,33 @@ export function registerAgentProcess(
 
 export function trackTaskExecutionProcess(child: ChildProcess, kind: MonitoredAgentKind, sessionId: string): void {
   if (!child.pid || child.exitCode != null || child.signalCode != null) return;
-  const unregister = registerAgentProcess(child.pid, kind, 'task-executor', sessionId);
-  child.once('exit', unregister);
-  child.once('close', unregister);
+  const pid = child.pid;
+  const unregister = registerAgentProcess(pid, kind, 'task-executor', sessionId);
+  const finish = (): void => {
+    unregister();
+    if (isProcessGroupAlive(pid)) detachedCommandGroups.set(pid, kind);
+  };
+  child.once('exit', finish);
+  child.once('close', finish);
+}
+
+const detachedCommandGroups = new Map<number, MonitoredAgentKind>();
+
+function isProcessGroupAlive(groupId: number): boolean {
+  if (process.platform === 'win32') return false;
+  try {
+    process.kill(-groupId, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export function listDetachedCommandGroups(): Array<{ groupId: number; kind: MonitoredAgentKind }> {
+  for (const groupId of detachedCommandGroups.keys()) {
+    if (!isProcessGroupAlive(groupId)) detachedCommandGroups.delete(groupId);
+  }
+  return [...detachedCommandGroups].map(([groupId, kind]) => ({ groupId, kind }));
 }
 
 export function registerCodexProcessRole(
@@ -237,6 +261,8 @@ export function registerCodexProcessRole(
   const effectiveRole = role === 'task-host' && sessionId === null ? 'shared' : role;
   return registerAgentProcess(pid, 'codex', effectiveRole, role === 'task-host' ? sessionId : null, child);
 }
+
+export const hasRegisteredAgentProcesses = (): boolean => registrations.size > 0;
 
 export function resolveAgentProcessRegistration(pid: number, purpose?: 'sample'): AgentProcessRegistration | null {
   const registration = registrations.get(pid);
@@ -258,22 +284,41 @@ export interface RegisteredLocalAgentProcess {
   executablePath?: string;
 }
 
+function isExitedCodexChild(registration: Registration): boolean {
+  return Boolean(
+    registration.codexChild &&
+    (registration.codexChild.exitCode !== null || registration.codexChild.signalCode !== null),
+  );
+}
+
 export function listRegisteredLocalAgentProcesses(): RegisteredLocalAgentProcess[] {
   const rows: RegisteredLocalAgentProcess[] = [];
   for (const [pid, registration] of registrations) {
     if (registration.role === 'task-executor') continue;
     if (registration.kind !== 'claude' && registration.kind !== 'codex') continue;
-    if (
-      registration.codexChild &&
-      (registration.codexChild.exitCode !== null || registration.codexChild.signalCode !== null)
-    ) {
-      continue;
-    }
+    if (isExitedCodexChild(registration)) continue;
     rows.push({
       pid,
       kind: registration.kind,
       ...(registration.osIdentity?.executable ? { executablePath: registration.osIdentity.executable } : {}),
     });
+  }
+  return rows;
+}
+
+export function listTaskExecutorProcesses(): Array<{ pid: number; kind: MonitoredAgentKind }> {
+  const rows: Array<{ pid: number; kind: MonitoredAgentKind }> = [];
+  for (const [pid, registration] of registrations) {
+    if (registration.role === 'task-executor') rows.push({ pid, kind: registration.kind });
+  }
+  return rows;
+}
+
+export function listRegisteredAgentProcessRoots(): Array<{ pid: number; kind: MonitoredAgentKind }> {
+  const rows: Array<{ pid: number; kind: MonitoredAgentKind }> = [];
+  for (const [pid, registration] of registrations) {
+    if (isExitedCodexChild(registration)) continue;
+    rows.push({ pid, kind: registration.kind });
   }
   return rows;
 }
@@ -305,5 +350,6 @@ export function resolveCodexProcessRole(pid: number): AgentProcessRole | null {
 }
 
 export function _resetCodexProcessRegistryForTests(): void {
+  detachedCommandGroups.clear();
   registrations.clear();
 }

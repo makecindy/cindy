@@ -1,4 +1,5 @@
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { registerUnsentWork } from '@/lib/unsentWork';
 
 export interface BotGroupEditConflict {
   latestRevision?: number;
@@ -28,6 +29,8 @@ function useEditState() {
   const nextNonceRef = useRef(0);
   const draftTextRef = useRef('');
   const onSavedRef = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => registerUnsentWork('message-edit', () => sessionRef.current !== null
+    && draftTextRef.current.trim() !== sessionRef.current.baselineText.trim()), []);
   return useMemo(() => ({
     session, setSession, sessionRef, nextTokenRef, nextNonceRef, draftTextRef, onSavedRef,
   }), [session]);

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import type { PendingAskUser } from '@/lib/makerChatStore';
 import { _clearSmartResolveCache } from '@/lib/localPathResolver';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPrompt';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from '../components/chat/AskUserQuestionBubble';
 import { BotGroupPendingInteraction } from '../features/bots/BotGroupPendingInteraction';
@@ -496,14 +497,53 @@ describe('AskUserQuestionPrompt action labels', () => {
 
     view.rerender(createElement(AskUserQuestionBubble, { sessionId: 's', message, onFollowUp, autoOpenFollowUp: true }));
     expect(view.getByTestId('ask-user-followup-editor-0')).toBeTruthy();
+    expect(await collectUnsentWork()).toEqual([]);
     fireEvent.click(view.getByRole('button', { name: 'b.txt' }));
+    expect(await collectUnsentWork()).toEqual(['question']);
     fireEvent.click(view.getByTestId('ask-user-followup-submit'));
     await waitFor(() => expect(onFollowUp).toHaveBeenCalledWith(message.askUserQuestions, { file: 'b.txt' }));
+    await waitFor(async () => expect(await collectUnsentWork()).toEqual([]));
 
     view.rerender(createElement(AskUserQuestionBubble, {
       sessionId: 's', message: { ...message, clientId: 'msg-ro' }, readOnly: true, autoOpenFollowUp: true, key: 'ro',
     }));
     expect(view.queryByTestId('ask-user-followup-editor-0')).toBeNull();
+  });
+
+  it('keeps hook order stable when AskUserQuestionBubble transitions from empty to populated and back', async () => {
+    const onFollowUp = vi.fn(async () => true);
+    const emptyMessage = {
+      clientId: 'msg-transition',
+      id: 'msg-transition',
+      role: 'ask_user' as const,
+      content: '',
+      askUserRequestId: 'ask-transition',
+      askUserStatus: 'expired' as const,
+      askUserQuestions: [],
+    };
+    const populatedMessage = {
+      ...emptyMessage,
+      askUserQuestions: [{ id: 'q1', question: 'Pick one?', options: [{ label: 'Alpha' }] }],
+    };
+
+    const view = render(createElement(AskUserQuestionBubble, {
+      sessionId: 's', message: emptyMessage, onFollowUp, autoOpenFollowUp: true,
+    }));
+    expect(view.queryByTestId('ask-user-history-bubble')).toBeNull();
+    expect(await collectUnsentWork()).toEqual([]);
+
+    view.rerender(createElement(AskUserQuestionBubble, {
+      sessionId: 's', message: populatedMessage, onFollowUp, autoOpenFollowUp: true,
+    }));
+    expect(view.getByTestId('ask-user-history-bubble')).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Alpha' }));
+    expect(await collectUnsentWork()).toEqual(['question']);
+
+    view.rerender(createElement(AskUserQuestionBubble, {
+      sessionId: 's', message: emptyMessage, onFollowUp, autoOpenFollowUp: true,
+    }));
+    expect(view.queryByTestId('ask-user-history-bubble')).toBeNull();
+    expect(await collectUnsentWork()).toEqual([]);
   });
 
   it('supports unstarted async close, close-all overview, follow-up indicators, and history badges', () => {

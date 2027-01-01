@@ -231,6 +231,26 @@ describe('daily ledger multi-currency rows', () => {
     }
   });
 
+  it('reads an inclusive range of spend days without losing either currency on the boundary', async () => {
+    const harness = createHarness();
+    try {
+      harness.sqlite.exec(`
+        INSERT INTO daily_spend (day, cost_amount, cost_currency, updated_at) VALUES
+          ('2025-12-31', 5, 'CNY', 0),
+          ('2026-01-01', 3, 'USD', 0),
+          ('2026-01-01', 7, 'CNY', 0),
+          ('2026-01-02', 9, 'USD', 0)
+      `);
+      const all = await getAllSpendDays();
+      expect(all.map(row => row.day)).toEqual(['2025-12-31', '2026-01-01', '2026-01-02']);
+      expect(all[1].monies).toHaveLength(2);
+      expect(await getAllSpendDays('2026-01-01')).toEqual(all.slice(1));
+      expect(await getAllSpendDays('2026-01-03')).toEqual([]);
+    } finally {
+      harness.close();
+    }
+  });
+
   it('returns per-day rows unfolded so the caller collapses after the currency is known', async () => {
     const harness = createHarness();
     try {

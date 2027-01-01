@@ -16,6 +16,7 @@ import type {
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
+import { buildMobileScheduleInput, createMobileScheduleDraft } from '../../../maker-shared/src/scheduleForm.js';
 import { omitScheduleRemoteSource, ScheduleQueueInterruptedError, ScheduleRemoteSourceError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
@@ -13990,4 +13991,102 @@ describe('deferred retry keeps edited fire times', () => {
     }
   });
 
+});
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const every10 = { ...baseInput, cronExpr: '*/10 * * * *', intervalMs: 10 * MIN };
+const fullForm = (s: Schedule, change: Partial<ReturnType<typeof createMobileScheduleDraft>> = {}) => {
+  const input = buildMobileScheduleInput({ ...createMobileScheduleDraft({ ...s, source: s.source === 'bot' ? undefined : s.source }), ...change });
+  return { ...input, intervalMs: input.intervalMs ?? undefined } as Parameters<Scheduler['update']>[1];
+};
+
+describe('full-form scheduling updates', () => {
+  let h: Harness;
+  afterEach(() => h.scheduler.stop());
+
+  it('treats absent manual and null interval as unchanged', async () => {
+    h = makeHarness();
+    const sch = await h.scheduler.create(baseInput);
+    h.clock.advance(40_000);
+    const updated = await h.scheduler.update(sch.id, { cronExpr: sch.cronExpr, timezone: sch.timezone,
+      manual: undefined, intervalMs: null as unknown as number });
+    expect(updated.nextFireAt).toBe(sch.nextFireAt);
+    expect(updated.intervalMs).toBeUndefined();
+  });
+
+  it('clears a previously present interval when null is submitted', async () => {
+    h = makeHarness();
+    const sch = await h.scheduler.create(every10);
+    h.clock.advance(MIN);
+    const updated = await h.scheduler.update(sch.id, { intervalMs: null as unknown as number });
+    expect(updated.intervalMs).toBeUndefined();
+    expect(updated.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 10));
+  });
+
+  it('Full-form rename arms an idle active task that has no next run', async () => {
+    h = makeHarness();
+    await h.scheduler.start();
+    const sch = await h.scheduler.create(every10);
+    await h.storage.update(sch.id, { nextFireAt: undefined });
+    h.clock.advance(MIN);
+    await h.scheduler.update(sch.id, fullForm((await h.storage.get(sch.id))!, { name: 'renamed' }));
+    expect((await h.storage.get(sch.id))?.nextFireAt).toBe(h.clock.now() + 10 * MIN);
+  });
+
+  it.each([
+    ['replaced', { command: 'new-gate' }],
+    ['removed', null],
+  ])('Full-form save with the check %s drops the old check delay', async (_name, preRunHook) => {
+    h = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * HOUR }) });
+    await h.scheduler.start();
+    const sch = await h.scheduler.create({ ...every10, preRunHook: { command: 'old-gate' } });
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+    const waiting = (await h.storage.get(sch.id))!;
+    expect(waiting.nextFireAt).toBe(h.clock.now() + 4 * HOUR);
+    h.clock.advance(MIN);
+    await h.scheduler.update(sch.id, { ...fullForm(waiting), preRunHook } as Parameters<Scheduler['update']>[1]);
+    expect((await h.storage.get(sch.id))?.nextFireAt).toBeLessThanOrEqual(h.clock.now() + 10 * MIN);
+  });
+
+  it('Full-form rename keeps the check delay', async () => {
+    h = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * HOUR }) });
+    await h.scheduler.start();
+    const sch = await h.scheduler.create({ ...every10, preRunHook: { command: 'old-gate' } });
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+    const waiting = (await h.storage.get(sch.id))!;
+    h.clock.advance(MIN);
+    await h.scheduler.update(sch.id, fullForm(waiting, { name: 'renamed' }));
+    expect((await h.storage.get(sch.id))?.nextFireAt).toBe(waiting.nextFireAt);
+  });
+
+  it.each([['without an edit', false], ['after a full-form rename', true]])(
+    'A due task waiting for a slot still runs once %s', async (_name, edit) => {
+      const gate = Promise.withResolvers<void>();
+      h = makeHarness({ maxConcurrentRuns: 1, runnerImpl: async (s) => {
+        if (s.name === 'blocker') await gate.promise;
+        return { sessionId: 's' };
+      } });
+      await h.scheduler.start();
+      const blocker = await h.scheduler.create({ ...every10, name: 'blocker', intervalMs: 5 * MIN });
+      const sch = await h.scheduler.create(every10);
+      h.clock.setTo(blocker.nextFireAt!);
+      const blocking = h.scheduler.tick();
+      await vi.waitFor(() => expect(h.fireCalls).toHaveLength(1));
+      h.clock.setTo(sch.nextFireAt! + MIN);
+      await h.scheduler.tick();
+      if (edit) await h.scheduler.update(sch.id, fullForm((await h.storage.get(sch.id))!, { name: 'renamed' }));
+      const runs = () => h.fireCalls.filter((call) => call.schedule.id === sch.id).length;
+      expect(runs()).toBe(0);
+      gate.resolve();
+      await blocking;
+      h.clock.advance(1_000);
+      await h.scheduler.tick();
+      expect(runs()).toBe(1);
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBeGreaterThan(h.clock.now());
+      await h.scheduler.tick();
+      expect(runs()).toBe(1);
+    });
 });

@@ -6,8 +6,13 @@ import path from 'node:path';
 import { DEVICE_SHARE_SHELL_MAX_SECONDS, type DeviceSharePolicy } from '../../shared/deviceShare.js';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
 import { resolveInstalledPowerShell } from '../remote-agent/windowsPowerShell.js';
+import { admitThroughSharedGate } from '../maker-host/shared-command-gate.js';
+import { explicitToolchainThreads, localCommandThreadCapEnv } from '../maker-host/toolchain-thread-cap.js';
+import { trackTaskExecutionProcess } from '../process-monitor/codex-process-registry.js';
+import { gitPathOutput } from '../worktree/gitPathOutput.js';
 import { ensureManagedWorktreeExcluded } from '../worktree/managedWorktreeExclude.js';
 import type { DeviceShareAction, DeviceShareWorkspace } from './deviceShareCore.js';
+import { isInsideCanonicalRoot } from './deviceSharePathCore.js';
 
 function unavailable(): never { throw new Error('DEVICE_SHARE_WORKSPACE_UNAVAILABLE'); }
 
@@ -33,12 +38,14 @@ function inside(root: string, value: string) {
   return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
 }
 
-export function isolatedArguments(root: string, cwd: string, readonly: boolean, program: string, args: string[]) {
+export function isolatedArguments(root: string, cwd: string, readonly: boolean, program: string, args: string[],
+  limits: Record<string, string> = {}) {
   if (!inside(root, cwd)) unavailable();
   return ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--clearenv',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib',
     '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8',
+    ...Object.entries(limits).flatMap(([name, value]) => ['--setenv', name, value]),
     readonly ? '--ro-bind' : '--bind', root, root, '--chdir', cwd, '--', program, ...args];
 }
 
@@ -46,12 +53,13 @@ async function execute(cwd: string, root: string, program: string, args: string[
   const linux = process.platform === 'linux';
   const file = action && action.kind !== 'shell' ? action : undefined;
   const seconds = action?.kind === 'shell' ? action.timeout : undefined;
+  const limits = action?.kind === 'shell' ? { ...localCommandThreadCapEnv(), ...explicitToolchainThreads() } : {};
   let input: string | undefined;
   if (linux) {
     if (!root || await directory(root) !== root) unavailable();
     if (file) input = JSON.stringify({ root, action: file });
     const readonly = !!file && ['read', 'stat', 'list'].includes(file.kind);
-    args = isolatedArguments(root, cwd, readonly, program, args);
+    args = isolatedArguments(root, cwd, readonly, program, args, limits);
     program = '/usr/bin/bwrap';
   }
   signal.throwIfAborted();
@@ -62,16 +70,19 @@ async function execute(cwd: string, root: string, program: string, args: string[
     'CARGO_HOME', 'RUSTUP_HOME', 'DOTNET_ROOT', 'VSINSTALLDIR', 'VCINSTALLDIR', 'INCLUDE', 'LIB', 'LIBPATH', 'SDKROOT', 'DEVELOPER_DIR']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  Object.assign(env, limits);
   return new Promise<{ code: number | null; output: string; timedOut?: true }>((resolve, reject) => {
     const options = { cwd, env, windowsHide: true, detached: process.platform !== 'win32' };
     const child = input === undefined
       ? spawn(program, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
       : spawn(program, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+    if (action?.kind === 'shell') trackTaskExecutionProcess(child, 'acp', 'device-share');
     let interrupted = false;
+    let termination: Promise<boolean> | undefined;
     const abort = () => {
       if (interrupted) return;
       interrupted = true;
-      killProcessTree(child.pid, child);
+      termination = new Promise(resolve => killProcessTree(child.pid, child, resolve));
     };
     child.stdin?.on('error', abort);
     child.stdin?.end(input);
@@ -90,9 +101,10 @@ async function execute(cwd: string, root: string, program: string, args: string[
     if (file) child.stderr.resume();
     else child.stderr.setEncoding('utf8').on('data', collect);
     child.once('error', () => reject(new Error('DEVICE_SHARE_WORKSPACE_UNAVAILABLE')));
-    child.once('close', code => {
+    child.once('close', async code => {
       clearTimeout(timeout);
       signal.removeEventListener('abort', abort);
+      if (termination && !await termination) return reject(new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED'));
       if (timedOut && !signal.aborted) resolve({ code: null, output, timedOut: true });
       else if (signal.aborted || interrupted || code === null) reject(new Error('DEVICE_SHARE_INTERRUPTED'));
       else resolve({ code, output });
@@ -317,22 +329,54 @@ async function nativeFile(cwd: string, action: Exclude<DeviceShareAction, { kind
 }
 
 export const deviceShareWorkspace: DeviceShareWorkspace = {
-  async open(value, worktreeId, policy, signal) {
-    const cwd = await directory(value);
-    if (process.platform === 'linux' && (cwd !== value || !policy.directories.includes(value))) unavailable();
-    if (!worktreeId) return cwd;
+  isolatesShellDescendants: process.platform === 'linux',
+  admit: (scopeId, command, signal) => admitThroughSharedGate(scopeId)({ command, signal, giveUpAfterMs: 0 }),
+  async release(root, workspaceId, signal) {
+    if (!/^[a-f0-9]{64}$/.test(workspaceId) || await directory(root) !== root) unavailable();
+    const target = path.join(root, MANAGED_WORKTREE_DIR_NAME, workspaceId);
+    if (await directory(target) !== target) unavailable();
+    const git = (args: string[]) => execute(root, root, 'git',
+      ['-c', 'core.hooksPath=', '-c', 'core.fsmonitor=false', ...args], signal);
+    const branch = await git(['-C', target, 'symbolic-ref', 'HEAD']);
+    if (branch.code !== 0 || branch.output.trim() !== 'refs/heads/cindy/shared-' + workspaceId) unavailable();
+    const status = await git(['-C', target, 'status', '--porcelain', '--ignored', '--untracked-files=all']);
+    if (status.code !== 0 || status.output || await directory(target) !== target) unavailable();
+    const removed = await git(['worktree', 'remove', '--', target]);
+    if (removed.code !== 0) unavailable();
+  },
+  async open(value, worktreeId, policy, signal, projectRoot) {
+    const cwd = await directory(projectRoot ?? value);
+    if (projectRoot && (!path.isAbsolute(value) || !inside(cwd, value))) unavailable();
+    const task = projectRoot ? await directory(value) : cwd;
+    if (projectRoot && (cwd !== projectRoot || !isInsideCanonicalRoot(cwd, task) || !policy.directories.includes(cwd))) unavailable();
+    if (!projectRoot && process.platform === 'linux' && (cwd !== value || !policy.directories.includes(value))) unavailable();
+    if (!worktreeId) return { cwd: task };
     if (!/^[a-f0-9]{64}$/.test(worktreeId)) unavailable();
+    const prefixResult = await execute(cwd, cwd, 'git', ['rev-parse', '--show-prefix'], signal);
+    const prefix = gitPathOutput(prefixResult.output);
+    if (prefixResult.code !== 0 || /[\r\n]/.test(prefix) || prefix && (!prefix.endsWith('/') || path.isAbsolute(prefix))) unavailable();
+    const relative = path.relative(cwd, task);
+    const treePath = prefix + relative.split(path.sep).join('/');
+    if (treePath) {
+      const probe = await execute(cwd, cwd, 'git', ['-c', 'core.hooksPath=', 'cat-file', '-t', 'HEAD:' + treePath], signal);
+      if (probe.code !== 0 || probe.output.trim() !== 'tree') unavailable();
+    }
     const target = path.join(cwd, MANAGED_WORKTREE_DIR_NAME, worktreeId);
+    const worktreeProjectRoot = path.resolve(target, prefix);
+    if (!inside(target, worktreeProjectRoot)) unavailable();
     if (process.platform === 'linux') {
       const exclude = await execute(cwd, cwd, '/usr/bin/python3', ['-I', '-S', '-c', linuxExcludeProgram, MANAGED_WORKTREE_DIR_NAME], signal);
       if (exclude.code !== 0) unavailable();
     } else {
-      await ensureManagedWorktreeExcluded(cwd, target, () => signal.throwIfAborted());
+      await ensureManagedWorktreeExcluded(cwd, target, () => signal.throwIfAborted(), prefix);
     }
     const result = await execute(cwd, cwd, 'git', ['-c', 'core.hooksPath=', 'worktree', 'add', '-b',
       'cindy/shared-' + worktreeId, '--', target, 'HEAD'], signal);
     if (result.code !== 0) unavailable();
-    return directory(target);
+    const nested = await directory(path.join(worktreeProjectRoot, relative));
+    if (await directory(target) !== target || await directory(worktreeProjectRoot) !== worktreeProjectRoot
+      || !isInsideCanonicalRoot(worktreeProjectRoot, nested)) unavailable();
+    return { cwd: nested, worktreeProjectRoot };
   },
   async run(value, action, root, signal, restrictReads = false) {
     const cwd = await directory(value);
@@ -340,7 +384,7 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     if (action.kind === 'shell') {
       const win = process.platform === 'win32';
       const shellDir = action.cwd ? await directory(action.cwd) : cwd;
-      if (!inside(cwd, shellDir)) unavailable();
+      if (!isInsideCanonicalRoot(cwd, shellDir)) unavailable();
       const program = win ? await resolveInstalledPowerShell() : '/bin/sh';
       if (!program) unavailable();
       const result = await execute(shellDir, root, program,
@@ -357,11 +401,11 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     if (process.platform !== 'win32' && process.platform !== 'darwin') unavailable();
     if (restrictReads) {
       if (action.kind !== 'read' && action.kind !== 'list' && action.kind !== 'stat') unavailable();
-      if (path.relative(root, cwd)) unavailable();
+      if (await directory(root) !== root || !isInsideCanonicalRoot(root, cwd)) unavailable();
       const target = path.resolve(cwd, action.path);
-      if (!inside(cwd, target)) unavailable();
+      if (!inside(root, target)) unavailable();
       const resolved = await realpath(target);
-      if (!inside(cwd, resolved)) unavailable();
+      if (!isInsideCanonicalRoot(root, resolved)) unavailable();
       signal.throwIfAborted();
       return { text: await nativeFile(cwd, { ...action, path: resolved }, signal) };
     }
