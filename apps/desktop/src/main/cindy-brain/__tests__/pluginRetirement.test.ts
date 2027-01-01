@@ -67,6 +67,7 @@ describe('instance retirement', () => {
         return true;
       }),
     };
+    const initializeCallStore = vi.fn();
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
       resumeListeners: Set<() => void>;
@@ -74,12 +75,15 @@ describe('instance retirement', () => {
       resumeAfterDesktop(): Promise<boolean>;
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement', 'pausedReason', 'resumeListeners'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
+      variables: ['retirement', 'pausedReason', 'resumeListeners'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins',
+        'initializeReceiptGeneration', 'captureReceiptWriter'],
       initialize: 'let desktopPause = null, restoring = null, delivery = new AbortController();',
     })({
       taskOrigins, PluginRetirement, current: () => current, closed: false, owner: 'owner', suspended: new Set(),
       getGhost: () => revision ? { ...ghost, approval: { state: 'approved', revision } } : undefined,
-      options: { invalidateFileConfirmations() {}, manager: {
+      initializeCallStore, getCurrentDbClientSnapshot: () => ({ userId: 'owner' }),
+      canWritePluginProjection: () => true, isHostWritable: () => true,
+      options: { ownerId: 'owner', invalidateFileConfirmations() {}, manager: {
         hasPendingMutationRecovery: () => false, listAsync: async () => [],
       } },
       runtime: { stop() {}, listStates: () => ({ anonymous: 'running' }) },
@@ -131,6 +135,11 @@ describe('instance retirement', () => {
     expect(await resume).toBe(resumed);
     expect(taskOrigins.reset.mock.calls).toEqual(resumed ? [[false], [true]] : [[false]]);
     expect(onResumed).toHaveBeenCalledTimes(resumed ? 1 : 0);
+    expect(initializeCallStore).toHaveBeenCalledTimes(resumed ? 1 : 0);
+    if (resumed) {
+      expect(initializeCallStore).toHaveBeenCalledBefore(onResumed);
+      expect(initializeCallStore.mock.calls[0]![1].aborted).toBe(false);
+    }
     expect(invalidateReporting).toHaveBeenCalledTimes(1);
     expect(invalidatePlugin).toHaveBeenCalledExactlyOnceWith('anonymous');
     expect(resumeHeldDeliveries).toHaveBeenCalledTimes(resumed ? 1 : 0);
@@ -167,6 +176,7 @@ describe('instance retirement', () => {
     };
     const changeChecks = { dispose: vi.fn(), cancelFor: vi.fn() };
     const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
+    const initializeCallStore = vi.fn();
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
       resumeListeners: Set<() => void>;
@@ -174,12 +184,15 @@ describe('instance retirement', () => {
       resumeAfterDesktop(): Promise<boolean>;
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement', 'pausedReason', 'resumeListeners'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
+      variables: ['retirement', 'pausedReason', 'resumeListeners'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins',
+        'initializeReceiptGeneration', 'captureReceiptWriter'],
       initialize: 'let desktopPause = null, restoring = null, delivery = new AbortController();',
     })({
       taskOrigins, PluginRetirement, current: () => true, closed: false, owner: 'owner', suspended: new Set(),
       getGhost: () => ({ ...ghost, approval: { state: 'approved', revision: 'r2' } }),
-      options: { invalidateFileConfirmations() {}, manager: {
+      initializeCallStore, getCurrentDbClientSnapshot: () => ({ userId: 'owner' }),
+      canWritePluginProjection: () => true, isHostWritable: () => true,
+      options: { ownerId: 'owner', invalidateFileConfirmations() {}, manager: {
         hasPendingMutationRecovery: () => false, listAsync: async () => [],
       } },
       runtime: { stop() {}, listStates: () => ({ anonymous: 'running' }) },
@@ -204,6 +217,7 @@ describe('instance retirement', () => {
     expect(invalidateReporting).toHaveBeenCalledTimes(1);
     expect(invalidateReporting).toHaveBeenCalledBefore(taskOrigins.reset);
     expect(await fixture.resumeAfterDesktop()).toBe(false);
+    expect(initializeCallStore).not.toHaveBeenCalled();
     expect(taskOrigins.reset.mock.calls).toEqual([[false]]);
     expect(onResumed).not.toHaveBeenCalled();
     expect(invalidatePlugin).toHaveBeenCalledExactlyOnceWith('anonymous');
