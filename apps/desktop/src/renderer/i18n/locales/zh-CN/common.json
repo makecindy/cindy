@@ -66,6 +66,7 @@
       "ssh": "后台服务模式下暂不支持 SSH 远程项目"
     },
     "shareOut": "后台服务模式下暂不支持把模型分享给别人，之前的分享也暂时用不了。请等以后的版本支持。",
+    "selfHostedRelay": "后台服务模式下暂不支持自建中转。请等以后的版本支持。",
     "providerGroup": "后台服务模式下暂不支持使用电脑组"
   },
   "profileHandover": {
@@ -87,6 +88,7 @@
     "SWITCH_POSTPONED_UNSENT": "当前有未发出的内容，这次没有切换到后台服务。处理完后重新打开 Cindy 会再试。",
     "SWITCH_POSTPONED_BUSY": "当前有任务正在运行，这次没有切换到后台服务。等任务结束后重新打开 Cindy 会再试。",
     "SWITCH_POSTPONED_SHARING": "这台电脑正在把模型分享给别人，后台服务暂时还不能接手分享，所以这次没有切换。可以先撤销分享，再重新打开 Cindy；也可以等以后的版本支持。",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "切换到后台服务后暂不支持自建中转，所以这次先不切换。",
     "ENTRY_REFUSED": "Cindy 不认识资料目录里的这个文件，为了保护你的资料，这次先没有打开：",
     "ENTRY_REFUSED_HELP": "请退出可能正在使用它的程序，把它移到别处，不要删除，再重新打开 Cindy。如果还是打不开，请重启电脑后再试。",
     "ENTRY_LINKED": "资料目录里的这个文件和别处的文件连在一起，为了保护你的资料，这次先没有打开：",

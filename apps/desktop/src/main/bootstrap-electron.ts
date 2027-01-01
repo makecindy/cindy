@@ -12893,7 +12893,7 @@ async function initializeReadyDesktop(): Promise<void> {
     configureRemoteDecisionsAccess(remoteModelsAccess);
     configureRemoteUtilityTextAccess(remoteModelsAccess);
   }
-  onQuit('self-hosted-relay', registerSelfHostedRelayIpc(), 'async');
+  onQuit('self-hosted-relay', registerSelfHostedRelayIpc({ hostClientMode }), 'async');
   setAgentNetSwitchRemoteHandler(agentNetSwitchRemoteHandler());
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler({
     remotelyUsed: (ignoredViewerDeviceId) => getUpdateRelaunchControllers(ignoredViewerDeviceId).length > 0,

@@ -66,6 +66,7 @@
       "ssh": "後臺服務之時，暫不可用 SSH 遠端專案"
     },
     "shareOut": "後臺服務之時，暫不可以模型分享於人，舊日分享亦暫不可用。請待後續版本。",
+    "selfHostedRelay": "後臺服務之時，暫不可用自家中繼。請待後續版本。",
     "providerGroup": "後臺服務之時，暫不可用電腦組"
   },
   "profileHandover": {
@@ -87,6 +88,7 @@
     "SWITCH_POSTPONED_UNSENT": "今有未發之稿，此次未移至背景服務。畢後再啟 Cindy，當復試之。",
     "SWITCH_POSTPONED_BUSY": "今有差事方行，此次未移至背景服務。待其畢後再啟 Cindy，當復試之。",
     "SWITCH_POSTPONED_SHARING": "此電腦方以模型分享於人，背景服務尚不能承其事，故此次未移。可先撤分享，再啟 Cindy；亦可待後續版本。",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "移至背景服務後，尚不支自家中繼，故暫不移。",
     "ENTRY_REFUSED": "Cindy 不識資料目錄中此檔，為護資料，此次未啟：",
     "ENTRY_REFUSED_HELP": "請先退或正用此檔之程式，移之他處，勿刪，再重開 Cindy。若仍不能開，請重啟電腦再試。",
     "ENTRY_LINKED": "資料目錄中此檔與他處之檔相連，為護資料，此次未啟：",
