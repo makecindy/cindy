@@ -192,6 +192,7 @@ import { isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb
 import { notifyAgentIslandBotGroupChanged } from '../localDb/agentIslandSessionPatch.js';
 import { ghostDeclaresHiddenTasks } from '../../shared/ghost.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, stopOwnedSessionInput, withdrawOwnedSessionInputs } from './sessionExecutionOwnership.js';
+import { CloudClearRuntimeCoordinator } from '../companion-cloud/clearSessionRuntimeCore.js';
 import {
   showMobilePluginTaskPermission,
   presentMobilePluginTask,
@@ -18763,47 +18764,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         agentHandoffPending.sealClearBoundary(sessionId);
         inputCoordinator.observeClearBoundary(sessionId, clearedAtMs);
       },
-      clearSessionRuntime: async (sessionId, clearedAtMs, recheckBoundary, persistClear) => {
-        const isSupersededInMemory = (): boolean => {
-          const inMemory = inputCoordinator.getClearBoundaryMs(sessionId);
-          if (typeof inMemory !== 'number' || inMemory < clearedAtMs) return false;
-          const incomplete = cloudClearIncompleteBoundaries.get(sessionId);
-          return incomplete === undefined || inMemory > incomplete || clearedAtMs < incomplete;
-        };
-        beginRemoteInputClearGate(sessionId);
-        try {
-          if (isSupersededInMemory()) return false;
-          await Promise.resolve(goalClearObserver?.(sessionId));
-          if (!(await recheckBoundary())) return false;
-          if (isSupersededInMemory()) return false;
-          cloudClearIncompleteBoundaries.set(sessionId, clearedAtMs);
-          try {
-            inputCoordinator.clearSession(sessionId, clearedAtMs, { persistencePending: true });
-            discardLocalDeltaBroadcastForSession(sessionId);
-            clearSessionRuntimeRouteChange(sessionId);
-            handoffProvisioningHolder?.enforceLockIfBlocked(sessionId);
-            cindyMakeManager.cancelTasksForSession(sessionId);
-            workingDirectoryRecovery.discard(sessionId);
-            resetAutomaticRecoveryForExplicitStop(sessionId);
-            agentHandoffPending.invalidate(sessionId);
-            wireNoteMemory.reset(sessionId);
-            getAgentIslandService()?.notifyQueueEmptied(sessionId);
-            await awaitAgentInputQueueSnapshotPersistence(sessionId);
-            if (!(await recheckBoundary())) return false;
-            if (isSupersededInMemory()) return false;
-            await persistClear();
-            inputCoordinator.confirmClearBoundaryPersisted(sessionId, clearedAtMs);
-            if (cloudClearIncompleteBoundaries.get(sessionId) === clearedAtMs) {
-              cloudClearIncompleteBoundaries.delete(sessionId);
-            }
-            return true;
-          } finally {
-            agentHandoffPending.sealClearBoundary(sessionId);
-          }
-        } finally {
-          endRemoteInputClearGate(sessionId);
-        }
-      },
+      clearSessionRuntime: (sessionId, clearedAtMs, recheckBoundary, persistClear) =>
+        cloudClearCoordinator.runCloudClear(sessionId, clearedAtMs, recheckBoundary, persistClear),
       discardInvitationWelcome: async (sessionId) => (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
       rebuildContext: async (sessionId) => {
         if (companionTurnActive(sessionId)) return 'busy';
@@ -26910,7 +26872,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const inputClearInFlightSessions = new Map<string, number>();
-  const cloudClearIncompleteBoundaries = new Map<string, number>();
   const beginRemoteInputClearGate = (sessionId: string): void => {
     inputClearInFlightSessions.set(sessionId, (inputClearInFlightSessions.get(sessionId) ?? 0) + 1);
   };
@@ -26919,6 +26880,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (count <= 1) inputClearInFlightSessions.delete(sessionId);
     else inputClearInFlightSessions.set(sessionId, count - 1);
   };
+  const cloudClearCoordinator = new CloudClearRuntimeCoordinator({
+    getInMemoryClearBoundaryMs: (sessionId) => inputCoordinator.getClearBoundaryMs(sessionId),
+    confirmClearBoundaryPersisted: (sessionId, boundaryMs) =>
+      inputCoordinator.confirmClearBoundaryPersisted(sessionId, boundaryMs),
+    beginRemoteInputClearGate,
+    endRemoteInputClearGate,
+    clearGoal: (sessionId) => goalClearObserver?.(sessionId),
+    clearRuntimeState: (sessionId, clearedAtMs) => {
+      inputCoordinator.clearSession(sessionId, clearedAtMs, { persistencePending: true });
+      discardLocalDeltaBroadcastForSession(sessionId);
+      clearSessionRuntimeRouteChange(sessionId);
+      handoffProvisioningHolder?.enforceLockIfBlocked(sessionId);
+      cindyMakeManager.cancelTasksForSession(sessionId);
+      workingDirectoryRecovery.discard(sessionId);
+      resetAutomaticRecoveryForExplicitStop(sessionId);
+      agentHandoffPending.invalidate(sessionId);
+      wireNoteMemory.reset(sessionId);
+      getAgentIslandService()?.notifyQueueEmptied(sessionId);
+    },
+    awaitQueueSnapshotPersistence: awaitAgentInputQueueSnapshotPersistence,
+    sealClearBoundary: (sessionId) => agentHandoffPending.sealClearBoundary(sessionId),
+  });
   const assertRemoteInputClearNotInFlight = (sessionId: string, remote: boolean): void => {
     if (!remote || !inputClearInFlightSessions.has(sessionId)) return;
     throwIpcError(
@@ -28421,27 +28404,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ): Promise<SessionRowSnapshot | null> => {
     const inMemory = inputCoordinator.getClearBoundaryMs(sid);
     const persisted = normalizeAgentInputClearBoundaryMs(row?.clearedAt);
-    const incompleteCloudBoundary = cloudClearIncompleteBoundaries.get(sid);
     if (typeof inMemory !== 'number' || (typeof persisted === 'number' && persisted >= inMemory)) {
-      if (typeof persisted === 'number') inputCoordinator.confirmClearBoundaryPersisted(sid, persisted);
-      if (
-        incompleteCloudBoundary !== undefined
-        && typeof persisted === 'number'
-        && persisted >= incompleteCloudBoundary
-      ) {
-        cloudClearIncompleteBoundaries.delete(sid);
+      if (typeof persisted === 'number') {
+        inputCoordinator.confirmClearBoundaryPersisted(sid, persisted);
+        cloudClearCoordinator.notePendingBoundaryPersisted(sid, persisted);
       }
       return row;
     }
-    if (incompleteCloudBoundary !== undefined && inMemory <= incompleteCloudBoundary) {
+    if (cloudClearCoordinator.shouldDeferPendingBoundaryPersist(sid, inMemory, persisted)) {
       return row;
-    }
-    if (incompleteCloudBoundary !== undefined && inMemory > incompleteCloudBoundary) {
-      cloudClearIncompleteBoundaries.delete(sid);
     }
     try {
       await clearSessionContextInDb(sid, inMemory);
       inputCoordinator.confirmClearBoundaryPersisted(sid, inMemory);
+      cloudClearCoordinator.notePendingBoundaryPersisted(sid, inMemory);
       return remote ? await getInputSessionRow(sid) : await getSessionRowSnapshot(sid);
     } catch (err) {
       log.warn('pending clear boundary persistence retry failed', {
@@ -29729,54 +29705,57 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const sid = requireSessionId(sessionId);
       await assertReviewExternalInputAllowed(sid);
-      const releaseClear = tryBeginSessionWrite(sid, 'clear');
-      if (!releaseClear) throwIpcError('PRECONDITION_FAILED', 'COMPANION_HOME_CHANGING');
-      beginRemoteInputClearGate(sid);
-      try {
-        const remoteInvoke = isDeviceLinkInvoke();
-        const clearBoundary = resolveClearSessionBoundary({
-          clearedAt: typeof clearedAt === 'string' ? clearedAt : undefined,
-          isRemoteInvoke: remoteInvoke,
-        });
-        const projection = inputCoordinator.clearSession(sid, clearBoundary, { persistencePending: true });
-        discardLocalDeltaBroadcastForSession(sid);
-        clearSessionRuntimeRouteChange(sid);
-        handoffProvisioningHolder?.enforceLockIfBlocked(sid);
-        cindyMakeManager.cancelTasksForSession(sid);
-        workingDirectoryRecovery.discard(sid);
-        resetAutomaticRecoveryForExplicitStop(sid);
-        agentHandoffPending.invalidate(sid);
-        wireNoteMemory.reset(sid);
-        getAgentIslandService()?.notifyQueueEmptied(sid);
-        void Promise.resolve(goalClearObserver?.(sid)).catch((err) => {
-          const code =
-            typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-              ? (err as { code: string }).code
-              : undefined;
-          log.warn('clear session goal observer failed', {
-            sessionId: sid,
-            ...(code ? { code } : {}),
-            name: err instanceof Error ? err.name : 'UnknownError',
-          });
-        });
-        const clearBoundaryMs =
-          typeof clearBoundary === 'number' ? clearBoundary : new Date(clearBoundary).getTime();
+      return cloudClearCoordinator.runLocalClear(sid, async () => {
+        const releaseClear = tryBeginSessionWrite(sid, 'clear');
+        if (!releaseClear) throwIpcError('PRECONDITION_FAILED', 'COMPANION_HOME_CHANGING');
+        beginRemoteInputClearGate(sid);
         try {
-          await clearSessionContextInDb(sid, clearBoundaryMs);
-          inputCoordinator.confirmClearBoundaryPersisted(sid, clearBoundaryMs);
-        } catch (err) {
-          log.error('clear session context persist failed', {
-            sessionId: sid,
-            remoteInvoke,
-            err: err instanceof Error ? err.message : String(err),
+          const remoteInvoke = isDeviceLinkInvoke();
+          const clearBoundary = resolveClearSessionBoundary({
+            clearedAt: typeof clearedAt === 'string' ? clearedAt : undefined,
+            isRemoteInvoke: remoteInvoke,
           });
+          const clearBoundaryMs =
+            typeof clearBoundary === 'number' ? clearBoundary : new Date(clearBoundary).getTime();
+          cloudClearCoordinator.noteLocalClear(sid, clearBoundaryMs);
+          const projection = inputCoordinator.clearSession(sid, clearBoundary, { persistencePending: true });
+          discardLocalDeltaBroadcastForSession(sid);
+          clearSessionRuntimeRouteChange(sid);
+          handoffProvisioningHolder?.enforceLockIfBlocked(sid);
+          cindyMakeManager.cancelTasksForSession(sid);
+          workingDirectoryRecovery.discard(sid);
+          resetAutomaticRecoveryForExplicitStop(sid);
+          agentHandoffPending.invalidate(sid);
+          wireNoteMemory.reset(sid);
+          getAgentIslandService()?.notifyQueueEmptied(sid);
+          await Promise.resolve(goalClearObserver?.(sid)).catch((err) => {
+            const code =
+              typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+                ? (err as { code: string }).code
+                : undefined;
+            log.warn('clear session goal observer failed', {
+              sessionId: sid,
+              ...(code ? { code } : {}),
+              name: err instanceof Error ? err.name : 'UnknownError',
+            });
+          });
+          try {
+            await clearSessionContextInDb(sid, clearBoundaryMs);
+            inputCoordinator.confirmClearBoundaryPersisted(sid, clearBoundaryMs);
+          } catch (err) {
+            log.error('clear session context persist failed', {
+              sessionId: sid,
+              remoteInvoke,
+              err: err instanceof Error ? err.message : String(err),
+            });
+          }
+          return projection;
+        } finally {
+          releaseClear();
+          agentHandoffPending.sealClearBoundary(sid);
+          endRemoteInputClearGate(sid);
         }
-        return projection;
-      } finally {
-        releaseClear();
-        agentHandoffPending.sealClearBoundary(sid);
-        endRemoteInputClearGate(sid);
-      }
+      });
     },
   );
 

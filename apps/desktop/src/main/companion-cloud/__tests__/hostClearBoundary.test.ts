@@ -33,6 +33,7 @@ vi.mock('../../localDb/ipc/sessions.js', async (importOriginal) => {
 });
 
 import { createCompanionCloudHost } from '../host.js';
+import { CloudClearRuntimeCoordinator } from '../clearSessionRuntimeCore.js';
 
 function createTestDb() {
   const sqlite = new Database(':memory:');
@@ -254,6 +255,198 @@ describe('createCompanionCloudHost applySessionClearedAt', () => {
       expect(sqlite.prepare('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?').get('sess-race')).toEqual({
         cleared_at: 9000,
         sdk_session_id: 'sdk-newer',
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('CloudClearRuntimeCoordinator', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.events.length = 0;
+  });
+
+  it('does not re-run destructive runtime or goal cleanup when retrying same boundary after persistClear fails', async () => {
+    const sqlite = createTestDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at, updated_at, sdk_session_id) VALUES (?, ?, ?, ?)')
+        .run('sess-persist-retry', 1000, 1000, 'sdk-old');
+
+      let inMemoryBoundary: number | undefined = 1000;
+      let queuedItems: string[] = ['pre-clear-msg'];
+      let activeGoal: string | null = 'pre-clear-goal';
+      let clearGoalCalls = 0;
+      let clearRuntimeCalls = 0;
+      let snapshotWaitCalls = 0;
+      let persistFailuresRemaining = 1;
+
+      mocks.clearSessionContextInDb.mockImplementation(async (sessionId: string, atMs?: number) => {
+        if (persistFailuresRemaining > 0) {
+          persistFailuresRemaining -= 1;
+          throw new Error('SQLITE_BUSY_TRANSIENT');
+        }
+        mocks.events.push(`db-clear:${sessionId}:${atMs}`);
+        const db = mocks.dbClient?.sqlite;
+        if (!db || typeof atMs !== 'number') return;
+        db.prepare('UPDATE sessions SET cleared_at = MAX(COALESCE(cleared_at, 0), ?), updated_at = MAX(COALESCE(updated_at, 0), ?), sdk_session_id = NULL WHERE id = ?')
+          .run(atMs, atMs, sessionId);
+      });
+
+      const coordinator = new CloudClearRuntimeCoordinator({
+        getInMemoryClearBoundaryMs: () => inMemoryBoundary,
+        confirmClearBoundaryPersisted: (_sid, boundaryMs) => {
+          mocks.events.push(`confirm:${boundaryMs}`);
+        },
+        beginRemoteInputClearGate: () => {},
+        endRemoteInputClearGate: () => {},
+        clearGoal: async () => {
+          clearGoalCalls += 1;
+          activeGoal = null;
+        },
+        clearRuntimeState: (_sid, clearedAtMs) => {
+          clearRuntimeCalls += 1;
+          inMemoryBoundary = clearedAtMs;
+          queuedItems = [];
+        },
+        awaitQueueSnapshotPersistence: async () => {
+          snapshotWaitCalls += 1;
+        },
+        sealClearBoundary: () => {
+          mocks.events.push('seal');
+        },
+      });
+
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'sess-persist-retry',
+        rebuildContext: async () => 'rebuilt',
+        listDevices: async () => [],
+        clearSessionRuntime: (sid, atMs, recheck, persist) => coordinator.runCloudClear(sid, atMs, recheck, persist),
+      });
+
+      await expect(
+        host.materializer!.applySessionClearedAt!('sess-persist-retry', 5000, { assertCurrent() {} }),
+      ).rejects.toThrow('SQLITE_BUSY_TRANSIENT');
+
+      expect(clearGoalCalls).toBe(1);
+      expect(clearRuntimeCalls).toBe(1);
+      expect(snapshotWaitCalls).toBe(1);
+      expect(queuedItems).toEqual([]);
+      expect(activeGoal).toBeNull();
+      expect(coordinator.shouldDeferPendingBoundaryPersist('sess-persist-retry', 5000, 1000)).toBe(false);
+
+      queuedItems.push('post-clear-msg');
+      activeGoal = 'post-clear-goal';
+
+      const retried = await host.materializer!.applySessionClearedAt!('sess-persist-retry', 5000, { assertCurrent() {} });
+      expect(retried).toBe(true);
+      expect(clearGoalCalls).toBe(1);
+      expect(clearRuntimeCalls).toBe(1);
+      expect(snapshotWaitCalls).toBe(1);
+      expect(queuedItems).toEqual(['post-clear-msg']);
+      expect(activeGoal).toBe('post-clear-goal');
+      expect(sqlite.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get('sess-persist-retry')).toEqual({
+        cleared_at: 5000,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('defers pending boundary persistence while queue snapshot persistence has not completed', async () => {
+    let inMemoryBoundary: number | undefined = 1000;
+    const coordinator = new CloudClearRuntimeCoordinator({
+      getInMemoryClearBoundaryMs: () => inMemoryBoundary,
+      confirmClearBoundaryPersisted: () => {},
+      beginRemoteInputClearGate: () => {},
+      endRemoteInputClearGate: () => {},
+      clearGoal: async () => {},
+      clearRuntimeState: (_sid, clearedAtMs) => {
+        inMemoryBoundary = clearedAtMs;
+      },
+      awaitQueueSnapshotPersistence: async () => {
+        throw new Error('SNAPSHOT_WRITE_FAILED');
+      },
+      sealClearBoundary: () => {},
+    });
+
+    await expect(
+      coordinator.runCloudClear('sess-snap-fail', 5000, async () => true, async () => {}),
+    ).rejects.toThrow('SNAPSHOT_WRITE_FAILED');
+
+    expect(coordinator.shouldDeferPendingBoundaryPersist('sess-snap-fail', 5000, 1000)).toBe(true);
+    expect(coordinator.shouldDeferPendingBoundaryPersist('sess-snap-fail', 9000, 1000)).toBe(false);
+  });
+
+  it('serializes local and cloud clears and checks boundary before clearGoal so stale cloud clears never wipe newer goals', async () => {
+    const sqlite = createTestDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at, updated_at, sdk_session_id) VALUES (?, ?, ?, ?)')
+        .run('sess-goal-race', 1000, 1000, 'sdk-old');
+
+      let inMemoryBoundary: number | undefined = 1000;
+      let activeGoal: string | null = 'old-goal';
+      const clearGoalLog: string[] = [];
+      let releaseLocalClear!: () => void;
+      let notifyLocalEntered!: () => void;
+      const localStarted = new Promise<void>((resolve) => {
+        notifyLocalEntered = resolve;
+      });
+      const localGate = new Promise<void>((resolve) => {
+        releaseLocalClear = resolve;
+      });
+
+      const coordinator = new CloudClearRuntimeCoordinator({
+        getInMemoryClearBoundaryMs: () => inMemoryBoundary,
+        confirmClearBoundaryPersisted: () => {},
+        beginRemoteInputClearGate: () => {},
+        endRemoteInputClearGate: () => {},
+        clearGoal: async (sid) => {
+          clearGoalLog.push(`cloud-clear-goal:${sid}:${activeGoal ?? 'none'}`);
+          activeGoal = null;
+        },
+        clearRuntimeState: (_sid, clearedAtMs) => {
+          inMemoryBoundary = clearedAtMs;
+        },
+        awaitQueueSnapshotPersistence: async () => {},
+        sealClearBoundary: () => {},
+      });
+
+      const localClearPromise = coordinator.runLocalClear('sess-goal-race', async () => {
+        notifyLocalEntered();
+        coordinator.noteLocalClear('sess-goal-race', 9000);
+        inMemoryBoundary = 9000;
+        activeGoal = null;
+        await localGate;
+        sqlite.prepare('UPDATE sessions SET cleared_at = 9000, sdk_session_id = NULL WHERE id = ?').run('sess-goal-race');
+        activeGoal = 'new-goal-after-local-clear';
+      });
+
+      await localStarted;
+
+      const staleCloudClearPromise = coordinator.runCloudClear(
+        'sess-goal-race',
+        5000,
+        async () => {
+          const row = sqlite.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get('sess-goal-race') as { cleared_at: number };
+          return row.cleared_at < 5000;
+        },
+        async () => {
+          throw new Error('stale cloud clear must not persist');
+        },
+      );
+
+      releaseLocalClear();
+      await localClearPromise;
+      const applied = await staleCloudClearPromise;
+
+      expect(applied).toBe(false);
+      expect(clearGoalLog).toEqual([]);
+      expect(activeGoal).toBe('new-goal-after-local-clear');
+      expect(sqlite.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get('sess-goal-race')).toEqual({
+        cleared_at: 9000,
       });
     } finally {
       sqlite.close();
