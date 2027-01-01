@@ -211,6 +211,29 @@ describe('modelPriceFormat', () => {
       kind: 'priced',
       current: { ...freeReference, cacheReadPerMtok: 0.1 },
     });
+    expect(
+      modelPricePresentation({ ...freeReference, cacheCreate1hPerMtok: 0.5 }, undefined),
+    ).toEqual({
+      kind: 'priced',
+      current: { ...freeReference, cacheCreate1hPerMtok: 0.5 },
+    });
+    const tieredPaidQuote = {
+      ...freeReference,
+      inputTokenPriceBands: [{ minInputTokens: 128001, inputPerMtok: 1, outputPerMtok: 2 }],
+    };
+    expect(modelPricePresentation(tieredPaidQuote, undefined)).toEqual({
+      kind: 'priced',
+      current: tieredPaidQuote,
+    });
+    expect(
+      modelPricePresentation(
+        {
+          ...freeReference,
+          inputTokenPriceBands: [{ minInputTokens: 128001, inputPerMtok: 0, outputPerMtok: 0 }],
+        },
+        undefined,
+      ),
+    ).toEqual({ kind: 'free' });
 
     const userOverrideZero = quote({
       providerId: 'iflytek-maas',
