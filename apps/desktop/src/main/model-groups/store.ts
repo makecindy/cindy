@@ -52,6 +52,7 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
   log,
   label: 'model groups',
   maxBytes: 512 * 1024,
+  keepEmptyFile: true,
   logLoadedValue: false,
 });
 
@@ -271,10 +272,10 @@ export function readLocalModelGroupsSnapshot(): ModelGroupsConfig {
   return { ...config, localRevision: snapshot.revision };
 }
 
-export function inspectStoredModelGroups(): { revision: string; config: ModelGroupsConfig } | null {
+export function inspectStoredModelGroups(): { revision: string; config: ModelGroupsConfig; missing: boolean } | null {
   store.invalidateIfChanged();
   const snapshot = store.inspect();
-  return snapshot.status === 'ready' ? { revision: snapshot.revision, config: snapshot.value } : null;
+  return snapshot.status === 'ready' ? { revision: snapshot.revision, config: snapshot.value, missing: store.isMissing() } : null;
 }
 
 export async function replaceStoredModelGroups(

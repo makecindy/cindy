@@ -115,6 +115,24 @@ describe('model groups store', () => {
     expect(inspectStoredModelGroups()).toBeNull();
   });
 
+  it('tells a setup that was cleared on purpose from a file that is gone', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    writeModelGroupsConfig({ routes: [] });
+    expect(inspectStoredModelGroups()).toMatchObject({ missing: true });
+    expect(fs.existsSync(paths.file)).toBe(false);
+    writeModelGroupsConfig({ routes: [ROUTE] });
+    expect(inspectStoredModelGroups()).toMatchObject({ missing: false });
+    writeModelGroupsConfig({ routes: [] });
+    const cleared = inspectStoredModelGroups()!;
+    expect([cleared.config.routes, cleared.missing]).toEqual([[], false]);
+    expect(await replaceStoredModelGroups({ routes: [ROUTE] }, { expectedRevision: cleared.revision, assertCurrent: () => {} })).toBe('saved');
+    const saved = inspectStoredModelGroups()!;
+    expect(await replaceStoredModelGroups({ routes: [] }, { expectedRevision: saved.revision, assertCurrent: () => {} })).toBe('saved');
+    expect(inspectStoredModelGroups()).toMatchObject({ missing: false });
+    fs.unlinkSync(paths.file);
+    expect(inspectStoredModelGroups()).toMatchObject({ missing: true });
+  });
+
   it('reloads newly discovered local models after model catalog invalidation', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     let modelId = 'gpt-old';

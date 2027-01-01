@@ -116,6 +116,7 @@ export interface OverrideSettingsFile<T> {
   resetAtomic(options?: { assertWritable?: () => void }): Promise<T>;
   invalidateIfChanged(maxAgeMs?: number): void;
   isUnreadable(): boolean;
+  isMissing(): boolean;
 }
 
 interface CachedState<T> extends OverrideSettingsState<T> {
@@ -151,6 +152,7 @@ export function createOverrideSettingsFile<T>(options: {
   scopeKey?: () => string;
   maxBytes?: number;
   preserveUnreadableFile?: boolean | 'until-write';
+  keepEmptyFile?: boolean;
   logLoadedValue?: boolean;
   logReadErrorDetails?: boolean;
   validateOverrides?: (overrides: Record<string, unknown>) => void;
@@ -636,11 +638,11 @@ export function createOverrideSettingsFile<T>(options: {
     beforePublish?: () => void,
     validated?: string,
   ): void {
-    if (Object.keys(overrides).length === 0) {
+    const file = options.filePath();
+    if (Object.keys(overrides).length === 0 && !(options.keepEmptyFile && fs.existsSync(file))) {
       reset(beforePublish);
       return;
     }
-    const file = options.filePath();
     const checkPublish = () => {
       options.assertWritable?.();
       beforePublish?.();
@@ -677,7 +679,7 @@ export function createOverrideSettingsFile<T>(options: {
     cachedResolvedPath = file;
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = Date.now();
-    cached = prepared;
+    cached = { ...prepared, readStatus: 'readable' };
     lastStrictFailureKey = null;
     notifyChanged();
   }
@@ -771,6 +773,10 @@ export function createOverrideSettingsFile<T>(options: {
     isUnreadable: () => {
       readState();
       return cached?.readStatus === 'unreadable';
+    },
+    isMissing: () => {
+      readState();
+      return cached?.readStatus === 'missing';
     },
   };
   Object.defineProperty(handle, STRICT_STATE_READER, {

@@ -53,6 +53,7 @@ type Server = ReturnType<typeof createServer>;
 function createComputer(server: Server, device: string, initial: Record<string, unknown> = {}, bound: string[] = []) {
   let stored = config({ routes: [], ...initial });
   let revision = 1;
+  let missing = false;
   let file: unknown = null;
   let account: string | null = 'dash';
   let ids = 0;
@@ -68,12 +69,13 @@ function createComputer(server: Server, device: string, initial: Record<string, 
       update: async (_account, change) => { file = structuredClone(change(file)); },
     },
     store: {
-      read: () => ({ revision: String(revision), config: structuredClone(stored) }),
+      read: () => ({ revision: String(revision), config: structuredClone(stored), missing }),
       write: async (next, options) => {
         beforeStoreWrite.run?.();
         options.assertCurrent();
         if (options.expectedRevision !== String(revision)) return 'conflict';
         stored = config(structuredClone(next) as never);
+        missing = false;
         revision += 1;
         for (const listener of listeners) listener();
         return 'saved';
@@ -97,8 +99,14 @@ function createComputer(server: Server, device: string, initial: Record<string, 
     names: () => stored.routes.map((item) => item.name),
     edit(change: (current: ModelGroupsConfig) => Record<string, unknown>) {
       stored = config(change(structuredClone(stored)));
+      missing = false;
       revision += 1;
       for (const listener of listeners) listener();
+    },
+    loseFile() {
+      stored = config({ routes: [] });
+      missing = true;
+      revision += 1;
     },
     start: () => sync.start(),
     stop: () => sync.stop(),
@@ -310,13 +318,34 @@ describe('smart routing follows the account', () => {
   });
 
   it('restores the setup from the account instead of deleting everything when the local file is lost', async () => {
-    const studio = createComputer(server, STUDIO, { routes: [route('a', 'One'), route('b', 'Two')] });
-    studio.start();
+    for (const names of [['One', 'Two'], ['One']]) {
+      const account = createServer();
+      const studio = createComputer(account, STUDIO, { routes: names.map((name) => route(name.toLowerCase(), name)) });
+      studio.start();
+      await settle();
+      studio.loseFile();
+      studio.restart();
+      await settle();
+      expect(studio.names()).toEqual(names);
+      expect(account.unit('route', 'one')).not.toHaveProperty('deleted');
+    }
+  });
+
+  it('deletes everything on the other computer too when the last routes are removed together', async () => {
+    const studio = createComputer(server, STUDIO, { routes: [route('a', 'One'), route('b', 'Two')], autoStrategy: { 'auto:anthropic': 'order' } });
+    const laptop = createComputer(server, LAPTOP);
+    studio.start(); laptop.start();
     await settle();
+    expect(laptop.names()).toEqual(['One', 'Two']);
     studio.edit(() => ({ routes: [] }));
     await settle();
-    expect(studio.names()).toEqual(['One', 'Two']);
-    expect(server.unit('route', 'a')).not.toHaveProperty('deleted');
+    expect(studio.names()).toEqual([]);
+    expect(laptop.names()).toEqual([]);
+    expect(laptop.config().autoStrategy).toBeUndefined();
+    studio.restart(); laptop.restart();
+    await settle();
+    expect(studio.names()).toEqual([]);
+    expect(laptop.names()).toEqual([]);
   });
 
   it('reads and writes nothing while off, and picks up changes made meanwhile when turned on again', async () => {

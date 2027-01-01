@@ -37,7 +37,7 @@ const MAX_ROUNDS = 5;
 const READ_BATCH = 4;
 
 export interface ModelGroupSyncStore {
-  read(): { revision: string; config: ModelGroupsConfig } | null;
+  read(): { revision: string; config: ModelGroupsConfig; missing: boolean } | null;
   write(config: ModelGroupsConfig, options: { expectedRevision: string; assertCurrent(): void }): Promise<'saved' | 'conflict'>;
   onChanged(listener: () => void): () => void;
 }
@@ -251,12 +251,12 @@ export function createModelGroupSync(ports: ModelGroupSyncPorts): ModelGroupSync
     assertCurrent(at);
   }
 
-  function capture(base: SyncState, config: ModelGroupsConfig, places: ModelGroupPlaces): SyncState | null {
+  function capture(base: SyncState, local: { config: ModelGroupsConfig; missing: boolean }, places: ModelGroupPlaces): SyncState | null {
     const units = liveUnits(base);
     const shown = splitModelGroups(showModelGroups(units, base.order.refs, places.self));
-    const here = splitModelGroups(config);
-    if (here.units.size === 0 && shown.units.size > 1) {
-      ports.log.warn('model groups are empty here; restoring them from the account', { count: shown.units.size });
+    const here = splitModelGroups(local.config);
+    if (local.missing && shown.units.size > 0) {
+      ports.log.warn('the model groups file is missing here; restoring them from the account', { count: shown.units.size });
       return null;
     }
     const next = copyState(base);
@@ -493,7 +493,7 @@ export function createModelGroupSync(ports: ModelGroupSyncPorts): ModelGroupSync
     if (!local) return 'unready';
 
     if (state.joined) {
-      const captured = capture(state, local.config, places);
+      const captured = capture(state, local, places);
       if (!captured) behind = true;
       else if (captured !== state) await keep(at, captured);
     }
