@@ -1,3 +1,4 @@
+import { buildBotGroupLiveTaskCard } from '@cindy/maker-shared/botGroupChat';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -523,6 +524,49 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(group.serverUnread?.count).toBe(0);
     if (count === 100) expect(group).toMatchObject({ unreadEventsTruncated: true });
     else expect(group.unreadEvents).toHaveLength(count);
+  });
+
+  it('resolves attachment titles from the root when replying to a nested message', async () => {
+    const { service, messagesByRoom } = createHarness();
+    const root = messagesByRoom.get(ROOM_ALPHA)![0]!;
+    const resolve = () => service.resolveDirectAttachmentTarget!({
+      groupId: 'current', defaultGroupId: ROOM_ALPHA, targetMessageId: MSG_THREAD_REPLY_1,
+    });
+    expect(await resolve()).toMatchObject({
+      ok: true, groupName: 'Cindy 研发讨论', isExternal: true, threadTitle: '今天下午发版计划确认了吗？',
+    });
+    const preview = '文'.repeat(119) + '😀';
+    root.content = [{ type: 'text', text: preview + '尾' }];
+    expect(await resolve()).toMatchObject({ threadTitle: preview });
+    root.title = '会议';
+    expect(await resolve()).toMatchObject({ threadTitle: '会议' });
+    root.title = null;
+    root.content = [{ type: 'media', mediaId: MSG_MAIN_BOT, caption: '发布.pdf' }];
+    expect(await resolve()).toMatchObject({ threadTitle: '发布.pdf' });
+    root.author.kind = 'bot';
+    root.content = [buildBotGroupLiveTaskCard({
+      taskId: MSG_MAIN_BOT, deviceId: SELF_ID, title: '发版清单', state: 'running', requesterName: 'User', botName: 'Nova',
+    }, { task: '任务', untitled: '未命名', states: { running: '进行中', idle: '空闲', failed: '失败', waiting: '等待' } })];
+    expect(await resolve()).toMatchObject({ threadTitle: '发版清单' });
+    root.deleted = true;
+    expect(await resolve()).toMatchObject({ ok: false, errorCode: 'THREAD_ROOT_UNAVAILABLE' });
+  });
+
+  it('uses the selected room and distinguishes inactive rooms from missing messages', async () => {
+    const room = makeRoom(MSG_SHARED, '合作群');
+    const { service } = createHarness({ extraRooms: [room] });
+    const resolve = (targetMessageId?: string) => service.resolveDirectAttachmentTarget!({
+      groupId: room.id, defaultGroupId: ROOM_ALPHA, targetMessageId,
+    });
+    for (const external of [true, false]) {
+      room.external = external;
+      expect(await resolve()).toMatchObject({ ok: true, groupName: room.name, isExternal: external });
+    }
+    expect(await resolve(MSG_MAIN_USER)).toMatchObject({ ok: false, errorCode: 'TARGET_MESSAGE_UNAVAILABLE' });
+    room.archived = true;
+    expect(await resolve()).toMatchObject({ ok: false, errorCode: 'GROUP_ARCHIVED' });
+    room.dissolved_at = room.created_at;
+    expect(await resolve()).toMatchObject({ ok: false, errorCode: 'GROUP_DISSOLVED' });
   });
 
   it('reads the persisted assistant session after the identity port resolves', async () => {

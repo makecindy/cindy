@@ -573,6 +573,16 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     }
   });
 
+  it.each(['live', 'restored', 'history'])('directs an unreadable Feishu ACP task to a new session on desktop (%s)', kind => {
+    const props = { agentKind: 'acp' as const, sessionSource: 'feishu', errorReason: 'acp-request-failed' };
+    const { container } = render(kind === 'live'
+      ? <ErrorBanner {...props} error={unreadable} onRetry={vi.fn()} retryText="previous request" />
+      : kind === 'restored'
+        ? <ErrorTailErrorBanner {...props} errorText={unreadable} onContinue={vi.fn()} onDismiss={vi.fn()} />
+        : <MemoryRouter><ErrorMessageCard message={unreadable} sessionSource={props.sessionSource} /></MemoryRouter>);
+    expect(container.textContent).toContain('chat.errorBanner.acpUnreadableMediaNewTask');
+  });
+
   it.each([
     [unreadable, 'acp-usage-limit'],
     [unreadable.replace(/Unable to process input:.*/, 'Request contains an invalid argument.'), 'acp-request-failed'],

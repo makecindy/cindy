@@ -391,12 +391,12 @@
   "taskMove": {
     "sourceProjects": "差事所在之机上之案",
     "offline": "失联",
+    "wakes": "移时自唤之",
     "loading": "方载…",
     "retry": "加载未成，再试",
     "moved": "差事已移",
     "failed": "不能移差事。请止差事，察目标目录而后再试。",
     "otherComputers": "于他机续之",
-    "remoteAgentUnavailable": "Agent 行于他机，暂不可移全差事。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "待此轮毕而后移",
@@ -411,13 +411,19 @@
         "remoteControl": "远程控制未启",
         "upgrade": "须更新 Cindy",
         "model": "无此差事可用之模型",
+        "sourceUpgrade": "差事所在之机须更新 Cindy",
         "unreachable": "不可达"
       },
+      "offlineCount_one": "{{count}} 机失联",
+      "offlineCount_other": "{{count}} 机失联",
+      "borrowsModel": "{{name}} 无此差事可用之模型，既至，仍用 {{source}} 之模型。请令 {{source}} 常启而连网。",
       "sourceUpgrade": "请先更新差事所在之机之 Cindy，而后移之。",
       "autoContinue": "既至则自续",
       "autoContinueOn": "差事既至，即从中辍处续行。",
       "autoContinueOff": "差事于彼机候汝下一讯。",
       "running": "差事方行",
+      "queued": "尚有讯在列，尽毕则自移。",
+      "waking": "方唤 {{name}}…",
       "whenRunning": {
         "wait": "待此轮毕而后移（其间发新讯则留此）",
         "stop": "即止而移之"
@@ -425,7 +431,8 @@
       "bindings": "以下诸项留于此机，差事移后皆暂止。若须用之，请于彼机复设：",
       "bindingsMove": "下列随任务而徙，于彼机续行：",
       "leavesBehind": "不携者：案卷之外诸物、方行之进程与服务、此机之登录与设置。",
-      "start": "移至 {{name}}"
+      "start": "移至 {{name}}",
+      "choose": "请择一机"
     },
     "bindings": {
       "schedule": "自运",
@@ -444,12 +451,14 @@
     },
     "banner": {
       "waiting": "此轮毕后，差事将移至 {{name}}。",
+      "waitingQueue": "列中之讯尽毕，差事将移至 {{name}}。",
+      "waitingDirectory": "他差事方用同一文件夹，待其毕，自移至 {{name}}。",
       "keepHere": "留于此",
       "moving": "方移至 {{name}}…",
       "movingProgress": "方移至 {{name}}… {{percent}}%",
       "movingLocked": "移毕之前，不受新讯。",
       "cancel": "罢移",
-      "confirming": "未能确知 {{name}} 已受此差事否。未明之前，此处锁之。",
+      "confirming": "方核 {{name}} 已受此差事否，既明则自续。未明之前，此处锁之。",
       "interrupted": "移至 {{name}} 中辍。",
       "retry": "再试",
       "moved": "此差事已移至 {{name}} 续行，此处唯可阅之。",
@@ -467,6 +476,8 @@
     "divider": {
       "moved": "已自 {{from}} 移至 {{to}}",
       "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
+      "modelHost": "模型仍由 {{host}} 供之，请令其常启而连网。",
+      "needsModel": "此处无此差事可用之模型，请先择模型而后续之。",
       "anotherComputer": "他机"
     },
     "headerChip": {
@@ -530,7 +541,6 @@
       "MIGRATION_PATH_COLLISION": "与另一文件仅大小写相异",
       "MIGRATION_UNSUPPORTED_ENTRY": "特殊之文件（如套接字、管道），不可移"
     },
-    "selectedComputer": "所择之机",
     "estimating": "方计文件之数与大小…",
     "fileSummary": "案中文件：{{count}} 个，共 {{size}}",
     "changesSummary": "唯传代码之更易：文件 {{count}} 个，共 {{size}}。依赖、构建所出等 Git 所略之文件不携，.worktreeinclude 所列者除外。",
@@ -21053,6 +21063,7 @@
       "acpInlineMediaLimit": "所谈图像诸物，合计已逾引擎之限。",
       "continueWithText": "仅以文字续行",
       "acpUnreadableMedia": "引擎未能读取对话中文件或影音。可先发文字以续，若仍不成，另起差事。",
+      "acpUnreadableMediaNewTask": "引擎未能读取对话中文件或影音。请于 {{appName}} 另起差事。",
       "acpExecutorStepInterrupted": "法器引擎内部执行状态有异，本轮回复中断。于此差事重试或续行，Cindy 自当重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
