@@ -21,6 +21,7 @@ import { describeErrorChain } from '../utils/errorChain.js';
 import { createLogger } from '../logger.js';
 import { sourceFileReadError, withSourceFileHandleContext } from './sourceFileError';
 import { mimeOf, MIME_BY_EXT } from './mediaMime';
+import { createConnectionLine, DOWNLOAD_STALL_TIMEOUT_MS, DOWNLOAD_STALLED, trackStreamEnd } from './mediaStreamCore';
 import { hasAgentNetMediaTarget, isAgentNetMediaReference, openThroughAgentNet, removeThroughAgentNet, uploadThroughAgentNet, captureAgentNetMediaGuard, assertLegacyMediaAllowed } from './agentNetMediaRouting.js';
 export { DirectMediaRouteState } from '@cindy/agent-net-protocol';
 export { mimeOf } from './mediaMime';
@@ -60,6 +61,7 @@ export interface MediaTransferPorts {
   requireAppCapability: typeof import('../appCapabilities.js').requireAppCapability;
   mediaRouteForUpload: (sharedTaskId: string | undefined) => DirectMediaRouteState;
   streamThreshold?: number;
+  connectionsPerHost?: number;
 }
 
 export function createMediaTransfer(ports: MediaTransferPorts) {
@@ -115,7 +117,7 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 const REMOVE_REMOTE_TIMEOUT_MS = 15_000;
 const DOWNLOAD_PRESIGN_TIMEOUT_MS = 8_000;
 const DOWNLOAD_START_TIMEOUT_MS = 12_000;
-const DOWNLOAD_STALL_TIMEOUT_MS = 15_000;
+const joinConnectionLine = createConnectionLine(ports.connectionsPerHost);
 
 function mediaApiFetchFor(key: string): typeof deviceLinkApiFetch {
   return isSharedTaskMediaKey(key) ? officialDeviceLinkApiFetch : deviceLinkApiFetch;
@@ -924,6 +926,8 @@ function watchDownload(signal?: AbortSignal) {
   let stalled = false;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let startWatchdog: ReturnType<typeof setTimeout> | undefined;
+  let waitingForConnection = false;
+  let leaveConnectionLine = () => {};
   const abortStalled = () => {
     stalled = true;
     controller.abort();
@@ -948,29 +952,45 @@ function watchDownload(signal?: AbortSignal) {
         .finally(() => controller.signal.removeEventListener('abort', onAbort));
     });
   const stopTimers = () => {
+    waitingForConnection = false;
     clearTimeout(watchdog);
     clearTimeout(startWatchdog);
+  };
+  const enterConnectionLine = (url: string, untimedWhileWaiting: boolean) => {
+    const place = joinConnectionLine(hostOf(url), () => {
+      if (!waitingForConnection) return;
+      waitingForConnection = false;
+      startWatchdog = setTimeout(abortStalled, DOWNLOAD_START_TIMEOUT_MS);
+    });
+    leaveConnectionLine = place.leave;
+    controller.signal.addEventListener('abort', place.leave, { once: true });
+    if (!place.waiting || !untimedWhileWaiting) return;
+    stopTimers();
+    waitingForConnection = true;
   };
   return {
     controller,
     noteByteProgress,
     stopTimers,
-    async open(key: string): Promise<Response> {
+    async open(key: string, stream?: { range?: string }): Promise<Response> {
       startWatchdog = setTimeout(abortStalled, DOWNLOAD_START_TIMEOUT_MS);
       expectProgressWithin(DOWNLOAD_PRESIGN_TIMEOUT_MS);
       const signed = isAgentNetMediaReference(key) ? null : await untilAborted(presignGet(key, DOWNLOAD_PRESIGN_TIMEOUT_MS + 1_000));
       expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
-      const resp = await untilAborted(signed ? ports.fetch(signed.getUrl, { method: 'GET', signal: controller.signal })
+      if (signed) enterConnectionLine(signed.getUrl, stream !== undefined);
+      const headers: Record<string, string> = stream?.range ? { Range: stream.range } : {};
+      const resp = await untilAborted(signed ? ports.fetch(signed.getUrl, { method: 'GET', headers, signal: controller.signal })
         : openThroughAgentNet(key, undefined, controller.signal, noteByteProgress));
       if (!resp.ok) throw Object.assign(new Error(`OSS GET 失败 (${resp.status})`), { code: 'OSS_DOWNLOAD_FAILED', status: resp.status });
       expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
       return resp;
     },
     failure: (error: unknown) => stalled
-      ? Object.assign(new Error('附件下载超时:网络长时间没有响应。'), { code: 'OSS_DOWNLOAD_STALLED' })
+      ? Object.assign(new Error('附件下载超时:网络长时间没有响应。'), { code: DOWNLOAD_STALLED })
       : error,
     dispose() {
       stopTimers();
+      leaveConnectionLine();
       signal?.removeEventListener('abort', forwardAbort);
     },
   };
@@ -1008,14 +1028,20 @@ async function openMediaStream(
   signal?: AbortSignal,
 ): Promise<Response> {
   if (isAgentNetMediaReference(key)) return openThroughAgentNet(key, rangeHeader, signal);
-  const { getUrl } = await presignGet(key);
-  const headers: Record<string, string> = {};
-  if (rangeHeader) headers['Range'] = rangeHeader;
-  const resp = await ports.fetch(getUrl, { method: 'GET', headers, signal });
-  if (!resp.ok && resp.status !== 206) {
-    throw new Error(`OSS GET(range) 失败 (${resp.status})`);
+  const watch = watchDownload(signal);
+  try {
+    const resp = await watch.open(key, { range: rangeHeader });
+    watch.stopTimers();
+    if (!resp.body) {
+      watch.dispose();
+      return resp;
+    }
+    return new Response(trackStreamEnd(resp.body, watch.dispose), { status: resp.status, headers: resp.headers });
+  } catch (error) {
+    watch.controller.abort();
+    watch.dispose();
+    throw watch.failure(error);
   }
-  return resp;
 }
 
 async function downloadToFile(
