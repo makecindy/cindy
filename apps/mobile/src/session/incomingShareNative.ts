@@ -143,7 +143,9 @@ export function rejectUnreadableSharedPayloads(): void {
 export function cancelPendingSharedPayloads(): void {
   if (typeof native?.cancelPendingImports === 'function') {
     native.cancelPendingImports();
+    return;
   }
+  consumeOpenFileFailure();
 }
 
 function isMissingShareCopy(uri: string): boolean {
