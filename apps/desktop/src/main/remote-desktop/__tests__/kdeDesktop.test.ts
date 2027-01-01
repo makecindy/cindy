@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   spawn: vi.fn(),
   userData: '',
   appId: 'com.cindy.test',
+  warn: vi.fn(),
 }));
 vi.mock('node:child_process', () => ({ execFile: vi.fn(), spawn: h.spawn }));
 vi.mock('node:util', async (load) => ({
@@ -17,7 +18,7 @@ vi.mock('node:util', async (load) => ({
   promisify: () => h.exec,
 }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => h.userData } }));
-vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
+vi.mock('../../logger', () => ({ createLogger: () => ({ warn: h.warn, info: vi.fn() }) }));
 vi.mock('../../linux-wayland-shortcuts/WaylandGlobalShortcutsService', () => ({
   resolveLinuxPortalAppId: () => h.appId,
 }));
@@ -80,6 +81,7 @@ beforeEach(() => {
   vi.stubEnv('HYPRLAND_INSTANCE_SIGNATURE', undefined);
   h.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-kde-'));
   h.spawn.mockReset();
+  h.warn.mockReset();
   h.exec.mockReset().mockImplementation(async (_binary: string, args: string[]) => ({
     stdout: args[0] === '--portal-monitors' ? JSON.stringify(monitors) : 'ready\n',
   }));
@@ -149,6 +151,27 @@ describe('KDE remote control approval', () => {
   it('does not reuse an approval given to another installation', async () => {
     approve('com.cindy.other');
     expect((await startCindy()).kdeDesktopAuthorized()).toBe(false);
+  });
+
+  it('explains an unreadable approval once without leaking it, and stays quiet when none exists', async () => {
+    let kde = await startCindy();
+    expect(kde.kdeDesktopAuthorized()).toBe(false);
+    expect(h.warn).not.toHaveBeenCalled();
+
+    fs.mkdirSync(path.dirname(approvalFile()), { recursive: true });
+    fs.writeFileSync(approvalFile(), '{"app":"com.cindy.test","token":"secret-token"');
+    kde = await startCindy();
+    expect([kde.kdeDesktopAuthorized(), kde.kdeDesktopAuthorized()]).toEqual([false, false]);
+    expect(h.warn.mock.calls).toEqual([
+      [expect.any(String), { stage: 'parse', code: 'INVALID_JSON' }],
+    ]);
+
+    fs.rmSync(approvalFile());
+    fs.mkdirSync(approvalFile());
+    h.warn.mockReset();
+    kde = await startCindy();
+    expect(kde.kdeDesktopAuthorized()).toBe(false);
+    expect(h.warn.mock.calls).toEqual([[expect.any(String), { stage: 'read', code: 'EISDIR' }]]);
   });
 
   it('never opens a dialog for a remote viewer without an approval', async () => {

@@ -116,16 +116,26 @@ export async function kdeMonitor(displayId: string): Promise<KdeMonitor> {
 }
 
 const approvalFile = () => path.join(app.getPath('userData'), 'remote-desktop', 'kde-portal.json');
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
 let approval: string | null | undefined;
 function approvedToken(): string | null {
   if (approval !== undefined) return approval;
+  approval = null;
+  let text: string;
   try {
-    const saved: unknown = JSON.parse(fs.readFileSync(approvalFile(), 'utf8'));
+    text = fs.readFileSync(approvalFile(), 'utf8');
+  } catch (error) {
+    const code = errorCode(error);
+    if (code !== 'ENOENT') log.warn('KDE approval could not be loaded', { stage: 'read', code });
+    return approval;
+  }
+  try {
+    const saved: unknown = JSON.parse(text);
     const { app: appId, token } = (saved ?? {}) as { app?: unknown; token?: unknown };
     approval =
       appId === resolveLinuxPortalAppId() && typeof token === 'string' && token ? token : null;
   } catch {
-    approval = null;
+    log.warn('KDE approval could not be loaded', { stage: 'parse', code: 'INVALID_JSON' });
   }
   return approval;
 }
@@ -136,8 +146,8 @@ function saveToken(token: string | null): void {
     fs.mkdirSync(path.dirname(approvalFile()), { recursive: true });
     const saved = JSON.stringify({ app: resolveLinuxPortalAppId(), token });
     renameSyncWithRetry(stageExclusiveFileSync(approvalFile(), saved, 0o600), approvalFile());
-  } catch {
-    log.warn('KDE remote control approval could not be saved');
+  } catch (error) {
+    log.warn('KDE approval could not be saved', { stage: 'write', code: errorCode(error) });
   }
 }
 export function kdeDesktopAuthorized(): boolean {

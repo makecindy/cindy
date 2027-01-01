@@ -460,12 +460,12 @@ static bool portal_receive(struct portal_offer *offer, const char *type, size_t 
       break;
   }
   close(fds[0]);
+  *size = used;
   if (!complete) {
     free(bytes);
     return false;
   }
   *data = bytes;
-  *size = used;
   return true;
 }
 static int portal_type_rank(const char *type, bool has_png) {
@@ -483,35 +483,38 @@ static int portal_type_rank(const char *type, bool has_png) {
     return -1;
   return 4;
 }
-static void portal_save(struct portal_selection *selection, gint64 until) {
+static bool portal_save(struct portal_selection *selection, gint64 until) {
   portal_forget_saved(selection);
   struct portal_offer *offer = selection->offer;
   if (!offer)
-    return;
-  bool has_png = false;
+    return true;
+  bool has_png = false, unreadable = false;
   size_t total = 0;
   for (int i = 0; i < offer->count; i++)
     has_png |= !strcmp(offer->types[i], "image/png");
   for (int rank = 0; rank <= 4; rank++)
     for (int i = 0; i < offer->count; i++) {
       unsigned char *data;
-      size_t size;
+      size_t size = 0, limit = PORTAL_SAVED_BYTES - total;
       if (selection->saved_count == PORTAL_SAVED_TYPES)
-        return;
-      if (portal_type_rank(offer->types[i], has_png) != rank ||
-          !portal_receive(offer, offer->types[i], PORTAL_SAVED_BYTES - total, until,
-                          &data, &size))
+        return true;
+      if (portal_type_rank(offer->types[i], has_png) != rank)
         continue;
+      if (!portal_receive(offer, offer->types[i], limit, until, &data, &size)) {
+        unreadable |= size < limit;
+        continue;
+      }
       char *type = strdup(offer->types[i]);
       if (!type) {
         free(data);
-        return;
+        return selection->saved_count > 0;
       }
       selection->saved[selection->saved_count].type = type;
       selection->saved[selection->saved_count].data = data;
       selection->saved[selection->saved_count++].size = size;
       total += size;
     }
+  return selection->saved_count || !unreadable;
 }
 static void portal_own(int index, bool text) {
   struct portal_selection *selection = &portal_selections[index];
@@ -598,13 +601,14 @@ static bool portal_save_selections(void) {
   for (int attempt = 0; attempt < 2 && !stopping; attempt++) {
     gint64 until = portal_ms() + PORTAL_SAVE_MS;
     unsigned before = portal_selection_changes;
+    bool preserved = true;
     for (int i = 0; i < 2; i++)
       if (!portal_selections[i].source)
-        portal_save(&portal_selections[i], until);
+        preserved &= portal_save(&portal_selections[i], until);
     if (wl_display_roundtrip(display) < 0)
       return false;
     if (portal_selection_changes == before)
-      return !stopping;
+      return preserved && !stopping;
   }
   return false;
 }
