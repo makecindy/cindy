@@ -14,7 +14,14 @@ import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions }
 import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction, type ExecutorGateMode } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
-import { cleanupWindowsMsysGroup, findWindowsGitBash, runOnce, ShellSession, truncateOutput } from '../shell';
+import {
+  cleanupWindowsMsysGroup,
+  collapseCarriageReturnProgress,
+  findWindowsGitBash,
+  runOnce,
+  ShellSession,
+  truncateOutput,
+} from '../shell';
 import type { GuardedFetch } from '../webFetch';
 import { ExecutorWorkspace } from '../workspace';
 
@@ -649,12 +656,14 @@ describe('Claude Code style file tools', () => {
     expect(ranged).toBe(`1\t${'x'.repeat(2000)}`);
   });
 
-  it('returns images as image content', async () => {
+  it('returns images as image content with a filename label', async () => {
     const { executor } = makeExecutor();
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
     fs.writeFileSync(path.join(project, 'dot.png'), png);
     const result = await executor.callTool('Read', { file_path: path.join(project, 'dot.png') });
-    expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+    expect(result.content).toHaveLength(2);
+    expect(result.content[0]).toEqual({ type: 'text', text: expect.stringContaining('dot.png [image/png]') });
+    expect(result.content[1]).toMatchObject({ type: 'image', mimeType: 'image/png' });
   });
 
   it('rejects unreadable PNG pixels even when the image header and dimensions are intact', async () => {
@@ -678,7 +687,10 @@ describe('Claude Code style file tools', () => {
 
     fs.writeFileSync(file, png);
     const restored = await executor.callTool('Read', { file_path: file });
-    expect(restored.content).toEqual([{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
+    expect(restored.content).toEqual([
+      { type: 'text', text: expect.stringContaining('无法解码.png [image/png]') },
+      { type: 'image', mimeType: 'image/png', data: png.toString('base64') },
+    ]);
   });
 
   it('validates image headers and rejects empty, corrupted, and Git LFS pointer media files', async () => {
@@ -721,7 +733,8 @@ describe('Claude Code style file tools', () => {
 
     const misnamedResult = await executor.callTool('Read', { file_path: jpegAsPng });
     expect(misnamedResult.isError).not.toBe(true);
-    expect(misnamedResult.content[0]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+    expect(misnamedResult.content[0]).toEqual({ type: 'text', text: expect.stringContaining('misnamed.png [image/jpeg]') });
+    expect(misnamedResult.content[1]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
     fs.writeFileSync(jpegAsPng, jpeg.subarray(0, 12));
     const truncated = await executor.callTool('Read', { file_path: jpegAsPng });
     expect(truncated.isError).toBe(true);
@@ -951,8 +964,17 @@ describe('Claude Code style file tools', () => {
     expect(text(await executor.callTool('Edit', { file_path: file, old_string: 'foo', new_string: 'bar' }))).toContain('Found 2 matches');
     expect(text(await executor.callTool('Edit', { file_path: file, old_string: 'zzz', new_string: 'bar' }))).toContain('String to replace not found');
     expect(text(await executor.callTool('Edit', { file_path: file, old_string: 'foo', new_string: 'foo' }))).toContain('No changes to make');
-    expect((await executor.callTool('Edit', { file_path: file, old_string: 'a\nfoo', new_string: 'A\nbar' })).isError).toBeUndefined();
+    const edited = await executor.callTool('Edit', { file_path: file, old_string: 'a\nfoo', new_string: 'A\nbar' });
+    expect(edited.isError).toBeUndefined();
+    expect(text(edited)).toContain('-1: a');
+    expect(text(edited)).toContain('+1: A');
+    expect(text(edited)).toContain('-2: foo');
+    expect(text(edited)).toContain('+2: bar');
     expect(fs.readFileSync(file, 'utf8')).toBe('A\r\nbar\r\nfoo\r\n');
+    const nearMiss = await executor.callTool('Edit', { file_path: file, old_string: 'A\nbaz', new_string: 'A\nqux' });
+    expect(nearMiss.isError).toBe(true);
+    expect(text(nearMiss)).toContain('Closest lines in file');
+    expect(text(nearMiss)).toContain('2\tbar');
     expect((await executor.callTool('Edit', { file_path: file, old_string: 'o', new_string: '0', replace_all: true })).isError).toBeUndefined();
     expect(fs.readFileSync(file, 'utf8')).toBe('A\r\nbar\r\nf00\r\n');
     const created = path.join(project, 'c.txt');
@@ -1230,6 +1252,136 @@ describe.runIf(posix)('Claude Code style Bash', () => {
     gate.recordApproval({ kind: 'exec', command, cwd: project });
     expect((await executor.callTool('Bash', { command })).isError).toBeUndefined();
     expect(fs.existsSync(outside)).toBe(false);
+  });
+});
+
+describe('shell output formatting and spillover', () => {
+  const nodeBin = `"${process.execPath.replace(/\\/g, '/')}"`;
+
+  it('collapses CR progress frames and keeps 1/3 head and 2/3 tail with honest spill labels', () => {
+    const long = truncateOutput(`${'a\n'.repeat(20_000)}END`);
+    expect(long.length).toBeLessThan(31_000);
+    expect(long).toContain('lines truncated');
+    expect(long.endsWith('END')).toBe(true);
+    const [headPart, tailPart] = long.split(/\n\n\.\.\. \[[^\]]+\] \.\.\.\n\n/);
+    expect(tailPart.length).toBeGreaterThan(headPart.length);
+
+    expect(collapseCarriageReturnProgress('10%\r50%\r100%\r\ndone\r\n')).toBe('100%\r\ndone\r\n');
+    expect(collapseCarriageReturnProgress('10%\r50%\r100%\r')).toBe('100%');
+    expect(collapseCarriageReturnProgress('plain\r\nwindows\r\n')).toBe('plain\r\nwindows\r\n');
+
+    const spillSample = path.join(project, 'tail.log');
+    const fullNote = truncateOutput(`${'a\n'.repeat(20_000)}END`, 30_000, spillSample, false);
+    expect(fullNote).toContain(`full output saved to: ${spillSample}`);
+
+    const droppedNote = truncateOutput(`${'a\n'.repeat(20_000)}END`, 30_000, spillSample, true);
+    expect(droppedNote).toContain(`retained tail output saved to: ${spillSample}`);
+    expect(droppedNote).toContain('8 MiB capture limit');
+    expect(droppedNote).not.toContain('full output saved to:');
+  });
+
+  it('persists full foreground output when truncated and cleans it up on close', async () => {
+    const spillTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-spill-ok-'));
+    const session = new ShellSession({
+      workingDir: project,
+      isAllowedCwd: () => true,
+      tempDir: spillTempDir,
+    });
+    try {
+      const result = await session.run(
+        `${nodeBin} -e "console.log('HEAD_MARKER'); for (let i = 0; i < 4000; i++) console.log('line ' + i + ' ' + 'x'.repeat(12)); console.log('TAIL_MARKER');"`,
+        project,
+        undefined,
+      );
+      expect(result.isError).toBe(false);
+      expect(result.text).toContain('HEAD_MARKER');
+      expect(result.text).toContain('TAIL_MARKER');
+      expect(result.text).toContain('full output saved to:');
+      const match = /full output saved to: ([^\]]+)/.exec(result.text);
+      expect(match).not.toBeNull();
+      const savedPath = match![1].trim();
+      const savedRaw = fs.readFileSync(savedPath, 'utf8');
+      expect(savedRaw).toContain('HEAD_MARKER');
+      expect(savedRaw).toContain('TAIL_MARKER');
+      expect(savedRaw.length).toBeGreaterThan(30_000);
+      await session.close();
+      expect(fs.existsSync(savedPath)).toBe(false);
+    } finally {
+      await session.close();
+      fs.rmSync(spillTempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('removes a newly created foreground output file and logs throttled safe diagnostics on persist failure', async () => {
+    const spillTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-spill-err-'));
+    const session = new ShellSession({
+      workingDir: project,
+      isAllowedCwd: () => true,
+      tempDir: spillTempDir,
+    });
+    const warn = vi.fn();
+    const info = vi.fn();
+    const originalLogger = logger.createLogger;
+    const diagnostic = vi.spyOn(logger, 'createLogger').mockImplementation(scope => ({
+      ...originalLogger(scope),
+      warn,
+      info,
+    }));
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let spillAttempt = 0;
+    const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      if (String(args[0]).endsWith('.log')) {
+        spillAttempt += 1;
+        if (spillAttempt <= 2) {
+          const handle = await realOpen(...args);
+          const realWriteFile = handle.writeFile.bind(handle);
+          vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
+            await realWriteFile('partial prefix', 'utf8');
+            throw Object.assign(new Error(`private ${String(args[0])} secret-output`), { code: 'ENOSPC' });
+          });
+          return handle;
+        }
+        if (spillAttempt === 3) {
+          throw Object.assign(new Error(`private ${String(args[0])}`), { code: 'private/path\nuntrusted' });
+        }
+      }
+      return realOpen(...args);
+    });
+    const command = `${nodeBin} -e "for (let i = 0; i < 4000; i++) console.log('line ' + i + ' ' + 'x'.repeat(12));"`;
+    try {
+      const first = await session.run(command, project, undefined);
+      expect(first.isError).toBe(false);
+      expect(first.text).toContain('lines truncated');
+      expect(first.text).not.toContain('saved to:');
+      expect(fs.readdirSync(spillTempDir).filter((name) => name.endsWith('.log'))).toEqual([]);
+
+      const second = await session.run(command, project, undefined);
+      expect(second.isError).toBe(false);
+      expect(second.text).not.toContain('saved to:');
+      expect(warn.mock.calls).toEqual([
+        ['Foreground output persistence failed', { stage: 'write', code: 'ENOSPC' }],
+      ]);
+
+      const third = await session.run(command, project, undefined);
+      expect(third.isError).toBe(false);
+      expect(third.text).not.toContain('saved to:');
+      expect(warn.mock.calls).toEqual([
+        ['Foreground output persistence failed', { stage: 'write', code: 'ENOSPC' }],
+        ['Foreground output persistence failed', { stage: 'open', code: 'UNKNOWN', previousSuppressed: 1 }],
+      ]);
+
+      const recovered = await session.run(command, project, undefined);
+      expect(recovered.isError).toBe(false);
+      expect(recovered.text).toContain('full output saved to:');
+      expect(info.mock.calls).toEqual([
+        ['Foreground output persistence recovered', {}],
+      ]);
+    } finally {
+      openSpy.mockRestore();
+      diagnostic.mockRestore();
+      await session.close();
+      fs.rmSync(spillTempDir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -82,8 +82,9 @@ function Harness() {
   );
 }
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await Promise.resolve();
   vi.clearAllMocks();
   auth.beginAddAccount.mockReset();
   auth.beginAddAccount.mockResolvedValue({
@@ -135,6 +136,8 @@ describe('AddAccountLoginPage app-shell cover', () => {
       </StrictMode>,
     );
     expect(auth.beginAddAccount).toHaveBeenCalledOnce();
+    await act(async () => {});
+    expect(auth.cancelAddAccount).not.toHaveBeenCalled();
     expect(toast.loading).toHaveBeenCalledTimes(2);
     expect(toast.dismiss).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'leave route' }));

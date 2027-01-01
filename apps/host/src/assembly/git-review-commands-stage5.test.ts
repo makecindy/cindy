@@ -69,6 +69,11 @@ async function ensureGitSeedTemplate(reflog: boolean) {
   const seedBare = path.join(seedRoot, 'remote.git');
   git(seedRoot, 'init', '-q', '-b', 'main', seedRepo);
   git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedBare);
+  for (const repository of [seedRepo, seedBare]) {
+    git(repository, 'config', 'gc.auto', '0');
+    git(repository, 'config', 'maintenance.auto', 'false');
+    git(repository, 'config', 'receive.autogc', 'false');
+  }
   if (!reflog) git(seedRepo, 'config', 'core.logAllRefUpdates', 'false');
   git(seedRepo, 'config', 'core.autocrlf', 'false');
   git(seedRepo, 'config', 'user.email', 'fixture@example.invalid');

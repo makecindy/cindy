@@ -14,7 +14,6 @@ const io = vi.hoisted(() => ({
     providerId?: string;
     owner: { displayName: string; region?: 'global' | 'cn' };
   }>),
-  providerShareAgentDeviceId: vi.fn((id: string) => `share:${id}`),
 }));
 
 vi.mock('../../appCapabilities.js', () => ({
@@ -34,7 +33,6 @@ vi.mock('../../device-link/index.js', () => ({
 }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   getReceivedShares: io.getReceivedShares,
-  providerShareAgentDeviceId: io.providerShareAgentDeviceId,
 }));
 
 import {
@@ -67,7 +65,6 @@ describe('listWorkerAgentLocations', () => {
     io.revokedByRemote.clear();
     io.handleListDevices.mockReset();
     io.getReceivedShares.mockReset();
-    io.providerShareAgentDeviceId.mockClear();
     io.handleListDevices.mockResolvedValue({ devices: [] });
     io.getReceivedShares.mockReturnValue([]);
   });

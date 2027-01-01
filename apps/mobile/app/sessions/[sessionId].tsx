@@ -2,6 +2,7 @@ import { useComposerKeyboardVoice } from '@/session/useComposerKeyboardVoice';
 import { RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
+import { usePaletteRetry } from '@/session/usePaletteRetry';
 import { useAtResourcePalette } from '@/session/useAtResourcePalette';
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
@@ -133,7 +134,7 @@ import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAtta
 import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
-import type { UnsentInputMutation } from '@cindy/device-link';
+import type { Topic, UnsentInputMutation } from '@cindy/device-link';
 import {
   useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
@@ -237,7 +238,10 @@ import {
   resolveVisibleConnectionError,
 } from '@/components/connectionBannerVisibility';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLinkPeerDetail } from '@/device-link/deviceLinkStateStore';
+import {
+  useDeviceLinkPeerDetail,
+  useDeviceLinkSubscriptionIdentity,
+} from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
 import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
@@ -1282,6 +1286,7 @@ const ENQUEUE_RECONNECT_BACKOFF_MS = 300;
 const COMPOSER_ACTIVITY_SETTLE_MS = 600;
 const MOBILE_AGENT_PREWARM_INTERVAL_MS = 30_000;
 const EMPTY_PROVIDER_VIEWS: readonly ProviderView[] = [];
+const EMPTY_SUBSCRIPTION_TOPICS: readonly Topic[] = [];
 const EMPTY_MODEL_OPTIONS: readonly MobileModelOption[] = [];
 const RETURN_FALSE_ASYNC = () => Promise.resolve(false);
 const RETURN_FALSE = () => false;
@@ -2278,8 +2283,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const pluginEngineTargetIsRemote = !!pluginEngineTargetId && pluginEngineTargetId !== deviceId;
   const pluginEngineSwitchEligible = !!currentSession && !!deviceId && !isSharedTaskPeer(deviceId)
     && !currentSession.remoteHostId
-    && isPluginEngineSwitchSourceAllowed(currentSession.source)
-    && currentSession.status !== 'archived';
+    && isPluginEngineSwitchSourceAllowed(currentSession.source);
   const [pluginAppActive, setPluginAppActive] = useState(() => AppState.currentState === 'active');
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -2392,9 +2396,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [readAckSyncedKey, setReadAckSyncedKey] = useState<string | null>(null);
   const [contentSyncedKey, setContentSyncedKey] = useState<string | null>(null);
-  const subscriptionAck = deviceId && sessionId
-    ? (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null)
-      : null;
+  const subscriptionTopics = useMemo<readonly Topic[]>(
+    () => (deviceId && sessionId ? ['sessions', `session:${sessionId}`] : EMPTY_SUBSCRIPTION_TOPICS),
+    [deviceId, sessionId],
+  );
+  const subscriptionAck = useDeviceLinkSubscriptionIdentity(deviceId, subscriptionTopics);
   const contentRecoveryKey = subscriptionAck === null ? null
     : JSON.stringify([deviceId, sessionId, connectionEpoch, subscriptionAck]);
   const contentRecoveryKeyRef = useRef(contentRecoveryKey);
@@ -9514,7 +9520,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : '[NOT_CONNECTED]');
       return;
     }
-    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true });
+    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
     if (isAndroid) androidStopInFlightRef.current = true;
     playHaptic('commit');
     setStopPending(true);
@@ -11988,8 +11994,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const sessionModelGroupsEligible = !!currentSession && !!deviceId && !isSharedTaskPeer(deviceId)
     && (!pluginEngineTask || sessionAgentSwitchSupported)
-    && currentSession.source !== 'review'
-    && currentSession.status !== 'archived';
+    && currentSession.source !== 'review';
   const activeSessionModelGroupBinding = sessionModelGroupsEligible
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
@@ -16762,6 +16767,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 openVoiceOverlayRef={openVoiceOverlayRef}
                 voiceOverlayAvailableRef={voiceOverlayAvailableRef}
                 holdToTalkHybridDriver={holdToTalkHybridDriver}
+                screenFocused={pluginScreenFocused}
                   />
                 </>
                         ) : null}
@@ -17257,7 +17263,6 @@ function SessionComposerPalette({
   const [slashCommands, setLocalSlashCommands] = useState<MobileSlashCommand[]>([]);
   const [slashPaletteLoading, setSlashPaletteLoading] = useState(false);
   const [slashFailed, setSlashFailed] = useState(false);
-  const [slashRetry, setSlashRetry] = useState(0);
   const partialSlash = useRef<{ key: string; items: MobileSlashCommand[] } | null>(null);
   const setSlashCommands = useCallback((commands: MobileSlashCommand[]) => {
     commandsRef.current = commands;
@@ -17274,11 +17279,27 @@ function SessionComposerPalette({
       : [],
     [canUseComposer, canUseSideChats, composerTrigger, slashCommands, t],
   );
+  const canLoadPalette = canUseComposer && !shareSelectionActive && !isRemoteSessionMissing(currentSession);
+  const slashSessionId = currentSession?.id ?? null;
+  const slashSessionAgentKind = currentSession?.agentKind ?? null;
+  const slashSessionWorkingDir = currentSession?.workingDir ?? '';
+  const slashPaletteKey = currentSession && deviceId
+    ? buildComposerPaletteCacheKey(
+      deviceId,
+      isPluginEngineSessionKind(currentSession.agentKind) ? 'acp' : agentKindForSession(currentSession),
+      currentSession.workingDir ?? '',
+      currentSession.id,
+    )
+    : '';
+  const { attempt: slashRetry, retry: retrySlash, forceReload: slashForceReload } = usePaletteRetry(
+    canUseRemoteSessionControls, canLoadPalette && composerTrigger.kind === 'slash', slashPaletteKey,
+  );
   const atPalette = useAtResourcePalette({
+    controlsAvailable: canUseRemoteSessionControls,
     deviceId,
     sessionId: currentSession?.id,
     agentKind: currentSession ? agentKindForSession(currentSession) : 'claude-code',
-    workingDir: canUseRemoteSessionControls ? currentSession?.workingDir : undefined,
+    workingDir: canLoadPalette ? currentSession?.workingDir : undefined,
     query: composerTrigger.kind === 'at' ? composerTrigger.query : undefined,
     maker,
     openLink,
@@ -17290,15 +17311,11 @@ function SessionComposerPalette({
     [atPalette.items, canUseComposer, composerTrigger],
   );
 
-  const slashSessionId = currentSession?.id ?? null;
-  const slashSessionAgentKind = currentSession?.agentKind ?? null;
-  const slashSessionAgentDeviceId = currentSession?.agentDeviceId ?? null;
-  const slashSessionWorkingDir = currentSession?.workingDir ?? '';
   const currentSessionForSlashRef = useRef(currentSession);
   currentSessionForSlashRef.current = currentSession;
   useEffect(() => {
     const currentSession = currentSessionForSlashRef.current;
-    if (!canUseRemoteSessionControls || composerTrigger.kind !== 'slash' || !currentSession || !deviceId) {
+    if (!canLoadPalette || composerTrigger.kind !== 'slash' || !currentSession || !deviceId) {
       partialSlash.current = null;
       setSlashCommands([]);
       setSlashPaletteLoading(false);
@@ -17307,23 +17324,19 @@ function SessionComposerPalette({
     }
     pendingSkillSelectionRef.current = null;
     const isPluginSlash = isPluginEngineSessionKind(currentSession.agentKind);
-    const pluginSlashRemote = isPluginSlash && !!currentSession.agentDeviceId;
     const agentKind = isPluginSlash ? ('acp' as const) : agentKindForSession(currentSession);
-    const paletteCacheKey = buildComposerPaletteCacheKey(
-      deviceId,
-      pluginSlashRemote ? 'acp:remote' : agentKind,
-      currentSession.workingDir ?? '',
-      currentSession.id,
-    );
     return startSlashPaletteLoad({
-      key: paletteCacheKey,
+      key: slashPaletteKey,
       partial: partialSlash,
       connect: () => openLink(deviceId),
       sources: {
-        commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(agentKind, { sessionId: currentSession.id }),
-        skills: pluginSlashRemote ? undefined : () => maker.listAgentSkills(agentKind, {
+        commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(
+          agentKind,
+          slashForceReload ? { sessionId: currentSession.id, forceReload: true } : { sessionId: currentSession.id },
+        ),
+        skills: () => maker.listAgentSkills(agentKind, {
           ...(currentSession.workingDir ? { workingDir: currentSession.workingDir } : {}),
-          forceReload: false,
+          forceReload: slashForceReload,
           sessionId: currentSession.id,
         }),
         desktop: () => maker.listDesktopCommands(),
@@ -17332,8 +17345,7 @@ function SessionComposerPalette({
       setLoading: setSlashPaletteLoading,
       setFailed: setSlashFailed,
     });
-  }, [slashRetry, canUseRemoteSessionControls, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionAgentDeviceId, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
-
+  }, [slashRetry, slashForceReload, slashPaletteKey, canLoadPalette, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
 
   return (
     <>
@@ -17352,7 +17364,7 @@ function SessionComposerPalette({
             <ComposerPalettePanel
               emptyText={t('session.common.noMatchingCommands')}
               failure={slashFailed ? 'retryable' : null}
-              onRetry={() => setSlashRetry(value => value + 1)}
+              onRetry={retrySlash}
               loading={slashPaletteLoading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
               testID="session.slashPalette"
@@ -17500,6 +17512,7 @@ interface SessionComposerInputProps {
   openVoiceOverlayRef: RefObject<((options?: OpenTapOverlayOptions) => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
+  screenFocused: boolean;
 }
 
 const ignoreCollapsedPress = () => undefined;
@@ -17513,7 +17526,7 @@ function SessionComposerInput({
   preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, remoteStopUnavailable, remoteUnavailableReason, voiceState, voiceStartPending, onKeyboardVoice, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, voiceBubbleShown, onVoiceSendPending, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, voiceBubbleShown, onVoiceSendPending, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver, screenFocused,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
@@ -17619,6 +17632,7 @@ function SessionComposerInput({
       voiceStartPending,
       sending,
     }),
+    focused: screenFocused,
     tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending && !voiceBubbleShown,
     inputFocused: composerFocused,
     onHoldStart: () => {

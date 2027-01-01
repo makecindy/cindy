@@ -167,7 +167,10 @@ import {
   isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
   isKeyedScriptDelivery,
+  QUEUED_EXECUTION_SOURCE,
+  type QueuedExecutionSource,
   queuedDeviceInputOrigin,
+  queuedExecutionSource,
   replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -447,6 +450,7 @@ export interface AgentInputSendOpts {
   voiceDictation?: true;
   onVoiceDictationNoteApplied?: () => void;
   sourceOrigin?: AgentInputQueuedMessage['origin'];
+  readonly [QUEUED_EXECUTION_SOURCE]?: QueuedExecutionSource;
   [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
   sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
@@ -3346,6 +3350,7 @@ export class AgentInputCoordinator {
       beforeEnqueue?: () => void;
       beforeNewInput?: () => void;
       inputIsCurrent?: () => boolean;
+      preserveExistingRecovery?: boolean;
     },
   ): Promise<void> {
     if (!isRestartRecoverableInput(item)) throw new Error('Input source owns recovery; no durable queue receipt');
@@ -3392,6 +3397,7 @@ export class AgentInputCoordinator {
       await this.enqueueAndFlushSnapshot(sessionId, item, {
         ...options?.enqueueOptions,
         ...(options?.beforeNewInput ? { beforeNewInput: options.beforeNewInput } : {}),
+        ...(options?.preserveExistingRecovery === true ? { preserveExistingRecovery: true } : {}),
         onDuplicate: () => { duplicate = true; options?.enqueueOptions?.onDuplicate?.(); },
       }, options?.sharedReconnectTarget, () => {
         owned = state.pendingQueue.find(entry => entry.clientId === item.clientId);
@@ -3427,6 +3433,7 @@ export class AgentInputCoordinator {
       deferDrain?: boolean;
       onDuplicate?: () => void;
       beforeNewInput?: () => void;
+      preserveExistingRecovery?: boolean;
       [startupInterruptedContinuation]?: true;
     },
     sharedReconnectTarget?: Session,
@@ -3494,7 +3501,7 @@ export class AgentInputCoordinator {
     const queuesBehindQuotaReopen = state.activeTurn?.reopenQuotaOfferCaptured === true && !isUiContinuationItem(item);
     const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;
     const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;
-    if (!automaticOrigin) state.orcaReportsStopped = false;
+    if (!automaticOrigin && !opts?.preserveExistingRecovery) state.orcaReportsStopped = false;
     const existingRecovery = state.recovery;
     const recoveringReport = existingRecovery?.kind === 'queue-head'
       ? state.pendingQueue.find((row) => row.clientId === existingRecovery.clientId) : undefined;
@@ -3512,7 +3519,8 @@ export class AgentInputCoordinator {
       && state.remoteStartupLease !== null
       && Boolean(this.drainRowAtFront(sessionId, state, state.remoteStartupLease.clientId));
     const preservesExistingRecovery =
-      schedulerOrigin || preservesReportRecovery || preservesStartupAdmissionRecovery || preservesRemoteStartupRecovery;
+      schedulerOrigin || preservesReportRecovery || preservesStartupAdmissionRecovery || preservesRemoteStartupRecovery
+      || opts?.preserveExistingRecovery === true;
     const preservesAutoResume = preservesSharedReconnect || preservesExistingRecovery || queuesBehindQuotaReopen;
     if (!preservesAutoResume) {
       this.cancelPreparedAutoResume(sessionId, state);
@@ -3524,7 +3532,7 @@ export class AgentInputCoordinator {
     } else if ((automaticOrigin || item.silent === true) && !preservesExistingRecovery) {
       if (preservesSharedReconnect || queuesBehindQuotaReopen) this.deps.onAutomaticEnqueue?.(sessionId, item, true);
       else this.deps.onAutomaticEnqueue?.(sessionId, item);
-    } else if (!automaticOrigin && item.silent !== true) {
+    } else if (!automaticOrigin && item.silent !== true && !opts?.preserveExistingRecovery) {
       this.deps.onUserEnqueue?.(sessionId);
       if (!item.autoResume && isOwnerOwnMessage({ ...item, appMessageGuard: queuedAppMessageGuard(item) }) && !getDeviceLinkInvokeContext()?.sharedTask) {
         this.deps.onOwnerMessage?.(sessionId, item);
@@ -3554,14 +3562,14 @@ export class AgentInputCoordinator {
       queueHeadRecovery?.kind === 'queue-head' && !automaticOrigin && uiContinuation
         ? this.drainRowAtFront(sessionId, state, queueHeadRecovery.clientId)
         : undefined;
-    const retryCodexSharedLink = !automaticOrigin && !schedulerOrigin && item.silent !== true && item.origin?.kind !== 'orca'
+    const retryCodexSharedLink = !automaticOrigin && !schedulerOrigin && !opts?.preserveExistingRecovery && item.silent !== true && item.origin?.kind !== 'orca'
       && this.shouldRetryCodexSharedAuthLink(sessionId, state, failedQueueHeadForUiContinue ?? item);
     if (retryCodexSharedLink) {
       this.codexSharedLinkErrorSessions.delete(state);
     }
     if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state, this.isOwnerTakeoverInput(item));
     const currentQueueHeadRecovery = state.recovery;
-    if (currentQueueHeadRecovery?.kind === 'queue-head' && !automaticOrigin &&
+    if (currentQueueHeadRecovery?.kind === 'queue-head' && !automaticOrigin && !opts?.preserveExistingRecovery &&
       (!this.queueHeadWaits.has(currentQueueHeadRecovery) || uiContinuation)) {
       const abandonedClientId = currentQueueHeadRecovery.clientId;
       if (uiContinuation) {
@@ -3598,7 +3606,7 @@ export class AgentInputCoordinator {
     } else {
       state.pendingQueue.push(item);
     }
-    if (!automaticOrigin && item.silent !== true) {
+    if (!automaticOrigin && item.silent !== true && !opts?.preserveExistingRecovery) {
       if (uiContinuation) {
         if (!opts?.[startupInterruptedContinuation]) this.noteUserAction(sessionId);
       } else this.touchUserSend(sessionId, opts?.sendAtMs, queuesBehindQuotaReopen);
@@ -5041,6 +5049,7 @@ export class AgentInputCoordinator {
           onVoiceDictationNoteApplied: () => { this.voiceDictationNoteAppliedItems.add(item); },
         } : {}),
         ...(item.sourceDevice ? { sourceDevice: item.sourceDevice } : {}),
+        [QUEUED_EXECUTION_SOURCE]: queuedExecutionSource(item),
         ...(!isHostGeneratedSteerItem(item) && item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
         ...(!isHostGeneratedSteerItem(item) && item.origin ? { sourceOrigin: item.origin } : {}),
       });

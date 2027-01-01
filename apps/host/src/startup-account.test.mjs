@@ -299,7 +299,11 @@ test('an adopted cross-region personal session stays signed out; an organization
 
 test('a desktop that opens the profile refuses the start: lease released, blocked, nothing read or opened', async t => {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-coexistence-start-'));
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
+  const child = spawn(
+    process.execPath,
+    ['-e', 'process.stdin.resume(); process.stdin.once("end", () => process.exit(0)); setTimeout(() => process.exit(0), 60_000);'],
+    { stdio: ['pipe', 'ignore', 'ignore'] },
+  );
   await once(child, 'spawn');
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) { const exited = once(child, 'exit'); child.kill(); await exited; }

@@ -104,6 +104,16 @@ describe('agent input queue snapshot durability boundary', () => {
         })).rejects.toThrow('writer changed');
         expect(payload()).toBe(original);
       }
+      await expect(awaitAgentInputQueueSnapshotPersistence(sid)).resolves.toBeUndefined();
+      const first = saveAgentInputQueueSnapshot(sid, [queued('aborted-1')], false, false, () => {
+        throw new Error('aborted 1');
+      });
+      const second = saveAgentInputQueueSnapshot(sid, [queued('aborted-2')], false, false, () => {
+        throw new Error('aborted 2');
+      });
+      await expect(first).rejects.toThrow('aborted 1');
+      await expect(second).rejects.toThrow('aborted 2');
+      await expect(awaitAgentInputQueueSnapshotPersistence(sid)).resolves.toBeUndefined();
     } finally {
       sqlite.close();
     }

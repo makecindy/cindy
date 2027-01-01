@@ -1182,6 +1182,35 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     } finally { fakeAdapter.output = previous; }
   });
 
+  it('guides a personal Feishu ACP turn with unreadable media to a new Cindy task', async () => {
+    setMainLocale('en');
+    const previous = fakeAdapter.output;
+    const commitFinal = vi.fn(async (_delivery: { text: string }) => {});
+    fakeAdapter.output = { kind: 'rich-card', im: mocks.feishuIm as unknown as ChannelIM, commitFinal };
+    try {
+      const h = setupSession(async () => ({ accepted: true }));
+      Object.assign(h.session, { agentKind: 'acp' });
+      const args = { botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: '30|8', text: 'first', attachments: [], queueMode: 'external' as const, beforeProviderStart: async () => undefined };
+      const first = await getRunner().dispatchAgentTurn(args);
+      if (first.kind !== 'accepted') throw new Error('first turn was not accepted');
+      h.emit({ type: 'error', data: {
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+        reason: 'acp-request-failed', errorStatus: 400, isTerminal: true,
+      } });
+      const result = await first.terminal;
+      expect(result.kind).toBe('error');
+      expect(getRunner().vendorOptionsForSession(first.sessionId)?.source).toBe('feishu');
+      const next = await getRunner().dispatchAgentTurn({ ...args, userMessageId: '30|9', text: 'continue' });
+      if (next.kind !== 'accepted') throw new Error('follow-up was not accepted');
+      expect(next.sessionId).toBe(first.sessionId);
+      expect(h.send).toHaveBeenCalledTimes(2);
+      h.emit({ type: 'done', data: {} });
+      await next.terminal;
+      expect(commitFinal.mock.calls).toHaveLength(2);
+      expect(commitFinal.mock.calls[0]?.[0]?.text).toBe('❌ Error: The engine couldn’t read a file or media in this conversation. Start a new session in Cindy.');
+    } finally { fakeAdapter.output = previous; }
+  });
+
   it.each(['stream', 'start-failed', 'storage-failed'] as const)('commits terminal errors once and releases the next turn: %s', async mode => {
     setMainLocale('en');
     const previous = fakeAdapter.output;
@@ -5596,7 +5625,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     });
     expect(result.stopped).toBe(true);
     expect(mocks.noteSilentStopSessionReset).not.toHaveBeenCalled();
-    expect(mocks.stopSessionTurnExplicitly).toHaveBeenCalledWith('feishu-session');
+    expect(mocks.stopSessionTurnExplicitly).toHaveBeenCalledWith('feishu-session', { trigger: 'chat-command' });
     expect(h.abort).toHaveBeenCalledTimes(1);
 
     const settleCb = (mocks.onSilentStopSettled.mock.calls[0] as unknown[])[1] as (
