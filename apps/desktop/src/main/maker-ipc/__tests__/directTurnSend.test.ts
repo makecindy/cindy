@@ -12,17 +12,19 @@ const session = { kind: 'session' as const, senderSessionId: 'sender', displayTe
 
 function setup() {
   let generation = 0;
+  let running = false;
   let terminal: { kind: 'none' | 'done' | 'error'; generation?: number } = { kind: 'none' };
   let outcome: SessionSendResult | Error = { accepted: true };
   const sent: SessionSendOptions[] = [];
   const runtime = {
     id,
     instanceId: 'live',
-    isTurnRunning: () => true,
+    isTurnRunning: () => running,
     getTurnGeneration: () => generation,
     async send(_message: UserMessage, opts?: SessionSendOptions): Promise<SessionSendResult> {
       sent.push(opts!);
       generation += 1;
+      running = true;
       terminal = { kind: 'none' };
       await opts?.onAccepted?.();
       opts?.onDispatching?.();
@@ -35,7 +37,7 @@ function setup() {
   const coordinator = new AgentInputCoordinator({
     closeSessionForRebuild: async () => {}, sendToAgent: vi.fn(), steerToAgent: async () => {},
     abortSession: async () => {}, createUserMessage: vi.fn(), touchUserSend: async () => {}, emitProjection: () => {},
-    isTurnRunning: () => true, hasPendingInteraction: () => false, getAgentKind: () => 'acp',
+    isTurnRunning: () => true, isLiveTurnRunning: () => running, hasPendingInteraction: () => false, getAgentKind: () => 'acp',
     getSdkSessionId: async () => 'native', getTurnSessionIdentity: () => current,
     getTurnGeneration: () => generation, getObservedCurrentTurnTerminal: () => terminal,
   });
@@ -48,6 +50,7 @@ function setup() {
     end: (type: 'done' | 'error') => coordinator.onTurnEvent(id, type, undefined, undefined,
       { sessionInstanceId: 'live', sessionTurnGeneration: generation }),
     observe: (kind: 'done' | 'error') => { terminal = { kind, generation }; },
+    goIdle: () => { running = false; },
     nextTurn: () => { generation += 1; },
     replaceRuntime: () => { current = { instanceId: 'replacement' }; },
     answer: (next: SessionSendResult | Error) => { outcome = next; },
@@ -101,6 +104,13 @@ describe('direct turn input', () => {
     const h = setup();
     await h.send();
     h.observe(kind);
+    expect(h.scoped()).toBe(false);
+  });
+
+  it('ends when the engine goes idle without reporting an end', async () => {
+    const h = setup();
+    await h.send();
+    h.goIdle();
     expect(h.scoped()).toBe(false);
   });
 

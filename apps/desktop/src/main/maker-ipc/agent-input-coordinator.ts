@@ -1610,6 +1610,7 @@ export class AgentInputCoordinator {
 
   getActiveDirectTurn(sessionId: string): DirectTurnInput & { generation: number; automatic: boolean } | null {
     if (this.states.get(sessionId)?.activeTurn) return null;
+    if (!(this.deps.isLiveTurnRunning?.(sessionId) ?? this.deps.isTurnRunning(sessionId))) return null;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     const turn = runtime ? this.directTurns.get(runtime) : undefined;
     if (!turn || turn.signal.aborted || turn.generation !== this.deps.getTurnGeneration?.(sessionId)) return null;
