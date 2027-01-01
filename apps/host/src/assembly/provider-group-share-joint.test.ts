@@ -207,12 +207,12 @@ test('switching to another account stops the group and sharing of the old one, a
 
 async function fastHost(t: TestContext, stored: (h: JointHost) => void = () => {}) {
   const told: boolean[] = [];
-  const codex = { fastPolicies: { async notifySubscriptionFastPolicyChanged() { told.push(providerFastPolicy.allows(PROVIDER)); } }, codexHistory: {} };
+  const fastPolicies = { async notifySubscriptionFastPolicyChanged() { told.push(providerFastPolicy.allows(PROVIDER)); } };
   let host: JointHost | null = null;
   const h = host = await localGroup(t, {
     agents: undefined,
     change: { pushes: { providerChanged() {}, catalogChanged: () => stored(host!) } },
-    group: { codexRuntime: () => codex as never },
+    group: { fastPolicies: () => fastPolicies as never },
   });
   await h.begin();
   const window = await openWindow(t, h);

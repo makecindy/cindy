@@ -110,7 +110,7 @@ async function quota(command: ReturnType<typeof setup>['command']) {
   return { port, result: prepared.result };
 }
 
-test('the share command composition is loaded only by the activation, and its contract is not registered', () => {
+test('the share command composition is loaded only by the activation, behind the registered contract', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
@@ -125,7 +125,7 @@ test('the share command composition is loaded only by the activation, and its co
   for (const [file, line] of Object.entries(typeOnly)) {
     assert.deepEqual(fs.readFileSync(path.join(root, file), 'utf8').split(/\r?\n/).filter(row => /provider-share-command|createHostProviderShareCommand/.test(row)), [line]);
   }
-  assert.equal(findHostIpcEntry('provider-share:command'), undefined);
+  assert.ok(findHostIpcEntry('provider-share:command'));
   const cores = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /providerShare(?:CommandRoutes|WriteAuthority|AvailabilityGate)Core/.test(fs.readFileSync(path.join(root, file), 'utf8')));
