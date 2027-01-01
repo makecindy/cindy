@@ -334,7 +334,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   const activeUsageOps = new Map<string, Set<{ invalidated: boolean }>>();
   const ownerUsageKeys = new Set<string>();
   const persistedKeysByCacheKey = new Map<string, string>();
-  const skippedHydrationKeys = new Set<string>();
+  const skippedHydrationKeys = new Map<string, 'pending' | 'cleared' | 'failed'>();
   const evictedEngines = new Set<string>();
   const freshAfterEvictKeys = new Set<string>();
   const pendingPersistenceClears = new Map<string, Promise<void>>();
@@ -404,6 +404,18 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     const live = findLiveWithGhost(engineKey, () => true);
     return live ? usagePersistenceVersionToken(ghostPluginRevision(live.ghost), live.harness.availability.version) : undefined;
   };
+  const trimSkippedHydrationKeys = (): void => {
+    for (const [candidate, status] of skippedHydrationKeys) {
+      if (skippedHydrationKeys.size <= MAX_USAGE_CACHE_ENTRIES) break;
+      if (status === 'cleared') skippedHydrationKeys.delete(candidate);
+    }
+    const maxProtected = MAX_USAGE_CACHE_ENTRIES * 8;
+    while (skippedHydrationKeys.size > maxProtected) {
+      const oldest = skippedHydrationKeys.keys().next().value;
+      if (oldest === undefined) break;
+      skippedHydrationKeys.delete(oldest);
+    }
+  };
   const invalidateUsageCacheKey = (cacheKey: string, scope = usageOwnerScope, versionToken?: string): void => {
     cancelActiveUsageOps(cacheKey);
     usageCache.delete(cacheKey);
@@ -411,11 +423,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     ownerUsageKeys.delete(cacheKey);
     freshAfterEvictKeys.delete(cacheKey);
     skippedHydrationKeys.delete(cacheKey);
-    skippedHydrationKeys.add(cacheKey);
-    if (skippedHydrationKeys.size > MAX_USAGE_CACHE_ENTRIES) {
-      const oldest = skippedHydrationKeys.values().next().value;
-      if (oldest !== undefined) skippedHydrationKeys.delete(oldest);
-    }
+    skippedHydrationKeys.set(cacheKey, deps.usagePersistence ? 'pending' : 'cleared');
+    trimSkippedHydrationKeys();
     const knownPersistKey = persistedKeysByCacheKey.get(cacheKey);
     persistedKeysByCacheKey.delete(cacheKey);
     if (deps.usagePersistence) {
@@ -424,9 +433,26 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const keysToDelete = new Set<string>([usagePersistenceCacheKey(cacheKey, resolvedToken)]);
       if (knownPersistKey) keysToDelete.add(knownPersistKey);
       const isScopeCurrent = () => (deps.ownerScopeKey?.() ?? '') === scope;
+      let allCleared = true;
       const clearPromise = Promise.all(
-        [...keysToDelete].map((pKey) => persistence.write(pKey, null, isScopeCurrent).catch(() => undefined)),
-      ).then(() => undefined);
+        [...keysToDelete].map(async (pKey) => {
+          try {
+            if (!isScopeCurrent()) {
+              allCleared = false;
+              return;
+            }
+            await persistence.write(pKey, null, isScopeCurrent);
+            if (!isScopeCurrent()) allCleared = false;
+          } catch {
+            allCleared = false;
+          }
+        }),
+      ).then(() => {
+        if (pendingPersistenceClears.get(cacheKey) === clearPromise && skippedHydrationKeys.has(cacheKey)) {
+          skippedHydrationKeys.set(cacheKey, allCleared ? 'cleared' : 'failed');
+          trimSkippedHydrationKeys();
+        }
+      });
       pendingPersistenceClears.set(cacheKey, clearPromise);
       void clearPromise.finally(() => {
         if (pendingPersistenceClears.get(cacheKey) === clearPromise) {

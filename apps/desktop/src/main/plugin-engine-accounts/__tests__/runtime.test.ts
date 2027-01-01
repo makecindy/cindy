@@ -5432,4 +5432,40 @@ describe('plugin pool persisted usage invalidation', () => {
       if (originalImpl) statusSpy.mockImplementation(originalImpl);
     }
   });
+
+  it('records usageSkipHydration when cold unverified status arrives before persistence is readable', async () => {
+    const now = Date.now();
+    const staleUsage: GhostHarnessUsage = {
+      updatedAt: now - 1_000,
+      windows: [{ label: 'Pre-Mount Stale', remainingPercent: 12 }],
+    };
+    const freshUsage: GhostHarnessUsage = {
+      updatedAt: now + 2_000,
+      windows: [{ label: 'Post-Mount Live', remainingPercent: 94 }],
+    };
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry => (entry.id === A ? { ...entry, lastConfirmedIdentity: undefined } : entry)),
+    }));
+    const persistKeyA = `plugin-pool-usage:${JSON.stringify([ENGINE, A])}`;
+    h.persistedUsage.set(persistKeyA, { data: staleUsage, savedAt: now - 1_000 });
+    h.status.set(A, { state: 'signed-in', fingerprint: 'fp-early' });
+    h.usage.set(A, freshUsage);
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: false }];
+    h.persistedUsageEnabled = false;
+    resetPluginEngineAccountsRuntimeForTests();
+
+    const preMountView = await readPluginEnginePoolView(PROVIDER, undefined, { retryStatus: true });
+    expect(preMountView.accounts.find(entry => entry.id === A)?.usage).toBeUndefined();
+    expect(h.persistedUsage.has(persistKeyA)).toBe(true);
+
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.persistedUsageEnabled = true;
+    const cachedUsages = await readPluginEnginePoolAccountUsages(PROVIDER, { cacheOnly: true });
+    expect(Array.isArray(cachedUsages) && cachedUsages.some(item => item.usage?.windows?.[0]?.label === 'Pre-Mount Stale')).toBe(false);
+
+    const liveUsages = await readPluginEnginePoolAccountUsages(PROVIDER);
+    expect(Array.isArray(liveUsages) && liveUsages.some(item => item.usage?.windows?.[0]?.label === 'Pre-Mount Stale')).toBe(false);
+    expect(Array.isArray(liveUsages) && liveUsages.some(item => item.usage?.windows?.[0]?.label === 'Post-Mount Live')).toBe(true);
+  });
 });

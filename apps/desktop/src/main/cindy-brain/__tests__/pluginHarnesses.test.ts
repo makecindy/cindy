@@ -1348,4 +1348,57 @@ describe('plugin harness usage persistence invalidation', () => {
     await loginPluginHarnessAccount('dsh-plugin:dsh', undefined, 'secret', 'tok');
     expect(persisted.size).toBe(0);
   });
+
+  it('retains hydration skip guard after failed persistence delete even past 128 unrelated invalidations', async () => {
+    const now = 1_800_000_000_000;
+    const persistKey = 'dsh-plugin:dsh\0\0v:1.0.0\u001f1.0.0';
+    const persisted = new Map<string, { value: any; savedAt: number }>([
+      [persistKey, { value: { updatedAt: now - 5_000, windows: [{ label: 'Undeleted Stale', remainingPercent: 10 }] }, savedAt: now - 5_000 }],
+    ]);
+    const usagePersistence = {
+      read: vi.fn(async (cacheKey: string) => persisted.get(cacheKey) ?? null),
+      write: vi.fn(async (cacheKey: string, value: any, isCurrent: () => boolean) => {
+        if (!isCurrent()) return;
+        if (value === null && cacheKey === persistKey) throw new Error('disk busy');
+        if (value === null) persisted.delete(cacheKey);
+        else persisted.set(cacheKey, { value, savedAt: now });
+      }),
+    };
+    const readUsage = vi.fn(async () => ({ updatedAt: now, windows: [{ label: 'Fresh After Failed Clear', remainingPercent: 95 }] }));
+    const r = setup(
+      [ghost()],
+      {
+        harnesses: [{
+          id: 'dsh',
+          available: true,
+          reportsUsage: true,
+          version: '1.0.0',
+        }],
+      },
+      'en',
+      {
+        now: () => now,
+        readUsage,
+        usagePersistence,
+        ownerScopeKey: () => 'owner-a:1',
+      },
+    );
+
+    r.registry.reconcile();
+    r.registry.invalidateUsage('dsh-plugin:dsh');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(persisted.has(persistKey)).toBe(true);
+
+    for (let i = 0; i < 150; i += 1) {
+      r.registry.invalidateUsage(`other-plugin-${i}:h`);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(await r.registry.readUsage('dsh-plugin:dsh')).toMatchObject({
+      windows: [{ label: 'Fresh After Failed Clear', remainingPercent: 95 }],
+    });
+    expect(readUsage).toHaveBeenCalledTimes(1);
+  });
 });

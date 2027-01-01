@@ -810,8 +810,7 @@ async function readStatus(
       && baselineIdentity!.toLowerCase() !== currentIdentity!.toLowerCase();
     const coldIdentityUnverified = (!previous || previous.failed)
       && snapshot.status?.state === 'signed-in'
-      && (!baselineIdentity || !currentIdentity)
-      && canReadPersistedUsageSnapshots();
+      && (!baselineIdentity || !currentIdentity);
     const accountIdentityChanged = Boolean(
       (previous?.quotaLogin && snapshot.quotaLogin && identityChanged)
       || displayIdentityChanged,
@@ -828,22 +827,26 @@ async function readStatus(
         void readUsage(state, ref, accountId, true).catch(() => {});
       }
     } else if (coldIdentityUnverified) {
-      const existingUsage = state.usage.get(key);
-      const hydrationPending = (state.usageHydrationPending.get(key) ?? 0) > 0;
-      const liveProbeRunning = state.usageFlights.has(key) && !hydrationPending;
-      const liveValuePresent = Boolean(existingUsage && !existingUsage.hydrated);
-      if (existingUsage?.hydrated || hydrationPending) {
-        invalidateAccountHarnessUsage(ref, accountId);
-        invalidatePoolAccountUsage(state, ref.engineKey, accountId);
-        if (hadUsage) changed(ref.engineKey, 'usage');
-        if (!blocksUsageFor(snapshot, ref.engineKey, accountId) && isPoolMember(ref.engineKey, accountId)) {
-          void readUsage(state, ref, accountId, true).catch(() => {});
-        }
-      } else if (!liveProbeRunning && !liveValuePresent) {
-        invalidateAccountHarnessUsage(ref, accountId);
-        invalidatePoolAccountUsage(state, ref.engineKey, accountId);
-      } else {
+      if (!canReadPersistedUsageSnapshots()) {
         state.usageSkipHydration.add(key);
+      } else {
+        const existingUsage = state.usage.get(key);
+        const hydrationPending = (state.usageHydrationPending.get(key) ?? 0) > 0;
+        const liveProbeRunning = state.usageFlights.has(key) && !hydrationPending;
+        const liveValuePresent = Boolean(existingUsage && !existingUsage.hydrated);
+        if (existingUsage?.hydrated || hydrationPending) {
+          invalidateAccountHarnessUsage(ref, accountId);
+          invalidatePoolAccountUsage(state, ref.engineKey, accountId);
+          if (hadUsage) changed(ref.engineKey, 'usage');
+          if (!blocksUsageFor(snapshot, ref.engineKey, accountId) && isPoolMember(ref.engineKey, accountId)) {
+            void readUsage(state, ref, accountId, true).catch(() => {});
+          }
+        } else if (!liveProbeRunning && !liveValuePresent) {
+          invalidateAccountHarnessUsage(ref, accountId);
+          invalidatePoolAccountUsage(state, ref.engineKey, accountId);
+        } else {
+          state.usageSkipHydration.add(key);
+        }
       }
     }
     if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in') {
