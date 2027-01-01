@@ -43,10 +43,8 @@ import { sendLogs } from './logSink';
 import { resolveLogUploadTarget } from './logUploadTarget';
 import {
   clearCrashAutoUploadOverride,
-  isCrashAutoUploadCustomized,
+  inspectLogUploadSettings,
   isCrashAutoUploadEnabled,
-  isLogUploadSettingsReadable,
-  refreshLogUploadSettingsFromDisk,
   setCrashAutoUploadEnabled,
 } from './logUploadSettingsStore';
 import { PendingMarkerStore, type MarkerFs } from './pendingMarkers';
@@ -137,22 +135,14 @@ function currentTarget(): LogUploadTarget | null {
 
 const gateDeps: ConsentGateDeps = {
   isTargetConfigured: () => currentTarget() !== null,
-  refreshFromDisk: () => {
-    refreshAnalyticsSettingsFromDisk();
-    refreshLogUploadSettingsFromDisk();
-  },
+  refreshFromDisk: refreshAnalyticsSettingsFromDisk,
   readPrivacyConsentAccepted: () => {
     if (!isAnalyticsConsentRecordReadable()) {
       throw new Error('analytics settings record is present but unreadable');
     }
     return readAnalyticsSettings().privacyConsentAccepted;
   },
-  readCrashAutoUploadEnabled: () => {
-    if (!isLogUploadSettingsReadable()) {
-      throw new Error('log-upload settings record is present but unreadable');
-    }
-    return isCrashAutoUploadEnabled();
-  },
+  readCrashAutoUploadEnabled: isCrashAutoUploadEnabled,
 };
 
 const MANUAL_CONSENT_FILE = 'manual-log-upload-consent.json';
@@ -390,7 +380,6 @@ export async function uploadPerformanceTraceReport(
 
 async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
   refreshAnalyticsSettingsFromDisk();
-  refreshLogUploadSettingsFromDisk();
   const targetConfigured = currentTarget() !== null;
   const privacyConsentAccepted = readAnalyticsSettings().privacyConsentAccepted;
   const privacyConsent = targetConfigured && !privacyConsentAccepted
@@ -398,13 +387,15 @@ async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
     : null;
   const manualConsent = privacyConsent === false ? await readManualConsent() : null;
   const channelDefault = readAutoDiagnosticsDefaultForDisplay();
+  const settings = inspectLogUploadSettings(channelDefault);
+  const readable = settings.status === 'ready';
   return {
     targetConfigured,
     privacyConsentAccepted,
-    crashAutoUploadEnabled: isCrashAutoUploadEnabled(channelDefault),
-    crashAutoUploadCustomized: isCrashAutoUploadCustomized(),
-    autoDiagnosticsDefaultEnabled: channelDefault.enabled,
-    autoDiagnosticsDefaultSource: channelDefault.source,
+    crashAutoUploadEnabled: readable && settings.value.crashAutoUploadEnabled,
+    crashAutoUploadCustomized: readable && settings.sources.crashAutoUploadEnabled === 'override',
+    autoDiagnosticsDefaultEnabled: readable && channelDefault.enabled,
+    autoDiagnosticsDefaultSource: readable ? channelDefault.source : 'stable',
     manualUploadAvailable: targetConfigured &&
       (privacyConsentAccepted || privacyConsent === true || manualConsent === true),
     manualUploadConsentRequired: manualConsent === false,
