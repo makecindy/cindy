@@ -373,7 +373,7 @@ describe('shared queue presentation model', () => {
     expect(normalRow.actions.edit.disabled).toBe(false);
   });
 
-  it('allows task messages to steer and reorder while keeping automatic prompts locked', () => {
+  it('allows task messages and automation prompts to steer and reorder while keeping plugin and hook prompts locked', () => {
     const projection = {
       steeringQueueClientIds: [],
       queueEditLocks: [],
@@ -387,10 +387,18 @@ describe('shared queue presentation model', () => {
       expect(isAutoSentQueueItem(item)).toBe(true);
       const row = buildQueueRowPresentation({ item, originalIndex: 0, projection, queueLength: 2 });
       expect(row.actions.edit.disabled).toBe(true);
-      expect(row.actions.steer.disabled).toBe(origin.kind !== 'session');
+      expect(row.actions.steer.disabled).toBe(false);
       expect(row.actions.remove.disabled).toBe(false);
       expect(row.actions.moveDown.disabled).toBe(false);
     }
+    expect(
+      buildQueueRowPresentation({
+        item: { ...queued('q-1'), text: 'hook prompt', origin: { kind: 'scheduler', scheduleId: 'hook:conn-1', scheduleName: 'Hook' } },
+        originalIndex: 0,
+        projection,
+        queueLength: 2,
+      }).actions.steer.disabled,
+    ).toBe(true);
     const pluginItem = { ...queued('q-2'), text: 'run', sourcePlugin: { pluginId: 'ghost-github', name: 'GitHub' } };
     expect(isAutoSentQueueItem(pluginItem)).toBe(true);
     const pluginRow = buildQueueRowPresentation({ item: pluginItem, originalIndex: 0, projection, queueLength: 1 });

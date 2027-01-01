@@ -561,6 +561,7 @@
     "row": {
       "syntheticEditDisabled": "System instruction messages can't be edited or sent as interjections.",
       "autoSentEditDisabled": "Automatically sent messages can't be edited or sent as interjections.",
+      "autoSentEditOnlyDisabled": "Automatically sent messages can't be edited.",
       "first": "This is already the first item in the queue.",
       "last": "This is already the last item in the queue.",
       "steering": "Sending interjection",

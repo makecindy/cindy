@@ -563,6 +563,7 @@
     "row": {
       "syntheticEditDisabled": "Les messages d'instruction système ne peuvent pas être modifiés ni envoyés en cours de tour.",
       "autoSentEditDisabled": "Les messages envoyés automatiquement ne peuvent pas être modifiés ni envoyés en cours de tour.",
+      "autoSentEditOnlyDisabled": "Les messages envoyés automatiquement ne peuvent pas être modifiés.",
       "first": "Cet élément est déjà le premier de la file d'attente.",
       "last": "Cet élément est déjà le dernier de la file d'attente.",
       "steering": "Envoi de l'insertion en cours",

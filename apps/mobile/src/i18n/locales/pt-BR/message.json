@@ -563,6 +563,7 @@
     "row": {
       "syntheticEditDisabled": "Mensagens de instrução do sistema não podem ser editadas nem enviadas como intervenções.",
       "autoSentEditDisabled": "Mensagens enviadas automaticamente não podem ser editadas nem enviadas como intervenções.",
+      "autoSentEditOnlyDisabled": "Mensagens enviadas automaticamente não podem ser editadas.",
       "first": "Este já é o primeiro item da fila.",
       "last": "Este já é o último item da fila.",
       "steering": "Enviando intervenção",

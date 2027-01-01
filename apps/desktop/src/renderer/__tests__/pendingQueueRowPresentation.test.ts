@@ -572,7 +572,7 @@ describe('getPendingQueueRowPresentation', () => {
       senderLabel: i18n.t('chat.userMessage.orcaFromWorkerBatch', { count: 2 }), displayText: body });
   });
 
-  it('marks scheduler heartbeat rows with schedule name, hides silent-run suffix, locks edit/steer', () => {
+  it('marks scheduler heartbeat rows with schedule name, hides silent-run suffix, locks edit but allows steer', () => {
     const presentation = getPendingQueueRowPresentation(
       queuedMessage({
         text: 'PR #971 heartbeat prompt\n\n---\n[Silent scheduled run]\n...',
@@ -597,7 +597,7 @@ describe('getPendingQueueRowPresentation', () => {
       isSyntheticTrigger: false,
       syntheticKind: null,
       canEdit: false,
-      canSteer: false,
+      canSteer: true,
     });
   });
 

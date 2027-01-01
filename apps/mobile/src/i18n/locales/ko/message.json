@@ -561,6 +561,7 @@
     "row": {
       "syntheticEditDisabled": "시스템 지시 메시지는 편집하거나 끼어들기로 보낼 수 없습니다.",
       "autoSentEditDisabled": "자동으로 보낸 메시지는 편집하거나 끼어들기로 보낼 수 없습니다.",
+      "autoSentEditOnlyDisabled": "자동으로 보낸 메시지는 편집할 수 없습니다.",
       "first": "이미 큐의 첫 항목입니다.",
       "last": "이미 큐의 마지막 항목입니다.",
       "steering": "끼어들기 전송 중",

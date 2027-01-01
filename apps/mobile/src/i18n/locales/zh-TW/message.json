@@ -561,6 +561,7 @@
     "row": {
       "syntheticEditDisabled": "系統指令訊息不支援編輯或插話傳送。",
       "autoSentEditDisabled": "自動傳送的訊息不支援編輯或插話傳送。",
+      "autoSentEditOnlyDisabled": "自動傳送的訊息不支援編輯。",
       "first": "已經是佇列第一條。",
       "last": "已經是佇列最後一條。",
       "steering": "插話傳送中",

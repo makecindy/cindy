@@ -561,6 +561,7 @@
     "row": {
       "syntheticEditDisabled": "系统指令消息不支持编辑或插话发送。",
       "autoSentEditDisabled": "自动发送的消息不支持编辑或插话发送。",
+      "autoSentEditOnlyDisabled": "自动发送的消息不支持编辑。",
       "first": "已经是队列第一条。",
       "last": "已经是队列最后一条。",
       "steering": "插话发送中",

@@ -561,6 +561,7 @@
     "row": {
       "syntheticEditDisabled": "Pesan instruksi sistem tidak bisa diubah atau dikirim sebagai sisipan.",
       "autoSentEditDisabled": "Pesan yang dikirim otomatis tidak bisa diubah atau dikirim sebagai sisipan.",
+      "autoSentEditOnlyDisabled": "Pesan yang dikirim otomatis tidak bisa diubah.",
       "first": "Ini sudah item pertama di antrean.",
       "last": "Ini sudah item terakhir di antrean.",
       "steering": "Mengirim sisipan",

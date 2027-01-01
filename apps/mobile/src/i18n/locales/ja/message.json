@@ -561,6 +561,7 @@
     "row": {
       "syntheticEditDisabled": "システム指令メッセージは編集や割り込み送信ができません。",
       "autoSentEditDisabled": "自動送信されたメッセージは編集や割り込み送信ができません。",
+      "autoSentEditOnlyDisabled": "自動送信されたメッセージは編集できません。",
       "first": "すでにキューの先頭です。",
       "last": "すでにキューの末尾です。",
       "steering": "割り込み送信中",

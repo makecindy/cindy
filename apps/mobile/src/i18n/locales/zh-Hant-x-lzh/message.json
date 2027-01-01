@@ -561,6 +561,7 @@
     "row": {
       "syntheticEditDisabled": "系統指令之訊不可修，亦不可插言遣之。",
       "autoSentEditDisabled": "自遣之訊不可修，亦不可插言遣之。",
+      "autoSentEditOnlyDisabled": "自遣之訊不可修。",
       "first": "已居佇列之首。",
       "last": "已居佇列之末。",
       "steering": "方插言",

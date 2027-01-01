@@ -563,6 +563,7 @@
     "row": {
       "syntheticEditDisabled": "Los mensajes de instrucciones del sistema no se pueden editar ni enviar como interjecciones.",
       "autoSentEditDisabled": "Los mensajes enviados automáticamente no se pueden editar ni enviar como interjecciones.",
+      "autoSentEditOnlyDisabled": "Los mensajes enviados automáticamente no se pueden editar.",
       "first": "Este ya es el primer elemento de la cola.",
       "last": "Este ya es el último elemento de la cola.",
       "steering": "Enviando interjección",

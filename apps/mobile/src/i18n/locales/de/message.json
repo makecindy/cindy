@@ -561,6 +561,7 @@
     "row": {
       "syntheticEditDisabled": "Nachrichten mit Systemanweisungen können nicht bearbeitet oder als Einschub gesendet werden.",
       "autoSentEditDisabled": "Automatisch gesendete Nachrichten können nicht bearbeitet oder als Einschub gesendet werden.",
+      "autoSentEditOnlyDisabled": "Automatisch gesendete Nachrichten können nicht bearbeitet werden.",
       "first": "Dies ist bereits das erste Element in der Warteschlange.",
       "last": "Dies ist bereits das letzte Element in der Warteschlange.",
       "steering": "Einschub wird gesendet",
