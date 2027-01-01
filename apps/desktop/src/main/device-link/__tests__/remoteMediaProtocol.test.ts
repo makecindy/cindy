@@ -675,7 +675,7 @@ describe('handleRemoteMedia', () => {
       { url: 'xdt-image://s/a.png', prepareOnly: true, metadataOnly: true },
     ]);
     expect(downloadToBuffer).toHaveBeenCalledWith('oss/k.png');
-    expect(removeRemote).toHaveBeenCalledWith('oss/k.png');
+    expect(removeRemote).toHaveBeenCalledWith('oss/k.png', expect.any(Function));
     expect(recordLocal).toHaveBeenCalledWith(
       'dev-1',
       'xdt-image://s/a.png',
@@ -1283,8 +1283,8 @@ describe('handleRemoteMedia', () => {
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', remoteInvoke.mock.calls[1]?.[2], 'desktop'))
       .toBe(MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS);
     expect(downloadToBuffer).toHaveBeenNthCalledWith(2, 'oss/fresh.png');
-    expect(removeRemote).toHaveBeenCalledWith('oss/stale.png');
-    expect(removeRemote).toHaveBeenCalledWith('oss/fresh.png');
+    expect(removeRemote).toHaveBeenCalledWith('oss/stale.png', expect.any(Function));
+    expect(removeRemote).toHaveBeenCalledWith('oss/fresh.png', expect.any(Function));
     expect(r.status).toBe(200);
   });
 
