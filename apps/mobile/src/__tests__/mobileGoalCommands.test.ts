@@ -12,7 +12,7 @@ import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackground
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
-import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { UnconfirmedCompanionHomeError, captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
@@ -55,15 +55,22 @@ const syncRoute = callback('hostModelGroupSyncKeyRef.current', true);
 const sessionSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let sendSource = '';
 let readRouteParamSource = '';
+let checkCompanionSendTargetSource = '';
 function findSend(node: ts.Node) {
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendSource = node.getText(sessionSource);
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'readRouteParam') readRouteParamSource = node.getText(sessionSource);
+  if (ts.isVariableDeclaration(node) && node.name.getText(sessionSource) === 'checkCompanionSendTarget'
+    && node.initializer && ts.isCallExpression(node.initializer)) {
+    checkCompanionSendTargetSource = node.initializer.arguments[0].getText(sessionSource);
+  }
   ts.forEachChild(node, findSend);
 }
 findSend(sessionSource);
 if (!sendSource) throw new Error('Missing complete SessionScreen.send entry');
 if (!readRouteParamSource) throw new Error('Missing SessionScreen.readRouteParam helper');
-const compiledExisting = ts.transpileModule(`${readRouteParamSource}\n${sendSource}\nreturn send;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+if (!checkCompanionSendTargetSource) throw new Error('Missing SessionScreen companion send gate');
+const compiledExisting = ts.transpileModule(`${readRouteParamSource}\nconst checkCompanionSendTarget = (${checkCompanionSendTargetSource});
+${sendSource}\nreturn send;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 function newHarness(text = '/goal target', overrides: (bindings: Record<string, unknown>) => void = () => {}) {
   setMobileAuthOwner('test-user');
@@ -120,6 +127,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
 
 function existingHarness(args = 'target') {
   const initial = textComposerDocument(`/goal ${args}`);
+  const composerDocumentRef = { current: initial };
   const release = vi.fn();
   const noop = vi.fn();
   const session = { id: 'existing-task', agentKind: 'pi', model: 'test-model', permissionMode: 'ask', workingDir: '/test-workdir' };
@@ -138,7 +146,11 @@ function existingHarness(args = 'target') {
     }, setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(),
     getCurrentMobileOutboxRecords: () => [], isDurableOutboxHandedOff, sideChatBoundary: null, messageHandoffActive: false,
     captureOutboxTimelineAnchor, latestMessagesRef: { current: [] }, historyView: { view: { getSnapshot: () => null } },
-    setGoalRestore: vi.fn(), router: { setParams: vi.fn() }, composerDocumentRef: { current: initial },
+    setGoalRestore: vi.fn(), router: { setParams: vi.fn() }, composerDocumentRef,
+    draftRef: { get current() { return composerDocumentProjectedText(composerDocumentRef.current); } },
+    recoveredCompanionSource: { current: null as DurableOutboxRecord | null }, recoveryRecords: [] as DurableOutboxRecord[],
+    companionSendHomeBinding: undefined, companionRecovery: undefined, confirmedCompanionDraftMove: undefined,
+    canSubmitCompanionDraft: undefined as (() => boolean) | undefined, companionSendNeedsConfirmation: false,
     composerInputRef: { current: { blur: vi.fn() } },
     setComposerVoiceHoldArmed: vi.fn(),
     Keyboard: { dismiss: vi.fn() },
@@ -168,10 +180,13 @@ function existingHarness(args = 'target') {
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
     isPendingPlainText, hasOutboxBackgroundSend: () => true, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
     persistComposerDraftBeforeDetach: vi.fn(async () => () => {}), persistDetachedComposerSend: vi.fn(async () => {}),
-    mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}), showLocalSave: vi.fn(), dismissLocalSave: vi.fn(), noteLocalSaveFailure: vi.fn(), getLocalSaves: () => [], getSnapshot: () => [] }, rememberSentAttachmentPreviews: noop,
+    mobileDurableOutbox: { add: vi.fn(async (_record: unknown, beforePublish?: () => void, beforeWrite?: () => void) => {
+      beforeWrite?.();
+      beforePublish?.();
+    }), showLocalSave: vi.fn(), dismissLocalSave: vi.fn(), noteLocalSaveFailure: vi.fn(), getLocalSaves: () => [], getSnapshot: () => [] }, rememberSentAttachmentPreviews: noop,
     releaseUploadedSources: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop,
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
-    voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
+    voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String, UnconfirmedCompanionHomeError,
     pendingReplyScope: 'test-reply-scope',
     getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
   };
@@ -514,7 +529,7 @@ describe('existing task /goal send boundary', () => {
     await send;
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       deviceId: 'host', item: expect.objectContaining({ sessionId: 'existing-task', text: 'final text from the IME' }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.outboxSessionAliveRef.current).toBe('task-b');
   });
 
@@ -575,7 +590,7 @@ describe('existing task /goal send boundary', () => {
       state: 'queued',
       resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
       item: expect.objectContaining({ text: 'first teammate message', clientId: 'ordinary-message' }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
     expect(h.bindings.composerInputRef.current.blur).not.toHaveBeenCalled();
     expect(h.bindings.Keyboard.dismiss).not.toHaveBeenCalled();
@@ -593,7 +608,7 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.persistComposerDraftBeforeDetach).not.toHaveBeenCalled();
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ text: 'older iOS build' }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
   });
 
@@ -616,7 +631,7 @@ describe('existing task /goal send boundary', () => {
         text: '/visual-check review argument',
         slashCommandRanges: [{ start: 0, end: 13 }],
       }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
   });
 
@@ -635,7 +650,7 @@ describe('existing task /goal send boundary', () => {
     try {
       await vi.waitFor(() => expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         item: expect.objectContaining({ text: 'message A' }),
-      })));
+      }), undefined, undefined));
 
       expect(h.bindings.requestMessageListFollowLatest).toHaveBeenCalledOnce();
       h.bindings.composerDocumentRef.current = nextDraft;
@@ -692,7 +707,7 @@ describe('existing task /goal send boundary', () => {
     expect(detach).toHaveBeenCalledOnce();
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ text: '少一字', clientId: 'ordinary-message' }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.composerDocumentRef.current).toEqual(next);
   });
 
@@ -848,7 +863,7 @@ describe('existing task /goal send boundary', () => {
       expect(flushDocument).toHaveBeenCalledOnce();
       expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         item: expect.objectContaining({ clientId: 'ordinary-message', text: 'latest companion message after input read' }),
-      }));
+      }), undefined, undefined);
       expect(beginSend).toHaveBeenCalledTimes(2);
       expect(beginSend.mock.calls.map(([identity]) => identity.item.clientId)).toEqual(['ordinary-message', 'ordinary-message']);
       expect(requestWork).toHaveBeenCalledTimes(2);
@@ -981,6 +996,21 @@ describe('existing task /goal send boundary', () => {
     },
   );
 
+  it('keeps the Goal draft until the active companion target can be confirmed', async () => {
+    const h = existingHarness();
+    const draft = h.bindings.composerDocumentRef.current;
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    h.bindings.companionSendNeedsConfirmation = true;
+    h.bindings.canSubmitCompanionDraft = () => false;
+
+    await h.run();
+
+    expect(h.bindings.setError).toHaveBeenCalledExactlyOnceWith('session.screen.sessionNotSyncedRetry');
+    expect(h.bindings.maker.goal.set).not.toHaveBeenCalled();
+    expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+    expect(h.bindings.composerDocumentRef.current).toBe(draft);
+  });
+
   it('sets the associated task Goal and projects its real status', async () => {
     const h = existingHarness(); await h.run();
     expect(h.bindings.maker.goal.set).toHaveBeenCalledExactlyOnceWith({ sessionId: 'existing-task', objective: 'target' });
@@ -1064,7 +1094,7 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledTimes(2);
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.composerInputRef.current.blur).toHaveBeenCalledTimes(goalDismissCount + 1);
     expect(h.bindings.setComposerVoiceHoldArmed).toHaveBeenCalledTimes(goalDismissCount + 1);
     expect(h.bindings.Keyboard.dismiss).toHaveBeenCalledTimes(goalDismissCount + 1);
@@ -1089,6 +1119,6 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
       resourceRef: { collectionId: 'companions', kind: 'bot', id: 'bot-1' },
-    }));
+    }), undefined, undefined);
   });
 });

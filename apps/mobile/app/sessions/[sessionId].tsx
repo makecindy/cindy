@@ -106,6 +106,8 @@ import { CompanionHeader } from '@/session/CompanionHeader';
 import { usePartnerConversationVisit } from '@/session/partnerConversationVisits';
 import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
 import { PendingCloudHomeNotice } from '@/session/PendingCloudHomeNotice';
+import { CompanionOutboxRecovery } from '@/session/CompanionOutboxRecovery';
+import { companionRecoveryText, isCompanionRecoveryRecord, isRecoverableCompanionText } from '@/session/companionRecoveryScope';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from '@/session/ChatIdentityHeader';
 import { CompanionThreadPin } from '@/session/CompanionThreadPin';
@@ -130,7 +132,7 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { UnconfirmedCompanionHomeError, canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isCompanionHomeRejectedInput, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
@@ -1405,7 +1407,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind, companionSendNeedsConfirmation, canSubmitCompanionDraft, confirmedCompanionDraftMove, companionSendHomeBinding, companionRecovery }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const { colors, mode } = useTheme();
@@ -2149,10 +2151,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
   const [sending, setSending] = useState(false);
   const sendInFlightRef = useRef(false);
+  const recoveredCompanionSource = useRef<DurableOutboxRecord | null>(null);
   const rawOutboxRecords = useSyncExternalStore(mobileDurableOutbox.subscribe, mobileDurableOutbox.getSnapshot);
   const durableOutboxRecords = useMemo(() => rawOutboxRecords.filter((record) => record.accountId === outboxOwner.accountKey && !isDurableOutboxSettled(record)), [rawOutboxRecords, outboxOwner]);
   const taskOutboxRecords = useMemo(() => durableOutboxRecords
-    .filter((r) => r.deviceId === deviceId && r.item.sessionId === sessionId && r.accountId === getMobileAuthOwner().accountKey),
+    .filter((r) => r.deviceId === deviceId && r.item.sessionId === sessionId && r.accountId === getMobileAuthOwner().accountKey
+      && !isCompanionHomeRejectedInput(r)),
     [durableOutboxRecords, deviceId, sessionId]);
   const localOutboxSaves = useSyncExternalStore(mobileDurableOutbox.subscribe, mobileDurableOutbox.getLocalSaves);
   const taskLocalOutboxSaves = useMemo(() => localOutboxSaves.filter(({ record }) =>
@@ -3920,6 +3924,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     options?: { persist?: boolean; preserveEditedAt?: boolean },
   ) => {
     const previousProjected = draftRef.current;
+    if (!composerDocumentHasContent(value)) recoveredCompanionSource.current = null;
     composerDocumentRef.current = value;
     const projected = composerDocumentProjectedText(value);
     draftRef.current = projected;
@@ -6455,6 +6460,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     paused: Boolean(
       queueEditing ||
         messageEditing ||
+        companionSendNeedsConfirmation ||
         isCompanionSubpage ||
         !sessionId ||
         !deviceId ||
@@ -8314,6 +8320,71 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       },
     });
   };
+  const recoveryRecords = useMemo(() => {
+    if (!companionRecovery?.botId) return [];
+    return durableOutboxRecords.filter(record =>
+      isCompanionRecoveryRecord(record, outboxOwner.accountKey, sessionId, companionRecovery.botId));
+  }, [companionRecovery?.botId, durableOutboxRecords, outboxOwner.accountKey, sessionId]);
+  const canViewCompanionRecovery = useStableReturningCallback((record: DurableOutboxRecord) =>
+    Boolean(companionRecovery && companionRecovery.isCurrent(companionRecovery.botId, deviceId, sessionId)
+      && isCompanionRecoveryRecord(record, getMobileAuthOwner().accountKey, sessionId, companionRecovery.botId)
+      && mobileDurableOutbox.getSnapshot().includes(record)), () => false);
+  const canWriteCompanionRecovery = useStableReturningCallback(() =>
+    canUseComposer && composerDraftHydrated && navigation.isFocused() && !sendInFlightRef.current
+    && !queueEditingRef.current && !messageEditingRef.current && voiceState === 'idle'
+    && syncedComposerDraftRef.current?.hydrated === true && !readComposerDraftSync(sessionId)
+    && !composerDocumentHasContent(composerDocumentRef.current) && !draftRef.current
+    && !hasPastePlaceholders() && !getPendingCompanionReplyQuote(pendingReplyScope)
+    && attachmentsRef.current.length === 0 && getPendingUploadCount() === 0, () => false);
+  const recoverCompanionText = async (record: DurableOutboxRecord) => {
+    if (!canViewCompanionRecovery(record)) return;
+    const text = companionRecoveryText(record);
+    if (!text) return;
+    const input = composerInputRef.current;
+    const owner = getMobileAuthOwner();
+    const canWrite = () => isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId
+      && deviceIdRef.current === deviceId && composerInputRef.current === input
+      && canViewCompanionRecovery(record) && canWriteCompanionRecovery();
+    const showBlocked = () => {
+      if (canViewCompanionRecovery(record)) setError(t('session.outbox.companionRecoveryDraftBusy'));
+    };
+    if (!input || !canWrite()) return showBlocked();
+    const draftAtConfirm = composerDocumentRef.current;
+    try {
+      const visible = await input.flushDocument?.(canWrite);
+      if (!canWrite() || composerDocumentRef.current !== draftAtConfirm
+        || (visible && composerDocumentHasContent(visible))) return showBlocked();
+      const draft = textComposerDocument(record.item.text);
+      recoveredCompanionSource.current = record;
+      saveComposerDocumentDraft(sessionId, draft);
+      saveComposerDraft(sessionId, record.item.text);
+      applyComposerDocument(draft, { persist: false });
+      input.applyDocumentAndSetSelectionToEnd(draft);
+      setError(null);
+    } catch {
+      showBlocked();
+    }
+  };
+  const checkCompanionSendTarget = useStableReturningCallback((offerMove: boolean) => {
+    if (canSubmitCompanionDraft?.() ?? !companionSendNeedsConfirmation) return true;
+    if (offerMove && confirmedCompanionDraftMove) {
+      if (!confirmedCompanionDraftMove.canContinue()) {
+        setError(t('session.screen.companionMoveKeepFiles'));
+      } else {
+        Alert.alert(t('session.screen.companionMoveDraftTitle', { name: confirmedCompanionDraftMove.deviceName }),
+          t('session.screen.companionMoveDraftBody'), [
+            { text: t('session.common.cancel'), style: 'cancel' },
+            { text: t('session.screen.companionMoveDraftAction'), onPress: () => {
+              if (confirmedCompanionDraftMove.continue()) setError(null);
+            } },
+          ]);
+      }
+    } else {
+      setError(t('session.screen.sessionNotSyncedRetry'));
+    }
+    return false;
+  }, () => false);
+
   async function send(options: {
     draftOverride?: string;
     documentOverride?: ComposerDocument;
@@ -8324,13 +8395,33 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     clientId?: string;
   } = {}) {
     const clickedAt = Date.now();
+    const editsExistingInput = Boolean(queueEditingRef.current || options.messageEditResend);
     const independent = options.independentText !== undefined;
+    const source = recoveredCompanionSource.current;
+    const currentDraftText = draftRef.current;
+    const recoveredSource = source?.accountId === getMobileAuthOwner().accountKey && source?.item.sessionId === sessionId
+      && currentDraftText ? source : undefined;
+    const matchedRecovery = !independent && currentDraftText
+      ? recoveryRecords.find(record => companionRecoveryText(record) === currentDraftText) : undefined;
+    const recoveryBinding = !editsExistingInput && !independent
+      ? (recoveredSource ?? matchedRecovery)?.resourceRef?.id : undefined;
+    const sendHomeBinding = companionSendHomeBinding ?? recoveryBinding;
+    const requiresCurrentCompanionHome = !editsExistingInput && !!sendHomeBinding;
+    const confirmNewInputTarget = (offerMove = false) => {
+      if (editsExistingInput) return true;
+      if (!checkCompanionSendTarget(offerMove)) return false;
+      if (recoveryBinding && !companionRecovery?.isCurrent(recoveryBinding, deviceId, sessionId)) {
+        setError(t('session.screen.sessionNotSyncedRetry'));
+        return false;
+      }
+      return true;
+    };
     let messageAccepted = false;
     const cancellationPending = () => getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
       && record.item.sessionId === sessionId && record.cancelRequested && hasUncreatedHostSession(record));
     if (cancellationPending()) return;
     if (messageEditSubmittingRef.current && !options.messageEditResend) return;
-    if (!composerDraftHydrated) return;
+    if (!composerDraftHydrated || !confirmNewInputTarget(true)) return;
     if (boundByokNeedsReselection) {
       setError(t('session.common.boundByokReselect'));
       setModelSheetOpen(true);
@@ -8364,6 +8455,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const resourceId = readRouteParam(params.resourceId);
     const resourceRefAtSend = readRouteParam(params.resourceKind) === 'bot' && resourceCollectionId && resourceId
       ? { collectionId: resourceCollectionId, kind: 'bot', id: resourceId } : undefined;
+    if (requiresCurrentCompanionHome && (resourceRefAtSend?.id !== sendHomeBinding
+      || resourceRefAtSend?.collectionId !== 'teammates')) {
+      setError(t('session.screen.sessionNotSyncedRetry'));
+      return;
+    }
     if (resourceRefAtSend?.collectionId === 'teammates' && Platform.OS === 'ios'
       && mobileDurableOutbox.getLocalSaves().some(({ record }) => record.accountId === ownerAtSend.accountKey
         && record.deviceId === deviceId && record.item.sessionId === sessionId)) {
@@ -8450,7 +8546,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const voiceDictationScopeAtSend = voiceDictationScope();
     const voiceDictationAtSend = !independent
       && (options.voiceDictation ?? voiceDictationMarks.has(voiceDictationScopeAtSend));
-    if (!canUseComposer || cancellationPending()) {
+    if (!canUseComposer || cancellationPending() || !confirmNewInputTarget()) {
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       else if (options.draftOverride !== undefined) setComposerDraft(options.draftOverride);
       return;
@@ -8596,7 +8692,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch;
-    const keepsTeammateComposerFocused = !independent && !options.messageEditResend
+    const keepsTeammateComposerFocused = !requiresCurrentCompanionHome && !independent && !options.messageEditResend
       && useDurableOutbox && resourceRefAtSend?.collectionId === 'teammates'
       && Platform.OS === 'ios' && !!text && !willHaveAttachments && !hasPastePlaceholders()
       && !voiceDictationAtSend && !replyQuoteAtSend
@@ -8724,7 +8820,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let detachedTeammateDraft = false;
     let scopeExitDraftRecovered = false;
     const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId
-      && deviceIdRef.current === deviceId && !cancellationPending();
+      && deviceIdRef.current === deviceId && !cancellationPending() && confirmNewInputTarget();
     const recoverCapturedDraftForScopeExit = () => {
       if (independent || scopeExitDraftRecovered || !outboxEligible || useDurableOutbox) return;
       scopeExitDraftRecovered = true;
@@ -8834,6 +8930,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             createdAt: clickedAt,
             ...(timelineAnchor ? { timelineAnchor } : {}),
             ...(resourceRefAtSend ? { resourceRef: resourceRefAtSend } : {}),
+            ...(requiresCurrentCompanionHome ? {
+              requireCurrentCompanionHome: true as const,
+              companionTransportUnstarted: true as const,
+              ...(!independent && !voiceDictationAtSend && !item.replyQuote && !item.sessionRefs?.length
+                && isRecoverableCompanionText(documentAtSend, item.text) ? { companionPlainText: true as const } : {}),
+            } : {}),
             ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId) && threadRootSessionId && threadRootClientId
               ? { thread: { rootSessionId: threadRootSessionId, rootClientId: threadRootClientId } }
               : {}),
@@ -8958,6 +9060,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               }
             }
           }
+          if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
           noteLocalSend(record.item.clientId);
           const activeEarlyBackgroundSend = releaseEarlyBackgroundSend && hasOutboxBackgroundSend(record)
             ? releaseEarlyBackgroundSend : undefined;
@@ -8965,6 +9068,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ? activeEarlyBackgroundSend ?? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
+          const guardBeforeWrite = requiresCurrentCompanionHome ? () => {
+            if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) throw new UnconfirmedCompanionHomeError();
+          } : undefined;
           try {
             if (handoff && pendingSources.length > 0) {
               const saved = record;
@@ -8977,9 +9083,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     prefix: outboxUploadAdoptionPrefix(saved),
                   };
                 },
-              }));
+              }), guardBeforeWrite);
             } else {
-              await mobileDurableOutbox.add(record);
+              await mobileDurableOutbox.add(record, undefined, guardBeforeWrite);
             }
           } catch (error) {
             finishBackgroundSend?.();
@@ -8994,6 +9100,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             throw error;
           }
           committed = true;
+          if (recoveryBinding) recoveredCompanionSource.current = null;
           messageAccepted = true;
           mobileDebugLog('debug', 'device-link', 'send saved on phone', {
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
@@ -9051,7 +9158,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
       } catch (err) {
         keepScreenForFeedback = true;
-        setError(formatRemoteError(err));
+        setError(err instanceof UnconfirmedCompanionHomeError ? t('session.screen.sessionNotSyncedRetry') : formatRemoteError(err));
       } finally {
         sendInFlightRef.current = false;
         setSending(false);
@@ -14428,7 +14535,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const target = parseSessionDeepLinkUrl(url);
     if (!target) return;
     const sharedPeer = isSharedTaskPeer(target.deviceId) ? target.deviceId : null;
-    if (target.sessionId === sessionId && (!sharedPeer || sharedPeer === deviceId)) {
+    const targetSession = remoteSessionStore.getSessions().find((item) =>
+      item.id === target.sessionId && (!sharedPeer || item.deviceLinkDeviceId === sharedPeer));
+    const explicitCompanionDevice = !target.messageClientId && !sharedPeer
+      && targetSession?.source === 'bot' && targetSession.companion?.role === 'canonical' ? target.deviceId : null;
+    const changesCompanionDevice = explicitCompanionDevice
+      && remoteSessionStore.resolveCanonicalDeviceId(explicitCompanionDevice) !== remoteSessionStore.resolveCanonicalDeviceId(deviceId);
+    if (!changesCompanionDevice && target.sessionId === sessionId && (!sharedPeer || sharedPeer === deviceId)) {
       if (target.messageClientId) {
         router.setParams({
           focusClientId: target.messageClientId,
@@ -14437,14 +14550,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return;
     }
-    const targetSession = remoteSessionStore.getSessions().find((item) =>
-      item.id === target.sessionId && (!sharedPeer || item.deviceLinkDeviceId === sharedPeer));
-    const targetDeviceId = resolveSessionLinkDeviceId({
+    const targetDeviceId = explicitCompanionDevice || resolveSessionLinkDeviceId({
       listedDeviceId: targetSession?.canonicalDeviceId
         ?? targetSession?.deviceLinkDeviceId
         ?? remoteSessionStore.getSessionDeviceId(target.sessionId),
       linkedDeviceId: target.deviceId,
       currentDeviceId: deviceId,
+      preserveLinkedDevice: Boolean(target.messageClientId),
+      canonicalizeDeviceId: remoteSessionStore.resolveCanonicalDeviceId,
     });
     if (!targetDeviceId) {
       setError(t('session.screen.sessionDeviceNotFound'));
@@ -14453,7 +14566,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pushSessionDrillDown(router, {
       sessionId: target.sessionId,
       deviceId: targetDeviceId,
-      deviceName: targetSession?.deviceLinkDeviceName
+      deviceName: (explicitCompanionDevice && explicitCompanionDevice !== targetSession?.deviceLinkDeviceId
+        ? explicitCompanionDevice : targetSession?.deviceLinkDeviceName)
         ?? (targetDeviceId === deviceId ? deviceName : undefined)
         ?? (sharedPeer ? t('sharedTask.hostDevice') : targetDeviceId),
       ...(target.messageClientId
@@ -16288,6 +16402,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             </RenderDiagnosticBoundary>
           )) : (
             <RenderDiagnosticBoundary key="composer" name="session-composer">
+              {companionRecovery?.confirmed && (
+                <CompanionOutboxRecovery records={recoveryRecords} canView={canViewCompanionRecovery}
+                  sourceName={record => knownDevices.find(device => device.deviceId === record.deviceId)?.name ?? undefined}
+                  onRecover={record => { void recoverCompanionText(record); }} />
+              )}
               {creationTask?.enteredWithAttachments && creationTask.status === 'create-failed' && (
                 <ErrorNotice message={t('session.recovery.creation')} description={humanizeOutboxFailureError(creationTask.error, deviceName) || undefined} actions={<>
                   <ErrorNoticeAction primary label={t('session.screen.retry')} onPress={() => retryNewSessionCreation(sessionId)} />

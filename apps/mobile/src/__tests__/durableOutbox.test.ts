@@ -22,6 +22,7 @@ import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetr
 import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
 import { beginOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '../session/outboxBackgroundSend';
 import {
+  UnconfirmedCompanionHomeError,
   canDiscardUncreatedSession,
   canRefineDurableOutboxText,
   captureOutboxTimelineAnchor,
@@ -104,6 +105,23 @@ function message(
     },
   };
 }
+
+it('does not persist or publish a queued draft when its pre-write check refuses it', async () => {
+  const storage = disk();
+  const store = createDurableOutbox(storage);
+  await store.activate('alice');
+  const published = vi.fn();
+  const unsubscribe = store.subscribe(published);
+  try {
+    await expect(store.add(message(), undefined, () => { throw new Error('COMPANION_HOME_UNCONFIRMED'); }))
+      .rejects.toThrow('COMPANION_HOME_UNCONFIRMED');
+    expect(store.getSnapshot()).toEqual([]);
+    expect(storage.data.size).toBe(0);
+    expect(published).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+  }
+});
 
 it('keeps a local write failure out of dispatch and retries the original ID once', async () => {
   const storage = disk();
@@ -4174,6 +4192,111 @@ it('persists companion identity across restart and refuses a changed resource be
   expect(validateResource).toHaveBeenCalledTimes(1); expect(deps.enqueue).not.toHaveBeenCalled();
   expect(restarted.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, resourceRef });
   expect(restarted.getSnapshot()[0].item.clientId).toBe('id-1');
+});
+
+it.each([true, false])('checks transport proof when reopening a prepared companion input (proof=%s)', async provedUnstarted => {
+  const first = await setup();
+  const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
+  await first.store.add({
+    ...message(), resourceRef, requireCurrentCompanionHome: true,
+    ...(provedUnstarted ? { companionTransportUnstarted: true as const } : {}),
+  });
+  let connected = true;
+  const validateResource = vi.fn(async () => { connected = false; });
+  await createDurableOutboxDelivery({ ...first.deps, validateResource, canRun: () => connected }).run();
+  expect(validateResource).toHaveBeenCalledOnce();
+  expect(first.deps.enqueue).not.toHaveBeenCalled();
+  const cold = await setup(first.storage);
+  expect(cold.store.getSnapshot()[0]).toMatchObject({
+    state: 'queued', enqueueStarted: false, sendAtMs: expect.any(Number),
+    prepared: { clientId: 'id-1' },
+  });
+  const refuseCurrentHome = vi.fn(async () => { throw new UnconfirmedCompanionHomeError(); });
+  await createDurableOutboxDelivery({
+    ...cold.deps, validateResource: refuseCurrentHome, retryable: () => false,
+  }).run();
+  expect(refuseCurrentHome).toHaveBeenCalledOnce();
+  expect(cold.deps.enqueue).not.toHaveBeenCalled();
+  const reopened = await setup(first.storage);
+  expect(reopened.store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
+  expect(reopened.store.getSnapshot()[0]?.companionHomeRefusal).toBe(provedUnstarted ? 'unsent' : undefined);
+});
+
+it.each(['new', 'legacy', 'unknown', 'written', 'owner changed'] as const)(
+  'preserves only proven companion transport evidence after a disconnect and reopen (%s)',
+  async variant => {
+    const first = await setup();
+    await first.store.add({
+      ...message(), resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+      requireCurrentCompanionHome: true,
+      ...(variant !== 'legacy' ? { companionTransportUnstarted: true as const } : {}),
+    });
+    const disconnect = new DeviceLinkError('NOT_CONNECTED', 'fixture socket closed');
+    disconnect.inFlight = variant === 'unknown' ? undefined : false;
+    const enqueue = vi.fn(async (_row: DurableOutboxRecord, preSend?: () => void, written?: () => void) => {
+      preSend?.();
+      if (variant === 'written') written?.();
+      if (variant === 'owner changed') first.deactivate();
+      throw disconnect;
+    });
+    const runner = createDurableOutboxDelivery({ ...first.deps, enqueue });
+    await runner.run();
+    if (variant === 'new') {
+      runner.wake();
+      await runner.run();
+    }
+    expect(enqueue).toHaveBeenCalledTimes(variant === 'new' ? 2 : 1);
+    const cold = await setup(first.storage);
+    const [reopened] = cold.store.getSnapshot();
+    expect(reopened?.companionTransportUnstarted).toBe(variant === 'new' ? true : undefined);
+    expect(reopened?.state).toBe(variant === 'new' || variant === 'legacy' ? 'queued'
+      : variant === 'owner changed' ? 'sending' : 'confirming');
+    await createDurableOutboxDelivery({
+      ...cold.deps, validateResource: async () => { throw new UnconfirmedCompanionHomeError(); }, retryable: () => false,
+    }).run();
+    expect(cold.deps.enqueue).not.toHaveBeenCalled();
+    expect(cold.store.getSnapshot()[0]?.companionHomeRefusal).toBe(variant === 'new' ? 'unsent' : undefined);
+  },
+);
+
+it.each(['remote refusal', 'unknown result'] as const)('keeps attempted companion input outside recovery after %s', async result => {
+  const first = await setup();
+  await first.store.add({
+    ...message(), resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+    requireCurrentCompanionHome: true, companionTransportUnstarted: true,
+  });
+  const transportError = new Error(result);
+  const enqueue = vi.fn(async (row: DurableOutboxRecord, preSend?: () => void, written?: () => void) => {
+    const saved = JSON.parse([...first.storage.data.values()][0]!);
+    expect(saved).toMatchObject({ state: 'sending', enqueueStarted: true });
+    expect(saved).not.toHaveProperty('companionTransportUnstarted');
+    expect(row.companionTransportUnstarted).toBeUndefined();
+    preSend?.();
+    written?.();
+    throw transportError;
+  });
+  await createDurableOutboxDelivery({
+    ...first.deps, enqueue, retryable: () => false,
+    isEnqueueRefusal: error => result === 'remote refusal' && error === transportError,
+  }).run();
+  expect(enqueue).toHaveBeenCalledOnce();
+  const cold = await setup(first.storage);
+  const [saved] = cold.store.getSnapshot();
+  expect(saved?.companionTransportUnstarted).toBeUndefined();
+  if (result === 'remote refusal') {
+    expect(saved).toMatchObject({ state: 'failed', enqueueStarted: false });
+    await cold.store.update(saved!, { state: 'queued', error: undefined });
+  } else {
+    expect(saved).toMatchObject({ state: 'confirming', enqueueStarted: true });
+  }
+  await createDurableOutboxDelivery({
+    ...cold.deps, validateResource: async () => { throw new UnconfirmedCompanionHomeError(); }, retryable: () => false,
+  }).run();
+  expect(cold.deps.enqueue).not.toHaveBeenCalled();
+  const reopened = await setup(first.storage);
+  expect(reopened.store.getSnapshot()).toHaveLength(1);
+  expect(reopened.store.getSnapshot()[0]?.companionHomeRefusal).toBeUndefined();
+  expect(reopened.store.getSnapshot()[0]?.companionTransportUnstarted).toBeUndefined();
 });
 
 it.each([true, false])('revalidates a tapped companion message in the background before enqueue (valid=%s)', async (valid) => {

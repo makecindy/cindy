@@ -282,6 +282,12 @@ export function captureOutboxTimelineAnchor(input: {
   };
 }
 
+export class UnconfirmedCompanionHomeError extends Error {
+  constructor() {
+    super('COMPANION_HOME_UNCONFIRMED');
+  }
+}
+
 export interface DurableOutboxRecord {
   version: 1;
   accountId: string;
@@ -305,6 +311,10 @@ export interface DurableOutboxRecord {
     slowmodeScope?: import('@cindy/maker-shared/botGroupChat').BotGroupSlowmodeScope;
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
+  requireCurrentCompanionHome?: true;
+  companionHomeRefusal?: 'unsent';
+  companionTransportUnstarted?: true;
+  companionPlainText?: true;
   thread?: { rootSessionId: string; rootClientId: string };
   storageSessionId?: string;
   item: MobileOutboxItem;
@@ -439,8 +449,16 @@ export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
     && !record.prepared && record.sendAtMs === undefined);
 }
 
+export function isCompanionHomeRejectedInput(record: DurableOutboxRecord): boolean {
+  return record.companionHomeRefusal === 'unsent' && record.requireCurrentCompanionHome === true
+    && record.state === 'failed' && record.enqueueStarted === false && !record.creation
+    && !record.chat && !record.thread && !record.cancelRequested && !record.cleanupOutcome
+    && !record.historyConfirmation && !record.historyConfirmed && !record.retryAfterConfirmedMiss
+    && record.resourceRef?.collectionId === 'teammates' && record.resourceRef.kind === 'bot';
+}
+
 export function canRefineDurableOutboxText(record: DurableOutboxRecord): boolean {
-  return isDurableOutboxUnsent(record) && !record.creation?.atomicEnqueueStarted;
+  return !isCompanionHomeRejectedInput(record) && isDurableOutboxUnsent(record) && !record.creation?.atomicEnqueueStarted;
 }
 
 export function needsHostCreation(record: DurableOutboxRecord): boolean {
@@ -525,6 +543,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     adding = false,
     expectedRecords: readonly DurableOutboxRecord[] = [],
     beforePublish?: () => void,
+    beforeWrite?: () => void,
   ): Promise<DurableOutboxRecord | null> => {
     const epoch = generation;
     await store.ready();
@@ -546,6 +565,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         && (!record.creation?.cancelled || !next.creation || record.prepared)) {
         throw new Error('OUTBOX_CREATION_OWNERSHIP_UNRESOLVED');
       }
+      beforeWrite?.();
       if (next) await storage.setItem(keyFor(record), JSON.stringify(next));
       else await storage.removeItem(keyFor(record));
       if (record.accountId !== accountId || epoch !== generation) return next;
@@ -692,13 +712,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       });
       return ready;
     },
-    async add(record: DurableOutboxRecord, beforePublish?: () => void) {
+    async add(record: DurableOutboxRecord, beforePublish?: () => void, beforeWrite?: () => void) {
       if (!record.accountId || (!record.deviceId && !validChatDestination(record)))
         throw new Error("OUTBOX_OWNER_REQUIRED");
       await store.ready();
       if (records.some((r) => keyFor(r) === keyFor(record)))
         throw new Error("OUTBOX_DUPLICATE_ID");
-      await mutate(record, record, true, [], beforePublish);
+      await mutate(record, record, true, [], beforePublish, beforeWrite);
     },
     update: (
       record: DurableOutboxRecord,
@@ -802,6 +822,15 @@ export function isLoadableOutboxRecord(
       && typeof row.resourceRef.collectionId === 'string' && !!row.resourceRef.collectionId
       && typeof row.resourceRef.kind === 'string' && !!row.resourceRef.kind
       && typeof row.resourceRef.id === 'string' && !!row.resourceRef.id))
+    && (row.requireCurrentCompanionHome === undefined || (row.requireCurrentCompanionHome === true
+      && row.resourceRef?.collectionId === 'teammates' && row.resourceRef.kind === 'bot' && !row.thread))
+    && (row.companionTransportUnstarted === undefined || (row.companionTransportUnstarted === true
+      && row.requireCurrentCompanionHome === true && !row.creation && !row.chat && !row.thread
+      && (row.state === 'queued' || row.state === 'failed') && isDurableOutboxUnsent(row)))
+    && (row.companionHomeRefusal === undefined || (row.companionHomeRefusal === 'unsent'
+      && isCompanionHomeRejectedInput(row)))
+    && (row.companionPlainText === undefined
+      || (row.companionPlainText === true && row.requireCurrentCompanionHome === true))
     && (row.thread === undefined || (row.thread !== null && row.resourceRef?.kind === 'bot'
       && typeof row.thread.rootSessionId === 'string' && !!row.thread.rootSessionId
       && typeof row.thread.rootClientId === 'string' && !!row.thread.rootClientId))

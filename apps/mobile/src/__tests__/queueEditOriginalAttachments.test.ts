@@ -88,6 +88,7 @@ function editPage() {
     attachmentPreviewsRef: { current: {} }, mediaAssetAttachmentsRef: { current: {} },
     discardComposerAnnotationSnapshot,
     draftRef: { current: '' }, messageEditingRef: { current: null },
+    recoveredCompanionSource: { current: null }, recoveryRecords: [], companionSendHomeBinding: undefined,
     queueEditingRef: { current: null }, queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
     queueEditSaveInFlightRef: { current: null }, queueEditScopeExitAttachmentsRef: { current: null },
     discardQueueEditTransientAttachmentResourcesRef: { current: null },

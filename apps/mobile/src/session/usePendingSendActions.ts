@@ -8,7 +8,7 @@ import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStat
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox } from './mobileDurableOutbox';
 import { endOutboxBackgroundSend } from './outboxBackgroundSend';
 import { retryCreationPatch } from './cancelledCreationDraft';
-import { type DurableOutboxRecord, canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxUnsent, isReturningOutboxCreationToEdit } from './durableOutbox';
+import { type DurableOutboxRecord, canDiscardUncreatedSession, hasUncreatedHostSession, isCompanionHomeRejectedInput, isDurableCreationDraft, isDurableOutboxUnsent, isReturningOutboxCreationToEdit } from './durableOutbox';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { PendingSendBubbleActions } from './PendingSendBubble';
 import type { QueuedRemoteMessage } from './types';
@@ -30,7 +30,8 @@ export function usePendingOutboxActions({
   const activeDevice = useRef(deviceId);
   activeDevice.current = deviceId;
   const findDurableOutboxRecord = useCallback((clientId: string) => getCurrentMobileOutboxRecords().find((r) =>
-    r.deviceId === deviceId && r.item.sessionId === sessionId && r.item.clientId === clientId), [deviceId, sessionId]);
+    r.deviceId === deviceId && r.item.sessionId === sessionId && r.item.clientId === clientId
+    && !isCompanionHomeRejectedInput(r)), [deviceId, sessionId]);
   const retryOutboxItem = useCallback((clientId: string) => {
     const record = findDurableOutboxRecord(clientId);
     if (!record || record.historyConfirmation === 'requested' || (record.creation && isDurableOutboxCreationHeld(sessionId))) return;

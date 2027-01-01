@@ -64,6 +64,7 @@ import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from 
 import { unarchiveSessionAfterSend, type SessionPatchInvoke } from "./unarchiveAfterSend";
 import { cacheOutboxHistory, observedOutboxHistory, readHistoryAnchor } from "./outboxHistoryCache";
 import { readLegacyOutboxHistory } from "./outboxHistoryConfirmation";
+import { getConfirmedCloudCompanionActors } from '@/chat/confirmedCloudCompanion';
 import { validateOutboxResourceBinding } from './outboxResourceBinding';
 import { findRemoteHistoryView, subscribeRemoteHistoryViewReadSuccess } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
@@ -87,7 +88,7 @@ if (Platform?.OS === 'ios' || Platform?.OS === 'android') {
     addAppStateListener: (listener) => subscribeAppForegroundState(listener),
   });
 }
-import { isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
+import { UnconfirmedCompanionHomeError, isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
 import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
@@ -156,6 +157,16 @@ export function MobileOutboxBridge() {
     const needsReconciliation = (record: DurableOutboxRecord) => !parked(record) &&
       outboxNeedsReconciliation(record, isDurableOutboxHandedOff(record)
         && findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
+    const guardCurrentCompanionHome = (record: DurableOutboxRecord) => {
+      if (!record.requireCurrentCompanionHome) return;
+      const { link } = latest.current;
+      const device = remoteSessionStore.resolveCanonicalDeviceId(record.deviceId) || record.deviceId;
+      const botId = record.resourceRef?.id;
+      if (link.status !== 'online' || !botId || !getConfirmedCloudCompanionActors(link.connectionEpoch).some(actor =>
+        actor.kind === 'bot' && !actor.retired && actor.externalId === botId && actor.homeDeviceId
+        && (remoteSessionStore.resolveCanonicalDeviceId(actor.homeDeviceId) || actor.homeDeviceId) === device
+      )) throw new UnconfirmedCompanionHomeError();
+    };
     const durableTasks = new Map<string, number>();
     const durableDevices = new Map<string, number>();
     const knownClearBoundaries = new Map<string, { epoch: number; value: number | null }>();
@@ -446,6 +457,10 @@ export function MobileOutboxBridge() {
       ),
       onHandedOff: endNewSessionBackgroundDelivery,
       validateResource: async (r, ref) => {
+        if (r.requireCurrentCompanionHome) {
+          guard();
+          guardCurrentCompanionHome(r);
+        }
         await latest.current.link.openLink(r.deviceId);
         guard();
         await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language, r.thread);
@@ -456,7 +471,17 @@ export function MobileOutboxBridge() {
         endNewSessionBackgroundDelivery(record);
       },
       enqueue: async (r, preSend, onRequestWritten) => {
-        const projection = await maker(r, { requireConnected: true, ...(preSend ? { preSend, onRequestWritten } : {}) }).input.enqueue(
+        let requestWritten = false;
+        const guardedSend = r.requireCurrentCompanionHome ? () => {
+          preSend?.();
+          if (!requestWritten) guardCurrentCompanionHome(r);
+        } : preSend;
+        const markWritten = r.requireCurrentCompanionHome ? () => {
+          requestWritten = true;
+          onRequestWritten?.();
+        } : onRequestWritten;
+        const projection = await maker(r, { requireConnected: true, ...(guardedSend
+          ? { preSend: guardedSend, onRequestWritten: markWritten } : {}) }).input.enqueue(
           r.item.sessionId,
           r.prepared!,
           {
@@ -562,8 +587,10 @@ export function MobileOutboxBridge() {
         isAutoRecoveringRemoteError(error) ||
         (error instanceof MobileSessionReferenceError &&
           error.code === "SESSION_REFERENCE_OFFLINE"),
-      describe: formatRemoteError,
-      isEnqueueRefusal: (error) => describeOutboxEnqueueRefusal(error) !== undefined,
+      describe: error => error instanceof UnconfirmedCompanionHomeError
+        ? i18n.t('session.outbox.companionHomeUnconfirmed') : formatRemoteError(error),
+      isEnqueueRefusal: error => error instanceof UnconfirmedCompanionHomeError
+        || describeOutboxEnqueueRefusal(error) !== undefined,
       confirmationMessage: i18n.t("session.outbox.confirmationRequired"),
       clearedMessage: i18n.t("session.outbox.taskCleared"),
     });

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import type { ChatActor, ChatSetHomeResult } from './chatServerClient';
+import { publishCloudHomeReply } from './confirmedCloudCompanion';
 import { useChatClient } from './useChatServer';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { cacheCloudHome, patchCachedCloudHome, peekCachedCloudHome, readCachedCloudHome,
@@ -15,9 +18,12 @@ const NO_CINDY_IDS: string[] = [];
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 const NO_RETIRED: ReadonlySet<string> = new Set();
 
+let latestRefresh = 0;
+
 export function useCloudCompanionHome(enabled: boolean) {
   const api = useChatClient();
   const { readDeviceList } = useDeviceLinkActions();
+  const { connectionEpoch, status } = useDeviceLinkPeerConnection();
   const getSnapshot = useCallback(() => peekCachedCloudHome(api.userId, api.realm), [api.userId, api.realm]);
   const cached = useSyncExternalStore(subscribeRemoteResourceCache, getSnapshot, getSnapshot);
   const deviceNames = useMemo(() => cached ? new Map(cached.deviceNames) : NO_NAMES, [cached]);
@@ -35,6 +41,9 @@ export function useCloudCompanionHome(enabled: boolean) {
   const refresh = useCallback(async () => {
     if (!enabled || !api.enabled) return;
     const run = ++generation.current;
+    const owner = getMobileAuthOwner();
+    const confirmation = ++latestRefresh;
+    publishCloudHomeReply(null);
     const current = () => run === generation.current && api.current();
     try {
       const { companionHome } = await api.client.capabilities();
@@ -57,6 +66,8 @@ export function useCloudCompanionHome(enabled: boolean) {
         supported: companionHome, actors: [...actorRows, ...missingRetired], cindyIds, deviceNames: previousNames,
       }, current);
       if (!current()) return;
+      if (confirmation === latestRefresh && status === 'online' && owner.accountId === api.userId
+        && isMobileAuthOwnerCurrent(owner)) publishCloudHomeReply({ owner, connectionEpoch, actors });
       setFailure(null);
       if (companionHome && actors.length) {
         const enrich = (patch: { deviceNames?: Array<[string, string]>; cindyIds?: string[] }) =>
@@ -84,7 +95,7 @@ export function useCloudCompanionHome(enabled: boolean) {
       mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'cloud', code, status: (error as { status?: number })?.status });
       setFailure({ owner: api.owner, error: code });
     }
-  }, [api, enabled, readDeviceList]);
+  }, [api, enabled, readDeviceList, connectionEpoch, status]);
   useFocusEffect(useCallback(() => {
     if (!enabled || !api.enabled) return;
     void refresh();

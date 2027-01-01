@@ -21,7 +21,7 @@ import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDictation';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
-import { hasUncreatedHostSession, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { hasUncreatedHostSession, UnconfirmedCompanionHomeError, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { mobileSourceRouteForModel } from '@/session/sourceRouteProviders';
@@ -62,7 +62,7 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
     }).outputText);
   }
   if (ts.isVariableDeclaration(node) && (node.name.getText(sourceFile) === 'handleHoldToTalkAction'
-    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession', 'activeDraftSourceRoute'].includes(node.name.getText(sourceFile)))
+    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'checkCompanionSendTarget', 'applyRichComposerChange', 'createMessageSession', 'activeDraftSourceRoute'].includes(node.name.getText(sourceFile)))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     const callbackName = node.name.getText(sourceFile);
@@ -84,7 +84,22 @@ const voiceDictationBindings = () => ({
 function pageCallback(name: string, bindings: Record<string, unknown>) {
   const compiled = pageCallbacks.get(name);
   if (!compiled) throw new Error(`Missing page callback: ${name}`);
-  return runInNewContext(compiled, { boundByokNeedsReselection: false, ...bindings });
+  const scope = {
+    boundByokNeedsReselection: false, composerDocumentHasContent, UnconfirmedCompanionHomeError, recoveredCompanionSource: { current: null },
+    companionSendNeedsConfirmation: false, canSubmitCompanionDraft: undefined, confirmedCompanionDraftMove: undefined,
+    companionSendHomeBinding: undefined, companionRecovery: undefined, recoveryRecords: [],
+    draftRef: { get current() {
+      const ref = bindings.composerDocumentRef as { current: ComposerDocument } | undefined;
+      return ref ? composerDocumentProjectedText(ref.current) : '';
+    } },
+    ...bindings,
+  };
+  if (name === 'send') {
+    const sendGate = pageCallbacks.get('checkCompanionSendTarget');
+    if (!sendGate) throw new Error('Missing SessionScreen companion send gate');
+    return runInNewContext(compiled, { ...scope, checkCompanionSendTarget: runInNewContext(sendGate, scope) });
+  }
+  return runInNewContext(compiled, scope);
 }
 
 const bridge = vi.hoisted(() => ({
