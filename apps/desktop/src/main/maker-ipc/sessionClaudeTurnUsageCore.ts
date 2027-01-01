@@ -1,5 +1,5 @@
 import { companyModelTokens, takeCompanyTurn } from '../usage/companyTokenFacts.js';
-import { captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { settleSessionTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 
@@ -100,7 +100,7 @@ export function recordSessionClaudeTurnUsage(
 ) {
   if (event.type === 'done' && event.source === 'claude-code') {
     let capacityBooking: Promise<void> | undefined;
-    const turnContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'claude-code', session.model);
+    const turnContext = settleSessionTurnUsageContext(session, 'claude-code', deps.turnUsageContextBySession.get(session.id));
     deps.turnUsageContextBySession.delete(session.id);
     const modelPromise =
       deps.turnModelPromiseBySession.get(session.id) ?? deps.readSessionModelForUsage(session.id);
@@ -222,7 +222,7 @@ export function recordSessionClaudeTurnUsage(
             (observedClaudeRoute != null
               ? observedClaudeRoute === 'subscription'
               : !readClaudeApiKey())));
-      const billingRoute: BillingRoute = session.remoteHostId
+      const billingRoute: BillingRoute = session.remoteHostId || turnContext.deviceRouteUnknown
         ? 'unknown'
         : isClaudeSubscriptionSession
           ? 'subscription'
@@ -529,7 +529,7 @@ export function recordSessionClaudeTurnUsage(
           providerId,
           turnContext.accessKind,
         );
-        const route: BillingRoute = session.remoteHostId
+        const route: BillingRoute = session.remoteHostId || turnContext.deviceRouteUnknown
           ? 'unknown'
           : turnContext.subscriptionKind === 'claude' || observedRoute === 'subscription'
             ? 'subscription'

@@ -1,6 +1,6 @@
 import { recordCompanyPiRoots } from '../usage/companyPiReceipts.js';
 import { takeCompanyTurn } from '../usage/companyTokenFacts.js';
-import { piModelBilling, captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { piModelBilling, settleSessionTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -68,7 +68,7 @@ export function recordSessionPiTurnUsage(
   const raw = (event.data as { usage?: unknown } | undefined)?.usage;
   const identified = event.source === 'pi' && isPiReceiptPayload(raw);
   if (identified) {
-    const context = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'pi', session.model);
+    const context = settleSessionTurnUsageContext(session, 'pi', deps.turnUsageContextBySession.get(session.id));
     recordPiUsageReceipts(session, raw, context);
     if (event.type === 'account_usage') return;
     if (event.type !== 'done' && !isTerminalAgentErrorEvent(event)) return;
@@ -79,7 +79,7 @@ export function recordSessionPiTurnUsage(
     completedReceipts.set(session, completed);
   }
   if ((event.type === 'done' || (identified && isTerminalAgentErrorEvent(event))) && event.source === 'pi') {
-    const turnContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'pi', session.model);
+    const turnContext = settleSessionTurnUsageContext(session, 'pi', deps.turnUsageContextBySession.get(session.id));
     const sessionProvider = turnContext.providerId;
     const piPriceVariant =
       turnContext.piFastMode
@@ -144,7 +144,9 @@ export function recordSessionPiTurnUsage(
           ? 'provider-api'
           : isSubscriptionValue
             ? 'subscription'
-            : 'xd-gateway';
+            : turnContext.deviceRouteUnknown
+              ? 'unknown'
+              : 'xd-gateway';
         const effectiveSegments = piSegmentsReliable ? piUsageSegments : [];
         const groupedSegments = new Map<
           string,

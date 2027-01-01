@@ -1,4 +1,4 @@
-import type { AgentKind } from '@cindy/model-providers';
+import { isCustomRoutedProvider, type AgentKind } from '@cindy/model-providers';
 import {
   isOfficialAnthropicProviderConnection,
   normalizeModelIdForPricing,
@@ -8,9 +8,10 @@ import {
 import { isSubscriptionDirectRoute, isExclusiveXaiModelId, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
 import { isUserProviderSession } from '../maker-host/provider-route.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { deviceSubscriptionKind, readKnownDeviceProvider } from '../maker-host/device-provider-facts.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getSessionFastMode } from '../maker-host/session-effort-store.js';
-import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
+import { isOpenAiSubscriptionProviderId, loadDeviceProviders } from './turnUsagePorts.js';
 import type { UsageBillingSource } from '@cindy/maker-shared/usage-cost-details';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 
@@ -19,8 +20,13 @@ export function captureTurnUsageContext(
   providerId = getSessionProvider(sessionId),
   agent?: 'codex' | 'claude-code' | 'pi',
   selectedModel?: string,
+  agentDeviceId?: string | null,
 ) {
-  const provider = providerId ? getActiveCatalog().providers.find(item => item.id === providerId) : undefined;
+  const deviceProvider = agentDeviceId && providerId ? readKnownDeviceProvider(agentDeviceId, providerId) : undefined;
+  const provider = deviceProvider
+    ?? (providerId ? getActiveCatalog().providers.find(item => item.id === providerId) : undefined);
+  const deviceKind = agentDeviceId && providerId ? deviceSubscriptionKind(providerId, provider) : null;
+  const deviceRouteUnknown = Boolean(agentDeviceId && providerId && providerId !== 'xd' && !provider && !deviceKind);
   const normalizedSelectedModel = selectedModel?.trim()
     ? normalizeModelIdForPricing(selectedModel)
     : undefined;
@@ -46,7 +52,9 @@ export function captureTurnUsageContext(
     providerId,
     ...(agent && provider?.routing?.[agent]?.usagePresetId ? { usagePresetId: provider.routing[agent]!.usagePresetId } : {}),
     providerName: provider?.name,
-    accessKind: provider?.access?.kind,
+    accessKind: provider?.access?.kind ?? (deviceKind ? 'subscription' as const : undefined),
+    ...(agentDeviceId && providerId && !deviceProvider ? { deviceProviderPending: true as const } : {}),
+    ...(deviceRouteUnknown ? { deviceRouteUnknown: true as const } : {}),
     ...(normalizedSelectedModel && normalizedSelectedModel !== 'unknown'
       ? { selectedModel: normalizedSelectedModel }
       : {}),
@@ -57,14 +65,40 @@ export function captureTurnUsageContext(
     ...(officialAnthropic.officialAnthropicModels
       ? { officialAnthropicModels: officialAnthropic.officialAnthropicModels }
       : {}),
-    isUserProviderRoute: isUserProviderSession(sessionId, providerId),
-    subscriptionKind: isOpenAiSubscriptionProviderId(providerId) ? 'codex' as const
+    isUserProviderRoute: agentDeviceId ? isCustomRoutedProvider(provider) : isUserProviderSession(sessionId, providerId),
+    subscriptionKind: agentDeviceId ? deviceKind : isOpenAiSubscriptionProviderId(providerId) ? 'codex' as const
       : isClaudeSubscriptionProviderId(providerId) ? 'claude' as const
         : isXaiSubscriptionProviderId(providerId) ? 'xai' as const : null,
     piFastMode: getSessionFastMode(sessionId),
   };
 }
 export type TurnUsageContext = ReturnType<typeof captureTurnUsageContext>;
+
+type UsageSession = { id: string; model?: string; agentDeviceId?: string | null };
+
+export function captureSessionTurnUsageContext(
+  session: UsageSession,
+  agent: 'codex' | 'claude-code' | 'pi',
+): TurnUsageContext {
+  const context = captureTurnUsageContext(session.id, undefined, agent, session.model, session.agentDeviceId);
+  if (context.deviceProviderPending && session.agentDeviceId) {
+    void loadDeviceProviders(session.agentDeviceId).catch(() => undefined);
+  }
+  return context;
+}
+
+export function settleSessionTurnUsageContext(
+  session: UsageSession,
+  agent: 'codex' | 'claude-code' | 'pi',
+  captured: TurnUsageContext | undefined,
+): TurnUsageContext {
+  if (!captured) return captureTurnUsageContext(session.id, undefined, agent, session.model, session.agentDeviceId);
+  if (!captured.deviceProviderPending) return captured;
+  const settled = captureTurnUsageContext(
+    session.id, captured.providerId, agent, captured.selectedModel, session.agentDeviceId,
+  );
+  return { ...settled, piFastMode: captured.piFastMode };
+}
 
 export function turnBillingSource(context: TurnUsageContext, route: string): UsageBillingSource {
   if (route === 'xd-gateway' && context.providerId !== 'xd') {
@@ -92,7 +126,7 @@ export const sshTokenAttribution = { provider: 'unknown', billingSource: 'unknow
 export function piModelBilling(context: TurnUsageContext, model: string) {
   const direct = !context.isUserProviderRoute && isSubscriptionDirectRoute(model);
   const subscription = direct || context.subscriptionKind !== null || context.accessKind === 'subscription';
-  const route: BillingRoute = subscription ? 'subscription' : context.isUserProviderRoute ? 'provider-api' : 'xd-gateway';
+  const route: BillingRoute = subscription ? 'subscription' : context.deviceRouteUnknown ? 'unknown' : context.isUserProviderRoute ? 'provider-api' : 'xd-gateway';
   const billing = turnBillingSource(context, route);
   if (direct && (!context.providerId || context.providerId === 'xd')) {
     return { route, billing: { billingSource: 'subscription' as const, providerId: model.startsWith(XAI_MODEL_PREFIX) || isExclusiveXaiModelId(model) ? 'xai' : 'openai' } };
