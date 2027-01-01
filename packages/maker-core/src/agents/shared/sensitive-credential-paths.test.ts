@@ -104,6 +104,7 @@ describe("credential path policy", () => {
       "/Users/me/Library/Application Support/Cindy/owners/owner1/model-request-retention-key.v1.json",
       "C:\\Users\\me\\AppData\\Roaming\\Cindy\\owners\\owner1\\model-request-retention-key.v1.json",
       "/Users/me/Library/Application Support/Cindy/owners/owner1/model-request-retention-key.v1.json.lock",
+      "/Users/me/Library/Application Support/Cindy/owners/owner1/model-request-retention-key.v1.json.123e4567-e89b-42d3-a456-4266141740aa.tmp",
     ]) {
       expect(isSensitiveCredentialPath(sensitive), sensitive).toBe(true);
       expect(isReviewSensitiveCredentialPath(sensitive), sensitive).toBe(true);

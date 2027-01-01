@@ -161,16 +161,20 @@ describe('persistent model-request retention token secret', () => {
     const dir = makeTempDir('cindy-retention-no-link-');
     const filePath = path.join(dir, RETENTION_TOKEN_SECRET_FILE);
     const key = Buffer.alloc(32, 0x33);
+    const stagedPaths: string[] = [];
 
     const store = createPersistentRetentionTokenSecretStore({
       resolveFilePath: () => filePath,
       generateSecret: () => key,
-      linkSync: () => {
+      linkSync: (existingPath) => {
+        stagedPaths.push(existingPath);
         throw Object.assign(new Error('hard links unsupported'), { code: 'ENOTSUP' });
       },
     });
 
     expect(store.resolveMasterSecret().equals(key)).toBe(true);
+    expect(stagedPaths).toHaveLength(1);
+    expect(path.basename(stagedPaths[0]!)).toMatch(/^model-request-retention-key\.v1\.json\.[0-9a-f-]+\.tmp$/);
     expect(fs.existsSync(`${filePath}.lock`)).toBe(false);
     const reloaded = createPersistentRetentionTokenSecretStore({
       resolveFilePath: () => filePath,

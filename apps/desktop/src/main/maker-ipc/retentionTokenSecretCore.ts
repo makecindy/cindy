@@ -1,9 +1,9 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '../logger.js';
 import { hasCommittedOwner, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
-import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
 
 export const RETENTION_TOKEN_SECRET_FILE = 'model-request-retention-key.v1.json';
 const RETENTION_TOKEN_SECRET_HEX_RE = /^[0-9a-f]{64}$/;
@@ -171,6 +171,25 @@ function formatSecretDocument(secret: Buffer): string {
   return JSON.stringify({ version: 1, key: secret.toString('hex') }) + '\n';
 }
 
+function stageSecretTempFile(filePath: string, content: string): string {
+  const temporary = `${filePath}.${randomUUID()}.tmp`;
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+    | (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(temporary, flags, 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, content, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return temporary;
+  } catch (error) {
+    rmSyncQuiet(temporary);
+    throw error;
+  }
+}
+
 function withSecretFileLock(
   filePath: string,
   now: () => number,
@@ -238,7 +257,7 @@ function publishMissingSecretLocked(
 ): SecretLoadOutcome {
   let temp: string;
   try {
-    temp = stageExclusiveFileSync(filePath, formatSecretDocument(secret), 0o600);
+    temp = stageSecretTempFile(filePath, formatSecretDocument(secret));
   } catch (error) {
     return {
       ok: false,
@@ -295,7 +314,7 @@ function repairInvalidSecretLocked(
   let temp: string;
   try {
     assertRegularFile();
-    temp = stageExclusiveFileSync(filePath, formatSecretDocument(secret), 0o600);
+    temp = stageSecretTempFile(filePath, formatSecretDocument(secret));
   } catch (error) {
     const errnoCode = sanitizeErrnoCode(error);
     return {
