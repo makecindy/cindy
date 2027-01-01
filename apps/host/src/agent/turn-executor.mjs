@@ -1538,6 +1538,7 @@ export function createTurnExecutor(deps) {
       })(id, clientId);
     },
     log,
+    keepsInputStoppedWhileStarting: true,
   };
   const transaction = createMakerSendTransaction(transactionDeps);
 

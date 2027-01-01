@@ -538,8 +538,8 @@ function guardAccountSwitch(
   const unlessStopped = <T>(work: Promise<T>, signal?: AbortSignal) =>
     untilStopped(work, signal ? [stopping.signal, signal] : [stopping.signal],
       () => new TurnDispatchRejectedError('Turn stopped before dispatch'));
-  const checkTurn = (work: Promise<void>, signal?: AbortSignal) => unlessStopped(work, signal)
-    .catch((error: unknown) => { throw heldTurnError(error, !!initial.deviceHosted); });
+  const checkTurn = (work: Promise<void>, signal?: AbortSignal) => initial.deviceHosted ? work : unlessStopped(work, signal)
+    .catch((error: unknown) => { throw heldTurnError(error, false); });
   const reserveSource = () => localReserve === 'separate-login' && !separateLoginOf(providerId) ? undefined : localReserve;
   const assertLocalReserve = async (source: NonNullable<typeof localReserve>) => {
     for (let attempt = 0; attempt < 4; attempt += 1) {

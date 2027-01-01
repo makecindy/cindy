@@ -1650,6 +1650,21 @@ for (const [name, { account, providerId, open }] of Object.entries(OWN_TASK_LOGI
       assert.deepEqual([f.sent('stopped'), f.sent('next'), f.calls('launch').length], [0, 1, 1]);
     });
   }
+
+  test(`stopping a task that is starting on ${name} with the stop button keeps the message in the queue`, unix, async t => {
+    const f = await reservedTask(t, 'never answers');
+    await f.chat.queue.enqueue('task', { clientId: 'stopped', text: 'stopped' });
+    await f.logged(() => f.calls('quota').length);
+
+    await f.chat.queue.stop('task');
+    f.setUsed(account, 10);
+    await f.chat.queue.drainHistories();
+    assert.deepEqual(f.chat.queue.projection('task').pendingQueue.map((item: { clientId: string }) => item.clientId), ['stopped']);
+    assert.deepEqual([f.sent('stopped'), f.calls('launch').length], [0, 0]);
+
+    assert.equal(await f.chat.retry(), null);
+    assert.deepEqual([f.sent('stopped'), f.calls('launch').length], [1, 1]);
+  });
 }
 
 test('a connection that uses its own OpenAI key is left to the engine', unix, async t => {

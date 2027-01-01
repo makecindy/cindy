@@ -453,6 +453,7 @@ export interface MakerSendTransactionDeps {
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
   readSessionWritableDirsFromDb?(sessionId: string): Promise<string[]>;
   withRehydrateCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
+  keepsInputStoppedWhileStarting?: true;
   bootstrapSession(opts: CreateOpts, assertStartupCurrent?: () => void, recovery?: SharedReconnectRecovery): Promise<{
     session: MakerSendTransactionSession;
     didInjectOrcaInstructions: boolean;
@@ -1125,6 +1126,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     };
   }
 
+  const dropsStoppedInput = (signal?: AbortSignal) => signal?.aborted === true && !deps.keepsInputStoppedWhileStarting;
+
   async function rehydrateActiveSession(
     sessionId: string,
     createOpts: CreateOpts,
@@ -1171,7 +1174,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const blocked = checkSharedNativeResume(sessionId, createOpts);
       if (blocked) return blocked;
-      if (signal?.aborted) return stoppedBeforeStart(sessionId, 'before-rehydrate');
+      if (dropsStoppedInput(signal)) return stoppedBeforeStart(sessionId, 'before-rehydrate');
       createOpts.startupSignal = signal;
       setSendToSessionLockStage(sessionId, 'rehydrate-active-session');
       const session = await deps.withRehydrateCloseSuppressed(sessionId, async () => {
@@ -1195,7 +1198,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       });
       return { kind: 'session', session };
     } catch (startupError) {
-      if (signal?.aborted) return stoppedBeforeStart(sessionId, 'rehydrate');
+      if (dropsStoppedInput(signal)) return stoppedBeforeStart(sessionId, 'rehydrate');
       const actionRequired = actionRequiredStartup(startupError, 'REHYDRATE_FAILED');
       if (actionRequired) return { kind: 'failure', result: actionRequired };
       const revoked = byokRelayRevokedStartup(startupError, 'REHYDRATE_FAILED');
@@ -1315,7 +1318,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     assertStartupCurrent?.();
     const blocked = checkSharedNativeResume(sessionId, createOpts);
     if (blocked) return blocked;
-    if (signal?.aborted) return stoppedBeforeStart(sessionId, 'before-lazy-create');
+    if (dropsStoppedInput(signal)) return stoppedBeforeStart(sessionId, 'before-lazy-create');
     try {
       createOpts.preserveStartupStoppedError = true;
       createOpts.startupSignal = signal;
@@ -1342,7 +1345,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       return { kind: 'session', session: lazySess };
     } catch (startupError) {
       assertStartupCurrent?.();
-      if (signal?.aborted) return stoppedBeforeStart(sessionId, 'lazy-create');
+      if (dropsStoppedInput(signal)) return stoppedBeforeStart(sessionId, 'lazy-create');
       const actionRequired = actionRequiredStartup(startupError, 'LAZY_CREATE_FAILED');
       if (actionRequired) return { kind: 'failure', result: actionRequired };
       const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
