@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -16,7 +17,8 @@ vi.mock('node:child_process', async (original) => ({
 import { applyAttachedClientElectronPaths, resetAttachedClientDataForTest } from '../../attachedClientDataCore';
 import { remoteCredentialHost } from '../credentialHost';
 
-describe.runIf(process.platform === 'darwin')('credential helper Keychain wait', () => {
+const onMac = process.platform === 'darwin';
+describe('credential helper Keychain wait', () => {
   let child: EventEmitter & {
     stdout: EventEmitter & { setEncoding: ReturnType<typeof vi.fn> };
     stderr: { resume: ReturnType<typeof vi.fn> };
@@ -51,7 +53,7 @@ describe.runIf(process.platform === 'darwin')('credential helper Keychain wait',
     vi.useRealTimers();
   });
 
-  it('gives a verified Personal helper its approval time after a slow startup', async () => {
+  it.runIf(onMac)('gives a verified Personal helper its approval time after a slow startup', async () => {
     mocks.app.isPackaged = false;
     vi.stubEnv('CINDY_REMOTE_CREDENTIALS_SIGNING_IDENTITY', 'A'.repeat(40));
     vi.spyOn(fs, 'readFile').mockImplementationOnce(async () => {
@@ -73,7 +75,8 @@ describe.runIf(process.platform === 'darwin')('credential helper Keychain wait',
   });
 
   it('keeps the identity that other devices already trust when the window moves to its own folder', async () => {
-    const folder = '/fake-profile/remote-desktop/credential-identity';
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const folder = path.join('/fake-profile', 'remote-desktop', 'credential-identity');
     const configured = async () => {
       const setup = remoteCredentialHost.configure('global', 'owner', 'device');
       await vi.advanceTimersByTimeAsync(0);
@@ -95,7 +98,7 @@ describe.runIf(process.platform === 'darwin')('credential helper Keychain wait',
     }
   });
 
-  it('polls only for an authenticated peer and discards a late poll after close', async () => {
+  it.runIf(onMac)('polls only for an authenticated peer and discards a late poll after close', async () => {
     const setup = remoteCredentialHost.configure('global', 'owner', 'device');
     await vi.advanceTimersByTimeAsync(0);
     reply('descriptor');
@@ -126,7 +129,7 @@ describe.runIf(process.platform === 'darwin')('credential helper Keychain wait',
     expect(requests).toHaveLength(count);
   });
 
-  it('allows setup approval past the old deadline but remains bounded', async () => {
+  it.runIf(onMac)('allows setup approval past the old deadline but remains bounded', async () => {
     const setup = remoteCredentialHost.configure('global', 'owner', 'device', 'fake');
     const rejected = expect(setup).rejects.toThrow('CREDENTIAL_UNAVAILABLE');
     await vi.advanceTimersByTimeAsync(35_001);
@@ -136,7 +139,7 @@ describe.runIf(process.platform === 'darwin')('credential helper Keychain wait',
     expect(child.kill).toHaveBeenCalledOnce();
   });
 
-  it('does not enqueue short background polls behind signing approval', async () => {
+  it.runIf(onMac)('does not enqueue short background polls behind signing approval', async () => {
     const setup = remoteCredentialHost.configure('global', 'owner', 'device', 'fake');
     await vi.advanceTimersByTimeAsync(0);
     reply('descriptor');

@@ -163,7 +163,8 @@ mac.each(['status', 'prepare', 'open', 'exchange', 'cleanup'])(
   },
 );
 
-mac('leaves the saved-password folder alone while Host is away, and works again when Host is back', async () => {
+it('leaves the saved-password folder alone while Host is away, and works again when Host is back', async () => {
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
   const settings = () => new ViewerCredentials({ request: vi.fn() }).run('target', 'darwin', 'settings', undefined, () => {});
   native.call.mockResolvedValue({ autoUnlock: true });
   setViewerHostConnected(false);
@@ -189,5 +190,6 @@ mac('leaves the saved-password folder alone while Host is away, and works again 
     expect(native.call).toHaveBeenCalledTimes(2);
   } finally {
     resetAttachedClientDataForTest();
+    platform.mockRestore();
   }
 });
