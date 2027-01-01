@@ -11,7 +11,7 @@ import { isMobilePlatform, deviceDisplayName, compareDevicesByName, toDeviceList
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { resolveWorktreeEligibility, buildWorktreeCreateRequest, parseWorktreeCreateResult, RICH_ANSWER_CALL_CHANNEL } from './protocol.generated';
 import { TaskAnswerCards } from './richCards';
-import { queueProjection } from './taskInputActions';
+import { canApplyQueueCommandResult, queueProjection } from './taskInputActions';
 import { TaskActions } from './taskActions';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { pendingQuestionLinks, questionHistoryLinks, questionFollowUpInput } from './taskQuestions';
@@ -1324,7 +1324,8 @@ export class Workspace {
   resetTask() {
     this.taskWatch = undefined;
     this.endCompanionCall().catch(()=>{});
-    this.queuedItems = []; this.queuePaused = false; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
+    this.queuedItems = []; this.queuePaused = false; this.queueEpoch = 0; this.queueSnapshotVersion = undefined;
+    this.slashCommands = []; this.paletteCache = undefined;
     this.cardMemory = undefined;
     this.taskRow = undefined;
     this.switchIntent = null;
@@ -3397,10 +3398,12 @@ export class Workspace {
     if (!this.ready || !this.state.task || !this.state.linked) throw feedbackError('action_unavailable');
     const version = this.version;
     const task = this.state.task;
+    const epoch = this.queueEpoch;
     const result = await this.invoke('maker:input:retry-last-error', [task], version);
     this.guard(version);
-    if (result && typeof result === 'object') queueProjection(this, result);
-    else await this.reconcile(version);
+    if (result && typeof result === 'object') {
+      if (canApplyQueueCommandResult(this, result, epoch)) queueProjection(this, result);
+    } else await this.reconcile(version);
   }
   async cancelUsageLimitWait() {
     if (!this.ready || !this.state.task || !this.state.linked || !this.state.taskError?.resumeAt) throw feedbackError('action_unavailable');
@@ -3413,8 +3416,10 @@ export class Workspace {
     if (!this.ready || !this.state.task || !this.state.linked) throw feedbackError('action_unavailable');
     const version = this.version;
     const task = this.state.task;
+    const epoch = this.queueEpoch;
     const result = await this.invoke('maker:input:clear-error', [task], version);
     this.guard(version);
+    if (!canApplyQueueCommandResult(this, result, epoch)) return;
     if (result && typeof result === 'object') queueProjection(this, result);
     else this.show({ taskError: undefined });
   }
