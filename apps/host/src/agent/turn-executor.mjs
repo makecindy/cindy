@@ -1363,6 +1363,7 @@ export function createTurnExecutor(deps) {
           },
         }, id, handoff, { ...meta, expectedRoute });
         onCommitted();
+        deps.pendingHandoff.reload(id);
         return committed;
       },
       setPending: (id, handoff, generation) => deps.pendingHandoff.set(id, handoff, generation),

@@ -2201,3 +2201,66 @@ test('an open session does not carry the pending handover into a share granted a
   assert.equal(w.sameLedger.sends.length, 0);
   assert.equal(w.maker.getSession(SESSION_ID), undefined);
 });
+
+function afterHandoverIsWritten(run: () => void) {
+  const client = getCurrentDbClientSnapshot()!.client;
+  const tx = client.tx;
+  client.tx = (async (...args: Parameters<typeof tx>) => {
+    const result = await tx.apply(client, args);
+    if (args[0] === 'context.rebuild') {
+      client.tx = tx;
+      run();
+    }
+    return result;
+  }) as typeof tx;
+}
+
+async function refusedReconnectTurn(t: TestContext) {
+  const w = await sharedResumeWorld(t);
+  await w.queue.enqueue(SESSION_ID, w.message('first', 'remember-this'));
+  await waitFor(() => w.sameLedger.sends.length === 1, 'the first turn runs');
+  await waitFor(() => w.maker.getSession(SESSION_ID)?.isTurnRunning() === false, 'the first turn ends');
+  await waitFor(() => w.rows().some(row => row.role === 'assistant'), 'the first reply is saved');
+  await w.sameExecPeer.loseRunRecords(path.join(w.workDir, 'records-after-restart'));
+  return w;
+}
+
+for (const [path_, reconnect] of [['a reconnected task', true], ['a task opened cold', false]] as const) {
+  test(`the handover written while the share was granted again reaches the explicit retry of ${path_}`, async t => {
+    const w = reconnect ? await refusedReconnectTurn(t) : await sharedResumeWorld(t);
+    if (!reconnect) await w.seedGoneConversation();
+    const earlier = reconnect ? 'remember-this' : 'earlier-fact-149 ';
+    const sent = w.sameLedger.sends.length;
+    afterHandoverIsWritten(() => { w.state.accessEpoch++; });
+
+    await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+    await w.reported();
+    await w.runArmedRecoveries();
+    assert.deepEqual([w.sameLedger.sends.length, w.markers()], [sent, 1]);
+
+    await w.queue.retryLastError(SESSION_ID);
+    await waitFor(() => w.sameLedger.sends.length === sent + 1, 'the explicit retry is delivered');
+
+    const delivered = w.sameLedger.sends[sent]!;
+    assert.ok(occurrences(delivered, earlier) >= 1);
+    assert.equal(occurrences(delivered, 'End of rebuild note'), 1);
+    assert.equal(occurrences(delivered, 'current-question'), 1);
+    assert.equal(occurrences(delivered, '"type":"image"'), 1);
+    await waitFor(() => w.handoffConsumed(), 'the handover is marked delivered');
+    assert.equal(w.sameLedger.sends.length, sent + 1);
+  });
+}
+
+test('a task cleared after the handover was written does not receive it', async t => {
+  const w = await refusedReconnectTurn(t);
+  afterHandoverIsWritten(() => { w.state.accessEpoch++; });
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await w.reported();
+
+  w.clearTask();
+  await w.queue.enqueue(SESSION_ID, { ...w.message('unrelated', 'unrelated-question'), expectedClearBoundaryMs: w.queue.orcaCoordinator().getClearBoundaryMs(SESSION_ID) });
+  await waitFor(() => w.sameLedger.sends.length === 2, 'the new input is delivered');
+
+  assert.equal(occurrences(w.sameLedger.sends[1]!, 'remember-this'), 0);
+  assert.equal(occurrences(w.sameLedger.sends[1]!, 'unrelated-question'), 1);
+});
