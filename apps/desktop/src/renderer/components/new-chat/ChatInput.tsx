@@ -157,6 +157,7 @@ import {
   clearDraft as clearComposerDraft,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
+  invalidateEditedComposerSuggestion,
   markComposerVoiceDictation,
   restoreRemoteOptimisticDraft,
   setComposerDraftImeComposing,
@@ -2733,6 +2734,7 @@ export function ChatInput({
         return;
       }
       if (transaction.docChanged && composerDocIsEmpty(ed.state.doc)) clearComposerVoiceDictation(sk);
+      if (transaction.docChanged) invalidateEditedComposerSuggestion(sk, transaction.before, ed.state.doc);
       const dataOwnerAtSchedule = editorDataOwnerRef.current;
       draftSaveSchedulerRef.current?.schedule(() => {
         if (storageKeyForDraftRef.current !== sk) return;

@@ -269,9 +269,11 @@ import {
   flushDraft,
   getDraft as getComposerDraft,
   getDraftPresence as getComposerDraftPresence,
+  getComposerSuggestionPrefixLength,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
   saveDraft as saveComposerDraft,
+  setComposerSuggestionPrefix,
   setDraftPermissionOverride,
   subscribeDraftContent,
   tiptapDocHasContent,
@@ -864,22 +866,6 @@ interface DraftTargetRequest {
     providers: ProviderView[];
   };
 }
-
-const insertedSuggestionPrompts = new Set<string>();
-const normSuggestionBlock = (n: JSONContent): JSONContent =>
-  n.type === 'orderedList' ? { ...n, attrs: { start: 1, marker: '.', separator: ' ', ...n.attrs } }
-  : n.type === 'bulletList' ? { type: n.type, attrs: { marker: '-', separator: ' ', ...n.attrs }, content: n.content } : n;
-const matchInsertedSuggestionPrefix = (blocks: readonly JSONContent[]): number => {
-  let matched = 0;
-  for (const prevPrompt of insertedSuggestionPrompts) {
-    const prev = normalizeComposerDocumentJSON(plainTextToTiptapDoc(prevPrompt)).content ?? [];
-    if (prev.length > matched && prev.length <= blocks.length &&
-      prev.every((n, i) => JSON.stringify(normSuggestionBlock(blocks[i])) === JSON.stringify(normSuggestionBlock(n)))) {
-      matched = prev.length;
-    }
-  }
-  return matched;
-};
 
 export function NewMakerDraftRoute() {
   const { state } = useLocation();
@@ -10198,13 +10184,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
     const existing = getComposerDraft(NEW_MAKER_DRAFT_KEY);
     const nextDoc = normalizeComposerDocumentJSON(plainTextToTiptapDoc(prompt));
     const existingBlocks = tiptapDocHasContent(existing?.text) ? normalizeComposerDocumentJSON(existing!.text!).content ?? [] : [];
-    const prevLen = matchInsertedSuggestionPrefix(existingBlocks);
-    const rest = prevLen > 0 ? existingBlocks.slice(prevLen) : existingBlocks;
+    const prevLen = getComposerSuggestionPrefixLength(NEW_MAKER_DRAFT_KEY);
+    const rest = existingBlocks.slice(prevLen);
     const hasRest = rest.some(tiptapDocHasContent);
     const text = hasRest ? { type: 'doc', content: [...(nextDoc.content ?? []), ...rest] } : nextDoc;
-    insertedSuggestionPrompts.add(prompt);
     if (!hasRest) clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
     saveComposerDraft(NEW_MAKER_DRAFT_KEY, { ...existing, text, attachments: existing?.attachments ?? [] });
+    setComposerSuggestionPrefix(NEW_MAKER_DRAFT_KEY, nextDoc.content ?? []);
     return true;
   }, [NEW_MAKER_DRAFT_KEY]);
   const handleResolveBranchConflict = useCallback(

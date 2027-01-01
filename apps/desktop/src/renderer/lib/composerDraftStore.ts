@@ -9,6 +9,7 @@ import {
   prependLegacyQuotesToComposerDocument,
 } from '@/lib/composerQuoteDocument';
 import type { JSONContent } from '@tiptap/core';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { createLogger } from '@/lib/logger';
 import { createDraftImageBudget } from './composerDraftImageBudget';
@@ -286,6 +287,15 @@ const imageBudget = createDraftImageBudget({
 });
 
 function storeDraft(key: string, draft: ComposerDraft): void {
+  const suggestion = composerSuggestionPrefixes.get(key);
+  if (suggestion && draft.text !== drafts.get(key)?.text) {
+    const blocks = normalizedDraftBlocks(draft.text);
+    if (!suggestion.every((block, index) =>
+      blocks[index] && block === composerSuggestionBlockKey(blocks[index])
+    )) {
+      composerSuggestionPrefixes.delete(key);
+    }
+  }
   const order = localAttachmentOrders.get(key);
   if (!draft.attachments.length) localAttachmentOrders.delete(key);
   else if (order) {
@@ -312,6 +322,7 @@ function storeDraft(key: string, draft: ComposerDraft): void {
 }
 
 function deleteStoredDraft(key: string): void {
+  composerSuggestionPrefixes.delete(key);
   draftImageGenerations.delete(key);
   localAttachmentOrders.delete(key);
   drafts.delete(key);
@@ -1406,6 +1417,10 @@ export function moveDraftToSession(
   const blocks = [...targetBlocks, ...movedBlocks];
   const intent = targetBlocks.length === 0 ? source?.builtInSkillIntent : target?.builtInSkillIntent;
   const pendingGhostId = target?.pendingGhostId ?? source?.pendingGhostId;
+  const movedSuggestion = composerSuggestionPrefixes.get(fromKey);
+  if (targetBlocks.length === 0 && movedSuggestion) {
+    composerSuggestionPrefixes.set(toKey, movedSuggestion);
+  }
   saveDraftAtKey(
     toSessionId,
     toKey,
@@ -1453,6 +1468,41 @@ export function moveDraftToSession(
 }
 
 const voiceDictatedDraftKeys = new Set<string>();
+const composerSuggestionPrefixes = new Map<string, string[]>();
+
+function composerSuggestionBlockKey(block: JSONContent): string {
+  if (block.type === 'orderedList') {
+    return JSON.stringify({ ...block, attrs: { start: 1, marker: '.', separator: ' ', ...block.attrs } });
+  }
+  if (block.type === 'bulletList') {
+    return JSON.stringify({ type: block.type, attrs: { marker: '-', separator: ' ', ...block.attrs }, content: block.content });
+  }
+  return JSON.stringify(block);
+}
+
+export function getComposerSuggestionPrefixLength(sessionId: string): number {
+  return composerSuggestionPrefixes.get(draftKey(sessionId))?.length ?? 0;
+}
+
+export function setComposerSuggestionPrefix(sessionId: string, blocks: readonly JSONContent[]): void {
+  composerSuggestionPrefixes.set(draftKey(sessionId), blocks.map(composerSuggestionBlockKey));
+}
+
+export function invalidateEditedComposerSuggestion(
+  sessionId: string,
+  before: ProseMirrorNode,
+  after: ProseMirrorNode,
+): void {
+  const key = draftKey(sessionId);
+  const suggestion = composerSuggestionPrefixes.get(key);
+  if (suggestion && !suggestion.every((_, index) => {
+    const previous = before.maybeChild(index);
+    const current = after.maybeChild(index);
+    return previous && current && previous.eq(current);
+  })) {
+    composerSuggestionPrefixes.delete(key);
+  }
+}
 
 export function markComposerVoiceDictation(sessionId: string | undefined): void {
   if (sessionId) voiceDictatedDraftKeys.add(draftKey(sessionId));
