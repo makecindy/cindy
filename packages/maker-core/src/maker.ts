@@ -677,7 +677,7 @@ export class Maker {
     });
 
     const startedAt = Date.now();
-    const { preserveStartupStoppedError, creationSource, ...startOpts }: CreateSessionOptions = { ...opts };
+    const { preserveStartupStoppedError, creationSource, startupSignal, ...startOpts }: CreateSessionOptions = { ...opts };
     const notifyStartFailed = async (
       stage: SessionStartFailureContext['stage'],
       error: unknown,
@@ -846,6 +846,8 @@ export class Maker {
             : undefined,
           onInvalidResumeSession,
         };
+        const stopSignals = [startupSignal, signal].filter(source => source !== undefined);
+        const firstStart = stopSignals.length ? { startupSignal: AbortSignal.any(stopSignals) } : {};
         const query = startOpts.imProjectQuery;
         let sessionForCheckout: Session | undefined;
         if (query?.snapshot) {
@@ -868,7 +870,7 @@ export class Maker {
               isNewMakerTask: previous.id && !previous.id.startsWith('<') ? undefined : launch.isNewMakerTask,
             } : {}),
           });
-          const initial = await startReadOnly();
+          const initial = await startReadOnly(undefined, firstStart);
           handle = withProjectCheckout(initial, query, async (previous, activationSignal, changes) => {
             await runBeforeStartHook(launch.workingDir, launch.remoteHostId, activationSignal);
             activationSignal.throwIfAborted();
@@ -884,7 +886,7 @@ export class Maker {
               }
             : undefined, startReadOnly);
         } else {
-          handle = await engine.startSession(launch);
+          handle = await engine.startSession({ ...launch, ...firstStart });
         }
       }
       handle = withFastModePolicy(handle, startOpts.fastModePolicy);

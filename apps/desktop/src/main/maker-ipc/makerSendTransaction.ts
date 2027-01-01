@@ -1113,12 +1113,25 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     }
   }
 
+  function stoppedBeforeStart(sessionId: string, contextSuffix: string): ResolveSessionResult {
+    return {
+      kind: 'failure',
+      result: toCompatibleMakerSendResult(
+        toDesktopSessionDispatchOutcome(
+          { accepted: false, reason: 'cancelled-before-dispatch' },
+          { source: 'maker-ipc', context: `SEND/${sessionId}/${contextSuffix}` },
+        ),
+      ),
+    };
+  }
+
   async function rehydrateActiveSession(
     sessionId: string,
     createOpts: CreateOpts,
     fromDeviceLinkClient: boolean,
     reason: 'orca' | 'workdir' = 'orca',
     preferFallbackOnMissing = false,
+    signal?: AbortSignal,
   ): Promise<ResolveSessionResult> {
     const okRehydrate = await ensureWorkDirWithDbFallback(
       sessionId,
@@ -1158,6 +1171,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const blocked = checkSharedNativeResume(sessionId, createOpts);
       if (blocked) return blocked;
+      if (signal?.aborted) return stoppedBeforeStart(sessionId, 'before-rehydrate');
+      createOpts.startupSignal = signal;
       setSendToSessionLockStage(sessionId, 'rehydrate-active-session');
       const session = await deps.withRehydrateCloseSuppressed(sessionId, async () => {
         await deps.closeSession(sessionId);
@@ -1180,6 +1195,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       });
       return { kind: 'session', session };
     } catch (startupError) {
+      if (signal?.aborted) return stoppedBeforeStart(sessionId, 'rehydrate');
       const actionRequired = actionRequiredStartup(startupError, 'REHYDRATE_FAILED');
       if (actionRequired) return { kind: 'failure', result: actionRequired };
       const revoked = byokRelayRevokedStartup(startupError, 'REHYDRATE_FAILED');
@@ -1242,6 +1258,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     createOpts: CreateOpts,
     fromDeviceLinkClient: boolean,
     preferFallbackOnMissing = false,
+    signal?: AbortSignal,
   ): Promise<ResolveSessionResult | null> {
     const sessionId = sess.id;
     if (deps.isOrcaMcpHydrated(sessionId)) return null;
@@ -1264,7 +1281,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       });
       return null;
     }
-    return rehydrateActiveSession(sessionId, co, fromDeviceLinkClient, 'orca', preferFallbackOnMissing);
+    return rehydrateActiveSession(sessionId, co, fromDeviceLinkClient, 'orca', preferFallbackOnMissing, signal);
   }
 
   async function lazyCreateSession(
@@ -1273,6 +1290,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     assertStartupCurrent?: () => void,
     recovery?: SharedReconnectRecovery,
     preferFallbackOnMissing = false,
+    signal?: AbortSignal,
   ): Promise<ResolveSessionResult> {
     const runtimeGeneration = createOpts.agentKind === 'acp' ? getSessionRuntimeGeneration(sessionId) : undefined;
     setSendToSessionLockStage(sessionId, 'lazy-create-workdir-probe');
@@ -1297,8 +1315,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     assertStartupCurrent?.();
     const blocked = checkSharedNativeResume(sessionId, createOpts);
     if (blocked) return blocked;
+    if (signal?.aborted) return stoppedBeforeStart(sessionId, 'before-lazy-create');
     try {
       createOpts.preserveStartupStoppedError = true;
+      createOpts.startupSignal = signal;
       setSendToSessionLockStage(sessionId, 'lazy-create-bootstrap-session');
       const {
         session: lazySess,
@@ -1322,6 +1342,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       return { kind: 'session', session: lazySess };
     } catch (startupError) {
       assertStartupCurrent?.();
+      if (signal?.aborted) return stoppedBeforeStart(sessionId, 'lazy-create');
       const actionRequired = actionRequiredStartup(startupError, 'LAZY_CREATE_FAILED');
       if (actionRequired) return { kind: 'failure', result: actionRequired };
       const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
@@ -1401,19 +1422,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       await beforeStart?.();
       await deps.ensureRemoteReadyForSessionStart({ session: undefined, createOpts });
       if (signal?.aborted) {
-        return {
-          kind: 'failure' as const,
-          result: toCompatibleMakerSendResult(
-            toDesktopSessionDispatchOutcome(
-              { accepted: false, reason: 'cancelled-before-dispatch' },
-              { source: 'maker-ipc', context: `SEND/${sessionId}/${contextSuffix}` },
-            ),
-          ),
-        };
+        return stoppedBeforeStart(sessionId, contextSuffix);
       }
       const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
       await deps.reconcileCreateOptsWithDb?.(sessionId, co);
-      return lazyCreateSession(sessionId, co, undefined, undefined, preferFallbackOnMissing);
+      return lazyCreateSession(sessionId, co, undefined, undefined, preferFallbackOnMissing, signal);
     });
   }
 
@@ -1806,6 +1819,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             requestedSendOpts.fromDeviceLinkClient === true,
             'workdir',
             scheduled,
+            requestedSendOpts.signal,
           );
           deps.workdirDiagnostics?.info('workdir runtime refresh completed', {
             ...workdirDiagnosticContext(sessionId, co.workingDir), outcome: recovered.kind,
@@ -1844,6 +1858,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             createOpts as CreateOpts,
             requestedSendOpts.fromDeviceLinkClient === true,
             scheduled,
+            requestedSendOpts.signal,
           );
           if (hydrated?.kind === 'failure') return hydrated.result;
           if (hydrated) sess = hydrated.session;
@@ -1881,7 +1896,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.reconcileCreateOptsWithDb?.(sessionId, co);
         recovery?.assertCurrent();
         if (!retryCurrent()) return supersededAcpRetry();
-        const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery, scheduledDispatch);
+        const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery, scheduledDispatch, requestedSendOpts.signal);
         if (lazy.kind === 'failure') {
           if (recovery) throw recovery.error;
           return lazy.result;

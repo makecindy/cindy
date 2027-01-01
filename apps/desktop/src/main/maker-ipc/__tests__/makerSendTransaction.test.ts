@@ -7070,6 +7070,31 @@ describe('maker SEND transaction', () => {
     expect(newSession.send).toHaveBeenCalled();
   });
 
+  it.each(['before the old session closes', 'while the new session starts'])('reports a stop %s during an Orca rehydrate as not sent', async moment => {
+    const session = createSession({ id: 'orca-session', workDir: 'C:\\repo' });
+    const stop = new AbortController();
+    const { deps } = createDeps({
+      isOrcaMcpHydrated: vi.fn(() => false),
+      synthesizeOrcaVendorOptionsFromDb: vi.fn(async () => true),
+      readSessionExtraDirsFromDb: vi.fn(async () => {
+        if (moment === 'before the old session closes') stop.abort();
+        return [];
+      }),
+      bootstrapSession: vi.fn(async (options: MakerSessionCreateOpts) => {
+        stop.abort();
+        options.startupSignal!.throwIfAborted();
+        throw new Error('the start was not told to stop');
+      }),
+    }, session);
+    const createOpts: MakerSessionCreateOpts = { id: 'orca-session', agentKind: 'codex', workingDir: 'C:\\repo', model: 'gpt-5.4', orcaRole: 'lead' };
+
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('orca-session', 'hello', createOpts, { signal: stop.signal }))
+      .resolves.toMatchObject({ accepted: false, outcome: { reason: 'cancelled-before-dispatch' } });
+
+    expect(deps.closeSession).toHaveBeenCalledTimes(moment === 'while the new session starts' ? 1 : 0);
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
   it('defers Orca rehydrate while async questions are pending so each answer reaches the live session once', async () => {
     const queue = createAsyncQueue<AgentEvent>();
     let running = false;

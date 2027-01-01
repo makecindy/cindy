@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { providerShareGuestPeer } from '@cindy/device-link';
-import { AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AgentSessionHandle, type BaseAgent, type StartSessionOptions } from '@cindy/maker-core';
+import { AgentNotAuthenticatedError, AgentStartupStoppedError, Maker, TurnDispatchRejectedError, type AgentEvent, type AgentSessionHandle, type BaseAgent, type Session, type SessionMeta, type SessionStorage, type StartSessionOptions } from '@cindy/maker-core';
 import { BUNDLED_CATALOG, buildRegistry, buildUserProvider, type Catalog } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -80,6 +80,9 @@ vi.mock('../../cindy-evaluate/remoteDecisionHost.js', () => ({}));
 vi.mock('../../device-link/providerShareUsageStore.js', () => ({ installProviderShareUsageStore: () => ({}) }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestExplicitUtilityText: vi.fn(), requestUtilityText: vi.fn() }));
 
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.js';
+import { createMakerSendTransaction, type MakerSendTransactionDeps } from '../../maker-ipc/makerSendTransaction.js';
 import { classifySteerFailure } from '../../maker-ipc/steerDeliveryCore.js';
 import { legacyCodexAccountHome } from '../../maker-host/codex-account-path.js';
 import { parseCodexAccountIdentity } from '../../maker-host/codex-auth-identity.js';
@@ -91,6 +94,7 @@ import { accountDirectory, accountOwnerPrefix, readAccountBinding, updatePool, w
 import { readBoundPluginEngineReserveHold, resetPluginEngineAccountsRuntimeForTests } from '../../plugin-engine-accounts/runtime.js';
 import { updatePluginEnginePool, writePluginEngineBindings } from '../../plugin-engine-accounts/store.js';
 import { withSubscriptionAccounts } from '../../subscription-accounts/agent.js';
+import { createSubscriptionAccountAgents } from '../../subscription-accounts/agentCore.js';
 import { pluginEngineProviderId } from '../../../shared/pluginEngines.js';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient.js';
 import { hostedStartOptions } from '../host/hostedStartOptions';
@@ -391,6 +395,296 @@ describe('chats on this computer with an OpenAI connection outside the account p
 
     expect(chat.reached).toEqual(['send']);
     expect(env.readUsage).not.toHaveBeenCalled();
+  });
+});
+
+const saveReserves = (percent: number) => writeModelGroupsConfig({ ...readModelGroupsConfig(),
+  autoReservePercent: { 'auto:openai': percent, 'auto:anthropic': percent } });
+const claudeQuota = (usedPercent: number) => ({ claudeUsage: { updatedAt: Date.now(), sevenDay: null, scoped: [],
+  fiveHour: { utilization: usedPercent, resetsAt: new Date(Date.now() + 86_400_000).toISOString() } } });
+const logins = {
+  'a separate login': { kind: 'codex', providerId: EXTRA, quota, pool: async () => {} },
+  'the main login': { kind: 'claude-code', providerId: 'anthropic', quota: claudeQuota, pool: async () => {} },
+  'an account pool': { kind: 'claude-code', providerId: 'anthropic', quota: claudeQuota,
+    pool: () => updatePool('anthropic', pool => pool) },
+} as const;
+const everyLogin = Object.keys(logins) as (keyof typeof logins)[];
+
+async function queuedTask(login: keyof typeof logins, nativeId = 'native') {
+  const { kind, providerId, quota: reading, pool } = logins[login];
+  await pool();
+  saveReserves(RESERVE);
+  const model = kind === 'codex' ? MODEL : 'claude-sonnet-5-6';
+  const id = 'queued-task';
+  const delivered: string[] = [];
+  const launched: Session[] = [];
+  const closed = vi.fn();
+  const starting = vi.fn();
+  const started = vi.fn(async () => {
+    let wake = Promise.withResolvers<void>();
+    const events: AgentEvent[] = [];
+    let open = true;
+    return {
+      id: nativeId, agentKind: kind, model, setInteractionResolver() {}, isTurnRunning: () => false, abort: async () => {},
+      send: async (message: { content: unknown }) => {
+        delivered.push(typeof message.content === 'string' ? message.content : JSON.stringify(message.content));
+        await outcome.reply;
+        events.push(outcome.fails ? { type: 'error', source: kind, data: { message: 'the model stopped', isTerminal: true } } : { type: 'done', source: kind, data: {} });
+        if (outcome.fails) events.push({ type: 'done', source: kind, data: {} });
+        wake.resolve();
+      },
+      close: async () => { closed(); open = false; wake.resolve(); },
+      async *events() {
+        while (open || events.length) {
+          if (!events.length) { await wake.promise; wake = Promise.withResolvers<void>(); }
+          yield* events.splice(0);
+        }
+      },
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+    } as unknown as AgentSessionHandle;
+  });
+  const outcome = { fails: false, reply: Promise.resolve() };
+  const rows = new Map<string, SessionMeta>();
+  const storage = {
+    create: async (row: SessionMeta) => { rows.set(row.id, { ...row, createdAt: new Date() } as never); return rows.get(row.id)!; },
+    get: async (sid: string) => rows.get(sid) ?? null,
+    update: async (sid: string, patch: Partial<SessionMeta>) => { rows.set(sid, { ...rows.get(sid)!, ...patch }); return rows.get(sid)!; },
+    compareAndClearSdkSessionId: async () => false,
+    list: async () => [...rows.values()], delete: async () => {},
+  } as unknown as SessionStorage;
+  const quiet = { info() {}, warn() {}, debug() {}, error() {}, child: () => quiet } as never;
+  const maker = new Maker({ storage, logger: quiet, agents: { [kind]: withSubscriptionAccounts({ kind, startSession: started, capabilities: {} } as unknown as BaseAgent, {
+    getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+  }) } });
+  const attempts: string[] = [];
+  const transaction = createMakerSendTransaction({
+    planOrcaRosterNote: async () => null, getMainClassicalStyle: () => false, getResolvedMainLocale: () => 'en', readMcpAppModelContext: () => undefined,
+    statDirectory: async () => ({ isDirectory: () => true }), getSession: () => maker.getSession(id),
+    closeSession: async () => { await maker.closeSession(id); }, closeSessionIfCurrent: async () => { await maker.closeSession(id); },
+    preflightBotRuntimeResources: async () => {}, getSessionMeta: async () => ({}), ensureRemoteReadyForSessionStart: async () => {},
+    checkWorkDirExists: async () => true, isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: (options: object) => options,
+    synthesizeOrcaVendorOptionsFromDb: async () => false, readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => env.root,
+    withRehydrateCloseSuppressed: async (_id: string, run: () => Promise<unknown>) => run(),
+    bootstrapSession: async (options: never) => {
+      starting();
+      const session = await maker.createSession(options);
+      if (!launched.includes(session)) {
+        launched.push(session);
+        session.onEvent(event => {
+          if (event.type !== 'done' && event.type !== 'error') return;
+          const message = (event.data as { message?: string } | undefined)?.message;
+          coordinator.onTurnEvent(id, event.type, message, undefined, event);
+        });
+      }
+      return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    },
+    markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated() {}, prepareSendUserMessage: async (_id: string, message: unknown) => message,
+    createDbMessage: async () => {},
+    isSessionRunningError: (error: unknown) => (error as { code?: string })?.code === 'SESSION_RUNNING', log: { info() {}, warn() {} },
+  } as unknown as MakerSendTransactionDeps);
+  const uncertain = vi.fn();
+  const failed: string[] = [];
+  const coordinator = new AgentInputCoordinator({
+    isTurnRunning: () => maker.getSession(id)?.isTurnRunning() === true, hasPendingInteraction: () => false, getAgentKind: () => kind,
+    getSdkSessionId: async () => nativeId, getTurnSessionIdentity: () => maker.getSession(id) ?? null, getTurnGeneration: () => maker.getSession(id)?.getTurnGeneration() ?? null,
+    createUserMessage: async () => ({ id: 'row', createdAt: new Date().toISOString() }) as never, touchUserSend: async () => undefined,
+    sendToAgent: async (...args) => {
+      attempts.push(JSON.stringify(args[1]));
+      return (await transaction.sendToAgentAccepted(...args)).outcome as never;
+    },
+    steerToAgent: async () => undefined, abortSession: async () => { await maker.getSession(id)?.abort(); }, closeSessionForRebuild: async () => undefined,
+    reconcileTurnIdle: () => maker.getSession(id)?.isTurnRunning() !== true, emitProjection() {}, onPeerDeliveryUncertain: uncertain,
+    onRejectedUserTurn: (_id, rejected) => { failed.push(rejected.clientId); },
+    loadQueueSnapshot: async () => ({ items: [], orcaReportsStopped: false, queuePausedByUser: false }),
+  });
+  await coordinator.ensureQueueRestored(id);
+  const item = (text: string, extra: Partial<AgentInputQueuedMessage> = {}): AgentInputQueuedMessage => ({
+    clientId: text, text, persistedContent: text, model, effort: 'medium', permissionMode: 'default', workingDir: env.root,
+    chatMessage: { clientId: text, role: 'user', content: text },
+    createOpts: { agentKind: kind, workingDir: env.root, model, providerId } as never, ...extra,
+  });
+  const view = () => coordinator.getProjection(id);
+  const say = (text: string, extra?: Partial<AgentInputQueuedMessage>) => { coordinator.enqueue(id, item(text, extra)); };
+  const idle = () => vi.waitFor(() => {
+    expect(view().turnInProgress).toBe(false);
+    expect(view().pendingQueue).toEqual([]);
+  });
+  return { delivered, started, starting, closed, attempts, uncertain, failed, outcome, launched, view, say, idle, item, reading,
+    stop: () => coordinator.stop(id), retry: () => coordinator.retryLastError(id),
+    live: () => maker.getSession(id), held: () => vi.waitFor(() => expect(view().error).toMatch(/belowReserve/)),
+    left: (usedPercent: number) => {
+      if (kind === 'codex') signIn(`login-${sequence}`);
+      later(20 * MINUTE);
+      env.readUsage.mockReset();
+      env.readUsage.mockImplementation(async () => reading(usedPercent));
+    } };
+}
+
+describe.each(everyLogin)('messages sent to your own task on %s', login => {
+  const open = async (nativeId?: string) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    env.readUsage.mockImplementation(async () => logins[login].quota(10));
+    const task = await queuedTask(login, nativeId);
+    task.say('first');
+    await vi.waitFor(() => expect([task.view().error, task.delivered]).toEqual([null, ['first']]));
+    await task.idle();
+    return task;
+  };
+
+  it('keeps the task open when the reserve holds a message and sends it once after the quota recovers', async () => {
+    const task = await open();
+    const session = task.live();
+    task.left(95);
+
+    task.say('second');
+    await task.held();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(task.live() === session).toBe(true);
+    expect(session!.getStatus()).toBe('active');
+    expect(task.closed).not.toHaveBeenCalled();
+
+    task.left(10);
+    await task.retry();
+    await vi.waitFor(() => expect(task.delivered).toHaveLength(2));
+    await task.idle();
+    expect(task.delivered.at(-1)).toContain('second');
+    expect(task.started).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the task open after a reply that failed earlier', async () => {
+    const task = await open();
+    task.outcome.fails = true;
+    task.say('failing');
+    await vi.waitFor(() => expect(task.view().error).toBe('the model stopped'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    task.outcome.fails = false;
+    const session = task.live();
+    task.left(95);
+
+    task.say('second');
+    await task.held();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(session).toBeDefined();
+    expect(task.live() === session).toBe(true);
+    expect(task.closed).not.toHaveBeenCalled();
+  });
+
+  it('can retry both messages that were combined when the reserve held them, and sends each once', async () => {
+    const task = await open();
+    const answered = Promise.withResolvers<void>();
+    task.outcome.reply = answered.promise;
+    task.say('working');
+    await vi.waitFor(() => expect(task.delivered).toHaveLength(2));
+    task.left(95);
+    const origin = { kind: 'session', senderSessionId: 'other-task', displayText: 'from another task' } as const;
+    task.say('one', { origin });
+    task.say('two', { origin });
+    answered.resolve();
+    await task.held();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(task.attempts.at(-1)).toMatch(/one.*two/);
+    expect(task.uncertain).not.toHaveBeenCalled();
+    expect(task.failed).toEqual(['one']);
+
+    task.left(10);
+    await task.retry();
+    await task.idle();
+
+    const sent = task.delivered.slice(2).join('\n');
+    expect(sent.match(/one/g)).toHaveLength(1);
+    expect(sent.match(/two/g)).toHaveLength(1);
+    expect(task.started).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts again on the next message if the task had no native session when the reserve held it', async () => {
+    const task = await open('<pending>');
+    task.left(95);
+
+    task.say('second');
+    await task.held();
+    expect(task.uncertain).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(task.closed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['starting', 'running'] as const)('stops waiting for a quota that never answers while the task is %s, and sends the next message right away', async phase => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const task = phase === 'running' ? await open() : await queuedTask(login);
+    const before = task.delivered.length;
+    if (phase === 'running') task.left(10);
+    else env.readUsage.mockReset();
+    const answer = Promise.withResolvers<ReturnType<typeof task.reading>>();
+    env.readUsage.mockImplementation(() => answer.promise);
+    task.say('stopped');
+    await vi.waitFor(() => expect(env.readUsage).toHaveBeenCalled());
+    const reads = env.readUsage.mock.calls.length;
+
+    task.stop();
+    saveReserves(0);
+    task.say('next');
+    if (phase === 'starting') await vi.waitFor(() => expect(task.starting).toHaveBeenCalledTimes(2));
+    if (phase === 'starting' && login === 'an account pool') answer.resolve(task.reading(10));
+    await vi.waitFor(() => expect([task.view().error, task.delivered.length]).toEqual([null, before + 1]));
+    await task.idle();
+
+    expect(task.delivered.at(-1)).toContain('next');
+    expect(env.readUsage).toHaveBeenCalledTimes(reads);
+    answer.resolve(task.reading(10));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(task.delivered.join()).not.toContain('stopped');
+    expect(task.started).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('stopping a local task while the account pool chooses an account', () => {
+  async function choosing() {
+    await updatePool('anthropic', pool => pool);
+    const lease = (accountId: string) => ({ accountId, pinned: false, assertDispatchable() {}, observeFailure: () => true, release: vi.fn(), running() {}, bind: async () => {} });
+    const waiting = Promise.withResolvers<ReturnType<typeof lease>>();
+    const acquireSubscriptionAccount = vi.fn(() => waiting.promise);
+    const startSession = vi.fn(async () => { throw new AgentNotAuthenticatedError('claude-code', 'the first account failed'); });
+    const { withSubscriptionAccounts: withAccounts } = createSubscriptionAccountAgents({ acquireSubscriptionAccount } as never);
+    const stop = new AbortController();
+    const start = () => withAccounts({ kind: 'claude-code', startSession } as unknown as BaseAgent).startSession({
+      sessionId: 'task', providerId: 'anthropic', model: 'claude-sonnet-5-6', workingDir: env.root, startupSignal: stop.signal } as StartSessionOptions);
+    return { lease, waiting, acquireSubscriptionAccount, startSession, stop, start };
+  }
+  const stopped = { name: 'AgentStartupStoppedError', cause: expect.objectContaining({ message: 'stopped by the user' }) };
+
+  it('gives back an account that arrives after the stop, without starting the engine', async () => {
+    const pool = await choosing();
+    const started = expect(pool.start()).rejects.toMatchObject(stopped);
+    await vi.waitFor(() => expect(pool.acquireSubscriptionAccount).toHaveBeenCalled());
+    pool.stop.abort(new Error('stopped by the user'));
+    await started;
+
+    const late = pool.lease('default');
+    pool.waiting.resolve(late);
+    await vi.waitFor(() => expect(late.release).toHaveBeenCalledTimes(1));
+    expect(pool.startSession).not.toHaveBeenCalled();
+  });
+
+  it('reports the stop, not the account that failed before it, and tries no further account', async () => {
+    const pool = await choosing();
+    const first = pool.lease('default');
+    pool.acquireSubscriptionAccount.mockResolvedValueOnce(first);
+    const started = expect(pool.start()).rejects.toMatchObject(stopped);
+    await vi.waitFor(() => expect(pool.acquireSubscriptionAccount).toHaveBeenCalledTimes(2));
+    pool.stop.abort(new Error('stopped by the user'));
+    await started;
+
+    expect(first.release).toHaveBeenCalled();
+    expect(pool.startSession).toHaveBeenCalledTimes(1);
+    expect(pool.acquireSubscriptionAccount).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not ask for an account if the task was already stopped', async () => {
+    const pool = await choosing();
+    pool.stop.abort(new Error('stopped by the user'));
+    await expect(pool.start()).rejects.toMatchObject(stopped);
+    expect(pool.acquireSubscriptionAccount).not.toHaveBeenCalled();
   });
 });
 
@@ -774,7 +1068,7 @@ describe('remote chats on an OpenAI connection outside the account pool', () => 
 
     it('ignores a damaged smart routing reserve that belongs to another source', async () => {
       const task = await chat({ guest: false, reserve: 0 });
-      saveRoutingReserve({ 'auto:claude': 150 });
+      saveRoutingReserve({ 'auto:anthropic': 150 });
 
       await task.call('send');
 
@@ -836,7 +1130,7 @@ describe('remote chats on an OpenAI connection outside the account pool', () => 
 
     it.each(connectionKinds)(
       'keeps sending to %s if only another source has a reserve', async (_name, connect) => {
-        saveReserves({ 'auto:claude': RESERVE });
+        saveReserves({ 'auto:anthropic': RESERVE });
         env.readUsage.mockImplementation(async () => quota(95));
         const task = await chat({ guest: false, reserve: 0, providerId: await connect(), refresh: neverLoads });
 

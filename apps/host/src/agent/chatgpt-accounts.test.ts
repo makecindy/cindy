@@ -94,7 +94,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   if (method === 'thread/start' || method === 'thread/resume') record('launch', { token, method, resumed: params?.threadId ?? null });
   if (method === 'model/list') record('models', { token });
   if (method === 'model/list' && account().replaced) fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json'));
-  if (method === 'turn/start') record('turn', { token });
+  if (method === 'turn/start') record('turn', { token, text: JSON.stringify(params.input) });
   if (method === 'turn/start') {
     const turn = { id: 'turn-' + process.pid + '-' + id, status: 'inProgress' };
     send({ id, result: { turn } });
@@ -104,6 +104,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       send({ method: 'item/completed', params: { threadId, turnId: turn.id, item: { id: 'reply', type: 'agentMessage', text: 'ok' } } });
       send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
     };
+    const waiting = path.join(process.env.HOME, 'wait-for-reply');
+    if (fs.existsSync(waiting)) return void fs.watch(process.env.HOME, (_event, _name) => { if (!fs.existsSync(waiting)) reply(); });
     if (!fs.existsSync(revoked) || fs.readFileSync(revoked, 'utf8') !== token) return reply();
     refreshed = renewed => {
       if (renewed && renewed !== token) { token = renewed; return reply(); }
@@ -117,6 +119,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const thread = { thread: { id: threadId }, model: '${MODEL}', modelProvider: 'openai', cwd: process.cwd() };
   if (method === 'account/rateLimits/read' && used() === 'unreadable') return send({ id, error: { code: -32000, message: 'usage is unavailable' } });
   const window = usedPercent => ({ usedPercent, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 });
+  if (method === 'account/rateLimits/read' && used() === 'never answers') {
+    const waiting = fs.watch(path.dirname(${JSON.stringify(quota)}), () => {
+      if (!fs.readFileSync(${JSON.stringify(quota)}, 'utf8') || used() === 'never answers') return;
+      waiting.close();
+      send({ id, result: { rateLimits: { limitId: 'codex', limitName: 'codex', primary: window(used()), secondary: null, planType: 'plus' } } });
+    });
+    return record('quota');
+  }
   send({ id, result: {
     initialize: { userAgent: 'fixture/0.156.0', codexHome: home, platformOs: process.platform },
     'account/login/start': { type: 'chatgptAuthTokens' },
@@ -194,7 +204,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', as
 }).on('close', () => process.exit(0));
 `;
 
-interface FakeAccount { signedIn?: boolean; expired?: boolean; usedPercent?: number | 'unreadable'; models?: string[]; replaced?: boolean }
+interface FakeAccount { signedIn?: boolean; expired?: boolean; usedPercent?: number | 'unreadable' | 'never answers'; models?: string[]; replaced?: boolean }
 
 async function fixture(context: TestContext, accounts: Record<string, FakeAccount> = {}, pooled = true, graphPorts: object = {}) {
   const t = lifoCleanup(context) as TestContext;
@@ -294,7 +304,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   t.after(() => graph.piPackages.close());
   t.after(closeCliProxyBridge);
 
-  const calls = (kind: string): { kind: string; home: string; pid: number; token: string | null; resumed: string | null }[] =>
+  const calls = (kind: string): { kind: string; home: string; pid: number; token: string | null; resumed: string | null; text?: string }[] =>
     (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : []).filter(call => call.kind === kind);
   const accountOf = (token: string | null) => {
     const { id } = token ? JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()).fake : { id: 'none' };
@@ -1546,6 +1556,101 @@ test('your own task on a separate ChatGPT login outside the account list stops a
   await assert.rejects(session.send({ type: 'user', content: 'hello' } as never), BELOW_RESERVE);
   assert.equal(f.calls('turn').length, turns);
 });
+
+const OWN_TASK_LOGINS = {
+  'a separate login': { account: SECOND, providerId: OLDER, open: (t: TestContext, usedPercent: FakeAccount['usedPercent']) => ownLoginConnection(t, usedPercent) },
+  'an account in the list': { account: SECOND, providerId: 'openai', open: async (t: TestContext) => {
+    const f = await fixture(t);
+    await writeAccountBindings(['task:task'], 'openai', SECOND);
+    return f;
+  } },
+  'the main login': { account: 'default', providerId: 'openai', open: (t: TestContext) => fixture(t, {}, false) },
+};
+
+for (const [name, { account, providerId, open }] of Object.entries(OWN_TASK_LOGINS)) {
+  const reservedTask = async (t: TestContext, usedPercent: FakeAccount['usedPercent'] = 50) => {
+    const f = await open(t, usedPercent);
+    f.setUsed(account, usedPercent);
+    const saveReserve = (percent: number) => f.editStore('model-groups.json', JSON.stringify({ autoReservePercent: { 'auto:openai': percent } }));
+    const now = Date.now;
+    let later = 0;
+    t.mock.method(Date, 'now', () => now() + later);
+    const left = (usedPercent: FakeAccount['usedPercent']) => { f.setUsed(account, usedPercent); later += 20 * 60_000; };
+    saveReserve(RESERVE);
+    const chat = await f.chat('task', providerId);
+    const sent = (text: string) => f.calls('turn').filter(call => call.text!.includes(text)).length;
+    const logged = (happened: () => unknown) => new Promise<void>(resolve => {
+      const check = () => { if (happened()) { watcher.close(); resolve(); } };
+      const watcher = fs.watch(path.dirname(f.home), check);
+      check();
+    });
+    return { ...f, chat, left, saveReserve, sent, logged, session: () => f.graph.maker.getSession('task') };
+  };
+  // real-wait: a closing task shuts its engine down 250 ms after a failed message, and this must not happen here
+  const closingTime = () => new Promise<void>(resolve => { setTimeout(resolve, 400); });
+
+  test(`a message held at the reserve leaves the task open on ${name}, and goes out once after the quota recovers`, unix, async t => {
+    const f = await reservedTask(t);
+    assert.equal(await f.chat.say('first'), null);
+    const session = f.session();
+    f.left(95);
+
+    assert.match(await f.chat.say('second') ?? '', /belowReserve/);
+    await closingTime();
+    assert.ok(session && f.session() === session, 'the task is still open');
+
+    f.left(10);
+    assert.equal(await f.chat.retry(), null);
+    assert.deepEqual([f.sent('second'), f.calls('launch').length], [1, 1]);
+  });
+
+  test(`two messages combined when the reserve held them on ${name} can both be retried, and each goes out once`, unix, async t => {
+    const f = await reservedTask(t);
+    assert.equal(await f.chat.say('first'), null);
+    const waiting = path.join(f.home, 'wait-for-reply');
+    fs.writeFileSync(waiting, '');
+    await f.chat.queue.enqueue('task', { clientId: 'working', text: 'working' });
+    await f.logged(() => f.sent('working'));
+    f.left(95);
+    const from = { origin: { kind: 'session', senderSessionId: 'another-task', displayText: 'from another task' },
+      autoReviewUserText: { kind: 'agent-request', request: { userText: null } },
+      validateTarget: async () => ({ ok: true }), taskActionDeliveryGuard: async () => {} };
+    for (const text of ['message-one', 'message-two']) await f.chat.queue.enqueue('task', { clientId: text, text }, from);
+    fs.rmSync(waiting);
+    await f.chat.failed();
+    await closingTime();
+    assert.deepEqual([await f.chat.said(), f.chat.queue.projection('task').pendingQueue.map((item: { text: string }) => item.text)],
+      [['first', 'working', 'message-one', 'message-two'], ['message-two']]);
+
+    f.left(10);
+    assert.equal(await f.chat.retry(), null);
+    await f.logged(() => f.sent('message-two'));
+    assert.deepEqual([f.sent('message-one'), f.sent('message-two'), f.calls('launch').length], [1, 1, 1]);
+  });
+
+  for (const phase of ['starting', 'running'] as const) {
+    test(`stopping a task that is ${phase} on ${name} while its quota never answers lets the next message go out right away`, unix, async t => {
+      const f = await reservedTask(t, phase === 'starting' ? 'never answers' : 50);
+      if (phase === 'running') {
+        assert.equal(await f.chat.say('first'), null);
+        f.left('never answers');
+      }
+      await f.chat.queue.enqueue('task', { clientId: 'stopped', text: 'stopped' });
+      await f.logged(() => f.calls('quota').length);
+
+      const stopped = performance.now();
+      await f.chat.queue.stop('task', { keepQueue: false });
+      assert.equal(f.chat.queue.projection('task').turnInProgress, false);
+      f.saveReserve(0);
+      const next = f.chat.say('next');
+      if (phase === 'starting' && name === 'an account in the list') f.setUsed(account, 10);
+      assert.equal(await next, null);
+      assert.ok(performance.now() - stopped < 12_000, 'the next message does not wait for the unanswered quota to time out');
+      f.setUsed(account, 10);
+      assert.deepEqual([f.sent('stopped'), f.sent('next'), f.calls('launch').length], [0, 1, 1]);
+    });
+  }
+}
 
 test('a connection that uses its own OpenAI key is left to the engine', unix, async t => {
   const f = await ownLoginConnection(t, 95);

@@ -5,6 +5,7 @@ import {
   AgentStartupStoppedError,
   AgentStartupCleanupPendingError,
   AgentNotAuthenticatedError,
+  TurnDispatchHeldError,
   TurnDispatchRejectedError,
   isTerminalTurnEvent,
   resolveAgentCredentialMode,
@@ -299,11 +300,30 @@ function legacyConnectionAccount(providerId: string | null | undefined, keys: st
     throw new AgentNotAuthenticatedError(agentKind, 'Subscription account was removed');
   return account;
 }
+function untilStopped<T>(
+  work: Promise<T>, signals: readonly AbortSignal[], stopError: () => unknown, discard?: (late: T) => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let stopped = false;
+    const stop = () => { stopped = true; reject(stopError()); };
+    for (const source of signals) source.addEventListener('abort', stop, { once: true });
+    void work.then(value => { if (stopped) discard?.(value); else resolve(value); }, reject).finally(() => {
+      for (const source of signals) source.removeEventListener('abort', stop);
+    });
+    if (signals.some(source => source.aborted)) stop();
+  });
+}
+function heldTurnError(error: unknown, deviceHosted: boolean): unknown {
+  return !deviceHosted && error instanceof Error && !(error instanceof TurnDispatchRejectedError)
+    && /^\[(MODEL_SELECTION_UNAVAILABLE|SUBSCRIPTION_ACCOUNT_LIMITED)\]/.test(error.message)
+    ? new TurnDispatchHeldError(error.message, { cause: error }) : error;
+}
 function wrapHandle(
   handle: AgentSessionHandle,
   lease: SubscriptionAccountLease,
   unregister: () => void,
   model: string | undefined,
+  deviceHosted: boolean,
   agent?: 'codex' | 'pi' | 'claude-code',
   poolTurn?: { current?: { delivered: boolean; rejection?: OpenAiGroupProbeResult } },
 ): AgentSessionHandle {
@@ -317,7 +337,11 @@ function wrapHandle(
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (cleanupPending) throw new Error('Subscription account runtime is closing');
-          lease.assertDispatchable();
+          try {
+            lease.assertDispatchable();
+          } catch (error) {
+            throw heldTurnError(error, deviceHosted);
+          }
           turnFailed = false;
           if (poolTurn) poolTurn.current = { delivered: false };
           if (lease.apiConnectionId && (agent === 'codex' || agent === 'pi'))
@@ -511,22 +535,18 @@ function guardAccountSwitch(
     stopping.abort();
     stopping = new AbortController();
   };
-  const unlessStopped = <T>(work: Promise<T>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
-    const signals = signal ? [stopping.signal, signal] : [stopping.signal];
-    const stop = () => reject(new TurnDispatchRejectedError('Turn stopped before dispatch'));
-    for (const source of signals) source.addEventListener('abort', stop, { once: true });
-    void work.then(resolve, reject).finally(() => {
-      for (const source of signals) source.removeEventListener('abort', stop);
-    });
-    if (signals.some(source => source.aborted)) stop();
-  });
+  const unlessStopped = <T>(work: Promise<T>, signal?: AbortSignal) =>
+    untilStopped(work, signal ? [stopping.signal, signal] : [stopping.signal],
+      () => new TurnDispatchRejectedError('Turn stopped before dispatch'));
+  const checkTurn = (work: Promise<void>, signal?: AbortSignal) => unlessStopped(work, signal)
+    .catch((error: unknown) => { throw heldTurnError(error, !!initial.deviceHosted); });
   const reserveSource = () => localReserve === 'separate-login' && !separateLoginOf(providerId) ? undefined : localReserve;
-  const assertLocalReserve = async (source: NonNullable<typeof localReserve>, signal?: AbortSignal) => {
+  const assertLocalReserve = async (source: NonNullable<typeof localReserve>) => {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const checkedProvider = providerId;
       const checkedModel = currentModel;
       if (source === 'separate-login') {
-        const hold = await unlessStopped(readSeparateLoginHold(auth, initial.sessionId, checkedProvider, checkedModel), signal);
+        const hold = await readSeparateLoginHold(auth, initial.sessionId, checkedProvider, checkedModel);
         if (hold && providerId === checkedProvider && currentModel === checkedModel) throw poolReserveHoldError([hold]);
       } else {
         await assertReserveAvailable(source.kind, source.accountId, checkedModel,
@@ -562,13 +582,13 @@ function guardAccountSwitch(
             const account = pool?.accounts.find(a => a.id === 'default');
             if (pool && (pool.disconnected || !account || account.paused))
               throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
-            await assertLegacyReserve();
+            await checkTurn(assertLegacyReserve(), args[1]?.signal);
             assertOwnerCurrent(owner);
             assertNotStopped();
           }
           const source = reserveSource();
           if (source && !closed) {
-            await assertLocalReserve(source, args[1]?.signal);
+            await checkTurn(assertLocalReserve(source), args[1]?.signal);
             assertOwnerCurrent(owner);
             assertNotStopped();
           }
@@ -608,7 +628,7 @@ function guardAccountSwitch(
           }
           const source = reserveSource();
           if (source && !closed) {
-            await assertLocalReserve(source);
+            await unlessStopped(assertLocalReserve(source));
             assertOwnerCurrent(owner);
             if (closed || generation !== dispatchGeneration) {
               throw new TurnDispatchRejectedError('Turn stopped before dispatch');
@@ -720,7 +740,11 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
           }
         };
       if (property === 'startSession')
-        return async (options: StartSessionOptions) => {
+        return async ({ startupSignal, ...rest }: StartSessionOptions) => {
+          const options: StartSessionOptions = rest.deviceHosted && startupSignal ? { ...rest, startupSignal } : rest;
+          const stop = options.deviceHosted ? undefined : startupSignal;
+          const waitToStart = <T>(work: Promise<T>, discard?: (late: T) => void) =>
+            untilStopped(work, stop ? [stop] : [], () => stop?.reason, discard);
           const retryIdentity = currentCodexAccountReadRetryIdentity({ agentKind: target.kind,
             providerId: options.providerId?.trim() || null, remoteHostId: options.remoteHostId, deviceHosted: !!options.deviceHosted });
           const startLegacy = async () => {
@@ -733,19 +757,19 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
             const checksSeparateLogin = !options.deviceHosted && !options.remoteHostId;
             try {
               if (checksSeparateLogin) {
-                const hold = await readSeparateLoginHold(auth, options.sessionId, options.providerId, options.model);
+                const hold = await waitToStart(readSeparateLoginHold(auth, options.sessionId, options.providerId, options.model));
                 assertOwnerCurrent(owner);
                 if (hold) throw poolReserveHoldError([hold]);
               }
               if (codexDefault) assertOpenAiDefaultAvailable();
               if (legacyDefaultProvider === 'openai') {
-                await assertLegacyOpenAiReserveAvailable(options.model, options.deviceHosted
+                await waitToStart(assertLegacyOpenAiReserveAvailable(options.model, options.deviceHosted
                   ? resolveDesktopHostedReservePercent({
                       providerId: options.providerId?.trim() || 'openai',
                       controllerReserve: options.subscriptionReservePercent,
                       guest: Boolean(options.deviceHosted.guest),
                     })
-                  : await readLocalReservePercent(auth, options.sessionId, options.providerId?.trim() || 'openai', options.model));
+                  : await readLocalReservePercent(auth, options.sessionId, options.providerId?.trim() || 'openai', options.model)));
               }
               if (legacyDefaultProvider === 'anthropic' && target.kind === 'claude-code') {
                 const legacyReserve = options.deviceHosted
@@ -755,8 +779,9 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
                       guest: Boolean(options.deviceHosted.guest),
                     })
                   : await readLocalReservePercent(auth, options.sessionId, options.providerId?.trim() || 'anthropic', options.model);
-                await assertLegacyClaudeQuotaAvailable(auth, options.model, legacyReserve);
+                await waitToStart(assertLegacyClaudeQuotaAvailable(auth, options.model, legacyReserve));
               }
+              stop?.throwIfAborted();
             } catch (error) {
               throw new AgentStartupStoppedError(error);
             }
@@ -855,8 +880,9 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
             let mixedOpenAiPool = false;
             const poolTurn: { current?: { delivered: boolean; rejection?: OpenAiGroupProbeResult } } = {};
             try {
+              stop?.throwIfAborted();
               assertReselection?.();
-              lease = await acquireSubscriptionAccount(poolProvider, options.model, reselection ? [] : keys, false, {
+              lease = await waitToStart(acquireSubscriptionAccount(poolProvider, options.model, reselection ? [] : keys, false, {
                 remote: !!options.deviceHosted, ownComputer: !!options.deviceHosted && !options.deviceHosted.guest,
                 accountId: reselection ? undefined : imported, resuming: !!options.resumeSessionId && !selectingFirstOpenAiAccount,
                 ...(reselection ? { planQuotaOnly: true } : { includeApiKeys: true as const }),
@@ -866,7 +892,7 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
                 ...(target.kind === 'claude-code' && (options.reviewMode || options.deviceHosted
                   || isolatedBotProfile(options.botRuntimeProfile) || options[LOCAL_AGENT_CLIENT]?.hostToolsOnly)
                   ? { userSettingsLoaded: false } : {}),
-              });
+              }), late => late?.release());
               if (!lease) {
                 if (lastFailure !== undefined) throw lastFailure;
                 if (reselection || (target.kind === 'codex' && selectingFirstOpenAiAccount))
@@ -912,10 +938,11 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
               });
               startOptions = lease.apiConnectionId && options.model
                 ? { ...routed, model: apiKeyEngineModel(options.model, target.kind) } : routed;
+              stop?.throwIfAborted();
             } catch (error) {
               unregister();
               lease?.release();
-              if (lastFailure !== undefined) throw lastFailure;
+              if (lastFailure !== undefined && !stop?.aborted) throw lastFailure;
                 throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
             }
             const current = lease;
@@ -948,7 +975,7 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
                 }
               } : undefined);
               if (reselection && reselectionTask) await finishCodexSourceReselection(reselectionTask, reselection);
-              return guardAccountSwitch(wrapHandle(handle, current, unregister, options.model,
+              return guardAccountSwitch(wrapHandle(handle, current, unregister, options.model, !!options.deviceHosted,
                 target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? target.kind : undefined,
                 current.apiConnectionId || mixedOpenAiPool ? poolTurn : undefined), target, {
                 ...options,

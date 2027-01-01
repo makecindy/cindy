@@ -10677,7 +10677,7 @@ export class AgentInputCoordinator {
       if (undelivered && latest.recovery) this.undeliveredActiveTurnRecoveries.add(latest.recovery);
       const switchingProvider = undelivered && !recovering
         && this.holdUndeliveredForProviderGroup(sessionId, latest, head, errorMessage(err));
-      for (const item of items) {
+      for (const item of active.batchItems ?? [head]) {
         this.notifyRejectedUserTurn(sessionId, item);
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', errorMessage(err));
       }

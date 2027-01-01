@@ -89,6 +89,7 @@ import {
   ASYNC_QUESTION_ANSWER,
   SUPERSEDE_ASYNC_QUESTIONS,
   AUTO_REVIEW_USER_INTENT,
+  TurnDispatchHeldError,
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   TurnDispatchUnconfirmedError,
@@ -1159,6 +1160,11 @@ export class Session {
           this.insideProviderSendSync = false;
         }
       } catch (e) {
+        if (e instanceof TurnDispatchHeldError && !reservation.cancelled) {
+          dispatchConfirmedUndispatched = !this.handle.id.startsWith('<');
+          onProviderDispatchRejected?.(e.message);
+          throw e;
+        }
         if (e instanceof TurnDispatchRejectedError) {
           dispatchConfirmedUndispatched = true;
           onProviderDispatchRejected?.(e.message);
@@ -1247,6 +1253,7 @@ export class Session {
         this.lastObservedTerminalGeneration = this.terminalEventObservedGeneration;
         this.lastObservedTerminalKind = this.terminalEventObservedKind;
         if (
+          (!dispatchConfirmedUndispatched || reservationWindowTerminal) &&
           this.terminalEventObservedKind === 'error' &&
           typeof this.terminalEventObservedGeneration === 'number' &&
           this.terminalEventObservedGeneration > 0

@@ -165,6 +165,23 @@ describe('Maker: agent on another computer', () => {
     await maker.shutdown();
   });
 
+  it.each(['startup', 'creation'] as const)('hands a %s cancellation to the local engine, and keeps it out of the hooks', async source => {
+    const stop = new AbortController();
+    const hookOptions: object[] = [];
+    const startSession = vi.fn(async ({ startupSignal }: { startupSignal?: AbortSignal }) => {
+      stop.abort(new Error('stopped by the user'));
+      startupSignal!.throwIfAborted();
+      return handle('local-sdk');
+    });
+    const maker = new Maker({ agents: { pi: { kind: 'pi', capabilities: {}, startSession } as unknown as BaseAgent }, storage: storage(), logger,
+      lifecycleHooks: { prepareStartOptions: (_id, options) => { hookOptions.push(options); } } });
+    const opts = { id: 'task', agentKind: 'pi' as const, workingDir: '/repo', model: 'm' };
+    await expect(source === 'startup' ? maker.createSession({ ...opts, startupSignal: stop.signal }) : maker.createSession(opts, stop.signal))
+      .rejects.toThrow('stopped by the user');
+    expect(hookOptions).toEqual([expect.not.objectContaining({ startupSignal: expect.anything() })]);
+    await maker.shutdown();
+  });
+
   it.each(['negotiated', 'legacy'])('preserves %s remote ACP policy refusal and accepts an ordinary turn', async source => {
     const send = vi.fn(async () => {});
     if (source === 'legacy') {

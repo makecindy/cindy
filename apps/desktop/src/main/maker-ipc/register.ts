@@ -12117,6 +12117,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         nativeRelocation = undefined;
       } catch (error) {
         assertAccess?.();
+        if (o.startupSignal?.aborted) throw error;
         if (reconnectHandoff || (reconnect?.liveQuotaNativeId && !quotaProbe)) throw error;
         if (error instanceof Error && error.message === PROVIDER_GROUP_SUPERSEDED_ERROR) throw error;
         if (error instanceof RuntimePluginControlError) throw error;

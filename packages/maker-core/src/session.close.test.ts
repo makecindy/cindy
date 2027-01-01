@@ -4,6 +4,7 @@ import { Session } from './session.js';
 import { createAsyncQueue } from './agents/shared/async-queue.js';
 import type { AgentEvent } from './types/events.js';
 import {
+  TurnDispatchHeldError,
   TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
   type AgentSessionHandle,
@@ -507,6 +508,62 @@ describe('Session close lifecycle', () => {
     await expect(session.send('continue the goal')).resolves.toEqual({ accepted: true });
     await session.close();
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  function heldTurns(id = 'native') {
+    const queue = createAsyncQueue<AgentEvent>();
+    const close = vi.fn(async () => { queue.end(); });
+    const send = vi.fn(async (_message: unknown, _options?: { signal?: AbortSignal }) => {});
+    const session = new Session({
+      id: 'held', agentKind: 'claude-code', workDir: '/tmp/repo', turnStallMs: 0, capabilities: {} as never, logger: createLogger() as never,
+      handle: { id, agentKind: 'claude-code', model: 'm', send, close, events: () => queue, isTurnRunning: () => false, setInteractionResolver() {} } as unknown as AgentSessionHandle,
+    });
+    const fail = async () => {
+      queue.push({ type: 'error', source: 'claude-code', data: { message: 'the model stopped', isTerminal: true } });
+      queue.push({ type: 'done', source: 'claude-code', data: {} });
+      await vi.advanceTimersByTimeAsync(1_000);
+    };
+    return { session, send, close, fail };
+  }
+
+  it.each(['a finished reply', 'a failed reply'])('reports a held turn with its reason and stays open after %s', async previous => {
+    vi.useFakeTimers();
+    try {
+      const { session, send, close, fail } = heldTurns();
+      await session.send('first');
+      if (previous === 'a failed reply') await fail();
+      const held = new TurnDispatchHeldError('[MODEL_SELECTION_UNAVAILABLE] held');
+      send.mockRejectedValueOnce(held);
+      const rejected = vi.fn();
+      const generation = session.getTurnGeneration();
+
+      await expect(session.send('second', { onProviderDispatchRejected: rejected })).rejects.toBe(held);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(rejected).toHaveBeenCalledWith(held.message);
+      expect([session.getStatus(), session.getTurnGeneration()]).toEqual(['active', generation]);
+      expect(close).not.toHaveBeenCalled();
+      await expect(session.send('second')).resolves.toEqual({ accepted: true });
+      await session.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('can send again at once after a held turn is stopped, even without a native session', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, send, close } = heldTurns('<pending>');
+      const stop = new AbortController();
+      send.mockImplementationOnce(async () => {
+        stop.abort();
+        throw new TurnDispatchHeldError('[MODEL_SELECTION_UNAVAILABLE] held');
+      });
+
+      await expect(session.send('first', { signal: stop.signal })).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      await expect(session.send('second')).resolves.toEqual({ accepted: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(close).not.toHaveBeenCalled();
+      await session.close();
+    } finally { vi.useRealTimers(); }
   });
 
   it('keeps a provider-accepted send accepted when cancellation races with its response', async () => {

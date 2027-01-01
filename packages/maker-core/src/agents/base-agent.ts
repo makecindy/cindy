@@ -1303,6 +1303,8 @@ export class TurnDispatchRejectedError extends Error {
   }
 }
 
+export class TurnDispatchHeldError extends TurnDispatchRejectedError {}
+
 export interface DeviceHostedSession {
   acpSkillsAllowed?: true;
   piReadRanges?: true;

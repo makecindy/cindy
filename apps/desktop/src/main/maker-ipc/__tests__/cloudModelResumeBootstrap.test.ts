@@ -88,4 +88,25 @@ describe('restored cloud model during bootstrap', () => {
     expect(createSession).toHaveBeenCalledOnce();
     expect(createSession.mock.calls[0][0]).toMatchObject({ agentDeviceId: 'restored', resumeSessionId: undefined });
   });
+
+  it.each([{ stopped: true, switches: 0 }, { stopped: false, switches: 1 }])(
+    'looks for another group member only if the start failed on its own (stopped: $stopped)', async ({ stopped, switches }) => {
+      const stop = new AbortController();
+      const nextAfterStartFailure = vi.fn(async () => null);
+      const wiring = sharedAccountRegisterWiring({
+        getSessionRowSnapshotStrict: async () => ({ id: 'task', clearedAt: null }),
+        setSdkSessionId: () => {},
+        providerGroupService: { nextAfterStartFailure },
+        admitLocalSessionRoute: async () => {},
+        applyProviderGroupAssignment: async () => ({ agentKind: 'claude-code', overrideRoute: false, route: { agentDeviceId: null, providerId: 'anthropic' } }),
+        createSessionWithRuntimePlugins: async () => {
+          if (stopped) stop.abort();
+          throw new Error('START_ENDED');
+        },
+      });
+      await expect(wiring.bootstrapSession({
+        id: 'task', agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5', workingDir: '/repo', startupSignal: stop.signal,
+      } as MakerSessionCreateOpts)).rejects.toThrow('START_ENDED');
+      expect(nextAfterStartFailure).toHaveBeenCalledTimes(switches);
+    });
 });

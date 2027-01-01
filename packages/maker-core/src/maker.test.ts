@@ -5443,6 +5443,7 @@ describe('ordinary task on-demand checkout', () => {
       },
     });
     const open = () => maker.createSession({
+      startupSignal: new AbortController().signal,
       id: 'snapshot', agentKind, workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
     });
     return { storage, open, initial, next, query, read, write, start, maker, release };
@@ -5459,6 +5460,7 @@ describe('ordinary task on-demand checkout', () => {
     session.onEvent(event => events.push(event));
     try {
       expect(f.start.mock.calls[0][0].restoreWorktreeTools).toBeUndefined();
+      expect(f.start.mock.calls[0][0].startupSignal).toBeInstanceOf(AbortSignal);
       await session.send('Continue after checkout');
       f.query.requested = true;
       f.read.push({ type: 'done', data: { cancelled: outcome === 'cancel' } });
@@ -5467,6 +5469,7 @@ describe('ordinary task on-demand checkout', () => {
         expect(f.start.mock.calls[1][0]).toMatchObject({
           restoreWorktreeTools: true, resumeSessionId: '1111', readOnlyTools: undefined,
         });
+        expect(f.start.mock.calls[1][0].startupSignal).toBeUndefined();
       } else {
         await vi.waitFor(() => expect(events.some(event => event.type === (outcome === 'failure' ? 'error' : 'done')
           && event.turnContinuationId === undefined)).toBe(true));

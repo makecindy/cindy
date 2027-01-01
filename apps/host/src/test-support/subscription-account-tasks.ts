@@ -122,6 +122,9 @@ export function subscriptionAccountTasks({ client, graph, config, project, agent
         while (texts === before) await new Promise<void>(resolve => { wake = resolve; });
       },
       say: (text: string) => run(() => queue.enqueue(id, { clientId: text, text })),
+      async failed() {
+        while (!queue.projection(id).error) await new Promise<void>(resolve => { wake = resolve; });
+      },
       retry: () => run(() => queue.retryLastError(id)),
       async said() {
         await queue.drainHistories();
