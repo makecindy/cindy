@@ -256,6 +256,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     const creationStatusCurrent = !inspectOnly && record.creation ? deps.observeCreationStatus?.(record) : undefined;
     let resending = false;
     let firstSendBlocked = false;
+    let restoreCompanionTransportProof = false;
     const provenCompanionUnstarted = initial.companionTransportUnstarted === true
       && !initial.cancelRequested && !initial.historyConfirmation && !initial.historyConfirmed
       && !initial.retryAfterConfirmedMiss && isDurableOutboxUnsent(initial);
@@ -1179,6 +1180,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (resending) assertResendCurrent();
       beginPhase('enqueue');
       const hadNeverEnqueued = isDurableOutboxUnsent(record);
+      const hadCompanionTransportProof = provenCompanionUnstarted && record.companionTransportUnstarted === true;
       const preparedForDelivery = preparation?.prepared ?? record.prepared;
       await update({ ...preparation, state: "sending", enqueueStarted: true, error: undefined,
         ...(record.companionTransportUnstarted ? { companionTransportUnstarted: undefined } : {}),
@@ -1205,6 +1207,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       } catch (error) {
         firstSendBlocked = hadNeverEnqueued && !record.creation?.atomicEnqueueStarted && !resending && !requestWritten
           && error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED' && error.inFlight === false;
+        restoreCompanionTransportProof = firstSendBlocked && hadCompanionTransportProof;
         if (blockedByStatus && current(record)) {
           if (requestWritten || !hadNeverEnqueued) return await holdForHistoryConfirmation();
           await update({ state: 'failed', enqueueStarted: false, error: undefined });
@@ -1233,7 +1236,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           await update({
             state: "failed", error: deps.describe(error), retryAfterConfirmedMiss: undefined,
             enqueueStarted: !hadNeverEnqueued,
-            ...(provenCompanionUnstarted && hadNeverEnqueued && !resending && !requestWritten
+            ...(hadCompanionTransportProof && hadNeverEnqueued && !resending && !requestWritten
               && error instanceof UnconfirmedCompanionHomeError ? { companionHomeRefusal: 'unsent' as const } : {}),
           });
           return;
@@ -1317,6 +1320,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         ...(nextCreation ? { creation: nextCreation } : {}),
         state: nextState,
         ...(firstSendBlocked ? { enqueueStarted: false } : {}),
+        ...(nextState === 'queued' && restoreCompanionTransportProof ? { companionTransportUnstarted: true as const } : {}),
         ...(nextState === 'failed' && provenCompanionUnstarted && record.companionTransportUnstarted
           && isDurableOutboxUnsent(record)
           && error instanceof UnconfirmedCompanionHomeError

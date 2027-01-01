@@ -4222,6 +4222,43 @@ it.each([true, false])('checks transport proof when reopening a prepared compani
   expect(reopened.store.getSnapshot()[0]?.companionHomeRefusal).toBe(provedUnstarted ? 'unsent' : undefined);
 });
 
+it.each(['new', 'legacy', 'unknown', 'written', 'owner changed'] as const)(
+  'preserves only proven companion transport evidence after a disconnect and reopen (%s)',
+  async variant => {
+    const first = await setup();
+    await first.store.add({
+      ...message(), resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+      requireCurrentCompanionHome: true,
+      ...(variant !== 'legacy' ? { companionTransportUnstarted: true as const } : {}),
+    });
+    const disconnect = new DeviceLinkError('NOT_CONNECTED', 'fixture socket closed');
+    disconnect.inFlight = variant === 'unknown' ? undefined : false;
+    const enqueue = vi.fn(async (_row: DurableOutboxRecord, preSend?: () => void, written?: () => void) => {
+      preSend?.();
+      if (variant === 'written') written?.();
+      if (variant === 'owner changed') first.deactivate();
+      throw disconnect;
+    });
+    const runner = createDurableOutboxDelivery({ ...first.deps, enqueue });
+    await runner.run();
+    if (variant === 'new') {
+      runner.wake();
+      await runner.run();
+    }
+    expect(enqueue).toHaveBeenCalledTimes(variant === 'new' ? 2 : 1);
+    const cold = await setup(first.storage);
+    const [reopened] = cold.store.getSnapshot();
+    expect(reopened?.companionTransportUnstarted).toBe(variant === 'new' ? true : undefined);
+    expect(reopened?.state).toBe(variant === 'new' || variant === 'legacy' ? 'queued'
+      : variant === 'owner changed' ? 'sending' : 'confirming');
+    await createDurableOutboxDelivery({
+      ...cold.deps, validateResource: async () => { throw new UnconfirmedCompanionHomeError(); }, retryable: () => false,
+    }).run();
+    expect(cold.deps.enqueue).not.toHaveBeenCalled();
+    expect(cold.store.getSnapshot()[0]?.companionHomeRefusal).toBe(variant === 'new' ? 'unsent' : undefined);
+  },
+);
+
 it.each(['remote refusal', 'unknown result'] as const)('keeps attempted companion input outside recovery after %s', async result => {
   const first = await setup();
   await first.store.add({
