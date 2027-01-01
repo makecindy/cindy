@@ -4,7 +4,7 @@ import { markUndeliveredSend } from '../../remote-agent/undeliveredSend.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
-import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
+import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
 import { buildUserReplayHandoff } from '../agentHandoff.js';
 import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-receipts.js';
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
@@ -4494,6 +4494,7 @@ function createHarness(opts?: {
   isSmartRoutedTurn?: AgentInputCoordinatorDeps['isSmartRoutedTurn'];
   canRestoreOrcaReport?: AgentInputCoordinatorDeps['canRestoreOrcaReport'];
   awaitQueuePersistence?: AgentInputCoordinatorDeps['awaitQueuePersistence'];
+  captureAcpTimeoutSnapshotWriteGuard?: AgentInputCoordinatorDeps['captureAcpTimeoutSnapshotWriteGuard'];
   getRecoveryContextSnapshot?: (sessionId: string, userClientId: string) => Promise<RecoveryContextSnapshot>;
   providerGroupSwitchCandidate?: AgentInputCoordinatorDeps['providerGroupSwitchCandidate'];
   claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
@@ -4618,8 +4619,7 @@ function createHarness(opts?: {
     ((sessionId: string, userClientId: string) => Promise<boolean>) | null = null;
   let loadQueueSnapshot: NonNullable<AgentInputCoordinatorDeps['loadQueueSnapshot']> | null = null;
   let loadClearBoundary: ((sessionId: string) => Promise<unknown>) | null = null;
-  let getPersistedClientIds:
-    ((sessionId: string, clientIds: string[]) => Promise<Set<string>>) | undefined;
+  let getPersistedClientIds: AgentInputCoordinatorDeps['getPersistedClientIds'];
   const persistQueueSnapshot =
     vi.fn<NonNullable<AgentInputCoordinatorDeps['persistQueueSnapshot']>>();
   const onUiRetry = vi.fn<NonNullable<AgentInputCoordinatorDeps['onUiRetry']>>(() => {});
@@ -4755,6 +4755,7 @@ function createHarness(opts?: {
     persistQueueSnapshot,
     canRestoreOrcaReport: opts?.canRestoreOrcaReport,
     awaitQueuePersistence: opts?.awaitQueuePersistence,
+    captureAcpTimeoutSnapshotWriteGuard: opts?.captureAcpTimeoutSnapshotWriteGuard,
     ...(opts?.restoreLocalTaskActionGuard
       ? { restoreLocalTaskActionGuard: opts.restoreLocalTaskActionGuard }
       : {}),
@@ -4762,9 +4763,9 @@ function createHarness(opts?: {
       loadClearBoundary ? loadClearBoundary(sessionId) : Promise.resolve(null),
     loadQueueSnapshot: (sessionId) =>
       loadQueueSnapshot ? loadQueueSnapshot(sessionId) : Promise.resolve([]),
-    getPersistedClientIds: (sessionId, clientIds) =>
+    getPersistedClientIds: (sessionId, clientIds, batchRecoveryIds) =>
       getPersistedClientIds
-        ? getPersistedClientIds(sessionId, clientIds)
+        ? getPersistedClientIds(sessionId, clientIds, batchRecoveryIds)
         : Promise.resolve(new Set()),
   }, opts?.captureLiveQuotaRecovery);
 
@@ -4887,7 +4888,7 @@ function createHarness(opts?: {
       loadClearBoundary = fn;
     },
     setGetPersistedClientIds(
-      fn: ((sessionId: string, clientIds: string[]) => Promise<Set<string>>) | undefined,
+      fn: AgentInputCoordinatorDeps['getPersistedClientIds'],
     ) {
       getPersistedClientIds = fn;
     },
@@ -33552,12 +33553,23 @@ describe('session-running retry ownership', () => {
   });
 });
 
-it.each(['timeout', 'still pending', 'user reply', 'switching before timeout', 'switching while writing', 'switching before pickup', 'switching before persistence', 'switching before dispatch', 'owner changed', 'replaced', 'stopped', 'closing', 'closed', 'write fails'] as const)(
+it.each(['timeout', 'still pending', 'user reply', 'switching before timeout', 'switching while writing', 'switching before pickup', 'switching before persistence', 'switching before dispatch', 'switching after writer changed', 'owner changed', 'replaced', 'stopped', 'closing', 'closed', 'write fails'] as const)(
   'checks ordinary Worker reports after a background ACP permission settles (%s)', async scenario => {
   const { beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession } = await import('../../appSessionState.js');
   const { openAcpSession } = await import('../../../../../../packages/maker-core/src/agents/acp/session.js');
   const { schedulePendingInteractionTimeout, bindPermissionTimeoutReportWake } = await import('../interactionTimeout.js');
-  const h = createHarness({ awaitQueuePersistence: async () => {} });
+  let writerCurrent = true;
+  let storedQueue = '[]';
+  const h = createHarness({
+    awaitQueuePersistence: async () => {},
+    captureAcpTimeoutSnapshotWriteGuard: () => () => {
+      if (!writerCurrent) throw new Error('Queue snapshot owner changed');
+    },
+  });
+  h.persistQueueSnapshot.mockImplementation((_id, rows, _stopped, _paused, _edit, beforeCommit) => {
+    beforeCommit?.();
+    storedQueue = JSON.stringify(rows);
+  });
   const sid = 'background-acp-timeout';
   const wire: string[] = [];
   const finished = deferred<void>();
@@ -33661,12 +33673,18 @@ it.each(['timeout', 'still pending', 'user reply', 'switching before timeout', '
     const result = await runtime.send({ type: 'user', content: text }, {
       onAccepted: async () => {
         await persistQueuedUserMessage(sessionId, sendOpts);
-        if (scenario === 'switching before dispatch') endBoundary = beginAppSessionBoundary();
+        if (scenario === 'switching before dispatch' || scenario === 'switching after writer changed') {
+          endBoundary = beginAppSessionBoundary();
+          if (scenario === 'switching after writer changed') writerCurrent = false;
+        }
       },
       onDispatching: () => {
+        const attempt = sendOpts[QUEUED_TURN_BATCH_ATTEMPT];
+        attempt?.beforeVendorDispatch?.();
         if (!sendOpts.persistUserMessage?.shouldBroadcast?.()) {
           throw new Error('[SEND_CANCELLED_BEFORE_DISPATCH] Input superseded');
         }
+        if (attempt) attempt.handedToVendor = true;
       },
     });
     return result.accepted ? sendSuccess() : {
@@ -33711,6 +33729,46 @@ it.each(['timeout', 'still pending', 'user reply', 'switching before timeout', '
     expect(botWakeups).toBe(scenario === 'user reply' ? 0 : 1);
     expect(replyDecision).toBe('deny');
     expect(dispatchesDuringReply).toBe(0);
+    if (scenario === 'switching before dispatch' || scenario === 'switching after writer changed') {
+      const persistedRows = mocks.createMessage.mock.calls.slice(createdBeforeTimeout).map(([, row]) => (row as { clientId: string }).clientId);
+      expect(persistedRows.join(',')).toBe('a,b');
+      expect(wire.join(',')).toBe('initial,reply');
+      expect(h.persistQueueSnapshot.mock.calls.some(([, rows]) => rows.length === 2
+        && rows.every(row => row.orcaBatchDispatch === 'unconfirmed'))).toBe(true);
+      const written = storedQueue;
+      const reopened = createHarness({ awaitQueuePersistence: async () => {} });
+      reopened.setLoadQueueSnapshot(async () => JSON.parse(written));
+      reopened.setGetPersistedClientIds(async (_id, ids, batchIds) => new Set(
+        ids.filter(id => persistedRows.includes(id) && !batchIds?.has(id)),
+      ));
+      endBoundary?.();
+      await reopened.coordinator.ensureQueueRestored(sid);
+      expect(reopened.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId).join(',')).toBe('a,b');
+      expect(reopened.coordinator.isPausedForUncertainDelivery(sid)).toBe(scenario === 'switching after writer changed');
+      expect(reopened.sendToAgent.mock.calls.length).toBe(0);
+      const phase = scenario === 'switching before dispatch' ? 'preparing' : 'unconfirmed';
+      expect((JSON.parse(written) as Array<{ orcaBatchDispatch?: string }>).map(row => row.orcaBatchDispatch).join(',')).toBe(`${phase},${phase}`);
+      if (scenario === 'switching before dispatch') {
+        const historyIds = new Set(persistedRows);
+        const delivered = trackDispatches(reopened);
+        reopened.sendToAgent.mockImplementation(async (_id, _message, _opts, sendOpts) => {
+          for (const row of [sendOpts.persistUserMessage, ...(sendOpts[QUEUED_TURN_BATCH] ?? [])]) {
+            if (!row) continue;
+            row.onPersisting?.();
+            expect(historyIds.has(row.clientId)).toBe(true);
+            await row.onPersisted?.();
+          }
+          return sendSuccess();
+        });
+        reopened.coordinator.resume(sid);
+        await delivered.next('b');
+        finishTurn(reopened, sid);
+        await flush();
+        expect(delivered.keys.join(',')).toBe('a,b');
+        expect(reopened.sendToAgent.mock.calls.length).toBe(1);
+        expect(historyIds.size).toBe(2);
+      }
+    }
     if (scenario === 'timeout') {
       expect(wire.join(',')).toBe('initial,reply,reports');
       expect(h.sendToAgent.mock.calls.length).toBe(1);
@@ -33721,10 +33779,10 @@ it.each(['timeout', 'still pending', 'user reply', 'switching before timeout', '
       expect(h.sendToAgent.mock.calls.length).toBe(1);
     } else {
       expect(wire.join(',')).toBe('initial,reply');
-      const enteredSend = scenario === 'switching before persistence' || scenario === 'switching before dispatch';
+      const enteredSend = scenario === 'switching before persistence' || scenario === 'switching before dispatch' || scenario === 'switching after writer changed';
       expect(h.sendToAgent.mock.calls.length).toBe(enteredSend ? 1 : 0);
       if (scenario.startsWith('switching') || scenario === 'owner changed' || scenario === 'replaced') {
-        expect(mocks.createMessage.mock.calls.length - createdBeforeTimeout).toBe(scenario === 'switching before dispatch' ? 2 : 0);
+        expect(mocks.createMessage.mock.calls.length - createdBeforeTimeout).toBe(scenario === 'switching before dispatch' || scenario === 'switching after writer changed' ? 2 : 0);
         expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId).join(',')).toBe('a,b');
         timeoutEntry.wakeReportsAfterTimeout?.();
         await flush();

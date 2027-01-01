@@ -754,7 +754,9 @@ export interface AgentInputCoordinatorDeps {
     orcaReportsStopped?: boolean,
     queuePausedByUser?: boolean,
     verifyEditCommit?: () => Promise<boolean>,
+    beforeCommit?: () => void,
   ) => void | Promise<void>;
+  captureAcpTimeoutSnapshotWriteGuard?: () => (() => void) | undefined;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
   getPersistedClientIds?: (sessionId: string, clientIds: string[], batchRecoveryIds?: ReadonlySet<string>) => Promise<Set<string>>;
@@ -8571,7 +8573,9 @@ export class AgentInputCoordinator {
       })));
   }
 
-  private maybePersistQueueSnapshot(sessionId: string, verifyEditCommit?: () => Promise<boolean>): void | Promise<void> {
+  private maybePersistQueueSnapshot(
+    sessionId: string, verifyEditCommit?: () => Promise<boolean>, beforeCommit?: () => void,
+  ): void | Promise<void> {
     if (!this.deps.persistQueueSnapshot) return;
     if (!this.restoredQueueSessions.has(sessionId)) return;
     const state = this.states.get(sessionId);
@@ -8593,8 +8597,10 @@ export class AgentInputCoordinator {
     const json = JSON.stringify([items, orcaReportsStopped, queuePausedByUser]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
     this.lastQueueSnapshotJson.set(sessionId, json);
-    const result = verifyEditCommit
-      ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser, verifyEditCommit)
+    const result = beforeCommit
+      ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser, verifyEditCommit, beforeCommit)
+      : verifyEditCommit
+        ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser, verifyEditCommit)
       : queuePausedByUser
       ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, true)
       : orcaReportsStopped
@@ -9694,6 +9700,7 @@ export class AgentInputCoordinator {
     this.lastDrainBlockedInfo.delete(sessionId);
     if (isAcpTimeoutWakeCurrent?.() === false) return;
     if (this.expirePendingSessionInput(sessionId, drainHead)) return;
+    const checkSnapshotOwner = timeoutWake ? this.deps.captureAcpTimeoutSnapshotWriteGuard?.() : undefined;
     this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
     const items = this.selectDrainBatch(sessionId, state, drainHead, item => this.isAutoBridgeDeferred(sessionId, item));
@@ -9744,21 +9751,62 @@ export class AgentInputCoordinator {
     state.activeTurn = active;
     this.emit(sessionId);
 
-    const batchAttempt: QueuedTurnBatchAttempt = { handedToVendor: false, accepted: false };
     const assertTimeoutWakeCurrent = () => {
       if (isAcpTimeoutWakeCurrent?.() === false) throw new Error('[SEND_CANCELLED_BEFORE_DISPATCH] Account changed');
     };
+    let timeoutFencedAtDispatch = false;
+    const batchAttempt: QueuedTurnBatchAttempt = {
+      handedToVendor: false,
+      accepted: false,
+      ...(timeoutWake ? {
+        beforeVendorDispatch: () => {
+          if (isAcpTimeoutWakeCurrent?.() === false) {
+            timeoutFencedAtDispatch = true;
+            assertTimeoutWakeCurrent();
+          }
+        },
+      } : {}),
+    };
     let restoreTimeoutWakeJournal: (() => void) | undefined;
-    const restoreInvalidatedTimeoutWake = () => {
-      if (isAcpTimeoutWakeCurrent?.() !== false || batchAttempt.handedToVendor) return false;
-      if (this.states.get(sessionId) === state && state.generation === active.generation
-        && state.activeTurn === active && !active.stopped) {
-        state.activeTurn = null;
-        if (!active.persisted && !active.persisting && !active.batchPersistedClientIds?.size) {
-          restoreTimeoutWakeJournal?.();
-        }
-        this.restoreBatchRows(state, items, active.queueOrderAtPickup);
+    let timeoutStartedWithUnconfirmed = false;
+    const restoreInvalidatedTimeoutWake = async (failure: unknown) => {
+      if (isAcpTimeoutWakeCurrent?.() !== false || batchAttempt.handedToVendor
+        || queuedBatchDeliveryUncertain(batchAttempt, failure)) return false;
+      if (this.states.get(sessionId) !== state || state.generation !== active.generation
+        || state.activeTurn !== active || active.stopped) return true;
+      state.activeTurn = null;
+      if (!active.persisted && !active.persisting && !active.batchPersistedClientIds?.size) {
+        restoreTimeoutWakeJournal?.();
       }
+      this.restoreBatchRows(state, items, active.queueOrderAtPickup);
+      const unconfirmed = items.filter(item => this.orcaBatchDispatch.get(item) === 'unconfirmed');
+      if (!unconfirmed.length) return true;
+      if (timeoutFencedAtDispatch && !timeoutStartedWithUnconfirmed && checkSnapshotOwner && this.deps.persistQueueSnapshot
+        && unconfirmed.length === items.length && active.persisted
+        && unconfirmed.every(item => !this.restoredUnconfirmedBatch.has(item)
+          && !item.orcaReportDelivery?.steerUnconfirmed)) {
+        try {
+          const beforeCommit = () => {
+            checkSnapshotOwner();
+            if (this.states.get(sessionId) !== state || state.generation !== active.generation || state.activeTurn) {
+              throw new Error('Queue changed before snapshot repair');
+            }
+          };
+          beforeCommit();
+          restoreTimeoutWakeJournal?.();
+          for (const item of unconfirmed) this.orcaBatchDispatch.set(item, 'preparing');
+          await this.maybePersistQueueSnapshot(sessionId, undefined, beforeCommit);
+          return true;
+        } catch {
+          for (const item of unconfirmed) {
+            this.orcaBatchDispatch.set(item, 'unconfirmed');
+            if (item.orcaReportDelivery) item.orcaReportDelivery.recoveryBlocked = true;
+          }
+        }
+      }
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+      state.uncertainDeliveryClientId = unconfirmed[0]!.clientId;
       return true;
     };
     const sendDiagnostic: { rejection?: RemoteSendFailure } = {};
@@ -9986,6 +10034,7 @@ export class AgentInputCoordinator {
         const prior = items.map(item => ({
           item, journal: this.orcaBatchDispatch.get(item), recoveryBlocked: item.orcaReportDelivery?.recoveryBlocked,
         }));
+        timeoutStartedWithUnconfirmed = prior.some(({ journal }) => journal === 'unconfirmed');
         restoreTimeoutWakeJournal = () => {
           for (const { item, journal, recoveryBlocked } of prior) {
             if (journal === undefined) this.orcaBatchDispatch.delete(item);
@@ -10340,7 +10389,8 @@ export class AgentInputCoordinator {
       assertTimeoutWakeCurrent();
       const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () =>
         runCodexAccountReadRetry(codexReadRetries, send));
-      if (!isSendDispatched(result) && restoreInvalidatedTimeoutWake()) return;
+      if (!isSendDispatched(result) && isAcpTimeoutWakeCurrent?.() === false
+        && await restoreInvalidatedTimeoutWake(result)) return;
       if (isSendDispatched(result)) this.codexSharedLinkErrorSessions.delete(state);
       const completeSilentHandoff = active.completeSilentHandoffOnAcceptance;
       delete active.completeSilentHandoffOnAcceptance;
@@ -10452,7 +10502,7 @@ export class AgentInputCoordinator {
       }
     } catch (err) {
       active.liveQuotaSendPending = false;
-      if (restoreInvalidatedTimeoutWake()) return;
+      if (isAcpTimeoutWakeCurrent?.() === false && await restoreInvalidatedTimeoutWake(err)) return;
       if (head.createOpts && typeof head.createOpts === 'object') {
         clearStartupRecoveryRemainingMs(head.createOpts);
       }

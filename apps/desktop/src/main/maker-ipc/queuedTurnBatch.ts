@@ -14,7 +14,11 @@ import { TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 
 export const QUEUED_TURN_BATCH = Symbol('queued turn batch');
 export const QUEUED_TURN_BATCH_ATTEMPT = Symbol('queued turn batch attempt');
-export interface QueuedTurnBatchAttempt { handedToVendor: boolean; accepted: boolean }
+export interface QueuedTurnBatchAttempt {
+  handedToVendor: boolean;
+  accepted: boolean;
+  beforeVendorDispatch?(): void;
+}
 export const QUEUE_BATCH_MAX_ITEMS = 8;
 export const QUEUE_BATCH_MAX_CHARS = 32_000;
 export const QUEUE_BATCH_SEPARATOR = '\n\n---\n\n';

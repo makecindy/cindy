@@ -2876,6 +2876,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 directPreDispatchHookStarted = true;
               } : undefined,
           onDispatching: () => {
+            requestedSendOpts[QUEUED_TURN_BATCH_ATTEMPT]?.beforeVendorDispatch?.();
             assertRetryCurrent();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();

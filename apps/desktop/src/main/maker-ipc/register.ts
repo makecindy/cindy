@@ -27840,8 +27840,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onQueueEmptied: (sessionId) => {
       getAgentIslandService()?.notifyQueueEmptied(sessionId);
     },
-    persistQueueSnapshot: (sessionId, items, stopped, userPaused) =>
-      saveAgentInputQueueSnapshot(sessionId, items, stopped, userPaused),
+    persistQueueSnapshot: (sessionId, items, stopped, userPaused, _verifyEditCommit, beforeCommit) =>
+      saveAgentInputQueueSnapshot(sessionId, items, stopped, userPaused, beforeCommit),
+    captureAcpTimeoutSnapshotWriteGuard: () => {
+      const db = getCurrentDbClientSnapshot();
+      if (!db || isAppSessionBoundaryPending()) return undefined;
+      const scope = activeOwnerScopeKey();
+      return () => {
+        if (getCurrentDbClientSnapshot() !== db || activeOwnerScopeKey() !== scope) {
+          throw new Error('Queue snapshot owner changed');
+        }
+      };
+    },
     awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
     canRestoreOrcaReport: async (sessionId, item) => {
       const owner = activeOwnerScopeKey();
