@@ -32,6 +32,7 @@ import type { RemoteMediaEntry, StreamEntry } from './remoteMediaCacheStore';
 import { activeOwnerScopeKey } from '../appSessionState';
 import { playbackCache, playbackIdentity } from './remoteVideoCache';
 import { cachedVideoResponse } from './cachedVideoResponseCore';
+import { DOWNLOAD_STALL_TIMEOUT_MS, DOWNLOAD_STALLED, STORAGE_CONNECTIONS_PER_HOST, trackStreamEnd } from './mediaStreamCore';
 import { remoteFileVersionCache } from './remoteFileVersionCache';
 import {
   captureRemoteMediaCacheValidity,
@@ -629,7 +630,6 @@ async function fetchVideoCover(url: string): Promise<Buffer | null> {
   return cover?.inlineBase64 && cover.mimeType === VIDEO_COVER_MIME ? Buffer.from(cover.inlineBase64, 'base64') : null;
 }
 
-const STORAGE_CONNECTIONS_PER_HOST = 6;
 let storageDownloads = 0;
 const waitingForStorage: Array<() => void> = [];
 
@@ -917,40 +917,6 @@ function serveLocal(
   });
 }
 
-function trackStreamEnd(
-  src: ReadableStream<Uint8Array>,
-  onEnd: () => void,
-): ReadableStream<Uint8Array> {
-  const reader = src.getReader();
-  let ended = false;
-  const fire = (): void => {
-    if (!ended) {
-      ended = true;
-      onEnd();
-    }
-  };
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) {
-          controller.close();
-          fire();
-          return;
-        }
-        controller.enqueue(value);
-      } catch (err) {
-        controller.error(err);
-        fire();
-      }
-    },
-    cancel(reason) {
-      fire();
-      return reader.cancel(reason);
-    },
-  });
-}
-
 async function serveStream(
   entry: StreamEntry,
   rangeHeader: string | null,
@@ -991,7 +957,12 @@ async function serveStream(
     const cl = upstream.headers.get('content-length');
     if (cl) headers['Content-Length'] = cl;
     const body = upstream.body
-      ? trackStreamEnd(upstream.body, () => finish())
+      ? trackStreamEnd(upstream.body, (error) => {
+        if ((error as NodeJS.ErrnoException | undefined)?.code === DOWNLOAD_STALLED) {
+          log.warn(`remote media stream ended early: ${DOWNLOAD_STALLED}`);
+        }
+        finish();
+      }, isAgentNetMediaReference(entry.ossKey) ? undefined : DOWNLOAD_STALL_TIMEOUT_MS)
       : (finish(), null);
     return new Response(body, { status: upstream.status, headers });
   } catch (err) {
