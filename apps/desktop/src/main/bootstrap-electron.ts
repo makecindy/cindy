@@ -1018,6 +1018,7 @@ import {
   handleDeviceLinkSystemResume,
   onDeviceLinkConnectivitySignal,
   handleDeviceLinkSystemSuspend,
+  installDeviceLinkUserActiveReconnect,
   getControllerName,
   hasDirectDesktopFilePath,
   notifyRemoteDesktopEnabledChanged,
@@ -1387,6 +1388,7 @@ import {
   runGrokOAuthLogin,
   logoutGrok,
   hasGrokOAuthLogin,
+  setGrokLoginReplacedHandler,
 } from './maker-host/grok-oauth-login.desktop.js';
 import { setGrokDeviceLoginConnectedHandler } from './maker-host/grok-device-login-service.js';
 import { setXaiAuthInvalidatedHandler } from './maker-host/xai-auth-invalidation-host.js';
@@ -1481,6 +1483,7 @@ import {
   registerMakerUsageIpc,
   syncClaudeSubscriptionUsageForAuthChange,
   syncXaiSubscriptionUsageForAuthChange,
+  triggerXaiSubscriptionUsageRefresh,
 } from './maker-ipc/usage.js';
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
@@ -8162,6 +8165,7 @@ const registerIpcHandlers = () => {
     };
     void syncSubscriptionAccountUsage(providerId).then(broadcast, broadcast);
   });
+  setGrokLoginReplacedHandler((providerId) => triggerXaiSubscriptionUsageRefresh(providerId, { source: 'poll' }));
   setXaiAuthInvalidatedHandler((providerId) => {
     if (providerId !== 'xai') {
       void clearSubscriptionAccountDiscoveredModels(providerId);
@@ -12926,6 +12930,7 @@ async function initializeReadyDesktop(): Promise<void> {
   const stopNoteSystemSuspend = onPowerMonitorEvent('suspend', noteSystemSuspend);
   const stopNoteSystemResume = onPowerMonitorEvent('resume', noteSystemResume);
   const stopDeviceLinkSystemSuspend = onPowerMonitorEvent('suspend', handleDeviceLinkSystemSuspend);
+  const stopDeviceLinkUserActive = installDeviceLinkUserActiveReconnect();
 
   const stopVoiceInputPowerRelease = installVoiceInputPowerRelease({
     powerMonitor,
@@ -13013,6 +13018,7 @@ async function initializeReadyDesktop(): Promise<void> {
       stopNoteSystemSuspend();
       stopNoteSystemResume();
       stopDeviceLinkSystemSuspend();
+      stopDeviceLinkUserActive();
       stopVoiceInputPowerRelease();
       stopSystemResume();
     },
