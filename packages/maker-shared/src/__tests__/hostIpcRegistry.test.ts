@@ -295,11 +295,12 @@ describe('host IPC registry', () => {
       .toBe('value.pendingContinuations must be an integer');
   });
 
-  it('admits the official WeCom and DingTalk lanes on every provider-scoped hook-control channel and still refuses unknown providers', () => {
+  it('admits the official WeCom, DingTalk and TapTap lanes on every provider-scoped hook-control channel and still refuses unknown providers', () => {
     const providerChannels = HOST_IPC_ENTRIES.filter((entry) => entry.channel.startsWith('maker:hook-control:')
       && entry.params.length === 1 && entry.params[0]!.type === 'object' && 'provider' in entry.params[0]!.properties);
     expect(providerChannels.map((entry) => entry.channel)).toEqual([
       'maker:hook-control:provider-bind-cancel',
+      'maker:hook-control:provider-bind-confirm',
       'maker:hook-control:provider-bind-revoke',
       'maker:hook-control:provider-bind-select',
       'maker:hook-control:provider-bind-start',
@@ -313,11 +314,13 @@ describe('host IPC registry', () => {
       if (channel.endsWith('set-provider-enabled')) return [{ provider, enabled: true }];
       if (channel.endsWith('set-provider-default-workspace')) return [{ provider, alias: null }];
       if (channel.endsWith('set-provider-companion')) return [{ provider, botId: null, expectedBotId: null }];
+      if (channel.endsWith('provider-bind-confirm')) return [{ provider, attemptId: 'attempt-1', principalId: '10001' }];
       return [{ provider }];
     };
     for (const entry of providerChannels) {
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wecom')), entry.channel).toBeNull();
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'dingtalk')), entry.channel).toBeNull();
+      expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'taptap')), entry.channel).toBeNull();
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wechat')), entry.channel).toMatch(/provider/);
     }
   });

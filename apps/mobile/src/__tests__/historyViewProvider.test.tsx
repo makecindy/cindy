@@ -741,8 +741,9 @@ const wirePage = new Function(
 const wireLayout = new Function(
   'params', 'sessionId', 'remoteSessionStore', 'readRouteParam',
   'resolveSessionLinkDeviceId', 'useRemoteSessionLinkTarget', 'useRemoteSessionDetail',
+  'user = null', 'accountGeneration = 0', 'status = "online"', 'connectionEpoch = 1', 'getPresenceAvailability = () => true',
   productionBindings('src/session/SessionTaskLayout.tsx', 'SessionTaskLayout', [
-    'linkedDeviceId', 'listedSession', 'explicitlyLinked', 'pageLink', 'deviceId', 'session',
+    'currentBotId', 'linkedDeviceId', 'listedSession', 'explicitlyLinked', 'pageLink', 'cachedHome', 'deviceId', 'session',
   ]) + '\nreturn { deviceId, session };',
 );
 const subscribePage = new Function(
@@ -845,6 +846,7 @@ it.each([
     getSessionDeviceId: () => listed,
     resolveCanonicalDeviceId: (id: string) => id === linked ? alias : id,
     getCompanionHomeDeviceId: vi.fn(() => 'other'),
+    getCompanionHomeTarget: vi.fn(() => ({ deviceId: 'other', botId: 'bot-1' })),
   };
   const read = (value: string | undefined) => value ?? null;
   const layout = wireLayout(route, row.id, store, read, resolveSessionLinkDeviceId,
@@ -854,6 +856,7 @@ it.each([
   expect(layout).toEqual({ deviceId: expected, session: [expected, row.id] });
   expect(page.deviceId).toBe(expected);
   expect(store.getCompanionHomeDeviceId).not.toHaveBeenCalled();
+  expect(store.getCompanionHomeTarget).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -875,6 +878,7 @@ it.each([
     getSessions: () => [{ id: topicId, canonicalDeviceId: 'old-mac', deviceLinkDeviceId: 'old-mac', source: 'bot' }],
     getSessionDeviceId: () => 'old-mac',
     getCompanionHomeDeviceId,
+    getCompanionHomeTarget: vi.fn(() => ({ deviceId: 'new-mini', botId: 'bot-1' })),
   };
   const doSelect = (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke });
   const readRouteParam = (value: string | undefined) => value ?? null;
@@ -891,6 +895,7 @@ it.each([
   expect(layout).toEqual({ deviceId: 'old-mac', session: ['old-mac', topicId] });
   expect(routed.deviceId).toBe('old-mac');
   expect(getCompanionHomeDeviceId).not.toHaveBeenCalled();
+  expect(fixtureStore.getCompanionHomeTarget).not.toHaveBeenCalled();
 });
 
 it.each(['after the first selection', 'during a newer selection'])(
