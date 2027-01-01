@@ -29,7 +29,7 @@ export function sideChatIpcError(
     : typeof fields?.message === 'string'
       ? fields.message
       : String(error);
-  onFailure?.(code, message);
+  onFailure?.(code, appNotRunningTarget(message) ? SHARED_TASK_APP_NOT_RUNNING_MARKER : message);
   if (code === 'SOURCE_NOT_FOUND') return createIpcError('NOT_FOUND', 'Source task is unavailable');
   if (code === 'REMOTE_NOT_SUPPORTED') return createIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
   if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') {

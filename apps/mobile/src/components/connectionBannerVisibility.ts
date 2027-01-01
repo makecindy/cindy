@@ -92,9 +92,9 @@ export function resolveHomeConnectionFeedback(
 export function resolveHomeAppNotRunningDeviceId(
   deviceIds: readonly string[],
   connectionStates: Readonly<Record<string, HomeDeviceConnectionState>>,
-  recoveringDeviceIds: ReadonlySet<string>,
+  unresponsiveDeviceIds: ReadonlySet<string>,
 ): string | null {
-  const allClosed = deviceIds.every((id) => connectionStates[id] === 'appNotRunning' && !recoveringDeviceIds.has(id));
+  const allClosed = deviceIds.every((id) => connectionStates[id] === 'appNotRunning' && !unresponsiveDeviceIds.has(id));
   return allClosed ? deviceIds[0] ?? null : null;
 }
 

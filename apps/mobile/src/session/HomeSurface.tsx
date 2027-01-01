@@ -3617,8 +3617,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const homeRecoveringDeviceIds = new Set(homeSyncDeviceIds.filter((id) => unresponsiveDevices.has(id)
     || recoveringDeviceIds.has(id) || rawDeviceConnectionStates[id] === 'syncing'));
   const homeDeviceUnresponsive = homeSyncDeviceIds.some((id) => unresponsiveDevices.has(id));
-  const { error: homeError, deviceRecovery: homeDeviceRecovery } = resolveHomeConnectionFeedback(error, homeRecoveringDeviceIds, describeRemoteError);
-  const appNotRunningDeviceId = resolveHomeAppNotRunningDeviceId(homeSyncDeviceIds, rawDeviceConnectionStates, homeRecoveringDeviceIds);
+  const { error: homeError, deviceRecovery: homeErrorRecovery } = resolveHomeConnectionFeedback(error, homeRecoveringDeviceIds, describeRemoteError);
+  const appNotRunningDeviceId = resolveHomeAppNotRunningDeviceId(homeSyncDeviceIds, rawDeviceConnectionStates, unresponsiveDevices);
+  const homeDeviceRecovery = homeErrorRecovery && appNotRunningDeviceId === null;
   const appNotRunningName = appNotRunningDeviceId && !selectedDeviceId ? homeDeviceNameMap.get(appNotRunningDeviceId) : null;
   const appNotRunningCopy = appNotRunningDeviceId
     ? `${appNotRunningName ? `${appNotRunningName}: ` : ''}${t('deviceLink.remoteError.appNotRunning')}` : null;

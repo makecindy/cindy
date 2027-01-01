@@ -1017,6 +1017,27 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
   });
 
+  it.each([
+    ['the only computer', { 'mac-a': 'closed' }, 'deviceLink.remoteError.appNotRunning'],
+    ['every computer', { 'mac-a': 'closed', 'mac-b': 'closed' }, 'deviceLink.remoteError.appNotRunning'],
+    ['one computer while another fails differently', { 'mac-a': 'closed', 'mac-b': 'failed' }, 'session.entry.failed'],
+    ['one computer while another does not answer', { 'mac-a': 'closed', 'mac-b': 'silent' }, 'session.entry.failed'],
+  ] as const)('opens a link without a computer when Cindy is closed on %s', async (_name, computers, copy) => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValue({ devices: Object.keys(computers).map((id) => makeDesktopDevice(id)) });
+    state.invoke.mockImplementation((deviceId: string) => {
+      const kind = (computers as Record<string, string>)[deviceId];
+      if (kind === 'silent') return new Promise(() => undefined);
+      return Promise.reject(new Error(kind === 'closed' ? '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED' : '[INTERNAL] failed'));
+    });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="closed-task"><span>Composer</span></CindyMakeSessionGate>));
+    await act(async () => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(container.textContent).toContain(copy);
+    state.invoke.mockResolvedValue({ id: 'closed-task', source: 'desktop' });
+    await click('session.entryRetry');
+    expect(container.textContent).toBe('Composer');
+  });
+
   it('bounds slow single-device probes with the short timeout and lets retry recover', async () => {
     vi.useFakeTimers();
     const slowPeer = deferred<{ id: string; source: string } | null>();

@@ -168,7 +168,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
           }
           clearTimeout(timeout);
           if (result.status !== 'found') {
-            setLookup({ key, status: result.status });
+            setLookup({ key, ...result });
             return;
           }
           if (revokedDevicesStore.has(result.deviceId)) {

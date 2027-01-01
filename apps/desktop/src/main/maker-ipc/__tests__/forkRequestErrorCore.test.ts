@@ -116,3 +116,11 @@ describe.each([
     expect(mapped.message).not.toMatch(/private-device|CINDY_UPSTREAM_DISCONNECTED/);
   });
 });
+
+it('reports a closed app on the Agent computer without its raw error', () => {
+  const report = vi.fn();
+  sideChatIpcError(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=private-device'), report);
+  expect(report).toHaveBeenCalledExactlyOnceWith(undefined, '[SHARED_TASK_CODE_APP_NOT_RUNNING]');
+  sideChatIpcError(new Error('disk failed'), report);
+  expect(report).toHaveBeenLastCalledWith(undefined, 'disk failed');
+});

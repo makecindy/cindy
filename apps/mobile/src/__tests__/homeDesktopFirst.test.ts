@@ -12,6 +12,7 @@ import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { isHomeDeviceSyncFailed, resolveHomeDeviceSyncIds, type HomeDeviceConnectionState } from '@/session/homeDeviceSync';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeAppNotRunningDeviceId, resolveHomeConnectionFeedback, type HomeConnectionError } from '@/components/connectionBannerVisibility';
+import { PeerRecoveryScheduler } from '@/device-link/peerRecoveryScheduler';
 import { connectionHealthCopy, describeRemoteError } from '@/device-link/remoteStatus';
 import { isTaskSuggestionsSyncPending } from '@/session/useRemoteTaskSuggestionsPresentation';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -218,7 +219,7 @@ describe('mobile Home connection feedback', () => {
 
 describe('Home when Cindy is not running on a computer', () => {
   const copy = i18n.t('deviceLink.remoteError.appNotRunning');
-  const names = ['appNotRunningDeviceId', 'appNotRunningName', 'appNotRunningCopy', 'connectionError', 'connectionCopy', 'connectionAppNotRunning'];
+  const names = ['appNotRunningDeviceId', 'homeDeviceRecovery', 'appNotRunningName', 'appNotRunningCopy', 'connectionError', 'connectionCopy', 'connectionAppNotRunning'];
   const sources = new Map<string, string>();
   (function visit(node: ts.Node) {
     if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(homeSource)) && node.initializer) {
@@ -227,13 +228,14 @@ describe('Home when Cindy is not running on a computer', () => {
     ts.forEachChild(node, visit);
   })(homeSource);
   function banner(states: Record<string, HomeDeviceConnectionState | undefined>, options: {
-    selected?: string; recovering?: string[]; error?: HomeConnectionError; healthCopy?: { hint: string };
+    selected?: string; recovering?: string[]; unresponsive?: string[]; error?: HomeConnectionError; healthCopy?: { hint: string };
   } = {}) {
     const homeRecoveringDeviceIds = new Set([...options.recovering ?? [], ...Object.keys(states).filter((id) => states[id] === 'syncing')]);
     const homeSyncDeviceIds = resolveHomeDeviceSyncIds(Object.keys(states).map((deviceId) => ({ canOpen: true, deviceId })), options.selected ?? null);
-    const { error: homeError, deviceRecovery: homeDeviceRecovery } = resolveHomeConnectionFeedback(options.error ?? null, homeRecoveringDeviceIds, describeRemoteError);
+    const { error: homeError, deviceRecovery: homeErrorRecovery } = resolveHomeConnectionFeedback(options.error ?? null, homeRecoveringDeviceIds, describeRemoteError);
     const scope: Record<string, unknown> = {
-      resolveHomeAppNotRunningDeviceId, homeSyncDeviceIds, rawDeviceConnectionStates: states, homeRecoveringDeviceIds, homeError, homeDeviceRecovery,
+      resolveHomeAppNotRunningDeviceId, homeSyncDeviceIds, rawDeviceConnectionStates: states, homeRecoveringDeviceIds, homeError, homeErrorRecovery,
+      unresponsiveDevices: new Set(options.unresponsive),
       selectedDeviceId: options.selected ?? null, healthCopy: options.healthCopy, t: (key: string) => i18n.t(key),
       homeDeviceNameMap: new Map([['a', 'Studio'], ['b', 'Mini']]),
     };
@@ -242,31 +244,50 @@ describe('Home when Cindy is not running on a computer', () => {
         compilerOptions: { target: ts.ScriptTarget.ES2022 },
       }).outputText)(...Object.values(scope));
     }
-    return { error: scope.connectionError, twoLines: scope.connectionAppNotRunning };
+    return { error: scope.connectionError, twoLines: scope.connectionAppNotRunning, recovering: scope.homeDeviceRecovery };
   }
   const hidden = { error: null, twoLines: false };
+  const shown = (error: string) => ({ error, twoLines: true, recovering: false });
 
   it('stays quiet in All devices while another computer syncs or may still sync', () => {
     for (const other of [undefined, 'idle', 'syncing', 'failed'] as const) {
-      expect(banner({ a: 'appNotRunning', b: other })).toEqual(hidden);
+      expect(banner({ a: 'appNotRunning', b: other })).toMatchObject(hidden);
     }
-    expect(banner({ a: 'appNotRunning', b: 'appNotRunning' }, { recovering: ['b'] })).toEqual(hidden);
-    expect(banner({})).toEqual(hidden);
+    expect(banner({ a: 'appNotRunning', b: 'appNotRunning' }, { unresponsive: ['b'] })).toMatchObject(hidden);
+    expect(banner({})).toMatchObject(hidden);
   });
   it('explains it once, for one computer, when Cindy is closed on all of them', () => {
-    expect(banner({ a: 'appNotRunning', b: 'appNotRunning' })).toEqual({ error: `Studio: ${copy}`, twoLines: true });
-    expect(banner({ b: 'appNotRunning' })).toEqual({ error: `Mini: ${copy}`, twoLines: true });
+    expect(banner({ a: 'appNotRunning', b: 'appNotRunning' })).toEqual(shown(`Studio: ${copy}`));
+    expect(banner({ b: 'appNotRunning' })).toEqual(shown(`Mini: ${copy}`));
   });
   it('explains it for the selected computer even when another one syncs, and clears after it syncs', () => {
-    expect(banner({ a: 'appNotRunning', b: 'idle' }, { selected: 'a' })).toEqual({ error: copy, twoLines: true });
-    expect(banner({ a: 'appNotRunning', b: 'idle' }, { selected: 'b' })).toEqual(hidden);
-    expect(banner({ a: 'idle' }, { selected: 'a' })).toEqual(hidden);
+    expect(banner({ a: 'appNotRunning', b: 'idle' }, { selected: 'a' })).toEqual(shown(copy));
+    expect(banner({ a: 'appNotRunning', b: 'idle' }, { selected: 'b' })).toMatchObject(hidden);
+    expect(banner({ a: 'idle' }, { selected: 'a' })).toMatchObject(hidden);
+  });
+  it('keeps explaining it while the background recovery keeps retrying, until the computer syncs again', async () => {
+    vi.useFakeTimers();
+    const scheduler = new PeerRecoveryScheduler(async () => ({ retry: true }));
+    try {
+      scheduler.request('a');
+      for (const wait of [0, 1_000, 30_000, 120_000]) {
+        await vi.advanceTimersByTimeAsync(wait);
+        const recovering = [...scheduler.getActiveDeviceIds()];
+        expect(recovering).toEqual(['a']);
+        expect(banner({ a: 'appNotRunning', b: 'idle' }, { selected: 'a', recovering })).toEqual(shown(copy));
+        expect(banner({ a: 'syncing' }, { selected: 'a', recovering })).toMatchObject({ ...hidden, recovering: true });
+        expect(banner({ a: 'idle' }, { selected: 'a', recovering })).toMatchObject({ ...hidden, recovering: true });
+      }
+    } finally {
+      scheduler.clear();
+      vi.useRealTimers();
+    }
   });
   it('shows any other failure first, in its usual form', () => {
     const closed = { deviceId: 'a', deviceName: 'Studio', error: '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED' };
     const denied = { deviceId: 'b', deviceName: 'Mini', error: 'denied' };
-    expect(banner({ a: 'appNotRunning', b: 'failed' }, { error: [closed, denied] })).toEqual({ error: `Mini: ${describeRemoteError('denied')}`, twoLines: false });
-    expect(banner({ a: 'appNotRunning' }, { selected: 'a', error: 'directory failed' })).toEqual({ error: describeRemoteError('directory failed'), twoLines: false });
+    expect(banner({ a: 'appNotRunning', b: 'failed' }, { error: [closed, denied] })).toMatchObject({ error: `Mini: ${describeRemoteError('denied')}`, twoLines: false });
+    expect(banner({ a: 'appNotRunning' }, { selected: 'a', error: 'directory failed' })).toMatchObject({ error: describeRemoteError('directory failed'), twoLines: false });
     expect(banner({ a: 'appNotRunning' }, { healthCopy: { hint: 'sign in again' } }).twoLines).toBe(false);
   });
   it('records the closed app per computer and still treats it as a failed sync', () => {
