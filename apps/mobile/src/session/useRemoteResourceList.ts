@@ -1,4 +1,4 @@
-import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_DISPLAY_REUSE_MS, recordRemoteCollectionReply } from '@/device-link/remoteResourceAvailability';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -262,6 +262,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
           if (!response || !Array.isArray(response.items)) throw new Error(t('devices.resources.loadFailed'));
           const next = normalizeRemoteCollectionItems(response, collectionId).map(item => ({ host, item,
             key: JSON.stringify([host.deviceId, item.ref.collectionId, item.ref.kind, item.ref.id]) }));
+          recordRemoteCollectionReply(next, connectionEpoch);
           freshHosts.current.ids.add(host.deviceId);
           validateHost();
           setState(old => ({ ...old,

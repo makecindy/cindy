@@ -13,6 +13,23 @@ export function isRemoteResourceHostOnline(
 
 let cacheOwner = '';
 const collections = new Map<string, HostedRemoteCollectionItem[]>();
+const replyEpochs = new WeakMap<HostedRemoteCollectionItem, number>();
+
+export function recordRemoteCollectionReply(rows: readonly HostedRemoteCollectionItem[], connectionEpoch: number): void {
+  for (const row of rows) replyEpochs.set(row, connectionEpoch);
+}
+
+export interface RemoteCollectionConnection {
+  status: string;
+  connectionEpoch: number;
+  getPresenceAvailability(deviceId: string): boolean | null;
+}
+
+export function isCurrentRemoteCollectionReply(row: HostedRemoteCollectionItem, connection: RemoteCollectionConnection): boolean {
+  return isRemoteResourceHostOnline(
+    connection.status, connection.getPresenceAvailability(row.host.deviceId), replyEpochs.get(row), connection.connectionEpoch,
+  );
+}
 
 export function readRemoteCollectionCache(owner: string, collectionId: string): HostedRemoteCollectionItem[] {
   if (owner !== cacheOwner) { cacheOwner = owner; collections.clear(); }

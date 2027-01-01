@@ -2,7 +2,10 @@ import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { CLOUD_ROW_REVISION } from '@/chat/cloudCompanion';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { getActiveMobileSessionRealm } from '@/config/env';
-import { peekRemoteCollectionCache, peekRemoteCollectionCacheForAccount } from '@/device-link/remoteResourceAvailability';
+import {
+  isCurrentRemoteCollectionReply, peekRemoteCollectionCache, peekRemoteCollectionCacheForAccount,
+  type RemoteCollectionConnection,
+} from '@/device-link/remoteResourceAvailability';
 import { peekCachedCloudHome, peekRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
@@ -75,7 +78,13 @@ function isBetterTeammateRow(
   candidate: HostedRemoteCollectionItem,
   existing: HostedRemoteCollectionItem,
   isDeviceOnline: (deviceId: string) => boolean | null | undefined,
+  connection?: RemoteCollectionConnection,
 ): boolean {
+  if (connection && candidate.item.ref.id === existing.item.ref.id) {
+    const candidateReplied = isCurrentRemoteCollectionReply(candidate, connection);
+    const existingReplied = isCurrentRemoteCollectionReply(existing, connection);
+    if (candidateReplied !== existingReplied) return candidateReplied;
+  }
   const candidateOnline = onlineRank(isDeviceOnline(candidate.host.deviceId));
   const existingOnline = onlineRank(isDeviceOnline(existing.host.deviceId));
   if (candidateOnline !== existingOnline) return candidateOnline > existingOnline;
@@ -126,6 +135,7 @@ export function resolveCompanionHomeTarget(input: {
   cloudSupported: boolean;
   cloudActors: readonly ChatActor[];
   teammateRows: readonly HostedRemoteCollectionItem[];
+  connection?: RemoteCollectionConnection;
   isDeviceOnline: (deviceId: string) => boolean | null | undefined;
   isDeviceRevoked?: (deviceId: string) => boolean;
 }): ResolvedCompanionHomeTarget | null {
@@ -147,7 +157,7 @@ export function resolveCompanionHomeTarget(input: {
     let matched: HostedRemoteCollectionItem | null = null;
     for (const row of activeRows) {
       if (companionRowConversationSessionId(row) !== sessionId) continue;
-      if (!matched || isBetterTeammateRow(row, matched, isDeviceOnline)) matched = row;
+      if (!matched || isBetterTeammateRow(row, matched, isDeviceOnline, input.connection)) matched = row;
     }
     botId = matched?.item.ref.id ?? '';
   }
@@ -175,7 +185,7 @@ export function resolveCompanionHomeTarget(input: {
   let best: HostedRemoteCollectionItem | null = null;
   for (const row of activeRows) {
     if (row.item.ref.id !== botId || companionRowConversationSessionId(row) !== sessionId) continue;
-    if (!best || isBetterTeammateRow(row, best, isDeviceOnline)) best = row;
+    if (!best || isBetterTeammateRow(row, best, isDeviceOnline, input.connection)) best = row;
   }
   if (!best) return null;
   return {
@@ -202,10 +212,12 @@ export function readCachedCompanionHomeTarget(
   routeBotId: string | null | undefined,
   isDeviceOnline: (deviceId: string) => boolean | null | undefined,
   collectionOwner?: string,
+  connection?: RemoteCollectionConnection,
 ): ResolvedCompanionHomeTarget | null {
   if (!sessionId && !routeBotId) return null;
   const owner = getMobileAuthOwner();
   if (!owner.accountId || owner.switching) return null;
+  if (collectionOwner && !collectionOwner.startsWith(`${owner.accountId}:`)) return null;
   const realm = getActiveMobileSessionRealm();
   const cloud = peekCachedCloudHome(owner.accountId, realm);
   const diskRows = peekRemoteResourceSnapshot(owner.accountId)?.items[TEAMMATES_COLLECTION_ID] ?? [];
@@ -218,6 +230,7 @@ export function readCachedCompanionHomeTarget(
     cloudSupported: cloud?.supported === true,
     cloudActors: cloud?.actors ?? [],
     teammateRows: mergeCompanionHomeRows(memoryRows, diskRows),
+    connection,
     isDeviceOnline,
     isDeviceRevoked: (deviceId) => revokedDevicesStore.has(deviceId),
   });
