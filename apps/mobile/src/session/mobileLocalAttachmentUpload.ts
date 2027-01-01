@@ -101,7 +101,7 @@ export interface MobileLocalAttachmentUploadDeps {
     localUris: readonly string[],
     isActive: () => boolean,
   ): void | Promise<void>;
-  onFailed(error: unknown, localId: string, candidate: MobileLocalAttachmentUploadCandidate): void;
+  onFailed(error: unknown, localId: string, candidate: MobileLocalAttachmentUploadCandidate, phase: 'prepare' | 'preupload'): void;
   isRetryableError?(error: unknown): boolean;
 }
 
@@ -368,6 +368,7 @@ export function createMobileLocalAttachmentUploadController(
     ]);
     let uploadedAttachment: RemoteSerializedAttachment | undefined;
     let uploadToken: string | null = null;
+    let phase: 'prepare' | 'preupload' = 'preupload';
     let reportingProgress = false;
     let noticeTimer: ReturnType<typeof setTimeout> | undefined;
     let lastActivity = performance.now();
@@ -426,7 +427,9 @@ export function createMobileLocalAttachmentUploadController(
         outcome = 'discarded';
         return;
       }
+      phase = 'prepare';
       const prepared = await step(prepareTaskSource(task));
+      phase = 'preupload';
       const source = task.resolvedSource ?? prepared;
       const size = prepared.size;
       if (task.discarded) {
@@ -504,7 +507,7 @@ export function createMobileLocalAttachmentUploadController(
         outcome = 'discarded';
       } else {
         task.retryableFailure = deps.isRetryableError?.(err) === true;
-        deps.onFailed(err, task.localId, task.candidate);
+        deps.onFailed(err, task.localId, task.candidate, phase);
         outcome = 'failed';
       }
     } finally {

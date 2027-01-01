@@ -23,6 +23,7 @@ import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDicta
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 import { hasUncreatedHostSession, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
+import { attachmentPreparationFailureMessage, attachmentSendFailureCode } from '@/session/attachmentUploadFailure';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { mobileSourceRouteForModel } from '@/session/sourceRouteProviders';
 import { applyPluginEnginePick, applyRemoteAgentPick, buildRemoteCreateSessionOptions, resolveSubmitGuardCatalog } from '@/session/newSession';
@@ -1693,6 +1694,8 @@ it('keeps the polished words and the bubble already on screen when a new task is
 
 it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only dismisses the task keyboard on the original Send before outbox handoff (%s)', async (editorKind) => {
   const dismiss = vi.fn();
+  const setAttachmentError = vi.fn();
+  const mobileDebugLog = vi.fn();
   const nativeBlur = vi.fn();
   const setComposerVoiceHoldArmed = vi.fn();
   const doc = textComposerDocument('发送测试');
@@ -1796,6 +1799,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     cancelRouteFocusJump: vi.fn(),
     requestMessageListFollowLatest: vi.fn(),
     beginOutboxAttachmentHandoff: () => handoffPromise,
+    setAttachmentError, mobileDebugLog, attachmentPreparationFailureMessage, attachmentSendFailureCode,
     formatRemoteError: (err: unknown) => String(err),
   });
   const running = editorKind === 'message-edit-resend'
@@ -1821,6 +1825,10 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   expect(taskAutoArchive.getState(currentSession.id)).toBe('cancelled');
   finishHandoff();
   await running;
+  expect(setAttachmentError).toHaveBeenCalledWith('composer.upload.prepareFailed');
+  expect(mobileDebugLog).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', 'send attempt failed', {
+    client: 'cid-1', phase: 'attachment-prepare', reason: 'UPLOAD_FAILED',
+  });
 });
 
 it('dispatches only one Android Stop before the busy state commits and allows a later retry', async () => {
