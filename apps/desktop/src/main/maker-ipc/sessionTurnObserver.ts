@@ -13,6 +13,7 @@ import { prepareBotPermissionDispatch } from './botPermissionDispatch.js';
 import { assertTaskAcceptsInput } from '../task-migration/moveFence.js';
 
 export interface InstallSessionTurnObserverDeps {
+  readonly onTurnReserved?: (session: Session, generation: number) => void;
   readonly onLocalTurnTerminal?: (session: Session, generation: number, event: AgentEvent) => void;
   readonly onProviderInitiatedTurn?: (session: Session, generation: number) => void;
   readonly beforeLocalProviderStart?: (session: Session) => Promise<void>;
@@ -39,6 +40,7 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
   });
   session.setTurnLifecycleObserver({
     onTurnReserved: (generation) => {
+      deps.onTurnReserved?.(session, generation);
       channelTurn.onTurnReserved();
       return usage?.reserve(generation);
     },

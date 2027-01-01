@@ -25,6 +25,8 @@ import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
+import { readTurnStopNote, type createTurnEndRecorder } from '../turnEndRecorder.js';
+import type { InstallSessionTurnObserverDeps } from '../sessionTurnObserver.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
@@ -142,6 +144,18 @@ const compiledStop = transpileModule(source.slice(stopStart, stopEnd), {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
 
+const observerDepsStart = source.indexOf('const sessionTurnObserverDependencies = {');
+const observerDepsEnd = source.indexOf('\n};', observerDepsStart);
+if (observerDepsStart < 0 || observerDepsEnd < observerDepsStart) throw new Error('Session turn observer wiring not found');
+const turnReservedHook = /\n  (onTurnReserved: [\s\S]*?),\n  \w+/.exec(source.slice(observerDepsStart, observerDepsEnd))?.[1];
+
+export function createTurnReservedHook(turnEndRecorder: ReturnType<typeof createTurnEndRecorder>) {
+  const hook = transpileModule(`return { ${turnReservedHook ?? ''} };`, {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function('turnEndRecorder', hook)(turnEndRecorder) as Pick<InstallSessionTurnObserverDeps, 'onTurnReserved'>;
+}
+
 const quotaStart = source.indexOf('async function restoreSavedUsageLimitWait(');
 const quotaEnd = source.indexOf('export async function restoreUsageLimitWaits(', quotaStart);
 if (quotaStart < 0 || quotaEnd <= quotaStart) throw new Error('Quota restore entry not found');
@@ -218,6 +232,7 @@ export function createInputStopHarness(harness: { coordinator: AgentInputCoordin
   savedQuotaWait?: { id: string; sessionId: string };
   cancelQuotaWait?: (sid: string, id: string) => Promise<boolean>;
   quotaReadError?: Error;
+  turnEndRecorder?: Pick<ReturnType<typeof createTurnEndRecorder>, 'noteStop'>;
 } = {}) {
   let stop!: (event: object, sid: string, opts?: unknown) => Promise<AgentInputProjection>;
   const noop = () => undefined;
@@ -229,8 +244,8 @@ export function createInputStopHarness(harness: { coordinator: AgentInputCoordin
     isDeviceLinkInvoke: () => options.remote ?? true,
     assertRemoteInputControlBoundary: async () => {},
     receiveExplicitStop: () => noop,
-    turnEndRecorder: { noteStop: noop },
-    readTurnStopNote: noop,
+    turnEndRecorder: options.turnEndRecorder ?? { noteStop: noop },
+    readTurnStopNote,
     readDeviceLinkInvokeSourceDevice: noop,
     abortInputSession: harness.abortSession,
     interruptUpstreamMergeTurn: async () => {},
