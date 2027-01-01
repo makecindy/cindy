@@ -162,6 +162,7 @@ void mountPage({
             }
           : account;
     let visibility = { quota, usage: allowUsage };
+    let accountStrategy = 'rotate';
     const command = async (cmd: {
       action: string;
       includeUsage?: boolean;
@@ -265,6 +266,13 @@ void mountPage({
         },
         onChanged: subscription('groupChanged'),
       },
+      subscriptionAccounts: {
+        command: async (cmd: { action: string; providerId: string; strategy?: string }) => {
+          if (cmd.action === 'configure' && cmd.strategy) accountStrategy = cmd.strategy;
+          return { providerId: cmd.providerId, configured: true, strategy: accountStrategy, accounts: [{ id: 'first' }, { id: 'second' }] };
+        },
+        onChanged: subscription('subscriptionAccounts'),
+      },
       providerShare: {
         command,
         exportRoster: async () => { throw new Error('Synthetic roster save failure'); },
@@ -280,15 +288,15 @@ void mountPage({
         <p className="shrink-0 px-5 py-2 text-12 text-[var(--text-secondary)]">
           UI fixture · 测试数据 · Test data
         </p>
-        {ctx.case.startsWith('owner') ? (
-          <div className="min-h-0 flex-1 overflow-auto px-5 pb-5">
+        {ctx.case.startsWith('owner') || ctx.case === 'account-choice' ? (
+          <div className="flex min-h-0 flex-1 flex-col">
             <ProviderShareManagePage
-              providerId="xd"
-              providerName="Cindy AI"
+              providerId={ctx.case === 'account-choice' ? 'anthropic' : 'xd'}
+              providerName={ctx.case === 'account-choice' ? 'Claude' : 'Cindy AI'}
               providerIcon={<span>C</span>}
               deviceId={ctx.case === 'owner-remote' ? 'fixture-host' : undefined}
               deviceName={ctx.case === 'owner-remote' ? 'Remote Mac' : undefined}
-              initialGroup={ownerGroupConfig}
+              initialGroup={ctx.case === 'account-choice' ? undefined : ownerGroupConfig}
               gate="on"
               onBack={() => {}}
             />

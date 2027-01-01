@@ -12,7 +12,7 @@ type WorkerRuntimeEffort = (typeof EFFORT_VALUES)[number];
 
 export interface WorkerRuntimeProfile {
   agentDeviceId?: string | null;
-  agentKind: WorkerRuntimeAgent;
+  agentKind: WorkerRuntimeAgent | 'acp';
   model: string;
   providerId: string | null;
   effort: WorkerRuntimeEffort | null;
@@ -65,6 +65,7 @@ const DESCRIPTION =
   '单独传 provider_device_id（或兼容别名 agent_device_id）可保持当前引擎与模型、只切换供应电脑（"local" 表示本机）；' +
   '选择在下一条 send_to_worker 时生效(effective_boundary=next_send)，宿主先换到新路线再启动 Worker；' +
   'Worker 已有待生效的选择时，省略 agent 与 provider_device_id 即修改那次选择(未给的字段沿用它)，否则省略它们的调整在 Worker 当前轮结束后生效。' +
+  '本机插件引擎（ACP）Worker 切出时，按用户授权明确指定本机内置 agent 和 model。' +
   '运行在另一台电脑上的 Worker 不支持(REMOTE_WORKER_NOT_SUPPORTED)。' +
   'expected_generation 可选：传 get_session_runtime 读到的 generation 可防止覆盖并发修改，省略则以调用时的状态为准。' +
   '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND / REMOTE_WORKER_NOT_SUPPORTED / INVALID_ARGS / CONFLICT(状态已变，重读后再试) / ' +

@@ -101,7 +101,7 @@ const xd = {
     'claude-code': { upstream: 'https://up.example.com', authStrategy: 'api-key-header' },
   },
   models: {
-    codex: [chat('deepseek/deepseek-v4-flash'), chat('tencent/hy3'), chat('qwen/qwen3.8-flash')],
+    codex: [chat('deepseek/deepseek-v4-flash'), chat('tencent/hy4-flash'), chat('qwen/qwen3.8-flash')],
     'claude-code': [],
   },
 } as unknown as Provider;
@@ -125,5 +125,16 @@ describe('evaluateAuxiliaryChainAvailability', () => {
     const statuses = evaluateAuxiliaryChainAvailability({ ...base, ...patch });
     expect(statuses.map((status) => status.issue)).toEqual([issue, issue, issue]);
     expect(statuses[0]?.label).toBe('deepseek/deepseek-v4-flash · Cindy AI');
+  });
+
+  it.each([
+    ['ready', null], ['unknown', null], ['offline', 'unavailable'], ['missing', 'unavailable'], ['provider_disabled', 'provider_disabled'],
+  ] as const)('reports a model on another computer that is %s', (status, issue) => {
+    const ref = 'remote-cat:share%3Aalpha:cat:team:codex:small';
+    const input = { ...base, overrides: undefined, refs: [ref] };
+    expect(evaluateAuxiliaryChainAvailability({
+      ...input, describeRemote: () => ({ status, modelName: 'Small', sourceName: 'Team AI · Alice' }),
+    })).toEqual([{ ref, label: 'Small · Team AI · Alice', issue }]);
+    expect(evaluateAuxiliaryChainAvailability(input)).toEqual([]);
   });
 });

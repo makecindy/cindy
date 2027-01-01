@@ -75,6 +75,8 @@ describe('mixed-source companion replay budget', () => {
       delivery: 'turn', autoReviewUserText: decision(cancel) }],
     ['authenticated WeCom hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'wecom' },
       delivery: 'turn', autoReviewUserText: decision(cancel) }],
+    ['authenticated TapTap hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'taptap' },
+      delivery: 'turn', autoReviewUserText: decision(cancel) }],
     ['verified relay', { origin: session('relay', 'Relay'), autoReviewUserText: { kind: 'agent-request',
       request: { sessionId: 'S', clientId: 'input', plainBody: true, delegatedText: decision(cancel) } } }],
   ])('protects the latest %s body without dropping the last report', (_, meta) => {
@@ -3130,5 +3132,148 @@ describe('agent-switch continuity under pressure', () => {
       }),
       createdAt: 2,
     })).toBe(true);
+  });
+
+  it('preserves managed file addresses and derives legacy session-scoped cache paths in handoff', () => {
+    const sessionId = 'beb118ea-ed99-4b76-b6c3-588374638885';
+    const rotatedId = '11111111-2222-4333-8444-555555555555';
+    const svgFile = '046e1625-4f74-4a25-bd0a-e863eea456b0-1798605140059.svg';
+    const blobHash = 'b'.repeat(64);
+    const directManagedUrl = `xdt-image://${sessionId}/direct-spec.pdf`;
+    const blobUrl = `cindy-media://blobs/${blobHash}.mp3`;
+    const legacyPath = `/home/xdanger/.config/Cindy/cc-agent/images/${sessionId}/${svgFile}`;
+    const rotatedLegacyPath = `/home/xdanger/.config/Cindy/cc-agent/images/${rotatedId}/brand.svg`;
+
+    const handoff = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Use the attached logo and spec.',
+          images: [],
+          files: [
+            { name: 'Logo.svg', path: legacyPath },
+            { name: 'Brand.svg', path: rotatedLegacyPath },
+            { name: 'spec.pdf', path: '/tmp/ignored.pdf', url: directManagedUrl },
+            { name: 'voice.mp3', path: '/tmp/ignored.mp3', url: blobUrl },
+          ],
+        }),
+      ],
+      {
+        fromLabel: 'Pi',
+        toLabel: 'Pi',
+        sessionId,
+        companionSessionIds: [rotatedId],
+      },
+    );
+
+    expect(handoff).toContain(`file Logo.svg · xdt-image://${sessionId}/${svgFile}`);
+    expect(handoff).toContain(`file Brand.svg · xdt-image://${rotatedId}/brand.svg`);
+    expect(handoff).toContain(`file spec.pdf · ${directManagedUrl}`);
+    expect(handoff).toContain(`file voice.mp3 · ${blobUrl}`);
+    expect(handoff).toContain('first try the media tool resolve_local_path with its managed address');
+    expect(handoff).not.toContain('/home/xdanger/.config/Cindy');
+    expect(handoff).not.toContain('/tmp/ignored');
+
+    const unmanaged = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Use the local file.',
+          images: [],
+          files: [{ name: 'local.txt', path: '/Users/alice/private/local.txt' }],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+    expect(unmanaged).toContain('file local.txt');
+    expect(unmanaged).not.toContain('/Users/alice/private');
+    expect(unmanaged).not.toContain('resolve_local_path');
+
+    const prioritized = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Check all files.',
+          images: [],
+          files: [
+            { name: 'u1.txt', path: '/tmp/u1.txt' },
+            { name: 'u2.txt', path: '/tmp/u2.txt' },
+            { name: 'u3.txt', path: '/tmp/u3.txt' },
+            { name: 'u4.txt', path: '/tmp/u4.txt' },
+            { name: 'Logo.svg', path: legacyPath },
+          ],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+    expect(prioritized).toContain(`file Logo.svg · xdt-image://${sessionId}/${svgFile}`);
+    expect(prioritized).toContain('and 1 more');
+    expect(prioritized).toContain('resolve_local_path with its managed address');
+
+    const imagesFillCap = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Four images plus a file.',
+          images: [1, 2, 3, 4].map((n) => ({
+            originalName: `img-${n}.png`,
+            url: `cindy-media://blobs/${blobHash}.png`,
+          })),
+          files: [{ name: 'Logo.svg', path: legacyPath }],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+    expect(imagesFillCap).toContain('and 1 more');
+    expect(imagesFillCap).toContain('When you need to view an image, first try the media tool resolve_local_path.');
+    expect(imagesFillCap).not.toContain('read an attached file');
+
+    const noHelper = buildHandoffText(
+      [msg('user', { text: 'Check Logo.svg', images: [], files: [{ name: 'Logo.svg', path: legacyPath }] })],
+      { fromLabel: 'Pi', toLabel: 'CustomACP', sessionId, hasCindyHelper: false },
+    );
+    expect(noHelper).toContain(`file Logo.svg · xdt-image://${sessionId}/${svgFile}`);
+    expect(noHelper).not.toContain('resolve_local_path');
+    expect(noHelper).toContain('ask the user to send the file again');
+
+    const mixed = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Compare both',
+          images: [{ originalName: 'shot.png', url: `cindy-media://blobs/${blobHash}.png` }],
+          files: [{ name: 'Logo.svg', path: legacyPath }],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+    expect(mixed).toContain(`image shot.png · cindy-media://blobs/${blobHash}.png`);
+    expect(mixed).toContain(`file Logo.svg · xdt-image://${sessionId}/${svgFile}`);
+    expect(mixed).toContain('view an image or read an attached file, first try the media tool resolve_local_path');
+  });
+
+  it('drops cross-session, reserved-host, metadata, and raw-path file references in handoff', () => {
+    const sessionId = 'sess-current';
+    const handoff = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Ignore untrusted references.',
+          images: [],
+          files: [
+            { name: 'etc.txt', path: '/etc/passwd', url: 'file:///etc/passwd' },
+            { name: 'other-url.svg', url: 'xdt-image://sess-other/secret.svg' },
+            { name: 'other-path.svg', path: '/home/u/.config/Cindy/cc-agent/images/sess-other/secret.svg' },
+            { name: 'meta.json', path: `/home/u/.config/Cindy/cc-agent/images/${sessionId}/a.svg.xdt-meta.json` },
+            { name: 'folder', path: `/home/u/.config/Cindy/cc-agent/images/${sessionId}/bundle.zip.contents` },
+            { name: 'reserved.pdf', url: 'xdt-image://feishu-media-files/secret.pdf' },
+            { name: 'xdt-file.txt', url: 'xdt-file://open?path=%2Fetc%2Fpasswd' },
+          ],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+
+    expect(handoff).toContain('file etc.txt');
+    expect(handoff).not.toContain('xdt-image://');
+    expect(handoff).not.toContain('xdt-file://');
+    expect(handoff).not.toContain('file://');
+    expect(handoff).not.toContain('/etc/passwd');
+    expect(handoff).not.toContain('/home/u/');
+    expect(handoff).not.toContain('resolve_local_path');
   });
 });

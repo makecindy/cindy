@@ -14,7 +14,7 @@ import path from 'node:path';
 import { createHostIpcDocumentPolicy, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { getHostDocumentLifetime, captureWritableGrant, capturePickedDirectory, createHostDocumentRegistry } from './document-lifetime.ts';
-import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
+import { CROSS_PROCESS_CLOCK_SKEW_MS, DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
 
 const writable = 'maker:set-writable-dirs';
 const lock = 'maker:input:set-edit-lock';
@@ -412,4 +412,378 @@ test('native document tickets, confirmations and queued writes stay on their ori
   lost = true;
   await assert.rejects(invoke('unknown'), /RESULT_UNKNOWN/);
   assert.equal(calls, before + 1);
+});
+
+test('unbound disconnected stream documents do not retain reopen records and reopenable stays bounded', () => {
+  let time = 1_700_000_000_000;
+  const registry = createHostDocumentRegistry(() => time);
+  const uuid7At = (ts, seq) => {
+    const hex = ts.toString(16).padStart(12, '0');
+    return `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-${String(seq).padStart(12, '0')}`;
+  };
+  const makeStream = (id, boundRole) => {
+    const abort = new AbortController();
+    const windowAbort = new AbortController();
+    return {
+      id,
+      signal: abort.signal,
+      windowSignal: AbortSignal.any([abort.signal, windowAbort.signal]),
+      isTransportDisconnectOnly: () => !windowAbort.signal.aborted,
+      takeWindowBinding: boundRole ? () => ({ windowRole: boundRole, connectionGeneration: 1 }) : undefined,
+      disconnect() { abort.abort(); },
+    };
+  };
+
+  const leakedCandidate = uuid7At(time, 1);
+  const unboundStream1 = makeStream('unbound-1');
+  const ticket1 = registry.control(
+    { instance: 'host', stream: unboundStream1, document: leakedCandidate, owner },
+    'open',
+    time,
+    undefined,
+    undefined,
+  );
+  assert.equal(typeof ticket1, 'string');
+  unboundStream1.disconnect();
+
+  time += 1000;
+  for (let i = 0; i < 4097; i += 1) {
+    time += 1;
+    const doc = uuid7At(time, i + 2);
+    const s = makeStream(`retire-${i}`);
+    const t = registry.control({ instance: 'host', stream: s, document: doc, owner }, 'open', time, undefined, undefined);
+    registry.control({ instance: 'host', stream: s, document: doc, owner }, 'retire', undefined, t, undefined);
+  }
+  time += 10;
+
+  const unboundStream2 = makeStream('unbound-2');
+  assert.throws(
+    () => registry.control({ instance: 'host', stream: unboundStream2, document: leakedCandidate, owner }, 'open', time, undefined, undefined),
+    /PERMISSION_DENIED/,
+  );
+
+  const freshUnbound = uuid7At(time, 9000);
+  const freshStream1 = makeStream('fresh-1');
+  registry.control({ instance: 'host', stream: freshStream1, document: freshUnbound, owner }, 'open', time, undefined, undefined);
+  freshStream1.disconnect();
+  const freshStream2 = makeStream('fresh-2');
+  const freshReopened = registry.control({ instance: 'host', stream: freshStream2, document: freshUnbound, owner }, 'open', time, undefined, undefined);
+  assert.equal(typeof freshReopened, 'string');
+  freshStream2.disconnect();
+
+  const boundDocs = [];
+  for (let i = 0; i < 4097; i += 1) {
+    time += 1;
+    const doc = uuid7At(time, 10_000 + i);
+    const s = makeStream(`bound-${i}`, 'main');
+    registry.control({ instance: 'host', stream: s, document: doc, owner }, 'open', time, undefined, undefined);
+    s.disconnect();
+    boundDocs.push(doc);
+  }
+  time += 10;
+  const checkStream = makeStream('bound-check', 'main');
+  assert.throws(
+    () => registry.control({ instance: 'host', stream: checkStream, document: boundDocs[0], owner }, 'open', time, undefined, undefined),
+    /PERMISSION_DENIED/,
+  );
+  const newestTicket = registry.control(
+    { instance: 'host', stream: checkStream, document: boundDocs.at(-1), owner },
+    'open',
+    time,
+    undefined,
+    undefined,
+  );
+  assert.equal(typeof newestTicket, 'string');
+});
+
+test('connected window lease recovers via reconnect after sleep clock jump or 403 renew while explicit retire stays blocked', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_700_000_000_000 });
+  const boundEntry = {
+    channel: 'maker:input:update-text',
+    contractVersion: 1,
+    access: 'write',
+    documentScope: 'connection',
+    nativeOnly: true,
+    audience: ['local'],
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: { type: 'boolean' },
+  };
+  const createHarness = () => {
+    const registry = createHostDocumentRegistry();
+    let streamSeq = 0;
+    let reconnects = 0;
+    let onReconnect;
+    let forceRenew403 = false;
+    let stream;
+    const connect = () => {
+      stream?.abort.abort();
+      const abort = new AbortController();
+      const windowAbort = new AbortController();
+      const generation = ++streamSeq;
+      stream = {
+        id: `stream-${generation}`,
+        instance: 'host',
+        owner: { ...owner },
+        abort,
+        signal: abort.signal,
+        windowSignal: AbortSignal.any([abort.signal, windowAbort.signal]),
+        isTransportDisconnectOnly: () => !windowAbort.signal.aborted,
+        takeWindowBinding: () => ({ windowRole: 'main', connectionGeneration: generation }),
+      };
+    };
+    connect();
+    const proxy = createHostIpcProxy({
+      instanceId: 'host',
+      token: 'fixture',
+      baseUrl: 'http://127.0.0.1',
+      modelConnection: () => stream,
+      reconnectModelStream: () => {
+        reconnects += 1;
+        connect();
+        onReconnect?.();
+      },
+      documentPolicy: createHostIpcDocumentPolicy([boundEntry]),
+      readOwner: () => ({ ...owner, canEnterApp: true }),
+      applyAuthState() {},
+      async fetch(url, init) {
+        const pathname = decodeURIComponent(new URL(String(url)).pathname);
+        if (pathname.endsWith('ipc-manifest')) {
+          return Response.json({
+            protocol: 1,
+            instanceId: 'host',
+            entries: [{ channel: boundEntry.channel, fingerprint: hostIpcFingerprint(boundEntry) }],
+          });
+        }
+        const body = JSON.parse(String(init?.body));
+        const documentId = new Headers(init?.headers).get('x-cindy-ipc-document');
+        if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL) && body.operation === 'renew' && forceRenew403) {
+          return Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'Expired' } }, { status: 403 });
+        }
+        const scope = { instance: 'host', stream, document: documentId, owner: body.owner };
+        try {
+          const result = pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)
+            ? registry.control(scope, body.operation, body.born, body.ticket, body.sent)
+            : (registry.bind({}, scope, body.documentTicket, () => true, false, []), true);
+          return Response.json({ ok: true, result });
+        } catch (error) {
+          return Response.json({ ok: false, error: { code: error?.code ?? 'PERMISSION_DENIED', message: error?.message ?? 'Denied' } }, { status: 403 });
+        }
+      },
+    });
+    const newUuid7 = () => {
+      const hex = Date.now().toString(16).padStart(12, '0');
+      return `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-${String(streamSeq).padStart(12, '0')}`;
+    };
+    return {
+      proxy,
+      connect,
+      newUuid7,
+      reconnectCount: () => reconnects,
+      streamId: () => stream.id,
+      waitReconnect: () => new Promise(resolve => { onReconnect = resolve; }),
+      setForceRenew403: next => { forceRenew403 = next; },
+    };
+  };
+
+  const h = createHarness();
+  const doc = { id: h.newUuid7(), signal: new AbortController().signal };
+  assert.equal(await h.proxy.invoke(boundEntry, [], doc), true);
+  const firstStream = h.streamId();
+  t.mock.timers.setTime(Date.now() + 10 * 60_000);
+  await assert.rejects(h.proxy.invoke(boundEntry, [], doc), err => err?.code === 'CONNECTION_CANCELLED');
+  assert.equal(h.reconnectCount(), 1);
+  assert.notEqual(h.streamId(), firstStream);
+  assert.equal(await h.proxy.invoke(boundEntry, [], doc), true);
+
+  h.proxy.retireDocument(doc.id);
+  await new Promise(resolve => queueMicrotask(resolve));
+  h.connect();
+  await assert.rejects(h.proxy.invoke(boundEntry, [], doc), err => err?.code === 'PERMISSION_DENIED');
+
+  const h2 = createHarness();
+  const doc2 = { id: h2.newUuid7(), signal: new AbortController().signal };
+  assert.equal(await h2.proxy.invoke(boundEntry, [], doc2), true);
+  const stream2 = h2.streamId();
+  h2.setForceRenew403(true);
+  const reconnected = h2.waitReconnect();
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS / 3);
+  await reconnected;
+  assert.equal(h2.reconnectCount(), 1);
+  assert.notEqual(h2.streamId(), stream2);
+  h2.setForceRenew403(false);
+  assert.equal(await h2.proxy.invoke(boundEntry, [], doc2), true);
+});
+
+test('consumed picker grants stay rejected across document disconnect, multi-reconnect and expiry reopen', async t => {
+  let time = Date.now();
+  const registry = createHostDocumentRegistry(() => time);
+  const uuid7At = (ts, seq) => {
+    const hex = ts.toString(16).padStart(12, '0');
+    return `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-${String(seq).padStart(12, '0')}`;
+  };
+  const makeStream = (id, boundRole) => {
+    const abort = new AbortController();
+    const windowAbort = new AbortController();
+    return {
+      id,
+      signal: abort.signal,
+      windowSignal: AbortSignal.any([abort.signal, windowAbort.signal]),
+      isTransportDisconnectOnly: () => !windowAbort.signal.aborted,
+      takeWindowBinding: boundRole ? () => ({ windowRole: boundRole, connectionGeneration: 1 }) : undefined,
+      disconnect() { abort.abort(); },
+    };
+  };
+
+  const doc = uuid7At(time, 1);
+  const { directory, selection: baseSelection } = await picked(t, doc);
+  const makeSelection = (documentId, expiresAt) => ({
+    ...baseSelection,
+    document: documentId,
+    id: randomUUID(),
+    expiresAt,
+  });
+  const bindGrant = (stream, documentId, ticket, args, packet, writableFlag, relocateFlag) => {
+    const ctx = { caller: 'local', callerDocument: documentId, signal: new AbortController().signal, owner };
+    registry.bind(ctx, { instance: 'host', stream, document: documentId, owner }, ticket, () => true, writableFlag, args, packet, undefined, relocateFlag);
+    return ctx;
+  };
+
+  const s1 = makeStream('s1', 'main');
+  const t1 = registry.control({ instance: 'host', stream: s1, document: doc, owner }, 'open', time, undefined, undefined);
+  const writeSelection1 = makeSelection(doc, time + PICKER_GRANT_TTL_MS);
+  const relocateSelection1 = makeSelection(doc, time + PICKER_GRANT_TTL_MS);
+  captureWritableGrant(
+    bindGrant(s1, doc, t1, ['task', [directory]], [writeSelection1], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ).assertCurrent();
+  capturePickedDirectory(
+    bindGrant(s1, doc, t1, [{ sessionId: 'task', workingDir: directory }], [relocateSelection1], false, true),
+    'task',
+    directory,
+  ).assertCurrent();
+
+  s1.disconnect();
+  time += 1000;
+  const s2 = makeStream('s2', 'main');
+  const t2 = registry.control({ instance: 'host', stream: s2, document: doc, owner }, 'open', time, undefined, undefined);
+  assert.notEqual(t2, t1);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(s2, doc, t2, ['task', [directory]], [writeSelection1], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+  assert.throws(() => capturePickedDirectory(
+    bindGrant(s2, doc, t2, [{ sessionId: 'task', workingDir: directory }], [relocateSelection1], false, true),
+    'task',
+    directory,
+  ), /PERMISSION_DENIED/);
+
+  const writeSelection2 = makeSelection(doc, time + PICKER_GRANT_TTL_MS);
+  captureWritableGrant(
+    bindGrant(s2, doc, t2, ['task', [directory]], [writeSelection2], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ).assertCurrent();
+
+  s2.disconnect();
+  time += 1000;
+  const s3 = makeStream('s3', 'main');
+  const t3 = registry.control({ instance: 'host', stream: s3, document: doc, owner }, 'open', time, undefined, undefined);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(s3, doc, t3, ['task', [directory]], [writeSelection1], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(s3, doc, t3, ['task', [directory]], [writeSelection2], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+
+  time += DOCUMENT_LIFETIME_MS + 1;
+  const s4 = makeStream('s4', 'main');
+  const t4 = registry.control({ instance: 'host', stream: s4, document: doc, owner }, 'open', time, undefined, undefined);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(s4, doc, t4, ['task', [directory]], [writeSelection2], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+  s4.disconnect();
+
+  const unboundDoc = uuid7At(time, 2);
+  const u1 = makeStream('u1');
+  const ut1 = registry.control({ instance: 'host', stream: u1, document: unboundDoc, owner }, 'open', time, undefined, undefined);
+  const unboundSelection = makeSelection(unboundDoc, time + PICKER_GRANT_TTL_MS);
+  captureWritableGrant(
+    bindGrant(u1, unboundDoc, ut1, ['task', [directory]], [unboundSelection], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ).assertCurrent();
+  u1.disconnect();
+  const u2 = makeStream('u2');
+  const ut2 = registry.control({ instance: 'host', stream: u2, document: unboundDoc, owner }, 'open', time, undefined, undefined);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(u2, unboundDoc, ut2, ['task', [directory]], [unboundSelection], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+  u2.disconnect();
+});
+
+test('document open, renew and directory picker grants tolerate 15ms forward clock skew without extending expiry, reject skew beyond 2s, and block replay across the skewed window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { directory, selection } = await picked(t);
+  const f = fixture(t);
+
+  assert.equal((await f.control('too-far', 'open', { born: f.now() + CROSS_PROCESS_CLOCK_SKEW_MS + 1 })).status, 403);
+  assert.equal((await f.control('expired', 'open', { born: f.now() - DOCUMENT_LIFETIME_MS })).status, 403);
+
+  const openSkewed = await f.control('skew-open', 'open', { born: f.now() + 15 });
+  assert.equal(openSkewed.status, 200);
+  await f.call('skew-open', lock, { args: ['open-lock', true], documentTicket: openSkewed.body.result });
+  assert.deepEqual([...f.held], ['open-lock']);
+  f.advance(DOCUMENT_LIFETIME_MS);
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS);
+  assert.equal(f.held.size, 0);
+
+  const renewDoc = await f.open('skew-renew');
+  await f.call('skew-renew', lock, { args: ['renew-lock', true], documentTicket: renewDoc });
+  assert.equal((await f.control('skew-renew', 'renew', { ticket: renewDoc, sent: f.now() + CROSS_PROCESS_CLOCK_SKEW_MS + 1 })).status, 403);
+  assert.equal((await f.control('skew-renew', 'renew', { ticket: renewDoc, sent: f.now() - DOCUMENT_LIFETIME_MS })).status, 403);
+  f.advance(DOCUMENT_LIFETIME_MS / 2);
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS / 2);
+  assert.equal((await f.control('skew-renew', 'renew', { ticket: renewDoc, sent: f.now() + 15 })).status, 200);
+  f.advance(DOCUMENT_LIFETIME_MS);
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS);
+  assert.equal(f.held.size, 0);
+
+  const pickDoc = await f.open('page');
+  const makePick = (expiresAt, id = randomUUID(), doc = 'page') => ({ ...selection, id, document: doc, expiresAt });
+  assert.equal((await f.use('page', pickDoc, makePick(f.now() + PICKER_GRANT_TTL_MS + CROSS_PROCESS_CLOCK_SKEW_MS + 1))).status, 403);
+  assert.equal((await f.use('page', pickDoc, makePick(f.now()))).status, 403);
+
+  const acceptedPick = makePick(f.now() + PICKER_GRANT_TTL_MS + 15);
+  assert.equal((await f.use('page', pickDoc, acceptedPick)).status, 200);
+  assert.deepEqual(f.effects, [[directory]]);
+
+  const renewAcrossPickerTtl = async (doc, ticket) => {
+    for (let step = 0; step < 5; step++) {
+      f.advance(DOCUMENT_LIFETIME_MS / 2);
+      t.mock.timers.tick(DOCUMENT_LIFETIME_MS / 2);
+      assert.equal((await f.control(doc, 'renew', { ticket, sent: f.now() })).status, 200);
+    }
+  };
+  f.beforeApply(() => renewAcrossPickerTtl('page', pickDoc));
+  const clampedPick = makePick(f.now() + PICKER_GRANT_TTL_MS + 15);
+  assert.equal((await f.use('page', pickDoc, clampedPick)).status, 403);
+  f.beforeApply(() => {});
+
+  const replayDoc = await f.open('replay-page');
+  const replayPick = makePick(f.now() + PICKER_GRANT_TTL_MS + 1_500, randomUUID(), 'replay-page');
+  assert.equal((await f.use('replay-page', replayDoc, replayPick)).status, 200);
+  await renewAcrossPickerTtl('replay-page', replayDoc);
+  f.advance(500);
+  assert.equal((await f.use('replay-page', replayDoc, replayPick)).status, 403);
 });

@@ -23,6 +23,7 @@ export default {
     default: { about: 'List the topics kept on the other computer, open one, return, and list them again after a disconnect' },
     narrow: { about: 'Narrow window keeps the chat and the list usable', viewport: { width: 680, height: 680 } },
     empty: { about: 'A companion without topics says so and shows the first one as soon as it is started on the other computer', data: { empty: true } },
+    unread: { about: 'Unread topics come first, follow the other computer and never move the rows being read', data: { unread: true } },
     'empty-narrow': { about: 'The empty list in a narrow window', viewport: { width: 680, height: 680 }, data: { empty: true } },
   },
   async ready(page) {
@@ -42,10 +43,32 @@ export default {
       await ui.capture('first-topic');
       return;
     }
+    if (ui.case === 'unread') {
+      const topics = page.getByRole('button', { name: new RegExp(`^${await ui.t('bots.groupChat.server.thread.openIndex')}`) });
+      assert.equal((await topics.innerText()).trim(), '2');
+      await topics.click();
+      const row = id => panel.locator(`[data-topic-session="${id}"]`);
+      await row('topic-2').locator('[data-topic-unread]').waitFor();
+      assert.equal(await panel.locator('[data-topic-session]').first().getAttribute('data-topic-session'), 'topic-2', 'an unread topic comes first');
+      assert.equal((await row('topic-2').locator('[data-topic-unread]').innerText()).trim(), '2');
+      await ui.capture('unread');
+      await row('topic-20').evaluate(element => { element.closest('.overflow-y-auto').scrollTop = element.offsetTop - 200; });
+      const place = async () => Math.round((await row('topic-20').boundingBox()).y);
+      const before = await place();
+      await page.evaluate(() => window.__setTopicUnread('topic-2', 0));
+      await row('topic-2').locator('[data-topic-unread]').waitFor({ state: 'detached' });
+      assert.ok(Math.abs(await place() - before) <= 1, 'reading a topic elsewhere leaves the visible rows in place');
+      await page.evaluate(() => window.__setTopicUnread('topic-40', 1));
+      await row('topic-40').locator('[data-topic-unread]').waitFor({ state: 'attached' });
+      assert.ok(Math.abs(await place() - before) <= 1, 'a new reply above leaves the visible rows in place');
+      assert.equal((await topics.innerText()).trim(), '1');
+      await ui.capture('steady');
+      return;
+    }
     await list.click();
     await panel.getByRole('button', { name: /更新说明的初稿/ }).waitFor();
     assert.equal(await panel.getByRole('button', { name: /周会/ }).count(), 59);
-    assert.equal(await panel.locator('[data-topic-unread]').count(), 0, 'unread counts of the other computer are not shown');
+    assert.equal(await panel.locator('[data-topic-unread]').count(), 0, 'a computer that gives no topic counts shows none');
     assert.match(await panel.locator('[data-topic-session]').first().innerText(), /更新说明的初稿/, 'an unread topic does not move ahead of newer ones');
     const namedPanel = page.getByRole('complementary', { name: await ui.t('bots.groupChat.server.thread.indexTitle'), exact: true });
     assert.equal(await panel.and(namedPanel).count(), 1, 'the list panel is announced by its title');
@@ -55,6 +78,19 @@ export default {
     assert.ok(panelBox.y + panelBox.height <= await page.evaluate(() => innerHeight) + 1, 'a long list stays inside the window');
     assert.ok(chatBox.width >= 240 && panelBox.width >= 280 && panelBox.x + panelBox.width <= await page.evaluate(() => innerWidth) + 1);
     await ui.capture('list');
+    const third = panel.locator('[data-topic-session]').nth(2);
+    const renamedId = await third.getAttribute('data-topic-session');
+    await third.click({ button: 'right' });
+    const rename = await ui.t('ccAgent.sidebar.sessionMenu.rename');
+    await page.getByRole('menuitem', { name: rename, exact: true }).click();
+    const editor = page.getByRole('dialog', { name: rename, exact: true });
+    await editor.getByRole('textbox').fill('周会纪要');
+    await ui.capture('rename');
+    await editor.getByRole('button', { name: await ui.t('bots.save'), exact: true }).click();
+    await editor.waitFor({ state: 'detached' });
+    await panel.getByRole('button', { name: /周会纪要/ }).waitFor();
+    assert.equal(await panel.locator('[data-topic-session]').nth(2).getAttribute('data-topic-session'), renamedId, 'a renamed topic keeps its place');
+    await ui.capture('renamed');
     await panel.getByRole('button', { name: /更新说明的初稿/ }).click();
     const topic = page.locator('aside[data-dm-thread-panel="notes"]');
     await topic.getByText('已改短，只保留改了什么和怎么升级。').waitFor();

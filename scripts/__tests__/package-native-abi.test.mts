@@ -535,15 +535,6 @@ test('ordinary Desktop startup stays on its original path without both packaged 
   const calls: string[] = [];
   const gpuExpressions: string[] = [];
   function visit(node: ts.Node) {
-    if (ts.isIfStatement(node) && node.expression.getText(entry) ===
-      'attachedClientData && readPersistedGpuRenderingPolicy(attachedClientData.root, false)') {
-      assert.ok(ts.isBlock(node.thenStatement) && !node.elseStatement);
-      assert.deepEqual(node.thenStatement.statements.map(statement => statement.getText(entry)), [
-        'earlyGpuPolicy = configureGpu(false, attachedClientData.root);',
-      ]);
-      calls.push('attachedGpu');
-      return;
-    }
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (ts.isIdentifier(callee)) calls.push(callee.text);
@@ -557,12 +548,13 @@ test('ordinary Desktop startup stays on its original path without both packaged 
   visit(startDesktop.body);
   assert.deepEqual(calls.filter(call => ordinaryStages.includes(call)), ordinaryStages);
   assert.deepEqual(gpuExpressions, [
-    'earlyGpuPolicy = configureGpu(false, businessProfile)',
+    'earlyGpuPolicy = configureGpu(false, dirs)',
     'earlyGpuPolicy ?? configureGpu(true)',
   ]);
   const attachedStages = [
-    'initializeInstanceConfig', 'configureGpu', 'attachAdoptedDesktop', 'prepareAttachedClientDataDir',
-    'attachedGpu', 'prepareCindyVersionStartup', 'configureUserDataDir', 'configureGpu',
+    'initializeInstanceConfig', 'configureGpu', 'prepareAttachedClientDataDir', 'configureEarlyGpu',
+    'enterManagedDesktop', 'configureEarlyGpu', 'attachAdoptedDesktop', 'prepareAttachedClientDataDir',
+    'prepareCindyVersionStartup', 'configureUserDataDir', 'configureGpu',
   ];
   assert.deepEqual(calls.filter(call => attachedStages.includes(call)), attachedStages);
 });

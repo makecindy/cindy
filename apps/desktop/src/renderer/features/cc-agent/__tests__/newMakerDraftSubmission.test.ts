@@ -815,6 +815,7 @@ async function submit(options: {
     collabPolicy: options.collabPolicy ?? { enabled: true }, collabPolicyEligible: true,
     usesDeviceCatalog: !!options.agentDeviceId || !!options.deviceId, deviceLinkInitial: null,
     explicitDraftProviderId: null,
+    sharedDraft: null, sharedDevice: undefined,
     isDeviceLinkDraft: !!options.deviceId, isRemoteProjectDraft: !!options.remoteHostId,
     isAgentDeviceDraft: !!options.agentDeviceId, remoteModelListStatus: options.remoteModelListStatus ?? 'ready',
     remoteDraftState: {
@@ -5415,6 +5416,8 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
             forgetRemoteAlternateDraftModel: vi.fn(),
             forgetRemoteDraftDefaults: vi.fn(),
             sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+            sanitizeLocalDraftModelGroupSelection: (raw: unknown) => raw,
+            isSharedTaskPeer: () => false,
             window: { electronAPI: { deviceLink: { invoke: remoteInvoke } } },
             dlRuntimeTouchedRef: { current: false },
             setRemoteDraftPluginEngine: vi.fn(),
@@ -5480,6 +5483,8 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
             forgetRemoteAlternateDraftModel: vi.fn(),
             forgetRemoteDraftDefaults: vi.fn(),
             sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+            sanitizeLocalDraftModelGroupSelection: (raw: unknown) => raw,
+            isSharedTaskPeer: () => false,
             window: { electronAPI: { deviceLink: { invoke: vi.fn(async () => ({})) } } },
             dlRuntimeTouchedRef: { current: false },
             setRemoteDraftPluginEngine: vi.fn(),
@@ -6779,6 +6784,8 @@ describe('controlled-computer plugin engine submission', () => {
         forgetRemoteAlternateDraftModel: vi.fn(),
         forgetRemoteDraftDefaults,
         sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+        sanitizeLocalDraftModelGroupSelection: (raw: unknown) => raw,
+        isSharedTaskPeer: () => false,
         window: { electronAPI: { deviceLink: { invoke: remoteInvoke } } },
         dlRuntimeTouchedRef,
         setRemoteDraftPluginEngine,
@@ -7810,6 +7817,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       const setRestoredWorkdirModel = vi.fn(workdirModelMemory.setRestoredWorkdirDraftState);
       const dataOwnerGeneration = ownerStamp.ownerGeneration;
       const render = (loaded = true, activePluginEngine: ActivePluginEngine | null = null) => runInNewContext(workdirCode, {
+        sharedDraft: null,
         ...workdirModelMemory, dataOwnerGeneration, savedDraft: draftStore.getDraft(), localAlternate: null,
         restoredWorkdirModel: workdirModelMemory.getRestoredWorkdirDraftState(dataOwnerGeneration, workingDir),
         applyAlternateDraftModel, newTaskTargetWorkingDir, isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,

@@ -1,5 +1,5 @@
 import { constants, type BigIntStats } from 'node:fs';
-import { copyFile, link, lstat, mkdir, mkdtemp, open, opendir, realpath, rename, rmdir, statfs, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, open, opendir, realpath, rename, rmdir, statfs, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -161,6 +161,101 @@ export class DesktopFileSource {
   }
 }
 
+const HARD_LINK_FALLBACK_CODES = new Set([
+  'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EXDEV', 'EMLINK',
+]);
+
+const COPY_BUFFER_BYTES = 256 * 1024;
+
+async function copyFileExclOwned(
+  source: string,
+  out: string,
+  expectedSource: BigIntStats,
+  check: CheckTransfer,
+  onActivity?: TransferActivity,
+): Promise<BigIntStats> {
+  const destFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  let destHandle: Awaited<ReturnType<typeof open>> | undefined = await open(out, destFlags, 0o600);
+  let destStat: BigIntStats | undefined;
+  let srcHandle: Awaited<ReturnType<typeof open>> | undefined;
+  let copied = false;
+  try {
+    destStat = await destHandle.stat({ bigint: true });
+    check();
+    srcHandle = await open(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    if (!sameFile(expectedSource, await srcHandle.stat({ bigint: true }))) {
+      throw new Error('DESKTOP_FILE_CHANGED');
+    }
+    const buffer = Buffer.allocUnsafe(COPY_BUFFER_BYTES);
+    let position = 0;
+    while (true) {
+      check();
+      const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, position);
+      if (bytesRead === 0) break;
+      let offset = 0;
+      while (offset < bytesRead) {
+        check();
+        const { bytesWritten } = await destHandle.write(buffer, offset, bytesRead - offset, position + offset);
+        if (bytesWritten <= 0) throw new Error('DESKTOP_FILE_TRANSFER_FAILED');
+        offset += bytesWritten;
+      }
+      position += bytesRead;
+      onActivity?.('pending');
+    }
+    const closingSrc = srcHandle;
+    srcHandle = undefined;
+    await closingSrc.close();
+    const closingDest = destHandle;
+    destHandle = undefined;
+    await closingDest.close();
+    copied = true;
+  } finally {
+    await srcHandle?.close().catch(() => {});
+    await destHandle?.close().catch(() => {});
+    if (!copied && destStat) {
+      const now = await lstat(out, { bigint: true }).catch(() => null);
+      if (now && !now.isDirectory() && now.dev === destStat.dev && now.ino === destStat.ino) {
+        await unlink(out).catch(() => {});
+      }
+    }
+  }
+  const staged = await lstat(source, { bigint: true }).catch(() => null);
+  if (staged && staged.dev === expectedSource.dev && staged.ino === expectedSource.ino) {
+    await unlink(source).catch(() => {});
+  }
+  return destStat!;
+}
+
+async function rollbackPublishedDrop(
+  target: string,
+  expectedParent: BigIntStats,
+  createdDirs: Array<{ path: string; stat: BigIntStats }>,
+  createdFiles: Array<{ path: string; stat: BigIntStats }>,
+): Promise<void> {
+  const parent = await lstat(target, { bigint: true }).catch(() => null);
+  if (parent?.dev !== expectedParent.dev || parent.ino !== expectedParent.ino) return;
+  const ownedDirs = new Set<string>([target]);
+  const dirsToRemove: string[] = [];
+  for (const { path: dirPath, stat } of createdDirs) {
+    if (!ownedDirs.has(path.dirname(dirPath))) continue;
+    const now = await lstat(dirPath, { bigint: true }).catch(() => null);
+    if (now?.isDirectory() && now.dev === stat.dev && now.ino === stat.ino) {
+      ownedDirs.add(dirPath);
+      dirsToRemove.push(dirPath);
+    }
+  }
+  for (const { path: filePath, stat } of createdFiles) {
+    if (!ownedDirs.has(path.dirname(filePath))) continue;
+    const now = await lstat(filePath, { bigint: true }).catch(() => null);
+    if (now && !now.isDirectory() && now.dev === stat.dev && now.ino === stat.ino) {
+      await unlink(filePath).catch(() => {});
+    }
+  }
+  for (const dirPath of dirsToRemove.reverse()) {
+    await rmdir(dirPath).catch(() => {});
+  }
+}
+
 function numberedDropName(name: string, ext: string, n: number): string {
   const suffix = ` (${n})`;
   const budget = 255 - suffix.length;
@@ -292,33 +387,48 @@ export class DesktopFileSink {
     await this.verify(check, onActivity);
     const target = path.dirname(this.dir);
     const published = new Map<string, string>();
-    for (const entry of this.entries) {
-      const source = path.join(this.dir, entry.path);
-      const parent = path.dirname(entry.path);
-      const dest = parent === '.' ? target : published.get(parent);
-      if (!dest || await realpath(dest) !== dest) throw new Error('DESKTOP_DROP_TARGET');
-      const name = path.basename(entry.path);
-      const ext = entry.size === null ? '' : path.extname(name);
-      for (let n = 1; ; n++) {
-        check();
-        const out = path.join(dest, n === 1 ? name : numberedDropName(name, ext, n));
-        try {
-          if (entry.size === null) {
-            await mkdir(out, { mode: 0o700 });
-            published.set(entry.path, out);
-          } else {
-            try { await link(source, out); }
-            catch (error) {
-              if (!['EPERM', 'ENOTSUP', 'EXDEV', 'EMLINK'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-              await copyFile(source, out, constants.COPYFILE_EXCL);
+    const createdDirs: Array<{ path: string; stat: BigIntStats }> = [];
+    const createdFiles: Array<{ path: string; stat: BigIntStats }> = [];
+    try {
+      for (const entry of this.entries) {
+        const source = path.join(this.dir, entry.path);
+        const parent = path.dirname(entry.path);
+        const dest = parent === '.' ? target : published.get(parent);
+        if (!dest || await realpath(dest) !== dest) throw new Error('DESKTOP_DROP_TARGET');
+        const name = path.basename(entry.path);
+        const ext = entry.size === null ? '' : path.extname(name);
+        for (let n = 1; ; n++) {
+          check();
+          const out = path.join(dest, n === 1 ? name : numberedDropName(name, ext, n));
+          try {
+            if (entry.size === null) {
+              await mkdir(out, { mode: 0o700 });
+              published.set(entry.path, out);
+              createdDirs.push({ path: out, stat: await lstat(out, { bigint: true }) });
+            } else {
+              const expectedSource = this.snapshots.get(entry.path)!;
+              let publishedStat = expectedSource;
+              try { await link(source, out); }
+              catch (error) {
+                const code = (error as NodeJS.ErrnoException).code ?? '';
+                if (!HARD_LINK_FALLBACK_CODES.has(code)) throw error;
+                publishedStat = await copyFileExclOwned(
+                  source, out, expectedSource, check, onActivity,
+                );
+              }
+              createdFiles.push({ path: out, stat: publishedStat });
             }
+            onActivity?.('pending');
+            break;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || n >= 10000) throw error;
           }
-          onActivity?.('pending');
-          break;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || n >= 10000) throw error;
         }
       }
+    } catch (error) {
+      await rollbackPublishedDrop(target, this.parent, createdDirs, createdFiles);
+      await this.discard();
+      throw error;
     }
     await this.discard(onActivity);
   }

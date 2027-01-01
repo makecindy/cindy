@@ -8,10 +8,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   binary: '/fixture/codex' as string | null,
   spawn: vi.fn(),
+  bridge: vi.fn<(resolve: unknown) => Promise<string>>(),
+  resolveProxy: vi.fn(),
+  proxyKeys: ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'],
   execFile: vi.fn(),
   catalog: vi.fn<() => Promise<string[]>>(),
   error: false,
   errorMessage: 'fixture-secret-must-not-leak',
+  usageReply: undefined as 'close' | { error?: { message: string }; result?: object } | undefined,
   hold: false,
   accountResult: undefined as unknown,
   oldAuthenticated: false,
@@ -26,9 +30,12 @@ vi.mock('node:fs/promises', async importOriginal => {
     ? Promise.reject(Object.assign(new Error('fixture-secret-must-not-leak'), { code: 'EACCES' })) : actual.readFile(...args) };
 });
 vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({ prepareCodexAccountReadCatalog: h.catalog }));
+vi.mock('../../maker-host/cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: h.bridge }));
+vi.mock('../../maker-host/outbound-proxy-resolver.js', () => ({ resolveDesktopOutboundProxy: h.resolveProxy }));
 vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: h.execFile }));
 vi.mock('@cindy/maker-core', () => ({
   cleanProcessEnv: () => ({
+    ...Object.fromEntries(Object.entries(process.env).filter(([key, value]) => h.proxyKeys.includes(key) && value)),
     PATH: '/fixture/bin',
     OPENAI_API_KEY: 'fixture-key',
     CODEX_API_KEY: 'fixture-key',
@@ -57,7 +64,7 @@ import {
   readLegacyCodexProviderAccount,
   loginLegacyCodexProviderAccount,
 } from '../nativeCli.js';
-import { CodexAccountReadClosedError, isAccountServiceUnreachable } from '../accountServiceError.js';
+import { CodexAccountReadClosedError, CodexAccountReadRefusedError, isAccountServiceUnreachable } from '../accountServiceError.js';
 import { readClaudeCliPlanUsage, refreshClaudeCliLoginStatus, runClaudeCliLogin } from '../../maker-host/claude-native-cli.desktop.js';
 import { desktopMakerLogger } from '../../maker-host/logger-adapter.js';
 import { getUserDataDir } from '../../userDataPath.js';
@@ -197,12 +204,26 @@ it('rejects a failed asynchronous proof without sending or exposing its error de
 
 const accountArgs = ['app-server', '--disable', 'plugins', '--disable', 'remote_plugin'];
 const localCatalogArgs = ['-c', 'model_catalog_json="/fixture/shared catalog.json"'];
+const bridgeUrl = 'http://127.0.0.1:5555';
+const bridgeEnv = {
+  HTTPS_PROXY: bridgeUrl, https_proxy: bridgeUrl, CINDY_CLI_PROXY_BRIDGE_URL: bridgeUrl,
+  NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'localhost,127.0.0.1,::1',
+};
+
+const usageNotSent = 'failed to fetch codex rate limits: error sending request for url (https://chatgpt.com/backend-api/wham/usage)';
+const usageRefused = (status: string) =>
+  `failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: ${status}; content-type=text/html; body=network connect timeout error sending request`;
 
 beforeEach(() => {
+  for (const key of h.proxyKeys) vi.stubEnv(key, undefined);
+  vi.stubEnv('BROWSER', undefined);
+  h.bridge.mockReset().mockResolvedValue(bridgeUrl);
+  h.resolveProxy.mockReset().mockResolvedValue('http://system-proxy.test:8080');
   h.catalog.mockReset().mockResolvedValue(localCatalogArgs);
   h.binary = '/fixture/codex';
   h.error = false;
   h.errorMessage = 'fixture-secret-must-not-leak';
+  h.usageReply = undefined;
   h.hold = false;
   h.accountResult = undefined;
   h.oldAuthenticated = false;
@@ -237,6 +258,11 @@ beforeEach(() => {
     child.stdin.write.mockImplementation((line: string) => {
       const request = JSON.parse(line);
       if (!request.id || h.hold) return;
+      if (request.method === 'account/rateLimits/read' && h.usageReply) {
+        if (h.usageReply === 'close') queueMicrotask(() => child.emit('close', 1, null));
+        else child.stdout.emit('data', Buffer.from(JSON.stringify({ id: request.id, ...h.usageReply }) + '\n'));
+        return;
+      }
       queueMicrotask(() =>
         child.stdout.emit(
           'data',
@@ -266,7 +292,10 @@ beforeEach(() => {
     return child;
   });
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
 
 describe('Windows Codex account probe cleanup', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -446,6 +475,131 @@ describe('Claude profile renewal', () => {
   });
 });
 describe('official Codex profiles', () => {
+  it('routes identity, quota and model reads through the desktop per-target bridge only in the child', async () => {
+    vi.stubEnv('no_proxy', 'internal.test,localhost');
+    await readNativeAccount('openai', '/fixture/second');
+    await readNativeAccountUsage('openai', '/fixture/second');
+    await codexAccountRpc('/fixture/second', 'model/list', {});
+    expect(h.bridge).toHaveBeenCalledWith(h.resolveProxy);
+    const exclusions = 'internal.test,localhost,127.0.0.1,::1';
+    expect(h.spawn.mock.calls.map(([, , options]) => options.env)).toEqual(Array(3).fill({
+      PATH: '/fixture/bin', CODEX_HOME: '/fixture/second', ...bridgeEnv,
+      NO_PROXY: exclusions, no_proxy: exclusions,
+    }));
+    expect(process.env.HTTPS_PROXY).toBeUndefined();
+    expect(process.env.no_proxy).toBe('internal.test,localhost');
+  });
+
+  it.each(['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'http_proxy'])('keeps explicit %s and its bypass list', async key => {
+    vi.stubEnv(key, 'http://127.0.0.1:8080');
+    vi.stubEnv('NO_PROXY', 'chatgpt.com');
+    await readNativeAccount('openai', '/fixture/second');
+    expect(h.bridge).not.toHaveBeenCalled();
+    expect(h.spawn.mock.calls[0][2].env).toMatchObject({ [key]: 'http://127.0.0.1:8080', NO_PROXY: 'chatgpt.com' });
+    expect(h.spawn.mock.calls[0][2].env.CINDY_CLI_PROXY_BRIDGE_URL).toBeUndefined();
+  });
+
+  it('routes browser login through the bridge but keeps token refresh and credit consumption outside it', async () => {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    await loginNativeAccount('openai', '/fixture/second', new AbortController().signal).finally(() => platform.mockRestore());
+    await codexAccountRpc('/fixture/second', 'account/read', { refreshToken: true });
+    await codexAccountRpc('/fixture/second', 'account/rateLimitResetCredit/consume', {});
+    const profile = { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' };
+    expect(h.spawn.mock.calls.map(([, , options]) => options.env)).toEqual([
+      { ...profile, ...bridgeEnv }, { ...profile, ...bridgeEnv }, profile, profile,
+    ]);
+    expect(h.bridge).toHaveBeenCalledTimes(2);
+  });
+
+  describe('browser login proxy', () => {
+    let platform: { mockReturnValue(value: NodeJS.Platform): unknown; mockRestore(): void };
+    beforeEach(() => { platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin'); });
+    afterEach(() => { platform.mockRestore(); });
+    const profile = { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' };
+    const signIn = (directory = '/fixture/second', signal = new AbortController().signal) =>
+      loginNativeAccount('openai', directory, signal);
+    const loginEnvs = () => h.spawn.mock.calls.filter(([, args]) => args[0] === 'login').map(([, , options]) => options.env);
+
+    it.each(['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'http_proxy'])('keeps explicit %s', async key => {
+      vi.stubEnv(key, 'http://127.0.0.1:8080');
+      await signIn();
+      expect(h.bridge).not.toHaveBeenCalled();
+      expect(loginEnvs()).toEqual([{ ...profile, [key]: 'http://127.0.0.1:8080' }]);
+    });
+
+    it.each(['ALL_PROXY=socks5://127.0.0.1:1080', 'export https_proxy = http://127.0.0.1:8080', 'BROWSER=/fixture/browser', '# HTTPS_PROXY=http://127.0.0.1:8080'])(
+      'respects the account folder .env: %s', async line => {
+        const directory = await mkdtemp(path.join(tmpdir(), 'cindy-codex-login-proxy-'));
+        try {
+          await writeFile(path.join(directory, '.env'), `SSL_CERT_FILE=/fixture/ca.pem\n${line}\n`);
+          await signIn(directory);
+          expect(loginEnvs()).toEqual([{ ...profile, CODEX_HOME: directory, ...(line.startsWith('#') ? bridgeEnv : {}) }]);
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      });
+
+    it('signs in directly without starting the bridge when no system proxy is usable', async () => {
+      h.resolveProxy.mockResolvedValueOnce(null);
+      await signIn();
+      expect(loginEnvs()).toEqual([profile]);
+      expect(h.bridge).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts the Linux browser without the bridge variables', async () => {
+      const directory = await mkdtemp(path.join(tmpdir(), 'cindy-codex-login-browser-'));
+      try {
+        await writeFile(path.join(directory, 'xdg-open'), '', { mode: 0o755 });
+        vi.stubEnv('PATH', directory);
+        platform.mockReturnValue('linux');
+        await signIn();
+        expect(loginEnvs()).toEqual([{ ...profile, ...bridgeEnv, BROWSER: expect.stringMatching(/^env -u HTTPS_PROXY .* xdg-open$/) }]);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+
+    it('signs in directly when the bridge cannot start', async () => {
+      h.bridge.mockRejectedValueOnce(new Error('bridge down'));
+      await expect(signIn()).resolves.toBeUndefined();
+      expect(loginEnvs()).toEqual([profile]);
+    });
+
+    it('signs in directly after a short wait when the bridge never answers', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      h.bridge.mockReturnValueOnce(new Promise(() => {}));
+      const pending = signIn();
+      await vi.waitUntil(() => h.bridge.mock.calls.length === 1);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await expect(pending).resolves.toBeUndefined();
+      expect(loginEnvs()).toEqual([profile]);
+    });
+
+    it.each(['answers', 'never answers'])('never starts Codex when cancelled while the bridge %s', async ending => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let ready!: (url: string) => void;
+      h.bridge.mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
+      const abort = new AbortController();
+      const cancelled = expect(signIn('/fixture/second', abort.signal)).rejects.toThrow('login_cancelled');
+      await vi.waitUntil(() => h.bridge.mock.calls.length === 1);
+      abort.abort();
+      if (ending === 'answers') ready(bridgeUrl);
+      else await vi.advanceTimersByTimeAsync(3_000);
+      await cancelled;
+      expect(h.spawn).not.toHaveBeenCalled();
+    });
+  });
+
+  it('reports an unavailable bridge without dispatching directly and recovers on the next read', async () => {
+    h.bridge.mockRejectedValueOnce(new Error('fixture-secret-must-not-leak'));
+    const failure = await readNativeAccount('openai', '/fixture/second').catch((error: unknown) => error);
+    expect(isAccountServiceUnreachable(failure)).toBe(true);
+    expect(failure).toMatchObject({ message: 'Codex account request failed' });
+    expect(h.spawn).not.toHaveBeenCalled();
+    await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({ authenticated: true });
+    expect(h.spawn.mock.calls[0][2].env.HTTPS_PROXY).toBe(bridgeUrl);
+  });
+
   it.each([false, true])('uses one bounded probe and rejects a replaced credential (%s)', async replace => {
     const profile = await mkdtemp(path.join(tmpdir(), 'codex-reset-profile-'));
     const authFile = path.join(profile, 'auth.json');
@@ -485,7 +639,7 @@ describe('official Codex profiles', () => {
     });
     expect(h.spawn).toHaveBeenCalledExactlyOnceWith(
       h.binary, [...accountArgs, ...localCatalogArgs],
-      expect.objectContaining({ env: { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' } }),
+      expect.objectContaining({ env: { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second', ...bridgeEnv } }),
     );
     expect(children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
       expect.objectContaining({ id: 1, method: 'initialize' }),
@@ -697,8 +851,8 @@ describe('official Codex profiles', () => {
     expect(result.every((r) => r.authenticated)).toBe(true);
     expect(process.env.CODEX_HOME).toBe(inherited);
     expect(h.spawn.mock.calls.map((c) => c[2].env)).toEqual([
-      { PATH: '/fixture/bin', CODEX_HOME: '/fixture/default' },
-      { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' },
+      { PATH: '/fixture/bin', CODEX_HOME: '/fixture/default', ...bridgeEnv },
+      { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second', ...bridgeEnv },
     ]);
     children.forEach(expectSuccessfulProbeCleanup);
   });
@@ -745,18 +899,87 @@ describe('official Codex profiles', () => {
   it.each([
     { message: 'workspace routing discovery timed out', unreachable: true },
     { message: 'error sending request for url (https://chatgpt.com/backend-api/x)', unreachable: true },
+    { message: 'workspace routing discovery failed', unreachable: true },
+    { message: 'workspace routing discovery unauthorized (401)', unreachable: false },
+    { message: 'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.', unreachable: false },
+    { message: 'selected workspace missing from routing discovery', unreachable: false },
     { message: 'fixture-secret-must-not-leak', unreachable: false },
   ])('classifies a CLI account error as unreachable=$unreachable', async ({ message, unreachable }) => {
     h.error = true;
     h.errorMessage = message;
+    h.usageReply = { error: { message: usageNotSent } };
     const error = await codexAccountRpc('/fixture/second', 'account/read', {}).catch((e: unknown) => e);
     expect(isAccountServiceUnreachable(error)).toBe(unreachable);
     expect((error as Error).message).toBe(unreachable ? 'Codex account request failed' : 'codex_rpc_error');
   });
 
-  it('does not fail a finished browser login when only the confirming read is unreachable', async () => {
+  describe('when Codex does not say why workspace routing failed', () => {
+    beforeEach(() => {
+      h.error = true;
+      h.errorMessage = 'workspace routing discovery failed';
+    });
+    const readError = (params: object = { refreshToken: false }, canDispatch?: () => boolean) =>
+      codexAccountRpc('/fixture/second', 'account/read', params, canDispatch)
+        .then(() => { throw new Error('the account read succeeded'); }, (e: unknown) => e as Error);
+    const methods = () => children.flatMap(child => child.stdin.write.mock.calls.map(([line]) => JSON.parse(line).method));
+
+    it.each([{ refreshToken: false }, { refreshToken: true }])('is unreachable when the usage request in the same process was not sent either: %j', async params => {
+      h.usageReply = { error: { message: usageNotSent } };
+      expect(isAccountServiceUnreachable(await readError(params))).toBe(true);
+      expect(children).toHaveLength(1);
+      expect(methods()).toEqual(['initialize', 'initialized', 'account/read', 'account/rateLimits/read']);
+      expectImmediateCleanup(children[0]);
+    });
+
+    it.each(['401 Unauthorized', '403 Forbidden', '404 Not Found', '429 Too Many Requests', '500 Internal Server Error', '502 Bad Gateway', '503 Service Unavailable'])(
+      'is not unreachable when the service answered %s', async status => {
+        h.usageReply = { error: { message: usageRefused(status) } };
+        const error = await readError();
+        expect(error).toBeInstanceOf(CodexAccountReadRefusedError);
+        expect(error.message).toBe('codex_rpc_error');
+        expect(isAccountServiceUnreachable(error)).toBe(false);
+        expect(children).toHaveLength(1);
+      });
+
+    it.each([
+      ['an unreadable page', { error: { message: 'failed to fetch codex rate limits: Decode error for https://chatgpt.com/backend-api/wham/usage: network' } }],
+      ['a successful read', { result: {} }],
+      ['a closed process', 'close' as const],
+    ])('is not unreachable after %s', async (_name, reply) => {
+      h.usageReply = reply;
+      expect((await readError()).message).toBe('codex_rpc_error');
+      expect(children).toHaveLength(1);
+    });
+
+    it.each([[0, 3_000], [13_000, 15_000]])('gives up on a silent usage request (asked after %i ms) at %i ms', async (askedAt, endsAt) => {
+      vi.useFakeTimers();
+      h.hold = true;
+      const settled = vi.fn();
+      const pending = readError().finally(settled);
+      const reply = (body: object) => children[0].stdout.emit('data', Buffer.from(JSON.stringify(body) + '\n'));
+      await vi.advanceTimersByTimeAsync(0);
+      reply({ id: 1, result: {} });
+      await vi.advanceTimersByTimeAsync(askedAt);
+      reply({ id: 2, error: { message: h.errorMessage } });
+      await vi.advanceTimersByTimeAsync(endsAt - askedAt - 1);
+      expect(methods()).toContain('account/rateLimits/read');
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toBeInstanceOf(CodexAccountReadRefusedError);
+      expectImmediateCleanup(children[0]);
+    });
+
+    it('does not send the usage request after the account changed', async () => {
+      const canDispatch = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+      expect((await readError(undefined, canDispatch)).message).toBe('Codex account changed before dispatch');
+      expect(methods()).not.toContain('account/rateLimits/read');
+    });
+  });
+
+  it.each(['timed out', 'failed'])('does not fail a finished browser login when only the confirming read is unreachable: %s', async ending => {
     h.error = true;
-    h.errorMessage = 'workspace routing discovery timed out';
+    h.errorMessage = `workspace routing discovery ${ending}`;
+    h.usageReply = { error: { message: usageNotSent } };
     await expect(loginNativeAccount('openai', '/fixture/second', new AbortController().signal)).resolves.toBeUndefined();
     h.errorMessage = 'fixture-secret-must-not-leak';
     await expect(loginNativeAccount('openai', '/fixture/second', new AbortController().signal))
@@ -775,6 +998,7 @@ describe('official Codex profiles', () => {
     const login = expect(
       loginNativeAccount('openai', '/fixture/second', abort.signal),
     ).rejects.toThrow('login_cancelled');
+    await vi.waitUntil(() => children.length === 2);
     abort.abort();
     await login;
     expect(h.spawn.mock.calls.map((c) => c[1])).toEqual([accountArgs, ['login']]);
@@ -1011,9 +1235,11 @@ describe('renewing a ChatGPT login that is already saved', () => {
 
   it('signs in without an environment file when the account folder has none', async () => {
     await rm(path.join(directory, '.env'));
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
     const seen = signsIn();
     await expect(renew()).resolves.toBeUndefined();
     expect(seen.proxy).toBeUndefined();
+    expect(h.spawn.mock.calls.find(([, args]) => args[0] === 'login')![2].env).toMatchObject(bridgeEnv);
     expect((await saved()).auth).toBe(login('fixture-token-new'));
   });
 

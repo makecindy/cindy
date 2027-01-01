@@ -81,6 +81,7 @@ import {
   getBackgroundCheckoutFailure,
   recordBackgroundCheckoutFailure,
 } from './backgroundCheckoutFailure';
+import { removeWorktreeDependencyPrep, scheduleWorktreeDependencyPrep } from './dependencyPrepCore.js';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { canRetryLongPathCheckout, restoreMissingLongPaths } from './longPathCheckout';
 import { withCheckoutIndex } from './checkoutIndexCore';
@@ -514,8 +515,9 @@ async function resolveWorktreeSource(baseRepo: string, sourceBranch: string, sig
 
 interface WorktreeNameReadSources {
   exec: typeof gitExec;
-  entries: readonly WorktreeMeta[];
-  recycleRecords: typeof listRecycleRecords;
+  entries?: readonly WorktreeMeta[];
+  recycleRecords?: typeof listRecycleRecords;
+  ignoreGitErrors?: boolean;
 }
 
 async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources): Promise<string[]> {
@@ -543,7 +545,7 @@ async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources
       baseRepo,
     ));
   } catch (error) {
-    if (sources) throw error;
+    if (sources && !sources.ignoreGitErrors) throw error;
     return [...taken];
   }
   const localRefPrefix = 'refs/heads/';
@@ -1702,7 +1704,11 @@ export async function createWorktree(req: CreateWorktreeReq, options?: CreateWor
     const run = () => withPrecreatedWorktreeOperationQueue(req.sessionId, create, {
       assertWriteAllowed: options?.assertWriteAllowed,
     });
-    return await (options?.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run());
+    const result = await (options?.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run());
+    if (result.ok) {
+      scheduleWorktreeDependencyPrep(result.meta, (signal) => ensureBackgroundCheckoutReady(req.sessionId, signal));
+    }
+    return result;
   } finally {
     if (options?.signal) {
       options.signal.removeEventListener('abort', onExternalAbort);
@@ -1788,7 +1794,10 @@ async function createWorktreeInner(
       };
     }
     if (!cwdInfo.isGitRepo) {
-      return { ok: false, error: classifyError({ stderr: 'not a git repository' }) };
+      return {
+        ok: false,
+        error: classifyError({ stderr: cwdInfo.dubiousOwnership ? 'dubious ownership' : 'not a git repository' }),
+      };
     }
     if (cwdInfo.isInsideWorktree) {
       return {
@@ -2643,6 +2652,8 @@ export async function removeWorktreeForSession(
       } catch { return false; }
     } };
   }
+  const prepared = store.get(sessionId);
+  if (prepared && (!options.canRemove || await options.canRemove())) await removeWorktreeDependencyPrep(prepared.path);
   if (!options.preserveDirty && !store.get(sessionId)?.pendingCommit) {
     const meta = store.get(sessionId);
     if (!meta) return;

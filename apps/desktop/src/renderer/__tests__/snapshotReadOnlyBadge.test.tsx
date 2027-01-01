@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -10,6 +10,8 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { insertPromptIntoComposer } from '@/lib/composerActionsBus';
+import { resetComposerDraftSyncForTest } from '@/lib/composerDraftStore';
 import { getDefaultVoiceInputSettings } from '../../shared/voiceInputData';
 import type { AgentInputProjection } from '../../shared/agentInputQueue';
 import type { Session } from '@/lib/ccAgent.types';
@@ -65,6 +67,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetComposerDraftSyncForTest();
   remoteProjectsStore.clear();
   remoteProjectsStore.__resetPinnedOriginsForTest();
   setDataOwnerGeneration(null);
@@ -72,7 +75,11 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-it('shows the read-only snapshot status when Windows normalizes the session working directory', async () => {
+it.each([
+  { agentKind: 'cc', platform: 'win32' },
+  { agentKind: 'codex', platform: 'linux' },
+  { agentKind: 'pi', platform: 'linux' },
+] as const)('shows the snapshot status and offers a checkout draft only for supported engines ($agentKind on $platform)', async ({ agentKind, platform }) => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('CSS', { escape: (value: string) => value });
@@ -81,14 +88,16 @@ it('shows the read-only snapshot status when Windows normalizes the session work
   Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: () => {} });
   Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
   Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
-  const row = session('C:/repo/.cindy-worktrees/snap');
+  const windows = platform === 'win32';
+  const row = { ...session(windows ? 'C:/repo/.cindy-worktrees/snap' : '/repo/.cindy-worktrees/snap'), agentKind };
   const worktree = {
-    sessionId: SESSION_ID, name: 'snap', path: 'C:\\repo\\.cindy-worktrees\\snap', baseRepo: 'C:\\repo',
+    sessionId: SESSION_ID, name: 'snap', path: windows ? 'C:\\repo\\.cindy-worktrees\\snap' : row.workingDir,
+    baseRepo: windows ? 'C:\\repo' : '/repo',
     branch: 'cindy/snap', sourceBranch: 'main', createdAt: '2026-12-11T00:00:00Z', pendingCommit,
   };
   const unsubscribe = () => () => {};
   vi.stubGlobal('electronAPI', {
-    platform: 'win32', remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
+    platform, remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
     worktreeListAll: async () => [worktree],
     worktreeGetForSession: async () => worktree,
     onWorktreeChanged: unsubscribe,
@@ -96,7 +105,7 @@ it('shows the read-only snapshot status when Windows normalizes the session work
     modelGroups: { get: async () => ({ routes: [] }) },
     binding: { resolveSession: async () => ({ attached: false }), onChanged: unsubscribe },
     learn: { onEvent: unsubscribe },
-    voiceInput: { getDataSnapshot: () => ({ settings: getDefaultVoiceInputSettings('win32') }),
+    voiceInput: { getDataSnapshot: () => ({ settings: getDefaultVoiceInputSettings(platform) }),
       getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
       onDataChanged: unsubscribe, onEvent: unsubscribe, onGlobalShortcutTrigger: unsubscribe },
     ghosts: { listSync: () => ({ ghosts: [] }), listPickerModels: async () => [], uiPrompts: async () => [], onChanged: unsubscribe },
@@ -114,7 +123,7 @@ it('shows the read-only snapshot status when Windows normalizes the session work
     maker: { plugins: { getState: async () => ({ effectiveEnabled: false }) }, listSideChats: async () => [],
       agent: { getStatus: async () => ({ binaryReady: true, authReady: true }) },
       listProviders: async () => ({ providers: [] }),
-      listAvailableAgents: async () => ['cc'], getCapabilities: async () => h.capabilities,
+      listAvailableAgents: async () => [agentKind], getCapabilities: async () => h.capabilities,
       claudeOAuthStatus: async () => ({ authorized: true }), claudeSessionRouteGet: async () => null,
       onClaudeSessionRouteChanged: unsubscribe,
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }), getGoalStatus: async () => null,
@@ -143,4 +152,23 @@ it('shows the read-only snapshot status when Windows normalizes the session work
     if (!document.querySelector('[contenteditable="true"]')) throw new Error('Waiting for the snapshot composer');
   });
   expect(await screen.findByText('Read-only snapshot')).toBeTruthy();
+  const insert = screen.queryByRole('button', { name: 'Insert checkout request' });
+  if (agentKind === 'pi') {
+    expect(insert).toBeNull();
+    return;
+  }
+  expect(screen.getByText(/Workspace snap is pending checkout/).textContent).toContain(
+    'limits plugin calls and web access and blocks desktop actions',
+  );
+  expect(insert).toBeTruthy();
+  expect(screen.getByText(/SSH/).textContent).toContain('confirm');
+  const editor = document.querySelector('[contenteditable="true"]')!;
+  act(() => {
+    expect(insertPromptIntoComposer({ targetSessionId: SESSION_ID, text: 'Run ssh xxx' })).toBe(true);
+  });
+  expect(editor.textContent).toBe('Run ssh xxx');
+  fireEvent.click(insert!);
+  await waitFor(() => expect(editor.textContent).toContain('Request an isolated copy'));
+  expect(editor.textContent).toContain('Run ssh xxx');
+  expect(editor.textContent).toContain('external query');
 });

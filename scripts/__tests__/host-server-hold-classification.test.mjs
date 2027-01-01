@@ -22,6 +22,7 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     '/api/auth/exit-local': 'refused: same local transition admission as /api/auth/enter-local',
     '/api/auth/logout': 'exception: sign-out updates the shared account vault under its cross-process lock',
     '/api/sessions/create': 'refused: SSH creation checks write admission before committing; otherwise uses the service creation gate',
+    '/api/local-db/ensure-ready': 'refused: guest adoption re-checks host adoption write admission (assertHostAdoptionWritable) before every profile read and write, including desktop hold and owner generation changes',
     '/api/input/enqueue': 'refused: the queue checks write admission before accepting input, including SSH input',
     '/api/im/regional-handover': 'refused: handover mutations and preflight check profile write admission and hold generation (imRegionalHandover); query returns committed receipts while delivery remains current',
     '/logout': 'exception: same sign-out as /api/auth/logout',

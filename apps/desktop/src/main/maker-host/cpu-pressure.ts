@@ -71,7 +71,3 @@ export function createCpuPressureReader(read = readTicks, now = () => performanc
 }
 
 export const underCpuPressure = createCpuPressureReader();
-
-export function heavyCommandLimit(limit: number, capped: boolean): number {
-  return capped && limit > 1 && underCpuPressure() ? Math.max(1, Math.floor(limit / 2)) : limit;
-}

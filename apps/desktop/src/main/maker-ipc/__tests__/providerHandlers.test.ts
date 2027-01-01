@@ -1507,6 +1507,23 @@ describe('provider:models-auto-refresh handler', () => {
     expect(requestModelsAutoRefresh).not.toHaveBeenCalled();
   });
 
+  it('keeps the settled silent switch preview for device-link reads while the directory refreshes', async () => {
+    const harness = new IpcHarness();
+    const model = { id: 'auto', name: 'Auto', efforts: [], defaultEffort: null };
+    registerProviderHandlers(harness, makeDeps({
+      listProviders: vi.fn(async () => [{ id: 'xd', name: 'Cindy AI', agents: ['pi'], models: { pi: [model, { ...model, id: 'other' }] } }, { id: 'xd', name: 'Cindy AI', agents: ['pi'], suspended: true, models: { pi: [model] } }] as never),
+      isSilentSwitchPreviewSettled: (providerId, agent, modelId) => providerId === 'xd' && agent === 'pi' && modelId === 'auto',
+    }));
+    const read = async () => (await harness.invoke(MAKER_INVOKE.PROVIDER_LIST) as {
+      providers: { models: { pi: { id: string; silentSwitch?: boolean }[] } }[];
+    }).providers.flatMap(provider => provider.models.pi.map(({ id, silentSwitch }) => [id, silentSwitch]));
+
+    expect(await read()).toEqual([['auto', undefined], ['other', undefined], ['auto', undefined]]);
+    expect(await runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'controller', channel: MAKER_INVOKE.PROVIDER_LIST }, read,
+    )).toEqual([['auto', true], ['other', undefined], ['auto', undefined]]);
+  });
+
   it('allows same-account remote owner controllers to trigger model-selector-open asynchronously', async () => {
     const harness = new IpcHarness();
     const assertTrustedSender = vi.fn(() => {
@@ -7191,10 +7208,24 @@ describe('model context limit IPC', () => {
       registerProviderHandlers(harness, deps);
       const args = channel === MAKER_INVOKE.MODEL_CONTEXT_LIMIT_SET
         ? [primary, 500_000, stamp] : [primary, stamp];
-      await expect(harness.invoke(channel, ...args)).rejects.toThrow();
+      await expect(harness.invoke(channel, ...args)).rejects.toThrow('[INTERNAL]');
       expect(deps.broadcastChanged).not.toHaveBeenCalled();
     },
   );
+
+  it('only returns the controlled refusal when restoring the default context window', async () => {
+    const harness = new IpcHarness();
+    const deps = makeDeps({
+      currentOwnerSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
+      readModelContextLimit: () => ({ limit: 500_000, isCustomized: true }),
+      writeModelContextLimit: () => throwIpcError('MODEL_CONTEXT_LIMIT_HIGH_USAGE', 'private task details'),
+    });
+    registerProviderHandlers(harness, deps);
+    const error = await harness.invoke(MAKER_INVOKE.MODEL_CONTEXT_LIMIT_RESET, primary, stamp).catch((err: unknown) => err);
+    expect(extractIpcError(error)).toMatchObject({ code: 'MODEL_CONTEXT_LIMIT_HIGH_USAGE' });
+    expect(String(error)).not.toContain('private task details');
+    expect(deps.broadcastChanged).not.toHaveBeenCalled();
+  });
 
   it('does not save a window when native catalog preparation fails', async () => {
     const harness = new IpcHarness();

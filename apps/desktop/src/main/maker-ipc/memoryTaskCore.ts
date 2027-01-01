@@ -1,5 +1,6 @@
 import type { Maker } from '@cindy/maker-core';
 import { isMemoryTidyCadence, type GlobalMemoryTidyCoordinator } from './globalMemoryTidy.js';
+import { isValidTidyRunId } from './memoryTidyChangesCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export function createMemoryTaskCore(deps: {
@@ -34,6 +35,22 @@ export function createMemoryTaskCore(deps: {
       const coordinator = await deps.getCoordinator();
       deps.assertCurrent?.();
       return coordinator.run({ manual: true });
+    },
+    async runDetail(runId: unknown) {
+      if (!isValidTidyRunId(runId)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy run id');
+      const coordinator = await deps.getCoordinator();
+      deps.assertCurrent?.();
+      const result = await coordinator.getRunChangeDetail(runId);
+      deps.assertCurrent?.();
+      return result;
+    },
+    async undoRun(runId: unknown) {
+      if (!isValidTidyRunId(runId)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy run id');
+      const coordinator = await deps.getCoordinator();
+      deps.assertCurrent?.();
+      const result = await coordinator.undoRun(runId);
+      deps.assertCurrent?.();
+      return result;
     },
   };
 }

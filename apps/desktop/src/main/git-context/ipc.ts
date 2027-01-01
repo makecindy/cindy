@@ -1,6 +1,11 @@
 import { captureLocalSshDocument, readDocumentSshDraft } from '../remote-ssh/sshConnectedPathCore.js';
-import { blockingArchiveStatus, optedInArchiveStatus, MAX_TASK_ARCHIVE_PRS, PR_STATUS_BATCH } from './taskArchivePrStatusCore.js';
-import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
+import {
+  blockingArchiveStatus,
+  optedInArchiveStatus,
+  MAX_TASK_ARCHIVE_PRS,
+  PR_STATUS_BATCH,
+  type TaskArchivePrStatusResult,
+} from './taskArchivePrStatusCore.js';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { readGithubTokenDetailed } from './githubToken.desktop.js';
 import { glabCliTokenSource } from './glabCliTokenSource';
@@ -384,13 +389,14 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
         throwIpcError('PERMISSION_DENIED', 'Account changed');
     }, remote?.assertGithubPluginWriteAccess);
   });
-  setPrRefsChangedListener((sessionId, client) => {
-    broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId });
+  setPrRefsChangedListener((sessionId, client, pluginTaskPrOnly) => {
+    if (!pluginTaskPrOnly) broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId });
     if (isAppSessionBoundaryPending()) return;
     const ownerStamp = getActiveDataOwnerPushStamp();
     const current = getCurrentDbClientSnapshot();
     if (ownerStamp.dataOwnerId === null || current?.client !== client || current.userId !== ownerStamp.dataOwnerId) return;
-    tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId }, ownerStamp);
+    if (pluginTaskPrOnly) broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId, pluginTaskPrOnly });
+    else tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId }, ownerStamp);
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.GET, async (_e, workdir: unknown) => {
@@ -697,7 +703,7 @@ export async function readSessionPrStatus(
   }
 }
 
-export async function readOptedInTaskArchiveStatus(sessionId: string, cardKeys: ReadonlySet<string>): Promise<TaskArchiveSnapshot> {
+export async function readOptedInTaskArchiveStatus(sessionId: string, cardKeys: ReadonlySet<string>): Promise<TaskArchivePrStatusResult> {
   const refs = await listPrRefs(sessionId);
   return optedInArchiveStatus(refs, cardKeys, archiveLookup());
 }

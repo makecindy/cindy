@@ -29,6 +29,13 @@ function searchMobileItem(item: MobileMessageRenderItem, query: string): Message
     return null;
   }
   if (item.type === 'subagent_group') return searchSubagentGroup(item, query);
+  if (item.type === 'silent_turns') {
+    for (const child of item.turns.flatMap(turn => turn.items)) {
+      const hit = searchMobileItem(child, query);
+      if (hit) return hit;
+    }
+    return null;
+  }
   return findMessageSearchHits([item], query)[0] ?? null;
 }
 
