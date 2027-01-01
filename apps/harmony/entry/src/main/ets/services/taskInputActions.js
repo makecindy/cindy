@@ -22,25 +22,28 @@ export function buildTaskError(projection) {
   const resumeAt = Number.isFinite(until) && until > 0 && Number.isFinite(new Date(until).getTime()) ? until : 0;
   return { rawError, ...(resumeAt ? { resumeAt } : {}), ...(reason ? { reason } : {}), ...(waitingForComputer ? { waitingForComputer } : {}), retryable, hasRetryText };
 }
+function queueView(ws,projection,items = projection.pendingQueue) {
+  ws.queueEpoch = (ws.queueEpoch || 0) + 1;
+  ws.queuedItems = items;
+  ws.queuePaused = projection.queuePaused === true;
+  const locks = {steeringQueueClientIds:list(projection.steeringQueueClientIds),queueEditLocks:list(projection.queueEditLocks),
+    queueInteractionLocks:list(projection.queueInteractionLocks)};
+  const queue = items.flatMap((r,index) => {
+    if (!r.clientId) return [];
+    const {actions,syntheticKind} = buildQueueRowPresentation({item:r,originalIndex:index,queueLength:items.length,projection:locks});
+    return [{id:r.clientId,title:syntheticKind ? '' : queueItemVisibleText(r) || r.files?.[0]?.name || '…',synthetic:!!syntheticKind,
+      detail:list(r.files).map(f => f.name).filter(Boolean).join(', '),edit:!actions.edit.disabled,steer:!actions.steer.disabled,
+      remove:!actions.remove.disabled,up:!actions.moveUp.disabled,down:!actions.moveDown.disabled}];
+  });
+  return {queue,queuedInputs:items.length,paused:ws.queuePaused && !!items.length && !ws.taskStop?.resuming};
+}
 export function queueProjection(ws,projection) {
   if (!projection || typeof projection !== 'object') return;
-  const patch = { taskError: buildTaskError(projection) };
+  const taskError = buildTaskError(projection);
+  const patch = { taskError: taskError && taskError.rawError === ws.hiddenError ? undefined : taskError };
   if (Array.isArray(projection.pendingQueue)) {
-    ws.queueEpoch = (ws.queueEpoch || 0) + 1;
-    ws.queuedItems = projection.pendingQueue;
-    ws.queuePaused = projection.queuePaused === true;
-    const locks = {steeringQueueClientIds:list(projection.steeringQueueClientIds),queueEditLocks:list(projection.queueEditLocks),
-      queueInteractionLocks:list(projection.queueInteractionLocks)};
-    const rows = ws.queuedItems.flatMap((r,index) => {
-      if (!r.clientId) return [];
-      const {actions,syntheticKind} = buildQueueRowPresentation({item:r,originalIndex:index,queueLength:ws.queuedItems.length,projection:locks});
-      return [{id:r.clientId,title:syntheticKind ? '' : queueItemVisibleText(r) || r.files?.[0]?.name || '…',synthetic:!!syntheticKind,
-        detail:list(r.files).map(f => f.name).filter(Boolean).join(', '),edit:!actions.edit.disabled,steer:!actions.steer.disabled,
-        remove:!actions.remove.disabled,up:!actions.moveUp.disabled,down:!actions.moveDown.disabled}];
-    });
-    patch.queue = rows;
-    patch.queuedInputs = ws.queuedItems.length;
-    patch.paused = !!projection.queuePaused && !!ws.queuedItems.length;
+    ws.queueSource = projection;
+    Object.assign(patch,queueView(ws,projection));
   }
   ws.show(patch);
 }
@@ -253,27 +256,47 @@ export class TaskInputActions {
     try { await this.queueSaving; } finally { this.queueSaving = undefined; }
     await this.endQueueEdit();
   }
+  async changeQueue(items,send) {
+    const ws = this.ws, changes = ws.queueChanges, change = {};
+    changes.add(change);
+    ws.show(queueView(ws,ws.queueSource,items));
+    try { await send(); }
+    catch (error) {
+      changes.delete(change);
+      if (changes === ws.queueChanges) {
+        ws.show(queueView(ws,ws.queueSource));
+        this.refreshQueue().catch(() => {});
+      }
+      throw error;
+    }
+    changes.delete(change);
+    if (!changes.size) await this.refreshQueue();
+  }
   async moveQueue(id,action) {
     this.queueAllowed(id,action);
-    const row = this.queued(id);
+    const row = this.queued(id), queue = this.ws.queuedItems;
+    const items = queue.filter(r => r !== row);
     if (action === 'up' || action === 'down') {
-      const queue = this.ws.queuedItems;
-      const target = queueMoveTargetIndex(queue.indexOf(row),queue.length,action);
+      const index = queue.indexOf(row);
+      const target = queueMoveTargetIndex(index,queue.length,action);
       if (target === null) throw unavailable();
       const anchor = queueMoveAnchor(queue,id,target);
-      try {
-        await this.call('maker:input:move',[this.task,id,target,...(anchor ? [anchor] : [])]);
-      } catch (error) {
-        if (!error.queueMoveAnchorStale) throw error;
-      }
-    } else if (action === 'remove') await this.call('maker:input:remove',[this.task,id]);
+      items.splice(target > index ? target - 1 : target,0,row);
+      await this.changeQueue(items,async () => {
+        try { await this.call('maker:input:move',[this.task,id,target,...(anchor ? [anchor] : [])]); }
+        catch (error) { if (!error.queueMoveAnchorStale) throw error; }
+      });
+    } else if (action === 'remove') await this.changeQueue(items,() => this.call('maker:input:remove',[this.task,id]));
     else if (action === 'steer') {
       if (!this.ws.state.running) throw unavailable();
-      const ready = await this.prepareReferences(row,true);
-      if (this.queued(id).persistedContent !== row.persistedContent) throw unavailable();
-      await this.call('maker:input:steer',[this.task,ready,{removeFromQueue:true,touchUserSend:true}]);
+      await this.changeQueue(items,async () => {
+        const ready = await this.prepareReferences(row,true);
+        this.guard();
+        const latest = this.ws.queueSource.pendingQueue.find(r => r.clientId === id);
+        if (latest?.persistedContent !== row.persistedContent) throw unavailable();
+        await this.call('maker:input:steer',[this.task,ready,{removeFromQueue:true,touchUserSend:true}]);
+      });
     } else throw unavailable();
-    await this.refreshQueue();
     return this.ws.queuedItems.some(r => r.clientId === id);
   }
 }

@@ -10,7 +10,8 @@ import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSn
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { createSessionMessageLifecycleController } from '@/session/sessionMessageLifecycle';
 import { createAppForegroundStateController, type AppForegroundListener } from '@/platform/appForegroundState';
-import type { PendingInteraction, RemoteSession } from '@/session/types';
+import { EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
+import type { InputProjection, PendingInteraction, RemoteSession } from '@/session/types';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { buildRemoteHistoryFreshnessKey } from '@/session/remoteHistoryViews';
 import { readReplacementCoveringSends, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
@@ -1301,6 +1302,98 @@ describe('production session recovery callbacks', () => {
     expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('d1', 'test', session, { preserveFields: ['title'] });
   });
 
+  it('applies consecutive setting changes at once, sends them in order, and keeps the later one when an earlier one fails', async () => {
+    const { recoverOptimisticControlPatch } = await import('@/session/sessionModelSwitchControl');
+    const store = await import('@/session/remoteSessionStore');
+    const row = { ...session, id: 's-order', permissionMode: 'ask', planModeEnabled: false } as unknown as RemoteSession;
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('d-order', 'Mac', [row]);
+    const shown = () => remoteSessionStore.getSessions().find((item) => item.id === 's-order');
+    const firstWrite = deferred<void>();
+    const sent: string[] = [];
+    const maker = {
+      getSession: vi.fn(async () => ({ ...row, permissionMode: 'ask' })),
+      setPermissionMode: vi.fn(async (_id: string, mode: string) => { sent.push(mode); if (sent.length === 1) await firstWrite.promise; }),
+      setPlanMode: vi.fn(async () => { sent.push('plan'); }),
+    };
+    const requestPostSettleModelSync = vi.fn();
+    const bindings = () => ({
+      ...store, canUseRemoteSessionControls: true, currentSession: shown(), deviceId: 'd-order', formatRemoteError: String, maker,
+      outboxConnectionDispatchBlocked: false, recoverOptimisticControlPatch, requestPostSettleModelSync,
+      sessionId: 's-order', setControlBusy: vi.fn(), setError: vi.fn(),
+    });
+    const change = (name: string, value: unknown) => pageCallback(name, {
+      ...bindings(), planModeCapability: true, runControlAction: pageCallback('runControlAction', bindings()),
+    })(value);
+    change('selectSessionPermissionMode', 'acceptEdits');
+    change('selectSessionPermissionMode', 'bypassPermissions');
+    change('togglePlanMode', true);
+    await tick();
+    expect(shown()).toMatchObject({ permissionMode: 'bypassPermissions', planModeEnabled: true });
+    expect(sent).toEqual(['acceptEdits']);
+    const messageMaySend = store.whenSessionControlsWritten('s-order').then(() => { sent.push('message'); });
+    firstWrite.reject(new Error('refused'));
+    await messageMaySend;
+    expect(sent).toEqual(['acceptEdits', 'bypassPermissions', 'plan', 'message']);
+    expect(shown()).toMatchObject({ permissionMode: 'bypassPermissions', planModeEnabled: true });
+    expect(requestPostSettleModelSync).toHaveBeenCalledWith('d-order', 's-order', ['permissionMode']);
+    remoteSessionStore.clear();
+  });
+
+  it.each([
+    ['resumeQueue', [], { queuePaused: false }],
+    ['moveQueueItem', ['b', 'up'], { order: 'ba' }],
+    ['steerQueueItem', [{ clientId: 'a' }], { steering: ['a'] }],
+    ['clearQueueError', [], { error: null }],
+    ['retryQueueErrorWithRecovery', [], { error: null }],
+  ] as const)('%s changes the queue before the computer answers and restores it when refused', async (name, args, changed) => {
+    const queue = await import('@/session/optimisticInputProjection');
+    const shared = await import('@cindy/maker-shared/queue');
+    const { buildQueueRowPresentation } = await import('@/session/inputProjection');
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-queue', queuePaused: true, error: 'failed', errorRetryText: 'again',
+      pendingQueue: [message('a'), message('b')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-queue', before);
+    const shown = () => {
+      const now = remoteSessionStore.getInputProjection('s-queue');
+      return {
+        queuePaused: now.queuePaused, error: now.error, steering: now.steeringQueueClientIds,
+        order: now.pendingQueue.map((item) => item.clientId).join(''),
+      };
+    };
+    const original = shown();
+    expect(original.order).toBe('ab');
+    const answer = deferred<InputProjection>();
+    const refuse = vi.fn(() => answer.promise);
+    const setError = vi.fn();
+    const bindings = {
+      ...queue, ...shared, buildQueueRowPresentation, currentRecoveryClientId: null, deviceId: 'd1', findErrorTailClientId: () => null,
+      formatRemoteError: String, inputProjection: before, invalidateHistoryRecoveryNavigation: vi.fn(), invoke: vi.fn(),
+      isHiddenPendingQueueClientId: () => false, isHistoryRecoveryPending: () => false, isInputHeldByHost: () => false,
+      maker: { input: { resume: refuse, steer: refuse, clearError: refuse, retryLastError: refuse } }, messages: [], moveQueuedInput: refuse,
+      outboxConnectionDispatchBlocked: false, prepareMobileQueuedSessionReferencesForSteer: async (item: unknown) => item,
+      queueAvailabilityReason: null, queueBusy: false, remoteSessionStore, sessionId: 's-queue',
+      sessionStopRequests: { cancel: vi.fn(), arriving: () => [], begin: vi.fn(), track: async (_target: unknown, run: () => unknown) => run() }, setError, setQueueBusy: vi.fn(), setQueueSelectedClientId: vi.fn(),
+      setRetryHiddenTailClientId: vi.fn(), showTransientNotice: vi.fn(), t: (key: string) => key,
+      trackSessionStart: (_id: string, _clientId: string, run: () => unknown) => run(),
+    };
+    const runOptimisticQueueAction = pageCallback('runOptimisticQueueAction', bindings);
+    const clearFailureWhile = pageCallback('clearFailureWhile', { ...bindings, runOptimisticQueueAction });
+    pageCallback(name, { ...bindings, runOptimisticQueueAction, clearFailureWhile })(...args);
+    await tick();
+    expect(shown()).toEqual({ ...original, ...changed });
+    expect(refuse).toHaveBeenCalledOnce();
+    answer.reject(new Error('offline'));
+    await vi.waitFor(() => expect(setError).toHaveBeenCalledWith('Error: offline'));
+    expect(shown()).toEqual(original);
+    remoteSessionStore.clear();
+  });
+
   it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {
     const {
       recoverOptimisticControlPatch,
@@ -1308,7 +1401,7 @@ describe('production session recovery callbacks', () => {
     } = await import('@/session/sessionModelSwitchControl');
     const {
       sessionMetaWriteGuard,
-      sessionPendingWrites,
+      sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     } = await import('@/session/remoteSessionStore');
     const baseRow: RemoteSession = {
       id: 's-perm',
@@ -1351,7 +1444,7 @@ describe('production session recovery callbacks', () => {
       currentSession: baseRow,
       maker,
       remoteSessionStore,
-      sessionPendingWrites,
+      sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
       sessionMetaWriteGuard,
       recoverOptimisticControlPatch,
       requestPostSettleModelSync: vi.fn((deviceId: string, sessionId: string, extraFields?: readonly string[]) => {

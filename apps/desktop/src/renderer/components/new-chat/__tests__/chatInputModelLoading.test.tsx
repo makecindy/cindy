@@ -3230,6 +3230,23 @@ it('commits local provider Claude Code model switches in an SSH session even whe
   ]);
 });
 
+describe('Stop while a sent message is starting', () => {
+  afterEach(cleanup);
+
+  it('offers Stop from the button and Escape before the turn runs, and hides it once the start settles', () => {
+    const onStop = vi.fn();
+    const composer = (isSendStarting: boolean) => <ChatInput {...props} sessionId="send-starting"
+      isStreaming={false} isAgentBusy={false} isSendStarting={isSendStarting} onStop={onStop} onSend={vi.fn()} />;
+    const view = render(composer(true));
+    fireEvent.click(screen.getByRole('button', { name: /stop/i }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(view.container.querySelector('.ProseMirror')!, { key: 'Escape' });
+    expect(onStop).toHaveBeenCalledTimes(2);
+    view.rerender(composer(false));
+    expect(screen.queryByRole('button', { name: /stop/i })).toBeNull();
+  });
+});
+
 describe('Claude Code model picker during a running turn', () => {
   const sessionId = 'cc-running-switch';
   const target = 'codeagent/claude-sonnet-4-6';
