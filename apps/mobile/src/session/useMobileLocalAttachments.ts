@@ -41,6 +41,7 @@ import {
   getSentAttachmentThumbUri,
 } from '@/session/sentAttachmentThumbStore';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import type { StagedComposerAttachment } from './syncedComposerDraftStore';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 
@@ -101,6 +102,7 @@ export interface UseMobileLocalAttachmentsResult {
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
+  takeUploadedSource: (id: string) => StagedComposerAttachment | undefined;
   getUploadedAttachmentId: (localId: string) => string | undefined;
   releaseUploadedSources: (ids: readonly string[]) => void;
   pendingUploads: readonly PendingLocalAttachmentUpload[];
@@ -726,7 +728,24 @@ export function useMobileLocalAttachments(
       }
       return [...current.slice(0, position), attachment, ...current.slice(position)];
     },
-    getUploadedSource: (id) => uploadedSources.get(id),
+    getUploadedSource: (id) => {
+      const source = uploadedSources.get(id);
+      return source && stagingUris.has(source.uri) ? source : undefined;
+    },
+    takeUploadedSource: (id) => {
+      const candidate = uploadedSources.get(id);
+      if (!candidate || !stagingUris.delete(candidate.uri)) return undefined;
+      let references = 1;
+      const release = () => {
+        references -= 1;
+        if (references === 0) void deleteLocalUris([candidate.uri]);
+      };
+      return {
+        candidate,
+        retain: () => { references += 1; return release; },
+        release,
+      };
+    },
     getUploadedAttachmentId: (localId) => [...uploadedSources].find(([, source]) => source.localId === localId)?.[0],
     releaseUploadedSources: (ids) => {
       for (const id of ids) {
@@ -739,8 +758,7 @@ export function useMobileLocalAttachments(
         const source = uploadedSources.get(id);
         if (!source) continue;
         uploadedSources.delete(id);
-        stagingUris.delete(source.uri);
-        void deleteLocalUris([source.uri]);
+        if (stagingUris.delete(source.uri)) void deleteLocalUris([source.uri]);
       }
     },
     pendingUploads,

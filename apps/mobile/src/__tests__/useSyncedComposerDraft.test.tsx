@@ -1756,6 +1756,7 @@ describe('useSyncedComposerDraft', () => {
     let visible: RemoteSerializedAttachment[] = [];
     let hostAttachments: ComposerDraftAttachment[] = [];
     let revision = 1;
+    let clearedAt: number | undefined;
     const makeUpload = (id: string, category: 'image' | 'file', size: number): RemoteSerializedAttachment => {
       const ext = category === 'image' ? '.png' : '.bin';
       const name = `${id}${ext}`;
@@ -1765,35 +1766,47 @@ describe('useSyncedComposerDraft', () => {
     };
     const photo = makeUpload('photo', 'image', 2048);
     const largeFile = makeUpload('large', 'file', 80 * 1024 * 1024);
+    const existing = { ...makeUpload('existing', 'image', 2048), mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 1 };
+    hostAttachments = [existing];
     const hostDraft = () => hostAttachments.length
       ? { sessionKey, text: '', attachments: hostAttachments, revision, updatedAt: revision }
       : null;
     const mutations: string[] = [];
     const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
-        return { draft: args[0] === sessionKey ? hostDraft() : null, revision };
+        return { sessionKey: args[0], draft: args[0] === sessionKey ? hostDraft() : null, revision, clearedAt };
       }
       const mutation = args[0] as { op: string; attachment?: ComposerDraftAttachment };
       mutations.push(mutation.op);
       revision += 1;
-      if (mutation.op === 'clear') hostAttachments = [];
+      if (mutation.op === 'clear') {
+        hostAttachments = [];
+        clearedAt = Date.now();
+      }
       if (mutation.attachment) {
         hostAttachments = [...hostAttachments, {
           ...mutation.attachment, mediaUrl: `cindy-media://blobs/${'e'.repeat(64)}.png`, addedAt: revision,
         }];
+        clearedAt = undefined;
       }
-      return { applied: true, revision, draft: hostDraft(), ...(mutation.op === 'clear' ? { clearedAt: Date.now() } : {}) };
+      return { applied: true, revision, draft: hostDraft(), clearedAt };
     };
     const hook = mountHook({
-      deviceId, sessionKey, connected: !pendingClear, invoke: invoke as RemoteInvoke,
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
       getCurrentText: () => '', getCurrentAttachments: () => visible,
       onApplyRemoteText: () => {}, onApplyRemoteAttachments: next => { visible = next; },
       onRemoteCleared: () => { visible = []; },
     });
-    await act(async () => {});
-    if (pendingClear) act(() => { hook.current.clearSyncedDraft(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(visible.map(attachment => attachment.id)).toEqual([existing.id]);
+    if (pendingClear) {
+      hook.rerender({ connected: false });
+      act(() => { hook.current.clearSyncedDraft(); });
+      visible = [];
+    }
     const uploads = pendingClear ? [photo] : [largeFile, photo];
-    visible = [...uploads];
+    visible = [...visible, ...uploads];
+    const expectedIds = visible.map(attachment => attachment.id).sort();
     await act(async () => {
       for (const attachment of uploads) hook.current.syncUploadedAttachment(attachment);
     });
@@ -1805,7 +1818,7 @@ describe('useSyncedComposerDraft', () => {
       expect(visible).toEqual([]);
       hook.rerender({ sessionKey });
       await act(async () => {});
-      expect(visible.map(attachment => attachment.id).sort()).toEqual(uploads.map(attachment => attachment.id).sort());
+      expect(visible.map(attachment => attachment.id).sort()).toEqual(expectedIds);
     };
     await reopenDraft();
     if (pendingClear) {
@@ -1814,7 +1827,7 @@ describe('useSyncedComposerDraft', () => {
       await act(async () => {});
     }
     await reopenDraft();
-    expect(hostAttachments.map(attachment => attachment.id)).toEqual([photo.id]);
+    expect(hostAttachments.map(attachment => attachment.id)).toEqual(pendingClear ? [photo.id] : [existing.id, photo.id]);
     expect(mutations).toEqual(pendingClear ? ['clear', 'addAttachment'] : ['addAttachment']);
   });
 

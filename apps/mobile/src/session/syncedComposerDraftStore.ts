@@ -4,7 +4,20 @@ import type {
   ComposerDraftClearReason,
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
+import type { MobileLocalAttachmentUploadCandidate } from './mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from './types';
+
+export interface StagedComposerAttachment {
+  candidate: MobileLocalAttachmentUploadCandidate;
+  retain: () => () => void;
+  release: () => void;
+}
+
+interface LocalComposerDraftAttachment {
+  attachment: RemoteSerializedAttachment;
+  source?: StagedComposerAttachment;
+  syncRejected?: true;
+}
 
 export interface PendingRemoteDraftClear {
   baseRevision?: number;
@@ -18,7 +31,7 @@ export interface SyncedComposerDraftCacheEntry {
   sessionKey: string;
   text: string;
   attachments: ComposerDraftAttachment[];
-  localAttachments?: RemoteSerializedAttachment[];
+  localAttachments?: LocalComposerDraftAttachment[];
   revision: number;
   updatedAt: number;
   dirtyText?: boolean;
@@ -61,6 +74,9 @@ let storeResetEpoch = 0;
 function clearInMemoryState(): void {
   for (const pending of persistTimers.values()) clearTimeout(pending.timer);
   persistTimers.clear();
+  for (const entry of memoryCache.values()) {
+    for (const item of entry.localAttachments ?? []) item.source?.release();
+  }
   memoryCache.clear();
   activeObserverCounts.clear();
   observedRevisions.clear();
@@ -80,13 +96,18 @@ function trimMemoryCache(protectedKey?: string): void {
     if (
       key === protectedKey ||
       persistTimers.has(key) ||
+      (!!entry.localAttachments?.length && activeObserverCounts.has(key)) ||
       entry.dirtyText === true ||
       Boolean(entry.pendingClear) ||
       (entry.pendingRemovedAttachmentIds?.length ?? 0) > 0
     ) {
       continue;
     }
+    for (const item of entry.localAttachments ?? []) item.source?.release();
     memoryCache.delete(key);
+    if (entry.localAttachments?.length && !entry.text.trim() && !entry.attachments.length) {
+      updatePresenceIndex(currentAccountKey(), entry.deviceId, entry.sessionKey, undefined);
+    }
     if (observedRevisions.has(key)) evictedKeys.add(key);
   }
 }
@@ -205,7 +226,6 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
       sessionKey: parsed.sessionKey,
       text: parsed.text,
       attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
-      ...(Array.isArray(parsed.localAttachments) ? { localAttachments: parsed.localAttachments } : {}),
       revision:
         typeof parsed.revision === 'number' && Number.isFinite(parsed.revision)
           ? parsed.revision
@@ -332,12 +352,13 @@ function flushEntryToStorage(
 ): void {
   if (clearStorageEpoch !== writeEpoch) return;
   const sKey = makeStorageKey(accountKey, deviceId, sessionKey);
-  if (!hasRetainedEntryState(entry)) {
+  const persisted = entry && { ...entry, localAttachments: undefined };
+  if (!hasRetainedEntryState(persisted)) {
     enqueueEntryWrite(sKey, writeEpoch, () => AsyncStorage.removeItem(sKey));
     trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, false, writeEpoch);
     return;
   }
-  const payload = JSON.stringify(entry);
+  const payload = JSON.stringify(persisted);
   enqueueEntryWrite(sKey, writeEpoch, () => AsyncStorage.setItem(sKey, payload));
   trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, true, writeEpoch);
 }
@@ -443,12 +464,16 @@ export function writeSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  const previousLocal = memoryCache.get(cKey)?.localAttachments;
   if (entry) {
-    const localAttachments = entry.localAttachments ?? memoryCache.get(cKey)?.localAttachments;
+    const localAttachments = entry.localAttachments ?? previousLocal;
     if (localAttachments?.length) {
       const syncedIds = new Set(entry.attachments.map(attachment => attachment.id));
-      entry = { ...entry, localAttachments: localAttachments.filter(attachment => !syncedIds.has(attachment.id)) };
+      entry = { ...entry, localAttachments: localAttachments.filter(item => !syncedIds.has(item.attachment.id)) };
     }
+  }
+  for (const item of previousLocal ?? []) {
+    if (item.source && !entry?.localAttachments?.some(next => next.source === item.source)) item.source.release();
   }
   evictedKeys.delete(cKey);
   pendingEvictedTextEdits.delete(cKey);
@@ -498,8 +523,9 @@ export function writeSyncedComposerDraft(
 export function updateLocalComposerDraftAttachments(
   deviceId: string,
   sessionKey: string,
-  update: (attachments: RemoteSerializedAttachment[]) => RemoteSerializedAttachment[],
+  update: (attachments: LocalComposerDraftAttachment[]) => LocalComposerDraftAttachment[],
 ): void {
+  if (!currentAccountKey() || !deviceId || !sessionKey) return;
   const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
   const previous = cached?.localAttachments ?? [];
   const next = update(previous);
@@ -673,7 +699,6 @@ export function recordPendingLocalDraftText(
             sessionKey,
             text: latest.text,
             attachments: stored?.attachments ?? [],
-            ...(stored?.localAttachments ? { localAttachments: stored.localAttachments } : {}),
             revision: Math.max(stored?.revision ?? 0, latest.observedRevision),
             updatedAt: Math.max(latest.updatedAt, (stored?.updatedAt ?? 0) + 1),
             dirtyText: true,

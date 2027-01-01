@@ -140,7 +140,7 @@ import {
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
-import { isSyncedComposerDraftObserved, preserveRecoveredLocalDraft, readSyncedComposerDraft } from '@/session/syncedComposerDraftStore';
+import { isSyncedComposerDraftObserved, preserveRecoveredLocalDraft, readSyncedComposerDraft, readSyncedComposerDraftSync } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -1836,7 +1836,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     canKeepUploadDraft,
     waitForPendingUploads,
     beginOutboxAttachmentHandoff,
-    getUploadedSource,
+    getUploadedSource: getActiveUploadedSource,
+    takeUploadedSource,
     insertUploadedAttachment,
     getUploadedAttachmentId,
     releaseUploadedSources,
@@ -1878,7 +1879,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setAttachments((current) => insertUploadedAttachment(current, attachment));
       if (queueEditingRef.current || messageEditingRef.current || isCompanionSubpage || isSharedTaskPeer(deviceId)) return;
       const draft = syncedComposerDraftRef.current;
-      if (draft?.localHydrated) draft.syncUploadedAttachment(attachment);
+      if (draft?.localHydrated) draft.syncUploadedAttachment(attachment, () => takeUploadedSource(attachment.id));
       else uploadsBeforeHydration.current.add(attachment.id);
     },
     onError: setAttachmentError,
@@ -1888,6 +1889,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       requestAnimationFrame(() => composerInputRef.current?.focus());
     },
   });
+  const getDraftAttachmentSource = (id: string) => readSyncedComposerDraftSync(deviceId, sessionId)
+    ?.localAttachments?.find(item => item.attachment.id === id)?.source;
+  const getUploadedSource = (id: string) => getActiveUploadedSource(id) ?? getDraftAttachmentSource(id)?.candidate;
   const attachmentError = attachmentNotice?.uploadLocalId && !pendingUploads.some(
     upload => upload.localId === attachmentNotice.uploadLocalId && upload.failed,
   ) ? null : attachmentNotice?.message ?? null;
@@ -6553,10 +6557,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     if (!syncedComposerDraft.localHydrated || !uploadsBeforeHydration.current.size) return;
     for (const attachment of attachmentsRef.current) {
-      if (uploadsBeforeHydration.current.has(attachment.id)) syncedComposerDraft.syncUploadedAttachment(attachment);
+      if (uploadsBeforeHydration.current.has(attachment.id)) {
+        syncedComposerDraft.syncUploadedAttachment(attachment, () => takeUploadedSource(attachment.id));
+      }
     }
     uploadsBeforeHydration.current.clear();
-  }, [syncedComposerDraft.localHydrated, syncedComposerDraft.syncUploadedAttachment]);
+  }, [syncedComposerDraft.localHydrated, syncedComposerDraft.syncUploadedAttachment, takeUploadedSource]);
 
   const shareLightboxImage = useCallback(async (
     media: MobileMessageGalleryImage['payload']['media'],
@@ -8905,11 +8911,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             state: 'queued', uploads: [], clearBoundaryMs: clearedAt !== null && Number.isFinite(clearedAt) ? clearedAt : null,
           };
           for (let slot = 0; slot < readyAttachments.length; slot++) {
-            const source = getUploadedSource(readyAttachments[slot].id);
-            if (!source && !outboxAttachmentNeedsLocalBytes(readyAttachments[slot])) continue;
+            const attachment = readyAttachments[slot];
+            const staged = getDraftAttachmentSource(attachment.id);
+            const source = staged?.candidate ?? getActiveUploadedSource(attachment.id);
+            if (!source && !outboxAttachmentNeedsLocalBytes(attachment)) continue;
             if (!source) throw new Error(t('session.screen.attachmentsNotCarriedBack', { count: 1 }));
-            record.uploads.push(await retainOutboxFile(record, item.attachmentSlots.findIndex(
-                    (attachment) => attachment?.id === readyAttachments[slot].id), source));
+            const release = staged?.retain();
+            try {
+              record.uploads.push(await retainOutboxFile(record, item.attachmentSlots.findIndex(
+                (entry) => entry?.id === attachment.id), source));
+            } finally {
+              release?.();
+            }
           }
           for (const { localId, source } of pendingSources) {
             record.uploads.push(await retainOutboxFile(record, item.slotByLocalId[localId]!, source));

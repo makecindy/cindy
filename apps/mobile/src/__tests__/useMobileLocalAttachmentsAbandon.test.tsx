@@ -1012,6 +1012,25 @@ describe('unsent uploads across conversation navigation', () => {
     expect(back.latest().getUploadedSource('att-plan.pdf')?.uri).toBe('file:///stage/plan.pdf');
   });
 
+  it('keeps a transferred draft source through navigation and an outbox copy', async () => {
+    const first = open();
+    await pick(first);
+    await act(async () => { runtime.uploads[0].resolve(); await first.latest().waitForPendingUploads(); });
+    const id = 'att-plan.pdf';
+    const staged = first.latest().takeUploadedSource(id)!;
+    expect(staged.candidate.uri).toBe('file:///stage/att-plan.pdf');
+    expect(first.latest().getUploadedSource(id)).toBeUndefined();
+    first.latest().releaseUploadedSources([id]);
+    leave();
+    await flush();
+    expect(runtime.deleteFile).not.toHaveBeenCalledWith(staged.candidate.uri, { idempotent: true });
+    const releaseCopy = staged.retain();
+    staged.release();
+    expect(runtime.deleteFile).not.toHaveBeenCalledWith(staged.candidate.uri, { idempotent: true });
+    releaseCopy();
+    expect(runtime.deleteFile).toHaveBeenCalledWith(staged.candidate.uri, { idempotent: true });
+  });
+
   it.each(['editing', 'logout', 'revoke', 'archived', 'deleted'])('abandons the transfer on %s', async mode => {
     const abandoned = vi.fn();
     const first = open('a', undefined, mode !== 'editing');

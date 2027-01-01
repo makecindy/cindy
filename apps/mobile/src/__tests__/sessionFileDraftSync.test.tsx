@@ -348,6 +348,7 @@ async function mountSyncedSession(
   const messageEditingRef: { current: object | null } = { current: null };
   const sendInFlightRef = { current: false };
   const useSessionFileDraftSync = runInNewContext(compiledSessionHarness, {
+    takeUploadedSource: () => undefined,
     restoredUpload: mountOptions?.restoredUpload,
     useLayoutEffect,
     useRemoteDraftImagePreviews: () => undefined,

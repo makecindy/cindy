@@ -207,7 +207,8 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('draftOwner: !isScopedPeer(deviceId) ? outboxOwner : undefined');
     expect(source).toContain('!queueEditingRef.current && !messageEditingRef.current');
     expect(source).toContain('else uploadsBeforeHydration.current.add(attachment.id);');
-    expect(source).toContain('if (uploadsBeforeHydration.current.has(attachment.id)) syncedComposerDraft.syncUploadedAttachment(attachment);');
+    expect(source).toContain('if (uploadsBeforeHydration.current.has(attachment.id)) {');
+    expect(source).toContain('syncedComposerDraft.syncUploadedAttachment(attachment, () => takeUploadedSource(attachment.id));');
 
     expect(source).toMatch(/<ResizableComposerInputRow\s+resize=\{composerResize\}\s+key=\{sessionId\}/);
     const draftScopeStart = source.indexOf('const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);');
