@@ -107,20 +107,51 @@ export function runningSourceRow(
   return -1;
 }
 
+const insertAt = <T>(items: readonly T[], row: number, item: T): T[] => [...items.slice(0, row), item, ...items.slice(row)];
+const shiftFrom = (indexes: ReadonlySet<number>, row: number) => new Set([...indexes].map((index) => (index >= row ? index + 1 : index)));
+
+function keepRunningMember(
+  placed: ModelGroupPlacedRoute,
+  configured: ModelGroupRoute,
+  running: ModelGroupRunningSource,
+  providerUseFor: NonNullable<ModelGroupPlacementDeps['providerUseFor']>,
+  config: ModelGroupsConfig,
+): ModelGroupPlacedRoute {
+  const members = config.sourceRoutes?.find((route) => route.id === configured.parent?.id)?.sources ?? [];
+  const at = members.findIndex((member) => member.providerId === running.providerId && !member.agentDeviceId
+    && (!member.accountId || !running.accountId || member.accountId === running.accountId));
+  const decision = at >= 0 && !isProviderShareAgentDeviceId(running.agentDeviceId) ? providerUseFor(running.providerId) : null;
+  if (!decision || decision.mode === 'off') return placed;
+  if ((decision.mode === 'via' ? decision.via : null) === (running.agentDeviceId || null)) return placed;
+  const { off, weight, tier } = members[at];
+  const kept: ModelGroupCandidate = {
+    agentKind: running.agentKind, providerId: running.providerId, model: running.model,
+    ...(running.agentDeviceId ? { agentDeviceId: running.agentDeviceId } : {}),
+    ...(running.accountId ? { accountId: running.accountId } : {}),
+    ...(off ? { off } : {}), ...(weight ? { weight } : {}), ...(tier ? { tier } : {}),
+  };
+  const later = new Set(members.slice(at + 1).map((member) => member.providerId));
+  const next = configured.candidates.findIndex((candidate) => later.has(candidate.providerId));
+  const row = next >= 0 ? next : configured.candidates.length;
+  return {
+    route: { ...placed.route, candidates: insertAt(placed.route.candidates, row, kept) },
+    failoverCovers: placed.failoverCovers,
+    notUsedHere: shiftFrom(placed.notUsedHere, row),
+    configured: insertAt(placed.configured, row, undefined),
+  };
+}
+
 function keepRunningSource(
   placed: ModelGroupPlacedRoute & { notUsedHere: Set<number> },
   configured: ModelGroupRoute,
   running: ModelGroupRunningSource,
-  providerUseFor: ModelGroupPlacementDeps['providerUseFor'],
+  providerUseFor: NonNullable<ModelGroupPlacementDeps['providerUseFor']>,
+  config: ModelGroupsConfig,
 ): ModelGroupPlacedRoute {
   const here = runsOn(running);
-  const present = placed.route.candidates.flatMap((candidate, index) => (here(candidate) ? [index] : []));
-  if (present.length > 0) {
-    if (present.every((index) => placed.notUsedHere.has(index))) placed.notUsedHere.delete(present[0]);
-    return placed;
-  }
+  if (placed.route.candidates.some(here)) return placed;
   const row = runningSourceRow(configured, running, providerUseFor);
-  if (row < 0) return placed;
+  if (row < 0) return keepRunningMember(placed, configured, running, providerUseFor, config);
   const source = configured.candidates[row];
   let kept = source;
   if ((source.agentDeviceId || null) !== (running.agentDeviceId || null)) {
@@ -130,12 +161,13 @@ function keepRunningSource(
     if (running.accountId) kept.accountId = running.accountId;
     else delete kept.accountId;
   }
-  const insert = <T>(items: readonly T[], item: T): T[] => [...items.slice(0, row), item, ...items.slice(row)];
+  const notUsedHere = shiftFrom(placed.notUsedHere, row);
+  if (placed.notUsedHere.has(row)) notUsedHere.add(row);
   return {
-    route: { ...placed.route, candidates: insert(placed.route.candidates, kept) },
+    route: { ...placed.route, candidates: insertAt(placed.route.candidates, row, kept) },
     failoverCovers: placed.failoverCovers,
-    notUsedHere: new Set([...placed.notUsedHere].map((index) => (index >= row ? index + 1 : index))),
-    configured: insert(placed.configured, source),
+    notUsedHere,
+    configured: insertAt(placed.configured, row, source),
     tablePlaceIdx: row + 1,
   };
 }
@@ -160,5 +192,5 @@ export function placeModelGroupRoute(
     notUsedHere,
     configured: route.candidates,
   };
-  return options.running && providerUseFor ? keepRunningSource(placed, route, options.running, providerUseFor) : placed;
+  return options.running && providerUseFor ? keepRunningSource(placed, route, options.running, providerUseFor, config) : placed;
 }

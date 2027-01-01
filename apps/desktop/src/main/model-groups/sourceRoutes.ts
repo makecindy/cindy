@@ -547,16 +547,26 @@ function sourceUsableAt(catalog: SourceCatalog, providerId: string, agentDeviceI
   return locationViews(catalog, agentDeviceId).some((view) => view.id === providerId && usable(view));
 }
 
+function sharedSourceSettings(rows: readonly ModelGroupSource[]): Pick<ModelGroupSource, 'off' | 'weight' | 'tier' | 'sameModelsOnly'> {
+  const [first] = rows;
+  const same = (field: 'off' | 'weight' | 'tier' | 'sameModelsOnly') => rows.every((row) => row[field] === first[field]);
+  return {
+    ...(first.off && same('off') ? { off: first.off } : {}),
+    ...(first.weight && same('weight') ? { weight: first.weight } : {}),
+    ...(first.tier && same('tier') ? { tier: first.tier } : {}),
+    ...(first.sameModelsOnly && same('sameModelsOnly') ? { sameModelsOnly: first.sameModelsOnly } : {}),
+  };
+}
+
 function sourcesWhereUsed(sources: readonly ModelGroupSource[], catalog: SourceCatalog): readonly ModelGroupSource[] {
   if (!catalog.usedThrough) return sources;
   const taken = new Set(sources.map(modelGroupSourceKey));
   return sources.flatMap((source) => {
     if (source.agentDeviceId) return [source];
     const via = catalog.usedThrough!(source.providerId);
-    if (!via && sourceUsableAt(catalog, source.providerId, undefined)) return [source];
     if (!via || !sourceUsableAt(catalog, source.providerId, via)) return [source];
-    const { accountId: _accountId, allowCredits: _allowCredits, ...rest } = source;
-    const there: ModelGroupSource = { ...rest, agentDeviceId: via };
+    const rows = sources.filter((item) => item.providerId === source.providerId && !item.agentDeviceId);
+    const there: ModelGroupSource = { providerId: source.providerId, agentDeviceId: via, ...sharedSourceSettings(rows) };
     const key = modelGroupSourceKey(there);
     if (taken.has(key)) return [];
     taken.add(key);
@@ -700,8 +710,13 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
 
 export function effectiveModelGroupsConfig(stored: ModelGroupsConfig, catalog: SourceCatalog | null, options?: { forSelected?: boolean }): ModelGroupsConfig {
   if (!catalog) return stored;
-  const details = [...(stored.sourceRoutes ?? []).map((route) => flattenManualSourceRoute(route, catalog)), ...buildAutoSourceRoutes(catalog, stored)]
-    .map((route) => ({ route, ...expandSourceRouteDetail(route, catalog) }));
+  const details = [
+    ...(stored.sourceRoutes ?? []).map((route) => ({
+      route: flattenManualSourceRoute(route, catalog),
+      ...expandSourceRouteDetail(flattenManualSourceRoute({ ...route, sources: [...sourcesWhereUsed(route.sources, catalog)] }, catalog), catalog),
+    })),
+    ...buildAutoSourceRoutes(catalog, stored).map((route) => ({ route, ...expandSourceRouteDetail(route, catalog) })),
+  ];
   const sourceRoutes = details.map(({ route, stopped }): ModelGroupSourceRoute => (stopped.length > 0 ? { ...route, stoppedModels: stopped } : route));
   const expanded = details.flatMap((detail) => detail.routes).slice(0, MODEL_GROUP_EXPANDED_LIMIT);
   const kept = options?.forSelected

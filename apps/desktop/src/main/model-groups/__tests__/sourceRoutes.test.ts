@@ -8,6 +8,7 @@ import {
   normalizeModelGroupsConfig,
   resolveModelGroupCandidateEffort,
   type ModelGroupCandidate,
+  type ModelGroupSourceRoute,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate } from '../pick.js';
@@ -93,6 +94,22 @@ describe('provider routes', () => {
     for (const config of [expand(away, null), expand(away, 'laptop'), expand(away, 'studio', away)]) {
       expect(places(config, 'mine')).toEqual([['xd', undefined, undefined, undefined]]);
     }
+  });
+
+  it('does not carry settings of one local account to the computer the usage table names', () => {
+    const accounts = ['a', 'b'].map((id) => ({ id, label: id, accountKey: id, usable: true }));
+    const through = (route: Partial<ModelGroupSourceRoute>) => childrenOf(effectiveModelGroupsConfig(normalizeModelGroupsConfig({
+      routes: [], sourceRoutes: [{ id: 'mine', name: 'Mine', strategy: 'order', sources: [{ providerId: 'openai' }], ...route }],
+    }), {
+      views: [SUBSCRIPTION, GATEWAY], agents: AGENTS, available: () => true, localAccounts: new Map([['openai', accounts]]),
+      remote: new Map([['studio', [SUBSCRIPTION]]]), usedThrough: (id) => (id === 'openai' ? 'studio' : null),
+    }), 'mine').find((child) => child.parent?.model?.includes('luna'))?.candidates
+      .map((item) => [item.providerId, item.agentDeviceId, item.accountId, item.weight, item.off]);
+    const accountSettings = [{ providerId: 'openai', accountId: 'a', weight: 7, off: true }];
+    expect(through({ accountSettings })).toEqual([['openai', 'studio', undefined, undefined, undefined]]);
+    expect(through({ sources: [{ providerId: 'openai', weight: 3 }], accountSettings })).toEqual([['openai', 'studio', undefined, 3, undefined]]);
+    expect(through({ sources: [{ providerId: 'openai', accountId: 'a', weight: 7, off: true }, { providerId: 'openai', accountId: 'b' }] }))
+      .toEqual([['openai', 'studio', undefined, undefined, undefined]]);
   });
 
   it('combines providers of one brand automatically and expands the route per model', () => {

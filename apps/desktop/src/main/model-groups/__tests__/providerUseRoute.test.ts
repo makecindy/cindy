@@ -4,7 +4,9 @@ import {
   modelGroupCandidateKey,
   normalizeModelGroupsConfig,
   type ModelGroupCandidate,
+  type ModelGroupSource,
   type ModelGroupStrategy,
+  type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { resolveBoundScheduleModelGroup } from '../boundScheduleRouting.js';
 import type { ModelGroupProviderUseDecision } from '../providerUseRoute.js';
@@ -39,13 +41,18 @@ function world(options: {
   remote?: Record<string, string[]>;
   rows?: ModelGroupCandidate[];
   strategy?: ModelGroupStrategy;
+  members?: ModelGroupSource[];
 }) {
   const table = options.table ?? {};
   const here = options.here ?? ['cur', 'other'];
   const remote = options.remote ?? { [STUDIO]: ['cur', 'other'], [MINI]: ['cur', 'other'] };
-  const config = normalizeModelGroupsConfig({
+  const stored = normalizeModelGroupsConfig({
     routes: [{ id: SELECTION.id, name: 'Smart', strategy: options.strategy ?? 'order', candidates: options.rows ?? [row('cur'), row('other')] }],
   });
+  const config: ModelGroupsConfig = options.members ? {
+    routes: stored.routes.map((route) => ({ ...route, parent: { id: 'mine', name: 'Mine', model: MODEL } })),
+    sourceRoutes: [{ id: 'mine', name: 'Mine', strategy: options.strategy ?? 'order', sources: options.members }],
+  } : stored;
   const providerUseFor = (providerId: string) => table[providerId] ?? null;
   const resolver = createModelGroupResolver({
     config: () => config,
@@ -78,6 +85,9 @@ function world(options: {
       candidateFacts: extra.facts ?? ((...args) => resolver.candidateFacts(...args)),
       pickWithRouteState: (input) => resolver.pickWithRouteState(input),
       providerUseFor,
+      sourceStatus: (source) => (!source.agentDeviceId && table[source.providerId]?.mode === 'off'
+        ? { kind: 'disabled', reason: 'suspended', sourceName: source.providerId }
+        : { kind: 'normal' }),
       now: () => NOW,
     }, 'task', current),
     recover: (current: ModelGroupTurnCurrentRoute) => computeModelGroupSwitchOffer({
@@ -118,17 +128,27 @@ function world(options: {
 describe('a running task and the provider use table', () => {
   it.each([
     ['direct → via another computer', undefined, via(STUDIO)],
-    ['direct → off', undefined, off],
     ['via → direct', STUDIO, direct],
     ['via → via a third computer', STUDIO, via(MINI)],
-    ['via → off', STUDIO, off],
-  ])('stays where it runs when only the table changed: %s', async (_name, runsOn, cur) => {
+  ])('stays where it runs when the table only names another computer: %s', async (_name, runsOn, cur) => {
     const tasks = world({ table: { cur, other: direct } });
     await expect(tasks.send(tasks.running(runsOn))).resolves.toMatchObject({ action: 'keep', reason: 'cache-warm' });
     await expect(tasks.send(tasks.running(runsOn, { lastTurnEndedAt: NOW - 48 * HOUR, contextTokens: 150_000 })))
       .resolves.toMatchObject({ action: 'keep' });
     await expect(tasks.schedule(runsOn ?? null))
       .resolves.toMatchObject({ kind: 'route', route: { providerId: 'cur', agentDeviceId: runsOn ?? null } });
+  });
+
+  it.each([
+    ['direct → off', undefined, 'source-disabled'],
+    ['via → off', STUDIO, 'preflight-unavailable'],
+  ])('moves to another provider on the next message once the table says off: %s', async (_name, runsOn, cause) => {
+    const tasks = world({ table: { cur: off, other: direct } });
+    await expect(tasks.send(tasks.running(runsOn))).resolves.toMatchObject({
+      action: 'switch', cause, target: { providerId: 'other', agentDeviceId: null },
+    });
+    await expect(tasks.schedule(runsOn ?? null))
+      .resolves.toMatchObject({ kind: 'route', route: { providerId: 'other', agentDeviceId: null } });
   });
 
   it('does not treat its own source on the newly chosen computer as a better pick after a long pause', async () => {
@@ -174,6 +194,21 @@ describe('a running task and the provider use table', () => {
     await expect(tasks.recover(tasks.running())).resolves.toBeNull();
     const broken = world({ table: { cur: off, other: direct }, here: ['other'] });
     await expect(broken.send(broken.running())).resolves.toMatchObject({ action: 'switch', target: { providerId: 'other', agentDeviceId: null } });
+  });
+
+  it.each([
+    ['direct → via a computer without this model', undefined, via(STUDIO)],
+    ['via → direct without this model here', STUDIO, direct],
+  ])('stays in a provider route when the newly chosen computer lacks its model: %s', async (_name, runsOn, cur) => {
+    const members = [{ providerId: 'cur' }, { providerId: 'other' }];
+    const tasks = world({ table: { cur, other: direct }, rows: [row('other')], members });
+    await expect(tasks.send(tasks.running(runsOn))).resolves.toMatchObject({ action: 'keep' });
+    await expect(tasks.send(tasks.running(runsOn, { lastTurnEndedAt: NOW - 48 * HOUR, contextTokens: 150_000 })))
+      .resolves.toMatchObject({ action: 'keep' });
+    const stopped = world({ table: { cur: off, other: direct }, rows: [row('other')], members });
+    await expect(stopped.send(stopped.running(runsOn))).resolves.toMatchObject({ action: 'switch', target: { providerId: 'other' } });
+    const removed = world({ table: { cur, other: direct }, rows: [row('other')], members: [{ providerId: 'other' }] });
+    await expect(removed.send(removed.running(runsOn))).resolves.toMatchObject({ action: 'switch', target: { providerId: 'other' } });
   });
 
   it('still leaves a source the group itself no longer has', async () => {
