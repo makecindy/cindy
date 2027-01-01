@@ -1845,7 +1845,9 @@ describe('useSyncedComposerDraft', () => {
     }
   });
 
-  it.each(['already observed', 'while away'] as const)('distinguishes a host clear %s around an empty draft', async kind => {
+  it.each([
+    'already observed', 'while away', 'while away with failed GET',
+  ] as const)('distinguishes a host clear %s around an empty draft', async kind => {
     const deviceId = 'mac-mini';
     const sessionKey = 'empty-draft';
     const photo = {
@@ -1856,10 +1858,12 @@ describe('useSyncedComposerDraft', () => {
     } satisfies RemoteSerializedAttachment;
     let revision = kind === 'already observed' ? 1 : 0;
     let clearedAt = kind === 'already observed' ? 1000 : undefined;
+    let failGet = false;
     let visible: RemoteSerializedAttachment[] = [];
     const add = Promise.withResolvers<{ applied: boolean; revision: number; draft: null }>();
     const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        if (failGet && args[0] === sessionKey) throw new Error('temporary draft read failure');
         return { sessionKey: args[0], revision, draft: null, ...(args[0] === sessionKey ? { clearedAt } : {}) };
       }
       return add.promise;
@@ -1878,15 +1882,24 @@ describe('useSyncedComposerDraft', () => {
     hook.rerender({ sessionKey: 'other-draft' });
     await act(async () => {
       add.resolve({ applied: true, revision: 1, draft: null });
-      if (kind === 'while away') {
+      if (kind !== 'already observed') {
         revision = 2;
         clearedAt = 2000;
+        failGet = kind === 'while away with failed GET';
       }
     });
     hook.rerender({ sessionKey });
     await act(async () => {});
-    expect(visible).toEqual(kind === 'while away' ? [] : [photo]);
-    if (kind === 'while away') {
+    if (failGet) {
+      expect(visible).toEqual([photo]);
+      expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
+      failGet = false;
+      hook.rerender({ connected: false });
+      hook.rerender({ connected: true });
+      await act(async () => {});
+    }
+    expect(visible).toEqual(kind === 'already observed' ? [photo] : []);
+    if (kind !== 'already observed') {
       expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
     }
   });

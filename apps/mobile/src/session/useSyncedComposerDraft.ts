@@ -470,6 +470,7 @@ export function useSyncedComposerDraft(
     };
   }
   const currentRemoteSyncToken = remoteSyncTokenRef.current.token;
+  const attachmentReplayTokenRef = useRef(0);
   const isAwaitingReconnectGet = useCallback(
     () => (optionsRef.current.connected || optionsRef.current.connecting)
       && remoteSyncTokenRef.current.hydratedToken !== remoteSyncTokenRef.current.token,
@@ -1981,6 +1982,7 @@ export function useSyncedComposerDraft(
               updateObservedComposerDraft(deviceId, sessionKey, revisionRef.current, true, '');
             }
           }
+          attachmentReplayTokenRef.current = currentRemoteSyncToken;
         } catch (err) {
           if (isUnsupportedDraftChannelError(err)) {
             unsupportedDraftSyncDevices.add(deviceId);
@@ -2418,7 +2420,8 @@ export function useSyncedComposerDraft(
   const localHydrated = activeScopeKey !== null && localHydratedToken === currentScopeToken;
   const hydrated = localHydrated && (!waitingForRemoteHydration || remoteHydratedToken === currentRemoteSyncToken);
   useEffect(() => {
-    if (!deviceId || !sessionKey || !connected || !hydrated || paused) return;
+    if (!deviceId || !sessionKey || !connected || !hydrated || paused ||
+      attachmentReplayTokenRef.current !== currentRemoteSyncToken) return;
     const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
     for (const item of cached?.localAttachments ?? []) {
       if (!item.syncRejected) syncUploadedAttachment(item.attachment);
