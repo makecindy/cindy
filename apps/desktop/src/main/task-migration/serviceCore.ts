@@ -228,7 +228,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     moveHost = host;
     host.onIdle((sessionId) => {
       const own = waitingMoves.get(sessionId);
-      // 自己在等也要通知同目录下其他等待目录的任务，自己优先。
       for (const pending of new Set([...(own ? [own] : []), ...waitingMoves.all()]))
         setImmediate(() => void waitingMoves.settle(pending));
     });
@@ -1182,7 +1181,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         running.delete(key);
         const at = Date.now();
         const checks = moveChecks.get(key)?.count ?? 0;
-        // 没拿到源端锁、记录也对不上时，这次什么都没做，不能算作已核对或已恢复过。
         if (attempted) moveChecks.set(key, { at, count: check ? checks + 1 : 0 });
         else if (check) moveChecks.set(key, { at, count: checks });
         else stalledSince.set(`${scope.root}:${record.id}`, at);
