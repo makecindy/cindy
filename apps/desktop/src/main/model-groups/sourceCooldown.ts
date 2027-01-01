@@ -97,9 +97,8 @@ export function reportRouteCooldownSkip(
 
 export function reportRouteStartCooldownSkips(trace: readonly ModelGroupTraceEntry[]): void {
   try {
-    const picked = trace.findIndex(entry => entry.state === 'picked');
     const reported = new Set<string>();
-    for (const entry of trace.slice(0, Math.max(picked, 0))) {
+    for (const entry of trace) {
       if (entry.why !== 'cooldown' || entry.coolingUntilMs === undefined) continue;
       const source = cooldownSourceOf(entry) ?? UNKNOWN_SOURCE;
       const key = `${source.origin}:${source.trigger}:${entry.cooldownKind}:${entry.cooldownScope}:${entry.coolingUntilMs}`;

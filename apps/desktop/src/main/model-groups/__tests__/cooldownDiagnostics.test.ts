@@ -330,6 +330,75 @@ describe('shared source cooldown diagnostics', () => {
     }
   });
 
+  const dispatchStart = async (strategy: 'cheapest' | 'order', prices: number[]) => {
+    const sources = prices.map((_price, index) => ({
+      agentKind: 'codex' as const, providerId: `bait-source-${index}`, model: 'bait-priced-model',
+    }));
+    const views = sources.map(source => ({
+      id: source.providerId, name: 'Bait Source', source: 'user', type: 'openai', connected: true, agents: ['codex'],
+      routing: { codex: { authStrategy: 'api-key-header' } },
+      models: { codex: [{ id: source.model, name: 'Bait Priced', mode: 'chat' }] },
+    }) as unknown as ProviderView);
+    state.config = { routes: [{ id: 'bait-route', name: 'Bait Route', strategy, candidates: sources }] } satisfies ModelGroupsConfig;
+    const runtime = createModelGroupRuntime({
+      scope: () => SCOPE,
+      localViews: async () => views,
+      pluginEngines: () => [],
+      localAgents: () => ['codex'],
+      localSubscriptionQuota: () => null,
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      pricing: async () => ({
+        gateway: null,
+        reference: Object.fromEntries(sources.map((source, index) => [
+          source.providerId, { [source.model]: { outputPerMtok: prices[index], currency: 'USD' } },
+        ])) as never,
+      }),
+    });
+    const start = createModelGroupSessionStart({
+      resolve: request => runtime.resolver.resolve(request),
+      commit: () => {},
+      bind: () => {},
+      writeNote: () => {},
+      t: key => key,
+      locale: () => 'en',
+      locationName: () => 'bait-device-name',
+      now: () => Date.now(),
+      createToken: () => 'token',
+    });
+    const cool = (index: number, trigger: 'auth' | 'unavailable' = 'auth') => recordRouteSourceFailure(
+      SCOPE, sources[index]!, 'model', { diagnostic: { origin: 'recovery', trigger } },
+    );
+    return {
+      cool,
+      dispatch: async () => {
+        const prepared = await start.prepare('bait-route', { keptModelName: 'bait-kept' });
+        start.attach('bait-session-id', prepared!.token);
+        start.dispatched('bait-session-id', 'bait-message');
+        start.dispatched('bait-session-id', 'bait-message');
+        return { picked: prepared!.route?.providerId, skipped: skips().map(record => record.meta.trigger) };
+      },
+    };
+  };
+
+  it.each([
+    ['a cheaper source listed after the picked one', 'cheapest', [15, 3], [[1, 'auth']], 'bait-source-0', ['auth']],
+    ['cheaper sources listed before and after the picked one', 'cheapest', [1, 15, 2], [[0, 'auth'], [2, 'unavailable']], 'bait-source-1', ['auth', 'unavailable']],
+    ['identical cooldowns on both sides of the picked one', 'cheapest', [1, 15, 2], [[0, 'auth'], [2, 'auth']], 'bait-source-1', ['auth']],
+    ['no cooldown', 'cheapest', [15, 3], [], 'bait-source-1', []],
+    ['list order with the cooling source first', 'order', [15, 3], [[0, 'auth']], 'bait-source-1', ['auth']],
+    ['list order with a cooling source after the picked one', 'order', [15, 3], [[1, 'auth']], 'bait-source-0', ['auth']],
+  ] as const)('reports every cooldown the new task trace marks as skipped: %s', async (_name, strategy, prices, cooled, picked, skipped) => {
+    const task = await dispatchStart(strategy, [...prices]);
+    for (const [index, trigger] of cooled) task.cool(index, trigger);
+    expect(await task.dispatch()).toEqual({ picked, skipped });
+    expect(JSON.stringify(state.records)).not.toContain('bait');
+  });
+
   it('keeps recording and routing when the logger fails', async () => {
     state.loggerThrows = true;
     expect(failFirstSession).not.toThrow();
