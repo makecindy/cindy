@@ -74,7 +74,7 @@ export function kimiUsageWindowMinutes(id: KimiUsageWindowId): number | undefine
 
 export function parseKimiUsageRequest(
   input: unknown,
-): { providerId: string; agent?: AgentKind; forceRefresh?: boolean; userInitiated?: boolean } | null {
+): { providerId: string; agent?: AgentKind; forceRefresh?: boolean } | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const value = input as Record<string, unknown>;
   if (
@@ -86,12 +86,10 @@ export function parseKimiUsageRequest(
   if (value.agent !== undefined && !['claude-code', 'codex', 'pi'].includes(value.agent as string))
     return null;
   if (value.forceRefresh !== undefined && typeof value.forceRefresh !== 'boolean') return null;
-  if (value.userInitiated !== undefined && typeof value.userInitiated !== 'boolean') return null;
   return {
     providerId: value.providerId,
     agent: value.agent as AgentKind | undefined,
     forceRefresh: value.forceRefresh as boolean | undefined,
-    ...(value.userInitiated ? { userInitiated: true } : {}),
   };
 }
 

@@ -1,9 +1,8 @@
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createChatExecutionCore, type ChatExecutionCorePorts, type Execution } from '../chatExecutionCore.js';
-import { HELD_LOGINS, holdLogin, unavailable } from '../../maker-host/__tests__/heldLoginFixture.js';
 import type { Member, Message, Room, Snapshot } from '../chatServerGroupCore.js';
 import type { ChatAssistantSessionRecord, ChatLiveTaskCardRecord, ChatPendingTaskCardRecord, ChatPrivateTaskReturnRecord } from '../chatServerWorkspaces.js';
 
@@ -197,33 +196,6 @@ function createHarness(options: { isGroupInputLive?: (id: string, input: string)
   return { core, history, dispatch, dispatchAndWait, reply, diagnostics, warnings, executionUpdates,
     assistantSessionsCalls, assistantSessions: () => assistantSessions, liveCards: () => liveCards };
 }
-
-describe('renewing a sign-in for a group request', () => {
-  it.each(HELD_LOGINS)('renews once per user message while %s', async (_state, respond) => {
-    const login = await holdLogin(respond);
-    const f = createHarness();
-    const source = randomUUID();
-    f.history.push(message(source, 1, 'hello'));
-    const first = request('60000000-0000-4000-8000-000000000001', source, '1');
-    await f.reply(await f.dispatchAndWait(first), 'done');
-    expect(await login.renewalsSince()).toBe(1);
-    await f.dispatchAndWait({ ...first, id: '60000000-0000-4000-8000-000000000002' });
-    expect(await login.renewalsSince()).toBe(1);
-  });
-
-  it.each([
-    ['a companion', { author: { kind: 'bot', name: 'Mimi' } }],
-    ['an imported message', { origin: 'import' }],
-    ['a reply sent on the user’s behalf', { maskAttribution: { name: 'Mimi' } }],
-  ])('does not renew early for %s', async (_source, extra) => {
-    const login = await holdLogin(unavailable);
-    const f = createHarness();
-    const source = randomUUID();
-    f.history.push(message(source, 1, 'hello', extra as unknown as Partial<Message>));
-    await f.dispatchAndWait(request('60000000-0000-4000-8000-000000000001', source, '1'));
-    expect(await login.renewalsSince()).toBe(0);
-  });
-});
 
 describe('group Cindy dispatch diagnostics', () => {
   it.each(['none', 'success', 'failed', 'blocked', 'expired', 'unauthorized', 'consecutive', 'merged', 'error', 'new turn',

@@ -2,7 +2,6 @@ import type {
   VoiceCallHandoffDelivery,
   VoiceCallLiveSessionState,
 } from '@cindy/maker-core';
-import { noteUserMessageTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type { SessionActivityTransition } from '@cindy/maker-shared/session-activity';
 
@@ -159,14 +158,12 @@ export function readVoiceCallUserName(): string {
 }
 export async function dispatchVoiceTask(input: Parameters<Dispatch>[0]): Promise<boolean> {
   if (!dispatch) return false;
-  noteUserMessageTokenRequest(`voice:${input.clientId}`);
   return (await dispatch(input)).ok;
 }
 export async function dispatchVoiceTaskWithReceipt(
   input: VoiceTaskDispatchInput,
 ): Promise<VoiceTaskDispatchResult> {
   if (sessionController) {
-    noteUserMessageTokenRequest(`voice:${input.clientId}`);
     return sessionController.dispatch(input);
   }
   const ok = await dispatchVoiceTask(input);

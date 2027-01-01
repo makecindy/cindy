@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { userTokenRequests } from '../tokenRefreshBackoff.js';
 import { githubCopilotOAuth, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
 import { PROVIDER_QUOTA_REF } from '../../../shared/providerAccountUsage.js';
 import { COPILOT_USAGE_ENDPOINT, currentCopilotUsage, parseCopilotUsage } from '../../../shared/copilotUsage.js';
@@ -1255,17 +1254,6 @@ describe('Kimi Code subscription quota', () => {
     expect(fetcher).toHaveBeenCalledWith('https://api.kimi.com/coding/v1/usages', expect.objectContaining({ redirect: 'error', headers: expect.objectContaining({ Authorization: 'Bearer synthetic-key' }) }));
     await read();
     expect(fetcher).toHaveBeenCalledTimes(1);
-  });
-
-  it('counts only a refresh the user asked for as a user action', async () => {
-    current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
-    setAccountUsageOAuthReader(() => 'fixture-oauth-token', async () => {});
-    const before = userTokenRequests();
-    await read();
-    await read(true);
-    expect(userTokenRequests()).toBe(before);
-    await readKimiCodingAccountUsage({ providerId: 'kimi-custom', forceRefresh: true, userInitiated: true });
-    expect(userTokenRequests()).toBe(before + 1);
   });
 
   it('coalesces OAuth quota by token and fetches again after logout even if the token is reused', async () => {

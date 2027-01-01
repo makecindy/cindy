@@ -64,7 +64,6 @@ import {
   type BotGroupSpeakingMode,
   type BotGroupSummary,
 } from '../../shared/botGroupChat.js';
-import { noteUserMessageTokenRequest, noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import type { GroupRepository } from '../../shared/botGroupChat.js';
 
 const MAX_CIRCLES_PER_ROUND = 3;
@@ -1763,7 +1762,6 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       const scope = captureScope();
       if (action === 'start') {
         if (plan.status !== 'proposed' || !steps[0]) return failure('PLAN_CLOSED', '这个安排已经开始了');
-        noteUserTokenRequest();
         await beginStep(plan, steps[0], null, scope);
         return { ok: true } as const;
       }
@@ -1786,12 +1784,10 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       if (action === 'continue') {
         const next = steps.find((step) => step.position === current.position + 1);
         if (current.status !== 'done' || !next) return failure('PLAN_CLOSED', '现在不能继续');
-        noteUserTokenRequest();
         await beginStep(plan, next, null, scope);
         return { ok: true } as const;
       }
       if (current.status !== 'failed') return failure('PLAN_CLOSED', '这一步已经做完了');
-      noteUserTokenRequest();
       await beginStep(plan, current, null, scope);
       return { ok: true } as const;
     });
@@ -1988,7 +1984,6 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       .where(and(eq(botGroupMessages.groupId, groupId), eq(botGroupMessages.clientId, clientId)))
       .limit(1);
     if (posted) return { ok: true, messageId: posted.id } as const;
-    noteUserMessageTokenRequest(`group-send:${groupId}:${clientId}`);
     const owner = captureScope();
     let prepared: Omit<BotGroupPreparedAttachments, 'ok'> = { attachments: [], commit: () => undefined, discard: async () => undefined };
     if (attachmentInputs.length > 0) {

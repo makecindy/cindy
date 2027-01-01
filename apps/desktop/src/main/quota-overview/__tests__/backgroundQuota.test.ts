@@ -6,8 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QuotaOverviewService } from '../service';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { hasConnectedSubscriptionPool, readSubscriptionPoolClaudeModels, readSubscriptionPoolCodexModels, setSubscriptionPoolClaudeModelProbe } from '../../subscription-accounts/runtime';
-import * as accountUsage from '../../maker-host/provider-account-usage.js';
-import { userTokenRequests } from '../../maker-host/tokenRefreshBackoff.js';
 import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService';
 import { resetClaudeNativeCliForTest } from '../../maker-host/claude-native-cli.desktop.js';
 
@@ -475,39 +473,6 @@ it.each([true, false])('reads a due quota reset only once with model snapshot=%s
     }
   } finally {
     release();
-  }
-});
-
-it('refreshes Kimi at its reset without counting it as a user action, unlike a manual refresh', async () => {
-  const provider = {
-    id: 'kimi-plan', displayName: 'Kimi', connected: true, models: [],
-    auth: { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } },
-    routing: { pi: { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'oauth-passthrough' } },
-  };
-  vi.spyOn(getDesktopProviderService(), 'listProviders').mockResolvedValue([provider] as never);
-  accountUsage.setAccountUsageProviderReader(() => provider as never);
-  accountUsage.setAccountUsageOAuthReader(() => 'fixture-token', async () => {});
-  const fetchUsage = vi.fn<typeof fetch>(async () => Response.json({
-    usages: { limit_5h: { used_ratio: '0.8', reset_time: new Date(Date.now() + 6.5 * MINUTE_MS).toISOString() } },
-  }));
-  accountUsage.setAccountUsageFetch(fetchUsage);
-  accountUsage.setAccountUsageNow(() => Date.now());
-  const overview = new QuotaOverviewService();
-  const release = overview.acquire();
-  try {
-    await vi.advanceTimersByTimeAsync(5 * MINUTE_MS + 500);
-    const reads = fetchUsage.mock.calls.length;
-    expect(reads).toBeGreaterThan(0);
-    const before = userTokenRequests();
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(fetchUsage.mock.calls.length).toBeGreaterThan(reads);
-    expect(userTokenRequests()).toBe(before);
-    overview.refresh(true);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(userTokenRequests()).toBe(before + 1);
-  } finally {
-    release();
-    accountUsage.resetProviderAccountUsageForTest();
   }
 });
 

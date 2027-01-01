@@ -648,6 +648,30 @@ describe('登录流与凭证落盘失败', () => {
     expect(JSON.parse(storage.map.get('acme')!).access_token).toBe('at-new');
   });
 
+  it.each(['relogin', 'logout'] as const)('a failed refresh does not delay the login that follows a %s', async action => {
+    autoAuthorize();
+    seedBlob('acme', { access_token: 'fake-old', refresh_token: 'fake-same-refresh', expires_at: nowMs - 1 });
+    fetchResponder = () => new Response('{}', { status: 503 });
+    await expect(readGenericOAuthAccessToken('acme', OAUTH)).rejects.toThrow('provider_oauth_refresh_failed');
+    await expect(readGenericOAuthAccessToken('acme', OAUTH)).rejects.toThrow('provider_oauth_refresh_failed');
+    expect(fetchCalls).toHaveLength(1);
+
+    const answer = (accessToken: string, expiresIn: number) => () => new Response(JSON.stringify({
+      access_token: accessToken, refresh_token: 'fake-same-refresh', expires_in: expiresIn,
+    }));
+    if (action === 'relogin') {
+      fetchResponder = answer('fake-new-login', 1);
+      expect((await runGenericOAuthLogin({ id: 'acme', name: 'Acme' }, OAUTH)).ok).toBe(true);
+    } else {
+      const restore = removeGenericOAuthCredentialsReversibly('acme')!;
+      expect(restore()).toBe(true);
+    }
+    const sent = fetchCalls.length;
+    fetchResponder = answer('fake-renewed', 3600);
+    await expect(readGenericOAuthAccessToken('acme', OAUTH)).resolves.toBe('fake-renewed');
+    expect(fetchCalls).toHaveLength(sent + 1);
+  });
+
   it('迟到取消只回滚本次登录写入的凭证，不误删更新的 blob', async () => {
     autoAuthorize();
     fetchResponder = () =>

@@ -8,7 +8,6 @@ import test, { type TestContext } from 'node:test';
 import { createHostChatgptAccounts, type HostChatgptAccountsPorts } from './chatgptAccountsCore.js';
 import { configureHostOwner } from './claude-auth.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { noteUserTokenRequest } from '../../../desktop/src/main/maker-host/tokenRefreshBackoff.js';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { getActiveCatalog, setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
@@ -108,12 +107,12 @@ for (const released of [false, true]) {
     const reads = Promise.allSettled([read(true), read(true)]);
     await sent.promise;
 
-    noteUserTokenRequest();
     f.takeOver(released);
+    fs.writeFileSync(f.file, fs.readFileSync(f.file, 'utf8').replace('"refresh"', '"desktop"'));
     first.reject(new Error('offline'));
 
     assert.deepEqual((await reads).map(result => result.status), ['rejected', 'rejected']);
-    assert.deepEqual([f.state.renewals, f.saved(), earlier.canDispatch()], [1, 'refresh', false]);
+    assert.deepEqual([f.state.renewals, f.saved(), earlier.canDispatch()], [1, 'desktop', false]);
   });
 
   for (const [login, expected] of [['the same', 'next'], ['another', 'desktop'], ['no', null]] as const) {

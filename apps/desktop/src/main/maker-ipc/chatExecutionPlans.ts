@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { canStopBotGroupPlan, canStopBotGroupWork } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupManagementActor } from '@cindy/maker-shared/botGroupPresentation';
-import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { createGroupRoundControls } from './groupRoundControlCore.js';
 import type { ChatExecutionCorePorts, ServerPlan } from './chatExecutionCore.js';
 import { ChatResponseError, chatErrorDiagnostic, retryableResponse } from './chatServerErrors.js';
@@ -43,7 +42,6 @@ export function createChatExecutionPlans(
       const step = plan.steps.find(step => step.position === i.position);
       if (!step || !mayStopWork(snapshot.members, step.botId, plan.creator_id)) throw new Error('ROLE_REQUIRED');
     }
-    if (['start', 'continue', 'retry'].includes(serverAction)) noteUserTokenRequest();
     const manager = plan.creator_id === ports.selfId ? undefined : chatGroupManagementActor(snapshot.members, ports.selfId);
     const asManager = manager === ports.selfId ? undefined : manager;
     await api(`/conversations/${room}/plans/${plan.id}`, 'POST', { operationId: randomUUID(), expectedRevision: plan.revision,

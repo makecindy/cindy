@@ -122,18 +122,6 @@ it.each([
   expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'auth' });
 });
 
-it('marks only the Kimi refresh the user clicks as a user action', async () => {
-  const kimi = { ...provider, id: 'kimi', connected: true, routing: { pi: { upstream: 'https://api.kimi.com/coding/v1' } } } as ProviderView;
-  fetchUsage.mockResolvedValue({ status: 'unavailable', error: 'auth' });
-  const hook = renderHook(() => useProviderAccountUsage(kimi, 'pi', null, { live: true }));
-  await act(async () => {});
-  await act(async () => vi.advanceTimersByTimeAsync(15_000));
-  expect(fetchUsage.mock.calls.length).toBeGreaterThan(1);
-  for (const call of fetchUsage.mock.calls) expect(call).toEqual([{ providerId: 'kimi', agent: 'pi', forceRefresh: true }]);
-  await act(async () => { hook.result.current.refresh(); });
-  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'kimi', agent: 'pi', forceRefresh: true, userInitiated: true });
-});
-
 it.each([
   { outcome: 'new balance', response: { ...ready, snapshot: { ...ready.snapshot, fetchedAt: 99 } } },
   { outcome: 'rejected credentials', response: { status: 'unavailable', error: 'auth' } as const },

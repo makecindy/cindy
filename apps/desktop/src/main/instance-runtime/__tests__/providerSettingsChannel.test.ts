@@ -531,7 +531,7 @@ describe('cloud provider setup over the channel', () => {
     await handle(h, { op: 'account-usage', providerId: 'web-1', forceRefresh: true });
     expect(h.call).toHaveBeenLastCalledWith(
       'maker:provider:account-usage',
-      [{ providerId: 'web-1', forceRefresh: true, userInitiated: true }],
+      [{ providerId: 'web-1', forceRefresh: true }],
       expect.anything(),
     );
   });

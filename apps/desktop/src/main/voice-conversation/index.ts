@@ -33,7 +33,6 @@ import {
   getXdRealtimeVoiceDefaults,
 } from '../maker-host/active-catalog.js';
 import { readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken } from '../maker-host/generic-oauth.desktop.js';
-import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
 import { getProviderSecretStore, readCustomProviderKey } from '../secrets/providerSecretStore.js';
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
@@ -775,7 +774,6 @@ export function registerVoiceConversationIpc(deps: {
         ? normalizeRealtimeVoiceSelection(value) : normalizeVoiceConversationSelection(value);
       if (!selection) throwIpcError('INVALID_PARAMS', 'Invalid speech selection');
       observe(event);
-      if (operation === 'start') noteUserTokenRequest();
       const botId =
         value.botId === undefined || value.botId === ''
           ? undefined

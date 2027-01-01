@@ -44,7 +44,6 @@ import {
 
 import type { ProviderConnectionTestInput, ProviderConnectionTestResult } from '../../shared/providerConnectionTest.js';
 import { probeProviderProtocols } from './provider-protocol-probe.js';
-import { noteUserTokenRequest } from './tokenRefreshBackoff.js';
 import { isZhipuQuotaError } from './zhipuQuotaError.js';
 
 const nativeProbeContext = new AsyncLocalStorage<symbol>();
@@ -634,7 +633,6 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     }
     const grokSubscription = routing.authStrategy === 'provider-oauth-header' && provider.auth.native === 'xai';
     if (grokSubscription || routing.authStrategy === 'oauth-token') {
-      if (tokenOptions?.userInitiated) noteUserTokenRequest();
       const revision = getProviderRouteCredentialRevision(providerId);
       const connectionSignature = JSON.stringify({ auth: provider.auth, routing, route: model.route, api: modelApi });
       const oauthToken = grokSubscription

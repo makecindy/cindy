@@ -10,7 +10,6 @@ import { resolveHelperSurface } from '../../mcp-integrations/helperSurface.js';
 import { createDesktopTaskActionAuthorizer } from '../taskActionHost.js';
 import { createDbClient, type DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
-import { noteUserMessageTokenRequest, userTokenRequests } from '../../maker-host/tokenRefreshBackoff.js';
 import { createChatGroupQuote } from '../chatGroupQuote.js';
 import { ChatResponseError } from '../chatServerErrors.js';
 import { createChatGroupProjection, type ChatRequest, type Member, type Message, type Room, type Snapshot } from '../chatServerGroupCore.js';
@@ -721,9 +720,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       author_actor_id: SELF_ID,
       quoted_message_id: MSG_MAIN_BOT,
     });
-    const before = userTokenRequests();
-    noteUserMessageTokenRequest('group-message:30000000-0000-4000-8000-000000000051:1');
-    expect(userTokenRequests()).toBe(before);
     const sendPost = h.requests.find(r => r.method === 'POST' && r.route === `/conversations/${ROOM_ALPHA}/messages`)!;
     expect(sendPost.body).toMatchObject({
       mentions: [SELF_ID],

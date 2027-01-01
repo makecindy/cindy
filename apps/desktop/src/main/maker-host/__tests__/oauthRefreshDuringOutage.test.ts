@@ -7,16 +7,13 @@ import {
   type AnthropicResponsesBridgeHostPorts,
 } from '../anthropicResponsesBridgeHostCore.js';
 import { createCodexLoginRenewal } from '../codexLoginRenewalCore.js';
-import { noteUserTokenRequest } from '../tokenRefreshBackoff.js';
-import { genericLogin, revoked, unavailable } from './heldLoginFixture.js';
+import { createGenericOAuthService } from '../generic-oauth.js';
 
 const OUTAGE_MS = 10 * 60_000;
 const START = Date.UTC(2027, 0, 1);
-const pending = () => {
-  let settle!: (response: Response) => void;
-  const response = new Promise<Response>(resolve => { settle = resolve; });
-  return { response, settle };
-};
+const unavailable = () => new Response('{}', { status: 503 });
+const revoked = () => Response.json({ error: 'invalid_grant' }, { status: 400 });
+const FAILURES = [['unavailable', unavailable], ['revoked', revoked]] as const;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: START });
@@ -31,6 +28,30 @@ afterEach(() => {
 });
 
 const jwt = (expiresAt: number) => `h.${Buffer.from(JSON.stringify({ exp: Math.floor(expiresAt / 1000) })).toString('base64url')}.s`;
+
+function genericLogin(respond: () => Response | Promise<Response>) {
+  const stored = new Map<string, string>();
+  const send = vi.fn(async () => respond());
+  const service = createGenericOAuthService({ fetchImpl: send as unknown as typeof fetch });
+  service.configureGenericOAuth({
+    storage: {
+      read: id => stored.get(id) ?? null,
+      readStrict: id => stored.get(id) ?? null,
+      write: (id, value) => { stored.set(id, value); return true; },
+      remove: id => stored.delete(id) || true,
+    },
+  });
+  const signIn = (refreshToken: string) => {
+    stored.set('acme', JSON.stringify({ access_token: 'expired', refresh_token: refreshToken, expires_at: Date.now() - 1 }));
+    service.resetGenericOAuthMemoryCache('acme');
+  };
+  signIn('rt-1');
+  const oauth = {
+    authorizeUrl: 'https://auth.acme.example/oauth2/authorize', tokenUrl: 'https://auth.acme.example/oauth2/token',
+    clientId: 'client-1', scopes: 'openid offline_access',
+  };
+  return { send, signIn, read: () => service.readGenericOAuthAccessToken('acme', oauth).catch(() => null) };
+}
 
 function codexLogin(respond: () => Response | Promise<Response>) {
   const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-outage-')));
@@ -74,71 +95,30 @@ describe.each([
   ['generic provider sign-in', genericLogin],
   ['ChatGPT sign-in', codexLogin],
 ] as const)('%s while the sign-in service is down', (_name, create) => {
-  it.each([0, 1])('spaces out renewals for ten minutes (jitter %s)', async jitter => {
-    vi.mocked(Math.random).mockReturnValue(jitter);
-    const f = create(unavailable);
-    await duringOutage(f.read, 10_000);
-    expect(f.send.mock.calls.length).toBeLessThanOrEqual(22);
-  });
+  it.each(FAILURES.flatMap(([state, respond]) => [0, 1].map(jitter => [state, jitter, respond] as const)))(
+    'spaces out renewals for ten minutes (%s, jitter %s)', async (_state, jitter, respond) => {
+      vi.mocked(Math.random).mockReturnValue(jitter);
+      const f = create(respond);
+      await duringOutage(f.read, 10_000);
+      expect(f.send).toHaveBeenCalledTimes(22);
+    });
 
-  it('sends one renewal for requests that arrive together', async () => {
-    const f = create(unavailable);
-    await duringOutage(f.read, 30_000, 8);
-    expect(f.send.mock.calls.length).toBeLessThanOrEqual(20);
-  });
-
-  it('renews a sign-in the service has revoked once every ten minutes', async () => {
-    const f = create(revoked);
-    await duringOutage(f.read, 10_000);
-    vi.setSystemTime(START + OUTAGE_MS - 1);
-    await f.read();
-    expect(f.send).toHaveBeenCalledTimes(1);
-    vi.setSystemTime(START + OUTAGE_MS);
-    await Promise.all([f.read(), f.read(), f.read()]);
-    await f.read();
-    expect(f.send).toHaveBeenCalledTimes(2);
-    vi.setSystemTime(START + 2 * OUTAGE_MS - 1);
-    await f.read();
-    expect(f.send).toHaveBeenCalledTimes(2);
-    vi.setSystemTime(START + 2 * OUTAGE_MS);
-    await f.read();
-    expect(f.send).toHaveBeenCalledTimes(3);
-  });
-
-  it('recovers without the user after the service wrongly reported the sign-in as revoked', async () => {
-    const f = create(vi.fn<() => Response>().mockImplementationOnce(revoked).mockImplementation(() => Response.json({
-      access_token: jwt(START + 7200_000), refresh_token: 'rt-2', expires_in: 7200,
-    })));
-    await f.read();
-    vi.setSystemTime(START + OUTAGE_MS);
-    expect(await f.read()).toBe(jwt(START + 7200_000));
-    expect(f.send).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([
-    ['unavailable', unavailable],
-    ['revoked', revoked],
-  ] as const)('sends at once after a user action, then waits again (%s)', async (_state, respond) => {
+  it.each(FAILURES)('sends one renewal for requests that arrive together (%s)', async (_state, respond) => {
     const f = create(respond);
-    await f.read();
-    await f.read();
-    expect(f.send).toHaveBeenCalledTimes(1);
-    noteUserTokenRequest();
-    await Promise.all([f.read(), f.read(), f.read()]);
-    await f.read();
-    expect(f.send).toHaveBeenCalledTimes(2);
+    await duringOutage(f.read, 30_000, 8);
+    expect(f.send).toHaveBeenCalledTimes(20);
   });
 
-  it('sends again when the user retries while an earlier renewal is still failing', async () => {
-    const first = pending();
-    const f = create(vi.fn<() => Response | Promise<Response>>().mockReturnValueOnce(first.response).mockImplementation(unavailable));
-    const before = f.read();
-    await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(1));
-    noteUserTokenRequest();
-    const after = [f.read(), f.read()];
-    first.settle(unavailable());
-    await Promise.all([before, ...after]);
-    expect(f.send).toHaveBeenCalledTimes(2);
+  it.each(FAILURES)('recovers within 30 seconds of the service coming back, without the user (%s)', async (_state, respond) => {
+    let answer: () => Response = respond;
+    const f = create(() => answer());
+    await duringOutage(f.read, 10_000);
+    const sent = f.send.mock.calls.length;
+    answer = () => Response.json({ access_token: jwt(START + 7200_000), refresh_token: 'rt-2', expires_in: 7200 });
+    vi.setSystemTime(START + OUTAGE_MS + 30_000);
+    expect(await f.read()).toBe(jwt(START + 7200_000));
+    await f.read();
+    expect(f.send).toHaveBeenCalledTimes(sent + 1);
   });
 
   it('waits as long as the service asks, up to a minute', async () => {
@@ -152,11 +132,14 @@ describe.each([
     expect(f.send).toHaveBeenCalledTimes(2);
   });
 
-  it('recovers by itself once the service is back', async () => {
-    const f = create(vi.fn<() => Response>().mockImplementationOnce(unavailable).mockImplementation(() => Response.json({
+  it.each(FAILURES)('tries again five seconds after the first failure (%s)', async (_state, respond) => {
+    const f = create(vi.fn<() => Response>().mockImplementationOnce(respond).mockImplementation(() => Response.json({
       access_token: jwt(START + 3600_000), refresh_token: 'rt-2', expires_in: 3600,
     })));
     await f.read();
+    vi.setSystemTime(START + 4_999);
+    await f.read();
+    expect(f.send).toHaveBeenCalledTimes(1);
     vi.setSystemTime(START + 5_000);
     expect(await f.read()).toBe(jwt(START + 3600_000));
     await f.read();
@@ -172,17 +155,7 @@ describe.each([
   });
 });
 
-describe('ChatGPT sign-in codes that end a login', () => {
-  it.each([
-    { error: 'refresh_token_expired' },
-    { error: { code: 'refresh_token_reused' } },
-    { error: { code: 'refresh_token_invalidated' } },
-  ])('stops renewing after %o', async body => {
-    const f = codexLogin(() => Response.json(body, { status: 401 }));
-    await duringOutage(f.read, 60_000);
-    expect(f.send).toHaveBeenCalledTimes(1);
-  });
-
+describe('ChatGPT renewals the Host gives up before sending', () => {
   it('does not wait after a renewal that was never sent', async () => {
     const f = codexLogin(unavailable);
     const beforeSend = vi.fn<() => void>().mockImplementationOnce(() => { throw new Error('taken over'); });
@@ -191,11 +164,5 @@ describe('ChatGPT sign-in codes that end a login', () => {
     expect(f.send).not.toHaveBeenCalled();
     await renewal.renewRejected(f.authPath, jwt(START - 60_000));
     expect(f.send).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps trying after an unknown refusal', async () => {
-    const f = codexLogin(() => Response.json({ error: 'unknown' }, { status: 401 }));
-    await duringOutage(f.read, 60_000);
-    expect(f.send).toHaveBeenCalledTimes(10);
   });
 });

@@ -4,7 +4,6 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { readScopedProviderUsage, resolveProviderAccountUsage } from '../../../../desktop/src/main/maker-host/provider-account-usage.js';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../../../../desktop/src/main/maker-host/provider-route.js';
-import { noteUserTokenRequest } from '../../../../desktop/src/main/maker-host/tokenRefreshBackoff.js';
 import { providerQuotaRoute } from '../../../../desktop/src/main/host-window-adapters/providerQuotaWindowCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../../../desktop/src/shared/bailianCodingUsage.js';
@@ -85,7 +84,6 @@ export function createQuotaGrantCore(ports: Wave4ModelProvidersServices, life: A
       if (oauth && isKimiCodingProvider(current, agent)) {
         scope.assertCurrent();
         assertRouteCurrent();
-        if (input.userInitiated) noteUserTokenRequest();
         try {
           await config.oauth.refreshGenericOAuthIfNeeded(id, oauth);
         } catch {

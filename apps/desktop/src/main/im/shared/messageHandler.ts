@@ -25,7 +25,6 @@ import type { PersonalGuestGate } from './guestGate';
 import { describeInteractionSource } from './interactionSource';
 import { buildImReplyContextBlock } from './replyContext';
 import { captureImContext } from '../../../shared/imMessageSource';
-import { noteUserMessageTokenRequest } from '../../maker-host/tokenRefreshBackoff';
 import { imChannelNoteSourceFromEvent, imMessageOriginFor, type ImChannelNoteSource } from './channelNote';
 import { isLaneTurnScopeChannel, type ChannelToolScope } from './channelToolScope';
 import {
@@ -342,7 +341,6 @@ export function createMessageHandler(
     if (!event.delivery) await notifyUnsupported();
 
     if (channel !== 'imessage' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
-    noteUserMessageTokenRequest(['im', channel, event.contextId, event.chatId, event.messageId].join(':'));
 
     const channelNoteSourcePromise: Promise<ImChannelNoteSource | null> = (async () => {
       try {

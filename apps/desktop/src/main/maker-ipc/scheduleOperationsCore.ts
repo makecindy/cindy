@@ -3,7 +3,6 @@ import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEve
 import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
-import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { MAKER_INVOKE } from './channels.js';
 import {
   cindyGroupDeliveryPreview, confirmCindyGroupDelivery, projectCindyGroupDeliveryTargets, type GroupServiceGetter,
@@ -277,13 +276,10 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
         ...(options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : {}),
         ...(isRemoteInvoke() ? { returnOnAccept: true } : {}),
       };
-      return withScheduler(({ scheduler }) => {
-        if (!isRemoteInvoke()) noteUserTokenRequest();
-        return scheduler.runNow(
-          scheduleId,
-          Object.keys(runOptions).length > 0 ? runOptions : undefined,
-        );
-      });
+      return withScheduler(({ scheduler }) => scheduler.runNow(
+        scheduleId,
+        Object.keys(runOptions).length > 0 ? runOptions : undefined,
+      ));
     },
 
     [MAKER_INVOKE.SCHEDULE_LIST_RUNS]: async (scheduleId: unknown, limit: unknown) => {

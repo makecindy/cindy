@@ -418,7 +418,7 @@ export function createProviderSettingsChannel(deps: ProviderSettingsChannelDeps)
             [
               {
                 providerId: request.providerId,
-                ...(request.forceRefresh ? { forceRefresh: true, userInitiated: true } : {}),
+                ...(request.forceRefresh ? { forceRefresh: true } : {}),
               },
             ],
             run,

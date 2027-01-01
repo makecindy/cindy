@@ -216,7 +216,6 @@ export function useProviderAccountUsage(
         const input = {
           providerId: provider.id,
           forceRefresh: forceRefresh || live,
-          ...(forceRefresh && kimi ? { userInitiated: true } : {}),
           ...(agent ? { agent } : {}),
         };
         const parseResult = opencodeGo ? parseOpenCodeGoAccountUsageResult : parseKimiAccountUsageResult;

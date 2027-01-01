@@ -107,7 +107,6 @@ import { inboxLocationAllowed, type HookInboxLocation } from './inboxBinding.js'
 import type { HookConnectionConfig } from './store.js';
 import type { HookBindingStore } from './bindings.js';
 import { terminalDeliveryExpired } from './requestLedger.js';
-import { noteUserMessageTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { composeXPrompt } from './xPrompt.js';
 import type { HookRequestLedger, HookTerminalRecord } from './requestLedger.js';
 import { createBackgroundResults, type ResolveOfficialFeishuBackgroundTarget } from './backgroundResults.js';
@@ -2914,8 +2913,6 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       reply(connectionId, send, rejected(payload.requestId, 'disabled'));
       return;
     }
-
-    if (source?.im) noteUserMessageTokenRequest(`hook:${rKey}`);
 
     const admission: InflightAdmission = {
       connectionId,

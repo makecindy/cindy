@@ -143,7 +143,7 @@ const quotaReply = object({
 });
 export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
   { ...local, channel: 'maker:provider:account-usage', result: quotaReply,
-    params: [object({ providerId: id, agent: optional(agent), forceRefresh: flag, userInitiated: flag }), quotaTarget] },
+    params: [object({ providerId: id, agent: optional(agent), forceRefresh: flag }), quotaTarget] },
   { ...local, channel: 'maker:provider:bailian-quota-connection', result: quotaReply,
     params: [object({ providerId: id, action: choice('connect', 'disconnect', 'confirm'), confirmationId: optional(id) }), quotaTarget] },
   { ...local, channel: 'maker:provider:detect', result: detected(1), params: [detection] },

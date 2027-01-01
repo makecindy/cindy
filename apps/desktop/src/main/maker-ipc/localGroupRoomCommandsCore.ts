@@ -9,7 +9,6 @@ import {
   type BotGroupCreateResult, type BotGroupMutationResult, type BotGroupReplyMode, type BotGroupSpeakingMode,
   type BotGroupMention, type BotGroupChange,
 } from '../../shared/botGroupChat.js';
-import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import type { BotGroupChatServiceDeps } from './botGroupChatService.js';
 
 type Scope = DataOwnerBroadcastScope | undefined;
@@ -305,7 +304,6 @@ export function createLocalGroupRoomCommands(deps: LocalGroupRoomPorts, assertCu
       assertCurrent?.();
       const scope = captureScope();
       beforeEffect();
-      noteUserTokenRequest();
       startRound({
         groupId,
         responders,

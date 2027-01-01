@@ -1,6 +1,5 @@
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import type { LearnRunPublic, LearnStartRequest } from '../../shared/learnTypes.js';
-import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { LearnError, type LearnController } from './controllerCore.js';
 
@@ -38,10 +37,7 @@ export function createLearnOperations(deps: {
       if (!deps.isEnabled()) {
         throwIpcError('PERMISSION_DENIED', 'Cindy Learn is disabled in Local Skills.');
       }
-      return withController(controller => {
-        noteUserTokenRequest();
-        return controller.startLearn(req);
-      });
+      return withController(controller => controller.startLearn(req));
     },
 
     async listRuns(): Promise<{ runs: LearnRunPublic[]; ready: boolean }> {

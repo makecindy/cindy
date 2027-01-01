@@ -19,7 +19,6 @@ import {
 
 import { classifyProviderError, providerNetworkErrorCode, type ProviderErrorCode } from '../../shared/providerErrors.js';
 import type { createGenericOAuthService } from './generic-oauth.js';
-import { noteUserTokenRequest } from './tokenRefreshBackoff.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 
 export interface ProviderModelsFetchSpec {
@@ -144,7 +143,6 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
     if (provider?.source !== 'user' || provider.auth.method !== 'oauth' || !oauth || !route || route.disabled || !isCurrent()) {
       return { ok: false, code: 'AUTH_INVALID' };
     }
-    noteUserTokenRequest();
     let token: string | null;
     try {
       token = await readGenericOAuthAccessToken(storageProviderId, oauth);

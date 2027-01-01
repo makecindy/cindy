@@ -72,7 +72,6 @@ import {
   WECHAT_OUTBOX_AGE_LIMIT_MS,
   WECHAT_OUTBOX_ATTEMPT_LIMIT,
 } from '../../localDb/client/tx/types';
-import { noteUserMessageTokenRequest } from '../../maker-host/tokenRefreshBackoff.js';
 import type { DbClient } from '../../localDb/client/DbClient';
 import type { createWechatMediaStaging, WechatTaskAttachment } from './mediaStagingCore.js';
 
@@ -1583,7 +1582,6 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       await this.#commitSimpleReply(task, imText('imBot.text.wechat.reply.unsupportedMedia'));
       return;
     }
-    noteUserMessageTokenRequest(`wechat:${task.id}`);
     const turnInput = prepareWechatTaskTurn(payload);
 
     const epoch = this.#epoch;

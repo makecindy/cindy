@@ -1,7 +1,6 @@
 import type { GoalController } from '../goal-host/controller.js';
 import type { GoalUpdatePatch, SetGoalInput } from '../goal-host/types.js';
 import { GoalControllerInputError, GoalSessionRestoreError, GoalUpdateSupersededError, GoalControllerDisposedError } from '../goal-host/controller.js';
-import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
 
 type GoalLimitPatchKey = 'maxTurns' | 'budgetTokens' | 'noProgressLimit';
@@ -71,9 +70,7 @@ export function createSessionGoalControls(
       const id = requireString(sessionId, 'sessionId');
       assertTaskAcceptsInput(id);
       try {
-        const controller = await requireGoalController();
-        noteUserTokenRequest();
-        await controller.resumeGoal(id);
+        await (await requireGoalController()).resumeGoal(id);
       } catch (error) {
         throwGoalControllerIpcError(error);
       }
@@ -93,7 +90,6 @@ export function createSessionGoalControls(
       assertTaskAcceptsInput(sessionId);
       const controller = await requireGoalController();
       try {
-        noteUserTokenRequest();
         const updated = await controller.updateGoal(sessionId, patch);
         if (!updated) throwIpcError('GOAL_NOT_FOUND', 'goal not found');
         return { ok: true };

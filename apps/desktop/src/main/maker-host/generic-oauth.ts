@@ -21,7 +21,7 @@ import {
 } from '../oauthResultPage.js';
 import { retryAfterDelayMs } from '../host-settings/retryAfter.js';
 import { desktopMakerLogger } from './logger-adapter.js';
-import { createTokenRefreshBackoff, userTokenRequests } from './tokenRefreshBackoff.js';
+import { createTokenRefreshBackoff } from './tokenRefreshBackoff.js';
 
 
 export interface GenericOAuthStorage {
@@ -262,7 +262,7 @@ function isExpiringSoon(b: OAuthTokenBlob): boolean {
   return io.now() >= b.expires_at - REFRESH_MARGIN_MS;
 }
 
-const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; userRequests: number; promise: Promise<void> }>();
+const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; promise: Promise<void> }>();
 const refreshBackoffs = new Map<string, ReturnType<typeof createTokenRefreshBackoff>>();
 
 function miniMaxExpiresAt(value: unknown): number {
@@ -307,12 +307,11 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   const refreshToken = fresh.refresh_token;
   if (refreshBackoffs.get(providerId)?.blocks(refreshToken, 'request') || ports.refreshAllowed?.() === false) return;
   const generation = getGenericOAuthLoginGeneration(providerId);
-  const userRequests = userTokenRequests();
-  const recordFailure = (response?: Response, rejected = false): void => {
+  const recordFailure = (response?: Response): void => {
     if (getGenericOAuthLoginGeneration(providerId) !== generation || readBlob(providerId) !== fresh) return;
     const backoff = refreshBackoffs.get(providerId) ?? createTokenRefreshBackoff(() => io.now());
     refreshBackoffs.set(providerId, backoff);
-    backoff.recordFailure(refreshToken, response ? retryAfterDelayMs(response) : null, { userRequests, rejected });
+    backoff.recordFailure(refreshToken, response ? retryAfterDelayMs(response) : null);
   };
   let res: Response;
   try {
@@ -346,9 +345,7 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
     return;
   }
   if (!res.ok) {
-    const rejected = res.status >= 400 && res.status < 500 && res.status !== 429
-      && (await readJsonObject(res))?.error === 'invalid_grant';
-    recordFailure(res, rejected);
+    recordFailure(res);
     log.warn('generic oauth token 刷新失败', { providerId, status: res.status });
     return;
   }
@@ -378,16 +375,11 @@ function refreshGenericOAuthIfNeeded(
 ): Promise<void> {
   const blob = readBlob(providerId);
   const inFlight = refreshInFlight.get(providerId);
-  const userRequests = userTokenRequests();
-  if (inFlight?.blob === blob) {
-    return inFlight.userRequests === userRequests
-      ? inFlight.promise
-      : inFlight.promise.then(() => refreshGenericOAuthIfNeeded(providerId, oauth));
-  }
+  if (inFlight?.blob === blob) return inFlight.promise;
   const promise = doRefresh(providerId, oauth).catch(() => {
     log.warn('generic oauth 刷新异常', { providerId });
   });
-  const flight = { blob, userRequests, promise };
+  const flight = { blob, promise };
   refreshInFlight.set(providerId, flight);
   void promise.then(() => {
     if (refreshInFlight.get(providerId) === flight) refreshInFlight.delete(providerId);
