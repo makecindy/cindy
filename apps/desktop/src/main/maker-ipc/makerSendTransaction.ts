@@ -69,6 +69,7 @@ import {
   type AgentSendToSessionHint,
   type AgentSessionReadHint,
 } from '@cindy/maker-shared/agent-input-projection';
+import { UNDISPATCHED_PREDECESSORS } from '../../shared/agentInputQueue.js';
 import {
   FEISHU_CARD_REPLY,
   appendNoteToMakerUserMessage,
@@ -265,7 +266,7 @@ type MakerSendOptions = {
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
-  retryReplacedClientIds?: readonly string[];
+  [UNDISPATCHED_PREDECESSORS]?: readonly string[];
   userInitiatedRecovery?: boolean;
   deviceLinkRecovery?: true;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
@@ -1849,7 +1850,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
   return {
     ...transaction,
     sendToAgentAccepted(sessionId, message, createOpts, sendOpts) {
-      const replaced = (sendOpts as MakerSendOptions | undefined)?.retryReplacedClientIds;
+      const replaced = (sendOpts as MakerSendOptions | undefined)?.[UNDISPATCHED_PREDECESSORS];
       const send = () => transaction.sendToAgentAccepted(sessionId, message, createOpts, sendOpts);
       return replaced?.length ? withUndispatchedInput(replaced, send) : send();
     },

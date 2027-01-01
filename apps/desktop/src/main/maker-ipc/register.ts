@@ -276,7 +276,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { providerGroupBindingMatchesLocation } from '../../shared/providerGroup.js';
 import { desktopCloudComputerClient } from '../device-link/cloudComputerClient.js';
 import { recoverCloudModelBeforeStart } from './cloudModelResumeCore.js';
-import { withSharedSessionResumeRecovery } from './sharedSessionResumeRecovery.js';
+import { isUndispatchedInput, withSharedSessionResumeRecovery } from './sharedSessionResumeRecovery.js';
 import {
   isProviderGroupReleased,
   listRemoteProviderGroupBindings,
@@ -12175,7 +12175,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 const page = await readAgentHandoffHistoryPage(id, { limit: 2000, role: 'replay', detectTruncation: true });
                 return {
                   messages: page.messages.filter(message => message.clientId !== unsentClientId
-                    && !(message.clientId && reconnect?.undispatchedClientIds?.has(message.clientId))),
+                    && !(message.clientId && (reconnect?.undispatchedClientIds?.has(message.clientId)
+                      || isUndispatchedInput(message.clientId)))),
                   truncated: !page.complete,
                   overflowCursor: page.overflowCursor,
                 };

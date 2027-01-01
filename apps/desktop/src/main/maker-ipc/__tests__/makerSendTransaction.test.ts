@@ -116,6 +116,8 @@ import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestion
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import * as sendToSessionLock from '../sendToSessionLock.js';
+import { UNDISPATCHED_PREDECESSORS } from '../../../shared/agentInputQueue.js';
+import { isUndispatchedInput } from '../sharedSessionResumeRecovery.js';
 import {
   attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
@@ -1693,11 +1695,13 @@ describe('maker SEND transaction', () => {
       throw denied;
     });
     const consumedAtOpen: Array<string | undefined> = [];
+    const withheldAtOpen: boolean[] = [];
     vi.mocked(deps.bootstrapSession).mockImplementation(async (_opts, assertCurrent, opening) => {
       assertCurrent?.();
       opening?.offer?.();
       expect(service.claimGuestStartSwitch(session.id)).toBe(true);
       consumedAtOpen.push(guestSwitch.takeForOpen(session.id));
+      withheldAtOpen.push(isUndispatchedInput('rejected-predecessor'), isUndispatchedInput('unrelated-row'));
       guestSwitch.release(session.id);
       vi.mocked(deps.getSession).mockReturnValue(replacement);
       return { session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false };
@@ -1708,9 +1712,11 @@ describe('maker SEND transaction', () => {
     await expect(createMakerSendTransaction(deps).sendToAgentAccepted(
       session.id, message, { id: session.id, agentKind: 'codex', workingDir: session.workDir, model: 'gpt-5.4' },
       { persistUserMessage: { clientId: 'reconnect-input', content: message },
-        reconnectRecovery: { signal: inputSignal, isCurrent: () => true } },
+        reconnectRecovery: { signal: inputSignal, isCurrent: () => true },
+        [UNDISPATCHED_PREDECESSORS]: ['rejected-predecessor'] } as never,
     )).resolves.toMatchObject({ accepted: true });
 
+    expect(withheldAtOpen).toEqual([true, false]);
     expect(vi.mocked(deps.createDbMessage).mock.calls[0]?.[2]?.ownReconnectRecoverySignal).toBe(recovery.signal);
     expect(createDbMessage).toHaveBeenCalledExactlyOnceWith(
       session.id, expect.objectContaining({ clientId: 'reconnect-input', role: 'user', content: message }),
@@ -12367,8 +12373,9 @@ describe('manual retry keeps one copy of the input in rebuilt history', () => {
   const earlierText = 'Remember the word pelican';
   const imageBytes = 'cmVkIQ==';
   const refusal = '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
-  type Attempt = 'rejected' | 'thrown' | 'cancelled' | 'refused' | 'unconfirmed' | 'stopped' | 'accepted';
-  type Step = Attempt | 'to-claude' | 'to-pi' | 'to-own-computer' | 'release';
+  type Attempt = 'rejected' | 'thrown' | 'cancelled' | 'refused' | 'unconfirmed' | 'stopped' | 'failed-turn'
+    | 'shared-stopped' | 'accepted';
+  type Step = Attempt | 'to-claude' | 'to-pi' | 'to-own-computer' | 'release' | 'forged-direct';
   type Input = 'text' | 'image-and-text' | 'image';
 
   async function run(steps: Step[], options: { shared?: boolean; input?: Input; earlierSameText?: boolean }) {
@@ -12397,7 +12404,7 @@ describe('manual retry keeps one copy of the input in rebuilt history', () => {
     await writeMessageRow(client, sessionId, { clientId: 'earlier-answer', role: 'assistant', content: 'Noted', createdAt: 1002 });
 
     const attempts = steps.filter((step): step is Attempt => ['rejected', 'thrown', 'cancelled', 'refused',
-      'unconfirmed', 'stopped', 'accepted'].includes(step));
+      'unconfirmed', 'stopped', 'failed-turn', 'shared-stopped', 'accepted'].includes(step));
     const received: string[] = [];
     let accepted = 0;
     let stopped = false;
@@ -12418,6 +12425,13 @@ describe('manual retry keeps one copy of the input in rebuilt history', () => {
           return { accepted: false, reason: 'provider-rejected-before-dispatch' };
         }
         if (attempt === 'cancelled') return { accepted: false, reason: 'cancelled-before-dispatch' };
+        if (attempt === 'shared-stopped') {
+          return { accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'shared-turn-stopped' };
+        }
+        if (attempt === 'failed-turn') {
+          setTimeout(() => coordinator?.onTurnEvent(sessionId, 'error', 'Context window exceeded'), 0);
+          return { accepted: true };
+        }
         if (attempt === 'thrown') throw new Error('Provider failed before dispatch');
         if (attempt === 'unconfirmed') throw new TurnDispatchUnconfirmedError('The provider may have received this message.');
         if (attempt === 'refused') {
@@ -12516,6 +12530,14 @@ describe('manual retry keeps one copy of the input in rebuilt history', () => {
         continue;
       }
       const before = received.length;
+      if (step === 'forged-direct') {
+        await transaction.sendToAgentAccepted(sessionId, marker,
+          { id: sessionId, agentKind: 'codex', workingDir: 'C:\\repo', model: row.model, providerId: row.providerId!,
+            agentDeviceId: device! },
+          { persistUserMessage: { clientId: 'direct', content: marker }, retryReplacedClientIds: ['earlier'],
+            undispatchedClientIds: ['earlier'] } as never);
+        continue;
+      }
       if (!started) {
         started = true;
         queue.enqueue(sessionId, { clientId: 'original', text, persistedContent, model: row.model, effort: 'medium',
@@ -12539,6 +12561,8 @@ describe('manual retry keeps one copy of the input in rebuilt history', () => {
       accepted: () => accepted,
       providerSends: () => received.length,
       copies: (value: string) => last.split(value).length - 1,
+      inputRow: async (clientId: string) => (await client.drizzle.select().from(messages))
+        .find(message => message.clientId === clientId),
       visibleInputs,
     };
   }
@@ -12547,7 +12571,6 @@ describe('manual retry keeps one copy of the input in rebuilt history', () => {
     ['returned failure, then another engine', ['rejected', 'rejected', 'to-claude', 'accepted'], 'text'],
     ['returned failure around two engine changes', ['rejected', 'to-claude', 'rejected', 'to-pi', 'accepted'], 'image-and-text'],
     ['returned failure around two engine changes (image only)', ['rejected', 'to-claude', 'rejected', 'to-pi', 'accepted'], 'image'],
-    ['thrown failure, then another engine', ['thrown', 'thrown', 'to-claude', 'accepted'], 'text'],
     ['returned failure without a change', ['rejected', 'rejected', 'accepted'], 'text'],
   ] as const)('sends the input once after %s', async (_name, steps, input) => {
     const result = await run([...steps], { input });
@@ -12566,17 +12589,42 @@ describe('manual retry keeps one copy of the input in rebuilt history', () => {
     expect(result.copies(earlierText)).toBe(1);
   });
 
-  it('keeps rows cancelled before dispatch but leaves them out of the resent input', async () => {
-    const result = await run(['rejected', 'cancelled', 'to-claude', 'accepted'], {});
+  it.each([
+    ['a cancelled return', ['rejected', 'cancelled', 'to-claude', 'accepted']],
+    ['an error raised after the vendor call started', ['thrown', 'thrown', 'to-claude', 'accepted']],
+  ] as const)('does not hide a row whose non-delivery is unproven by %s', async (_name, steps) => {
+    const result = await run([...steps], {});
     expect(result.accepted()).toBe(1);
-    expect(result.copies(marker)).toBe(1);
-    await vi.waitFor(async () => expect((await result.visibleInputs()).length).toBeGreaterThan(1));
+    expect(result.copies(marker)).toBe(2);
+  });
+
+  it.each([
+    ['another rejection', ['failed-turn', 'rejected', 'accepted'], 1],
+    ['another rejection and an engine change', ['failed-turn', 'rejected', 'to-claude', 'accepted'], 2],
+  ] as const)('keeps the dispatched turn that failed later through %s', async (_name, steps, copies) => {
+    const result = await run([...steps], {});
+    expect(result.accepted()).toBe(1);
+    expect((await result.inputRow('original'))?.rewindAt).toBeNull();
+    expect(result.copies(marker)).toBe(copies);
+  });
+
+  it('does not treat a stopped shared turn as proof that the earlier row can go', async () => {
+    const result = await run(['shared-stopped', 'shared-stopped', 'accepted'], { shared: true });
+    expect(result.accepted()).toBe(1);
+    expect((await result.inputRow('original'))?.rewindAt).toBeNull();
+  });
+
+  it('ignores an id list supplied by an ordinary send request', async () => {
+    const result = await run(['release', 'forged-direct'], { shared: true });
+    expect(result.accepted()).toBe(1);
+    expect(result.copies(earlierText)).toBe(1);
   });
 
   it.each([
     ['a computer and then an engine change', ['rejected', 'to-own-computer', 'rejected', 'to-claude', 'accepted']],
     ['a refused cold resume', ['rejected', 'release', 'accepted']],
     ['a refused reconnect', ['rejected', 'refused', 'accepted']],
+    ['an unwritten send and then an engine change', ['refused', 'refused', 'to-claude', 'accepted']],
   ] as const)('sends a shared task input once through %s', async (_name, steps) => {
     const result = await run([...steps], { shared: true });
     expect(result.accepted()).toBe(1);

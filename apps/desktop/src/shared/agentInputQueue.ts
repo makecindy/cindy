@@ -408,7 +408,10 @@ export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): Age
   };
 }
 
+export const UNDISPATCHED_PREDECESSORS = Symbol('undispatched-retry-predecessors');
+
 export interface AgentInputQueuedMessage {
+  [UNDISPATCHED_PREDECESSORS]?: readonly string[];
   silent?: true;
   quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   expiresAtMs?: number;

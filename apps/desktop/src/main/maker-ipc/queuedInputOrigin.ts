@@ -12,6 +12,7 @@ import {
 } from '@cindy/maker-shared/synthetic-trigger';
 import { extractPlainText, type UserReplayTarget } from './agentHandoff.js';
 import { isDeviceInputSource, type DeviceInputOrigin } from './mobileClientPromptNote.js';
+import { UNDISPATCHED_PREDECESSORS } from '../../shared/agentInputQueue.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
 
 export function isAutomaticInputReplay(item: AgentInputQueuedMessage): boolean {
@@ -46,7 +47,9 @@ export function accountReplayTarget(items: readonly AgentInputQueuedMessage[], p
   const retryClientId = sources[0]?.clientId;
   if (!retryClientId) return;
   const ids = sources.flatMap(source => [...(source.earlierVisibleClientIds ?? []), source.visibleClientId]);
-  return { retryClientId, sourceClientIds: [...new Set(ids)] };
+  const undispatched = items.flatMap(item => item[UNDISPATCHED_PREDECESSORS] ?? []);
+  return { retryClientId, sourceClientIds: [...new Set(ids)],
+    ...(undispatched.length ? { undispatchedClientIds: undispatched } : {}) };
 }
 
 export function replayIdentity(item: AgentInputQueuedMessage, automatic: boolean) {
