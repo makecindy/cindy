@@ -1741,6 +1741,99 @@ test('setup invalidation fences an in-flight pull request read before issuing re
   assert.equal(fetches, 0);
 });
 
+test('default gh account switch fences an older GitHub read before recovery', async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  let activeToken = 'token-a';
+  let aFetches = 0;
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => ({ logins: ['a', 'b'], complete: true, activeLogin: 'a' }),
+    readGhTokenForLogin: async login => login === 'a' ? 'token-a' : login === 'b' ? 'token-b' : null,
+    capture: () => ({
+      key: 'fixture-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: async () => ({ ok: true, token: activeToken, source: 'gh-cli' }),
+      fetchGithub: async (input, init) => {
+        const url = new URL(String(input));
+        const auth = new Headers(init?.headers).get('Authorization') ?? '';
+        seen.push(`${auth}:${url.pathname}`);
+        if (auth === 'Bearer token-a') {
+          if (aFetches++ === 0) started.resolve();
+          await release.promise;
+          return new Response('Not Found', { status: 404 });
+        }
+        if (auth === 'Bearer token-c') {
+          if (url.pathname === '/graphql') return Response.json({ data: { repository: { pullRequest: {
+            state: 'OPEN', title: 'Switched PR', headRefName: 'feature', headRefOid: 'head-c',
+          } } } });
+          return Response.json({ id: 1 });
+        }
+        if (auth === 'Bearer token-b') {
+          if (url.pathname === '/graphql') return new Response('Forbidden', { status: 403 });
+          return Response.json({ id: 1 });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+      fetchGitlab: () => async () => Response.json({}),
+    }),
+  });
+  const ctx = () => ({ owner: ownerA, signal: new AbortController().signal });
+  const query = { owner: 'makecindy', repo: 'cindy', prNumber: 1 };
+  const stale = reader.statuses(ctx(), [query], { refresh: true });
+  await started.promise;
+  activeToken = 'token-c';
+  const switched = await reader.statuses(ctx(), [query], { refresh: true });
+  assert.equal(switched[0]?.ok, true);
+  assert.equal(switched[0]?.title, 'Switched PR');
+  release.resolve();
+  await assert.rejects(stale, HostIpcOwnerScopeChangedError);
+  const before = seen.length;
+  const again = await reader.statuses(ctx(), [query], { refresh: true });
+  assert.equal(again[0]?.ok, true);
+  assert.equal(again[0]?.title, 'Switched PR');
+  assert.ok(seen.slice(before).every(entry => entry.startsWith('Bearer token-c:')));
+  assert.ok(!seen.some(entry => entry.startsWith('Bearer token-b:')));
+});
+
+test('status reset isolates queued transport work from stale requests', async () => {
+  const gates = Array.from({ length: 6 }, () => Promise.withResolvers<void>());
+  const allStarted = Promise.withResolvers<void>();
+  let fetches = 0;
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => null,
+    readGhTokenForLogin: async () => null,
+    capture: () => ({
+      key: 'fixture-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: async () => ({ ok: true, token: 'fixture-token', source: 'gh-cli' }),
+      fetchGithub: async (input) => {
+        const index = fetches++;
+        if (index === 5) allStarted.resolve();
+        if (index < 6) await gates[index]!.promise;
+        return Response.json({ title: `Item ${index}`, state: 'open', pull_request: {} });
+      },
+      fetchGitlab: () => async () => Response.json({}),
+    }),
+  });
+  const ctx = () => ({ owner: ownerA, signal: new AbortController().signal });
+  const active = Array.from({ length: 6 }, (_, index) => reader.resolve(ctx(), 'fixture/demo', index + 1));
+  await allStarted.promise;
+  const queued = reader.resolve(ctx(), 'fixture/demo', 7);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  reader.invalidateStatuses();
+  const fresh = reader.resolve(ctx(), 'fixture/demo', 7);
+  gates[0]!.resolve();
+  const result = await fresh;
+  assert.equal(result.ok, true);
+  await assert.rejects(queued, HostIpcOwnerScopeChangedError);
+  for (const gate of gates) gate.resolve();
+  const staleResults = await Promise.allSettled(active);
+  assert.ok(staleResults.every(entry => entry.status === 'rejected'));
+});
+
 test('GitHub credential invalidation keeps an in-flight GitLab-only read alive', async () => {
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

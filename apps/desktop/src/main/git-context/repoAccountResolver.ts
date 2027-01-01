@@ -198,7 +198,8 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
         }
         recoverySignal.throwIfAborted();
         if (gen !== generation) return UNKNOWN_RECOVERY;
-        if (chosen.get(k) === choiceAtStart) chosen.delete(k);
+        if (chosen.get(k) === choiceAtStart
+          && (!failedToken || choiceAtStart?.token === failedToken)) chosen.delete(k);
         return find(pr, failedToken, gen, recoverySignal);
       })()
         .catch(() => UNKNOWN_RECOVERY)

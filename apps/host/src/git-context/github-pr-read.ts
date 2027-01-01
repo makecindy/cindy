@@ -139,7 +139,7 @@ export function createHostPullRequestReader(deps: {
   const transport = new GithubReadTransport((url, init) => active().scope.fetchGithub(url, init));
   const transportScope = (token: string) => digest([active().scope.key, token]);
   async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>, allowCredentialRefresh = true) {
-    const credentialGenerationAtStart = credentialGeneration;
+    let credentialGenerationAtStart = credentialGeneration;
     const scopeGenerationAtStart = scopeGeneration;
     const scope = deps.capture(ctx, github);
     const gitlabChecks = new Map<string, () => boolean>();
@@ -189,7 +189,14 @@ export function createHostPullRequestReader(deps: {
       throw new HostIpcOwnerScopeChangedError();
     if (github) {
       const currentToken = token.ok ? token.token : null;
-      if (defaultGithubToken !== undefined && defaultGithubToken !== currentToken) repoAccounts.reset();
+      if (defaultGithubToken !== undefined && defaultGithubToken !== currentToken) {
+        credentialGeneration += 1;
+        credentialGenerationAtStart = credentialGeneration;
+        for (const { service, needsGithub } of statusServices.values()) if (needsGithub) service.invalidate();
+        statusServices.clear();
+        repoAccounts.reset();
+        transport.invalidate();
+      }
       defaultGithubToken = currentToken;
     }
     const cacheKey = digest([scope.key, scope.held, scope.holdGeneration, token.ok ? token.token : token.reason,
@@ -395,6 +402,7 @@ export function createHostPullRequestReader(deps: {
     }
     statusServices.clear();
     repoAccounts.reset();
+    transport.invalidate();
     deps.invalidated?.();
   }
 

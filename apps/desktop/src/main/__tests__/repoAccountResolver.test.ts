@@ -493,6 +493,29 @@ describe('repoAccountResolver', () => {
     expect(repoAccess.mock.calls.length).toBe(probesBefore);
   });
 
+  it('迟到的旧 404 不会删掉其他 token 已验证的仓库选择', async () => {
+    let workReadable = true;
+    const repoAccess = vi.fn(async (token: string) => {
+      if (token === 'stale-token') return false;
+      return token === 'work-token' ? workReadable : false;
+    });
+    const resolver = createRepoAccountResolver(
+      deps({
+        listLogins: async () => ({ logins: ['me', 'work'], complete: true }),
+        readTokenForLogin: async login => login === 'me' ? 'active-token' : 'work-token',
+        repoAccess,
+      }),
+    );
+
+    expect(await resolver.recover(PR)).toEqual({ ok: true, token: 'work-token' });
+    workReadable = false;
+    const probes = repoAccess.mock.calls.length;
+
+    expect(await resolver.recover({ ...PR, prNumber: 2 }, 'stale-token')).toEqual({ ok: true, token: 'work-token' });
+    expect(repoAccess.mock.calls.length).toBe(probes + 1);
+    expect(repoAccess).toHaveBeenLastCalledWith('stale-token', expect.anything(), 'precheck', expect.any(AbortSignal));
+  });
+
   it('最后一个等待者取消时把取消信号传给正在运行的仓库探测并允许重试', async () => {
     let probeSignal: AbortSignal | undefined;
     let starts = 0;
