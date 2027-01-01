@@ -6,7 +6,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain, type BrowserWindow } from 'electron';
 import { PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, REMOTE_AGENT_CHANNEL, type InvokeResultPayload,
   type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
@@ -237,6 +237,7 @@ import { configureProviderShareGuestPrefs } from '../providerShareGuestPrefs';
 import { providerShareReceivedNotes } from '../providerShareMemberNotes';
 import { markAppContentWindow } from '../../windowFocusClassifier';
 import { runDeviceLinkInvokeContext } from '../invoke-context';
+import { providerShareOpenedSinceCheck, readProviderShareActivity, recordOpenProviderShareLinks } from '../providerShareActivity';
 import { startProviderShareHost, stopProviderShareHost } from '../providerShareHost';
 import { notifyReceivedShareCatalogChanged, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
 import { setBroadcastTapListener } from '../broadcast-tap';
@@ -294,6 +295,17 @@ it('leaves only received catalogs to the attached Host and retains the desktop m
   expect(local.filter(channel => channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toEqual(attached);
 });
 
+it.each([[true, true], [false, undefined]])('says whether sharing out is missing because the Host runs tasks (attached: %s)', async (hostClientMode, unsupported) => {
+  stopProviderShareRuntime();
+  const handle = vi.mocked(ipcMain.handle);
+  handle.mockClear();
+  registerProviderShareIpc({ hostClientMode });
+  const command = handle.mock.calls.find(([channel]) => channel === 'provider-share:command')![1];
+  const state = await command({} as Electron.IpcMainInvokeEvent, { action: 'owned', range: 'all' }) as { unsupported?: true };
+  expect(state).toMatchObject({ ready: false, shares: [] });
+  expect(state.unsupported).toBe(unsupported);
+});
+
 it('persists private received notes in the requesting account and rejects stale IPC owners', async () => {
   state.noteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-received-note-'));
   try {
@@ -333,8 +345,12 @@ function saveMemberNote(entry: 'local' | 'same-account'): Promise<unknown> {
   return executeMemberCommand(entry, { action: 'set-member-note', memberId: 'm1', note: 'Alice' });
 }
 
+const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-management-'));
+afterAll(() => { fs.rmSync(userData, { recursive: true, force: true }); });
+
 beforeEach(() => {
   vi.resetAllMocks();
+  state.noteRoot = userData;
   pendingRevocations.clear();
   fileRename.mockImplementation(fsp.rename);
   windowRouting.windows = [];
@@ -1537,6 +1553,44 @@ describe('same-account share management during account transitions', () => {
     expect(api.createLink).toHaveBeenCalledTimes(1);
     expect(host.quiet).toHaveBeenCalledExactlyOnceWith('anthropic', LINK_ID);
     expect(remember).toHaveBeenCalledExactlyOnceWith('https://cindy.app/s#test-link', expect.any(String));
+  });
+
+  it.each(['local', 'same-account'] as const)('remembers a link created through the %s entry before handing it out, so reopening offline still counts it', async entry => {
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    state.owner = `owner-link-${entry}`;
+    api.createLink.mockResolvedValueOnce({ ...issuedLink, linkId: LINK_ID, expiresAt });
+    await executeMemberCommand(entry, createLink);
+    stopProviderShareRuntime();
+    // reset-modules: a reopened Cindy only knows what was saved on disk
+    vi.resetModules();
+    host.complete.mockReturnValue(null);
+    usageStores.actual = { hasPresentMembers: async () => false } as unknown as typeof usageStores.actual;
+    const reopened = await import('../providerShareActivity');
+    await expect(reopened.readProviderShareActivity(20)).resolves.toBe('unknown');
+    state.owner = 'owner-without-links';
+    await expect(reopened.readProviderShareActivity(20)).resolves.toBe('none');
+  });
+
+  it.each([
+    ['a link', createLink, api.createLink, { ...issuedLink, linkId: LINK_ID }],
+    ['an approval', { action: 'approve', requestId: 'r1' }, api.approve, { ok: true }],
+    ['a resumed guest', { action: 'set-member', memberId: 'm1', status: 'resume' }, api.setMember, { status: 'active', authorityCommit: fixtureCommit }],
+  ] satisfies Array<[string, ProviderShareManagementCommand, typeof api.approve, object]>)('counts %s that is still on its way as sharing', async (_, command, request, answer) => {
+    host.complete.mockReturnValue([]);
+    recordOpenProviderShareLinks();
+    host.complete.mockImplementation((since = 0) => since > 0 ? null : []);
+    expect(await readProviderShareActivity(20)).toBe('none');
+    const answered = Promise.withResolvers<object>();
+    request.mockReturnValueOnce(answered.promise);
+    const running = executeProviderShareManagementCommand(command);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(providerShareOpenedSinceCheck()).toBe(true);
+    expect(await readProviderShareActivity(20)).toBe('sharing');
+    answered.resolve(answer);
+    await running;
+    host.complete.mockReturnValue([]);
+    recordOpenProviderShareLinks();
+    expect(await readProviderShareActivity(20)).toBe('none');
   });
 
   it('revokes an unused share link and updates the local host snapshot', async () => {

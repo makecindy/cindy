@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ComponentProps } from 'react';
+import { useLayoutEffect, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { Editor } from '@tiptap/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -56,7 +56,8 @@ vi.mock('../AtMentionPanel', async (original) => {
 vi.mock('../ExtraDirsButton', () => ({ ExtraDirsButton: () => null }));
 
 const DRAFT_KEY = 'composer-update-depth';
-const EVENTS = 200;
+const EVENTS = 60;
+const SPARE_EVENTS = 5;
 const SHARED_PEER = sharedTaskHostPeer('11111111-1111-4111-8111-111111111111', 'device-1');
 const noOp = () => {};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -158,6 +159,19 @@ const menuOpen = (sigil: string) =>
   container.querySelector(sigil === '@' ? '[data-composer-suggestion-panel]' : '.w-\\[320px\\]') !== null;
 
 describe('a burst of input events that leaves no idle time', () => {
+  it('is long enough to hit the nested update limit of React with events to spare', async () => {
+    function UpdatesAfterEveryCommit() {
+      const [count, setCount] = useState(0);
+      useLayoutEffect(() => {
+        if (count < EVENTS - SPARE_EVENTS) setCount(count + 1);
+      }, [count]);
+      return null;
+    }
+    root = createRoot(container, { onUncaughtError: (error) => errors.push(String((error as Error).message)) });
+    root.render(<UpdatesAfterEveryCommit />);
+    await vi.waitFor(() => expect(errors).toEqual([expect.stringContaining('Maximum update depth exceeded')]));
+  });
+
   async function alternateCaret(editor: Editor, positions: [number, number], onMove: (index: number) => void) {
     for (let i = 0; i < EVENTS; i++) {
       moveCaret(editor, positions[i % 2]);

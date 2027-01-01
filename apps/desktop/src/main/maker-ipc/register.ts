@@ -54,6 +54,7 @@ import {
   readBoundSubscriptionBelowReserve,
   refreshCodexSourceModels,
   refreshSubscriptionPoolCodexModels,
+  retryUnreachableSubscriptionAccounts,
 } from '../subscription-accounts/runtime.js';
 import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight.js';
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
@@ -3372,6 +3373,7 @@ export function notifyNetworkRecoveryConnectivityChange(
   source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change',
 ): void {
   activeConnectivityProbeInvalidated = true;
+  retryUnreachableSubscriptionAccounts();
   networkRecoveryAutoResume.notifyNetworkChanged(source);
   activeStartupAutoResumeRunner?.notifyNetworkChanged();
 }

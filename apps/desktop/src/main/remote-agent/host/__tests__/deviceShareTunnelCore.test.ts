@@ -27,13 +27,14 @@ async function setup(agentKind: string, permissionMode: 'ask' | 'plan' | 'bypass
 }
 
 describe('shared workspace native tool tunnel', () => {
-  it('routes the selected model device through the existing execution grant without a local fallback', async () => {
+  it.each(['ask', 'bypassPermissions'])('requires approval after leaving plan for %s on the selected model device without local fallback', async mode => {
     const invoke = vi.fn(async () => ({ text: 'remote only' }));
+    const authorize = vi.fn(async () => true);
     const controller = new AbortController();
     const tunnel = await createDeviceShareTunnel({
       binding: { workspaceId: 'work', shareId: 'team', workingDir: '/remote', platform: 'linux', localDir: '/shadow',
         permissionMode: 'plan', canRequestWrite: true },
-      currentMode: () => 'ask', authorize: async () => true,
+      currentMode: () => mode, authorize,
       signal: controller.signal, agentKind: 'pi', modelDeviceId: 'mine', invoke,
     });
     cleanup.push(tunnel.close);
@@ -43,6 +44,7 @@ describe('shared workspace native tool tunnel', () => {
     const request = { method: 'POST', path: '/exec/exec.run', headers: [],
       body: Buffer.from(JSON.stringify({ command: 'cat "/model/shadow/file" /model/twin/other', cwd: '/model/shadow' })) };
     expect((await route(request, controller.signal)).status).toBe(200);
+    expect(authorize).toHaveBeenCalledOnce();
     expect(invoke).toHaveBeenCalledWith('team', expect.objectContaining({ requestedMode: 'ask', approved: true,
       action: { kind: 'shell', command: 'cat "/remote/file" /remote/other' } }));
     expect((await route({ ...request, path: '/mcp/cindy' }, controller.signal)).status).toBe(404);

@@ -8099,6 +8099,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     }
   }
   if (payload.channel === REMOTE_DESKTOP_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
     if (remoteDesktopDelegatedCheck?.() === true) {
       return { ok: false, error: { code: 'IPC_ERROR', message: 'DESKTOP_DELEGATED_TO_DAEMON' } };
     }

@@ -65,6 +65,8 @@
       "shareCrossRegion": "Not available yet in background service mode: shared models from another region",
       "ssh": "Not available yet in background service mode: SSH remote projects"
     },
+    "shareOut": "Not available yet in background service mode: sharing models with other people. Existing shares are paused until a later version supports this.",
+    "selfHostedRelay": "Not available yet in background service mode: self-hosted relay. Wait for a later version.",
     "providerGroup": "Not available yet in background service mode: computer groups"
   },
   "profileHandover": {
@@ -85,6 +87,8 @@
     "SWITCH_POSTPONED": "Cindy couldn't switch to the background service this time. You can keep using Cindy as usual, and it will try again next time you open it.",
     "SWITCH_POSTPONED_UNSENT": "There is unsent content, so Cindy didn’t switch to the background service this time. Reopen Cindy once you’re done to try again.",
     "SWITCH_POSTPONED_BUSY": "Sessions are currently running, so Cindy didn’t switch to the background service this time. Reopen Cindy once they finish to try again.",
+    "SWITCH_POSTPONED_SHARING": "This computer is sharing models with other people, and the background service can’t take over sharing yet, so Cindy didn’t switch this time. To switch now, revoke the shares and reopen Cindy, or wait for a later version.",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Self-hosted relays aren’t supported yet after switching to the background service, so Cindy isn’t switching for now.",
     "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
     "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
@@ -8702,6 +8706,45 @@
             "copied": "Link code copied",
             "hint": "Send this code to your organization’s {{appName}} bot in a DingTalk direct message, or send /bind followed by the code."
           }
+        },
+        "taptap": {
+          "description": "Link your TapTap account and mention @Cindy in the TapTap community to run sessions on your computer.",
+          "disabledHint": "Turn on the switch, then select “Link TapTap”: post the link code with an @Cindy mention from your TapTap account, and come back here to confirm the account.",
+          "toggleAria": "Toggle the TapTap connection",
+          "connect": "Link TapTap",
+          "cancel": "Cancel Linking",
+          "retry": "Retry Linking",
+          "unlink": "Unlink TapTap",
+          "unlinkConfirmTitle": "Unlink TapTap?",
+          "unlinkConfirmDescription": "TapTap will no longer dispatch sessions to this device. Your local projects and other channels are not affected.",
+          "linkedHint": "Mention @Cindy in the community and say what you need, and the session runs on this computer. The community only gets a short notice; results and questions for you stay in Cindy.",
+          "status": {
+            "checking": "Checking server support…",
+            "unavailable": "Not available on this server",
+            "disabled": "Disabled",
+            "none": "Not linked",
+            "pending": "Mention @Cindy in the TapTap community with the link code",
+            "awaiting_confirmation": "Link code received. Check that the account is yours.",
+            "confirmed": "Linked as {{user}}",
+            "denied": "Linking was denied",
+            "expired": "Link code expired",
+            "failed": "Linking failed",
+            "revoked": "Link removed",
+            "superseded": "Linked to another device",
+            "codeContested": "More than one TapTap account posted this code, so it is no longer valid. Link again to get a new one."
+          },
+          "bindCode": {
+            "label": "Link code",
+            "copy": "Copy code",
+            "copied": "Link code copied",
+            "hint": "Mention @Cindy in a TapTap post or comment and include this code, then come back here to confirm the account. The code is public but only takes effect once you confirm it on this computer. Don’t post a code someone else gave you."
+          },
+          "account": {
+            "label": "TapTap account that posted the code",
+            "id": "TapTap ID",
+            "hint": "Once linked, @Cindy mentions from this account run on this computer, and any computer it was linked to before is disconnected. Not your account? Select “Cancel Linking”.",
+            "confirm": "Link This Account"
+          }
         }
       },
       "summary": {
@@ -9206,6 +9249,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (Organization)",
         "providerDingtalk": "DingTalk (Organization)",
+        "providerTaptap": "TapTap",
         "requireConnected": "Editable once {{provider}} is connected (enable its switch above and wait for the connection).",
         "offlineLocal": "{{provider}} is offline. Changes are saved on this computer and sync to the chat model card when it reconnects.",
         "requireBinding": "Complete {{provider}} account linking first.",
@@ -9556,6 +9600,7 @@
           "both": "Official bot, or a bot you create",
           "slack": "Use the Cindy official bot. Sign in to Slack and you’re set",
           "x": "Use the Cindy official account. Authorize it to reply to you on X",
+          "taptap": "Use the Cindy official bot. Mention @Cindy in the TapTap community to start sessions",
           "wechat": "Scan a QR code to connect your WeChat",
           "personal": "Use a bot you create"
         },
@@ -9570,7 +9615,8 @@
         "wechat": "WeChat",
         "feishu": "Feishu / Lark",
         "wecom": "WeCom",
-        "dingtalk": "DingTalk"
+        "dingtalk": "DingTalk",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Cindy official bot",
@@ -15489,6 +15535,7 @@
       "syncing": "Checking sign-in status…",
       "syncFailed": "Some account statuses could not be updated",
       "switchFailed": "Could not switch accounts. Sign in to that account again",
+      "sharedExecution": "Other users are running commands on this shared computer. Continuing will interrupt those commands.",
       "runningTaskTitle": "Stop running sessions and switch accounts?",
       "runningTaskDescription": "Sessions are currently running. Switching accounts will stop them first, and unfinished work will not continue.",
       "runningTaskConfirm": "Stop Sessions and Switch",
@@ -26888,6 +26935,7 @@
     },
     "confirm": {
       "logoutTitle": "Sign out",
+      "logoutLocalInterruption": "Signing out will interrupt running sessions on this device.",
       "logoutDescription": "Sign out of the current account?",
       "logoutScheduleDescription_one": "{{count}} schedule will pause and resume when you sign in again.",
       "logoutScheduleDescription_other": "{{count}} schedules will pause and resume when you sign in again.",

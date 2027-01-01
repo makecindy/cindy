@@ -149,6 +149,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
+import { createInboundDispatch } from '../dispatch.js';
 import * as subscriptions from '../subscriptions';
 import { setBroadcastTapListener, tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
 import type { DeviceShareHost } from '../deviceShareCore.js';
@@ -1475,6 +1476,26 @@ describe('daemon business dispatch', () => {
 
   it.each([REMOTE_DESKTOP_CHANNEL, 'unlisted:channel'])('refuses to dispatch %s through the business bridge', async (channel) => {
     await expect(dispatchDaemonBusinessInvoke('phone', channel, [])).rejects.toThrow('REMOTE_INVOKE_CHANNEL_FORBIDDEN');
+  });
+
+  it('offers remote desktop to devices of the same account only, even when a guest check lets the channel through', async () => {
+    const requestRemoteDesktop = vi.fn(async () => ({ version: 1 }));
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => '1.0.0' },
+      readDeviceLinkSettings: () => ({
+        remoteControlEnabled: true, remoteDesktopEnabled: true, keepAwake: false,
+        revokedControllers: [], disabledControlDeviceIds: [], lastKnownDeviceNames: {},
+      }),
+      noteControllerAccessAllowed: () => undefined, noteControllerAccessDenied: () => undefined,
+      syncRemoteControlAccessGeneration: () => undefined,
+      captureSharedTaskPeer: () => ({ isCurrent: () => true }), assertSharedTaskInvoke: () => undefined,
+      requestRemoteDesktop,
+    } as never);
+    const request = { channel: REMOTE_DESKTOP_CHANNEL, args: [{ op: 'capabilities' }] };
+    expect(await dispatch.runInvoke(sharedTaskGuestPeer('task-1', 'member-1', 'guest-device'), request))
+      .toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    expect(requestRemoteDesktop).not.toHaveBeenCalled();
+    expect(await dispatch.runInvoke('phone', request)).toEqual({ ok: true, result: { version: 1 } });
   });
 
   it('refuses duplicate Electron-local REMOTE_DESKTOP_CHANNEL invokes when delegated to independent daemon (#15119)', async () => {

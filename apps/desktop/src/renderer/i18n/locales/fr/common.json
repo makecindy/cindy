@@ -65,6 +65,8 @@
       "shareCrossRegion": "Pas encore disponible en mode service d’arrière-plan : modèles partagés d’une autre région",
       "ssh": "Pas encore disponible en mode service d’arrière-plan : projets distants SSH"
     },
+    "shareOut": "Pas encore disponible en mode service d’arrière-plan : le partage de modèles avec d’autres personnes. Les partages existants sont suspendus jusqu’à ce qu’une version ultérieure le permette.",
+    "selfHostedRelay": "Pas encore disponible en mode service d’arrière-plan : relais auto-hébergé. Veuillez attendre une version ultérieure.",
     "providerGroup": "Pas encore disponible en mode service d’arrière-plan : groupes d’ordinateurs"
   },
   "profileHandover": {
@@ -85,6 +87,8 @@
     "SWITCH_POSTPONED": "Le passage au service en arrière-plan n’a pas abouti cette fois-ci. Vous pouvez continuer à utiliser Cindy normalement. Une nouvelle tentative aura lieu à la prochaine ouverture.",
     "SWITCH_POSTPONED_UNSENT": "Du contenu n’a pas encore été envoyé, le passage au service en arrière-plan n’a donc pas eu lieu cette fois-ci. Rouvrez Cindy une fois terminé pour réessayer.",
     "SWITCH_POSTPONED_BUSY": "Des tâches sont en cours, le passage au service en arrière-plan n’a donc pas eu lieu cette fois-ci. Rouvrez Cindy une fois qu’elles sont terminées pour réessayer.",
+    "SWITCH_POSTPONED_SHARING": "Cet ordinateur partage des modèles avec d’autres personnes et le service en arrière-plan ne peut pas encore prendre le relais. Le passage n’a donc pas eu lieu cette fois-ci. Révoquez les partages puis rouvrez Cindy, ou attendez une version ultérieure.",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Après le passage au service en arrière-plan, les relais auto-hébergés ne sont pas encore pris en charge. Le passage n’a donc pas lieu pour l’instant.",
     "ENTRY_REFUSED": "Cindy ne reconnaît pas ce fichier dans son dossier de données. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
     "ENTRY_REFUSED_HELP": "Quittez les programmes susceptibles de l’utiliser, déplacez le fichier ailleurs sans le supprimer, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
     "ENTRY_LINKED": "Ce fichier du dossier de données de Cindy est lié à un fichier situé ailleurs. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
@@ -8793,6 +8797,45 @@
             "copied": "Code d'association copié",
             "hint": "Envoyez ce code au bot {{appName}} de votre organisation en message privé dans DingTalk, ou envoyez /bind suivi du code."
           }
+        },
+        "taptap": {
+          "description": "Associez votre compte TapTap et mentionnez @Cindy dans la communauté TapTap pour exécuter des tâches sur votre ordinateur.",
+          "disabledHint": "Activez l’interrupteur, puis choisissez « Associer TapTap » : publiez le code d’association en mentionnant @Cindy depuis votre compte TapTap, puis revenez ici confirmer le compte.",
+          "toggleAria": "Activer/désactiver la connexion TapTap",
+          "connect": "Associer TapTap",
+          "cancel": "Annuler l’association",
+          "retry": "Réessayer l’association",
+          "unlink": "Dissocier TapTap",
+          "unlinkConfirmTitle": "Dissocier TapTap ?",
+          "unlinkConfirmDescription": "TapTap ne transmettra plus de tâches à cet appareil. Vos projets locaux et les autres canaux ne sont pas affectés.",
+          "linkedHint": "Mentionnez @Cindy dans la communauté en précisant votre demande : la tâche s’exécute sur cet ordinateur. La communauté n’affiche qu’un court message ; les résultats et les questions qui vous sont posées restent dans Cindy.",
+          "status": {
+            "checking": "Vérification de la prise en charge par le serveur…",
+            "unavailable": "Indisponible sur ce serveur",
+            "disabled": "Désactivé",
+            "none": "Non associé",
+            "pending": "Mentionnez @Cindy avec le code dans la communauté TapTap",
+            "awaiting_confirmation": "Code reçu. Vérifiez que ce compte est bien le vôtre.",
+            "confirmed": "Associé en tant que {{user}}",
+            "denied": "Association refusée",
+            "expired": "Code d’association expiré",
+            "failed": "Échec de l’association",
+            "revoked": "Association supprimée",
+            "superseded": "Associé à un autre appareil",
+            "codeContested": "Plusieurs comptes TapTap ont publié ce code ; il n’est donc plus valide. Relancez l’association."
+          },
+          "bindCode": {
+            "label": "Code d’association",
+            "copy": "Copier le code",
+            "copied": "Code d’association copié",
+            "hint": "Mentionnez @Cindy dans une publication ou un commentaire TapTap en y ajoutant ce code, puis revenez ici confirmer le compte. Le code est public, mais il ne prend effet qu’après votre confirmation sur cet ordinateur. Ne publiez pas un code transmis par quelqu’un d’autre."
+          },
+          "account": {
+            "label": "Compte TapTap ayant publié le code",
+            "id": "ID TapTap",
+            "hint": "Une fois le compte associé, ses mentions de @Cindy s’exécutent sur cet ordinateur, et l’ordinateur associé auparavant est déconnecté. Ce n’est pas votre compte ? Choisissez « Annuler l’association ».",
+            "confirm": "Associer ce compte"
+          }
         }
       },
       "summary": {
@@ -9297,6 +9340,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (organisation)",
         "providerDingtalk": "DingTalk (organisation)",
+        "providerTaptap": "TapTap",
         "requireConnected": "Modifiable une fois {{provider}} connecté (activez son interrupteur ci-dessus et attendez la connexion).",
         "offlineLocal": "{{provider}} est hors ligne. Les modifications sont enregistrées sur cet ordinateur et seront synchronisées avec la fiche du modèle dans la conversation à la reconnexion.",
         "requireBinding": "Terminez d'abord l'association du compte {{provider}}.",
@@ -9650,6 +9694,7 @@
           "both": "Bot officiel ou bot que vous créez",
           "slack": "Utilise le bot officiel Cindy. Connectez-vous à Slack, c’est tout",
           "x": "Utilise le compte officiel Cindy. Autorisez-le pour qu’il vous réponde sur X",
+          "taptap": "Utilise le bot officiel Cindy. Mentionnez @Cindy dans la communauté TapTap pour lancer des tâches",
           "wechat": "Connectez votre WeChat personnel avec un code QR",
           "personal": "Utilisez un bot que vous créez"
         },
@@ -9664,7 +9709,8 @@
         "wechat": "WeChat",
         "feishu": "Feishu / Lark",
         "wecom": "WeCom",
-        "dingtalk": "DingTalk"
+        "dingtalk": "DingTalk",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Bot officiel Cindy",
@@ -15646,6 +15692,7 @@
       "syncing": "Vérification de l'état de connexion…",
       "syncFailed": "Impossible de mettre à jour l'état de certains comptes",
       "switchFailed": "Impossible de changer de compte. Reconnectez-vous à ce compte",
+      "sharedExecution": "Cet ordinateur exécute des tâches pour d’autres personnes via le partage d’appareil. Si vous continuez, ces tâches seront interrompues.",
       "runningTaskTitle": "Arrêter les tâches en cours et changer de compte ?",
       "runningTaskDescription": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera d'abord, et le travail inachevé ne se poursuivra pas.",
       "runningTaskConfirm": "Arrêter les tâches et changer",
@@ -27220,6 +27267,7 @@
     },
     "confirm": {
       "logoutTitle": "Se déconnecter",
+      "logoutLocalInterruption": "La déconnexion interrompra les tâches en cours sur cet appareil.",
       "logoutDescription": "Se déconnecter du compte actuel ?",
       "logoutScheduleDescription_one": "{{count}} tâche planifiée sera suspendue et reprendra à votre prochaine connexion.",
       "logoutScheduleDescription_other": "{{count}} tâches planifiées seront suspendues et reprendront à votre prochaine connexion.",

@@ -36,6 +36,10 @@ export interface RemoteFileTreeEvent {
   relPath: string;
 }
 
+interface RebuildToken {
+  alive: boolean;
+}
+
 interface WatchEntry {
   watcher: FSWatcher;
   matcher: Matcher;
@@ -43,6 +47,8 @@ interface WatchEntry {
   showIgnoredDirs: boolean;
   pending: Map<string, RemoteFileTreeEvent>;
   flushTimer: NodeJS.Timeout | null;
+  closed: boolean;
+  rebuildToken: RebuildToken | null;
 }
 
 interface WatchFilterOptions {
@@ -80,6 +86,7 @@ export class WorkdirWatchManager {
 
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private readonly retryAttempts = new Map<string, number>();
+  private readonly rebuildTokens = new Map<string, RebuildToken>();
 
   private static readonly DEFAULT_CONSUMER = 'default';
   private readonly emit: (event: RemoteFileTreeEvent) => void;
@@ -134,6 +141,7 @@ export class WorkdirWatchManager {
       }
       const want = this.effectiveOptions(workdir);
       if (!want) {
+        this.invalidateRebuildToken(workdir);
         this.closeEntry(workdir);
         return;
       }
@@ -207,6 +215,11 @@ export class WorkdirWatchManager {
       showIgnoredDirs: opts.showIgnoredDirs,
     });
 
+    if (this.stopDuringStart.delete(workdir) || !this.desired.has(workdir)) {
+      log.info('watch start cancelled by stop during startup', workdir);
+      return;
+    }
+
     const entry: WatchEntry = {
       watcher: null as unknown as FSWatcher,
       matcher,
@@ -214,14 +227,16 @@ export class WorkdirWatchManager {
       showIgnoredDirs: opts.showIgnoredDirs,
       pending: new Map(),
       flushTimer: null,
+      closed: false,
+      rebuildToken: null,
     };
     const watcher = fsWatch(workdir, { recursive: true }, (eventType, filename) => {
-      if (!filename) return;
+      if (!filename || entry.closed) return;
       void this.handleRaw(workdir, entry, eventType, filename.toString());
     });
     watcher.on('error', (err) => {
       log.warn('fs.watch error, dropping watcher', workdir, String(err));
-      if (this.entries.get(workdir) !== entry) return;
+      if (entry.closed || this.entries.get(workdir) !== entry) return;
       this.closeEntry(workdir, { flushPending: true });
       void this.reconcile(workdir)
         .then(() => this.retryAttempts.delete(workdir))
@@ -231,7 +246,8 @@ export class WorkdirWatchManager {
         });
     });
     entry.watcher = watcher;
-    if (this.stopDuringStart.delete(workdir)) {
+    if (this.stopDuringStart.delete(workdir) || !this.desired.has(workdir)) {
+      entry.closed = true;
       try {
         watcher.close();
       } catch {
@@ -259,8 +275,16 @@ export class WorkdirWatchManager {
       this.desired.delete(workdir);
     }
     this.clearReconcileRetry(workdir);
+    this.invalidateRebuildToken(workdir);
     if (this.starting.has(workdir)) this.stopDuringStart.add(workdir);
     this.closeEntry(workdir);
+  }
+
+  private invalidateRebuildToken(workdir: string): void {
+    const token = this.rebuildTokens.get(workdir);
+    if (!token) return;
+    token.alive = false;
+    this.rebuildTokens.delete(workdir);
   }
 
   private flushPending(entry: WatchEntry): void {
@@ -277,9 +301,21 @@ export class WorkdirWatchManager {
   private closeEntry(workdir: string, opts?: { flushPending?: boolean }): void {
     const entry = this.entries.get(workdir);
     if (!entry) return;
+    entry.closed = true;
     this.entries.delete(workdir);
-    if (opts?.flushPending) this.flushPending(entry);
-    else if (entry.flushTimer) clearTimeout(entry.flushTimer);
+    if (opts?.flushPending) {
+      const token = this.rebuildTokens.get(workdir) ?? { alive: true };
+      this.rebuildTokens.set(workdir, token);
+      entry.rebuildToken = token;
+      this.flushPending(entry);
+    } else {
+      this.invalidateRebuildToken(workdir);
+      if (entry.flushTimer) {
+        clearTimeout(entry.flushTimer);
+        entry.flushTimer = null;
+      }
+      entry.pending.clear();
+    }
     try {
       entry.watcher.close();
     } catch {
@@ -289,6 +325,8 @@ export class WorkdirWatchManager {
 
   stopAll(): void {
     this.desired.clear();
+    for (const token of this.rebuildTokens.values()) token.alive = false;
+    this.rebuildTokens.clear();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     this.retryAttempts.clear();
@@ -302,6 +340,7 @@ export class WorkdirWatchManager {
     eventType: string,
     rawFilename: string,
   ): Promise<void> {
+    if (entry.closed || this.entries.get(workdir) !== entry) return;
     const relPath = rawFilename.split(path.sep).join('/');
     if (relPath === '' || relPath.startsWith('..')) return;
     if (relPath.endsWith(XDT_TMP_SUFFIX)) return;
@@ -320,14 +359,27 @@ export class WorkdirWatchManager {
         type = 'unlink';
       }
     }
-    this.enqueue(entry, { workdir, type, relPath });
+    if (!entry.closed && this.entries.get(workdir) === entry) {
+      this.enqueue(entry, { workdir, type, relPath });
+      return;
+    }
+    if (!entry.rebuildToken?.alive || !this.desired.has(workdir)) return;
+    const current = this.entries.get(workdir);
+    if (current && !current.closed) {
+      if (current.matcher.ignores(relPath, false) && current.matcher.ignores(relPath, true)) return;
+      this.enqueue(current, { workdir, type, relPath });
+      return;
+    }
+    this.emit({ workdir, type, relPath });
   }
 
   private enqueue(entry: WatchEntry, event: RemoteFileTreeEvent): void {
+    if (entry.closed) return;
     entry.pending.set(`${event.type}::${event.relPath}`, event);
     if (entry.flushTimer) return;
     entry.flushTimer = setTimeout(() => {
       entry.flushTimer = null;
+      if (entry.closed) return;
       this.flushPending(entry);
     }, COALESCE_MS);
     entry.flushTimer.unref?.();

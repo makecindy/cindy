@@ -51,7 +51,7 @@ import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostCom
 import { deliverHostDeviceLinkPush, isHostDeviceLinkPush } from './hostDeviceLinkPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
-import { findHostIpcEntry, type HostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, type HostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp, REMOTE_DESKTOP_SERVICE_IPC } from '@cindy/maker-shared/host-ipc-registry';
 import { hostLocalAgentControl, hostLocalAgentControls, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
@@ -300,6 +300,7 @@ function throwAuthAccountIpcError(error: unknown): never {
       : null;
   const message = error instanceof Error ? error.message : 'Saved account operation failed';
   switch (code) {
+    case 'RUNNING_TURNS_CONFIRMATION_REQUIRED':
     case 'INVALID_AUTH_ACTION':
     case 'PASSIVE_AUTH_MUTATION_BLOCKED':
     case 'ACCOUNT_NOT_FOUND':
@@ -938,6 +939,7 @@ let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
   registerRemoteDesktopIpc,
+  setHostRemoteDesktopService,
   showMacStandbyPermissions,
   syncControlledOverlay,
   requestRemoteDesktop,
@@ -1245,6 +1247,7 @@ import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
 import { createPluginScreenRelay } from './remote-desktop-viewer/pluginHostRelayCore.js';
 import { createViewerRelay } from './remote-desktop-viewer/hostRelayCore.js';
+import { createHostStandbyView } from './remote-desktop/hostStandbyCore.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
 import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
@@ -1702,6 +1705,8 @@ import { isLocalDbOwnerCurrent } from './appSessionPolicy.js';
 import { saveMarkdownFileWithDialog } from './sessionMarkdownSave.js';
 import { getAppCapabilities, requireAppCapability } from './appCapabilities.js';
 import { refreshHostToolProviderOwner } from './mcp-integrations/hostToolCaller.js';
+import { createAccountLeaveGuard } from './device-link/accountLeaveCore.js';
+import { hasSharedExecution, holdSharedExecution } from './device-link/deviceShareRuntime.js';
 import {
   activeOwnerScopeKey,
   beginAppSessionBoundary,
@@ -2271,6 +2276,15 @@ function installHostClientMode(): boolean {
   }));
   const negotiatedChannels = ['ghosts:composer-list'];
   const delegatedIpcDeps: HostDelegatedIpcDeps = { client: hostClient, ipcMain,
+    openAccountWindow: async event => {
+      const document = capturePickerDocument?.(event.sender, event);
+      const frame = event.senderFrame;
+      if (!document || !frame || frame !== event.sender.mainFrame) return null;
+      const window = await localModeWindow?.(document);
+      assertTrustedAppRendererEvent(event);
+      if (!window || event.senderFrame !== frame || authManager.getAuthState().ownerBoundaryPending) return null;
+      return { ...document, stream: window.stream };
+    },
     readTaskPrPlugins: async () => {
       const roster = await ghostsSync?.readCurrent() as { ghosts: InstalledGhost[] } | undefined;
       return taskPrPlugins(roster?.ghosts ?? []);
@@ -2372,6 +2386,18 @@ function installHostClientMode(): boolean {
     ipcProxy, projectWindowOwnerStamp,
     () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   ));
+  const hostRemoteDesktop = createHostStandbyView({
+    invoke: async action => {
+      const document = mainWindowRef && capturePickerDocument?.(mainWindowRef.webContents);
+      if (!document) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+      return ipcProxy.invoke(REMOTE_DESKTOP_SERVICE_IPC, [action], document);
+    },
+    owner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+    changed: syncControlledOverlay,
+    permissionsNeeded: () => { void showMacStandbyPermissions(); },
+    turnOff: () => writeDeviceLinkSetting('remoteDesktopEnabled', false),
+  });
+  setHostRemoteDesktopService(hostRemoteDesktop.service);
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const pinnedCardMode = createPinnedCardModeRelay({
     send: async enabled => {
@@ -3422,6 +3448,7 @@ function installHostClientMode(): boolean {
       }
       if (state.status !== 'connected') {
         regionalClient.onConnectionDisconnected();
+        hostRemoteDesktop.disconnected();
         if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
@@ -3444,6 +3471,7 @@ function installHostClientMode(): boolean {
         return;
       }
       if (relayHost.receive(channel, payload, ownerStamp)) return;
+      if (hostRemoteDesktop.receive(channel, payload, ownerStamp)) return;
       if (providerShare.windows.route(channel, payload, ownerStamp)) return;
       if (providerGroup.receivePush(channel, payload, ownerStamp)) return;
       if (isDocumentScopedImPushChannel(channel)) {
@@ -8736,11 +8764,14 @@ const registerIpcHandlers = () => {
     }
   });
 
-  ipcMain.handle('auth:get-login-state', async () => authManager.getLoginState());
+  ipcMain.handle('auth:get-login-state', async event => {
+    assertTrustedAppRendererEvent(event);
+    return authManager.readLoginForDocument(embeddedDocument(event.sender));
+  });
 
   ipcMain.handle('auth:dispatch-login-action', async (event, action: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return authManager.dispatchLoginAction(action).finally(() => authCredentialRecovery.request());
+    return authManager.dispatchLoginAction(action, embeddedDocument(event.sender)).finally(() => authCredentialRecovery.request());
   });
 
   ipcMain.handle('auth:get-captcha-challenge-url', async (event) => {
@@ -8765,12 +8796,33 @@ const registerIpcHandlers = () => {
     return authManager.decideQrLoginHandoff(id, approve);
   });
 
-  ipcMain.handle('auth:logout', async () => {
-    await authManager.logout();
+  authManager.configureSharedExecution(hasSharedExecution, holdSharedExecution);
+  const accountLeave = createAccountLeaveGuard(activeOwnerScopeKey, hasSharedExecution, authManager.loginEpoch);
+  function accountDocument(event: Electron.IpcMainInvokeEvent, requireMain = false) {
+    if ((requireMain && event.sender !== mainWindowRef?.webContents) || !event.senderFrame ||
+        event.senderFrame !== event.sender.mainFrame || isAppSessionBoundaryPending())
+      throwIpcError('AUTH_FLOW_SUPERSEDED', 'Account changed');
+    return embeddedDocument(event.sender);
+  }
+
+  ipcMain.handle('auth:logout', async (event, options) => {
+    assertTrustedAppRendererEvent(event);
+    const source = accountDocument(event, options?.sharedExecutionReceipt !== undefined);
+    try {
+      accountLeave.start('logout', options, source);
+    } catch (error) {
+      throwAuthAccountIpcError(error);
+    }
+    const release = holdSharedExecution();
+    try { await authManager.logout(); } finally { release(); }
   });
 
-  ipcMain.handle('auth:accounts:list', (event) => {
+  ipcMain.handle('auth:accounts:list', (event, input) => {
     assertTrustedAppRendererEvent(event);
+    if (input?.leaveAction !== undefined) {
+      try { return accountLeave.preview(input, accountDocument(event, true)); }
+      catch (error) { throwAuthAccountIpcError(error); }
+    }
     return authManager.listSavedAccounts();
   });
 
@@ -8783,19 +8835,25 @@ const registerIpcHandlers = () => {
     }
   });
 
-  ipcMain.handle('auth:accounts:switch', async (event, accountKey: unknown) => {
+  ipcMain.handle('auth:accounts:switch', async (event, accountKey: unknown, options) => {
     assertTrustedAppRendererEvent(event);
+    const source = accountDocument(event, options?.sharedExecutionReceipt !== undefined);
     try {
-      await authManager.switchSavedAccount(accountKey);
+      const check = accountLeave.start('switch', options, source, accountKey);
+      const release = holdSharedExecution();
+      try { await authManager.switchSavedAccount(accountKey, { validateBeforeCommit: check }); }
+      finally { release(); }
     } catch (error) {
       throwAuthAccountIpcError(error);
     }
   });
 
-  ipcMain.handle('auth:accounts:begin-add', async (event) => {
+  ipcMain.handle('auth:accounts:begin-add', async (event, options) => {
     assertTrustedAppRendererEvent(event);
+    const source = accountDocument(event, options?.sharedExecutionReceipt !== undefined);
     try {
-      return await authManager.beginAddAccountLogin();
+      const check = accountLeave.start('add-account', options, source);
+      return await authManager.beginAddAccountLogin(check);
     } catch (error) {
       throwAuthAccountIpcError(error);
     }
@@ -8803,6 +8861,8 @@ const registerIpcHandlers = () => {
 
   ipcMain.handle('auth:accounts:cancel-add', (event) => {
     assertTrustedAppRendererEvent(event);
+    if (!authManager.acceptsLoginDocument(embeddedDocument(event.sender))) throwIpcError('AUTH_FLOW_SUPERSEDED', 'Login changed');
+    accountLeave.cancelAdd();
     authManager.cancelAddAccountLogin();
   });
 
@@ -12736,7 +12796,7 @@ async function initializeReadyDesktop(): Promise<void> {
   registerRemoteResourcesIpc();
   const disableDesktop = () => writeDeviceLinkSetting('remoteDesktopEnabled', false);
   const desktopServiceProfile = () => resolveAttachedServiceProfile(app.getPath('userData'));
-  if (app.isPackaged && !getInstanceConfig()) {
+  if (!hostClientMode && app.isPackaged && !getInstanceConfig()) {
     await consumeDesktopStop(desktopServiceProfile(), disableDesktop);
   }
   initDeviceLinkService({
@@ -12772,7 +12832,7 @@ async function initializeReadyDesktop(): Promise<void> {
       onEdgeStateChanged: updateRemoteDaemonEdgeState,
       onDelegationChanged: setDeviceLinkDelegatedToDaemon,
     });
-  } else if (app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&
+  } else if (!hostClientMode && app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&
       !process.argv.some(arg => arg === '--user-data-dir' || arg.startsWith('--user-data-dir='))) {
     const exeDir = path.dirname(app.getPath('exe'));
     let restoringSession = getPersistedAppSessionMode() === 'cloud';
@@ -12893,7 +12953,7 @@ async function initializeReadyDesktop(): Promise<void> {
     configureRemoteDecisionsAccess(remoteModelsAccess);
     configureRemoteUtilityTextAccess(remoteModelsAccess);
   }
-  onQuit('self-hosted-relay', registerSelfHostedRelayIpc(), 'async');
+  onQuit('self-hosted-relay', registerSelfHostedRelayIpc({ hostClientMode }), 'async');
   setAgentNetSwitchRemoteHandler(agentNetSwitchRemoteHandler());
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler({
     remotelyUsed: (ignoredViewerDeviceId) => getUpdateRelaunchControllers(ignoredViewerDeviceId).length > 0,
