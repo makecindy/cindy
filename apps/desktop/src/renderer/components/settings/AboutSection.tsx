@@ -432,8 +432,17 @@ function AgentVersionRow({
   const latestVersion = state.latestVersion ? extractSemver(state.latestVersion) : null;
   const updateAvailable = Boolean(!isDisabled && state.updateAvailable && currentVersion && latestVersion);
   const busy = preparing || managingAction !== null;
-  const managingActionRef = useRef(managingAction);
-  managingActionRef.current = managingAction;
+  const managingActionRef = useRef<typeof managingAction>(null);
+  const beginManagedCliAction = (action: 'uninstalling' | 'installing') => {
+    if (managingActionRef.current !== null) return false;
+    managingActionRef.current = action;
+    setManagingAction(action);
+    return true;
+  };
+  const endManagedCliAction = () => {
+    managingActionRef.current = null;
+    if (active.current) setManagingAction(null);
+  };
   const canUpdate = () => {
     const next = stateRef.current;
     return Boolean(
@@ -522,8 +531,7 @@ function AgentVersionRow({
   };
 
   const runManagedCliUninstall = async () => {
-    if (!managedCliApi || kind === 'pi' || busy || managingActionRef.current !== null) return;
-    setManagingAction('uninstalling');
+    if (!managedCliApi || kind === 'pi' || busy || !beginManagedCliAction('uninstalling')) return;
     onManagedCliAction?.(kind, true);
     try {
       const result = await managedCliApi(kind, 'uninstall');
@@ -542,7 +550,7 @@ function AgentVersionRow({
       if (active.current) toast.error(t('settings.about.harnessUninstallFailed', { name }));
     } finally {
       onManagedCliAction?.(kind, false);
-      if (active.current) setManagingAction(null);
+      endManagedCliAction();
     }
   };
 
@@ -559,12 +567,11 @@ function AgentVersionRow({
     await runManagedCliUninstall();
   };
 
-  const followInstall = async (install: Promise<{ disabled: boolean }>) => {
-    if (kind === 'pi') return;
-    setManagingAction('installing');
+  const followInstall = async (startInstall: () => Promise<{ disabled: boolean }>) => {
+    if (kind === 'pi' || !beginManagedCliAction('installing')) return;
     onManagedCliAction?.(kind, true);
     try {
-      const { disabled } = await install;
+      const { disabled } = await startInstall();
       if (!active.current) return;
       if (disabled) throw new Error('managed cli install did not complete');
       setLockedByEnv(false);
@@ -578,7 +585,7 @@ function AgentVersionRow({
       await onRefresh(false);
     } finally {
       onManagedCliAction?.(kind, false);
-      if (active.current) setManagingAction(null);
+      endManagedCliAction();
     }
   };
   const followInstallRef = useRef(followInstall);
@@ -591,9 +598,10 @@ function AgentVersionRow({
       const cli = await managedCliApi(kind, 'get');
       if (cancelled) return;
       if (cli.installing) {
-        void followInstallRef.current(managedCliApi(kind, 'wait-install'));
+        void followInstallRef.current(() => managedCliApi(kind, 'wait-install'));
         return;
       }
+      if (stateRef.current.version && !cli.disabled) return;
       const latest = await window.electronAPI.maker.agent.getBinaryVersion(kind);
       const shown = stateRef.current;
       if (!cancelled && (latest.version !== shown.version || latest.error !== shown.error)) void onRefresh(true);
@@ -605,7 +613,7 @@ function AgentVersionRow({
 
   const handleInstall = async () => {
     if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
-    await followInstall(managedCliApi(kind, 'install'));
+    await followInstall(() => managedCliApi(kind, 'install'));
   };
 
   return (

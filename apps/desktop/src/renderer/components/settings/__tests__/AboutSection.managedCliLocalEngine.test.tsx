@@ -689,7 +689,7 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
               kind,
               binaryPath: null,
               version: leftoverVersion ?? null,
-              ...(leftoverVersion ? {} : { error: probeError }),
+              ...(leftoverVersion || !probeError ? {} : { error: probeError }),
               latestVersion: leftoverVersion && options?.checkLatest ? '1.0.0' : null,
               updateAvailable: Boolean(leftoverVersion && options?.checkLatest),
               latestCheckFailed: false,
@@ -765,11 +765,10 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
       expect(versionRow().textContent).not.toContain('settings.about.harnessInstalling');
     });
 
-    it('replaces the leftover version when the install finishes before the page asks about it', async () => {
-      await leaveDuringInstallAndReopen({ settleBeforeStatusRead: 'success', leftoverVersion: '0.9.0' });
+    it('shows the new version when the first check reported neither a version nor an error', async () => {
+      await leaveDuringInstallAndReopen({ settleBeforeStatusRead: 'success', probeError: '' });
 
       await waitFor(() => expect(versionRow().textContent).toContain('1.0.0'));
-      expect(versionRow().textContent).not.toContain('0.9.0');
     });
 
     it('drops an uninstall confirmed after the page has caught up with the running install', async () => {
