@@ -18,11 +18,12 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/ma
 import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
 import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatReplyQuoteNote.ts';
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
-import { readAutoReviewHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { readAutoReviewHistoryPage, readReplayHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
 import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap, SESSION_ACTIVE_VERIFIED } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
 import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
+import { withSharedSessionResumeRecovery } from '../../../desktop/src/main/maker-ipc/sharedSessionResumeRecovery.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
 import { isMobileControllerInvoke, runOutsideSharedTaskInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
@@ -46,6 +47,7 @@ import { peekGoalInactiveNote } from '../../../desktop/src/main/goal-host/inacti
 import { createTurnModelAttribution } from '../../../desktop/src/main/maker-ipc/turnModelAttribution.ts';
 import { patchMessageAgentMetaWithResultRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb/contextRebuildPersistence.ts';
 import { orcaTeamRosterNotes } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import { latestVisiblePreview } from '../../../desktop/src/main/localDb/latestMessageText.ts';
 import { sessionListPreviewPatch } from '../../../desktop/src/main/sessionTaskSummary.logic.ts';
@@ -1273,6 +1275,35 @@ export function createTurnExecutor(deps) {
     log,
   });
   const statDirectory = workingDirectory.statDirectory;
+  const sharedResumeRecoveryDeps = assertStartCurrent => {
+    const owner = deps.getOwner();
+    const assertCurrent = () => {
+      assertStartCurrent();
+      if (!owner || deps.getOwner() !== owner) throw new Error('Host account changed during resume recovery');
+    };
+    return {
+      assertCurrent,
+      readGeneration: id => deps.pendingHandoff.readGeneration(id),
+      getSessionRow: async id => {
+        await histories.get(id)?.drain();
+        assertCurrent();
+        const [row] = await owner.client.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+        return row;
+      },
+      listMessages: id => readReplayHistoryPage(id),
+      resolveHandoffWindow: (id, route) => deps.resolveSharedHandoffWindow?.(id, route).catch(() => null) ?? null,
+      commit: (id, handoff, meta) => commitContextRebuildWithPorts({
+        now: Date.now,
+        createId: randomUUID,
+        tx: (name, args) => {
+          assertCurrent();
+          return owner.client.tx(name, args);
+        },
+      }, id, handoff, meta),
+      setPending: (id, handoff, generation) => deps.pendingHandoff.set(id, handoff, generation),
+      publish: id => deps.hub.publish({ type: 'session_changed', sessionId: id, patch: { sdkSessionId: null, contextTokens: 0 } }),
+    };
+  };
   const transactionDeps = {
     planOrcaRosterNote: id => orcaTeamRosterNotes.plan(id),
     applyPendingAgentSwitch: deps.applyPendingAgentSwitch,
@@ -1360,9 +1391,24 @@ export function createTurnExecutor(deps) {
         const signal = routeStartupSignal && turnSignal ? AbortSignal.any([routeStartupSignal, turnSignal])
           : routeStartupSignal ?? turnSignal;
         const taskPlugins = deps.getTaskRuntimePlugins?.();
-        const session = await runOutsideSharedTaskInvokeContext(() => taskPlugins
-          ? taskPlugins.createSessionWithRuntimePlugins({ ...opts }, signal)
-          : deps.getMaker().createSession({ ...opts }, signal));
+        const startOpts = { ...opts };
+        const start = () => runOutsideSharedTaskInvokeContext(() => taskPlugins
+          ? taskPlugins.createSessionWithRuntimePlugins({ ...startOpts }, signal)
+          : deps.getMaker().createSession({ ...startOpts }, signal));
+        const recoversSharedResume = startOpts.agentKind === 'codex'
+          && isProviderShareAgentDeviceId(startOpts.agentDeviceId)
+          && !nativeHistoryResume && !turn?.group && !stored.botId && !stored.orcaRole
+          && Boolean(deps.pendingHandoff && deps.getOwner);
+        const session = await (recoversSharedResume
+          ? withSharedSessionResumeRecovery(startOpts, start, sharedResumeRecoveryDeps(() => {
+            deps.assertCurrent();
+            assertAccess?.();
+            turn?.check();
+            signal?.throwIfAborted();
+          }))
+          : start());
+        opts.resumeSessionId = startOpts.resumeSessionId;
+        opts.vendorOptions = startOpts.vendorOptions;
         if (turn?.groupAccountKey) liveGroupAccount.set(session, turn.groupAccountKey);
         deps.assertCurrent();
         turn?.check();

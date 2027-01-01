@@ -748,24 +748,32 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }
   const wakeAfterSelection = (sessionId: string) => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), sessionId);
   const reconcileBotModelRoute = { acceptTaskChoice: async () => {} };
+  async function resolveAgentDeviceRouteHandoffWindow(sessionId: string, route: {
+    agentKind: AgentKind | 'acp';
+    agentDeviceId?: string | null;
+    model?: string | null;
+    providerId: string | null;
+    workingBudget?: number | null;
+  }): Promise<number | null> {
+    if (!route.agentDeviceId || !route.model || route.agentKind === 'acp') return null;
+    const catalog = await readUsableAgentDeviceCatalog(route.agentDeviceId, route.agentKind, route.model, route.providerId);
+    const effectiveProviderId = route.providerId ?? effectiveSourceIdForModel(catalog.views, null, route.model, route.agentKind);
+    const shareBudget = resolveProviderShareClientBudget({
+      agentDeviceId: route.agentDeviceId,
+      agentKind: route.agentKind,
+      providerId: effectiveProviderId,
+      model: route.model,
+      workingBudget: route.workingBudget,
+      sessionBudget: await deps.readStoredSessionContextWindowBudget(sessionId),
+    });
+    return resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, route.providerId, shareBudget);
+  }
   const agentDeviceSelectionPorts = () => ({
     maker: maker(), agentSwitchPending: pendingSwitches, assertAgentDeviceRouteUsable, readUsableAgentDeviceCatalog,
     agentSwitchDeps, wakeSessionInputAfterCredentialSwitch: wakeAfterSelection,
     markRemoteSettingPersistedInsideHandler: () => {},
     isSessionInTurn, contextOverflowRolloverHolder: deps.inputQueue.contextRecoveryRollover(),
-    resolveHandoffWindow: async (sessionId, route) => {
-      if (!route.agentDeviceId || !route.model || route.agentKind === 'acp') return null;
-      const catalog = await readUsableAgentDeviceCatalog(route.agentDeviceId, route.agentKind, route.model, route.providerId);
-      const effectiveProviderId = route.providerId ?? effectiveSourceIdForModel(catalog.views, null, route.model, route.agentKind);
-      const shareBudget = resolveProviderShareClientBudget({
-        agentDeviceId: route.agentDeviceId,
-        agentKind: route.agentKind,
-        providerId: effectiveProviderId,
-        model: route.model,
-        sessionBudget: await deps.readStoredSessionContextWindowBudget(sessionId),
-      });
-      return resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, route.providerId, shareBudget);
-    },
+    resolveHandoffWindow: resolveAgentDeviceRouteHandoffWindow,
     persistSessionFields, updateScheduledPreference, reconcileBotModelRoute,
     broadcastSessionPatched, broadcastSessionRuntimeProjection, log: deps.log, verifyExecutionRouteOnApply: true,
   }) satisfies ReturnType<Parameters<typeof createAgentDeviceRuntimeSelection>[0]>;
@@ -1569,6 +1577,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }
 
   return {
+    resolveSharedHandoffWindow: resolveAgentDeviceRouteHandoffWindow,
     imSessionControl,
     restoreScheduledModel,
     useScheduledModel: scheduledModel.use,
@@ -1962,12 +1971,14 @@ export function hostRuntimeSelectionQueueHooks(
   getSelection: () => Pick<HostRuntimeSelection,
     'applyPendingAgentSwitch' | 'hasPendingCredentialSwitch' | 'onTurnSettled' | 'deferredTurnSettlements' | 'holdTurnSettlements' | 'disposeTurnSettlements' | 'persistAgentPlanModeChange'
     | 'maybeApplySessionRuntimeFallback' | 'pendingSessionRuntimeFallbackRebuilds' | 'admitLocalRoute' | 'readDispatchRoute'>
-    & Partial<Pick<HostRuntimeSelection, 'prepareCleanSafetyRebuild' | 'getPendingSwitchIntent'>>,
+    & Partial<Pick<HostRuntimeSelection, 'prepareCleanSafetyRebuild' | 'getPendingSwitchIntent' | 'resolveSharedHandoffWindow'>>,
   ports: { isSessionRestarting(sessionId: string): boolean; afterTurnSettled?(sessionId: string): void },
 ) {
   return {
     applyPendingAgentSwitch: (sessionId: string, options?: HostPendingSwitchOptions) =>
       getSelection().applyPendingAgentSwitch(sessionId, options),
+    resolveSharedHandoffWindow: async (...args: Parameters<HostRuntimeSelection['resolveSharedHandoffWindow']>) =>
+      getSelection().resolveSharedHandoffWindow?.(...args) ?? null,
     prepareCleanSafetyRebuild: (
       sessionId: string,
       options?: Parameters<typeof prepareCleanSafetyRebuildForSession>[2],

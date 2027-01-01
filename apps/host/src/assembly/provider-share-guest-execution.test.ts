@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
@@ -26,6 +26,7 @@ import {
 } from '@cindy/device-link';
 import Database from 'better-sqlite3';
 import {
+  Maker,
   MakerMemoryManager,
   USER_MEMORY_SCOPE_KEY,
   type AgentEvent,
@@ -38,7 +39,8 @@ import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
 import { beginAppSessionBoundary, commitVolatileAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import type { CrossRegion, CrossRegionMarkerFs } from '../../../desktop/src/main/device-link/providerShareCrossRegionCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import type { ProviderGroupPickResult } from '../../../desktop/src/main/provider-group/router.js';
 import { createRemoteAgentHost, type HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -48,7 +50,13 @@ import {
 } from '../../../desktop/src/shared/providerGroup.js';
 import type { ProviderGroupShareAdmission } from '../agent/wave4/providerGroup/shareHandoffCore.js';
 import { createHostCrossRegionLiveCore } from '../agent/wave4/providerShareCrossRegionLiveCore.js';
+import { createHostSessionReader } from '../agent/companion-assembly.js';
+import { createHostAgentHandoffPending } from '../agent/handoff-pending.js';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from '../agent/runtime-selection.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import { createHostAttachments } from '../attachments.js';
+import { createHostMessageStore } from '../message-store.js';
 import { createHostDeviceLink } from '../device-link.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { LOCAL, owner as FIXTURE_OWNER, providerGroupFixture } from '../test-support/provider-group-fixture.js';
@@ -148,6 +156,7 @@ interface HostedRegionLedger {
   releaseReply: Promise<void> | null;
   allocateReply: Promise<void> | null;
   sends: string[];
+  opens: Array<string | null>;
   aborts: number;
   closed: number;
   failAllocate: boolean;
@@ -170,7 +179,7 @@ function createHostedRemotePeer(
   },
 ) {
   const { ledger, deviceId, ownerDeviceId, executorDeviceId } = options;
-  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
+  const makeHost = (runsRoot: string) => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const,
     isAgentAvailable: () => true,
     async startHosted(input: HostedStartInput) {
       const nativeId = input.options.resumeSessionId ?? `native-${deviceId}-${randomUUID()}`;
@@ -248,8 +257,9 @@ function createHostedRemotePeer(
       async delegate() { return false; },
       forget: () => false,
     } as never,
-    runsRoot: options.runsRoot,
+    runsRoot,
   });
+  let host = makeHost(options.runsRoot);
   t.after(() => host.dispose());
 
   const client = new DeviceLinkClient({
@@ -283,6 +293,8 @@ function createHostedRemotePeer(
         return;
       }
       const req = payload.args?.[0];
+      const open = req as { op?: string; payload?: { json?: { options?: { resumeSessionId?: string } } } };
+      if (open.op === 'open') ledger.opens.push(open.payload?.json?.options?.resumeSessionId ?? null);
       void host.handle(frame.src!, req).then(
         (result: unknown) => {
           try { client.sendInvokeResult(frame.src!, frame.id!, { ok: true, result } satisfies InvokeResultPayload); } catch {}
@@ -299,7 +311,13 @@ function createHostedRemotePeer(
 
   t.after(() => client.stop());
   client.start();
-  return { client, host };
+  return {
+    client,
+    async loseRunRecords(runsRoot: string) {
+      await host.dispose();
+      host = makeHost(runsRoot);
+    },
+  };
 }
 
 async function startRegionRelay(
@@ -417,6 +435,7 @@ function emptyLedger(): HostedRegionLedger {
     releaseReply: null,
     allocateReply: null,
     sends: [],
+    opens: [],
     aborts: 0,
     closed: 0,
     failAllocate: false,
@@ -688,6 +707,7 @@ async function setupLoopbackWorld(
   return {
     fixture,
     workDir,
+    sameExecPeer,
     state,
     shareSession,
     sameRelay,
@@ -1416,4 +1436,190 @@ test('leaving the account while a group is still taking a place gives that place
   reply.resolve();
   await Promise.all([returning, refused]);
   assert.deepEqual([w.sameLedger.allocations.length, w.sameLedger.releases.length, w.sameLedger.slots.size], [1, 1, 0]);
+});
+
+const GONE_ID = '0199c000-0000-7000-8000-000000000001';
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const UNKNOWN_WINDOW_HANDOFF_CHARS = 16_000;
+
+async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' = 'codex') {
+  const t = lifoCleanup(input);
+  const w = await setupLoopbackWorld(t, { withCrossRegion: false });
+  const quiet = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => quiet };
+  const db = () => getCurrentDbClientSnapshot()!.client;
+  const codexStarts: number[] = [];
+  const tasks = createHostSharedModelTasks({
+    source: {
+      session: w.shareSession,
+      deviceLink: () => w.deviceLink,
+      onChanged: listener => w.deviceLink.relay.onChanged(listener),
+      async recheckAccess() {},
+      location: { captureAccess: () => () => {}, prepareAccess: async () => () => {}, readRuntimeCatalog: async () => { throw new Error('unused'); } },
+    },
+    realm: () => w.state.realm, writable: () => w.state.writable,
+    held: () => w.state.held, holdGeneration: () => w.state.holdGeneration,
+  }, {
+    deviceStarter: async () => { throw new Error('unused'); }, readProviderGroupBinding: () => null,
+    codexPath: () => { codexStarts.push(1); return path.join(w.workDir, 'codex-is-not-launched'); },
+    rgPath: () => path.join(w.workDir, 'rg'), mcpProviders: [], prepareMcpBridge: async () => null, disabledSkillPaths: () => [],
+  });
+  t.after(() => tasks.dispose());
+  const maker = new Maker({
+    agents: {}, storage: new OwnerSessionStorage({ db }), startDeviceAgentSession: tasks.startDeviceAgentSession, logger: quiet,
+  } as unknown as ConstructorParameters<typeof Maker>[0]);
+  t.after(async () => { for (const session of maker.listActiveSessions()) await maker.closeSession(session.id); });
+
+  const catalogReads: string[] = [];
+  const pendingHandoff = createHostAgentHandoffPending({ getOwner: getCurrentDbClientSnapshot, publish() {}, log: quiet });
+  const selection = createHostRuntimeSelection({
+    userDataDir: w.workDir,
+    readProviderGroupBinding: () => null,
+    readProviderGroup: () => null,
+    getMaker: () => maker,
+    getMakerIfReady: () => maker,
+    publish() {},
+    createDbMessage: async () => {},
+    pendingHandoff,
+    listProviderViews: async () => [],
+    resolveConfiguredContextWindow: () => null,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    inputQueue: { contextRecoveryRollover: () => null },
+    agentLocation: {
+      async readRuntimeCatalog(deviceId: string) {
+        catalogReads.push(deviceId);
+        return { stale: false, views: [{ id: PROVIDER_ID, name: PROVIDER_ID, source: 'builtin', agents: ['codex'], connected: true,
+          models: { codex: [{ id: MODEL, name: MODEL, contextWindow: 200_000, contextWindowVerified: true, efforts: [], defaultEffort: null }] },
+          routing: { codex: {} } }] };
+      },
+    },
+    log: quiet,
+  } as unknown as Parameters<typeof createHostRuntimeSelection>[0]);
+  const { resolveSharedHandoffWindow } = hostRuntimeSelectionQueueHooks(() => selection, { isSessionRestarting: () => false });
+
+  const persistMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
+  const queue = createInputQueue({
+    getMaker: () => maker,
+    hub: { publish() {} },
+    sent() {},
+    supportsDeviceAgent: true,
+    renewSharedModelTask: tasks.renew,
+    resolveSharedHandoffWindow,
+    readSession: createHostSessionReader(() => false),
+    persistMessage,
+    pendingHandoff,
+    getOwner: getCurrentDbClientSnapshot,
+    createAttachments: ({ assertCurrent }: { assertCurrent(): void }) =>
+      createHostAttachments({ getOwner: getCurrentDbClientSnapshot, assertCurrent }),
+    admitLocalRoute: async () => { throw new Error('a shared task is not a local route'); },
+    assertProviderExecutionSupported() {},
+  });
+  t.after(() => queue.dispose());
+
+  const patch = (values: Partial<typeof sessions.$inferInsert>) =>
+    db().drizzle.update(sessions).set(values).where(eq(sessions.id, SESSION_ID)).run();
+  patch({ agentKind, agentDeviceId: `share:${SAME_SHARE}`, providerId: PROVIDER_ID, permissionMode: 'ask', source: 'desktop' });
+  const image = path.join(w.workDir, 'dot.png');
+  fs.writeFileSync(image, Buffer.from(PNG, 'base64'));
+  const message = (clientId: string, text: string) => ({
+    clientId, text, chatMessage: { clientId, role: 'user', content: text },
+    files: [{ id: `file-${clientId}`, name: 'dot.png', path: image, ext: '.png', category: 'image', mimeType: 'image/png' }],
+    persistedContent: JSON.stringify({ text, images: [{ url: image }] }),
+  });
+  const rows = () => db().drizzle.select().from(messages).where(eq(messages.sessionId, SESSION_ID)).all();
+  return {
+    ...w, maker, queue, patch, message, rows, catalogReads, codexStarts,
+    nativeId: () => db().drizzle.select().from(sessions).where(eq(sessions.id, SESSION_ID)).get()!.sdkSessionId,
+    markers: () => rows().filter(row => row.role === 'context_rebuild').length,
+    seedGoneConversation: async () => {
+      for (let turn = 0; turn < 150; turn++) {
+        await persistMessage(SESSION_ID, { clientId: `old-user-${turn}`, role: 'user', content: `earlier-fact-${turn} ${'u'.repeat(600)}` });
+        await persistMessage(SESSION_ID, { clientId: `old-assistant-${turn}`, role: 'assistant', content: `noted ${turn} ${'a'.repeat(600)}` });
+      }
+      w.sameLedger.locations.set(SESSION_ID, SAME_EXEC_DEV);
+      patch({ sdkSessionId: GONE_ID });
+    },
+  };
+}
+
+const occurrences = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+
+test('a shared Codex task whose old conversation is gone hands its history over and runs the message once', async t => {
+  const w = await sharedResumeWorld(t);
+  await w.seedGoneConversation();
+  await getCurrentDbClientSnapshot()!.client.drizzle.run(sql.raw(
+    "CREATE TRIGGER refuse_marker BEFORE INSERT ON messages WHEN NEW.role = 'context_rebuild' BEGIN SELECT RAISE(ABORT, 'synthetic marker failure'); END"));
+
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await waitFor(() => Boolean(w.queue.projection(SESSION_ID).error), 'the failed handoff is reported');
+  assert.deepEqual([w.sameLedger.sends.length, w.markers(), w.nativeId()], [0, 0, GONE_ID]);
+  assert.deepEqual(w.queue.projection(SESSION_ID).pendingQueue.map((item: { clientId: string; files?: unknown[] }) => [item.clientId, item.files?.length]), [['current', 1]]);
+
+  await getCurrentDbClientSnapshot()!.client.drizzle.run(sql.raw('DROP TRIGGER refuse_marker'));
+  await w.queue.retryLastError(SESSION_ID);
+  await waitFor(() => w.sameLedger.sends.length === 1, 'the message runs on a new conversation');
+
+  const sent = w.sameLedger.sends[0]!;
+  assert.deepEqual([occurrences(sent, 'current-question'), occurrences(sent, '"type":"image"')], [1, 1]);
+  assert.match(sent, /earlier-fact-149 /);
+  assert.ok(sent.length > 2 * UNKNOWN_WINDOW_HANDOFF_CHARS, `the shared model window bounds the handoff: ${sent.length}`);
+  assert.ok(w.catalogReads.length > 0);
+  assert.equal(w.markers(), 1);
+  assert.notEqual(w.nativeId(), GONE_ID);
+  assert.equal(w.rows().filter(row => row.clientId === 'current').length, 1);
+  assert.deepEqual(w.sameLedger.opens, [GONE_ID, GONE_ID, null]);
+  assert.ok(w.codexStarts.length > 0);
+
+  await waitFor(() => w.maker.getSession(SESSION_ID)?.isTurnRunning() === false, 'the turn ends');
+  await w.queue.enqueue(SESSION_ID, w.message('next', 'next-question'));
+  await waitFor(() => w.sameLedger.sends.length === 2, 'the task continues');
+  assert.equal(occurrences(w.sameLedger.sends[1]!, 'earlier-fact'), 0);
+  assert.equal(w.markers(), 1);
+});
+
+test('a refused reconnect before dispatch hands history to an image-only message exactly once', async t => {
+  const w = await sharedResumeWorld(t);
+  await w.queue.enqueue(SESSION_ID, w.message('first', 'remember-this'));
+  await waitFor(() => w.sameLedger.sends.length === 1, 'the first turn runs');
+  await waitFor(() => w.maker.getSession(SESSION_ID)?.isTurnRunning() === false, 'the first turn ends');
+  const oldId = w.nativeId()!;
+  await w.sameExecPeer.loseRunRecords(path.join(w.workDir, 'records-after-restart'));
+
+  await w.queue.enqueue(SESSION_ID, w.message('picture', ''));
+  await waitFor(() => w.sameLedger.sends.length === 2, 'the picture is delivered');
+
+  const sent = w.sameLedger.sends[1]!;
+  assert.deepEqual([occurrences(sent, 'remember-this'), occurrences(sent, '"type":"image"')], [1, 1]);
+  assert.deepEqual(w.sameLedger.opens, [null, oldId, oldId, null]);
+  assert.equal(w.markers(), 1);
+  assert.notEqual(w.nativeId(), oldId);
+  assert.equal(w.rows().filter(row => row.clientId === 'picture').length, 1);
+});
+
+test('stopping while the old conversation is being reopened runs nothing and keeps the old conversation id', async t => {
+  const w = await sharedResumeWorld(t);
+  await w.seedGoneConversation();
+  const reply = Promise.withResolvers<void>();
+  w.sameLedger.allocateReply = reply.promise;
+
+  const sending = w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await waitFor(() => w.sameLedger.allocations.length === 1, 'the start is in flight');
+  const stopping = w.queue.stop(SESSION_ID);
+  reply.resolve();
+  await Promise.allSettled([sending, stopping]);
+  await waitFor(() => Boolean(w.queue.projection(SESSION_ID).error), 'the stopped start is reported');
+
+  assert.deepEqual([w.sameLedger.sends.length, w.markers(), w.nativeId()], [0, 0, GONE_ID]);
+  assert.ok(w.sameLedger.opens.every(id => id === GONE_ID));
+  assert.deepEqual(w.queue.projection(SESSION_ID).pendingQueue.map((item: { clientId: string }) => item.clientId), ['current']);
+});
+
+test('shared history recovery on Host stays limited to Codex tasks', async t => {
+  const w = await sharedResumeWorld(t, 'cc');
+  await w.seedGoneConversation();
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await waitFor(() => Boolean(w.queue.projection(SESSION_ID).error), 'the refusal is reported');
+  assert.match(JSON.stringify(w.queue.projection(SESSION_ID).error), /cannot be resumed/);
+  assert.deepEqual([w.sameLedger.sends.length, w.markers(), w.nativeId()], [0, 0, GONE_ID]);
 });
