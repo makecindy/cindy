@@ -1,4 +1,4 @@
-import { scheduleUnrefDeadline } from '../utils/scheduleDeadline.js';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline.js';
 
 export interface DelegationCheckInput {
   shareId: string; memberId: string; guestDeviceId: string; executorDeviceId: string;
@@ -37,6 +37,7 @@ export class DelegationCheckDeferredError extends Error {
 }
 
 const QUEUE_DEADLINE_MS = 15_000;
+const MIN_SPACING_MS = 750;
 const MAX_PENDING = 128;
 interface Job {
   key: string; scope: Scope; deadline: number; background: boolean;
@@ -99,10 +100,12 @@ export function createProviderShareDelegationChecks(deps: {
     cancelPump(state);
     if (state.running || !state.waiting.length) return;
     const deadline = Math.min(...state.waiting.map(job => job.deadline));
-    state.cancelPump = scheduleUnrefDeadline(() => {
+    const remaining = Math.max(0, Math.min(state.nextAt, deadline) - Date.now());
+    const delay = remaining > QUEUE_DEADLINE_MS ? MIN_SPACING_MS : remaining;
+    state.cancelPump = scheduleUnrefTimeout(() => {
       state.cancelPump = undefined;
       pump(state);
-    }, Math.min(state.nextAt, deadline));
+    }, delay);
   }
   function pump(state: Queue): void {
     if (current !== state || state.running) return;
@@ -173,7 +176,7 @@ export function createProviderShareDelegationChecks(deps: {
         state.running = false;
         const spacingMs = gatewayFailure
           ? gatewaySpacingMs(state.gatewayFailures, random)
-          : 750 + Math.floor(random() * 500);
+          : MIN_SPACING_MS + Math.floor(random() * 500);
         state.nextAt = Math.max(state.retryAt, Date.now() + spacingMs);
         schedule(state);
       }

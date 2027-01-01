@@ -54,24 +54,61 @@ describe('provider share delegation timer waits', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('caps a rollback recheck and clears it when the 15 s watchdog expires', async () => {
+  it('completes a waiting delegation once when the wall clock recovers before the watchdog', async () => {
+    let calledAt = 0;
+    const request = vi.fn(async () => {
+      calledAt = Date.now();
+      return { active: true };
+    });
+    const checks = createProviderShareDelegationChecks({
+      captureScope: () => ({ key: 'synthetic', isCurrent: () => true }),
+      scopeChanged: () => new Error('scope changed'),
+      request,
+      random: () => 0,
+    });
+    const input = { shareId: 'share', memberId: 'member', guestDeviceId: 'guest', executorDeviceId: 'executor' };
+    const first = checks.check(input);
+    await vi.advanceTimersByTimeAsync(0);
+    await first;
+    const next = checks.check(input).catch((error: unknown) => error);
+    vi.setSystemTime(start - nodeTimerLimit - 1);
+
+    await vi.advanceTimersByTimeAsync(750);
+    expect(request).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(start + 1_000);
+    await vi.advanceTimersByTimeAsync(14_250);
+    expect(await next).toHaveProperty('active', true);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(calledAt).toBeGreaterThanOrEqual(start + 1_000);
+    expect(calledAt).toBeLessThanOrEqual(start + 1_750);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds rollback rechecks and clears them when the 15 s watchdog expires', async () => {
     const setTimer = vi.spyOn(globalThis, 'setTimeout');
     const { checks, request } = await startChecks();
     const outcome = checks.run('next', request).catch((error: unknown) => error);
     vi.setSystemTime(start - nodeTimerLimit - 1);
+    setTimer.mockClear();
 
     await vi.advanceTimersByTimeAsync(750);
-    expect(setTimer.mock.lastCall?.[1]).toBe(nodeTimerLimit);
+    expect(setTimer.mock.calls.length).toBeGreaterThan(0);
     expect(vi.getTimerCount()).toBe(2);
     expect(request).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(14_250);
+    expect(setTimer.mock.calls.length).toBeLessThanOrEqual(20);
+    for (const [, delay] of setTimer.mock.calls) {
+      expect(delay).toBeGreaterThan(1);
+      expect(delay).toBeLessThanOrEqual(750);
+    }
     expect(await outcome).toHaveProperty('code', 'RATE_LIMITED');
     expect(request).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('keeps a 429 cooldown and releases the interrupted wait', async () => {
+    const setTimer = vi.spyOn(globalThis, 'setTimeout');
     const { checks, request } = await startChecks();
     const retryAt = start + 90_000;
     request.mockRejectedValueOnce(Object.assign(new Error('limited'), { statusCode: 429, retryAt }));
@@ -85,7 +122,9 @@ describe('provider share delegation timer waits', () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
 
+    setTimer.mockClear();
     await vi.advanceTimersByTimeAsync(89_250);
+    expect(setTimer).not.toHaveBeenCalled();
     const resumed = checks.run('resumed', request);
     await vi.advanceTimersByTimeAsync(0);
     await expect(resumed).resolves.toHaveProperty('active', true);
