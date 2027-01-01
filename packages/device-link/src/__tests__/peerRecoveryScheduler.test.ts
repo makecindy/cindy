@@ -19,6 +19,36 @@ async function flush(): Promise<void> {
 }
 
 describe('PeerRecoveryScheduler', () => {
+  it('checks focus when a slot frees up and preserves FIFO for the other peers', async () => {
+    let focus = '';
+    const hold = deferred<{ retry: boolean }>();
+    const started: string[] = [];
+    const scheduler = new PeerRecoveryScheduler(async id => {
+      started.push(id);
+      return started.length <= 6 ? hold.promise : { retry: false };
+    }, { isPriorityPeer: id => id === focus });
+    scheduler.requestMany(Array.from({ length: 9 }, (_, i) => 'pc-' + i));
+    focus = 'pc-7';
+    scheduler.request(focus);
+    expect(started).toHaveLength(6);
+    hold.resolve({ retry: false });
+    await hold.promise;
+    await flush();
+    expect(started.slice(6)).toEqual(['pc-7', 'pc-6', 'pc-8']);
+  });
+
+  it('puts the focused peer first in a cold batch even when all slots would fill', async () => {
+    const started: string[] = [];
+    const scheduler = new PeerRecoveryScheduler(async id => {
+      started.push(id);
+      return { retry: false };
+    }, { maxConcurrent: 2, isPriorityPeer: id => id === 'front' });
+    scheduler.requestMany(new Set(['a', 'b', 'front']));
+    expect(started).toEqual(['front', 'a']);
+    await flush();
+    expect(started).toEqual(['front', 'a', 'b']);
+  });
+
   it('lets a recovery request wake a peer before its old retry deadline', async () => {
     vi.useFakeTimers();
     const run = vi.fn(async () => ({ retry: true }));

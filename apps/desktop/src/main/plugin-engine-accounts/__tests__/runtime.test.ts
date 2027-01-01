@@ -648,6 +648,35 @@ describe('plugin engine account pool', () => {
     expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
   });
 
+  it.each([
+    ['declares no models', undefined, []],
+    ['declares a model without speeds', [{ id: 'extra', name: 'Extra', efforts: ['low', 'high'] }], [{ id: 'extra' }]],
+  ])('lists engines from saved data without asking the plugin to recheck its accounts when it %s', async (_name, declared, models) => {
+    const { registerPluginEnginesIpc, listPluginEngineViews } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {}, assertTrusted: () => {}, broadcast: () => {}, notifyRemoteChanged: () => {},
+      accountProviders: { list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {} },
+    });
+    if (declared) h.harnesses[0]!.models = declared;
+    const checks = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra' }]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+      checks.mockClear();
+      expect(listPluginEngineViews({ cachedOnly: true })).toMatchObject([{ providerId: PROVIDER, models }]);
+      expect(checks).not.toHaveBeenCalled();
+      expect(listPluginEngineViews()).toMatchObject([{ providerId: PROVIDER, models }]);
+      expect(checks).toHaveBeenCalled();
+      await warmPluginEnginePoolAccounts(PROVIDER);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
   it.each(['before', 'after'])('keeps a cold default lease report %s initial account confirmation', async order => {
     vi.useFakeTimers();
     try {

@@ -61,6 +61,7 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/src/shared/cloudSettingsErrors.ts",
 	"apps/desktop/src/shared/dataOwnerPush.ts",
 	"apps/desktop/src/shared/ipc-errors.ts",
+	"apps/desktop/src/shared/managedAttachmentRef.ts",
 	"apps/desktop/src/shared/pluginAuthor.ts",
 	"apps/desktop/src/shared/pluginContributionContract.ts",
 	"apps/desktop/src/shared/pluginContributions.ts",
