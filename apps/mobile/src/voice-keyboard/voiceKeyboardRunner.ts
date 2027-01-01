@@ -42,8 +42,11 @@ export interface VoiceKeyboardRunnerDeps {
   createSession?: typeof createMobileVoiceControllerSession;
   createVoiceContext?: (language: string | undefined) => MobileCindyVoiceRunContext;
   armDurationSeconds?: number;
+  refinementIdleTimeoutMs?: number;
   now?: () => number;
 }
+
+const DEFAULT_MODE_SWITCH_REFINE_IDLE_TIMEOUT_MS = 8_000;
 
 interface ActiveCapture {
   commandId: string;
@@ -54,6 +57,7 @@ interface ActiveCapture {
   initialTargetLanguage: VoiceKeyboardTargetLanguage;
   deliveryMode: VoiceKeyboardDeliveryMode;
   targetLanguage: VoiceKeyboardTargetLanguage;
+  captureReleased: boolean;
   rawSubmittedText: string;
   settled: string;
   pending: string;
@@ -72,10 +76,12 @@ export class VoiceKeyboardRunner {
   private captureGeneration = 0;
   private lastHandledCommandKey: string | null = null;
   private readonly armDurationSeconds: number;
+  private readonly refinementIdleTimeoutMs: number;
   private readonly now: () => number;
 
   constructor(private readonly deps: VoiceKeyboardRunnerDeps) {
     this.armDurationSeconds = deps.armDurationSeconds ?? VOICE_KEYBOARD_DEFAULT_ARM_SECONDS;
+    this.refinementIdleTimeoutMs = deps.refinementIdleTimeoutMs ?? DEFAULT_MODE_SWITCH_REFINE_IDLE_TIMEOUT_MS;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -220,6 +226,7 @@ export class VoiceKeyboardRunner {
       initialTargetLanguage: command.targetLanguage,
       deliveryMode: command.deliveryMode,
       targetLanguage: command.targetLanguage,
+      captureReleased: false,
       rawSubmittedText: '',
       settled: '',
       pending: '',
@@ -279,6 +286,9 @@ export class VoiceKeyboardRunner {
           targetLanguage: capture.targetLanguage,
           updatedAtMs: this.now(),
         }));
+      },
+      onReadyForEndCue: () => {
+        this.releaseCaptureToKeepAlive(capture);
       },
       onTimelineEvent: (event) => {
         if (event.type === 'submitted') {
@@ -356,17 +366,11 @@ export class VoiceKeyboardRunner {
       if (deliveryChanged) {
         const stoppedDraft = (await active.session.stop({ refinementDeadlineMs: 0 })).trim();
         if (this.captureGeneration !== generation) return;
+        this.releaseCaptureToKeepAlive(active);
         const rawSource = (active.rawSubmittedText || stoppedDraft).trim();
         if (rawSource) {
-          const refined = await active.refiner.refine({
-            text: rawSource,
-            runId: command.id,
-            segmentIds: [command.id],
-          });
+          finalText = await this.refineModeSwitchWithFallback(active.refiner, rawSource, command.id);
           if (this.captureGeneration !== generation) return;
-          finalText = (
-            refined.accepted ? (refined.refinedText ?? refined.basedOnText) : refined.basedOnText
-          ).trim() || rawSource;
         } else {
           finalText = '';
         }
@@ -377,8 +381,7 @@ export class VoiceKeyboardRunner {
       if (this.pendingFinalization?.generation === generation) {
         this.pendingFinalization = null;
       }
-      const renewedUntil = this.deps.native.armBackgroundAudio(this.armDurationSeconds);
-      this.deps.native.setAudioCaptureActive(false);
+      const renewedUntil = this.releaseCaptureToKeepAlive(active);
       if (!finalText) {
         this.publish(createVoiceKeyboardState({
           armedUntilMs: renewedUntil,
@@ -402,8 +405,72 @@ export class VoiceKeyboardRunner {
       if (this.pendingFinalization?.generation === generation) {
         this.pendingFinalization = null;
       }
-      this.deps.native.setAudioCaptureActive(false);
+      this.releaseCaptureToKeepAlive(active);
       this.publishError(command.id, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private releaseCaptureToKeepAlive(capture: ActiveCapture): number {
+    if (this.captureGeneration !== capture.generation) {
+      return this.deps.native.getArmedUntilMs();
+    }
+    if (capture.captureReleased) {
+      return this.deps.native.getArmedUntilMs();
+    }
+    capture.captureReleased = true;
+    const renewedUntil = this.deps.native.armBackgroundAudio(this.armDurationSeconds);
+    this.deps.native.setAudioCaptureActive(false);
+    return renewedUntil;
+  }
+
+  private async refineModeSwitchWithFallback(
+    refiner: SwitchableVoiceKeyboardRefiner,
+    rawSource: string,
+    commandId: string,
+  ): Promise<string> {
+    const deadlineMs = this.refinementIdleTimeoutMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await new Promise<Awaited<ReturnType<SwitchableVoiceKeyboardRefiner['refine']>> | null>(
+        (resolve, reject) => {
+          let settled = false;
+          const finish = (value: Awaited<ReturnType<SwitchableVoiceKeyboardRefiner['refine']>> | null) => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
+            resolve(value);
+          };
+          const armTimer = () => {
+            if (timer) clearTimeout(timer);
+            if (deadlineMs > 0) {
+              timer = setTimeout(() => finish(null), deadlineMs);
+            }
+          };
+          armTimer();
+          refiner.refine({
+            text: rawSource,
+            runId: commandId,
+            segmentIds: [commandId],
+            onPartial: () => armTimer(),
+          }).then(
+            (res) => finish(res),
+            (err) => {
+              if (settled) return;
+              settled = true;
+              if (timer) clearTimeout(timer);
+              reject(err);
+            },
+          );
+        },
+      );
+      if (!result) return rawSource;
+      return (
+        result.accepted ? (result.refinedText ?? result.basedOnText) : result.basedOnText
+      ).trim() || rawSource;
+    } catch {
+      return rawSource;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

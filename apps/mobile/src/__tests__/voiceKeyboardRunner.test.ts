@@ -497,4 +497,129 @@ describe('VoiceKeyboardRunner', () => {
     expect(states.at(-1)?.commandId).toBe('utt-next');
     expect(states.at(-1)?.phase).toBe('listening');
   });
+
+  it('resumes background keep-alive via onReadyForEndCue before slow refinement finishes', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    let onReadyForEndCue: (() => void) | undefined;
+    let resolveStop!: (text: string) => void;
+    const fakeSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(() => {
+        onReadyForEndCue?.();
+        return new Promise<string>((resolve) => {
+          resolveStop = resolve;
+        });
+      }),
+      cancel: vi.fn(async () => undefined),
+      currentDraft: vi.fn(() => ''),
+    };
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: (options) => {
+        onReadyForEndCue = options.onReadyForEndCue;
+        return fakeSession;
+      },
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-keepalive',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    const stopPromise = runner.handleCommand({
+      id: 'utt-keepalive',
+      action: 'stop',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_001_000,
+    });
+
+    expect(captureEvents).toEqual([true, false]);
+    resolveStop('Done after slow refine');
+    await stopPromise;
+
+    expect(captureEvents).toEqual([true, false]);
+    expect(states.at(-1)?.phase).toBe('committed');
+    expect(states.at(-1)?.finalText).toBe('Done after slow refine');
+  });
+
+  it('falls back to raw transcript when mode-switch refinement fails or times out', async () => {
+    const { native, states } = createFakeNative();
+    let currentRefiner: SwitchableVoiceKeyboardRefiner | undefined;
+    let mode: 'reject' | 'stall' = 'reject';
+    const fakeSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => {
+        if (mode === 'reject') {
+          vi.spyOn(currentRefiner!, 'refine').mockRejectedValueOnce(new Error('HTTP 503'));
+        } else {
+          vi.spyOn(currentRefiner!, 'refine').mockImplementationOnce(
+            () => new Promise(() => undefined),
+          );
+        }
+        return '今天把语音输入法发测试版';
+      }),
+      cancel: vi.fn(async () => undefined),
+      currentDraft: vi.fn(() => ''),
+    };
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: (options) => {
+        currentRefiner = options.refiner as SwitchableVoiceKeyboardRefiner;
+        return fakeSession;
+      },
+      refinementIdleTimeoutMs: 25,
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-503',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-503',
+      action: 'stop',
+      deliveryMode: 'translate',
+      targetLanguage: 'en',
+      sentAtMs: 1_001_000,
+    });
+
+    expect(states.at(-1)?.phase).toBe('committed');
+    expect(states.at(-1)?.finalText).toBe('今天把语音输入法发测试版');
+
+    mode = 'stall';
+    await runner.handleCommand({
+      id: 'utt-stall',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_002_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-stall',
+      action: 'stop',
+      deliveryMode: 'translate',
+      targetLanguage: 'en',
+      sentAtMs: 1_003_000,
+    });
+
+    expect(states.at(-1)?.phase).toBe('committed');
+    expect(states.at(-1)?.finalText).toBe('今天把语音输入法发测试版');
+  });
 });
