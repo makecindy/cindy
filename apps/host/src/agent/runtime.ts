@@ -626,10 +626,10 @@ export function createHostMakerLifecycleHooks(
         ? { ...row, remoteHostId: null } : row, Boolean(options.orca), row.companionReady || row.groupReady,
         Boolean(options.deviceLink) && row.agentDeviceId === opts.agentDeviceId && (isDeviceAgentTask(row)
           || options.providerGroupDevices?.admitsDevice(id, opts.agentDeviceId) === true), privateReviewer);
-      await startOptions.preparePersonalization(opts);
       const { readProviderGroupBinding, providerGroupDevices } = options;
       if (opts.agentDeviceId && readProviderGroupBinding && providerGroupDevices?.admitsDevice(id, opts.agentDeviceId) !== true)
         assertNoProviderGroupBinding({ readProviderGroupBinding }, id);
+      await startOptions.preparePersonalization?.(opts);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
       if (options.deviceShareSession) await prepareDeviceShareSession(id, opts, options.deviceShareSession);
