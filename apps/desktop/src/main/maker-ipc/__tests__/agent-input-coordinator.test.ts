@@ -27489,7 +27489,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
   });
 
-  it('preserves unverified Codex retry guard when restored Orca peer item text is updated during verification', async () => {
+  it('preserves unverified Codex retry guard and explicit approval across Orca peer item rebuilds', async () => {
     const sid = 'restored-codex-retry-peer-updated';
     let latestSnapshotItems: Array<AgentInputQueuedMessage & { codexAccountReadRetry?: boolean }> = [];
     const h = createHarness({
@@ -27501,12 +27501,11 @@ describe('usage-limit wait (ordinary tasks)', () => {
       latestSnapshotItems = items as Array<AgentInputQueuedMessage & { codexAccountReadRetry?: boolean }>;
     });
     const peerItem = makeItem('peer-retry-1', 'old peer body', {
-      origin: { kind: 'orca', senderRole: 'worker', senderLabel: 'Worker A', displayText: 'old peer body' },
-      orcaPeerDelivery: { peerRole: 'peer', deliveryState: 'queued' },
-    }) as AgentInputQueuedMessage & { codexAccountReadRetry?: boolean };
-    peerItem.codexAccountReadRetry = true;
+      origin: { kind: 'orca', senderLabel: 'Worker A', displayText: 'old peer body' },
+      orcaPeerDelivery: { peerRole: 'peer' },
+    });
     h.setLoadQueueSnapshot(async () => ({
-      items: [peerItem],
+      items: [Object.assign(peerItem, { codexAccountReadRetry: true as const })],
       orcaReportsStopped: false,
       queuePausedByUser: true,
     }));
@@ -27521,10 +27520,14 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
 
+    h.setRunning(true);
     h.coordinator.resume(sid);
+    expect(h.coordinator.updatePeerQueuedMessageText(sid, 'peer-retry-1', 'edited after resume')).toBe(true);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
-    expect(h.sendToAgent.mock.calls[0][1]).toMatchObject({ content: expect.stringContaining('updated peer body') });
+    expect(h.sendToAgent.mock.calls[0][1]).toMatchObject({ content: expect.stringContaining('edited after resume') });
   });
 
   it.each(['continue', 'stop', 'close', 'delete', 'other-error'] as const)('supplier restart continuation is once-only and respects %s', async action => {

@@ -6919,6 +6919,7 @@ export class AgentInputCoordinator {
     if (current?.clientId !== replacement.clientId) return;
     for (const retry of this.codexAccountReadRetries.get(current)?.values() ?? []) this.rememberCodexAccountReadRetry(replacement, retry);
     if (this.unverifiedCodexAccountReadRetries.has(current)) this.rememberUnverifiedCodexAccountReadRetry(replacement);
+    if (this.explicitlyResumedUnverifiedCodex.has(current)) this.explicitlyResumedUnverifiedCodex.add(replacement);
   }
 
   private preserveRestoredQueueProvenance(current: AgentInputQueuedMessage, replacement: AgentInputQueuedMessage): AgentInputQueuedMessage {
