@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export function usePaletteRetry(controlsAvailable: boolean, active: boolean) {
-  const [attempt, setAttempt] = useState(0);
-  const retry = useCallback(() => setAttempt(value => value + 1), []);
+export function usePaletteRetry(controlsAvailable: boolean, active: boolean, scopeKey = '') {
+  const [retryState, setRetryState] = useState({ attempt: 0, scopeKey, fresh: false });
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const retry = useCallback(() => {
+    setRetryState(state => ({ attempt: state.attempt + 1, scopeKey: scopeKeyRef.current, fresh: true }));
+  }, []);
   const wasAvailable = useRef(controlsAvailable);
   useEffect(() => {
     const reconnected = !wasAvailable.current && controlsAvailable;
     wasAvailable.current = controlsAvailable;
     if (reconnected && active) retry();
   }, [controlsAvailable, active, retry]);
-  return { attempt, retry };
+  useEffect(() => {
+    if (!active) setRetryState(state => (state.fresh ? { ...state, fresh: false } : state));
+  }, [active]);
+  const forceReload = retryState.fresh && active && retryState.scopeKey === scopeKey;
+  return { attempt: retryState.attempt, retry, forceReload };
 }

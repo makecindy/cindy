@@ -17275,8 +17275,19 @@ function SessionComposerPalette({
     [canUseComposer, canUseSideChats, composerTrigger, slashCommands, t],
   );
   const canLoadPalette = canUseComposer && !shareSelectionActive && !isRemoteSessionMissing(currentSession);
-  const { attempt: slashRetry, retry: retrySlash } = usePaletteRetry(
-    canUseRemoteSessionControls, canLoadPalette && composerTrigger.kind === 'slash',
+  const slashSessionId = currentSession?.id ?? null;
+  const slashSessionAgentKind = currentSession?.agentKind ?? null;
+  const slashSessionWorkingDir = currentSession?.workingDir ?? '';
+  const slashPaletteKey = currentSession && deviceId
+    ? buildComposerPaletteCacheKey(
+      deviceId,
+      isPluginEngineSessionKind(currentSession.agentKind) ? 'acp' : agentKindForSession(currentSession),
+      currentSession.workingDir ?? '',
+      currentSession.id,
+    )
+    : '';
+  const { attempt: slashRetry, retry: retrySlash, forceReload: slashForceReload } = usePaletteRetry(
+    canUseRemoteSessionControls, canLoadPalette && composerTrigger.kind === 'slash', slashPaletteKey,
   );
   const atPalette = useAtResourcePalette({
     controlsAvailable: canUseRemoteSessionControls,
@@ -17295,9 +17306,6 @@ function SessionComposerPalette({
     [atPalette.items, canUseComposer, composerTrigger],
   );
 
-  const slashSessionId = currentSession?.id ?? null;
-  const slashSessionAgentKind = currentSession?.agentKind ?? null;
-  const slashSessionWorkingDir = currentSession?.workingDir ?? '';
   const currentSessionForSlashRef = useRef(currentSession);
   currentSessionForSlashRef.current = currentSession;
   useEffect(() => {
@@ -17312,21 +17320,18 @@ function SessionComposerPalette({
     pendingSkillSelectionRef.current = null;
     const isPluginSlash = isPluginEngineSessionKind(currentSession.agentKind);
     const agentKind = isPluginSlash ? ('acp' as const) : agentKindForSession(currentSession);
-    const paletteCacheKey = buildComposerPaletteCacheKey(
-      deviceId,
-      agentKind,
-      currentSession.workingDir ?? '',
-      currentSession.id,
-    );
     return startSlashPaletteLoad({
-      key: paletteCacheKey,
+      key: slashPaletteKey,
       partial: partialSlash,
       connect: () => openLink(deviceId),
       sources: {
-        commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(agentKind, { sessionId: currentSession.id }),
+        commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(
+          agentKind,
+          slashForceReload ? { sessionId: currentSession.id, forceReload: true } : { sessionId: currentSession.id },
+        ),
         skills: () => maker.listAgentSkills(agentKind, {
           ...(currentSession.workingDir ? { workingDir: currentSession.workingDir } : {}),
-          forceReload: false,
+          forceReload: slashForceReload,
           sessionId: currentSession.id,
         }),
         desktop: () => maker.listDesktopCommands(),
@@ -17335,7 +17340,7 @@ function SessionComposerPalette({
       setLoading: setSlashPaletteLoading,
       setFailed: setSlashFailed,
     });
-  }, [slashRetry, canLoadPalette, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
+  }, [slashRetry, slashForceReload, slashPaletteKey, canLoadPalette, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
 
   return (
     <>

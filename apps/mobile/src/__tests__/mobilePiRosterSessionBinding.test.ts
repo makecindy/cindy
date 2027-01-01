@@ -10,9 +10,11 @@ describe('mobile Pi roster session binding', () => {
   it('binds both live-task roster requests and their slash cache to the active session', () => {
     const source = readRoute('[sessionId].tsx');
 
-    expect(source).toContain('maker.listAgentCommands(agentKind, { sessionId: currentSession.id })');
     expect(source).toMatch(
-      /maker\.listAgentSkills\(agentKind, \{[\s\S]*?sessionId: currentSession\.id,[\s\S]*?\}\)/,
+      /maker\.listAgentCommands\(\s*agentKind,\s*slashForceReload \? \{ sessionId: currentSession\.id, forceReload: true \} : \{ sessionId: currentSession\.id \},/,
+    );
+    expect(source).toMatch(
+      /maker\.listAgentSkills\(agentKind, \{[\s\S]*?forceReload: slashForceReload,[\s\S]*?sessionId: currentSession\.id,[\s\S]*?\}\)/,
     );
     expect(source).toMatch(
       /buildComposerPaletteCacheKey\([\s\S]*?currentSession\.workingDir \?\? '',[\s\S]*?currentSession\.id,[\s\S]*?\)/,

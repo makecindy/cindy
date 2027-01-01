@@ -662,7 +662,7 @@ export interface MobileMakerTransport {
   };
   listAgentCommands(
     agentKind: MobileAgentKind,
-    opts?: { sessionId?: string },
+    opts?: { sessionId?: string; forceReload?: boolean },
   ): Promise<MobileAgentCommandListResult>;
   listDesktopCommands(): Promise<MobileDesktopCommandListResult>;
   learnStart(req: MobileLearnStartRequest): Promise<{ runId: string }>;

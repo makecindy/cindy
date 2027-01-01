@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
+import { act, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { RemoteListingReadCoalescer, type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { AT_RESOURCE_QUERY_DEBOUNCE_MS, buildComposerPaletteCacheKey, readAtResourceScanCache, readSlashCommandCache, resetComposerPaletteCache } from '@/session/composerPaletteCache';
 import { loadSlashPalette, startSlashPaletteLoad } from '@/session/loadSlashPalette';
 import { useAtResourcePalette } from '@/session/useAtResourcePalette';
+import { usePaletteRetry } from '@/session/usePaletteRetry';
 import { filterAtResources } from '@/session/composerPalette';
-import type { MobileAtResourceScanResult, MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import type { MobileAtResourceScanResult, MobileMakerTransport, MobileSlashCommand } from '@/device-link/mobileMakerTransport';
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -232,4 +234,120 @@ it('keeps the @ palette retry handler referentially stable across rerenders', as
   await act(async () => root.render(<Probe query="file" />));
   expect(retries.length).toBeGreaterThanOrEqual(2);
   expect(retries[0]).toBe(retries[retries.length - 1]);
+});
+
+it('forces fresh coalesced skill and command reads on reconnect and resets forceReload after closing', async () => {
+  const coalescer = new RemoteListingReadCoalescer(() => 0);
+  const wirePayloads: InvokePayload[] = [];
+  const pendingWire = new Map<string, Array<ReturnType<typeof Promise.withResolvers<InvokeResultPayload>>>>();
+  const invoke = <T,>(payload: InvokePayload): Promise<T> => {
+    const promise = coalescer.run(
+      'scope',
+      'device',
+      payload,
+      'foreground',
+      5_000,
+      undefined,
+      (_priority, _budget, execute) => execute(),
+      ({ payload: wirePayload }) => {
+        wirePayloads.push(wirePayload);
+        const deferred = Promise.withResolvers<InvokeResultPayload>();
+        const queue = pendingWire.get(wirePayload.channel) ?? [];
+        queue.push(deferred);
+        pendingWire.set(wirePayload.channel, queue);
+        return deferred.promise;
+      },
+    );
+    if (!promise) throw new Error(`Expected coalesced invoke for ${payload.channel}`);
+    return promise.then((reply) => {
+      if (!reply.ok) throw new Error(reply.error?.message ?? 'wire error');
+      return reply.result as T;
+    });
+  };
+  const key = buildComposerPaletteCacheKey('device', 'pi', '/project', 'session-1');
+  function SlashPalette({ controlsAvailable, active }: { controlsAvailable: boolean; active: boolean }) {
+    const [items, setItems] = useState<MobileSlashCommand[]>([]);
+    const [loading, setLoading] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const partial = useRef<{ key: string; items: MobileSlashCommand[] } | null>(null);
+    const { attempt, retry, forceReload } = usePaletteRetry(controlsAvailable, active, key);
+    useEffect(() => {
+      if (!active) {
+        partial.current = null;
+        setItems([]);
+        setLoading(false);
+        setFailed(false);
+        return;
+      }
+      return startSlashPaletteLoad({
+        key,
+        partial,
+        connect: async () => {},
+        sources: {
+          commands: () => invoke({
+            channel: 'maker:list-agent-commands',
+            args: ['pi', forceReload ? { sessionId: 'session-1', forceReload: true } : { sessionId: 'session-1' }],
+          }),
+          skills: () => invoke({
+            channel: 'maker:list-agent-skills',
+            args: ['pi', { workingDir: '/project', forceReload, sessionId: 'session-1' }],
+          }),
+        },
+        setItems,
+        setLoading,
+        setFailed,
+      });
+    }, [attempt, forceReload, active]);
+    if (!active) return null;
+    return <ComposerPalettePanel testID="slash" emptyText="empty" onRetry={retry} loading={loading} failure={failed ? 'retryable' : null}>
+      {items.map(item => <button key={`${item.kind}:${item.name}`}>{item.name}</button>)}
+    </ComposerPalettePanel>;
+  }
+
+  await act(async () => root.render(<SlashPalette controlsAvailable={false} active={true} />));
+  expect(wirePayloads.filter(p => p.channel === 'maker:list-agent-skills')).toHaveLength(1);
+  expect(wirePayloads.filter(p => p.channel === 'maker:list-agent-commands')).toHaveLength(1);
+  expect(wirePayloads[0]?.args[1]).toEqual({ sessionId: 'session-1' });
+  expect(wirePayloads[1]?.args[1]).toEqual({ workingDir: '/project', forceReload: false, sessionId: 'session-1' });
+
+  await act(async () => root.render(<SlashPalette controlsAvailable={true} active={true} />));
+  await act(async () => {
+    pendingWire.get('maker:list-agent-commands')?.[0]?.resolve({ ok: true, result: { success: false, error: 'offline' } });
+    pendingWire.get('maker:list-agent-skills')?.[0]?.resolve({ ok: true, result: { success: false, error: 'offline' } });
+  });
+  expect(host.textContent).not.toContain('session.recovery.listFailed');
+  expect(host.textContent).not.toContain('session.recovery.partial');
+  const commandPayloads = wirePayloads.filter(p => p.channel === 'maker:list-agent-commands');
+  const skillPayloads = wirePayloads.filter(p => p.channel === 'maker:list-agent-skills');
+  expect(commandPayloads).toHaveLength(2);
+  expect(skillPayloads).toHaveLength(2);
+  expect(commandPayloads[1]?.args[1]).toEqual({ sessionId: 'session-1', forceReload: true });
+  expect(skillPayloads[1]?.args[1]).toEqual({ workingDir: '/project', forceReload: true, sessionId: 'session-1' });
+
+  await act(async () => {
+    pendingWire.get('maker:list-agent-commands')?.[1]?.resolve({
+      ok: true,
+      result: { success: true, commands: [{ kind: 'agent-builtin', name: 'help', description: 'Help' }] },
+    });
+    pendingWire.get('maker:list-agent-skills')?.[1]?.resolve({
+      ok: true,
+      result: { success: true, skills: [{ kind: 'agent-skill', name: 'review', source: 'skill' }] },
+    });
+  });
+  expect(Array.from(host.querySelectorAll('button'), button => button.textContent)).toEqual(['review', 'help']);
+  expect(host.textContent).not.toContain('session.recovery.listFailed');
+
+  await act(async () => root.render(<SlashPalette controlsAvailable={true} active={false} />));
+  resetComposerPaletteCache();
+  await act(async () => root.render(<SlashPalette controlsAvailable={true} active={true} />));
+  const reopenedSkillPayloads = wirePayloads.filter(p => p.channel === 'maker:list-agent-skills');
+  const reopenedCommandPayloads = wirePayloads.filter(p => p.channel === 'maker:list-agent-commands');
+  expect(reopenedSkillPayloads).toHaveLength(3);
+  expect(reopenedCommandPayloads).toHaveLength(3);
+  expect(reopenedSkillPayloads[2]?.args[1]).toEqual({ workingDir: '/project', forceReload: false, sessionId: 'session-1' });
+  expect(reopenedCommandPayloads[2]?.args[1]).toEqual({ sessionId: 'session-1' });
+  await act(async () => {
+    pendingWire.get('maker:list-agent-commands')?.[2]?.resolve({ ok: true, result: { success: true, commands: [] } });
+    pendingWire.get('maker:list-agent-skills')?.[2]?.resolve({ ok: true, result: { success: true, skills: [] } });
+  });
 });
