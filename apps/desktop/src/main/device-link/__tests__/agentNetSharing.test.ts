@@ -79,7 +79,7 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
   agentNetAllowsLegacy: () => state.allowLegacy, agentNetOnlyEncryptedByUser: () => state.onlyEncrypted, agentNetSelectionKey: () => state.selection, agentNetClientForRelay: () => null,
   openScopedAgentNetAppSocket: vi.fn(), setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
-  authorizeAgentNetDeviceShare, captureAgentNetDeviceShareGuest, listAgentNetDeviceShares,
+  authorizeAgentNetDeviceShare, captureAgentNetDeviceShareGuest, createAgentNetDeviceShare, joinAgentNetDeviceShare, listAgentNetDeviceShares,
   rememberAgentNetSharingGuest, revokeAgentNetDeviceShare,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, retryAgentNetSharedTask, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
@@ -333,6 +333,39 @@ it('isolates failed device directories without retiring their guest routes', asy
   expect(await listAgentNetDeviceShares(true)).toEqual([row]);
   expect(agentNetSharingRoute('device-share', 'unavailable')?.retired).toBeFalsy();
   expect(state.http).toHaveBeenCalledTimes(2);
+});
+
+it.each(['join', 'create'] as const)('keeps a new device share when a directory read from before %s returns late', async action => {
+  const origin = selectedAgentNetSharingRoute('device-share')!, received = action === 'join';
+  const grant = received
+    ? { memberId: 'member', memberVersion: 1, guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global') }
+    : { expiresAt: Date.now() + 60_000 };
+  const row = (shareId: string) => ({ ...grant, shareId, hostDeviceId: origin.hostDeviceId, deviceName: 'Host' });
+  if (received) rememberAgentNetSharingGuest({ ...origin, resourceId: 'existing' }, 'member');
+  else rememberAgentNetSharingHost('device-share', 'existing', origin);
+  vi.spyOn(state.api!, 'request').mockResolvedValue({ origins: [] });
+  const before = Promise.withResolvers<Response>();
+  const reads = vi.fn<() => Promise<Response>>().mockReturnValueOnce(before.promise)
+    .mockImplementation(async () => Response.json({ shares: [row('existing'), row('added')] }));
+  state.http.mockImplementation(async (url: string, options: RequestInit) => {
+    if (!String(url).includes('/sharing/device-shares')) return Response.json({ origins: [] });
+    return options.method === 'GET' ? reads()
+      : Response.json({ ...row('added'), ...(received ? {} : { invitation: 'Q'.repeat(43) }) });
+  });
+  const early = listAgentNetDeviceShares(received);
+  await vi.waitFor(() => expect(reads).toHaveBeenCalledOnce());
+  if (received) await joinAgentNetDeviceShare(buildAgentNetSharingInvitation({ v: 2, kind: 'device-share', resourceId: 'added',
+    invitation: 'Q'.repeat(43), networkId: origin.networkId, rootPublicKey: origin.rootPublicKey, hostDeviceId: origin.hostDeviceId,
+    region: origin.region }, origin.server));
+  else await createAgentNetDeviceShare('Host');
+  const refreshed = listAgentNetDeviceShares(received);
+  await new Promise(resolve => setImmediate(resolve));
+  before.resolve(Response.json({ shares: [row('existing')] }));
+  expect((await early).map(share => share.shareId)).toEqual(['existing']);
+  expect((await refreshed).map(share => share.shareId)).toEqual(['existing', 'added']);
+  expect(agentNetSharingRoute('device-share', 'added')?.retired).toBeFalsy();
+  expect((await listAgentNetDeviceShares(received)).map(share => share.shareId)).toEqual(['existing', 'added']);
+  expect(reads).toHaveBeenCalledTimes(3);
 });
 
 it('confirms a lost revoke receipt against the owner directory before retiring a route', async () => {
