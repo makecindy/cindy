@@ -24,9 +24,11 @@ interface InjectionLogContext extends Record<string, unknown> {
   inputDeveloperCount: number;
   appended: boolean;
   alreadyPresent: boolean;
+  linkedContinuation: boolean;
 }
 
 const DEFAULT_HEADER_NAMES = ['thread-id', 'x-client-request-id'] as const;
+
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -122,9 +124,28 @@ function appendInstructions(before: string, text: string): string {
   return before ? `${before}\n\n${text}` : text;
 }
 
+function prependDeveloperInstructions(input: unknown[], developer: unknown): unknown[] {
+  let index = 0;
+  while (index < input.length) {
+    const item = input[index];
+    if (!isPlainObject(item) || item.type !== 'additional_tools') break;
+    index += 1;
+  }
+  return [...input.slice(0, index), developer, ...input.slice(index)];
+}
+
 function instructionsText(body: unknown): string {
   if (!isPlainObject(body) || typeof body.instructions !== 'string') return '';
   return body.instructions;
+}
+
+function hasLinkedResponseHistory(body: unknown): boolean {
+  if (!isPlainObject(body)) return false;
+  if (typeof body.previous_response_id === 'string' && body.previous_response_id.trim()) return true;
+  if (typeof body.conversation === 'string') return body.conversation.trim().length > 0;
+  return Boolean(isPlainObject(body.conversation)
+    && typeof body.conversation.id === 'string'
+    && body.conversation.id.trim().length > 0);
 }
 
 function findHeader(
@@ -150,6 +171,7 @@ function createInjectionLogger(logger: ProxyLogger | undefined): (ctx: Injection
       ctx.registryHit,
       ctx.appended,
       ctx.alreadyPresent,
+      ctx.linkedContinuation,
       ctx.instructionsBeforeBytes,
       ctx.instructionsAfterBytes,
     ].join('|');
@@ -190,6 +212,7 @@ function buildInjectionLog(params: {
   inputDeveloperCount: number;
   appended: boolean;
   alreadyPresent: boolean;
+  linkedContinuation?: boolean;
 }): InjectionLogContext {
   return {
     event: 'codex_proxy_injection',
@@ -201,6 +224,7 @@ function buildInjectionLog(params: {
     inputDeveloperCount: params.inputDeveloperCount,
     appended: params.appended,
     alreadyPresent: params.alreadyPresent,
+    linkedContinuation: params.linkedContinuation ?? false,
   };
 }
 
@@ -215,8 +239,12 @@ export function createInstructionsInjectionTransform(
 
   const logInjection = createInjectionLogger(opts.logger);
 
-  return (body, ctx) => {
+  return (rawBody, ctx) => {
     if (!pathMatch(ctx.url)) return null;
+
+    const body = isPlainObject(rawBody) && isPlainObject(rawBody.input) && !Array.isArray(rawBody.input)
+      ? { ...rawBody, input: [rawBody.input] }
+      : rawBody;
 
     const inputDeveloperCount = countInputDeveloperMessages(body);
     const before = instructionsText(body);
@@ -264,6 +292,10 @@ export function createInstructionsInjectionTransform(
       emitInjectionError('responses body instructions field is not a string');
       return null;
     }
+    if (body.input !== undefined && !Array.isArray(body.input) && typeof body.input !== 'string') {
+      emitInjectionError('responses body input field is not an array or string');
+      return null;
+    }
 
     const lite = headers.get('x-openai-internal-codex-responses-lite')?.trim() === 'true';
     const alreadyPresent = before.includes(productInstructions) || inputHasDeveloperInstructions(body, productInstructions);
@@ -295,11 +327,27 @@ export function createInstructionsInjectionTransform(
       return next;
     }
 
-    const nextInstructions = appendInstructions(before, productInstructions);
+    if (hasLinkedResponseHistory(body)) {
+      const nextInstructions = appendInstructions(before, productInstructions);
+      const afterBytes = textBytes(nextInstructions);
+      logInjection(buildInjectionLog({
+        selected, registryHit: true, beforeBytes, afterBytes,
+        inputDeveloperCount, appended: true, alreadyPresent: false, linkedContinuation: true,
+      }));
+      return { ...body, instructions: nextInstructions };
+    }
+
+    const inputItems = typeof body.input === 'string'
+      ? [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: body.input }] }]
+      : Array.isArray(body.input) ? body.input : [];
+    const nextInput = prependDeveloperInstructions(
+      inputItems,
+      { type: 'message', role: 'developer', content: [{ type: 'input_text', text: productInstructions }] },
+    );
     logInjection(buildInjectionLog({
-      selected, registryHit: true, beforeBytes, afterBytes: textBytes(nextInstructions),
+      selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
       inputDeveloperCount, appended: true, alreadyPresent: false,
     }));
-    return { ...body, instructions: nextInstructions };
+    return { ...body, input: nextInput };
   };
 }
