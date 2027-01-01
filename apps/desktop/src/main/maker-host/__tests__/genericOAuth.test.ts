@@ -1,7 +1,8 @@
-import { githubCopilotOAuth, providerPresetOAuth } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, githubCopilotOAuth, providerPresetOAuth, providerPresetOAuthRuntimes } from '@cindy/model-providers';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 
@@ -641,16 +642,109 @@ describe('临期刷新（单飞）', () => {
 });
 
 describe('登录流与凭证落盘失败', () => {
-  function autoAuthorize(): void {
+  function autoAuthorize(overrideState?: string): void {
     configureGenericOAuth({
       openExternal: async (authUrl) => {
+        openedUrls.push(authUrl);
         const u = new URL(authUrl);
         const redirect = u.searchParams.get('redirect_uri')!;
-        const state = u.searchParams.get('state')!;
+        const state = overrideState ?? u.searchParams.get('state')!;
         void fetch(`${redirect}?code=code-1&state=${encodeURIComponent(state)}`).catch(() => {});
       },
     });
   }
+
+  const nexus = { id: 'test-nexus', name: 'Fireworks Nexus' };
+  const nexusOAuth = providerPresetOAuth('fireworks-nexus')!;
+  const nexusResponse = { api_key: 'fw_test-only', key_id: 'test-key', parent: 'accounts/test/users/test' };
+
+  it('exchanges the Nexus browser code with PKCE and stops using the issued key at expiry', async () => {
+    autoAuthorize();
+    const expiry = nowMs + 60_000;
+    fetchResponder = () => Response.json({ ...nexusResponse, expire_time: new Date(expiry).toISOString() });
+    expect(await runGenericOAuthLogin(nexus, nexusOAuth)).toEqual({ ok: true });
+    const authorization = new URL(openedUrls[0]!);
+    expect(authorization.origin + authorization.pathname).toBe('https://app.fireworks.ai/nexus/cli/authorize');
+    const redirect = authorization.searchParams.get('redirect_uri');
+    expect(redirect).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+    const request = fetchCalls[0]!;
+    expect(request.url).toBe('https://app.fireworks.ai/api/v2/nexus/cli/token');
+    expect(request.headers?.['content-type']).toBe('application/json');
+    const grant = JSON.parse(request.body!);
+    expect(grant).toEqual({
+      grant_type: 'authorization_code', code: 'code-1', code_verifier: expect.any(String),
+      redirect_uri: redirect, display_name: 'cindy-nexus',
+    });
+    expect(Object.fromEntries(authorization.searchParams)).toEqual({
+      response_type: 'code', redirect_uri: redirect, client: 'nexus-cli', host: 'Cindy',
+      state: expect.stringMatching(/^[a-zA-Z0-9_-]+$/), code_challenge_method: 'S256',
+      code_challenge: createHash('sha256').update(grant.code_verifier).digest('base64url'),
+    });
+    const stored = JSON.parse(storage.map.get(nexus.id)!);
+    expect(stored).toMatchObject({ access_token: nexusResponse.api_key, expires_at: expiry });
+    expect(stored.refresh_token).toBeUndefined();
+    resetGenericOAuthMemoryCache();
+    expect(await readGenericOAuthAccessToken(nexus.id, nexusOAuth)).toBe(nexusResponse.api_key);
+    expect(await discoverGenericOAuthModels(nexus.id, nexusOAuth, 'https://api.fireworks.ai/inference/v1/models', 'pi')).toBeNull();
+    nowMs = expiry;
+    expect(hasGenericOAuthLogin(nexus.id)).toBe(false);
+    expect(readCachedGenericOAuthAccessToken(nexus.id, nexusOAuth)).toBeNull();
+    await expect(readGenericOAuthAccessToken(nexus.id, nexusOAuth)).rejects.toThrow('provider_oauth_refresh_failed');
+    expect(fetchCalls).toHaveLength(1);
+  });
+
+  it('rejects an unrelated Nexus callback before exchange', async () => {
+    autoAuthorize('wrong-state');
+    expect((await runGenericOAuthLogin(nexus, nexusOAuth)).ok).toBe(false);
+    expect(fetchCalls).toHaveLength(0);
+    expect(storage.map.has(nexus.id)).toBe(false);
+  });
+
+  it('uses the Nexus credential only for inference and preserves Auto on manual refresh', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'fireworks-nexus')!;
+    const provider = buildUserProvider({
+      ...nexus, auth: { method: 'oauth', oauth: nexusOAuth }, runtimes: providerPresetOAuthRuntimes(preset),
+    }, BUNDLED_CATALOG);
+    autoAuthorize();
+    fetchResponder = () => Response.json(nexusResponse);
+    expect(await runGenericOAuthLogin(nexus, nexusOAuth)).toEqual({ ok: true });
+    const token = await readGenericOAuthAccessToken(nexus.id, nexusOAuth);
+    const decision = buildRouteDecision(provider.routing.pi!, null, 'pi', 'unrelated-key', token);
+    expect(decision).toMatchObject({
+      upstreamOverride: 'https://api.fireworks.ai/inference/v1',
+      headerOverride: { authorization: 'Bearer ' + nexusResponse.api_key },
+    });
+    const fetchModels = vi.fn(async () => Response.json({ data: [{ id: 'other' }] }));
+    const refresh = () => fetchSavedOAuthProviderModels(provider, 'pi', nexus.id, () => true, fetchModels);
+    expect(await refresh()).toMatchObject({ ok: true, models: [{ id: 'auto', name: 'Nexus Auto' }], complete: false });
+    expect(logoutGenericOAuth(nexus.id)).toBe(true);
+    expect(await refresh()).toEqual({ ok: false, code: 'AUTH_INVALID' });
+    expect(fetchModels).not.toHaveBeenCalled();
+  });
+
+  it('does not persist a Nexus key returned after the user cancels', async () => {
+    autoAuthorize();
+    fetchResponder = () => {
+      cancelGenericOAuthLogin(nexus.id);
+      return Response.json(nexusResponse);
+    };
+    expect(await runGenericOAuthLogin(nexus, nexusOAuth)).toEqual({ ok: false, reason: 'login_cancelled' });
+    expect(storage.map.has(nexus.id)).toBe(false);
+  });
+
+  it.each([
+    [403, { error_description: 'private response' }],
+    [200, { access_token: 'unrelated' }],
+    [200, { ...nexusResponse, api_key: 'fw_invalid\nkey' }],
+    [200, { ...nexusResponse, parent: 'accounts/other' }],
+    [200, { ...nexusResponse, expire_time: 'invalid' }],
+    [200, { ...nexusResponse, expire_time: new Date(0).toISOString() }],
+  ] as const)('does not save or echo rejected Nexus responses (%#)', async (status, body) => {
+    autoAuthorize();
+    fetchResponder = () => Response.json(body, { status });
+    expect(await runGenericOAuthLogin(nexus, nexusOAuth)).toEqual({ ok: false, reason: 'login_failed' });
+    expect(storage.map.has(nexus.id)).toBe(false);
+  });
 
   it('成功路径：token 交换后凭证落盘 + 内存可读', async () => {
     autoAuthorize();

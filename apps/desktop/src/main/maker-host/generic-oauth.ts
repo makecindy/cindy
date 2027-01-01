@@ -204,8 +204,14 @@ function writeBlob(providerId: string, b: OAuthTokenBlob, guard?: () => void): b
   return persisted;
 }
 
+function readCachedLogin(providerId: string): OAuthTokenBlob | null {
+  const blob = readBlob(providerId);
+  if (blob && !blob.refresh_token && blob.expires_at !== undefined && io.now() >= blob.expires_at) return null;
+  return blob;
+}
+
 function hasGenericOAuthLogin(providerId: string): boolean {
-  return readBlob(providerId) !== null;
+  return readCachedLogin(providerId) !== null;
 }
 
 function logoutGenericOAuth(providerId: string, guard?: () => void): boolean {
@@ -413,7 +419,7 @@ function readCachedGenericOAuthAccessToken(
   providerId: string,
   _oauth: OAuthProviderDescriptor | undefined,
 ): string | null {
-  return readBlob(providerId)?.access_token ?? null;
+  return readCachedLogin(providerId)?.access_token ?? null;
 }
 
 function readCopilotUsageCredential(providerId: string, oauth: OAuthProviderDescriptor): { key: string; generation: number } | null {
@@ -728,6 +734,33 @@ async function runDeviceCodeGrant(
   throw new Error('device_code_expired');
 }
 
+async function exchangeNexusCode(
+  tokenUrl: string, code: string, verifier: string, redirectUri: string, signal: AbortSignal,
+): Promise<TokenResponse> {
+  const response = await io.fetchImpl(tokenUrl, {
+    method: 'POST', redirect: 'error', signal,
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({
+      grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirectUri,
+      display_name: 'cindy-nexus',
+    }),
+  });
+  if (!response.ok) throw new Error('nexus_token_exchange_failed');
+  const payload = await readJsonObject(response);
+  const key = payload?.api_key;
+  if (typeof key !== 'string' || !/^fw_[\x21-\x7e]+$/.test(key) || /["'\\`{}$]/.test(key)
+    || typeof payload?.key_id !== 'string' || !payload.key_id.trim()
+    || typeof payload.parent !== 'string' || !/^accounts\/[^/]+\/users\/[^/]+$/.test(payload.parent)) {
+    throw new Error('nexus_token_invalid');
+  }
+  const expiry = payload.expire_time;
+  if (expiry === undefined) return { access_token: key };
+  const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/i;
+  const expiresAt = typeof expiry === 'string' && timestamp.test(expiry) ? Date.parse(expiry) : NaN;
+  if (!Number.isFinite(expiresAt) || expiresAt <= io.now()) throw new Error('nexus_expiry_invalid');
+  return { access_token: key, expires_at: expiresAt };
+}
+
 async function runGenericOAuthLogin(
   provider: { id: string; name: string },
   oauth: OAuthProviderDescriptor,
@@ -735,6 +768,8 @@ async function runGenericOAuthLogin(
 ): Promise<GenericOAuthLoginResult> {
   cancelGenericOAuthLogin(provider.id);
 
+  const contract = providerOAuthContract(oauth);
+  const nexus = contract === 'nexus';
   const listener = oauth.flow === 'device-code' ? null : new CallbackListener(provider.name);
   const abort = new AbortController();
   attachManagementAuthorization(() => { abort.abort(); listener?.close(); });
@@ -748,7 +783,7 @@ async function runGenericOAuthLogin(
     let tok: TokenResponse;
     if (oauth.flow === 'device-code') {
       tok = normalizeProviderToken(await runDeviceCodeGrant(provider.id, oauth, abort, options), oauth);
-      if (providerOAuthContract(oauth) === 'copilot') tok = await copilotToken(tok.access_token, oauth, AbortSignal.any([abort.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)]));
+      if (contract === 'copilot') tok = await copilotToken(tok.access_token, oauth, AbortSignal.any([abort.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)]));
     } else {
       const verifier = genVerifier();
       const challenge = genChallenge(verifier);
@@ -757,20 +792,25 @@ async function runGenericOAuthLogin(
       if (abort.signal.aborted) throw new Error('login_cancelled');
       const redirectUri = `http://127.0.0.1:${listener!.port}/callback`;
 
-      const openrouter = providerOAuthContract(oauth) === 'openrouter';
+      const openrouter = contract === 'openrouter';
       const authUrl = new URL(oauth.authorizeUrl);
-      for (const [k, v] of Object.entries(oauth.extraAuthParams ?? {})) {
-        authUrl.searchParams.append(k, v);
+      if (!nexus) {
+        for (const [key, value] of Object.entries(oauth.extraAuthParams ?? {})) authUrl.searchParams.append(key, value);
       }
       if (openrouter) {
         const callback = new URL(redirectUri);
         callback.searchParams.set('state', state);
         authUrl.searchParams.set('callback_url', callback.toString());
       } else {
-      authUrl.searchParams.set('response_type', 'code');
-      authUrl.searchParams.set('client_id', oauth.clientId);
-      authUrl.searchParams.set('redirect_uri', redirectUri);
-      if (oauth.scopes) authUrl.searchParams.set('scope', oauth.scopes);
+        authUrl.searchParams.set('response_type', 'code');
+        authUrl.searchParams.set('redirect_uri', redirectUri);
+        if (nexus) {
+          authUrl.searchParams.set('client', oauth.clientId);
+          authUrl.searchParams.set('host', 'Cindy');
+        } else {
+          authUrl.searchParams.set('client_id', oauth.clientId);
+          if (oauth.scopes) authUrl.searchParams.set('scope', oauth.scopes);
+        }
       }
       authUrl.searchParams.set('code_challenge', challenge);
       authUrl.searchParams.set('code_challenge_method', 'S256');
@@ -798,22 +838,27 @@ async function runGenericOAuthLogin(
       const code = await codePromise;
       options?.window?.check();
 
-      const response = await io.fetchImpl(oauth.tokenUrl, {
-        method: 'POST',
-        headers: { 'content-type': openrouter ? 'application/json' : 'application/x-www-form-urlencoded', accept: 'application/json' },
-        body: openrouter
-          ? JSON.stringify({ code, code_verifier: verifier, code_challenge_method: 'S256' })
-          : new URLSearchParams({ grant_type: 'authorization_code', client_id: oauth.clientId,
-              code, redirect_uri: redirectUri, code_verifier: verifier }).toString(),
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)]),
-      });
-      if (!response.ok) {
-        const body = await response.text().catch(() => '');
-        throw new Error(`Token exchange failed (${response.status}): ${body.slice(0, 200)}`);
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)]);
+      if (nexus) {
+        tok = await exchangeNexusCode(oauth.tokenUrl, code, verifier, redirectUri, signal);
+      } else {
+        const response = await io.fetchImpl(oauth.tokenUrl, {
+          method: 'POST',
+          headers: { 'content-type': openrouter ? 'application/json' : 'application/x-www-form-urlencoded', accept: 'application/json' },
+          body: openrouter
+            ? JSON.stringify({ code, code_verifier: verifier, code_challenge_method: 'S256' })
+            : new URLSearchParams({ grant_type: 'authorization_code', client_id: oauth.clientId,
+                code, redirect_uri: redirectUri, code_verifier: verifier }).toString(),
+          signal,
+        });
+        if (!response.ok) {
+          const body = await response.text().catch(() => '');
+          throw new Error(`Token exchange failed (${response.status}): ${body.slice(0, 200)}`);
+        }
+        const payload = await response.json();
+        tok = openrouter ? { access_token: payload.key, expires_at: Number.MAX_SAFE_INTEGER } : payload as TokenResponse;
+        if (typeof tok.access_token !== 'string' || !tok.access_token.trim()) throw new Error('token 响应缺 access_token');
       }
-      const payload = await response.json();
-      tok = openrouter ? { access_token: payload.key, expires_at: Number.MAX_SAFE_INTEGER } : payload as TokenResponse;
-      if (typeof tok.access_token !== 'string' || !tok.access_token.trim()) throw new Error('token 响应缺 access_token');
     }
 
     if (abort.signal.aborted) throw new Error('login_cancelled');
@@ -847,7 +892,7 @@ async function runGenericOAuthLogin(
     log.info('generic oauth login success', { providerId: provider.id, scope: tok.scope });
     return { ok: true };
   } catch (err) {
-    const msg = options?.window ? 'login_failed' : err instanceof Error ? err.message : String(err);
+    const msg = options?.window || nexus ? 'login_failed' : err instanceof Error ? err.message : String(err);
     listener?.fail(msg);
     log.warn('generic oauth login failed', { providerId: provider.id, error: msg });
     return { ok: false, reason: abort.signal.aborted ? 'login_cancelled' : msg };
@@ -879,6 +924,7 @@ async function discoverGenericOAuthModels(
   agent?: AgentKind,
   isOwnerCurrent: () => boolean = () => true,
 ): Promise<DiscoveredModel[] | null> {
+  if (providerOAuthContract(oauth) === 'nexus') return null;
   const login = getGenericOAuthLoginGeneration(providerId);
   const isCurrent = () => isOwnerCurrent() && getGenericOAuthLoginGeneration(providerId) === login;
   const configuredUrl = discoveryUrl ?? oauth.modelsDiscoveryUrl;

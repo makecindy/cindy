@@ -83,6 +83,7 @@ export function providerDeploymentRoot(value: string): string | undefined {
 
 export type ProviderAddressClass = 'deployment' | 'resource-template' | 'official' | 'manual';
 export function classifyProviderAddress(preset: ProviderPreset): ProviderAddressClass {
+  if (preset.id === 'fireworks-nexus') return 'manual';
   if ((DEPLOYMENT_PROVIDERS as readonly string[]).includes(preset.id)) return 'deployment';
   const urls = Object.values(preset.runtimes).flatMap(rt => rt ? [rt.baseUrl] : []);
   if (!urls.length) return 'manual';

@@ -8,7 +8,9 @@ import type { GlmFlashAccess } from '../voice-conversation/glmFlashProbe.js';
 import type { DiscoveredModel } from '@cindy/model-providers';
 
 import {
+  BUNDLED_CATALOG,
   parseModelsListResponse,
+  providerOAuthContract,
   vertexPublisherModelsUrl,
   isLoopbackProviderUrl,
   isOpenRouterModelsUrl,
@@ -151,6 +153,11 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
     }
     if (!isCurrent()) return { ok: false, code: 'AUTH_INVALID' };
     if (!token) return { ok: false, code: 'AUTH_INVALID' };
+    if (providerOAuthContract(oauth) === 'nexus') {
+      const preset = BUNDLED_CATALOG.presets?.find(item => item.id === 'fireworks-nexus');
+      const models = preset?.runtimes[agent]?.models.map(({ id, name }) => ({ id, name }));
+      return models ? { ok: true, models, complete: false } : { ok: false, code: 'UNKNOWN' };
+    }
     const modelsUrl = route.modelsUrl ?? oauth.modelsDiscoveryUrl;
     const result = await fetchProviderModels({
       agent,

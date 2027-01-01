@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { buildUserProvider, type CustomProviderConfig } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth, providerPresetOAuthRuntimes, type CustomProviderConfig } from '@cindy/model-providers';
 
 import {
   mergeDiscoveredModelsIntoConfig,
@@ -48,6 +48,23 @@ describe('buildUserProvider oauth 形态', () => {
 });
 
 describe('validateCustomProviderConfig auth 段', () => {
+  it('binds a Nexus browser login to the official Pi route and keeps Fireworks API key setup independent', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'fireworks-nexus')!;
+    const oauth = providerPresetOAuth(preset.id)!;
+    const pi = providerPresetOAuthRuntimes(preset).pi!;
+    const config = { id: 'nexus-test', name: preset.name, auth: { method: 'oauth', oauth }, runtimes: { pi } };
+    expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
+    expect(providerPresetOAuth('fireworks')).toBeUndefined();
+    const other = 'https://other.example/inference/v1';
+    for (const changes of [{ baseUrl: other }, { modelsUrl: other }, { requestPath: '/custom' },
+      { models: [{ ...pi.models[0], route: { baseUrl: other, wireProtocol: 'openai-chat' } }] }]) {
+      expect(validateCustomProviderConfig({ ...config, runtimes: { pi: { ...pi, ...changes } } }).ok).toBe(false);
+    }
+    for (const changes of [{ tokenUrl: other }, { modelsDiscoveryUrl: other }, { extraAuthParams: { action: 'refresh' } }]) {
+      expect(validateCustomProviderConfig({ ...config, auth: { ...config.auth, oauth: { ...oauth, ...changes } } }).ok).toBe(false);
+    }
+  });
+
   it('完整 oauth 配置通过；缺字段 / http 端点 / 非法端口拒绝', () => {
     expect(validateCustomProviderConfig(BASE).ok).toBe(true);
     const bad = (oauth: object) =>

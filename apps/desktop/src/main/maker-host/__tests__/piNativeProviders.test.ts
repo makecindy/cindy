@@ -197,6 +197,46 @@ it.each([false, true])('projects only same-protocol discovered capabilities into
   expect(native.providers[0]?.models[1].input).toEqual(same ? ['text'] : undefined);
 });
 
+it('routes Nexus Auto through the Pi OAuth proxy with the bare model id and preset limits', async () => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'fireworks-nexus')!;
+  const runtime = providerPresetOAuthRuntimes(preset).pi!;
+  const config = {
+    id: 'nexus-test', name: preset.name,
+    auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+    runtimes: { pi: presetConnectionRuntime(preset, 'pi', runtime.models) },
+  };
+  const projected = buildUserProvider(config, BUNDLED_CATALOG);
+  expect(projected.agents).toEqual(['pi']);
+  expect(projected.routing.pi).toMatchObject({
+    upstream: 'https://api.fireworks.ai/inference/v1', authStrategy: 'oauth-token', wireProtocol: 'openai-chat',
+  });
+  const proxy = 'http://127.0.0.1:18765';
+  const getKey = vi.fn(() => null);
+  const provider = buildPiNativeProvidersFromConfigs([config], getKey, undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [projected] }, proxy).providers[0];
+  expect(getKey).not.toHaveBeenCalled();
+  expect(provider.models).toHaveLength(1);
+  const native = provider.models[0];
+  expect(native.baseUrl ?? provider.baseUrl).toBe(proxy);
+  expect(native.api ?? provider.api).toBe('openai-completions');
+  expect(native).toMatchObject({
+    id: 'auto', contextWindow: 1_048_575, maxTokens: 131_072, input: ['text', 'image'], reasoning: true,
+  });
+  const model: Model<'openai-completions'> = {
+    ...native, name: 'Nexus Auto', api: 'openai-completions', provider: provider.id, baseUrl: proxy,
+    reasoning: native.reasoning!, input: native.input!, contextWindow: native.contextWindow!,
+    maxTokens: native.maxTokens!, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  const requests: unknown[] = [];
+  await streamChat(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+    apiKey: 'fixture', fetch: async (input, init) => {
+      requests.push(await new Request(input, init).json());
+      return new Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+    },
+  }).result();
+  expect(requests).toMatchObject([{ model: 'auto' }]);
+});
+
 it('sends the selected DeepSeek Flash effort through the MiniMax China subscription proxy', async () => {
   const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
   const runtime = providerPresetOAuthRuntimes(preset).pi!;

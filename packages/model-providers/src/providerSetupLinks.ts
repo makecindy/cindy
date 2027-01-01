@@ -70,6 +70,7 @@ const links: Record<string, ProviderSetupLink> = {
   baseten: key('https://app.baseten.co/settings/api_keys'),
   cerebras: account('https://cloud.cerebras.ai/'),
   fireworks: key('https://app.fireworks.ai/settings/users/api-keys'),
+  'fireworks-nexus': key('https://nexus.fireworks.ai/settings/api-keys'),
   groq: key('https://console.groq.com/keys'),
   huggingface: key('https://huggingface.co/settings/tokens'),
   nvidia: account('https://build.nvidia.com/'),

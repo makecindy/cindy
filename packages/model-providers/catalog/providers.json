@@ -3613,6 +3613,30 @@
       }
     },
     {
+      "id": "fireworks-nexus",
+      "name": "Fireworks Nexus",
+      "docsUrl": "https://docs.fireworks.ai/nexus/harnesses/pi",
+      "regionHint": "global",
+      "models": [
+        {
+          "id": "auto",
+          "name": "Nexus Auto",
+          "contextWindow": 1048575,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "supportsReasoning": true,
+          "piApi": "openai-completions"
+        }
+      ],
+      "runtimes": {
+        "pi": {
+          "baseUrl": "https://api.fireworks.ai/inference/v1",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
       "id": "quicksilverpro",
       "name": "QuickSilver Pro",
       "docsUrl": "https://quicksilverpro.io/docs/quickstart/",

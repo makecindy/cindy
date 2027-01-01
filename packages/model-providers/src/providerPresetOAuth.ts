@@ -2,8 +2,15 @@ import type { AgentKind, OAuthProviderDescriptor, ProviderPreset } from './types
 import { isLegacyMiniMaxPlanSeed } from './miniMaxPlanModelMetadata.js';
 import { sourceProviderForPreset } from './providerPresetIdentity.js';
 
+const nexusOAuth = {
+  authorizeUrl: 'https://app.fireworks.ai/nexus/cli/authorize',
+  tokenUrl: 'https://app.fireworks.ai/api/v2/nexus/cli/token',
+  clientId: 'nexus-cli', scopes: '',
+};
+
 export function providerPresetOAuth(id: string): OAuthProviderDescriptor | undefined {
   switch (sourceProviderForPreset(id)) {
+    case 'fireworks-nexus': return { ...nexusOAuth };
     case 'openrouter': return {
       authorizeUrl: 'https://openrouter.ai/auth', tokenUrl: 'https://openrouter.ai/api/v1/auth/keys',
       clientId: 'cindy', scopes: '', modelsDiscoveryUrl: 'https://openrouter.ai/api/v1/models',
@@ -83,7 +90,9 @@ export function githubCopilotEnterpriseRuntimes(runtimes: ProviderPreset['runtim
   }]));
 }
 
-export function providerOAuthContract(oauth: OAuthProviderDescriptor): 'openrouter' | 'copilot' | 'nous' | 'minimax' | undefined {
+export function providerOAuthContract(oauth: OAuthProviderDescriptor): 'openrouter' | 'copilot' | 'nous' | 'minimax' | 'nexus' | undefined {
+  if (oauth.flow !== 'device-code' && oauth.authorizeUrl?.trim() === nexusOAuth.authorizeUrl
+    && oauth.tokenUrl.trim() === nexusOAuth.tokenUrl && oauth.clientId.trim() === nexusOAuth.clientId) return 'nexus';
   if (oauth.flow !== 'device-code' && oauth.authorizeUrl === 'https://openrouter.ai/auth'
     && oauth.tokenUrl === 'https://openrouter.ai/api/v1/auth/keys') return 'openrouter';
   if (githubCopilotDomain(oauth)) return 'copilot';

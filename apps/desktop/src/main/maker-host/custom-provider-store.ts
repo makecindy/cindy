@@ -24,6 +24,7 @@ import {
   isProviderRequestPath,
   PI_MODEL_APIS,
   preservesPiCatalogModels,
+  providerOAuthContract,
 } from '@cindy/model-providers';
 
 import { getDbClient } from '../localDb/client/current.js';
@@ -546,6 +547,17 @@ export function validateCustomProviderConfig(
     if (!VALID_AGENTS.includes(k as AgentKind)) return invalid(`invalid runtime '${k}'`);
     const r = validateRuntime(k, rts[k]);
     if (!r.ok) return r;
+  }
+  const oauth = (c.auth as CustomProviderConfig['auth'])?.oauth;
+  const pi = rts.pi as CustomProviderRuntimeConfig | undefined;
+  const nexus = oauth && providerOAuthContract(oauth) === 'nexus';
+  if (oauth && (nexus || pi?.catalogPresetId === 'fireworks-nexus')) {
+    if (!nexus || oauth.modelsDiscoveryUrl || oauth.extraAuthParams || oauth.scopes || oauth.redirectPort
+      || keys.length !== 1 || !pi || pi.catalogPresetId !== 'fireworks-nexus'
+      || pi.baseUrl !== 'https://api.fireworks.ai/inference/v1' || pi.wireProtocol !== 'openai-chat'
+      || pi.headers || pi.modelsUrl || pi.requestPath || pi.piCatalogProviderId || pi.models.some(model => model.route)) {
+      return invalid('Fireworks Nexus login requires the official Pi runtime and authorization endpoints');
+    }
   }
   return validateNoAuthLoopbackBoundary(
     c.auth as CustomProviderConfig['auth'],

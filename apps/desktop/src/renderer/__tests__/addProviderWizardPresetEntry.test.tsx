@@ -1974,6 +1974,33 @@ it.each(['finish', 'back', 'close'] as const)('logs in without a key and handles
   expect(vi.mocked(deleteCustomProvider).mock.calls.length).toBe(deletedBefore);
 });
 
+it('offers browser sign-in for Fireworks Nexus and saves Pi Auto without an API key', async () => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'fireworks-nexus')!;
+  const maker = window.electronAPI.maker;
+  vi.mocked(maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  let draft!: CustomProviderConfig;
+  vi.mocked(createCustomProvider).mockImplementation(async config => { draft = config; return { ok: true }; });
+  Object.assign(maker, {
+    providerOAuthLogin: vi.fn(async () => ({ ok: true })),
+    listProviders: vi.fn(async () => ({ providers: [{ ...buildUserProvider(draft, BUNDLED_CATALOG), connected: true }] })),
+  });
+  renderWizard(preset.id);
+  const authorize = await screen.findByRole('button', { name: 'settings.providers.button.authorize' });
+  await act(async () => { fireEvent.click(authorize); });
+  expect(maker.providerOAuthLogin).toHaveBeenCalledWith(draft.id, expect.objectContaining({ ownerId: expect.any(String) }));
+  expect(draft.auth).toMatchObject({ method: 'oauth', oauth: { clientId: 'nexus-cli' } });
+  await screen.findByText('Nexus Auto');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' })); });
+  expect(updateCustomProvider).toHaveBeenCalledOnce();
+  const saved = vi.mocked(updateCustomProvider).mock.calls[0][0];
+  expect(saved.auth).toEqual(draft.auth);
+  expect(Object.keys(saved.runtimes)).toEqual(['pi']);
+  expect(saved.runtimes.pi).toMatchObject({ catalogPresetId: preset.id, models: [{ id: 'auto' }] });
+  expect(buildUserProvider(saved, BUNDLED_CATALOG).models.pi).toMatchObject([
+    { id: 'auto', defaultEnabled: true, contextWindow: 1_048_575, maxOutput: 131_072 },
+  ]);
+});
+
 it.each([false, true])('keeps OpenRouter OAuth engine defaults distinct from discovery (reselected: %s)', async reselected => {
   const id = 'z-ai/glm-5.4';
   const agents = ['claude-code', 'codex', 'pi'] as const;
