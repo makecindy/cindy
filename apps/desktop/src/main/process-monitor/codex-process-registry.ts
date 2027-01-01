@@ -312,6 +312,10 @@ export function listTaskExecutorProcesses(): Array<{ pid: number; kind: Monitore
   return rows;
 }
 
+export function listRegisteredAgentProcessRoots(): Array<{ pid: number; kind: MonitoredAgentKind }> {
+  return [...registrations].map(([pid, { kind }]) => ({ pid, kind }));
+}
+
 export function listCodexProcessPids(): number[] {
   const pids: number[] = [];
   for (const [pid, registration] of registrations) {

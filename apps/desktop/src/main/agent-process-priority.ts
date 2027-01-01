@@ -2,9 +2,6 @@ import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
 
-import { app } from 'electron';
-
-import { engineRoot } from './agent-binaries/managed-root.js';
 import type { RegisteredLocalAgentProcess } from './process-monitor/codex-process-registry.js';
 import { matchesWindowsLocalExecutable } from './process-monitor/localWindowsAgent.js';
 import {
@@ -19,8 +16,6 @@ import {
 } from './process-monitor/agent-process-tree.js';
 import {
   classifyAgentCommandLine,
-  registerEngineRootMarkers,
-  registerUserDataMarkers,
   scanOsProcesses,
   type OsProcessRow,
 } from './process-monitor/agent-scan.js';
@@ -569,18 +564,6 @@ export function startAgentProcessPriorityWatcher(
   sources: AgentProcessSources = {},
 ): AgentProcessPriorityWatcher {
   const log = createLogger('agent-process-priority');
-  try {
-    registerUserDataMarkers(app.getPath('userData'));
-    try {
-      registerEngineRootMarkers(engineRoot());
-    } catch {
-      registerEngineRootMarkers('');
-    }
-  } catch (err) {
-    log.warn('userData marker registration failed; static brand markers only', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
   const watcher = createAgentProcessPriorityWatcher({
     readPriority: () => resourceGovernor().processPriority(),
     onManaged: (tier, processes) => resourceGovernor().noteSlowedProcesses(tier === 'lowest' ? processes : 0),

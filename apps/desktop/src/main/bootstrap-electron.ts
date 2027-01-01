@@ -828,7 +828,8 @@ import {
 } from './voice-input/powerReleaseNotifier';
 import { reapClaudeOrphansSync, reapHistoricalClaudeOrphans } from './claude-orphan-reaper';
 import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
-import { registerEngineRootMarkers, startAgentProcessPriorityWatcher } from './agent-process-priority';
+import { registerEngineRootMarkers } from './agent-process-priority';
+import { startDesktopAgentProcessPriorityWatcher } from './agent-process-priority.desktop.js';
 import {
   listRegisteredLocalAgentProcesses,
   listDetachedCommandGroups,
@@ -4659,7 +4660,7 @@ function listLocalWindowsAgentProcesses(): RegisteredLocalAgentProcess[] {
 }
 
 try {
-  startAgentProcessPriorityWatcher({
+  startDesktopAgentProcessPriorityWatcher({
     listAcpHarnessPids: peekLivePluginHarnessPids,
     listLocalAgentProcesses: listLocalWindowsAgentProcesses,
     listTaskExecutorProcesses,
