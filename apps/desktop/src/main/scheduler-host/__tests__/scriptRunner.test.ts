@@ -100,10 +100,11 @@ vi.mock('../../localDb/schema', () => ({
 
 import { ScriptScheduleRunner as DesktopScriptScheduleRunner, buildScriptEnv, type ScriptScheduleRunnerDeps } from '../script-runner.desktop';
 import { posixScopeLauncher } from './posix-launcher-fixture';
+import { windowsJobAddon } from './windows-job-fixture';
 
 class ScriptScheduleRunner extends DesktopScriptScheduleRunner {
   constructor(deps: ScriptScheduleRunnerDeps) {
-    super({ ...deps, posixScopeLauncher });
+    super({ ...deps, posixScopeLauncher, windowsProcessJobAddon: windowsJobAddon });
   }
 }
 import { ScheduleNotifier } from '../notifier';

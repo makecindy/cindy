@@ -21,6 +21,7 @@ import { desktopScriptGhostResolverRuntime } from '../script-capability-ghosts.d
 import { resolveScriptCapabilityStatuses } from '../script-capability-status';
 import { ScriptScheduleRunner } from '../script-runner';
 import { posixScopeLauncher } from './posix-launcher-fixture';
+import { windowsJobAddon } from './windows-job-fixture';
 
 const spawnMock = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', async importOriginal => ({
@@ -342,7 +343,7 @@ describe('SchedulerScriptCapabilityBroker', () => {
         id: 'read', method, params })}\n`));
       return child;
     });
-    const runner = new ScriptScheduleRunner({ broker: new SchedulerScriptCapabilityBroker(), logger: {}, posixScopeLauncher }, {
+    const runner = new ScriptScheduleRunner({ broker: new SchedulerScriptCapabilityBroker(), logger: {}, posixScopeLauncher, windowsProcessJobAddon: windowsJobAddon }, {
       isManagedScheduledTarget: () => false, restoreScheduledTarget: vi.fn(),
     });
     const result = runner.fire(schedule({ scriptConfig: { command: 'read', capabilities: ['settings.read', 'usage.read'] } }), {

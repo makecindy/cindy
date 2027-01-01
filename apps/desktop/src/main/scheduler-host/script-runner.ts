@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -348,16 +349,18 @@ export class ScriptScheduleRunner {
       const env = buildScriptEnv();
       if (process.platform === 'win32') {
         const shell = env.ComSpec || env.COMSPEC || path.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe');
-        const handle = spawnWindowsJobProcess({ file: shell, shellCommand: config.command,
-          cwd: schedule.workingDir, env, addon: this.deps.windowsProcessJobAddon });
-        child = handle.child;
+        const addon = this.deps.windowsProcessJobAddon;
+        const handle = addon
+          ? spawnWindowsJobProcess({ file: shell, shellCommand: config.command, cwd: schedule.workingDir, env, addon })
+          : spawn(config.command, { shell: true, cwd: schedule.workingDir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env, detached: false });
+        child = 'child' in handle ? handle.child : handle;
         owner = ownProcess(handle);
       } else {
         const launcher = this.deps.posixScopeLauncher;
-        if (!launcher || !path.isAbsolute(launcher)) throw new Error('POSIX script process launcher is not configured');
-        const handle = spawnPosixScopedProcess({ file: '/bin/sh', args: ['-c', config.command],
-          cwd: schedule.workingDir, env, launcher });
-        child = handle.child;
+        const handle = launcher && path.isAbsolute(launcher)
+          ? spawnPosixScopedProcess({ file: '/bin/sh', args: ['-c', config.command], cwd: schedule.workingDir, env, launcher })
+          : spawn(config.command, { shell: true, cwd: schedule.workingDir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env, detached: true });
+        child = 'child' in handle ? handle.child : handle;
         owner = ownProcess(handle);
       }
     } catch (error) {

@@ -2,14 +2,8 @@ import path from 'node:path';
 
 let posixLauncher: string | undefined;
 export function configurePreRunPosixLauncher(launcher: string | undefined): void { posixLauncher = launcher; }
-export function requirePosixLauncher(): string {
-  if (!posixLauncher || !path.isAbsolute(posixLauncher)) throw new Error('POSIX process launcher is not configured');
-  return posixLauncher;
-}
+export function peekPosixLauncher(): string | undefined { return posixLauncher && path.isAbsolute(posixLauncher) ? posixLauncher : undefined; }
 
 let windowsJobAddon: string | undefined;
 export function configurePreRunWindowsJobAddon(addon: string | undefined): void { windowsJobAddon = addon; }
-export function requireWindowsJobAddon(): string {
-  if (!windowsJobAddon || !path.isAbsolute(windowsJobAddon)) throw new Error('Windows process Job is not configured');
-  return windowsJobAddon;
-}
+export function peekWindowsJobAddon(): string | undefined { return windowsJobAddon && path.isAbsolute(windowsJobAddon) ? windowsJobAddon : undefined; }
