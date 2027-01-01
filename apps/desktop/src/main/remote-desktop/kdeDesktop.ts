@@ -19,7 +19,6 @@ const HEARTBEAT_MS = 2_000;
 const IDLE_CLOSE_MS = 3_000;
 const START_TIMEOUT_MS = 15_000;
 const CLOSE_TIMEOUT_MS = 8_000;
-const USER_STOP_GRACE_MS = 2_000;
 const POSITION_ROUNDING = 2;
 const EXIT_DENIED = 4;
 const EXIT_UNAUTHORIZED = 5;
@@ -213,7 +212,6 @@ function parsePortalReport(line: string): { token: string; streams: PortalStream
 
 class PortalSession {
   readonly users = new Set<SessionUser>();
-  private readonly userStopListeners = new Map<SessionUser, () => void>();
   readonly exited: Promise<void>;
   streams: PortalStream[] = [];
   private closed = false;
@@ -246,9 +244,7 @@ class PortalSession {
           );
         if (current === this) current = null;
         for (const user of [...this.users]) user.ended?.();
-        if (code === EXIT_USER_STOPPED && !this.closed)
-          for (const notify of new Set(this.userStopListeners.values())) notify();
-        this.userStopListeners.clear();
+        if (code === EXIT_USER_STOPPED) userStopped?.();
         this.users.clear();
         resolve();
       };
@@ -293,13 +289,6 @@ class PortalSession {
     if (this.users.delete(user) && !this.users.size) this.scheduleIdleClose();
   }
 
-  onUserStop(user: SessionUser, notify: () => void): () => void {
-    this.userStopListeners.set(user, notify);
-    return () => {
-      setTimeout(() => this.userStopListeners.delete(user), USER_STOP_GRACE_MS).unref();
-    };
-  }
-
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -314,6 +303,11 @@ class PortalSession {
     this.idle = setTimeout(() => this.close(), IDLE_CLOSE_MS);
     this.idle.unref();
   }
+}
+
+let userStopped: (() => void) | null = null;
+export function onKdeUserStopped(notify: () => void): void {
+  userStopped = notify;
 }
 
 let current: PortalSession | null = null;
@@ -449,20 +443,13 @@ export interface KdeStream {
   scale: number;
   release(): void;
 }
-export async function openKdeStream(
-  displayId: string,
-  onUserStopped?: () => void,
-): Promise<KdeStream> {
+export async function openKdeStream(displayId: string): Promise<KdeStream> {
   const user: SessionUser = {};
   const { session, stream, monitor } = await joinStream(displayId, user);
-  const forget = onUserStopped && session.onUserStop(user, onUserStopped);
   return {
     source: `portal:${stream.node}:${stream.serial}`,
     scale: Math.min(8, Math.max(0.25, monitor.width / stream.width)),
-    release: () => {
-      session.remove(user);
-      forget?.();
-    },
+    release: () => session.remove(user),
   };
 }
 

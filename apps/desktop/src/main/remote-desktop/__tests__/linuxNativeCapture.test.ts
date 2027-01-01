@@ -248,7 +248,7 @@ it('reads a KDE monitor from the shared portal session and lets go when the help
   const { child, owner } = setup();
   const pending = owner.frame('kde:DP-1', true);
   await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
-  expect(h.openKdeStream).toHaveBeenCalledWith('kde:DP-1', undefined);
+  expect(h.openKdeStream).toHaveBeenCalledWith('kde:DP-1');
   expect(h.spawn).toHaveBeenCalledWith(
     '/gnome-capture',
     ['cursor-overlay', '1.5', '80', 'portal:40:51'],
@@ -262,8 +262,7 @@ it('reads a KDE monitor from the shared portal session and lets go when the help
   expect(release).toHaveBeenCalledOnce();
 });
 
-it('ends KDE viewing when the user stops remote control, and releases a cancelled start', async () => {
-  const onUserStopped = vi.fn();
+it('releases a KDE picture whose start was cancelled', async () => {
   const release = vi.fn();
   let opened!: (stream: unknown) => void;
   h.openKdeStream.mockImplementation(
@@ -271,11 +270,10 @@ it('ends KDE viewing when the user stops remote control, and releases a cancelle
       opened = resolve;
     }),
   );
-  const owner = new NativeDesktopCapture({ onUserStopped });
+  const owner = new NativeDesktopCapture();
   owners.push(owner);
   const pending = owner.frame('kde:DP-1', true);
   await vi.waitFor(() => expect(h.openKdeStream).toHaveBeenCalled());
-  expect(h.openKdeStream).toHaveBeenCalledWith('kde:DP-1', onUserStopped);
   owner.stop();
   opened({ source: 'portal:40:51', scale: 1, release });
   await expect(pending).resolves.toBeNull();

@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
   resetKde: vi.fn(),
   kdeStreamRelease: vi.fn(),
   openKdeStream: vi.fn(),
+  kdeUserStopped: undefined as (() => void) | undefined,
   kdeMonitor: vi.fn(),
   x11Clipboard: false,
   clipboardCanClear: true,
@@ -489,6 +490,9 @@ vi.mock('../kdeDesktop', () => ({
   authorizeKdeDesktop: h.authorizeKde,
   resetKdeSession: h.resetKde,
   openKdeStream: h.openKdeStream,
+  onKdeUserStopped: (notify: () => void) => {
+    h.kdeUserStopped = notify;
+  },
   kdeMonitors: async () => [
     { id: 'DP-1', name: 'Main', x: 0, y: 0, width: 2560, height: 1440 },
     { id: 'HDMI-A-1', name: 'Side', x: 2560, y: 0, width: 1920, height: 1080 },
@@ -2669,6 +2673,32 @@ describe('KDE Plasma Wayland', () => {
     expect(command.sourceId).toBeUndefined();
     h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
     await expect(pending).resolves.toBe('answer');
+  });
+
+  it('ends sharing when the user stops it before the picture has started', async () => {
+    const stop = vi.spyOn(remoteDesktop, 'stopByUser');
+    const state = vi.spyOn(remoteDesktop, 'state', 'get').mockReturnValue(null);
+    h.kdeUserStopped?.();
+    expect(stop).not.toHaveBeenCalled();
+    state.mockReturnValue({ peer: 'phone', controlling: false });
+    h.openKdeStream.mockImplementation(async () => {
+      h.kdeUserStopped?.();
+      throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+    });
+    const pending = h.deps.offer(
+      { lease: 'lease', display: { id: 'kde:DP-1' } },
+      'sdp',
+      undefined,
+      true,
+      'kde-stopped',
+    );
+    const refused = expect(pending).rejects.toThrow(/^DESKTOP_/);
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await refused;
+    expect(stop).toHaveBeenCalledOnce();
+    expect(h.openKdeStream).toHaveBeenCalledOnce();
+    stop.mockRestore();
+    state.mockRestore();
   });
 
   it('reports a revoked approval instead of waiting for a picture', async () => {

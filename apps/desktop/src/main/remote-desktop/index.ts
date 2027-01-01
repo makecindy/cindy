@@ -144,6 +144,7 @@ import {
   kdeDisplay,
   kdeMonitor,
   kdeMonitors,
+  onKdeUserStopped,
   openKdeStream,
   readKdeDesktopSupport,
   resetKdeSession,
@@ -2662,6 +2663,9 @@ export function registerRemoteDesktopIpc(
   controllerDirectory = controllers ?? null;
   liveScreenProvider = liveScreens ?? null;
   denyAppDesktopCapture(session.defaultSession, isVoiceInputOwner);
+  onKdeUserStopped(() => {
+    if (remoteDesktop.state) remoteDesktop.stopByUser();
+  });
   const timer = setInterval(() => {
     remoteDesktop.tick();
     syncControlledOverlay();

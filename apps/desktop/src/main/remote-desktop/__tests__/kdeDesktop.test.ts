@@ -43,7 +43,7 @@ function helper(answer: (line: string) => string | number | null) {
     exitCode: null as number | null,
     lines: [] as string[],
     kill: vi.fn(),
-    exit(code: number) {
+    exit(code: number | null) {
       if (child.exitCode !== null) return;
       child.exitCode = code;
       child.emit('exit', code);
@@ -346,46 +346,48 @@ describe('KDE portal session', () => {
     expect(h.spawn).toHaveBeenCalledTimes(2);
   });
 
-  it('reports the user ending remote control even after the picture stopped first', async () => {
+  it('does not mistake a failed or finished session for a user stop', async () => {
     const kde = await startCindy();
     const stopped = vi.fn();
-    const failed = approving();
-    h.spawn.mockReturnValueOnce(failed);
-    await kde.openKdeStream('kde:DP-1', stopped);
-    failed.exit(2);
+    kde.onKdeUserStopped(stopped);
+    for (const code of [0, 2, null]) {
+      const child = approving();
+      h.spawn.mockReturnValueOnce(child);
+      await kde.openKdeStream('kde:DP-1');
+      child.exit(code);
+    }
     expect(stopped).not.toHaveBeenCalled();
-    const ended = approving();
-    h.spawn.mockReturnValueOnce(ended);
-    const stream = await kde.openKdeStream('kde:DP-1', stopped);
-    await kde.openKdeStream('kde:DP-1', stopped);
-    stream.release();
-    ended.exit(6);
-    expect(stopped).toHaveBeenCalledOnce();
   });
 
-  it('forgets a released picture once its session has had time to report the user stop', async () => {
+  it.each([
+    ['while a picture is shown', () => undefined],
+    ['before the next picture took over', (stream: { release(): void }) => stream.release()],
+  ])('reports the user stop once %s', async (_when, before) => {
     const kde = await startCindy();
-    const child = approving();
-    h.spawn.mockReturnValue(child);
-    const [left, shown] = [vi.fn(), vi.fn()];
-    const first = await kde.openKdeStream('kde:DP-1', left);
-    await kde.openKdeStream('kde:HDMI-A-1', shown);
-    vi.useFakeTimers();
-    first.release();
-    await vi.advanceTimersByTimeAsync(2000);
-    child.exit(6);
-    expect(left).not.toHaveBeenCalled();
-    expect(shown).toHaveBeenCalledOnce();
-  });
-
-  it('still reports the user stop when the last picture was released just before', async () => {
-    const kde = await startCindy();
-    const child = approving();
-    h.spawn.mockReturnValue(child);
     const stopped = vi.fn();
-    (await kde.openKdeStream('kde:DP-1', stopped)).release();
+    kde.onKdeUserStopped(stopped);
+    const child = approving();
+    h.spawn.mockReturnValue(child);
+    before(await kde.openKdeStream('kde:DP-1'));
     child.exit(6);
     expect(stopped).toHaveBeenCalledOnce();
+  });
+
+  it('reports the user stop while the session starts or is being replaced', async () => {
+    const kde = await startCindy();
+    const stopped = vi.fn();
+    kde.onKdeUserStopped(stopped);
+    h.spawn.mockReturnValueOnce(helper(() => 6));
+    await expect(kde.openKdeStream('kde:DP-1')).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+    expect(stopped).toHaveBeenCalledOnce();
+
+    const child = approving();
+    child.stdin.removeAllListeners('end');
+    h.spawn.mockReturnValueOnce(child);
+    await kde.openKdeStream('kde:DP-1');
+    kde.resetKdeSession();
+    child.exit(6);
+    expect(stopped).toHaveBeenCalledTimes(2);
   });
 
   it('aims input at the chosen monitor and passes replies through in order', async () => {

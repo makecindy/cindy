@@ -862,7 +862,7 @@ export class NativeDesktopCapture {
               : null;
           const executable = gnome || kde ? await resolveGnomeCaptureBinary() : await binary();
           if (generation !== this.generation) return null;
-          const kdeStream = kde ? await openKdeStream(display, this.options.onUserStopped) : null;
+          const kdeStream = kde ? await openKdeStream(display) : null;
           if (generation !== this.generation) {
             kdeStream?.release();
             return null;
