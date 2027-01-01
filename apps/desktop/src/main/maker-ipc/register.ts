@@ -7,7 +7,6 @@ import {
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { promoteProjectQuery } from '../hook-control/promoteProjectQuery.js';
 import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
-import { bindTurnUsagePorts } from './turnUsagePorts.js';
 import { createMemoryTaskCore } from './memoryTaskCore.js';
 import { createCompanionCloudCommandCore, companionBotId } from '../companion-cloud/commandCore.js';
 import { persistRemoteReadMessages } from './remoteReadMessageRecovery.js';
@@ -9346,7 +9345,6 @@ export function registerTaskWriteRecovery(
 }
 
 export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions): void {
-  bindTurnUsagePorts({ loadDeviceProviders: deviceId => readDeviceProviderCatalog(remoteBackgroundInvoke, deviceId) });
   configureCodexCatalogBinary(resolveCodexCatalogBinary);
   unsubscribeReadyBinaryHotReload?.();
   const handleAgentBinaryHotReload = createAgentBinaryHotReloadHandler({
