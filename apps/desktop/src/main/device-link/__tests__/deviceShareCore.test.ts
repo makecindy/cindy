@@ -89,6 +89,23 @@ describe('shared commands follow the resource limits of the computer that runs t
     expect(await approve(workspaceId, heavy)).toEqual({ text: 'output' });
   });
 
+  it('clears queue credit once a retried command starts immediately so a later command still respects the limit', async () => {
+    const { workspace, allocate, approve, gate, occupy, clock } = limited({ total: 0, heavy: 1 });
+    const workspaceId = await allocate();
+    await occupy();
+    for (const now of [0, 70_000]) {
+      clock.now = now;
+      expect(await approve(workspaceId, heavy)).toMatchObject({ exitCode: 75 });
+    }
+    gate.release('local', 'done');
+    clock.now = 71_000;
+    expect(await approve(workspaceId, heavy)).toEqual({ text: 'output' });
+    await occupy();
+    clock.now = 125_000;
+    expect(await approve(workspaceId, heavy)).toEqual({ text: COMMAND_NOT_STARTED_MESSAGE, exitCode: 75 });
+    expect(workspace.run).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps small commands out of the limit in automatic mode and counts them under a fixed limit', async () => {
     const automatic = limited({ total: 0, heavy: 1 });
     await automatic.occupy();
