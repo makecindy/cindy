@@ -1996,6 +1996,7 @@ export interface UserReplayHandoff {
 export interface UserReplayTarget {
   sourceClientIds: readonly string[];
   retryClientId: string;
+  undispatchedClientIds?: readonly string[];
 }
 
 export function buildUserReplayHandoff(

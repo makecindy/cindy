@@ -178,6 +178,7 @@ import type {
   HostSendFailureCode,
   HostSendOutcome,
 } from '../maker-host/send-outcome.js';
+import { UNDISPATCHED_PREDECESSORS } from '../../shared/agentInputQueue.js';
 import type {
   AgentInputCreateOpts,
   AgentInputDelivery,
@@ -422,6 +423,7 @@ export interface AgentInputSendOpts {
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  [UNDISPATCHED_PREDECESSORS]?: readonly string[];
   userInitiatedRecovery?: boolean;
   deviceLinkRecovery?: true;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
@@ -1477,6 +1479,11 @@ function isSendDispatched(
   return result.kind === 'session-dispatch' && result.dispatched;
 }
 
+function isEngineRejectionBeforeDispatch(result: AgentInputSendFailure): boolean {
+  return result.kind === 'session-dispatch' && result.reason === 'provider-rejected-before-dispatch'
+    && !/^\[SHARED_TURN_(?:BUSY|STOPPED)\]/.test(result.message);
+}
+
 function sendFailureMessage(result: AgentInputSendFailure): string {
   if (result.kind === 'host-send') return result.actionRequired ? result.message : `${result.code}: ${result.message}`;
   return `${result.reason}: ${result.message}`;
@@ -1584,6 +1591,7 @@ export class AgentInputCoordinator {
   private readonly undispatchedQueueHeadRecoveries = new WeakSet<object>();
   private readonly inFlightPeerSteerClientIds = new Map<string, Map<string, number>>();
   private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
+  private readonly undispatchedInputRows = new WeakSet<AgentInputQueuedMessage>();
   private readonly deliveryUncertainRecoveries = new WeakSet<object>();
   private readonly undeliveredActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
@@ -6361,6 +6369,7 @@ export class AgentInputCoordinator {
           autoResume: automatic ? true : undefined,
           autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
           ...replayIdentity(recovery.item, automatic),
+          ...this.undispatchedLineage(recovery.item),
           chatMessage: {
             ...(retryItem ?? recovery.item).chatMessage,
             clientId,
@@ -6379,6 +6388,7 @@ export class AgentInputCoordinator {
             autoResume: automatic ? true : undefined,
             autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
             ...replayIdentity(member, automatic),
+            ...this.undispatchedLineage(member),
             chatMessage: { ...replaySource.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
           })];
         });
@@ -6892,6 +6902,9 @@ export class AgentInputCoordinator {
       }
       replacement.retrySourceClientId = current.retrySourceClientId;
       replacement.replayOf = current.replayOf;
+      if (current[UNDISPATCHED_PREDECESSORS]) {
+        replacement[UNDISPATCHED_PREDECESSORS] = current[UNDISPATCHED_PREDECESSORS];
+      }
     }
     return replacement;
   }
@@ -9294,6 +9307,7 @@ export class AgentInputCoordinator {
       ...member,
       clientId,
       ...replayIdentity(member, false),
+      ...this.undispatchedLineage(member),
       chatMessage: { ...member.chatMessage, clientId, createdAt: new Date().toISOString() },
     };
     const copy = confirmedPersisted ? acceptTaskActionRecoveryCopy(member, draft) : draft;
@@ -9710,6 +9724,7 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
 
     const batchAttempt: QueuedTurnBatchAttempt = { handedToVendor: false, accepted: false };
+    for (const item of active.batchItems ?? [head]) this.undispatchedInputRows.delete(item);
     const sendDiagnostic: { rejection?: RemoteSendFailure } = {};
     let appMessageGuardRejected = false;
     let revokedBatchItem: AgentInputQueuedMessage | undefined;
@@ -10188,6 +10203,8 @@ export class AgentInputCoordinator {
           }
         } } : {}),
         ...(head.supersedesUserClientId ? { retryUserClientId: head.supersedesUserClientId } : {}),
+        ...(items.some(item => item[UNDISPATCHED_PREDECESSORS])
+          ? { [UNDISPATCHED_PREDECESSORS]: items.flatMap(item => item[UNDISPATCHED_PREDECESSORS] ?? []) } : {}),
         ...(this.manualUiInputs.has(head) && !head.autoResume ? { userInitiatedRecovery: true } : {}),
         ...(this.manualUiInputs.get(head) === 'device-link' ? { deviceLinkRecovery: true as const } : {}),
         ...(safetyRebuildMeta ? { cleanSafetyRebuild: safetyRebuildMeta } : {}),
@@ -10332,6 +10349,13 @@ export class AgentInputCoordinator {
         }
         const rewound = await this.rewindSchedulerPreparationFailure(sessionId, active, head, result);
         if (this.discardOnStaleActiveTurn(sessionId, active, false, { cancelledBeforeDispatch: stoppedBeforePersist })) return;
+        if (active.persisted && !rewound && !active.stoppedByUser && !state.queueAbortPending
+          && !queuedBatchDeliveryUncertain(batchAttempt, result) && isEngineRejectionBeforeDispatch(result)) {
+          for (const item of items) this.undispatchedInputRows.add(item);
+          await this.supersedeRetriedUserTurns(sessionId, items.filter(item => item.supersedesUserClientId
+            && item[UNDISPATCHED_PREDECESSORS]?.includes(item.supersedesUserClientId)));
+          if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+        }
         this.handleSendNotDispatched(
           sessionId, active, head, result, rewound, schedulerRunSignal?.aborted,
           routeAtSend === state.queuedRoute, localCodexProviderId, sendDiagnostic.rejection,
@@ -10387,6 +10411,9 @@ export class AgentInputCoordinator {
       }
       if (this.discardOnStaleActiveTurn(sessionId, active)) return;
       const deliveryUncertain = queuedBatchDeliveryUncertain(batchAttempt, err);
+      if (!deliveryUncertain && isUndeliveredSend(err) && !active.stoppedByUser && !state.queueAbortPending) {
+        for (const item of active.batchItems ?? [head]) this.undispatchedInputRows.add(item);
+      }
       if (items.length > 1 && !deliveryUncertain && !appMessageGuardRejected) {
         if (!state.orcaReportsStopped && isSessionRunningError(err)) {
           for (const item of items) if (item.orcaReportDelivery) delete item.orcaReportDelivery.recoveryBlocked;
@@ -10729,6 +10756,12 @@ export class AgentInputCoordinator {
       }
       if (!active.persisted && !head.autoResume) delete head.autoResumeInfo;
     }
+  }
+
+  private undispatchedLineage(source: AgentInputQueuedMessage): { [UNDISPATCHED_PREDECESSORS]?: readonly string[] } {
+    const earlier = source[UNDISPATCHED_PREDECESSORS] ?? [];
+    const ids = this.undispatchedInputRows.has(source) ? [...earlier, source.clientId] : earlier;
+    return ids.length ? { [UNDISPATCHED_PREDECESSORS]: ids } : {};
   }
 
   private async supersedeRetriedUserTurns(sessionId: string, items: readonly AgentInputQueuedMessage[]): Promise<void> {
