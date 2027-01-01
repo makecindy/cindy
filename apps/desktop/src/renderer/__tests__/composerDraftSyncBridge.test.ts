@@ -1820,6 +1820,244 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
+    'manual',
+    'sent',
+    'both-before-push',
+    'first-ack-before-second-push',
+    'third-unattributed-push',
+  ] as const)(
+    'preserves successors of the second overlapping local clear: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `overlapping-local-clear-${mode}`;
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      const reason = mode === 'manual' ? 'manual' : 'sent';
+      const clear1 = Promise.withResolvers<unknown>();
+      const clear2 = Promise.withResolvers<unknown>();
+      localMutate.mockReturnValueOnce(clear1.promise);
+      localMutate.mockReturnValueOnce(clear2.promise);
+
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const clearing1 = bridge.pushClear(sessionKey, reason);
+      const clearedAt1 = now + 1;
+      const pushClear1 = () => localPushCb?.({
+        sessionKey, op: 'clear', revision: 2, draft: null, clearedAt: clearedAt1, updatedAt: clearedAt1,
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+      if (mode !== 'both-before-push' && mode !== 'first-ack-before-second-push') pushClear1();
+
+      clock.mockReturnValue(now + 2);
+      const clearing2 = bridge.pushClear(sessionKey, reason);
+      const requestedAt2 = (localMutate.mock.calls[1]?.[0] as { updatedAt: number }).updatedAt;
+      const next = plainTextToComposerDocument('after second clear');
+      activeText.set(sessionKey, next);
+      bridge.stageLocalTextEdit(sessionKey, next);
+      await bridge.pushText(sessionKey, next);
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([expect.objectContaining({
+        sessionId: sessionKey,
+        text: next,
+        localClearBaseline: { requestedAt: requestedAt2 },
+      })]);
+
+      if (mode === 'both-before-push' || mode === 'first-ack-before-second-push') pushClear1();
+      if (mode === 'first-ack-before-second-push') {
+        clear1.resolve({ applied: reason !== 'manual', revision: 2, draft: null, clearedAt: clearedAt1 });
+        await clearing1;
+      }
+
+      const clearedAt2 = now + 3;
+      localPushCb?.({
+        sessionKey, op: 'clear', revision: 3, draft: null, clearedAt: clearedAt2, updatedAt: clearedAt2,
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([expect.objectContaining({
+        sessionId: sessionKey,
+        text: next,
+        localClearBaseline: { revision: 3, clearedAt: clearedAt2, requestedAt: requestedAt2 },
+      })]);
+
+      if (mode === 'third-unattributed-push') {
+        const clearedAt3 = now + 4;
+        localPushCb?.({
+          sessionKey, op: 'clear', revision: 4, draft: null, clearedAt: clearedAt3, updatedAt: clearedAt3,
+        }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      }
+      clock.mockRestore();
+
+      localMutate.mockResolvedValueOnce({
+        applied: true,
+        revision: 4,
+        draft: {
+          sessionKey,
+          text: 'after second clear',
+          richDoc: next,
+          richDocText: 'after second clear',
+          attachments: [],
+          revision: 4,
+          updatedAt: clearedAt2 + 1,
+        },
+      });
+      if (mode !== 'first-ack-before-second-push') {
+        clear1.resolve({ applied: reason !== 'manual', revision: 2, draft: null, clearedAt: clearedAt1 });
+        await clearing1;
+      }
+      clear2.resolve({ applied: reason !== 'manual', revision: 3, draft: null, clearedAt: clearedAt2 });
+      await clearing2;
+
+      if (mode === 'third-unattributed-push') {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        expect(localMutate).toHaveBeenCalledTimes(2);
+        return;
+      }
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(3));
+      expect(localMutate.mock.calls[2]?.[0]).toMatchObject({
+        op: 'setText',
+        sessionKey,
+        text: 'after second clear',
+        baseRevision: 3,
+      });
+      expect(activeText.get(sessionKey)).toEqual(next);
+      await vi.waitFor(() => expect(readMissingHostDrafts(ownerPrefix)).toEqual([]));
+    },
+  );
+
+  it.each([
+    'reconnect-succeeds',
+    'reconnect-retries',
+    'later-clear-retires',
+    'pending-new-clear-retires',
+  ] as const)(
+    'honors verified clear baseline beside an attachment on reconnect after drained setText fails: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      let notify!: (state: { status: string; connection: number }) => void;
+      Object.assign(window.electronAPI!, {
+        hostClientMode: true,
+        hostConnection: {
+          onStateChanged(cb: typeof notify) {
+            notify = cb;
+            return () => {};
+          },
+        },
+      });
+      const sessionKey = `verified-baseline-after-drain-fail-${mode}`;
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      localList.mockResolvedValueOnce({ revision: 0, drafts: [], clearedBySessionKey: {} });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      notify({ status: 'connected', connection: 1 });
+
+      const clear = Promise.withResolvers<unknown>();
+      localMutate.mockReturnValueOnce(clear.promise);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const clearing = bridge.pushClear(sessionKey, 'sent');
+      localPushCb?.({
+        sessionKey, op: 'clear', revision: 2, draft: null, clearedAt: now, updatedAt: now,
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+      const next = plainTextToComposerDocument('after drained failure');
+      activeText.set(sessionKey, next);
+      bridge.stageLocalTextEdit(sessionKey, next);
+      await bridge.pushText(sessionKey, next);
+      clock.mockRestore();
+
+      const file = hostImage();
+      const record = { sessionKey, text: '', attachments: [file], revision: 3, updatedAt: now + 5 };
+      localPushCb?.({
+        sessionKey, op: 'addAttachment', revision: 3, draft: record, updatedAt: now + 5,
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+
+      localMutate.mockRejectedValueOnce(new Error('disconnected'));
+      clear.resolve({ applied: true, revision: 2, draft: null, clearedAt: now });
+      await clearing;
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([expect.objectContaining({
+        sessionId: sessionKey,
+        text: next,
+        localClearBaseline: { revision: 2, clearedAt: now },
+      })]);
+
+      let secondClear: ReturnType<typeof Promise.withResolvers<unknown>> | undefined;
+      let secondClearing: Promise<void> | undefined;
+      if (mode === 'pending-new-clear-retires') {
+        secondClear = Promise.withResolvers<unknown>();
+        localMutate.mockReturnValueOnce(secondClear.promise);
+        activeText.delete(sessionKey);
+        secondClearing = bridge.pushClear(sessionKey, 'manual');
+      }
+
+      const listedSnapshot = {
+        revision: 3,
+        drafts: [record],
+        clearedBySessionKey: { [sessionKey]: mode === 'later-clear-retires' ? now + 1 : now },
+      };
+      localList.mockResolvedValueOnce(listedSnapshot);
+      if (mode === 'reconnect-retries') {
+        localMutate.mockRejectedValueOnce(new Error('transient disconnect'));
+      } else if (mode === 'reconnect-succeeds') {
+        localMutate.mockResolvedValueOnce({
+          applied: true,
+          revision: 4,
+          draft: { ...record, revision: 4, text: 'after drained failure', richDoc: next, richDocText: 'after drained failure' },
+        });
+      }
+
+      notify({ status: 'connected', connection: 2 });
+      await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      if (mode === 'reconnect-retries') {
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([expect.objectContaining({
+          sessionId: sessionKey,
+          text: next,
+          localClearBaseline: { revision: 2, clearedAt: now },
+        })]);
+        expect(activeText.get(sessionKey)).toEqual(next);
+        localList.mockResolvedValueOnce(listedSnapshot);
+        localMutate.mockResolvedValueOnce({
+          applied: true,
+          revision: 4,
+          draft: { ...record, revision: 4, text: 'after drained failure', richDoc: next, richDocText: 'after drained failure' },
+        });
+        notify({ status: 'connected', connection: 3 });
+        await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(4));
+        expect(localMutate.mock.calls[3]?.[0]).toMatchObject({
+          op: 'setText',
+          sessionKey,
+          text: 'after drained failure',
+          baseRevision: 2,
+        });
+        expect(activeText.get(sessionKey)).toEqual(next);
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+        return;
+      }
+
+      if (mode === 'later-clear-retires' || mode === 'pending-new-clear-retires') {
+        expect(localMutate).toHaveBeenCalledTimes(mode === 'pending-new-clear-retires' ? 3 : 2);
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+        if (secondClear && secondClearing) {
+          secondClear.resolve({ applied: true, revision: 4, draft: null, clearedAt: now + 10 });
+          await secondClearing;
+        }
+        return;
+      }
+
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(3));
+      expect(localMutate.mock.calls[2]?.[0]).toMatchObject({
+        op: 'setText',
+        sessionKey,
+        text: 'after drained failure',
+        baseRevision: 2,
+      });
+      expect(activeText.get(sessionKey)).toEqual(next);
+      expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([file.id]);
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+    },
+  );
+
+  it.each([
     { hostClientMode: true, mode: 'own-after-push' as const },
     { hostClientMode: true, mode: 'peer-after-push' as const },
     { hostClientMode: true, mode: 'later-clear-after-push' as const },
