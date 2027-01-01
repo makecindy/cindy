@@ -654,6 +654,26 @@ describe('provider keys follow approved computers', () => {
     expect(laptop.key('acme')).toBe('sk-1');
   });
 
+  it('switches off from a computer without secure storage', async () => {
+    studio.put('acme', 'sk-1');
+    await pair();
+    laptop.state.secure = false;
+    await laptop.keys.act({ type: 'set-enabled', enabled: false });
+    await settle();
+    expect(world.doc().on).toBe(false);
+    await expect(laptop.keys.act({ type: 'set-enabled', enabled: true })).rejects.toThrow('KEY_SYNC_NO_SECURE_STORAGE');
+  });
+
+  it('announces a listed key this computer is not fetching, so direct use can follow it', async () => {
+    await pair();
+    laptop.cells.set(entry('acme'), 'no');
+    await settle(120_000);
+    const before = laptop.notified.count;
+    studio.put('acme', 'sk-1');
+    await settle(120_000);
+    expect(laptop.notified.count).toBeGreaterThan(before);
+  });
+
   it('does not announce a change when a round changes nothing visible', async () => {
     studio.put('acme', 'sk-1');
     await pair();

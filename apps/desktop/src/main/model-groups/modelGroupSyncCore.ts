@@ -27,6 +27,7 @@ import {
   type ModelGroupSyncIndex,
   type ModelGroupSyncStamp,
   type ModelGroupUnit,
+  type ModelGroupUnitKind,
   type ModelGroupUnitDoc,
 } from './modelGroupSyncDoc.js';
 

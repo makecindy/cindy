@@ -174,7 +174,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
   }
 
   function notify(force = false): void {
-    const signature = JSON.stringify(viewValue());
+    const signature = JSON.stringify([viewValue(), doc ? keySyncDocValue(doc) : null]);
     if (!force && signature === notified) return;
     notified = signature;
     ports.onChanged();
@@ -557,9 +557,9 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     return pending.size > 0 || unsure || strangers() || owed || local.unreadable.size > 0 ? 'later' : 'done';
   }
 
-  async function prepared(assertAllowed?: () => void): Promise<number> {
+  async function prepared(assertAllowed?: () => void, needsVault = true): Promise<number> {
     if (!adopt()) throw new KeySyncError('KEY_SYNC_UNAVAILABLE');
-    if (!ports.vault.available()) throw new KeySyncError('KEY_SYNC_NO_SECURE_STORAGE');
+    if (needsVault && !ports.vault.available()) throw new KeySyncError('KEY_SYNC_NO_SECURE_STORAGE');
     const at = epoch;
     await readDoc(at);
     await readVault(at);
@@ -574,7 +574,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
   }
 
   async function setEnabled(enabled: boolean, assertAllowed?: () => void): Promise<void> {
-    const at = await prepared(assertAllowed);
+    const at = await prepared(assertAllowed, enabled);
     const self = ports.deviceId();
     if (!self) throw new KeySyncError('KEY_SYNC_UNAVAILABLE');
     if (enabled && !othersOn(doc!, self) && !vault) await changeVault(at, (mine) => mine ?? createKeySyncVault());
