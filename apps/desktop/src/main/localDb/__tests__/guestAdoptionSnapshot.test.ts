@@ -14,7 +14,7 @@ import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest.js';
 import { ownTeammateProjectState, readOwnTeammateProject } from '../../scheduler-host/ownTeammateProject.js';
 import { shellQuotePath } from '../../scheduler-host/hookCommandCore.js';
 import { ProjectAutomationLoader } from '../../scheduler-host/project-automation-loader.js';
-import { ScriptScheduleRunner } from '../../scheduler-host/script-runner.js';
+import { ScriptScheduleRunner } from '../../scheduler-host/script-runner.desktop.js';
 import { DrizzleScheduleStorage } from '../../scheduler-host/storage.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths.js';
 import { withTeammateHomeGuard } from '../../scheduler-host/teammateHomeGuard.js';
@@ -42,6 +42,10 @@ const active = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: { getPath: () => active.root } }));
 vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: () => active.root }));
 vi.mock('../client/current.js', () => ({ getDbClient: () => active.client }));
+vi.mock('../../scheduler-host/restore-target.desktop.js', () => {
+  const unexpectedTargetRestore = () => { throw new Error('Fixture schedules have no existing target session'); };
+  return { isManagedScheduledTarget: unexpectedTargetRestore, restoreScheduledTarget: unexpectedTargetRestore };
+});
 vi.mock('../../mcp-integrations/projectManagementCore.js', () => ({
   registeredTaskProject: vi.fn(async (directory: string) => directory),
 }));
@@ -262,7 +266,7 @@ describe('guest adoption snapshot', () => {
       const nativeStat = fsPromises.stat.bind(fsPromises);
       const stat = vi.spyOn(fsPromises, 'stat').mockImplementation(async (...args) => {
         const result = await nativeStat(...args);
-        if (args[0] === readmeStage && typeof result.mode === 'bigint') {
+        if (args[0] === readmeStage && result !== undefined && typeof result.mode === 'bigint') {
           result.mode |= 0o7000n;
           reportedReadmeMode = result.mode & 0o7777n;
         }
