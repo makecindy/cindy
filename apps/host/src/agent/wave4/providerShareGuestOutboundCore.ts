@@ -73,6 +73,7 @@ export interface ShareOutboundTransport {
   readonly memberKey?: string;
   readonly wirePeer: string;
   readonly executorDeviceId: string;
+  readonly runsOnOwner: boolean;
   readonly generation: number;
   readonly signal: AbortSignal;
   readonly invoke: RemoteAgentInvoke;
@@ -119,6 +120,7 @@ interface Connection {
   readonly shareId: string;
   readonly wirePeer: string;
   readonly executorDeviceId: string;
+  readonly runsOnOwner: boolean;
   readonly generation: number;
   readonly signal: AbortSignal;
   readonly poller: RemoteAgentPoller;
@@ -181,6 +183,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
     }
     const wirePeer = grant ? grant.executorPeer : providerShareHostPeer(shareId, access.hostDeviceId);
     const executorDeviceId = grant ? grant.executorDeviceId : access.hostDeviceId;
+    const runsOnOwner = grant ? grant.runsOnOwner === true : true;
     const generation = ++generations;
     const abort = new AbortController();
     const listeners = new Set<(reason: Error) => void>();
@@ -297,7 +300,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       try { check(); } catch { }
     };
     const created: Connection = {
-      shareId, wirePeer, executorDeviceId, generation, signal: abort.signal, poller, check,
+      shareId, wirePeer, executorDeviceId, runsOnOwner, generation, signal: abort.signal, poller, check,
       alive: () => {
         try { check(); return true; } catch { return false; }
       },
@@ -582,6 +585,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       ...(input.memberKey !== undefined ? { memberKey: input.memberKey } : {}),
       wirePeer: connection.wirePeer,
       executorDeviceId: connection.executorDeviceId,
+      runsOnOwner: connection.runsOnOwner,
       generation: connection.generation,
       signal,
       invoke,

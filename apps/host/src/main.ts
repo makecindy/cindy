@@ -4994,6 +4994,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   get currentSessionToken() { return currentSessionToken; },
   get groupEntry() { return groupEntry; },
   get hostSsh() { return hostSsh; },
+  get hostUsageService() { return hostUsageService; },
   get mcpProviders() { return currentMcpProviders; },
   get orca() { return orca; },
   get setupBrowser() { return platformTools?.browser ?? null; },
@@ -7025,6 +7026,7 @@ function initHostUsageRuntime(ownerScope: string): void {
     usage: {
       readApiKey: () => currentGateway()?.credential ?? null,
       readClaudeAccountUsageSnapshot: () => enterpriseQuota.readSnapshot(),
+      peekClaudeAccountUsageSnapshot: () => enterpriseQuota.peekSnapshot(),
       readClaudeAccountQuotaClear: () => enterpriseQuota.readQuotaClear(),
       triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
       readClaudeSubscriptionUsageSnapshot: (providerId, options) =>

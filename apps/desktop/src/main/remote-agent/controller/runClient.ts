@@ -2,6 +2,8 @@ import { setTimeout as delayFor } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
+import { noteRemoteCapacityRejection } from './connectionPool.js';
+
 import {
   noteRemoteSendFailure, observeSendDiagnostic, recordSendDiagnostic, remoteSendFailureOf, sendDiagnosticTime, type SendInvokeTimeoutStage, type RemoteSendHop,
 } from '../sendDiagnostics';
@@ -882,6 +884,11 @@ export function remoteAgentInvoker(
       throw wrapLinkError(error);
     }
     if (result.ok) return result.result;
-    throw wrapLinkError(result.error ?? {});
+    const error = wrapLinkError(result.error ?? {});
+    const request = args[0];
+    if (result.error?.code === 'IPC_ERROR' && request && typeof request === 'object' && 'op' in request && request.op === 'open') {
+      noteRemoteCapacityRejection(error);
+    }
+    throw error;
   };
 }

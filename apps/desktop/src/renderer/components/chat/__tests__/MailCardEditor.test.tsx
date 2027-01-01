@@ -18,7 +18,7 @@ import { CardActionPendingTracker } from '../../../../main/cindy-brain/cardActio
 import { localCardActionReply } from '../../../../main/cindy-brain/pluginInteractionCommandsCore';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { InstalledGhost } from '../../../../shared/ghost';
-import { buildRemoteMediaUrl, parseRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
+import { buildRemoteMediaUrl, parseRemoteMediaUrl, toRequestedRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
 const themeVarsState = vi.hoisted(() => ({ value: '' }));
@@ -1892,7 +1892,7 @@ it('opens the cover of a remote 3D model and says where it can be rotated', asyn
   const { doc } = await openRemoteCard(`<img src="${cover}" data-ghost-model="cindy-media://blobs/${'f'.repeat(64)}.glb">`);
   await act(async () => { doc.querySelector('img')!.click(); });
   expect(info).toHaveBeenCalledWith('chat.media.modelRemoteOnly');
-  expect(document.querySelector('[data-lightbox-layer] img')?.getAttribute('src')).toBe(cover);
+  expect(document.querySelector('[data-lightbox-layer] img')?.getAttribute('src')).toBe(toRequestedRemoteMediaUrl(cover));
 });
 
 it('copies a remote card image through the remote reader instead of a local path', async () => {
