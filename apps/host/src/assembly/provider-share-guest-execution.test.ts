@@ -39,6 +39,13 @@ import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
 import { beginAppSessionBoundary, commitVolatileAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import type { CrossRegion, CrossRegionMarkerFs } from '../../../desktop/src/main/device-link/providerShareCrossRegionCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import {
+  getPersistedInputClientIds,
+  hasPendingStartupQueueError,
+  listResumableQueuedSessionIds,
+  loadAgentInputQueueSnapshotState,
+  saveAgentInputQueueSnapshot,
+} from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import type { ProviderGroupPickResult } from '../../../desktop/src/main/provider-group/router.js';
@@ -1535,11 +1542,14 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
   };
   const armedRecoveries = new Set<() => void>();
   const networkRecoveries: string[] = [];
-  const queue = createInputQueue({
+  const buildQueue = () => createInputQueue({
     getMaker: () => maker,
     hub: { publish() {} },
     sent() {},
     supportsDeviceAgent: true,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    getPersistedClientIds: getPersistedInputClientIds,
     groupRecovery: { bindRuntime: () => ({
       recovery: {}, afterProjection() {},
       onNetworkRecoverableError: (_sessionId: string, signals: { message?: string }) => { networkRecoveries.push(String(signals.message)); },
@@ -1558,6 +1568,7 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
     admitLocalRoute: async () => { throw new Error('a shared task is not a local route'); },
     assertProviderExecutionSupported() {},
   });
+  const queue = buildQueue();
   t.after(() => queue.dispose());
 
   const patch = (values: Partial<typeof sessions.$inferInsert>) =>
@@ -1595,6 +1606,27 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
   }, 'the failed attempt is reported');
   return {
     runArmedRecoveries, automaticReplays, reported,
+    async startupResume(next: ReturnType<typeof buildQueue>) {
+      for (const sessionId of await listResumableQueuedSessionIds()) {
+        if (await hasPendingStartupQueueError(sessionId)) continue;
+        await next.ensureQueueRestored(sessionId);
+        next.resumeRestoredQueueForStartup(sessionId);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      await waitFor(() => !next.projection(SESSION_ID).turnInProgress, 'startup recovery settles');
+    },
+    clearTask() {
+      const clearedAt = Date.now();
+      patch({ clearedAt });
+      pendingHandoff.sealClearBoundary(SESSION_ID);
+      queue.orcaCoordinator().clearSession(SESSION_ID, clearedAt);
+    },
+    async restart() {
+      await queue.dispose();
+      const next = buildQueue();
+      t.after(() => next.dispose());
+      return next;
+    },
     ...w, maker, queue, patch, message, rows, catalogReads, catalogHooks, savedHooks, codexStarts, engineHooks,
     nativeId: () => db().drizzle.select().from(sessions).where(eq(sessions.id, SESSION_ID)).get()!.sdkSessionId,
     markers: () => rows().filter(row => row.role === 'context_rebuild').length,
@@ -1893,4 +1925,82 @@ test('an offline computer without a history handover still recovers on its own',
 
   assert.equal(w.sameLedger.sends.length, 1);
   assert.equal(w.markers(), 0);
+});
+
+for (const [share, regrant] of [['is granted again', true], ['stays as it was', false]] as const) {
+  test(`a restart keeps the undelivered handover input held until the user releases it when the share ${share}`, async t => {
+    const w = await sharedResumeWorld(t);
+    await w.seedGoneConversation();
+    w.sameLedger.failFreshOpens = 1;
+    let savedAtOpen: ReturnType<typeof loadAgentInputQueueSnapshotState> | undefined;
+    w.sameLedger.onOpen = resume => { if (resume === null) savedAtOpen ??= loadAgentInputQueueSnapshotState(SESSION_ID, { repair: false }); };
+    await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+    await w.reported();
+    assert.deepEqual((await savedAtOpen!).items.map(item => [item.clientId, item.held]), [['current', true]]);
+    assert.equal(w.queue.projection(SESSION_ID).pendingQueue[0]!.held, undefined);
+    if (regrant) w.state.accessEpoch++;
+
+    const next = await w.restart();
+    await w.startupResume(next);
+
+    const restored = next.projection(SESSION_ID).pendingQueue;
+    assert.equal(w.sameLedger.sends.length, 0);
+    assert.deepEqual(restored.map((item: { clientId: string; held?: boolean; text: string; files?: unknown[] }) => [item.clientId, item.held, item.text, item.files?.length]), [['current', true, 'current-question', 1]]);
+
+    await next.setHold(SESSION_ID, null, { releaseClientId: 'current' });
+    await waitFor(() => w.sameLedger.sends.length === 1, 'the released input is delivered');
+    assert.equal(occurrences(w.sameLedger.sends[0]!, 'current-question'), 1);
+    assert.equal(occurrences(w.sameLedger.sends[0]!, 'earlier-fact-149 '), 1);
+    assert.equal(w.markers(), 1);
+  });
+}
+
+test('a new input typed over the undelivered one is also held across a restart', async t => {
+  const w = await sharedResumeWorld(t);
+  await w.seedGoneConversation();
+  w.sameLedger.failFreshOpens = 2;
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await w.reported();
+  await w.queue.enqueue(SESSION_ID, w.message('later', 'later-question'));
+  await waitFor(() => w.sameLedger.failFreshOpens === 0, 'the later input is tried');
+  await w.reported();
+  assert.deepEqual(w.automaticReplays(), [0, 0, null]);
+  w.state.accessEpoch++;
+
+  const next = await w.restart();
+  await w.startupResume(next);
+
+  assert.equal(w.sameLedger.sends.length, 0);
+  assert.deepEqual(next.projection(SESSION_ID).pendingQueue.map((item: { clientId: string; held?: boolean }) => [item.clientId, item.held]), [['later', true]]);
+});
+
+test('clearing the task lets a later unrelated input recover from an offline computer on its own', async t => {
+  const w = await sharedResumeWorld(t);
+  await w.seedGoneConversation();
+  w.sameLedger.failFreshOpens = 1;
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await w.reported();
+
+  w.clearTask();
+  assert.deepEqual(w.queue.projection(SESSION_ID).pendingQueue, []);
+  w.sameLedger.failFreshOpens = 1;
+  await w.queue.enqueue(SESSION_ID, w.message('unrelated', 'unrelated-question'));
+  await w.reported();
+  assert.equal(w.automaticReplays()[0], 1);
+  await w.runArmedRecoveries();
+
+  assert.equal(w.sameLedger.sends.length, 1);
+  assert.equal(occurrences(w.sameLedger.sends[0]!, 'current-question'), 0);
+});
+
+test('a restart still resumes an offline input that had no history handover', async t => {
+  const w = await sharedResumeWorld(t);
+  w.sameLedger.failFreshOpens = 1;
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await w.reported();
+
+  const next = await w.restart();
+  await w.startupResume(next);
+
+  await waitFor(() => w.sameLedger.sends.length === 1, 'the restored input is delivered');
 });

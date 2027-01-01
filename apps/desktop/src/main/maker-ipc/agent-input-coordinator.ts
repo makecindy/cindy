@@ -663,7 +663,7 @@ export interface AgentInputCoordinatorDeps {
     setTimer?(fn: () => void, ms: number): ReturnType<typeof setTimeout>;
     clearTimer?(timer: ReturnType<typeof setTimeout>): void;
   };
-  requiresExplicitResend?: (sessionId: string) => boolean;
+  requiresExplicitResend?: (sessionId: string, clientId?: string) => boolean;
   onRetryUndispatchedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   onUndispatchedUserTurn?: (
     sessionId: string,
@@ -8514,6 +8514,7 @@ export class AgentInputCoordinator {
       .map((item) => {
         const sanitized = snapshotItem(item);
         if (state.startupDispatch?.clientId === item.clientId) sanitized.startupDispatchPending = true;
+        if (this.deps.requiresExplicitResend?.(sessionId, item.clientId)) sanitized.held = true;
         const edit = state.pendingEdits.get(item.clientId)?.snapshot;
         if (edit) sanitized.pendingEdit = edit;
         const batchDispatch = this.orcaBatchDispatch.get(item);
@@ -8591,6 +8592,11 @@ export class AgentInputCoordinator {
       this.latestSnapshotPersistPromises.set(sessionId, tracked);
     }
     return result;
+  }
+
+  persistQueueNow(sessionId: string): Promise<void> {
+    this.maybePersistQueueSnapshot(sessionId);
+    return this.awaitLatestSnapshotPersistence(sessionId);
   }
 
   async awaitLatestSnapshotPersistence(sessionId: string): Promise<void> {

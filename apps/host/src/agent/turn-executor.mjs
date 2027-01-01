@@ -1280,7 +1280,7 @@ export function createTurnExecutor(deps) {
   });
   const statDirectory = workingDirectory.statDirectory;
   const undispatchedInputs = new Map();
-  const undeliveredSharedHandoffs = new Set();
+  const undeliveredSharedHandoffs = new Map();
   const noteInputDispatch = (sessionId, turn, outcome) => {
     if (outcome === 'accepted') {
       undeliveredSharedHandoffs.delete(sessionId);
@@ -1456,9 +1456,13 @@ export function createTurnExecutor(deps) {
           : routeStartupSignal ?? turnSignal;
         const taskPlugins = deps.getTaskRuntimePlugins?.();
         const startOpts = { ...opts };
-        const start = () => runOutsideSharedTaskInvokeContext(() => taskPlugins
-          ? taskPlugins.createSessionWithRuntimePlugins({ ...startOpts }, signal)
-          : deps.getMaker().createSession({ ...startOpts }, signal));
+        undeliveredSharedHandoffs.get(opts.id)?.add(turn?.clientId);
+        const start = async () => {
+          if (undeliveredSharedHandoffs.has(opts.id)) await deps.persistInputHold?.(opts.id);
+          return runOutsideSharedTaskInvokeContext(() => taskPlugins
+            ? taskPlugins.createSessionWithRuntimePlugins({ ...startOpts }, signal)
+            : deps.getMaker().createSession({ ...startOpts }, signal));
+        };
         const recoversSharedResume = startOpts.agentKind === 'codex'
           && isProviderShareAgentDeviceId(startOpts.agentDeviceId)
           && !nativeHistoryResume && !turn?.group && !stored.botId && !stored.orcaRole
@@ -1479,7 +1483,7 @@ export function createTurnExecutor(deps) {
             providerId: startOpts.providerId ?? null,
             model: startOpts.model,
           }, () => {
-            undeliveredSharedHandoffs.add(opts.id);
+            undeliveredSharedHandoffs.set(opts.id, new Set([turn?.clientId]));
             rebuiltGrant = grant;
             if (turn) turn.rebuiltGrant = grant;
           }))
@@ -2080,7 +2084,10 @@ export function createTurnExecutor(deps) {
 
   return {
     send,
-    requiresExplicitResend: sessionId => undeliveredSharedHandoffs.has(sessionId),
+    requiresExplicitResend: (sessionId, clientId) => clientId === undefined
+      ? undeliveredSharedHandoffs.has(sessionId)
+      : undeliveredSharedHandoffs.get(sessionId)?.has(clientId) === true,
+    noteSessionCleared: sessionId => { undeliveredSharedHandoffs.delete(sessionId); },
     startPorts: {
       buildCreateOptsWithStderr: transactionDeps.buildCreateOptsWithStderr,
       checkWorkDirExists: transactionDeps.checkWorkDirExists,

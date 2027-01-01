@@ -136,7 +136,8 @@ export interface HostCoordinatorExecutor {
     ReturnType<NonNullable<Deps['persistTerminalSendError']>>;
   autoResumeHistory(sessionId: string): { getLastAssistantTranscriptUuid(sessionId: string): string | undefined };
   onPersistedSendRejected(sessionId: string, message: string): void;
-  requiresExplicitResend?(sessionId: string): boolean;
+  requiresExplicitResend?(sessionId: string, clientId?: string): boolean;
+  noteSessionCleared?(sessionId: string): void;
 }
 
 export interface HostCoordinatorContext {
@@ -354,7 +355,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       return executor.beforeDispatchUserTurn(id, item, signal,
         snapshots => prepareQueuedPromptSnapshot(snapshots, ctx.scheduleDiscardWatchers, id, item, signal));
     },
-    requiresExplicitResend: id => executor.requiresExplicitResend?.(id) === true,
+    requiresExplicitResend: (id, clientId) => executor.requiresExplicitResend?.(id, clientId) === true,
     onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
     onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
     onUndispatchedUserTurn: (id, item, disposition, error) => {
@@ -640,6 +641,6 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onStoppedTurnRelease: undefined,
     previewQueuedUserTurn: undefined,
     onOwnerMessage: undefined,
-    noteSessionClearBoundary: undefined,
+    noteSessionClearBoundary: id => executor.noteSessionCleared?.(id),
   });
 }
