@@ -25,10 +25,11 @@ import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usag
 import { CLAUDE_QUOTA_STATE_READ, type ClaudeQuotaClear } from '../../desktop/src/shared/claudeQuotaState.js';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
 import type { XaiSubscriptionUsageSnapshot } from '../../desktop/src/shared/xaiSubscriptionUsage.js';
-import { CONTROLLED_MODEL_CATALOG_CHANNEL, type ControlledModelLocation } from '../../desktop/src/shared/controlledModelCatalog.js';
+import { CONTROLLED_MODEL_CATALOG_CHANGED, CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../desktop/src/shared/controlledModelCatalog.js';
 import type { InstalledGhost } from '../../desktop/src/shared/ghost.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../../desktop/src/shared/ghostComposer.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
+import { isProviderShareAgentDeviceId } from '../../desktop/src/shared/providerShare.js';
 import {
   codexResetScope,
   isPluginEngineProviderIdShape,
@@ -68,7 +69,7 @@ import { readLegacySubscriptionQuota } from '../../desktop/src/main/subscription
 import { createSubscriptionPoolQuotaReader } from './subscription-pool-quota.js';
 import { createPluginRegistry, type PluginRegistry } from '../../desktop/src/main/maker-host/plugins/index.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
-import { createControlledModelCatalogReader } from '../../desktop/src/main/maker-ipc/controlledModelCatalog.js';
+import { createControlledModelCatalogReader, type LocationsSnapshot } from '../../desktop/src/main/maker-ipc/controlledModelCatalog.js';
 import { registerPluginListHandler } from '../../desktop/src/main/maker-ipc/pluginListHandler.js';
 import {
   onPluginEngineAccountsChanged,
@@ -167,10 +168,11 @@ export interface HostSubscriptionAccountsPorts {
 }
 
 export interface HostModelCatalogPorts {
-  assertReceivedShareNotRemoved(shareId: string): void;
-  locations?(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
-  retryShareDirectory?(agentDeviceId: string): Promise<{ receivedChangeSequence?: number }>;
-  invoke?(deviceId: string, channel: string, args: unknown[], assertOwner: () => void): Promise<InvokeResultPayload>;
+  sharedLocations(): Promise<LocationsSnapshot>;
+  onSharedLocationsChanged(listener: () => void): () => void;
+  readShared(agentDeviceId: string, channel: string, args: unknown[], assertCurrent: () => void): Promise<InvokeResultPayload>;
+  retryShared(agentDeviceId: string): Promise<void>;
+  assertSharedNotRemoved(shareId: string): void;
 }
 
 export interface HostModelFavoritesPorts {
@@ -307,8 +309,8 @@ export interface HostUsageAndPluginsRegisterArgs {
   isProfileHeld(): boolean;
   isControllerAuthorized(controllerDeviceId: string): boolean;
   emitScoped(channel: string, payload: unknown): void;
-  defaultCatalogLocations(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
-  defaultCatalogInvoke(
+  computerLocations(): Promise<LocationsSnapshot>;
+  readComputer(
     deviceId: string,
     channel: string,
     args: unknown[],
@@ -1177,13 +1179,21 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   });
 
   const catalogOwner = activeOwnerScopeKey();
-  let controlledLocationsRead: {
-    owner: string;
-    promise: Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
-  } | undefined;
+  const { modelCatalog } = args;
+  let computersRead: { owner: string; promise: Promise<LocationsSnapshot> } | undefined;
+
+  function readComputerLocations(): Promise<LocationsSnapshot> {
+    const owner = activeOwnerScopeKey();
+    if (computersRead?.owner === owner) return computersRead.promise;
+    const promise = args.computerLocations().finally(() => {
+      if (computersRead?.promise === promise) computersRead = undefined;
+    });
+    computersRead = { owner, promise };
+    return promise;
+  }
 
   const readControlledCatalog = createControlledModelCatalogReader({
-    assertReceivedShareNotRemoved: args.modelCatalog ? shareId => args.modelCatalog!.assertReceivedShareNotRemoved(shareId) : null,
+    assertReceivedShareNotRemoved: modelCatalog ? shareId => modelCatalog.assertSharedNotRemoved(shareId) : null,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
       if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) {
@@ -1199,26 +1209,21 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       };
     },
     retryShareDirectory: async (deviceId) => {
-      if (args.modelCatalog?.retryShareDirectory) {
-        return args.modelCatalog.retryShareDirectory(deviceId);
-      }
+      await modelCatalog?.retryShared(deviceId);
       return {};
     },
-    locations: () => {
-      const owner = activeOwnerScopeKey();
-      if (controlledLocationsRead?.owner === owner) return controlledLocationsRead.promise;
-      const readLocations = args.modelCatalog?.locations ?? args.defaultCatalogLocations;
-      const promise = readLocations().finally(() => {
-        if (controlledLocationsRead?.promise === promise) controlledLocationsRead = undefined;
-      });
-      controlledLocationsRead = { owner, promise };
-      return promise;
+    locations: async () => {
+      const parts = await Promise.all([readComputerLocations(), ...(modelCatalog ? [modelCatalog.sharedLocations()] : [])]);
+      return {
+        status: parts.every(part => part.status === 'complete') ? 'complete' : 'degraded',
+        locations: parts.flatMap(part => part.locations),
+      };
     },
-    invoke: (deviceId, channel, invokeArgs, assertOwner) => {
-      const invoker = args.modelCatalog?.invoke ?? args.defaultCatalogInvoke;
-      return invoker(deviceId, channel, invokeArgs, assertOwner);
-    },
+    invoke: (deviceId, channel, invokeArgs, assertOwner) => modelCatalog && isProviderShareAgentDeviceId(deviceId)
+      ? modelCatalog.readShared(deviceId, channel, invokeArgs, assertOwner)
+      : args.readComputer(deviceId, channel, invokeArgs, assertOwner),
   });
+  const offSharedLocations = modelCatalog?.onSharedLocationsChanged(() => emitScoped(CONTROLLED_MODEL_CATALOG_CHANGED, {}));
 
   registry.register(CONTROLLED_MODEL_CATALOG_CHANNEL, async ([request]) => {
     assertCurrent();
@@ -1286,6 +1291,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   return {
     dispose() {
       answer?.dispose();
+      offSharedLocations?.();
       offClaudeSessionRoute();
       offPluginEngineAccounts();
       args.setRemoteSubscriptionPoolQuotaReader?.(null);
