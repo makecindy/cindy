@@ -77,6 +77,7 @@ it('applies the default low priority to Host commands only after the Host itself
     rmSync(profile, { recursive: true, force: true });
   });
   await once(command.stdout!, 'data');
+  if (process.platform === 'win32') os.setPriority(command.pid!, os.constants.priority.PRIORITY_NORMAL);
   trackTaskExecutionProcess(command, 'claude', 'task');
   const lowered = () => process.platform === 'darwin'
     ? slowed(command.pid!)
