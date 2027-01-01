@@ -16,6 +16,19 @@ export interface PendingInteractionTimeoutEntry {
   timeoutRemainingMs?: number;
   questionTimerSnoozed?: boolean;
   migrated?: boolean;
+  wakeReportsAfterTimeout?: () => void;
+}
+
+export function wakeReportsAfterPermissionTimeout(
+  session: { getTurnGeneration?(): number; afterPendingInteractionRepliesWritten?(callback: () => void): void },
+  isCurrentAndUnblocked: () => boolean,
+  wake: () => void,
+): void {
+  if (!isCurrentAndUnblocked()) return;
+  const generation = session.getTurnGeneration?.();
+  session.afterPendingInteractionRepliesWritten?.(() => {
+    if (session.getTurnGeneration?.() === generation && isCurrentAndUnblocked()) wake();
+  });
 }
 
 export function schedulePendingInteractionTimeout<Entry extends PendingInteractionTimeoutEntry>(
@@ -58,5 +71,6 @@ export function schedulePendingInteractionTimeout<Entry extends PendingInteracti
       : { kind: 'permission', behavior: 'deny', reason: 'timeout' });
     deps.publishTimeout(pending, requestId);
     deps.onInteractionTimedOut(pending.sessionId);
+    pending.wakeReportsAfterTimeout?.();
   }, remaining);
 }

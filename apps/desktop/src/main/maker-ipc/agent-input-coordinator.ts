@@ -7465,6 +7465,15 @@ export class AgentInputCoordinator {
     return this.getProjection(sessionId);
   }
 
+  onAcpPermissionTimeoutReplyWritten(sessionId: string): void {
+    const state = this.states.get(sessionId);
+    const head = state && this.drainQueueHead(sessionId, state);
+    if (head && head.origin?.kind === 'orca' && !head.origin.autoBridge && !head.origin.followUpEvent
+      && classifyDeliveredTurnInputSource(head) === 'orca-worker-report') {
+      this.onInteractionResolved(sessionId);
+    }
+  }
+
   onInteractionResolved(sessionId: string): void {
     const state = this.getState(sessionId);
     this.scheduleDrain(sessionId, 'interaction-resolved');

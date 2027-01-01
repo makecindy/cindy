@@ -230,7 +230,7 @@ import { finishCompanionEnvironmentRemoval } from '../bot-import/runtime.js';
 import { setImportProbeConfirmation } from '../bot-import/probeAuthorization.js';
 import { requestHostInteraction, allowHostPagePermission } from './interactionRouter.js';
 import { pendingInteractionResolvers, type PendingInteractionEntry } from './pendingInteractionRegistry.js';
-import { schedulePendingInteractionTimeout } from './interactionTimeout.js';
+import { schedulePendingInteractionTimeout, wakeReportsAfterPermissionTimeout } from './interactionTimeout.js';
 import { createTaskActionConfirmation } from './taskActionConfirmation.js';
 import { readTaskActionInput } from './taskActionInput.js';
 import { registerMcpAppsIpc } from '../mcp-apps/ipc.js';
@@ -8204,6 +8204,7 @@ export function installDesktopInteractionListener(session: {
   id: string;
   instanceId?: string;
   getTurnGeneration?(): number;
+  afterPendingInteractionRepliesWritten?(callback: () => void): void;
   setInteractionListener: (
     l: ((req: InteractionRequest) => Promise<InteractionDecision>) | null,
   ) => void;
@@ -8259,6 +8260,13 @@ export function installDesktopInteractionListener(session: {
         resolve,
         request: boundaryRequest,
         persistId: interactionPersistId ?? undefined,
+        ...(req.kind === 'permission' && session.afterPendingInteractionRepliesWritten ? {
+          wakeReportsAfterTimeout: () => wakeReportsAfterPermissionTimeout(
+            session,
+            () => sessionBindings.getSession(session.id) === session && !hasPendingAgentInteractionForSession(session.id),
+            () => agentInputCoordinatorHolder?.onAcpPermissionTimeoutReplyWritten(session.id),
+          ),
+        } : {}),
         ...(req.kind === 'ask_user_question' ? { questionTurn: session.getTurnGeneration?.(), questionInstance: session.instanceId } : {}),
       };
       pendingInteractionResolvers.set(req.requestId, entry);

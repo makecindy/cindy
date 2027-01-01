@@ -657,7 +657,7 @@ class AcpRouter {
       || (this.buffered.length < 2048 && typeof params.sessionId === 'string' && this.announced.has(params.sessionId))) this.buffered.push(params);
   }
 
-  async request(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: () => void) => void): Promise<unknown> {
+  async request(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: (written: boolean) => void) => void): Promise<unknown> {
     if (this.target) return this.target.handleRequest(method, params, signal, afterReply);
     if (method === 'session/request_permission') return { outcome: { outcome: 'cancelled' } };
     if (method === ACP_ELICITATION_CREATE_METHOD) return { action: 'cancel' };
@@ -1266,6 +1266,7 @@ export class AcpSession {
   private stopGeneration = 0;
   private readonly interactionControllers = new Set<AbortController>();
   private waitingForInteractionAnswer = 0;
+  private interactionRepliesWritten: (() => void) | undefined;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
   private readonly runtimeRefreshOffered: boolean;
   private readonly runtimeRefreshListeners = new Set<() => void>();
@@ -1875,6 +1876,7 @@ export class AcpSession {
   }
 
   async abort(): Promise<void> {
+    this.interactionRepliesWritten = undefined;
     this.stopGeneration += 1;
     this.discardPendingPrompts();
     this.invalidateReviewContext();
@@ -2704,7 +2706,7 @@ export class AcpSession {
     return false;
   }
 
-  async handleRequest(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: () => void) => void): Promise<unknown> {
+  async handleRequest(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: (written: boolean) => void) => void): Promise<unknown> {
     if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
         return { outcome: selected(firstOfKind(normalizePermissionOptions(params.options), ['reject_once'])) };
@@ -2720,11 +2722,21 @@ export class AcpSession {
     throw methodNotFound(method);
   }
 
-  private waitForInteractionReply(afterReply: (callback: () => void) => void): void {
+  afterPendingInteractionRepliesWritten(callback: () => void): void {
+    if (this.waitingForInteractionAnswer === 0 || this.connection.closed || this.closing || this.ended) return;
+    this.interactionRepliesWritten = callback;
+  }
+
+  private waitForInteractionReply(afterReply: (callback: (written: boolean) => void) => void): void {
     this.waitingForInteractionAnswer += 1;
-    afterReply(() => {
+    afterReply(written => {
       this.waitingForInteractionAnswer -= 1;
+      if (!written) this.interactionRepliesWritten = undefined;
       if (this.pendingPrompts.length > 0) this.pump();
+      if (this.waitingForInteractionAnswer !== 0) return;
+      const notify = this.interactionRepliesWritten;
+      this.interactionRepliesWritten = undefined;
+      if (!this.connection.closed && !this.closing && !this.ended) notify?.();
     });
   }
 
@@ -4905,6 +4917,7 @@ export class AcpSession {
   }
 
   private handleConnectionClosed(info: AcpTransportClosed): void {
+    this.interactionRepliesWritten = undefined;
     if (info.reason !== 'closed-by-client') {
       this.logger?.warn('acp: agent connection ended', { reason: info.reason, ...(info.detail ? { detail: info.detail } : {}) });
     }

@@ -2619,6 +2619,13 @@ export class Session {
     }
   }
 
+  afterPendingInteractionRepliesWritten(callback: () => void): void {
+    if (this.hasStartedClosing()) return;
+    this.handle.afterPendingInteractionRepliesWritten?.(() => {
+      if (!this.hasStartedClosing()) callback();
+    });
+  }
+
   setInteractionListener(listener: InteractionRequestListener | null): void {
     this.interactionListener = listener;
   }

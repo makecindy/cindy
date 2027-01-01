@@ -1776,6 +1776,8 @@ export interface AgentSessionHandle {
 
   setInteractionResolver(resolver: InteractionResolver): void;
 
+  afterPendingInteractionRepliesWritten?(callback: () => void): void;
+
   reviewAutoPermissionAction?(action: ReviewableAction): Promise<AutoReviewDecision>;
 
   getAutoReviewOwner?(): 'native' | 'cindy';

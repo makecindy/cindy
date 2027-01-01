@@ -58,7 +58,7 @@ export class AcpHandlerError extends Error {
 export interface AcpConnectionOptions {
   logger?: Logger;
   onNotification(method: string, params: AcpRecord): void;
-  onRequest(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: () => void) => void): Promise<unknown>;
+  onRequest(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: (written: boolean) => void) => void): Promise<unknown>;
   requestTimeoutMs?: number;
 }
 
@@ -224,13 +224,17 @@ export class AcpConnection {
 
   private async answer(id: string | number, method: string, params: AcpRecord): Promise<void> {
     const controller = new AbortController();
-    let replySettled: (() => void) | undefined;
+    let replySettled: ((written: boolean) => void) | undefined;
+    let written = false;
     this.incoming.add(controller);
     try {
       const result = await this.options.onRequest(method, params, controller.signal, (callback) => {
         replySettled = callback;
       });
-      if (!this.closedInfo) this.send({ jsonrpc: '2.0', id, result: result ?? null });
+      if (!this.closedInfo) {
+        this.send({ jsonrpc: '2.0', id, result: result ?? null });
+        written = true;
+      }
     } catch (error) {
       if (this.closedInfo) return;
       const code = error instanceof AcpHandlerError ? error.code : JSONRPC_INTERNAL_ERROR;
@@ -243,7 +247,7 @@ export class AcpConnection {
       } catch { }
     } finally {
       this.incoming.delete(controller);
-      replySettled?.();
+      replySettled?.(written);
     }
   }
 

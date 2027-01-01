@@ -33551,3 +33551,160 @@ describe('session-running retry ownership', () => {
     expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('turn');
   });
 });
+
+it.each(['timeout', 'still pending', 'user reply', 'replaced', 'stopped', 'closing', 'closed', 'write fails'] as const)(
+  'checks ordinary Worker reports after a background ACP permission settles (%s)', async scenario => {
+  const { openAcpSession } = await import('../../../../../../packages/maker-core/src/agents/acp/session.js');
+  const { schedulePendingInteractionTimeout, wakeReportsAfterPermissionTimeout } = await import('../interactionTimeout.js');
+  const h = createHarness({ awaitQueuePersistence: async () => {} });
+  const sid = 'background-acp-timeout';
+  const wire: string[] = [];
+  const finished = deferred<void>();
+  const registered = deferred<void>();
+  let turnId = '';
+  let replyDecision = '';
+  let dispatchesDuringReply = -1;
+  let current = true;
+  let peerClosed: (() => void) | undefined;
+  let botWakeups = 0;
+  let receive = (_line: string) => {};
+  const emit = (message: Record<string, unknown>) => receive(JSON.stringify({ jsonrpc: '2.0', ...message }));
+  const transport = {
+    onLine(listener: typeof receive) { receive = listener; return () => {}; },
+    onClose(listener: (info: { reason: 'peer-exited' }) => void) {
+      peerClosed = () => listener({ reason: 'peer-exited' });
+      return () => { peerClosed = undefined; };
+    },
+    async close() {},
+    write(line: string) {
+      const message = JSON.parse(line);
+      if (!message.method) {
+        wire.push('reply');
+        replyDecision = message.result?.outcome?.optionId ?? '';
+        dispatchesDuringReply = h.sendToAgent.mock.calls.length;
+        if (scenario === 'replaced') current = false;
+        if (scenario === 'stopped') {
+          h.coordinator.stop(sid);
+          void handle.abort();
+        }
+        if (scenario === 'closing') void runtime.close();
+        if (scenario === 'closed') peerClosed?.();
+        if (scenario === 'write fails') throw new Error('synthetic write failure');
+        return;
+      }
+      if (message.id === undefined) return;
+      if (message.method === 'session/prompt') {
+        wire.push(turnId ? 'reports' : 'initial');
+        turnId = message.params._meta.permissionGate.turnId;
+      }
+      const result = message.method === 'initialize'
+        ? { protocolVersion: 1, agentCapabilities: {}, _meta: { permissionGate: { supported: true } } }
+        : message.method === 'session/new' ? { sessionId: sid } : { stopReason: 'end_turn' };
+      queueMicrotask(() => emit({ id: message.id, result }));
+    },
+  };
+  const handle = await openAcpSession({ transport, cwd: process.cwd(), clientInfo: { name: 'fixture', version: 'test' } });
+  const runtime = new Session({
+    id: sid, agentKind: 'acp', workDir: process.cwd(), handle, capabilities: handle.capabilities,
+    logger: { ...mocks.logger, child: () => mocks.logger } as never, turnStallMs: 0,
+  });
+  h.setAgentKind('acp');
+  h.setTurnSessionIdentity(runtime);
+  const off = runtime.onEvent(event => {
+    if (event.type === 'done') finished.resolve();
+  });
+  type Entry = Parameters<typeof schedulePendingInteractionTimeout>[1];
+  const pending = new Map<string, Entry>();
+  const clearPending = (id: string) => {
+    const entry = pending.get(id);
+    if (!entry) return null;
+    pending.delete(id);
+    h.setPendingInteraction(pending.size > 0);
+    return entry;
+  };
+  installDesktopInteractionHandler(runtime, request => new Promise(resolve => {
+    const entry: Entry = {
+      sessionId: sid, kind: request.kind, request, resolve,
+      wakeReportsAfterTimeout: () => wakeReportsAfterPermissionTimeout(
+        runtime,
+        () => current && pending.size === 0,
+        () => h.coordinator.onAcpPermissionTimeoutReplyWritten(sid),
+      ),
+    };
+    pending.set(request.requestId, entry);
+    h.setPendingInteraction(true);
+    schedulePendingInteractionTimeout(request.requestId, entry, {
+      getPending: id => pending.get(id),
+      isExecutionPaused: () => false,
+      clearPending,
+      dismiss: () => {},
+      publishTimeout: () => {},
+      onInteractionTimedOut: () => {
+        botWakeups++;
+        h.coordinator.onBotCapabilityRefreshReady(sid);
+      },
+    });
+    registered.resolve();
+  }));
+  h.sendToAgent.mockImplementation(async (sessionId, message, _opts, sendOpts) => {
+    const text = typeof message === 'string' ? message : message.content;
+    if (typeof text !== 'string') throw new Error('Expected a text-only Worker batch');
+    await runtime.send({ type: 'user', content: text });
+    await persistQueuedUserMessage(sessionId, sendOpts);
+    return sendSuccess();
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    await h.coordinator.ensureQueueRestored(sid);
+    await runtime.send({ type: 'user', content: 'initial' });
+    await finished.promise;
+    expect(runtime.isTurnRunning()).toBe(false);
+    emit({ id: 1000, method: 'session/request_permission', params: {
+      sessionId: sid, toolCall: { toolCallId: 'synthetic', title: 'Synthetic request', kind: 'execute' },
+      options: [{ optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+      _meta: { permissionGate: { turnId } },
+    } });
+    await registered.promise;
+    const timeoutEntry = pending.values().next().value!;
+    if (scenario === 'still pending') {
+      emit({ id: 1001, method: 'elicitation/create', params: {
+        sessionId: sid, mode: 'form',
+        requestedSchema: { type: 'object', properties: { confirm: { type: 'boolean', title: 'Proceed?' } } },
+      } });
+      await flush();
+      expect(pending.size).toBe(2);
+    }
+    expect(h.coordinator.shouldQueueNewTurn(sid, true)).toBe(true);
+    await h.coordinator.enqueueDurably(sid, makeWorkerReportBatchItem('a', 'report-a', 'A'));
+    await h.coordinator.enqueueDurably(sid, makeWorkerReportBatchItem('b', 'report-b', 'B'));
+    await flush();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId).join(',')).toBe('a,b');
+    expect(wire.join(',')).toBe('initial');
+    if (scenario === 'user reply') {
+      clearPending(pending.keys().next().value!)!.resolve({ kind: 'permission', behavior: 'deny' });
+    }
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    expect(pending.size).toBe(scenario === 'still pending' ? 1 : 0);
+    expect(botWakeups).toBe(scenario === 'user reply' ? 0 : 1);
+    expect(replyDecision).toBe('deny');
+    expect(dispatchesDuringReply).toBe(0);
+    if (scenario === 'timeout') {
+      expect(wire.join(',')).toBe('initial,reply,reports');
+      expect(h.sendToAgent.mock.calls.length).toBe(1);
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3]).join(',')).toBe('a,b');
+      timeoutEntry.wakeReportsAfterTimeout?.();
+      h.coordinator.onAcpPermissionTimeoutReplyWritten(sid);
+      await flush();
+      expect(wire.join(',')).toBe('initial,reply,reports');
+      expect(h.sendToAgent.mock.calls.length).toBe(1);
+    } else {
+      expect(wire.join(',')).toBe('initial,reply');
+      expect(h.sendToAgent.mock.calls.length).toBe(0);
+    }
+  } finally {
+    vi.useRealTimers();
+    off();
+    h.coordinator.stop(sid);
+    await runtime.close();
+  }
+});
