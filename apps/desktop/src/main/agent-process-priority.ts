@@ -139,6 +139,7 @@ export function buildWindowsScanScript(
   selfPid: number,
   acpHarnessPids: readonly number[] = [],
   localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
+  includeProcessTree = false,
 ): string {
   const filter = WINDOWS_AGENT_PROCESS_NAMES.map((name) => `Name='${name}'`).join(' OR ');
   const lines = [
@@ -187,7 +188,32 @@ export function buildWindowsScanScript(
       '}',
     );
   }
+  if (includeProcessTree) {
+    lines.push(
+      'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate |',
+      'ForEach-Object {',
+      '  $created = if ($null -eq $_.CreationDate) { "" } else { $_.CreationDate.ToUniversalTime().Ticks }',
+      '  Write-Output ("TREE|{0}|{1}|{2}|{3}" -f $_.ProcessId, $_.ParentProcessId, $_.Name, $created)',
+      '}',
+    );
+  }
   return lines.join('\n');
+}
+
+export function parseWindowsProcessTreeNodes(stdout: string): ProcessTreeNode[] {
+  const nodes: ProcessTreeNode[] = [];
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith('TREE|')) continue;
+    const parts = line.split('|');
+    if (parts.length < 5) continue;
+    const pid = Number.parseInt(parts[1]?.trim() ?? '', 10);
+    const ppid = Number.parseInt(parts[2]?.trim() ?? '', 10);
+    const name = (parts[3] ?? '').trim().toLowerCase();
+    if (!Number.isFinite(pid) || !Number.isFinite(ppid) || name === 'conhost.exe') continue;
+    nodes.push({ pid, ppid, startIdentity: parts[4]?.trim() || null });
+  }
+  return nodes;
 }
 
 export function parseWindowsAgentProcesses(
@@ -205,7 +231,7 @@ export function parseWindowsAgentProcesses(
 
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
-    if (!line) continue;
+    if (!line || line.startsWith('TREE|')) continue;
     if (line.startsWith('LOCAL|')) {
       const parts = line.split('|');
       if (parts.length < 5) continue;
@@ -277,17 +303,34 @@ export function parseWindowsAgentProcesses(
   return rows;
 }
 
-async function scanWindows(
+async function runWindowsScan(
   acpHarnessPids: readonly number[] = [],
   localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
-): Promise<AgentProcessRoot[]> {
-  const script = buildWindowsScanScript(process.pid, acpHarnessPids, localAgentProcesses);
+  includeProcessTree = false,
+): Promise<{ engineRoots: AgentProcessRoot[]; treeNodes: ProcessTreeNode[] }> {
+  const script = buildWindowsScanScript(
+    process.pid,
+    acpHarnessPids,
+    localAgentProcesses,
+    includeProcessTree,
+  );
   const { stdout } = await execFileAsync(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', script],
     { encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
   );
-  return parseWindowsAgentProcesses(stdout, process.pid, acpHarnessPids, localAgentProcesses);
+  return {
+    engineRoots: parseWindowsAgentProcesses(stdout, process.pid, acpHarnessPids, localAgentProcesses),
+    treeNodes: includeProcessTree ? parseWindowsProcessTreeNodes(stdout) : [],
+  };
+}
+
+async function scanWindows(
+  acpHarnessPids: readonly number[] = [],
+  localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
+): Promise<AgentProcessRoot[]> {
+  const { engineRoots } = await runWindowsScan(acpHarnessPids, localAgentProcesses);
+  return engineRoots;
 }
 
 function readSafeList<T>(list?: () => readonly T[]): readonly T[] {
@@ -299,13 +342,14 @@ function readSafeList<T>(list?: () => readonly T[]): readonly T[] {
   }
 }
 
-function listWindowsProcessTreeNodes(): ProcessTreeNode[] {
+function listWindowsProcessTreeNodes(): ProcessTreeNode[] | null {
   const processes = listWin32ProcessesNative({
     includeMemory: false,
     includeCommandLine: false,
     includeExecutablePath: false,
   });
-  return (processes ?? [])
+  if (processes === null) return null;
+  return processes
     .filter((entry) => entry.executableName.toLowerCase() !== 'conhost.exe')
     .map((entry) => ({ pid: entry.pid, ppid: entry.ppid, startIdentity: entry.creationTimeTicks }));
 }
@@ -327,8 +371,16 @@ export async function scanAgentProcessTree(
   const harnessPids = readSafeList(sources.listAcpHarnessPids);
   const selfPid = process.pid;
   if (process.platform === 'win32') {
-    const engineRoots = await scanWindows(harnessPids, readSafeList(sources.listLocalAgentProcesses));
-    const nodes = listWindowsProcessTreeNodes();
+    const nativeNodes = listWindowsProcessTreeNodes();
+    const { engineRoots, treeNodes } = await runWindowsScan(
+      harnessPids,
+      readSafeList(sources.listLocalAgentProcesses),
+      nativeNodes === null,
+    );
+    if (nativeNodes === null && treeNodes.length === 0) {
+      throw new Error('Windows process tree snapshot unavailable');
+    }
+    const nodes = nativeNodes ?? treeNodes;
     const commandRoots = selectDirectChildren(
       readSafeList(sources.listTaskExecutorProcesses),
       nodes,
