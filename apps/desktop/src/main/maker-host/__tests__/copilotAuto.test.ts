@@ -167,6 +167,20 @@ describe('Copilot Auto', () => {
     expect(requested).toEqual(['/models', '/auto', ...(path ? [path] : [])]);
   });
 
+  it('uses the account output limit for a selected model in the bundled catalog', async () => {
+    const id = 'claude-fable-5';
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: [{
+        id, auto: true, supported_endpoints: ['/v1/messages'],
+        capabilities: { type: 'chat', limits: { max_output_tokens: 1536 } },
+      }] }))
+      .mockResolvedValueOnce(Response.json({ ...pick(), selected_model: { id } }))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }));
+    await runDecision(fetchImpl);
+    expect(new URL(String(fetchImpl.mock.calls[2]?.[0]))).toMatchObject({ origin, pathname: '/v1/messages' });
+    expect(JSON.parse(String(fetchImpl.mock.calls[2]?.[1]?.body))).toMatchObject({ model: id, max_tokens: 1536 });
+  });
+
   it('fails closed if the account changes while resolving Auto', async () => {
     let active = true;
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(models)).mockImplementationOnce(async () => {

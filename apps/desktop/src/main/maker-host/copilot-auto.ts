@@ -136,9 +136,12 @@ export function copilotAutoDecision(
         const api = autoInferenceApi(candidate.supported_endpoints, selected?.discoveredMetadata?.nativeApi, bundled?.execution.pi.api);
         if (!selected || !api) throw new Error();
         const inferencePath = INFERENCE_PATHS[api];
-        const row = providerModelRecord(id, origin, api) ?? {
-          id, name: selected.name, upstream: origin, ...copilotAutoModelLimits(candidate, selected),
-          execution: { pi: { api } },
+        const template = providerModelRecord(id, origin, api);
+        const limits = copilotAutoModelLimits(candidate, selected);
+        const row = {
+          ...(template ?? { id, name: selected.name, upstream: origin, execution: { pi: { api } } }),
+          contextWindow: limits.contextWindow ?? template?.contextWindow,
+          maxOutput: limits.maxOutput ?? template?.maxOutput,
         };
         stage = 'inference';
         const fetch = createPiProviderFetch({
