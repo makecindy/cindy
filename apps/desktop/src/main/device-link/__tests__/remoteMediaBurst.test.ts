@@ -209,6 +209,8 @@ describe('a burst of remote images', () => {
   it.each([
     'xdt-video://s/v.mp4',
     'xdt-file://local/?path=%2Fw%2Fa.mp4&sessionId=s&remoteHostId=h&workdir=%2Fw',
+    'xdt-file://local/?path=%2Fw%2Fa.mkv',
+    'xdt-file://local/?path=%2Fw%2Fa.ogv',
   ])('starts a video while thumbnails hold their places (%s)', async (video) => {
     const link = connect(5_000);
     const thumbnails = Array.from({ length: 10 }, (_, i) => handleRemoteMedia(thumbnail('player', `${i}`), null));
@@ -316,6 +318,7 @@ describe('a burst of remote images', () => {
     await vi.runAllTimersAsync();
     expect(link.calls).toHaveLength(asked);
     expect((await queued).status).toBe(asked === 5 ? 200 : 502);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('starts an audio file addressed by path while thumbnails hold their places', async () => {

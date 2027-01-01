@@ -65,7 +65,7 @@ const MISSING_MEDIA_CACHE_MAX = 512;
 const MISSING_MEDIA_BYPASS_TOKENS_MAX = 16;
 const MEDIA_SOURCE_MISSING_RE =
   /^(?:media:fetch\s+)?(?:[A-Z0-9_]+:\s*)?(?:\[MEDIA_SOURCE_MISSING\]|MEDIA_SOURCE_MISSING(?::|\s|$))/;
-const AUDIO_VIDEO_RE = /\.(?:mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac|aac)(?:[?#]|$)/i;
+const AUDIO_VIDEO_RE = /\.(?:mp4|webm|mov|m4v|mkv|ogv|mp3|wav|ogg|oga|opus|m4a|flac|aac)(?:[?#]|$)/i;
 const MODEL_RE = /\.(?:glb|gltf)(?:[?#]|$)/i;
 
 interface MissingMediaEntry {
@@ -1231,7 +1231,9 @@ async function handleRemoteMedia(
       } catch {
       }
     }
-    log.warn(`remote-media fetch failed: ${String(err)}`);
+    if (!(err instanceof Error && err.message === 'REMOTE_MEDIA_CACHE_CLEARED')) {
+      log.warn(`remote-media fetch failed: ${String(err)}`);
+    }
     return new Response(null, { status: 502 });
   } finally {
     if (barrierHandle) {

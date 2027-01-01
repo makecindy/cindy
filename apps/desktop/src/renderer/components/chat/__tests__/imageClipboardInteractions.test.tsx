@@ -291,6 +291,26 @@ describe('shared production image interactions', () => {
     expect(toast.success).toHaveBeenCalledWith(label('chat.media.imageCopied'));
   });
 
+  it('reads a remote picture ahead of thumbnails when saving it with annotations', async () => {
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+      drawImage: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(200);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(100);
+    vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementation((callback) => callback(new Blob(['png'], { type: 'image/png' })));
+    const remoteSrc = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, managed);
+    render(
+      <ImageLightbox
+        src={remoteSrc}
+        initialStrokes={[{ points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.5 }] }]}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.saveAs') }));
+    await waitFor(() => expect(readBytes).toHaveBeenCalledWith({ url: toRequestedRemoteMediaUrl(remoteSrc) }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ url: expect.stringMatching(/^data:image\/png/) }));
+  });
+
   it.each(['returned', 'thrown'])(
     'reports local copy %s failures instead of an unhandled rejection',
     async (failure) => {
