@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { PEER_OFFLINE_UNCONFIRMED_MESSAGE, sharedTaskHostPeer } from '@cindy/device-link';
 
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Session } from '@/lib/ccAgent.types';
@@ -112,11 +112,11 @@ async function invoke(target: string, channel: string, args: unknown[]) {
     if (channel === 'maker:input:get-projection') {
       if (++reads === 1) return first.promise;
       if (reads === 2 && second) return second.promise;
-      if (!reachable()) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+      if (!reachable()) throw new Error(offlineError);
       return projection();
     }
     requests.push([target, args[0], channel, (args[1] as AgentInputQueuedMessage)?.text].join('/'));
-    if (!reachable()) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+    if (!reachable()) throw new Error(offlineError);
     if (channel === 'maker:input:stop' && stopReply) return stopReply.promise;
     if (channel === 'maker:input:enqueue') {
       enqueueForeignPathLogCounts.push(foreignPathLogs().length);
@@ -138,8 +138,11 @@ async function invoke(target: string, channel: string, args: unknown[]) {
   return null;
 }
 
+let offlineError = '';
+
 beforeEach(async () => {
   vi.useFakeTimers();
+  offlineError = '[DEVICE_LINK_DEVICE_OFFLINE] offline';
   dataOwnerTesting.reset();
   setDataOwnerGeneration(owner.dataOwnerId, owner.ownerGeneration);
   sessionId = 'late-query-' + ++serial;
@@ -740,5 +743,35 @@ describe('shared-task peer', () => {
     await peer(true);
     first.reject(timeout());
     await expectDelivered();
+  });
+
+  const notReached = '[DEVICE_LINK_NOT_CONNECTED] peer is listed online but could not be reached yet';
+  const throughWindow = (message: string) => `Error invoking remote method 'device-link:invoke': Error: ${message}`;
+
+  it.each([
+    ['sends once after reconnecting when the input never left this computer', `${notReached} (request not sent)`, ['one', 'two']],
+    ['sends once when that error crossed the window boundary', throughWindow(`${notReached} (request not sent)`), ['one', 'two']],
+    ['does not resend on its own when the input may have left this computer', notReached, []],
+    ['does not resend on its own when the host went offline before confirming', `[DEVICE_LINK_NOT_CONNECTED] ${PEER_OFFLINE_UNCONFIRMED_MESSAGE}`, []],
+    ['does not resend when that error crossed the window boundary', throughWindow(`[DEVICE_LINK_NOT_CONNECTED] ${PEER_OFFLINE_UNCONFIRMED_MESSAGE}`), []],
+    ['is not misled by an attachment name', throughWindow('[DEVICE_LINK_MEDIA_TRANSFER_FAILED] upload failed: notes (request not sent).pdf'), []],
+    ['is not misled by an attachment name in a connection error', throughWindow('[DEVICE_LINK_NOT_CONNECTED] upload failed: notes (request not sent)'), []],
+    ['is not misled by text the host returned', throughWindow('Plugin stopped (request not sent)'), []],
+    ['is not misled by the host quoting the sentence', throughWindow(`Plugin stopped: ${notReached} (request not sent)`), []],
+  ] as const)('%s', async (_name, error, delivered) => {
+    offlineError = error;
+    first.resolve(projection());
+    await advance(200);
+    available = false;
+    for (const text of ['one', 'two']) {
+      await act(async () => { await makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/synthetic'); });
+    }
+    await advance(10 * 60_000);
+    expect(host).toEqual([]);
+    expect(requests.length).toBeLessThanOrEqual(delivered.length ? 30 : 4);
+    available = true;
+    await advance(60_000);
+    expect(host.map((row) => row.text)).toEqual(delivered);
+    if (!delivered.length) expect(makerChatStore.getSnapshot(sessionId).pendingQueue.map((row) => row.text)).toEqual(['one', 'two']);
   });
 });

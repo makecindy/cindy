@@ -1,13 +1,13 @@
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { makerChatStore } from '../../../renderer/lib/makerChatStore.js';
 
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AcpAgent,
   AcpAccountError,
@@ -28,7 +28,7 @@ const h = vi.hoisted(() => ({
   lifetime: 0,
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string; name?: string; detail?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
   usage: new Map<string, GhostHarnessUsage | null>(),
   usageFallback: new Map<string, GhostHarnessUsage>(),
   login: vi.fn(),
@@ -120,6 +120,8 @@ const {
   readPluginEngineSessionAccount,
   readSessionBoundPluginEngineAccount,
   readBoundPluginEngineBelowReserve,
+  readBoundPluginEngineReserveHold,
+  readPluginEngineAccountReserveHold,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
@@ -132,7 +134,8 @@ const { decideProviderGroupFailure } = await import('../../provider-group/failur
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
-const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const modelGroupBindings = await import('../../model-groups/sessionBindings.js');
+const { bindModelGroupSession, unbindModelGroupSession } = modelGroupBindings;
 const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
 const { getSubscriptionCapacityStore, pluginCapacityAccountKey, observePluginEngineCapacityQuota } = await import('../../usage/subscriptionCapacityQuota.js');
@@ -172,6 +175,129 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it.each([
+    { device: 'mobile', args: [] },
+    { device: 'computer group', args: [{ includeIcons: false }] },
+    { device: 'desktop', args: [{ includeIcons: false, staleWhileRevalidate: true }] },
+  ])('keeps Antigravity models available without starting an account check on every list read from $device', async ({ args }) => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    const engine = 'antigravity:agy';
+    const providerId = `acp-plugin:${engine}`;
+    h.harnesses = [{ key: engine, ghostId: 'antigravity', harnessId: 'agy', name: 'Antigravity', protocol: 'acp',
+      availability: { state: 'available' }, accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] } }];
+    h.status.set('default', { state: 'signed-in', identity: { email: 'agy@example.test' }, models: ['gemini-test'] });
+    const lease = await acquirePluginEngineAccount(providerId, undefined, []);
+    expect(lease).not.toBeNull();
+    lease!.observeModels([{ id: 'gemini-test', displayName: 'Gemini Test' }]);
+    lease!.release();
+
+    let list!: (...args: unknown[]) => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = (...args) => listener({} as never, ...args);
+      },
+      isDeviceLinkInvoke: () => true,
+      assertTrusted: () => {},
+      broadcast: () => {},
+      remoteUse: {
+        read: () => ({ supported: true, enabled: true }),
+        set: async () => ({ supported: true, enabled: true }),
+        onChange: () => () => {},
+      },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      const offered = expect.objectContaining({ providerId, models: expect.arrayContaining([expect.objectContaining({ id: 'gemini-test' })]) });
+      await expect(Promise.resolve(list(...args))).resolves.toContainEqual(offered);
+      const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      const checksBefore = status.mock.calls.length;
+      const reads = 9;
+      const replies = [];
+      for (let read = 0; read < reads; read++) {
+        await vi.advanceTimersByTimeAsync(61_000);
+        replies.push(await list(...args));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(10 * 60_000 - reads * 61_000);
+      expect(status.mock.calls.length - checksBefore).toBeLessThan(reads);
+      for (const reply of replies) expect(reply).toContainEqual(offered);
+      const checksAfter = status.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(status.mock.calls.length).toBe(checksAfter);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
+  it('does not recheck unrelated signed-in accounts for each mobile BYOK projection', async () => {
+    const { projectMobileBoundByokCatalog } = await import('../../maker-ipc/mobileBoundByok.js');
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    lease!.observeModels([{ id: 'extra' }]);
+    lease!.release();
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {}, assertTrusted: () => {}, broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
+      },
+    });
+    const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    const before = status.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 5; i++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(projectMobileBoundByokCatalog(new Set(['openai'])).routes).toEqual([]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(status.mock.calls.length - before).toBeLessThan(5);
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reuses remote pool status and returns immediately while rechecking an expired login', async () => {
+    const engine = 'antigravity:agy';
+    const providerId = `acp-plugin:${engine}`;
+    h.harnesses = [{ key: engine, ghostId: 'antigravity', harnessId: 'agy', name: 'Antigravity', protocol: 'acp',
+      availability: { state: 'available' }, accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] } }];
+    h.status.set('default', { state: 'signed-in', identity: { email: 'agy@example.test' } });
+    const read = (forceRefresh = false) => runPluginEngineAccountCommand(
+      { action: 'read', providerId, forceRefresh }, { staleWhileRevalidate: true },
+    );
+    const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers<{ state: 'signed-out' }>();
+    try {
+      expect((await read()).accounts[0]?.status).toBe('ready');
+      const before = status.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect((await read()).accounts[0]?.status).toBe('ready');
+      expect(status.mock.calls.length).toBe(before);
+      await vi.advanceTimersByTimeAsync(301_000);
+      status.mockImplementationOnce(() => pending.promise);
+      const displayed = vi.fn();
+      const reply = read().then(view => displayed(view.accounts[0]?.status));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(displayed).toHaveBeenCalledWith('ready');
+      expect(status.mock.calls.length).toBe(before + 1);
+      pending.resolve({ state: 'signed-out' });
+      await reply;
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await read()).accounts[0]?.status).not.toBe('ready');
+      expect((await read(true)).accounts[0]?.status).toBe('ready');
+    } finally {
+      pending.resolve({ state: 'signed-out' });
+      vi.useRealTimers();
+    }
+  });
+
   it('waits for expired remote account models before admission and rejects a model disabled during refresh', async () => {
     const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
     const { admitPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
@@ -1296,6 +1422,113 @@ describe('plugin engine account pool', () => {
     expect(read()).toEqual(['replacement']);
     await runPluginEngineAccountCommand({ action: 'remove', providerId: PROVIDER, accountId: A });
     expect(read()).toEqual([]);
+  });
+
+  describe('Antigravity CLI account changes', () => {
+    const engine = '_root__cindy-antigravity-acp:agy';
+    const providerId = `acp-plugin:${engine}`;
+    const methodId = 'oauth-personal';
+    const previousIdentity = 'old@example.test';
+    const currentIdentity = 'new@example.test';
+    const signInThroughAgy = (email: string) => h.status.set('default', { state: 'signed-in', identity: { email } });
+    const read = () => runPluginEngineAccountCommand({ action: 'read', providerId });
+    const expectReadyDefault = (result: Awaited<ReturnType<typeof read>>, identity: string) => {
+      expect(result.accounts).toEqual([expect.objectContaining({ id: 'default', status: 'ready', identity })]);
+    };
+
+    beforeEach(() => {
+      h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: '_root__cindy-antigravity-acp', harnessId: 'agy',
+        accounts: { methods: [{ id: methodId, label: 'Google', kind: 'browser' }] } }];
+      signInThroughAgy(previousIdentity);
+    });
+
+    it('can pick up the current CLI sign-in when signing in again from the previous default account', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        h.login.mockResolvedValue({ ok: true });
+        await runPluginEngineAccountCommand({ action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId });
+
+        const view = await read();
+        const account = view.accounts.find(row => row.id === 'default');
+        if (account?.authIssue === 'account-mismatch') {
+          expect(account).toMatchObject({ identity: previousIdentity, signedInIdentity: currentIdentity });
+          await runPluginEngineAccountCommand({ action: 'accept-sign-in', providerId, accountId: 'default',
+            previousIdentity, signedInIdentity: currentIdentity });
+        }
+        expectReadyDefault(await read(), currentIdentity);
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ['the current CLI identity has no email', { email: previousIdentity }, { name: 'New Google user' }],
+      ['the previous identity has no email', { name: 'Old Google user' }, { email: currentIdentity }],
+      ['the current CLI identity is not a switchable email', { email: previousIdentity }, { email: 'not-an-email' }],
+    ])('keeps the sign-in error when %s', async (_name, beforeIdentity, afterIdentity) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        h.status.set('default', { state: 'signed-in', identity: beforeIdentity });
+        await read();
+        h.status.set('default', { state: 'signed-in', identity: afterIdentity });
+        h.login.mockResolvedValue({ ok: true });
+        await expect(runPluginEngineAccountCommand({ action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId }))
+          .rejects.toThrow('account_signed_in_elsewhere');
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('hands local settings login commands to the account-switch confirmation', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        h.login.mockResolvedValue({ ok: true });
+        const command = parseSubscriptionAccountCommand(
+          { action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId }, true);
+        const view = await runPluginEngineAccountCommand(command);
+        expect(view.accounts[0]).toMatchObject({
+          identity: previousIdentity, signedInIdentity: currentIdentity, authIssue: 'account-mismatch',
+        });
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the sign-in error for device-link callers that cannot confirm a sign-in', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        h.login.mockResolvedValue({ ok: true });
+        const command = parseSubscriptionAccountCommand(
+          { action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId }, false);
+        await expect(runPluginEngineAccountCommand(command)).rejects.toThrow('account_signed_in_elsewhere');
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reports the new CLI identity on the scheduled account refresh without starting a sign-in', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        vi.setSystemTime(Date.now() + 60_000);
+
+        expectReadyDefault(await read(), currentIdentity);
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('switch to a reviewed Antigravity sign-in', () => {
@@ -2665,6 +2898,71 @@ describe('plugin engine account pool', () => {
     expect(after.accounts).toHaveLength(3);
   });
 
+  it.each(['add', 'create'] as const)('recovers a second browser account after one unavailable status read during %s', async action => {
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== B) }));
+    const first = await readPluginEnginePoolView(PROVIDER);
+    expect(first.accounts.map(account => account.id)).toEqual([A]);
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'second@example.test' } });
+      probe.mockResolvedValueOnce(null);
+      return { ok: true };
+    });
+
+    const view = await runPluginEngineAccountCommand({ action, providerId: PROVIDER, loginKey: 'second', methodId: 'web' });
+    expect(h.login).toHaveBeenCalledTimes(1);
+    const dir = h.login.mock.calls[0]![1];
+    expect(path.basename(dir)).not.toBe(A);
+    expect(probe.mock.calls).toEqual([[ENGINE, dir], [ENGINE, dir]]);
+    expect(existsSync(dir)).toBe(true);
+    const second = { id: path.basename(dir), identity: 'second@example.test', status: 'ready' };
+    expect(view.accounts).toMatchObject(action === 'add' ? [first.accounts[0], second] : [second]);
+    expect((await readPluginEnginePoolView(PROVIDER)).accounts[0]).toEqual(first.accounts[0]);
+  });
+
+  it.each(['unavailable', 'cancelled'] as const)('discards only the new directory if the second status check is %s', async outcome => {
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }];
+    await readPluginEnginePoolView(PROVIDER);
+    const before = readPluginEnginePool(ENGINE);
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+    h.login.mockImplementationOnce(async () => {
+      probe.mockRejectedValueOnce(new Error('temporary failure')).mockImplementationOnce(async () => {
+        if (outcome === 'unavailable') return null;
+        await runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'second' });
+        return { state: 'signed-in' };
+      });
+      return { ok: true };
+    });
+    try {
+      await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'second', methodId: 'web' }))
+        .rejects.toThrow(outcome === 'unavailable' ? 'plugin-unavailable' : 'login_cancelled');
+      expect(h.login).toHaveBeenCalledTimes(1);
+      const dir = h.login.mock.calls[0]![1];
+      expect(probe.mock.calls).toEqual([[ENGINE, dir], [ENGINE, dir]]);
+      expect(existsSync(dir)).toBe(false);
+      expect(readPluginEnginePool(ENGINE)).toEqual(before);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it.each(['secret', 'relogin'] as const)('does not retry unavailable account status for %s', async scenario => {
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+    h.login.mockResolvedValueOnce({ ok: true });
+    probe.mockResolvedValueOnce(null);
+    if (scenario === 'relogin') {
+      h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }];
+    }
+    const command = scenario === 'secret'
+      ? { action: 'add', methodId: 'api-key', secret: 'fixture' } as const
+      : { action: 'login', accountId: A, methodId: 'web' } as const;
+    await expect(runPluginEngineAccountCommand({ ...command, providerId: PROVIDER, loginKey: 'once' }))
+      .rejects.toThrow('plugin-unavailable');
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(h.login).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['login', 'confirmation'] as const)('identifies the failed browser sign-in stage without adding an account: %s', async stage => {
     h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }];
     h.login.mockImplementationOnce(async (_key: string, dir: string) => {
@@ -2673,8 +2971,10 @@ describe('plugin engine account pool', () => {
       return { ok: true };
     });
     const before = readPluginEnginePool(ENGINE)?.accounts;
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
     await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'web', methodId: 'web' }))
       .rejects.toMatchObject({ message: 'login_failed', stage });
+    expect(probe).toHaveBeenCalledTimes(stage === 'login' ? 0 : 1);
     expect(readPluginEnginePool(ENGINE)?.accounts).toEqual(before);
   });
 
@@ -4574,6 +4874,142 @@ describe('plugin engine account model snapshots', () => {
       h.onUsageRead = undefined;
       h.ownerKey = 'owner-a:1';
     }
+  });
+});
+
+describe('plugin model reserve on this computer', () => {
+  const start = 1_800_000_000_000;
+  let failing: Set<string>;
+  const level = (id: string, remainingPercent: number) => h.usage.set(id, { updatedAt: Date.now(),
+    windows: [{ label: '5h', remainingPercent, windowMinutes: 300, resetsAt: start + 86_400_000 }] });
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    failing = new Set();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const read = pluginHarnesses.readPluginHarnessUsage;
+    vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(async (key, dir, options) => {
+      if (!failing.has(dir ? path.basename(dir) : 'default')) return read(key, dir, options);
+      options?.onWorkerFailure?.();
+      return null;
+    });
+    level(A, 60);
+    level(B, 50);
+  });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('separates a readable balance, a reached reserve and an unreadable quota', async () => {
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 10)).resolves.toBeNull();
+    failing.add(A);
+    vi.setSystemTime(start + 5 * 60_000);
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 10)).resolves.toBeNull();
+    vi.setSystemTime(start + 11 * 60_000);
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 10)).resolves.toBe('quotaUnreadable');
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 0)).resolves.toBeNull();
+    level(B, 10);
+    await expect(readPluginEngineAccountReserveHold(ENGINE, B, 'flash', 10)).resolves.toBe('belowReserve');
+    await writePluginEngineBindings(ENGINE, ['task:held'], A, PROVIDER);
+    await expect(readBoundPluginEngineReserveHold(PROVIDER, 'held', 'flash', 10)).resolves.toBe('quotaUnreadable');
+    await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'held', 'flash', 10)).resolves.toBe(true);
+  });
+
+  it('keeps judging by the last quota for ten minutes once a plugin stops returning it', async () => {
+    const hold = (percent: number) => readPluginEngineAccountReserveHold(ENGINE, A, 'flash', percent);
+    await expect(hold(10)).resolves.toBeNull();
+    h.usage.delete(A);
+    vi.setSystemTime(start + 5 * 60_000);
+    await expect(hold(10)).resolves.toBeNull();
+    await expect(hold(60)).resolves.toBe('belowReserve');
+    vi.setSystemTime(start + 11 * 60_000);
+    await expect(hold(10)).resolves.toBe('quotaUnreadable');
+    h.usage.set(A, { updatedAt: Date.now(), balances: [{ currency: 'USD', amount: '3' }] });
+    vi.setSystemTime(start + 13 * 60_000);
+    await expect(hold(10)).resolves.toBeNull();
+  });
+
+  it('starts on an account with a readable balance and explains when none is readable', async () => {
+    for (const id of [A, B]) await readPluginEngineAccountReserveHold(ENGINE, id, 'flash', 10);
+    vi.setSystemTime(start + 11 * 60_000);
+    failing.add(A);
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'flash', [], { reservePercent: 10 });
+    expect(lease?.accountId).toBe(B);
+    lease?.release();
+    failing.add(B);
+    vi.setSystemTime(start + 22 * 60_000);
+    await expect(acquirePluginEngineAccount(PROVIDER, 'flash', [], { reservePercent: 10 }))
+      .rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["quotaUnreadable"]}');
+    const unlimited = await acquirePluginEngineAccount(PROVIDER, 'flash', []);
+    expect(unlimited).not.toBeNull();
+    unlimited?.release();
+  });
+
+  it.each(['does not declare quota', 'never returned any quota', 'only reports a balance'] as const)('keeps a plugin usable when it %s', async mode => {
+    if (mode === 'does not declare quota') h.harnesses = [{ ...h.harnesses[0], reportsUsage: undefined }];
+    else if (mode === 'never returned any quota') { h.usage.clear(); failing = new Set([A, B]); }
+    else for (const id of [A, B]) h.usage.set(id, { updatedAt: start, balances: [{ currency: 'USD', amount: '3' }] });
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 10)).resolves.toBeNull();
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'flash', [], { reservePercent: 10 });
+    expect(lease?.accountId).toBe(A);
+    lease?.release();
+  });
+
+  it.each(['pooled', 'single login'] as const)('checks a directly selected plugin task before every message (%s)', async mode => {
+    const id = mode === 'pooled' ? A : 'default';
+    if (mode === 'pooled') {
+      await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === A) }));
+    } else {
+      h.harnesses = [{ ...h.harnesses[0], accounts: undefined }];
+      h.files.clear();
+      resetPluginEngineAccountsRuntimeForTests();
+    }
+    level(id, 60);
+    let reserve: number | undefined = 10;
+    vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch').mockImplementation(async () => reserve);
+    const send = vi.fn(async () => {});
+    const compactSession = vi.fn(async () => {});
+    const startSession = vi.fn(async () => ({ id: 'direct', send, compactSession, close: async () => {} }));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession } as unknown as BaseAgent);
+    const options = { sessionId: 'direct-plugin', providerId: PROVIDER, model: 'flash', workingDir: '/w' } as StartSessionOptions;
+    const handle = await agent.startSession(options);
+    await handle.send({ type: 'user', content: 'first' });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(start + 2 * 60_000);
+    level(id, 9);
+    await expect(handle.send({ type: 'user', content: 'blocked' })).rejects.toThrow(/belowReserve/);
+    await expect(handle.compactSession!()).rejects.toThrow(/belowReserve/);
+    await expect(agent.startSession({ ...options, sessionId: 'direct-plugin-2' })).rejects.toThrow(/belowReserve/);
+
+    failing.add(id);
+    vi.setSystemTime(start + 13 * 60_000);
+    await expect(handle.send({ type: 'user', content: 'unreadable' })).rejects.toThrow(/quotaUnreadable/);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(compactSession).not.toHaveBeenCalled();
+    expect(startSession).toHaveBeenCalledTimes(1);
+
+    reserve = undefined;
+    await handle.send({ type: 'user', content: 'no reserve' });
+    expect(send).toHaveBeenCalledTimes(2);
+    await handle.close();
+  });
+
+  it.each([
+    ['moves to an account above the reserve', 10, 50, true],
+    ['stays when every other account is also below it', 10, 8, false],
+    ['stays when no reserve is configured', undefined, 50, false],
+  ] as const)('%s before the next message', async (_name, reserve, other, moved) => {
+    vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch').mockImplementation(async () => reserve);
+    level(A, 9);
+    level(B, other);
+    await writePluginEngineBindings(ENGINE, ['task:reserve-move'], A, PROVIDER);
+    const rebuild = vi.fn(async () => {});
+    await expect(preparePluginEngineAccountForSend('reserve-move', {
+      readSession: async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'flash', sdkSessionId: 'native-reserve' }),
+      isRunning: () => false, rebuild,
+    })).resolves.toBe(moved);
+    expect(readPluginEngineBinding(ENGINE, 'task:reserve-move')?.accountId).toBe(moved ? B : A);
+    expect(rebuild).toHaveBeenCalledTimes(moved ? 1 : 0);
   });
 });
 

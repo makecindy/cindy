@@ -88,13 +88,38 @@ export function supportsRemoteExitPrivacy(): boolean {
 
 let linuxPrivacyReady = false;
 let linuxPrivacyLock: (() => Promise<void>) | null = null;
+let linuxPrivacyCheck: (() => Promise<void>) | null = null;
+let linuxBackgroundFailure: AwayGuardFailure | undefined;
+let linuxFailureNotifier: ((reason: AwayGuardFailure) => void) | null = null;
+
+function syncKeepAwakePrivacyScreen(): void {
+  keepAwakeController.setPrivacyScreen(
+    privacyScreenEnabled() &&
+      !(process.platform === 'linux' && linuxBackgroundFailure !== undefined),
+  );
+}
+
+export function setLinuxAwayBackgroundFailure(reason: AwayGuardFailure | undefined): void {
+  linuxBackgroundFailure = reason;
+  syncKeepAwakePrivacyScreen();
+}
+
+export function notifyLinuxAwayFailure(reason: AwayGuardFailure): void {
+  linuxBackgroundFailure = reason;
+  syncKeepAwakePrivacyScreen();
+  linuxFailureNotifier?.(reason);
+}
+
 export function setLinuxPrivacyAvailable(
   available: boolean,
   lockCover: (() => Promise<void>) | null = null,
+  checkAvailable: (() => Promise<void>) | null = null,
 ): void {
   linuxPrivacyReady = available && process.platform === 'linux';
   linuxPrivacyLock = linuxPrivacyReady ? lockCover : null;
-  keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
+  linuxPrivacyCheck = linuxPrivacyReady ? checkAvailable : null;
+  if (!linuxPrivacyReady) linuxBackgroundFailure = undefined;
+  syncKeepAwakePrivacyScreen();
 }
 
 export function privacyScreenAvailable(): boolean {
@@ -154,12 +179,19 @@ export async function coverDesktopLockFailure(): Promise<void> {
 export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   if (controller || hostPolicy) return;
   if (process.platform === 'linux') {
-    hostPolicy = {
+    const linuxHostPolicy = {
       enabled: deps.enabled,
       awayAfterMs: () => (deps.delaySeconds() ?? DEFAULT_AWAY_MS / 1000) * 1000,
       needsDisplay: deps.needsDisplay,
     };
-    keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
+    hostPolicy = linuxHostPolicy;
+    linuxFailureNotifier = deps.notifyFailure;
+    syncKeepAwakePrivacyScreen();
+    onQuit('away-guard', () => {
+      if (hostPolicy === linuxHostPolicy) hostPolicy = null;
+      if (linuxFailureNotifier === deps.notifyFailure) linuxFailureNotifier = null;
+      syncKeepAwakePrivacyScreen();
+    });
     return;
   }
   if (!supportsRemoteExitPrivacy()) return;
@@ -669,7 +701,9 @@ export async function readAwayGuardState(
     available: true,
     enabled: settings.enabled,
     permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
-    backgroundFailure: settings.enabled ? controller?.backgroundFailure : undefined,
+    backgroundFailure: settings.enabled
+      ? (process.platform === 'linux' ? linuxBackgroundFailure : controller?.backgroundFailure)
+      : undefined,
     delaySeconds: settings.delaySeconds,
     appearance: cover.appearance,
     ...(cover.customImageDataUrl ? { customImageDataUrl: cover.customImageDataUrl } : {}),
@@ -709,18 +743,23 @@ export function registerAwayGuardIpc(settings: {
     if (!privacyScreenAvailable()) return readAwayGuardState(settings.read());
     const permission = next && supportsAwayGuard() ? await prepareAwayGuardPermission() : undefined;
     settings.writeEnabled(next);
-    keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
     if (!next) {
       if (controller?.masked) {
         void controller
           .lockCover('disabled')
           .catch((error) => log.warn('privacy disable lock failed', error));
       } else if (process.platform === 'linux') {
+        linuxBackgroundFailure = undefined;
         void linuxPrivacyLock?.().catch((error) =>
           log.warn('privacy disable lock failed', error),
         );
       }
+    } else if (process.platform === 'linux' && linuxPrivacyCheck) {
+      await linuxPrivacyCheck().catch((error) =>
+        log.warn('linux privacy availability check failed', error),
+      );
     }
+    syncKeepAwakePrivacyScreen();
     void controller?.tick();
     shortcut?.sync();
     lockKeys?.sync();

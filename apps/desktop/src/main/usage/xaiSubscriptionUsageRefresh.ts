@@ -14,7 +14,8 @@ export interface XaiSubscriptionCredentialInfo {
 }
 
 interface XaiSubscriptionUsageRefreshDeps {
-  readCredentials(): Promise<XaiSubscriptionCredentialInfo | null>;
+  readCredentials(options: { trigger: 'user' | 'background' }): Promise<XaiSubscriptionCredentialInfo | null>;
+  hasCredentials?(): boolean;
   fetchSnapshot(
     args: XaiSubscriptionCredentialInfo,
   ): Promise<XaiSubscriptionUsageSnapshot | 'empty' | null>;
@@ -62,7 +63,7 @@ function resolveTiming(options: XaiSubscriptionUsageRefreshOptions): AdaptiveQuo
 }
 
 export interface XaiSubscriptionUsageReader {
-  read(): Promise<XaiSubscriptionUsageSnapshot | null>;
+  read(options?: { cacheOnly?: boolean }): Promise<XaiSubscriptionUsageSnapshot | null>;
   triggerRefresh(options?: { activity?: boolean; manual?: boolean }): void;
   syncForCredentialChange(): Promise<void>;
 }
@@ -89,9 +90,9 @@ export function createXaiSubscriptionUsageReader(
   let noCredentialsUntil = 0;
   let refreshGeneration = 0;
 
-  async function readCredentialsSafe(): Promise<XaiSubscriptionCredentialInfo | null> {
+  async function readCredentialsSafe(userInitiated = false): Promise<XaiSubscriptionCredentialInfo | null> {
     try {
-      return await deps.readCredentials();
+      return await deps.readCredentials({ trigger: userInitiated ? 'user' : 'background' });
     } catch (err) {
       deps.onRefreshError(err);
       return null;
@@ -250,8 +251,28 @@ export function createXaiSubscriptionUsageReader(
     inFlight = pending;
   }
 
+  function hasCredentialsSafe(): boolean {
+    if (!deps.hasCredentials) return true;
+    try {
+      return deps.hasCredentials();
+    } catch (err) {
+      deps.onRefreshError(err);
+      return false;
+    }
+  }
+
   return {
-    async read(): Promise<XaiSubscriptionUsageSnapshot | null> {
+    async read(options): Promise<XaiSubscriptionUsageSnapshot | null> {
+      if (options?.cacheOnly) {
+        if (deps.hasCredentials) {
+          if (!hasCredentialsSafe()) return null;
+          const cached = await deps.readCachedSnapshot();
+          return hasCredentialsSafe() ? cached : null;
+        }
+        const credentials = await readCredentialsSafe();
+        if (!credentials) return null;
+        return deps.readCachedSnapshot();
+      }
       const credentials = await readCredentialsSafe();
       if (!credentials) {
         noCredentialsUntil = deps.now() + timing.activeThrottleMs;
@@ -288,7 +309,7 @@ export function createXaiSubscriptionUsageReader(
           });
       if (!allowed) return;
       void (async () => {
-        const credentials = await readCredentialsSafe();
+        const credentials = await readCredentialsSafe(manual);
         if (!credentials) {
           noCredentialsUntil = deps.now() + timing.activeThrottleMs;
           return;

@@ -141,6 +141,7 @@ export async function attemptHandoffSteer(params: {
   if (outcome === 'rejected') {
     return { kind: 'rejected', message: 'Message was blocked by input screening.' };
   }
+  if (item.expiresAtMs !== undefined && Date.now() >= item.expiresAtMs) return { kind: 'fallback' };
   return params.getLiveSession()?.isTurnRunning?.() === true
     ? { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' }
     : { kind: 'fallback' };
@@ -202,6 +203,7 @@ export interface SessionHandoffControlDeps {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
+    reportUnsupportedPiPermissionMode?: true;
     patch: {
       harness?: EngineKind;
       agentDeviceId?: string | null;
@@ -224,7 +226,7 @@ export interface SessionHandoffControlDeps {
     beforeMutation?: () => Promise<void>;
     remotePluginCaller?: SessionControlRemotePluginCaller;
   }): Promise<{ ok: true; result: unknown } | { ok: false; errorCode: string; message: string; data?: Record<string, unknown> }>;
-  listSessionQueue(sessionId: string): Promise<
+  listSessionQueue(sessionId: string, callerSessionId?: string): Promise<
     | { ok: true; messages: unknown[] }
     | { ok: false; errorCode: string; message: string }
   >;
@@ -787,6 +789,7 @@ async function handleRemoteSessionControlAction(
         targetSessionId,
         ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
         beforeMutation,
+        reportUnsupportedPiPermissionMode: true,
         patch: normalizedPatch,
       });
     } catch (error) {
@@ -985,7 +988,7 @@ export function registerSessionHandoffHandlers(
     const request = requireObject(value, 'request');
     if (request.action === 'task-action-capability') return {
       ...SESSION_HANDOFF_CAPABILITY,
-      ...(deps.create ? { ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1 } : {}),
+      ...(deps.create ? { ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1, ordinaryCreateSparseProfile: 1 } : {}),
       ...(deps.create && deps.supportsPluginEngineCreate ? { ordinaryCreatePluginEngine: 1 } : {}),
       ...(deps.create && deps.supportsModelGroupCreate ? { ordinaryCreateModelGroup: 1 } : {}),
       ...(deps.create && deps.supportsAsyncWorktreeCreate ? { ordinaryCreateAsyncWorktree: 1 } : {}),

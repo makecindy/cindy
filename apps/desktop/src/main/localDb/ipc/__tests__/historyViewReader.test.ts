@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { throwIpcError } from '../../../utils/ipcValidate';
 import { createHistoryViewReader } from '../historyViewReader';
 import { withHistoryArtifacts } from '../historyViewOutline';
-import { HistoryViewController, historyViewLeaves, historyWorkSummaries, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
+import { displayedHistorySnapshot, HistoryViewController, historyViewLeaves, historyWorkSummaries, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
 function row(n: number, role = 'thinking'): HistoryMessageSource {
   return { id: String(n), clientId: `c${n}`, rowid: n, role, content: 'body '.repeat(200), createdAt: new Date(1700000000000 + n).toISOString() };
 }
@@ -640,6 +640,29 @@ describe('history scan budget', () => {
     await expect(api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(list).toHaveBeenCalledTimes(1);
   });
+  it.each(['latest-turn', 'in-flight'])('keeps loaded history readable when the %s outgrows the budget', async (growth) => {
+    const source = [row(0, 'user'), row(1), row(2, 'user')];
+    let live: HistoryMessageSource[] = [];
+    const base = reader(source);
+    const api = createHistoryViewReader({ list: base.list, running: () => true, live: () => live,
+      anchor: async (_sid, id) => source.find((r) => r.id === id)! });
+    const view = new HistoryViewController<HistoryMessageSource>({
+      retainOnFallback: true,
+      page: (before) => api.page('s', before),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    const loaded = view.getSnapshot();
+    expect(loaded.items.length).toBeGreaterThan(0);
+    if (growth === 'in-flight') live = [{ ...row(3), content: 'x'.repeat(8 * 1024 * 1024) }];
+    else source.push(...Array.from({ length: 2500 }, (_, i) => row(i + 3)));
+    await view.refresh();
+    expect(view.getSnapshot().error).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(displayedHistorySnapshot(view.getSnapshot())).toMatchObject({ ready: true, stale: true, error: null });
+    expect(displayedHistorySnapshot(view.getSnapshot()).items).toBe(loaded.items);
+    view.setActive(false);
+  });
   it('applies the same budget to in-flight content', async () => {
     const base = reader([row(0, 'user')]);
     const api = createHistoryViewReader({ list: base.list, running: () => true,
@@ -649,6 +672,148 @@ describe('history scan budget', () => {
   });
 });
 
+
+describe('paging a running turn by the rows it shows', () => {
+  function runningTurn(steps: number, extra: (step: number) => HistoryMessageSource[] = () => []) {
+    let n = 0;
+    const next = (role: string, fields: Partial<HistoryMessageSource> = {}): HistoryMessageSource => ({ ...row(n++, role), ...fields });
+    const call = (toolName: string, id: string, input: object = {}) => [
+      next('tool_use', { content: { toolName, toolUseId: id, input } }),
+      next('tool_result', { toolUseId: id, content: '{"ok":true}' }),
+    ];
+    const earlier = Array.from({ length: 30 }, (_, turn) => [
+      next('user', { content: `Question ${turn}` }),
+      next('assistant', { content: `Answer ${turn}`, agentMeta: { turnCompleted: true } }),
+    ]).flat();
+    const prompt = next('user', { content: 'Long task' });
+    const work = Array.from({ length: steps }, (_, step) => [
+      next('assistant', { content: `Progress ${step}` }), ...call('Bash', `bash-${step}`, { command: `echo ${step}` }), ...extra(step),
+    ]).flat();
+    return { prompt, call, next, source: [...earlier, prompt, ...work] };
+  }
+  function runningReader(source: HistoryMessageSource[], running = true) {
+    const base = reader(source);
+    const hydrate = vi.fn(async (_sid: string, ids: string[]) => source.filter((r) => ids.includes(r.id)));
+    return { list: base.list, hydrate, api: createHistoryViewReader({ list: base.list, outline: base.list, hydrate,
+      anchor: async (_sid, id) => source.find((r) => r.id === id)!, running: () => running }) };
+  }
+  const ids = (items: readonly HistoryViewItem<HistoryMessageSource>[]) => historyViewLeaves(items).flatMap((item) =>
+    item.type === 'work' ? [item.summary.firstMessageId, item.summary.lastMessageId] : item.messages.map((message) => message.id));
+
+  it('reaches the prompt in the first page instead of spending it on folded steps', async () => {
+    const { source, prompt } = runningTurn(160);
+    const page = await runningReader(source).api.page('s', undefined, true);
+    expect(ids(page.items)).toContain(prompt.id);
+    expect(page.items.length).toBeGreaterThan(300);
+    expect(page.items.every((item) => item.type === 'messages' || !item.children)).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(1024 * 1024);
+  });
+
+  it('keeps every item and its order across pages', async () => {
+    const { source } = runningTurn(160);
+    const { api } = runningReader(source);
+    const received: HistoryViewItem<HistoryMessageSource>[] = [];
+    let before: string | undefined;
+    do {
+      const page = await api.page('s', before, true);
+      received.unshift(...page.items);
+      before = page.nextCursor ?? undefined;
+    } while (before);
+    expect(ids(received)).toEqual(ids(projectHistoryView(source, true, true)));
+  });
+
+  it('reads no more of the database than the running turn needs', async () => {
+    const { source } = runningTurn(160);
+    const { api, list } = runningReader(source);
+    await api.page('s', undefined, true);
+    expect(list.mock.calls.map(([, opts]) => opts.limit)).toEqual([200, 800]);
+  });
+
+  it('counts settled subagent and coordination calls as part of the folded run', async () => {
+    const turn = runningTurn(0);
+    const work = Array.from({ length: 40 }, (_, step) => [
+      turn.next('assistant', { content: `Progress ${step}` }),
+      ...turn.call('Bash', `bash-${step}`, { command: 'ls' }),
+      ...turn.call('Agent', `agent-${step}`, { description: 'Check' }),
+      ...turn.call('mcp:cindy_orca:send_to_worker', `worker-${step}`, { message: 'Go' }),
+    ]).flat();
+    const page = await runningReader([...turn.source, ...work]).api.page('s', undefined, true);
+    expect(ids(page.items)).toContain(turn.prompt.id);
+  });
+
+  it('still limits a page to twenty rows when the turn shows its results', async () => {
+    const turn = runningTurn(0);
+    const reports = Array.from({ length: 40 }, (_, step) => [
+      ...turn.call('Bash', `bash-${step}`, { command: 'ls' }), turn.next('assistant', { content: `# Report ${step}\nReady` }),
+    ]).flat();
+    const page = await runningReader([...turn.source, ...reports]).api.page('s', undefined, true);
+    expect(page.items).toHaveLength(20);
+    expect(page.hasMore).toBe(true);
+  });
+
+  it('opens a very long turn with a small page and brings the rest in one older page', async () => {
+    const { source, prompt } = runningTurn(1000);
+    const { api, hydrate } = runningReader(source);
+    const latest = await api.page('s', undefined, true);
+    const delivered = latest.items.flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []);
+    const bodiesRead = hydrate.mock.calls.flatMap(([, requested]) => requested);
+    expect(bodiesRead).toEqual(expect.arrayContaining(delivered));
+    expect(bodiesRead.length).toBeLessThan(delivered.length * 1.2);
+    expect(latest.items.length).toBeGreaterThan(20);
+    expect(Buffer.byteLength(JSON.stringify(latest))).toBeLessThan(140 * 1024);
+    expect(ids(latest.items)).not.toContain(prompt.id);
+    const older = await api.page('s', latest.nextCursor!, true);
+    expect(ids(older.items)).toContain(prompt.id);
+    expect(ids(older.items).at(-1)).toBe(source[source.findIndex((r) => r.id === latest.nextCursor) - 1].id);
+  });
+
+  it('reads folded bodies only up to the page byte budget, on the latest and on older pages', async () => {
+    const { source, prompt, call, next } = runningTurn(0);
+    for (let step = 0; step < 600; step++) {
+      source.push(next('assistant', { content: `Progress ${step}` }), ...call('Bash', `bash-${step}`, { command: 'ls' }),
+        ...call('Agent', `agent-${step}`, { description: 'Check' }));
+    }
+    for (const message of source) if (message.role === 'tool_result') message.content = `{"ok":true}${' '.repeat(40_000)}`;
+    const base = reader(source);
+    const outline = async (sid: string, opts: { limit: number; before?: string }) =>
+      (await base.list(sid, opts)).map((message) => message.role === 'tool_result' ? { ...message, content: '{"ok":true}' } : message);
+    const hydrate = vi.fn(async (_sid: string, requested: string[]) => source.filter((message) => requested.includes(message.id)));
+    const api = createHistoryViewReader({ list: base.list, outline, hydrate,
+      anchor: async (_sid, id) => source.find((message) => message.id === id)!, running: () => true });
+    const bytesRead = () => hydrate.mock.calls.flatMap(([, requested]) => requested)
+      .reduce((total, id) => total + Buffer.byteLength(JSON.stringify(source.find((message) => message.id === id)), 'utf8'), 0);
+    const budget = 1024 * 1024 + 64 * 41_000;
+    const latest = await api.page('s', undefined, true);
+    expect(bytesRead()).toBeLessThan(budget);
+    expect(Buffer.byteLength(JSON.stringify(latest))).toBeLessThan(1024 * 1024);
+    expect(latest.hasMore).toBe(true);
+    hydrate.mockClear();
+    let cursor = latest.nextCursor;
+    const reached: string[] = [];
+    for (let pages = 0; cursor && pages < 40 && !reached.includes(prompt.id); pages++) {
+      const older = await api.page('s', cursor, true);
+      expect(bytesRead()).toBeLessThan(budget);
+      expect(Buffer.byteLength(JSON.stringify(older))).toBeLessThan(1024 * 1024);
+      reached.push(...ids(older.items));
+      cursor = older.nextCursor;
+      hydrate.mockClear();
+    }
+    expect(reached).toContain(prompt.id);
+  });
+
+  it('never exceeds the page byte limit inside an oversized folded run', async () => {
+    const { source, next } = runningTurn(0);
+    for (let step = 0; step < 2500; step++) {
+      source.push(next('assistant', { content: `Progress ${step} ${'x'.repeat(500)}` }),
+        next('thinking', { content: 'Thinking' }));
+    }
+    const { api } = runningReader(source);
+    const older = await api.page('s', source.at(-2)!.id, true);
+    expect(older.hasMore).toBe(true);
+    expect(older.items.length).toBeGreaterThan(20);
+    expect(Buffer.byteLength(JSON.stringify(older))).toBeLessThan(1024 * 1024);
+  });
+});
 
 describe('outline history reads', () => {
   it('allows an ordinary main-task result to paginate separately from its call', async () => {

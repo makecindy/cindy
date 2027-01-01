@@ -60,6 +60,51 @@ it('deduplicates published sharing origins deterministically while preserving fi
   expect(sharingOriginsPolicyValid(posted)).toBe(true);
   expect((posted as { origins: unknown[] }).origins).toEqual([first, second]);
 });
+it.each([
+  { path: '/api/device-link/provider-shares', status: 200 },
+  { path: '/api/device-link/provider-shares', status: 401 },
+  { path: '/api/device-link/provider-shares/received', status: 403 },
+  { path: '/api/device-link/shared-tasks/task', status: 404 },
+])('preserves the authority outcome for unreadable $status responses on $path', async ({ path, status }) => {
+  const { identity, bootstrap } = createPrivateNetwork('Sharing list');
+  const signer = { identity, sign: async (text: string) => signature(identity.signingPrivateKey, text),
+    random: async () => toBase64Url(new Uint8Array(18).fill(9)) };
+  for (const body of ['{', new ReadableStream({ start(controller) { controller.error(new Error('stream closed')); } })]) {
+    const client = new AgentNetSharingClient({ base: 'https://relay.example.test', networkId: bootstrap.networkId,
+      rootPublicKey: bootstrap.rootPublicKey, signer, assertCurrent() {}, hash: bytes => bytes, getIdentityCard: async () => issuedCard(),
+      fetch: async () => new Response(body, { status }) });
+    try {
+      const read = client.request(path, { method: 'GET' });
+      if (status === 401 || status === 403) await expect(read).rejects.toMatchObject({ status, code: 'AGENT_NET_SHARING_FAILED' });
+      else if (status === 404 && typeof body !== 'string') await expect(read).rejects.toThrow('stream closed');
+      else await expect(read).rejects.toThrow('INVALID_SHARING_RESPONSE');
+    } finally { client.close(); }
+  }
+});
+
+it.each([
+  { status: 502, headers: {}, retryAfter: false },
+  { status: 503, headers: { 'retry-after': '30' }, retryAfter: true },
+  { status: 403, headers: { 'retry-after': '30' }, retryAfter: false },
+])('keeps the response status of an unreadable $status answer', async ({ status, headers, retryAfter }) => {
+  const { identity, bootstrap } = createPrivateNetwork('Unreadable answer');
+  const signer = { identity, sign: async (text: string) => signature(identity.signingPrivateKey, text),
+    random: async () => toBase64Url(new Uint8Array(18).fill(9)) };
+  const broken = () => new ReadableStream({ start(controller) { controller.error(new TypeError('terminated')); } });
+  for (const body of ['<html></html>', broken()]) {
+    const client = new AgentNetSharingClient({ base: 'https://relay.example.test', networkId: bootstrap.networkId,
+      rootPublicKey: bootstrap.rootPublicKey, signer, assertCurrent() {}, hash: bytes => bytes, getIdentityCard: async () => issuedCard(),
+      fetch: async () => new Response(body, { status, headers: headers as Record<string, string> }) });
+    try {
+      const error = await client.request('/api/agent-net/sharing/transport', { method: 'POST', body: {} }).catch((reason: unknown) => reason);
+      expect(error).toMatchObject({ message: typeof body === 'string' ? 'INVALID_SHARING_RESPONSE' : 'terminated', responseStatus: status });
+      expect(error).not.toHaveProperty('status');
+      expect(error).not.toHaveProperty('retryAt');
+      expect((error as { responseRetryAt?: number }).responseRetryAt !== undefined).toBe(retryAfter);
+    } finally { client.close(); }
+  }
+});
+
 it('waits for a fresh host signature instead of accepting the expiring lease again', async () => {
   vi.useFakeTimers();
   const { identity: host, bootstrap } = createPrivateNetwork('Lease fixture'), guest = generateIdentity('guest');

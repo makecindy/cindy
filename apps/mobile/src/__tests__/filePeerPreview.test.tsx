@@ -1239,6 +1239,53 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     }
   });
 
+  it('shows a local preview during validation without making stale bytes the selected original', async () => {
+    const peer = installDesktopPeerMock('modern');
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+    const image = { kind: 'image' as const, url: 'xdt-file://open?path=%2Fworkspace%2Finstant.png' };
+    const hold = Promise.withResolvers<void>();
+    const validating = Promise.withResolvers<void>();
+    const openChat = (wait = false) => createCachedRemoteMediaQueue(() => ({
+      deviceId: 'desktop-1',
+      fetchRemoteMedia: async (url, options) => {
+        if (wait && options?.metadataOnly) {
+          validating.resolve();
+          await hold.promise;
+        }
+        return maker.fetchRemoteMedia(url, options);
+      },
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: url => remoteMediaDiskSource(h.userId, 'desktop-1', url),
+    }));
+    const initial = openChat();
+    const reopened = openChat(true);
+    try {
+      const original = await initial.queue.request(image);
+      initial.releaseAll();
+      const next = PNG_BYTES.map((byte, index) => index === 4 ? byte + 1 : byte);
+      peer.replaceImage(next, WEBP_PREVIEW_BYTES);
+      const request = reopened.queue.request(image, { front: true });
+      await validating.promise;
+      const preview = await reopened.queue.request({ ...image, thumbnail: true }, { cachedOnly: true });
+      expect(preview).toMatchObject({ preview: true, url: original.url });
+      expect(reopened.queue.peekFresh(image.url)).toBeNull();
+      expect(peer.opens).toHaveLength(1);
+      hold.resolve();
+      const selected = await request;
+      expect(h.fsFiles.get(selected.url)).toEqual(next);
+      expect(selected.url).not.toEqual(original.url);
+      expect(selected.preview).toBeFalsy();
+      const reads = peer.metadataReads.length;
+      expect((await reopened.queue.request(image)).url).toBe(selected.url);
+      expect(peer.metadataReads).toHaveLength(reads + 1);
+      expect(peer.opens).toHaveLength(2);
+    } finally {
+      hold.resolve();
+      initial.releaseAll();
+      reopened.releaseAll();
+    }
+  });
+
   it('revalidates the selected workspace image when the transfer queue is full', async () => {
     const peer = installDesktopPeerMock('modern');
     const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });

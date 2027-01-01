@@ -208,6 +208,7 @@ export const imBotSettings = defineSettings({
     keywordKeys: [
       'settings.wechatBot.unbind.title', 'settings.wechatBot.unbind.description',
       'settings.wechatBot.syncDesktopReplies.title', 'settings.wechatBot.syncDesktopReplies.hint',
+      'settings.wechatBot.longTaskProcessingNotice.title', 'settings.wechatBot.longTaskProcessingNotice.hint',
     ],
     aliases: ['WeChat', '微信', '个人微信'],
   },
@@ -276,6 +277,8 @@ export const imBotSettings = defineSettings({
       'settings.imBot.chats.fullAccessConfirm.title',
       'settings.imBot.chats.fullAccessConfirm.description',
       'settings.imBot.chats.members.label',
+      'settings.imBot.chats.members.permission.label',
+      'settings.imBot.chats.groupActivation.label',
       'settings.imBot.rows.groupPermissionHint',
     ],
     aliases: ['Feishu group settings', 'Lark group settings', '飞书群聊'],

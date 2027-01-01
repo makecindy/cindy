@@ -2,7 +2,7 @@ import { Button } from '@/components/ui/button';
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Eye, EyeOff } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -12,8 +12,13 @@ import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { Checkbox } from '@/components/ui/checkbox';
+import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmented-control';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { exportSessionMarkdown } from '@/lib/sessionMarkdownExport';
 
 const log = createLogger('SessionShareExportDialog');
+
+type ExportFormat = 'bundle' | 'markdown';
 
 export interface SessionShareExportDialogProps {
   open: boolean;
@@ -27,6 +32,7 @@ export function SessionShareExportDialog({
   onOpenChange,
 }: SessionShareExportDialogProps) {
   const { t } = useTranslation();
+  const [format, setFormat] = useState<ExportFormat>('bundle');
   const [encrypt, setEncrypt] = useState(false);
   const [pass, setPass] = useState('');
   const [passConfirm, setPassConfirm] = useState('');
@@ -34,12 +40,50 @@ export function SessionShareExportDialog({
   const [exporting, setExporting] = useState(false);
   const [excludeMedia, setExcludeMedia] = useState(false);
   const [oversizeMediaMb, setOversizeMediaMb] = useState<number | null>(null);
+  const mountedRef = useRef(true);
+  const activeSessionIdRef = useRef(sessionId);
+  const openRef = useRef(open);
+  const exportSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      exportSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const changedSession = activeSessionIdRef.current !== sessionId;
+    activeSessionIdRef.current = sessionId;
+    openRef.current = open;
+    if (changedSession || !open) {
+      exportSeqRef.current += 1;
+      if (changedSession) {
+        setExporting(false);
+        setExcludeMedia(false);
+        setOversizeMediaMb(null);
+      }
+    }
+  }, [sessionId, open]);
+
+  const isMarkdown = format === 'markdown';
+  const formatOptions = useMemo<readonly SegmentedOption<ExportFormat>[]>(
+    () => [
+      { value: 'bundle', label: t('sessionShare.export.formatBundle') },
+      { value: 'markdown', label: t('sessionShare.export.formatMarkdown') },
+    ],
+    [t],
+  );
 
   const mismatch = encrypt && pass.length > 0 && passConfirm.length > 0 && pass !== passConfirm;
   const tooShort = encrypt && pass.length > 0 && pass.length < 4;
-  const canSubmit = !exporting && (!encrypt || (pass.length >= 4 && pass === passConfirm));
+  const canSubmit =
+    !exporting && (isMarkdown || !encrypt || (pass.length >= 4 && pass === passConfirm));
 
   const resetAndClose = useCallback(() => {
+    exportSeqRef.current += 1;
+    setFormat('bundle');
     setEncrypt(false);
     setPass('');
     setPassConfirm('');
@@ -51,13 +95,66 @@ export function SessionShareExportDialog({
   }, [onOpenChange]);
 
   const handleExport = useCallback(async () => {
+    const runSeq = ++exportSeqRef.current;
+    const targetSessionId = sessionId;
+    const owner = getDataOwnerGeneration();
+    const isSameDialogSession = (): boolean =>
+      mountedRef.current &&
+      openRef.current &&
+      activeSessionIdRef.current === targetSessionId &&
+      exportSeqRef.current === runSeq;
+
     setExporting(true);
+    if (isMarkdown) {
+      try {
+        const status = await exportSessionMarkdown(targetSessionId, t, isSameDialogSession);
+        if (!isSameDialogSession()) return;
+        if (status === 'aborted' || !isDataOwnerGenerationCurrent(owner)) {
+          resetAndClose();
+          return;
+        }
+        if (status === 'canceled') {
+          setExporting(false);
+          return;
+        }
+        if (status === 'empty') {
+          toast.warning(
+            t('settings.shortcuts.workLouderCodex.commands.copyConversationMarkdown.empty'),
+          );
+          setExporting(false);
+          return;
+        }
+        toast.success(t('sessionShare.export.doneMarkdown'));
+        resetAndClose();
+      } catch (err) {
+        if (!isSameDialogSession()) return;
+        if (!isDataOwnerGenerationCurrent(owner)) {
+          resetAndClose();
+          return;
+        }
+        log.warn('session markdown export failed', err);
+        const ipcError = extractIpcError(err);
+        toast.error(
+          ipcError
+            ? t(`sessionShare.error.${ipcError.code}`, t('sessionShare.export.failed'))
+            : t('sessionShare.export.failed'),
+        );
+        setExporting(false);
+      }
+      return;
+    }
+
     try {
       const result = await window.electronAPI.localDb.sessionShare.export({
-        sessionId,
+        sessionId: targetSessionId,
         ...(encrypt && pass ? { password: pass } : {}),
         ...(excludeMedia ? { excludeMedia: true } : {}),
       });
+      if (!isSameDialogSession()) return;
+      if (!isDataOwnerGenerationCurrent(owner)) {
+        resetAndClose();
+        return;
+      }
       if (result.status === 'canceled') {
         setExporting(false);
         return;
@@ -86,6 +183,11 @@ export function SessionShareExportDialog({
       else toast.warning(t(fidelityKey));
       resetAndClose();
     } catch (err) {
+      if (!isSameDialogSession()) return;
+      if (!isDataOwnerGenerationCurrent(owner)) {
+        resetAndClose();
+        return;
+      }
       log.warn('session share export failed', err);
       const ipcError = extractIpcError(err);
       toast.error(
@@ -95,7 +197,7 @@ export function SessionShareExportDialog({
       );
       setExporting(false);
     }
-  }, [sessionId, encrypt, pass, excludeMedia, resetAndClose, t]);
+  }, [isMarkdown, sessionId, encrypt, pass, excludeMedia, resetAndClose, t]);
 
   return (
     <AlertDialog.Root
@@ -117,7 +219,7 @@ export function SessionShareExportDialog({
         <AlertDialog.Content
           className={cn(
             'modal-panel fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2',
-            'w-full max-w-[440px] p-4',
+            'w-[calc(100%-2rem)] max-w-[440px] p-4',
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           onEscapeKeyDown={(e) => {
@@ -135,84 +237,103 @@ export function SessionShareExportDialog({
             {t('sessionShare.export.sensitiveWarning')}
           </AlertDialog.Description>
 
-          {oversizeMediaMb !== null && (
-            <p className="mt-2 text-sm text-[var(--confirm-desc)]">
-              {t('sessionShare.export.oversizeHint', { mediaMb: oversizeMediaMb })}
-            </p>
-          )}
-
-          <label className="mt-4 flex items-start gap-2 cursor-pointer">
-            <Checkbox
-              checked={encrypt}
-              onChange={(e) => setEncrypt(e.target.checked)}
+          <div className="mt-4">
+            <SegmentedControl
+              value={format}
+              options={formatOptions}
+              onValueChange={setFormat}
+              aria-label={t('sessionShare.export.formatLabel')}
               disabled={exporting}
-              className="mt-0.5"
+              fullWidth
             />
-            <span className="text-sm text-[var(--confirm-title)]">
-              {t('sessionShare.export.encryptLabel')}
-            </span>
-          </label>
+          </div>
 
-          {encrypt && (
-            <div className="mt-3 flex flex-col gap-2">
-              <div className="relative">
-                <input
-                  type={showPass ? 'text' : 'password'}
-                  value={pass}
-                  onChange={(e) => setPass(e.target.value)}
-                  placeholder={t('sessionShare.export.passwordPlaceholder')}
-                  disabled={exporting}
-                  autoFocus
-                  className="h-8 w-full rounded-full border bg-transparent px-2 pr-8 text-sm outline-none"
-                  style={{
-                    borderColor: 'var(--border-default)',
-                    color: 'var(--confirm-title)',
-                  }}
-                />
-                <Tip
-                  text={t(
-                    showPass
-                      ? 'sessionShare.export.hidePassword'
-                      : 'sessionShare.export.showPassword',
-                  )}
-                  side="bottom"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setShowPass((v) => !v)}
-                    aria-label={t(
-                      showPass
-                        ? 'sessionShare.export.hidePassword'
-                        : 'sessionShare.export.showPassword',
-                    )}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
-                  >
-                    {showPass ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </Tip>
-              </div>
-              <input
-                type={showPass ? 'text' : 'password'}
-                value={passConfirm}
-                onChange={(e) => setPassConfirm(e.target.value)}
-                placeholder={t('sessionShare.export.passwordConfirmPlaceholder')}
-                disabled={exporting}
-                className="h-8 w-full rounded-full border bg-transparent px-2 text-sm outline-none"
-                style={{
-                  borderColor: mismatch ? 'var(--error-border)' : 'var(--border-default)',
-                  color: 'var(--confirm-title)',
-                }}
-              />
-              {(mismatch || tooShort) && (
-                <p className="text-xs" style={{ color: 'var(--error-fg)' }}>
-                  {t(
-                    mismatch
-                      ? 'sessionShare.export.passwordMismatch'
-                      : 'sessionShare.export.passwordTooShort',
-                  )}
+          {isMarkdown ? (
+            <p className="mt-3 text-sm text-[var(--confirm-desc)]">
+              {t('sessionShare.export.markdownHint')}
+            </p>
+          ) : (
+            <>
+              {oversizeMediaMb !== null && (
+                <p className="mt-2 text-sm text-[var(--confirm-desc)]">
+                  {t('sessionShare.export.oversizeHint', { mediaMb: oversizeMediaMb })}
                 </p>
               )}
-            </div>
+
+              <label className="mt-4 flex items-start gap-2 cursor-pointer">
+                <Checkbox
+                  checked={encrypt}
+                  onChange={(e) => setEncrypt(e.target.checked)}
+                  disabled={exporting}
+                  className="mt-0.5"
+                />
+                <span className="text-sm text-[var(--confirm-title)]">
+                  {t('sessionShare.export.encryptLabel')}
+                </span>
+              </label>
+
+              {encrypt && (
+                <div className="mt-3 flex flex-col gap-2">
+                  <div className="relative">
+                    <input
+                      type={showPass ? 'text' : 'password'}
+                      value={pass}
+                      onChange={(e) => setPass(e.target.value)}
+                      placeholder={t('sessionShare.export.passwordPlaceholder')}
+                      disabled={exporting}
+                      autoFocus
+                      className="h-8 w-full rounded-full border bg-transparent px-2 pr-8 text-sm outline-none"
+                      style={{
+                        borderColor: 'var(--border-default)',
+                        color: 'var(--confirm-title)',
+                      }}
+                    />
+                    <Tip
+                      text={t(
+                        showPass
+                          ? 'sessionShare.export.hidePassword'
+                          : 'sessionShare.export.showPassword',
+                      )}
+                      side="bottom"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setShowPass((v) => !v)}
+                        aria-label={t(
+                          showPass
+                            ? 'sessionShare.export.hidePassword'
+                            : 'sessionShare.export.showPassword',
+                        )}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                      >
+                        {showPass ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </Tip>
+                  </div>
+                  <input
+                    type={showPass ? 'text' : 'password'}
+                    value={passConfirm}
+                    onChange={(e) => setPassConfirm(e.target.value)}
+                    placeholder={t('sessionShare.export.passwordConfirmPlaceholder')}
+                    disabled={exporting}
+                    className="h-8 w-full rounded-full border bg-transparent px-2 text-sm outline-none"
+                    style={{
+                      borderColor: mismatch ? 'var(--error-border)' : 'var(--border-default)',
+                      color: 'var(--confirm-title)',
+                    }}
+                  />
+                  {(mismatch || tooShort) && (
+                    <p className="text-xs" style={{ color: 'var(--error-fg)' }}>
+                      {t(
+                        mismatch
+                          ? 'sessionShare.export.passwordMismatch'
+                          : 'sessionShare.export.passwordTooShort',
+                      )}
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           <div className="mt-5 flex justify-end gap-2">
@@ -240,7 +361,7 @@ export function SessionShareExportDialog({
             >
               {exporting && <Spinner size={14} />}
               {t(
-                oversizeMediaMb !== null
+                !isMarkdown && oversizeMediaMb !== null
                   ? 'sessionShare.export.confirmExcludeMedia'
                   : 'sessionShare.export.confirm',
               )}
