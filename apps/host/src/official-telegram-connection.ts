@@ -33,6 +33,7 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   getDiscordUrl?(): string;
   getWecomUrl?(): string;
   getDingtalkUrl?(): string;
+  getTaptapUrl?(): string;
   accountFingerprint: string;
   previousAccountFingerprint?: string;
   isCurrent(): boolean;
@@ -56,6 +57,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   const xLogger = createLogger('host:official-x');
   const wecomLogger = createLogger('host:official-wecom');
   const dingtalkLogger = createLogger('host:official-dingtalk');
+  const taptapLogger = createLogger('host:official-taptap');
   const log = {
     info() {},
     warn() { logger.warn('Official Telegram operation failed'); },
@@ -160,6 +162,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       explicitWecomBinding: true,
       getDingtalkUrl: ports.getDingtalkUrl ?? unavailable,
       explicitDingtalkBinding: true,
+      getTaptapUrl: ports.getTaptapUrl ?? unavailable,
       accountInitiallyActive: false,
       isAvailable: hasRuntimeAdmission,
       hasRuntimeAdmission,
@@ -189,6 +192,8 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           wecomLogger.warn('Official WeCom device identity rejected', failure);
         } else if (provider === 'dingtalk') {
           dingtalkLogger.warn('Official DingTalk device identity rejected', failure);
+        } else if (provider === 'taptap') {
+          taptapLogger.warn('Official TapTap device identity rejected', failure);
         } else if (provider === 'feishu') {
           feishu?.rejectIdentity(failure);
           feishuLogger.warn('Official Feishu device identity rejected', failure);
