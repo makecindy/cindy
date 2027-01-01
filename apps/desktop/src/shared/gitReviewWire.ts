@@ -381,11 +381,37 @@ export interface ReviewFileOperationOptions {
   ignoreWhitespace?: boolean;
 }
 
+export interface ReviewRepoEntry {
+  relativePath: string;
+  branch: string | null;
+  isDetached: boolean;
+  changedFiles: number | null;
+}
+
+export interface ReviewActiveAutoRepo {
+  name: string;
+  branch: string | null;
+  isDetached: boolean;
+  changedFiles: number | null;
+}
+
+export type ReviewReposTruncatedReason = 'repo-limit' | 'dir-limit' | 'timeout';
+
+export interface ReviewReposResult {
+  eligible: boolean;
+  repos: ReviewRepoEntry[];
+  defaultRepoPath: string | null;
+  activeAutoRepo: ReviewActiveAutoRepo | null;
+  truncated: boolean;
+  truncatedReason: ReviewReposTruncatedReason | null;
+}
+
 export interface ReviewHunkOperationRequest {
   sessionId: string;
   diff: FileDiff;
   hunkIndex: number;
   ignoreWhitespace?: boolean;
+  repoPath?: string | null;
 }
 
 export interface ReviewStageOperationSummary {
@@ -404,6 +430,7 @@ export interface ReviewCommitRequest {
   sessionId: string;
   message: string;
   includeUnstaged?: boolean;
+  repoPath?: string | null;
 }
 
 export interface ReviewCommitResult {
@@ -450,6 +477,7 @@ export type ReviewPushResult = ReviewPushPushedResult | ReviewPushNeedsForceResu
 export interface LocalMergeRequest {
   sessionId: string;
   target: string;
+  repoPath?: string | null;
 }
 
 export type LocalMergeResult =

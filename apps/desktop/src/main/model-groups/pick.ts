@@ -21,6 +21,7 @@ import {
   projectedQuotaWastePercent,
   type AutoUsageProfileSnapshot,
 } from './autoUsageProfile.js';
+import { carryCooldownSource } from './sourceCooldown.js';
 
 export interface ModelGroupInnerQuota {
   providerGroupMemberAvailable?: true;
@@ -621,7 +622,7 @@ export function pickModelGroupCandidate(
         : { ...base, state: 'skipped', why: 'unavailable' };
     }
     if (row.noVision) return { ...base, state: 'skipped', why: 'noVision' };
-    if (row.cooling && !row.limited && !row.belowReserve) return { ...base, state: 'skipped', why: 'cooldown', coolingUntilMs: row.coolingUntilMs!, cooldownRemainingSeconds: Math.ceil((row.coolingUntilMs! - now) / 1000), ...(fact?.cooldownKind ? { cooldownKind: fact.cooldownKind } : {}), ...(fact?.cooldownScope ? { cooldownScope: fact.cooldownScope } : {}) };
+    if (row.cooling && !row.limited && !row.belowReserve) return carryCooldownSource({ ...base, state: 'skipped', why: 'cooldown', coolingUntilMs: row.coolingUntilMs!, cooldownRemainingSeconds: Math.ceil((row.coolingUntilMs! - now) / 1000), ...(fact?.cooldownKind ? { cooldownKind: fact.cooldownKind } : {}), ...(fact?.cooldownScope ? { cooldownScope: fact.cooldownScope } : {}) }, fact);
     if (row.limited) {
       return {
         ...base,

@@ -344,6 +344,7 @@ function launchServe(t, {
     migrationProgress: { finish() {} },
     process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} }, memoryUsage: process.memoryUsage },
     createLogger: () => ({ info() {}, warn }),
+    startHostProcessPriority: () => ({ stop() {} }),
     startMemoryLog(options) {
       const stop = startMemoryLog(options);
       t.after(stop);

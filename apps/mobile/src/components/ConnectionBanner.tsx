@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { LoaderCircle } from 'lucide-react-native';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { Text } from '@/components/AppText';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
 import type { DeviceLinkConnectionIssue, DeviceLinkStatus } from '@cindy/device-link';
 import {
   connectionHealthCopy,
@@ -88,7 +89,8 @@ export function ConnectionBanner({
     deviceUnresponsive: showUnresponsive,
   });
   const friendlyError = healthCopy ? null : describeRemoteError(effectiveError);
-  const autoRecoveringRequest = requestErrorAutoRecovering ?? isAutoRecoveringRemoteError(effectiveError);
+  const appNotRunning = !healthCopy && effectiveError !== null && isPeerAppNotRunningError(effectiveError);
+  const autoRecoveringRequest = requestErrorAutoRecovering ?? (!appNotRunning && isAutoRecoveringRemoteError(effectiveError));
   const showRecoveryProgress = !networkUnavailable && !deviceDisconnected && !activeIssue
     && (status === 'connecting' || recovery === 'syncing'
       || (friendlyError !== null && autoRecoveringRequest));
@@ -123,11 +125,11 @@ export function ConnectionBanner({
       <View style={[styles.textBlock, compact && styles.textBlockCompact]}>
         <Text
           ellipsizeMode="tail"
-          numberOfLines={1}
+          numberOfLines={compact && appNotRunning ? 2 : 1}
           style={styles.title}
           testID="connection.title"
         >
-          {compact ? `${title} · ${copy}` : title}
+          {compact ? appNotRunning ? copy : `${title} · ${copy}` : title}
         </Text>
         {!compact ? (
           <Text
