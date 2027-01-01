@@ -28,6 +28,8 @@ export interface ScheduledBoundModelPorts extends Pick<ScopePorts, 'createId' | 
   hasUserPick(sessionId: string): boolean;
   hasPendingRoute(sessionId: string): boolean;
   bindingMatchesBaseline?: ScopePorts['bindingMatchesBaseline'];
+  reconcileBinding?: ScopePorts['reconcileBinding'];
+  recoverCommittedBinding?: ScopePorts['recoverCommittedBinding'];
   resolveSelection: ReturnType<typeof createScheduledModelSelectionResolver>;
   switchHarness(sessionId: string, route: ScheduledModelSelection, options: ScheduledBoundModelApply): ReturnType<ApplyPorts['switchHarness']>;
   applyModel(sessionId: string, route: ScheduledModelSelection, options: ScheduledBoundModelApply): Promise<void>;
@@ -70,6 +72,18 @@ export function createScheduledBoundModel(ports: ScheduledBoundModelPorts) {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the selected model');
     },
     bindingMatchesBaseline: ports.bindingMatchesBaseline,
+    reconcileBinding: ports.reconcileBinding
+      ? (sessionId, baseline, profile) => {
+          check();
+          return ports.reconcileBinding!(sessionId, baseline, profile);
+        }
+      : undefined,
+    recoverCommittedBinding: ports.recoverCommittedBinding
+      ? (sessionId, baseline, rawBaseline, profile, sdkSessionId) => {
+          check();
+          return ports.recoverCommittedBinding!(sessionId, baseline, rawBaseline, profile, sdkSessionId);
+        }
+      : undefined,
     recoverDisabledBaseline: (sessionId, baseline, options) =>
       ports.recoverDisabledBaseline(sessionId, baseline, options, check),
     removedAccount: ports.accounts.removedAccount,

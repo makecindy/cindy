@@ -1976,6 +1976,7 @@ import {
   desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
   pickModelGroupRoute,
+  readDesktopModelGroupNativeAccount,
   readDesktopModelGroupTaskAccount,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
@@ -15152,6 +15153,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         nativeSessionId: sdkSessionId,
         readTaskAccount: (providerId, nativeSessionId) =>
           readDesktopModelGroupTaskAccount(sessionId, providerId, nativeSessionId),
+        readNativeAccount: (providerId, nativeSessionId) =>
+          readDesktopModelGroupNativeAccount(providerId, nativeSessionId),
         retire: retireScheduledBaseline,
         bind: bindModelGroupSession,
         captureOwner: captureSessionRuntimeControlOwnerEpoch,
@@ -23402,13 +23405,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clearDeferredChoice: modelChoiceStore.clear,
         restoreScheduledBaseline: (sid) => scheduledModelScope.restoreBeforeSend(sid),
         retireScheduledBaseline,
-        retargetScheduledBaseline: async (sid, expectedBaseline, target) => {
+        retargetScheduledBaseline: async (sid, expectedBaseline, target, assertCurrent) => {
           const saved = parseScheduledModelBaseline(expectedBaseline);
           if (!saved) return false;
+          assertCurrent?.();
           const next = retargetScheduledModelBaseline(saved, target, localAccountBindingSlot);
           const updated = await updateScheduledModelBaselineIfUnchanged(
             getDbClient(), sid, next, expectedBaseline,
           );
+          assertCurrent?.();
           if (updated) await broadcastSessionRuntimeProjection(sid, undefined, { publishRowRoute: true }).catch((error) => {
             const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
               && /^[A-Z0-9_]{1,64}$/.test((error as { code: string }).code) ? (error as { code: string }).code : 'UNKNOWN';

@@ -364,7 +364,13 @@ export function bindModelGroupSession(
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
-  options: { taskEffort?: boolean; taskEffortLevel?: string; completeAlignment?: ModelGroupPendingAlignment; manualChoiceRevision?: string } = {},
+  options: {
+    taskEffort?: boolean;
+    taskEffortLevel?: string;
+    completeAlignment?: ModelGroupPendingAlignment;
+    preserveAlignment?: ModelGroupPendingAlignment;
+    manualChoiceRevision?: string;
+  } = {},
 ): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
@@ -375,7 +381,12 @@ export function bindModelGroupSession(
   const completed = options.completeAlignment;
   if (completed && (!sameRoute || previous?.alignment?.id !== completed.id
     || previous.alignment.targetKey !== completed.targetKey)) return false;
-  const alignment = !completed && sameRoute && previous?.pickedKey === pickedKey ? previous.alignment : undefined;
+  const preserve = options.preserveAlignment;
+  if (preserve && (!sameRoute || previous?.alignment?.id !== preserve.id
+    || previous.alignment.targetKey !== preserve.targetKey)) return false;
+  const alignment = completed ? undefined
+    : !sameRoute ? undefined
+      : previous?.pickedKey === pickedKey ? previous.alignment : preserve;
   const alignedAt = completed ? now : previous?.alignedAt;
   const keepTaskEffort = options.taskEffort ?? (sameRoute && !!previous?.taskEffort);
   const nextTaskEffortLevel = keepTaskEffort

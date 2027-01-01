@@ -126,6 +126,7 @@ import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parse
 import { getSessionRowSnapshot, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import {
   captureSessionRuntimeControlOwnerEpoch,
+  sessionRuntimeControlOwnerEpochMatches,
   clearOwnerScopedSessionRuntimeSelection,
   getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot,
@@ -169,7 +170,7 @@ import {
   closeRejectedRuntimeAndRestoreControlStores,
   refreshActiveModelContextSettings,
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
-import { modelGroupCandidateAccountId, modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
+import { expandMergedSources, findModelGroupRoute, modelGroupCandidateAccountId, modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
 import { readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import {
   clearSessionSubscriptionAccount,
@@ -187,10 +188,10 @@ import { createSameEngineModelChoicePreparer, createScheduledModelBaselineStore 
 import { createScheduledTaskAccounts } from '../../../desktop/src/main/maker-ipc/scheduledTaskAccounts.js';
 import { applyScheduledRuntimeModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledRuntimeModelSelection.js';
 import { createScheduledBoundModel } from './scheduledBoundModelCore.js';
-import { readHostModelGroupTaskAccount } from './model-groups.js';
+import { readHostModelGroupNativeAccount, readHostModelGroupTaskAccount } from './model-groups.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { isLocalWorkerAcpExit, workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
-import { bindModelGroupSession, persistAppliedModelGroupBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { persistAppliedModelGroupBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
@@ -211,7 +212,9 @@ import {
   type RunModelGroupBeforeSendPorts,
   type RunModelGroupBeforeSendSessionRow,
 } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
-import { markModelGroupSessionTaskEffort, peekModelGroupSessionBinding, targetMatchesPickedKey } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { bindModelGroupSession, markModelGroupSessionTaskEffort, peekModelGroupSessionBinding, targetMatchesPickedKey } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../../../desktop/src/main/model-groups/scheduledBindingRecovery.js';
+import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
 import { explicitPorts } from './explicit-ports.ts';
 import { assertRequestCurrent } from './profile-hold.ts';
@@ -1521,6 +1524,38 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         ...(baseline.accountId ? { accountId: baseline.accountId } : {}),
       }) && (baseline.accountId !== null || modelGroupCandidateAccountId(binding.pickedKey) === undefined));
     },
+    reconcileBinding: (sessionId, baseline, profile) => {
+      const binding = peekModelGroupSessionBinding(sessionId);
+      const key = reconcileScheduledBindingTarget({
+        binding,
+        baseline,
+        profile,
+        candidates: () => {
+          const config = readModelGroupsConfigForSelected();
+          const route = binding ? findModelGroupRoute(config, binding.selection) : null;
+          return route ? expandMergedSources(route, config).candidates : [];
+        },
+      });
+      if (!key || !binding) return true;
+      return bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
+        ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+      });
+    },
+    recoverCommittedBinding: (sessionId, _baseline, rawBaseline, profile, sdkSessionId) =>
+      recoverScheduledCommittedBinding({
+        sessionId,
+        rawBaseline,
+        profile,
+        binding: peekModelGroupSessionBinding(sessionId),
+        nativeSessionId: sdkSessionId,
+        readTaskAccount: (providerId, nativeSessionId) => readHostModelGroupTaskAccount(sessionId, providerId, nativeSessionId),
+        readNativeAccount: (providerId, nativeSessionId) => readHostModelGroupNativeAccount(providerId, nativeSessionId),
+        retire: retireScheduledBaseline,
+        bind: bindModelGroupSession,
+        captureOwner: captureSessionRuntimeControlOwnerEpoch,
+        ownerMatches: sessionRuntimeControlOwnerEpochMatches,
+        logWarn: (message, detail) => deps.log.warn(message, detail),
+      }),
     resolveSelection: createScheduledModelSelectionResolver({
       readRemoteProviders: readUsableAgentDeviceProviders,
       readSshCodexProviders: async () => throwRemoteTargetUnavailable('ssh', REMOTE_EXECUTION_UNSUPPORTED),

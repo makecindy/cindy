@@ -2000,7 +2000,7 @@ export function readCachedSubscriptionPoolUsage(
   return accountUsage(cached.usage).usage ?? null;
 }
 
-export { bindSessionSubscriptionAccount, clearSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from './taskAccount.js';
+export { bindSessionSubscriptionAccount, clearSessionSubscriptionAccount, readNativeSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from './taskAccount.js';
 
 export function validateRoutedSubscriptionAccount(providerId: string, accountId: string): boolean {
   const ref = resolveSubscriptionPoolProvider(providerId);

@@ -198,6 +198,19 @@ describe('one-run automation model preferences', () => {
     expect(h.state().baseline).not.toBeNull();
   });
 
+  it('keeps committed binding recovery failures send-blocking', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    h.automate();
+    const recoverCommittedBinding = vi.fn(async () => {
+      throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
+    });
+    const onRestoreDeferred = vi.fn();
+    const scope = createScheduledModelScope({ ...h.deps, recoverCommittedBinding, onRestoreDeferred });
+    await expect(scope.restoreBeforeSend('task')).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(onRestoreDeferred).not.toHaveBeenCalled();
+  });
+
   it('keeps the baseline when binding reconciliation cannot be saved', async () => {
     const h = scopeFixture();
     await h.scope.begin('task');

@@ -84,3 +84,32 @@ test('an automation without a model waits for an open reply before the task retu
   await restore();
   assert.equal(reads, 3);
 });
+
+test('scheduled restore runs binding recovery and reconciliation before applying', async () => {
+  const steps: string[] = [];
+  const savedBaseline = JSON.stringify({ scopeId: 'first', agentKind: 'codex', providerId: 'own-provider',
+    model: 'saved-model', agentDeviceId: null, effort: null, fastMode: false, permissionMode: 'ask' });
+  const task = { agentKind: 'codex', model: 'current-model', providerId: 'own-provider', effort: null, fastMode: false,
+    agentDeviceId: null, status: 'active', source: 'bot', scheduledModelBaseline: savedBaseline };
+  const bound = createScheduledBoundModel({
+    createId: () => 'next', ownerEpoch: () => 'owner',
+    readTask: async () => task,
+    store: {
+      read: async () => ({ profile: { ...task, model: 'current-model', effort: '' }, baseline: savedBaseline,
+        profileRevision: null, pendingModelChoice: null }),
+      write: async () => { steps.push('write'); return true; },
+      clearNoop: async () => false,
+    },
+    accounts: { recordBeforeMove: async () => {}, resolveRestoreProfile: (value: unknown) => value, restore: async () => {} },
+    isTurnRunning: () => false, hasOpenTurn: () => false, hasUserPick: () => false, hasPendingRoute: () => false,
+    resolveSelection: async (route: object) => ({ ...task, ...route }),
+    switchHarness: async () => ({ engineReady: true }),
+    applyModel: async () => { steps.push('apply'); },
+    recoverDisabledBaseline: async () => false,
+    recoverCommittedBinding: async () => { steps.push('recover'); return false; },
+    reconcileBinding: async () => { steps.push('reconcile'); return true; },
+    refusal: (reason: string) => reason,
+  } as unknown as ScheduledBoundModelPorts);
+  await bound.restoreBeforeSend('task', { scheduled: true }, () => {});
+  assert.deepEqual(steps.slice(0, 3), ['recover', 'reconcile', 'apply']);
+});

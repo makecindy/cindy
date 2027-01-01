@@ -45,6 +45,7 @@ import {
   listPluginEnginePoolSources,
   onPluginEngineAccountsChanged,
   probeLocalPluginEngineCandidateAvailable,
+  readNativeSessionPluginEngineAccount,
   readSessionBoundPluginEngineAccount,
   warmPluginEnginePoolAccounts,
 } from '../plugin-engine-accounts/runtime.js';
@@ -53,6 +54,7 @@ import {
   listSubscriptionPoolSources,
   readCachedSubscriptionPoolUsage,
   readSubscriptionPoolAccountCoolingScopes,
+  readNativeSessionSubscriptionAccount,
   readSessionBoundSubscriptionAccount,
   readSubscriptionAccountCreditsAvailable,
   onSubscriptionAccountsChanged,
@@ -729,6 +731,17 @@ export function readDesktopModelGroupTaskAccount(
   return nativeSessionId
     ? readSessionBoundSubscriptionAccount(sessionId, effectiveProviderId, nativeSessionId)
     : readSessionBoundSubscriptionAccount(sessionId, effectiveProviderId);
+}
+
+export function readDesktopModelGroupNativeAccount(
+  providerId: string,
+  nativeSessionId: string,
+): string | undefined {
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+  if (!hostProviderId && pluginEngineKeyFromProviderId(providerId)) {
+    return readNativeSessionPluginEngineAccount(providerId, nativeSessionId);
+  }
+  return readNativeSessionSubscriptionAccount(hostProviderId ?? providerId, nativeSessionId);
 }
 
 export const desktopModelGroupRuntime = createModelGroupRuntime({

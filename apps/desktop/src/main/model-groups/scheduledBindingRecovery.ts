@@ -3,6 +3,7 @@ import {
   modelGroupCandidateAccountId, modelGroupCandidateBaseKey, modelGroupCandidateKey,
   type ModelGroupCandidate, type ModelGroupSelection,
 } from '../../shared/modelGroups';
+import { ScheduledModelSelectionBusyError } from '../maker-ipc/modelSelectionBusyError.js';
 import { targetMatchesPickedKey, type ModelGroupPendingAlignment, type ModelGroupSessionBinding } from './sessionBindings';
 
 export interface ScheduledBindingRecoveryPorts {
@@ -17,6 +18,7 @@ export interface ScheduledBindingRecoveryPorts {
   binding: ModelGroupSessionBinding | null;
   nativeSessionId?: string | null;
   readTaskAccount: (providerId: string, nativeSessionId?: string | null) => string | undefined;
+  readNativeAccount?: (providerId: string, nativeSessionId: string) => string | undefined;
   retire: (
     sessionId: string,
     expectedBaseline: string,
@@ -32,7 +34,12 @@ export interface ScheduledBindingRecoveryPorts {
     selection: ModelGroupSelection,
     pickedKey: string,
     now: number,
-    options: { taskEffort?: boolean; taskEffortLevel?: string; completeAlignment?: ModelGroupPendingAlignment },
+    options: {
+      taskEffort?: boolean;
+      taskEffortLevel?: string;
+      completeAlignment?: ModelGroupPendingAlignment;
+      preserveAlignment?: ModelGroupPendingAlignment;
+    },
   ) => boolean;
   captureOwner: () => string;
   ownerMatches: (owner: string) => boolean;
@@ -45,9 +52,12 @@ export async function recoverScheduledCommittedBinding(
   const { sessionId, rawBaseline, profile, binding } = ports;
   const marked = binding?.recoveryTargetKey;
   if (!binding || !marked) return false;
+  const readAccount = (providerId: string) => ports.nativeSessionId && ports.readNativeAccount
+    ? ports.readNativeAccount(providerId, ports.nativeSessionId)
+    : ports.readTaskAccount(providerId, ports.nativeSessionId);
   const markedAccountId = modelGroupCandidateAccountId(marked);
   if (markedAccountId && (profile.agentDeviceId || !profile.providerId
-    || ports.readTaskAccount(profile.providerId, ports.nativeSessionId) !== markedAccountId)) return false;
+    || readAccount(profile.providerId) !== markedAccountId)) return false;
   if (!targetMatchesPickedKey(marked, {
     agentKind: profile.agentKind,
     providerId: profile.providerId,
@@ -58,7 +68,7 @@ export async function recoverScheduledCommittedBinding(
   if (!markedAccountId && profile.providerId) {
     const rawKind = profile.agentKind === 'claude-code' ? 'cc' : profile.agentKind;
     const kind = rawKind === 'cc' || rawKind === 'codex' || rawKind === 'pi' || rawKind === 'acp' ? rawKind : null;
-    const liveAccountId = ports.readTaskAccount(profile.providerId, ports.nativeSessionId);
+    const liveAccountId = readAccount(profile.providerId);
     if (kind && modelGroupCandidateKey({
       agentKind: kind,
       providerId: profile.providerId,
@@ -80,7 +90,7 @@ export async function recoverScheduledCommittedBinding(
     ports.logWarn('model group recovery marker reconcile failed', {
       sessionId, error: error instanceof Error ? error.message : String(error),
     });
-    return true;
+    throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
   }
   if (retired) {
     if (!ports.ownerMatches(owner)) throw new Error('Account changed during scheduled model selection');
@@ -88,10 +98,12 @@ export async function recoverScheduledCommittedBinding(
     const completes = !!alignment && (alignment.targetKey === marked
       || (modelGroupCandidateAccountId(alignment.targetKey) === undefined
         && modelGroupCandidateBaseKey(marked) === alignment.targetKey));
-    ports.bind(sessionId, binding.selection, marked, Date.now(), {
+    const bound = ports.bind(sessionId, binding.selection, marked, Date.now(), {
       ...(completes ? { completeAlignment: alignment } : {}),
+      ...(alignment && !completes ? { preserveAlignment: alignment } : {}),
       ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
     });
+    if (!bound) throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
   }
   return true;
 }

@@ -545,7 +545,7 @@ export async function runModelGroupBeforeSend(
         await ports.clearPreparedTaskAccount?.(sessionId, savedScheduledBaseline?.providerId ?? row.providerId ?? '');
         ports.assertRouteCurrent?.();
         clearModelGroupRecoveryTarget(sessionId);
-        return { switched: false };
+        return execute();
       }
       if (liveKey && baselineRetargeted) {
         const aligned = binding.alignment;
@@ -917,7 +917,7 @@ export async function runModelGroupBeforeSend(
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
         ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
         ...(effectiveCrossAccount || localSourceChanges ? { accountChanges: true } : {}),
-        ...(!modelChoiceCommit && !restoringDisabledBaseline ? { commitLocalRoute: commitRoute } : {}),
+        ...(!modelChoiceCommit && !restoringDisabledBaseline && !recoveringScheduledBaseline ? { commitLocalRoute: commitRoute } : {}),
       };
       const fallbackEffort = recoveringScheduledBaseline
         ? (savedScheduledBaseline.effort ?? row.effort ?? null)
@@ -1078,12 +1078,14 @@ export async function runModelGroupBeforeSend(
             throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been retired; retry the send');
           });
           if (retired === false) {
+            unsavedRetirement = true;
+            bindingBlocked = true;
             const live = await ports.readSession(sessionId);
             if (live?.scheduledModelBaseline) {
-              unsavedRetirement = true;
-              bindingBlocked = true;
               throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been retired; retry the send');
             }
+            unsavedRetirement = false;
+            bindingBlocked = false;
           }
         }
         if (!commitRoute()) {
