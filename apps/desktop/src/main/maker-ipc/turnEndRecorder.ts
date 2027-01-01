@@ -91,6 +91,25 @@ export function classifyTurnEnd(
   return { reason: 'completed', endedAt };
 }
 
+export function createOrderedTurnEndSaver<Owner = void>(
+  captureOwner: () => Owner,
+  write: (owner: Owner, sessionId: string, record: TurnEndRecord) => Promise<unknown>,
+  onFailure: () => void,
+): TurnEndRecorderDeps['save'] {
+  const tails = new Map<string, Promise<void>>();
+  return (sessionId, record, barrier) => {
+    const owner = captureOwner();
+    const run = () => write(owner, sessionId, record);
+    const tail = (tails.get(sessionId) ?? Promise.resolve())
+      .then(() => barrier.then(run, run))
+      .then(() => undefined, onFailure);
+    tails.set(sessionId, tail);
+    void tail.then(() => {
+      if (tails.get(sessionId) === tail) tails.delete(sessionId);
+    });
+  };
+}
+
 export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
   const pendingStops = new Map<string, { turnKey: string; notes: TurnStopNote[] }>();
   const recordedTurns = new Map<string, { turnKey: string; provisional: boolean }>();
@@ -133,8 +152,7 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
       if (recorded?.turnKey === turnKey && !replacesProvisional) return;
       const note = pending?.turnKey === turnKey ? pending.notes[0] : undefined;
       recordedTurns.set(sessionId, { turnKey, provisional });
-      if (provisional) return;
-      pendingStops.delete(sessionId);
+      if (!provisional) pendingStops.delete(sessionId);
       const record = classifyTurnEnd(event, note, event?.endedAt ?? deps.now?.() ?? Date.now());
       deps.log('turn ended ' + JSON.stringify({
         session: createHash('sha256').update(sessionId).digest('hex').slice(0, 12),
