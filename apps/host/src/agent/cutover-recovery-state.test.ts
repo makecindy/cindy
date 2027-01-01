@@ -895,21 +895,24 @@ test('H9: two-process transient reader lock on handover-reboot.sqlite lets openR
   if (process.platform !== 'win32') chmodSync(receiptFile, 0o600);
 
   const witness = openRebootWitness(root);
-  t.after(() => witness.close());
-  const scope = '1'.repeat(64);
-  const machine = '2'.repeat(64);
-  const priorBoot = 'darwin:' + randomUUID();
-  const nextBoot = 'darwin:' + randomUUID();
-  witness.remember({ scope, machine, boot: priorBoot, fingerprint: '3'.repeat(64) });
-
-  const readerHolder = await startSqliteLockHolder(receiptFile, 'shared', 80);
   try {
-    witness.consume({ scope, machine, boot: nextBoot });
+    const scope = '1'.repeat(64);
+    const machine = '2'.repeat(64);
+    const priorBoot = 'darwin:' + randomUUID();
+    const nextBoot = 'darwin:' + randomUUID();
+    witness.remember({ scope, machine, boot: priorBoot, fingerprint: '3'.repeat(64) });
+
+    const readerHolder = await startSqliteLockHolder(receiptFile, 'shared', 80);
+    try {
+      witness.consume({ scope, machine, boot: nextBoot });
+    } finally {
+      await readerHolder.release();
+    }
+    assert.equal(witness.read(), null);
+    assert.deepEqual(witness.opened?.(), { scope, machine, boot: nextBoot });
   } finally {
-    await readerHolder.release();
+    witness.close();
   }
-  assert.equal(witness.read(), null);
-  assert.deepEqual(witness.opened?.(), { scope, machine, boot: nextBoot });
 });
 
 test('H10: persistent exclusive lock on handover-reboot.sqlite maps to BUSY rather than VERIFY', {
