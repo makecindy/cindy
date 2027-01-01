@@ -225,6 +225,7 @@ import {
   readAgentIslandLayoutPreferences,
   writeAgentIslandLayoutPreference,
   writeAgentIslandLayoutPreferences,
+  onAgentIslandLayoutRecovered,
 } from './layoutPreferenceStore.js';
 import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -585,6 +586,7 @@ export class AgentIslandService {
     this.getLocalizedStrings(true);
     this.layoutPreferencesByDisplayId = readAgentIslandLayoutPreferences();
     this.detachedLayoutPreferences = readAgentIslandDetachedLayoutPreferences();
+    onAgentIslandLayoutRecovered(() => this.restoreSavedLayout());
     this.nativeHost = deps.nativeHost ?? new MacAgentIslandNativeHost({
       onPointerZones: (zones) => this.handleNativePointerZones(zones),
       onExpand: (displayId) => this.handleNativeExpand(displayId),
@@ -3499,6 +3501,19 @@ export class AgentIslandService {
       this.scheduleLayoutPreferenceWrite(displayId, next);
     } else {
       this.writeLayoutPreferenceSafely(displayId, next);
+    }
+    this.publish();
+  }
+
+  private restoreSavedLayout(): void {
+    const changedHere = new Map(this.layoutPreferencesByDisplayId);
+    this.clearPendingLayoutPreferenceWrites();
+    for (const [displayId, saved] of readAgentIslandLayoutPreferences()) {
+      this.layoutPreferencesByDisplayId.set(displayId, { ...saved, ...changedHere.get(displayId) });
+    }
+    this.detachedLayoutPreferences.push(...readAgentIslandDetachedLayoutPreferences());
+    for (const displayId of changedHere.keys()) {
+      this.writeLayoutPreferenceSafely(displayId, this.layoutPreferencesByDisplayId.get(displayId)!);
     }
     this.publish();
   }

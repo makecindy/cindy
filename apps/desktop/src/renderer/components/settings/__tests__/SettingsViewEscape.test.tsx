@@ -305,6 +305,22 @@ describe('SettingsView Escape', () => {
     },
   );
 
+  it('opens the same page again with fresh values once a settings file can be read again', async () => {
+    let announce: (event: { section: string; ownerStamp: { dataOwnerId: string; ownerGeneration: number } }) => void = () => {};
+    Object.assign(window.electronAPI, { appPreferenceControl: {
+      onSettingsChanged: (listener: typeof announce) => { announce = listener; return () => {}; },
+    } });
+    setDataOwnerGeneration('owner-a', 3);
+    renderSettings('/settings?tab=providers');
+    await screen.findByTestId('providers-stub');
+    const mounted = providersStub.mounts;
+    act(() => announce({ section: 'recovered-settings', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 2 } }));
+    expect(providersStub.mounts).toBe(mounted);
+    act(() => announce({ section: 'recovered-settings', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } }));
+    await waitFor(() => expect(providersStub.mounts).toBe(mounted + 1));
+    expect(location()).toBe('/settings?tab=providers');
+  });
+
   it.each(['escape', 'back'] as const)('preserves return state through an internal tab change (%s)', async action => {
     const returnState = { restoreOrcaTeam: { kind: 'new-task' }, retained: true };
     renderSettings({ pathname: '/settings', state: { returnTo: '/task/team?kept=1', returnState } });

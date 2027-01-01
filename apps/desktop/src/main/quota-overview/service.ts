@@ -210,6 +210,11 @@ export class QuotaOverviewService {
     return this.currentSettings;
   }
 
+  reloadSettings(): void {
+    this.currentSettings = readMenubarSettings();
+    this.scheduleRebuild(0);
+  }
+
   updateSettings(patch: MenubarSettingsPatch): MenubarSettings {
     try {
       this.currentSettings = writeMenubarSettings(patch);

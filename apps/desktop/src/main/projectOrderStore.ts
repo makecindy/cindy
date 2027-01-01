@@ -137,6 +137,11 @@ function readSnapshot(): SyncedProjectOrderSnapshot {
   }
 }
 
+export function broadcastProjectOrderFromFile(): void {
+  const snapshot = readSnapshot();
+  if (snapshot.available && snapshot.ownerStamp) notifyChanged(snapshot, snapshot.ownerStamp);
+}
+
 function applySnapshot(raw: unknown): SyncedProjectOrderSnapshot {
   const request = parseApplyRequest(raw);
   assertRequestedOwner(request);

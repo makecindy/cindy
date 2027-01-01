@@ -147,6 +147,20 @@ describe('projectOrderStore', () => {
     expect(harness.untrustedSend).not.toHaveBeenCalled();
   });
 
+  it('sends the saved order to open windows once its file can be read again', async () => {
+    const { broadcastProjectOrderFromFile } = await import('../projectOrderStore');
+    const saved = await applyHandler(stamp({ projectOrder: 'custom', manualProjectOrder: ['local:/repo/a'] }));
+    harness.send.mockReset();
+    harness.untrustedSend.mockReset();
+    broadcastProjectOrderFromFile();
+    expect(harness.send).toHaveBeenCalledExactlyOnceWith('sidebar-settings:project-order-changed', saved, stamp());
+    expect(harness.untrustedSend).not.toHaveBeenCalled();
+
+    harness.boundaryPending = true;
+    broadcastProjectOrderFromFile();
+    expect(harness.send).toHaveBeenCalledOnce();
+  });
+
   it('APPLY rejects a missing or mismatched owner stamp', async () => {
     await expect(applyHandler({ projectOrder: 'custom', manualProjectOrder: ['local:/a'] }))
       .rejects.toThrow('[INVALID_PARAMS]');
