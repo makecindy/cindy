@@ -192,4 +192,36 @@ describe('modelPriceFormat', () => {
       current: standard,
     });
   });
+
+  it('marks explicit zero-cost reference quotes without effectiveCost as free while preserving user overrides', () => {
+    const freeReference = quote({
+      providerId: 'iflytek-maas',
+      modelId: 'spark-x2.6-4b',
+      source: 'provider-reference',
+      inputPerMtok: 0,
+      outputPerMtok: 0,
+    });
+    expect(modelPricePresentation(freeReference, undefined)).toEqual({ kind: 'free' });
+    expect(
+      modelPricePresentation({ ...freeReference, cacheReadPerMtok: 0 }, undefined),
+    ).toEqual({ kind: 'free' });
+    expect(
+      modelPricePresentation({ ...freeReference, cacheReadPerMtok: 0.1 }, undefined),
+    ).toEqual({
+      kind: 'priced',
+      current: { ...freeReference, cacheReadPerMtok: 0.1 },
+    });
+
+    const userOverrideZero = quote({
+      providerId: 'iflytek-maas',
+      modelId: 'spark-x2.6-4b',
+      source: 'user-override',
+      inputPerMtok: 0,
+      outputPerMtok: 0,
+    });
+    expect(modelPricePresentation(userOverrideZero, undefined)).toEqual({
+      kind: 'priced',
+      current: userOverrideZero,
+    });
+  });
 });
