@@ -22,7 +22,7 @@ export function createGhostExecutionPipe(ports: GhostExecutionPipePorts) {
       const ack = payload as {callId?:unknown; executionId?:unknown};
       const dispatcher = ports.dispatcher();
       if (typeof ack.callId !== 'string' || !dispatcher.acceptEvidence(id,ack.callId,ack.executionId)) return Promise.resolve({ok:false});
-      return dispatcher.pendingReceipt(ack.callId)?.then(() => ({ ok: true })) ?? Promise.resolve({ ok: true });
+      return dispatcher.pendingReceipt(ack.callId)?.then(ok => ({ ok })) ?? Promise.resolve({ ok: true });
     }
     if (type === 'tool-result' || type === 'tool-progress') {
       const dispatcher = ports.dispatcher();

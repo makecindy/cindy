@@ -155,6 +155,8 @@ interface HostedRegionLedger {
   releaseHeldSend: (() => void) | null;
   slots: Map<string, { latest: string; active: Array<{ generation: string; deviceId: string }> }>;
   locations: Map<string, string>;
+  ownerRuns: boolean;
+  groupAsked: number;
 }
 
 function createHostedRemotePeer(
@@ -223,6 +225,7 @@ function createHostedRemotePeer(
           ...(request.preferredExecutorDeviceId ? { preferredExecutorDeviceId: request.preferredExecutorDeviceId } : {}),
         });
         if (ledger.failAllocate) throw new Error('[REMOTE_AGENT_UNAVAILABLE] owner rejected allocate');
+        if (ledger.ownerRuns) return null;
         const assigned = ledger.locations.get(request.sessionId) ?? executorDeviceId;
         ledger.locations.set(request.sessionId, assigned);
         const generation = randomUUID();
@@ -241,12 +244,16 @@ function createHostedRemotePeer(
         if (slot?.latest === request.generation) ledger.slots.delete(request.sessionId);
       },
       async switch() { return {}; },
-      sessionAllowed: (_controller: string, sessionId: string) =>
-        ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
+      sessionAllowed: (_controller: string, sessionId: string) => (ledger.ownerRuns && deviceId === ownerDeviceId)
+        || ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
       sessionDelegated: () => false,
       usage() {},
       async delegate() { return false; },
       forget: () => false,
+    } as never,
+    groupRelay: {
+      async plan() { ledger.groupAsked++; return null; },
+      trackRun: () => ({ setRunning() {}, release() {} }),
     } as never,
     runsRoot: options.runsRoot,
   });
@@ -424,6 +431,8 @@ function emptyLedger(): HostedRegionLedger {
     releaseHeldSend: null,
     slots: new Map(),
     locations: new Map(),
+    ownerRuns: false,
+    groupAsked: 0,
   };
 }
 
@@ -986,9 +995,9 @@ async function sharedTaskWorld(t: TestContext, withNativeSkillHandoff = async ()
     rgPath: () => path.join(w.workDir, 'rg'), mcpProviders: [], prepareMcpBridge: async () => null, disabledSkillPaths: () => [],
   }, returnLimitMs);
   t.after(() => tasks.dispose());
-  const start = () => tasks.startDeviceAgentSession({
+  const start = (options: { resumeSessionId?: string } = {}) => tasks.startDeviceAgentSession({
     deviceId: `share:${SAME_SHARE}`, agentKind: 'claude-code',
-    options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID },
+    options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID, ...options },
   });
   const begin = () => withPlacesReturned(tasks, 'handoff', async () => {
     const release = beginAppSessionBoundary();
@@ -1012,6 +1021,36 @@ async function sharedTaskWorld(t: TestContext, withNativeSkillHandoff = async ()
   const counts = () => [w.sameLedger.allocations.length, w.sameLedger.releases.length, w.sameLedger.slots.size];
   return { w, tasks, state, start, begin, tearDown, leave, counts };
 }
+
+test('a share whose owner assigns no other computer runs on the owner computer, across turns, a lost connection and a restart', async t => {
+  const h = await sharedTaskWorld(t);
+  const { sameLedger: ledger, sameRelay: relay } = h.w;
+  ledger.ownerRuns = true;
+  const first = await h.start();
+  await collectTurn(first, 'hello');
+  const route = { sessionId: SESSION_ID, agentDeviceId: `share:${SAME_SHARE}`, providerId: PROVIDER_ID, agentKind: 'claude-code', model: MODEL };
+  assert.equal(await h.tasks.renew(route, { check() {} }), false);
+  await collectTurn(first, 'again');
+  assert.deepEqual([h.counts(), ledger.groupAsked], [[1, 0, 0], 1]);
+
+  const nativeId = first.id;
+  getCurrentDbClientSnapshot()!.client.drizzle.update(sessions).set({ agentDeviceId: route.agentDeviceId, sdkSessionId: nativeId })
+    .where(eq(sessions.id, SESSION_ID)).run();
+  const dropped = relay.sockets.get('guest-host-dev');
+  relay.dropGuest();
+  await waitFor(() => ![dropped, undefined].includes(relay.sockets.get('guest-host-dev'))
+    && h.w.deviceLink.state().status === 'online', 'the relay is back');
+  const second = await h.start({ resumeSessionId: nativeId });
+  assert.equal(second.id, nativeId);
+  await collectTurn(second, 'after the connection');
+  await h.tasks.returnPlaces();
+  const third = await h.start({ resumeSessionId: nativeId });
+  await collectTurn(third, 'after the restart');
+
+  assert.deepEqual(ledger.sends, ['hello', 'again', 'after the connection', 'after the restart'].map(text => `${SAME_OWNER_DEV}:${text}`));
+  await h.leave();
+  assert.deepEqual([h.counts(), h.state.deviceLink], [[1, 0, 0], null]);
+});
 
 test('leaving the account gives a shared place back before the account closes and the link stops', async t => {
   const h = await sharedTaskWorld(t);

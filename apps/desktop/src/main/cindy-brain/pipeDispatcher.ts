@@ -113,19 +113,22 @@ export function toolNotFoundMessage(
 }
 
 export class GhostPipeDispatcher {
-  private readonly receipts = new Map<string,Promise<unknown>>();
+  private readonly receipts = new Map<string, Promise<boolean>>();
 
   pendingReceipt(callId: string) {
     return this.receipts.get(callId);
   }
 
-  private recordReceipt(id:string, write:Promise<unknown>) {
-    this.receipts.set(id,write);
-    const clear = () => {
-      if (this.receipts.get(id) === write) this.receipts.delete(id);
-    };
-    void write.then(clear,clear);
-    return this.observeRecord(write);
+  private recordReceipt(id: string, write: Promise<unknown>) {
+    const observed = this.observeRecord(write);
+    this.receipts.set(id, observed);
+    void observed.then(saved => {
+      if (this.receipts.get(id) !== observed) return;
+      this.receipts.delete(id);
+      const entry = this.pending.get(id);
+      if (!saved && entry) entry.hasEvidence = false;
+    });
+    return observed;
   }
 
   private readonly pending = new Map<string, PendingCall>();
@@ -535,7 +538,13 @@ export class GhostPipeDispatcher {
   }
 
   private async observeRecord(write: Promise<unknown>) {
-    try { await write; } catch { this.deps.log?.warn('PLUGIN_RECORD_FAILED'); }
+    try {
+      await write;
+      return true;
+    } catch {
+      this.deps.log?.warn('PLUGIN_RECORD_FAILED');
+      return false;
+    }
   }
 
   acceptEvidence(ghostId: string, callId: string, executionId?: unknown) {

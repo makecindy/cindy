@@ -2867,6 +2867,36 @@ test('host records authenticated plugin ack before result without treating trans
   assert.equal(JSON.stringify(row).includes('PRIVATE_'),false);
 });
 
+test('receipt storage failures preserve legacy replies and allow later evidence', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const sessionId = 'sess-active';
+  const callId = 'receipt-failure';
+  const result = f.runtime.dispatcher.callGhostTool({
+    ghostId: f.id, sessionId, callId, tool: 'echo', args: {}, record: { logicalGhostId: f.id },
+  });
+  await waitFor(() => browser.delivered.some(item => item.callId === callId), 'recorded call delivery');
+  const read = async () => (await currentCallStore().list(sessionId, 0)).records[0];
+  f.db.exec(`CREATE TEMP TRIGGER reject_receipt BEFORE UPDATE ON plugin_call_records
+    WHEN NEW.status IN ('accepted','succeeded') BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END;`);
+  const progress = () => page.send('send', { type: 'tool-progress', callId, progress: 1 });
+  assert.deepEqual(await progress(), { ok: true });
+  assert.equal((await read()).acceptedAt, null);
+  assert.deepEqual(await page.send('send', { type: 'tool-ack', callId }), { ok: false });
+  f.db.exec('DROP TRIGGER reject_receipt');
+  assert.deepEqual(await progress(), { ok: true });
+  assert.equal((await read()).status, 'accepted');
+  f.db.exec(`CREATE TEMP TRIGGER reject_result BEFORE UPDATE ON plugin_call_records
+    WHEN NEW.status='succeeded' BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END;`);
+  assert.deepEqual(await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' }), { ok: true });
+  assert.deepEqual(await result, { ok: true, result: 'done' });
+  assert.equal((await read()).status, 'accepted');
+  assert.equal(browser.delivered.filter(item => item.callId === callId).length, 1);
+});
+
 test('host stop wins before sandbox entry without aborting a sibling call', async t => {
   const browser = installSandboxSubstitute(t);
   const f = await createRuntimeFixture(t);
