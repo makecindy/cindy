@@ -331,6 +331,10 @@ export function useLocalHostProjectOrder(seed?: {
       return { kind: 'ok', snapshot: next };
     } catch {
       toast.error(i18n.t('projectSettings.failed'));
+      const fetchToken = fetchFenceRef.current.begin('local');
+      await api.getProjectOrder().then((saved) => {
+        if (fetchFenceRef.current.shouldApplyFetch('local', fetchToken)) setSnapshot(saved);
+      }, () => {});
       return { kind: 'transient' };
     }
   }, []);

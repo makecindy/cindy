@@ -44,3 +44,17 @@ it('tells the user when a new order could not be saved', async () => {
   expect(errorToast).toHaveBeenCalledExactlyOnceWith('projectSettings.failed');
   expect(result.current.snapshot).toEqual(saved);
 });
+
+it('shows the saved order after a refused change, so trying again does not save the old one over it', async () => {
+  vi.spyOn(toast, 'error').mockImplementation(() => undefined as never);
+  vi.stubGlobal('electronAPI', { sidebarSettings: {
+    getProjectOrder: vi.fn().mockResolvedValueOnce(unread).mockResolvedValue(saved),
+    applyProjectOrder: vi.fn().mockRejectedValue(new Error('project order settings were unreadable')),
+    onProjectOrderChanged: () => () => {},
+  } });
+  const { result } = renderHook(() => useLocalHostProjectOrder());
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(result.current.snapshot).toEqual(unread);
+  await act(async () => { await result.current.apply({ manualProjectOrder: ['local:/a'], projectOrder: 'custom' }); });
+  expect(result.current.snapshot).toEqual(saved);
+});

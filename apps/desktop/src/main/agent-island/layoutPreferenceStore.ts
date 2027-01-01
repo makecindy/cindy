@@ -158,6 +158,7 @@ function fileExists(file: string): boolean {
 }
 
 function assertWritable(replacesWholeFile: boolean): void {
+  readSettings();
   if (cachedFromUnreadableFile) {
     cached = null;
     readSettings();

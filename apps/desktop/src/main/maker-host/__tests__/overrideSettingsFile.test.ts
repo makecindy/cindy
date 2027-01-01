@@ -1021,6 +1021,59 @@ describe('a settings file that cannot be read right now', () => {
     }
   });
 
+  describe.each(['per file', 'per scope'] as const)('after another account signs in (%s)', (kept) => {
+    function accounts() {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-account-settings-'));
+      const file = (name: string) => path.join(dir, kept === 'per file' ? `${name}.json` : 'settings.json');
+      let account = 'first';
+      const store = createOverrideSettingsFile<ListSettings>({
+        filePath: () => file(account),
+        scopeKey: () => account,
+        defaults: { order: [], limit: 5, enabled: true },
+        normalize: raw => raw as ListSettings,
+        log: { info: vi.fn(), warn: vi.fn() },
+        label: 'list',
+      });
+      fs.writeFileSync(file('first'), JSON.stringify({ order: ['a'] }), 'utf-8');
+      const failure = failCallOnFile(file('first'), 'readFileSync', 'EBUSY');
+      store.read();
+      failure.recover();
+      fs.writeFileSync(file('second'), JSON.stringify({ order: ['x'] }), 'utf-8');
+      account = 'second';
+      return { dir, store, saved: () => JSON.parse(fs.readFileSync(file('second'), 'utf-8')) as unknown };
+    }
+
+    it.each([
+      ['writePatchAtomic', (store: OverrideSettingsFile<ListSettings>) => store.writePatchAtomic({ order: ['x', 'y'] })],
+      ['inspect, then writePatch', async (store: OverrideSettingsFile<ListSettings>) => { store.inspect(); store.writePatch({ order: ['x', 'y'] }); }],
+    ] as const)('saves its first change with %s', async (_name, save) => {
+      const { dir, store, saved } = accounts();
+      try {
+        await save(store);
+        expect(saved()).toEqual({ order: ['x', 'y'] });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it('lets an update that just read the real content save more while it runs', async () => {
+    const { dir, file, store } = createListStore();
+    try {
+      fs.writeFileSync(file, JSON.stringify({ order: ['a', 'b'] }), 'utf-8');
+      const failure = failCallOnFile(file, 'readFileSync', 'EBUSY');
+      store.read();
+      failure.recover();
+      await store.updateAtomic((current) => {
+        store.writePatch({ order: current.value.order.filter(item => item !== 'a') });
+        return null;
+      });
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ order: ['b'] });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reads the file again on the next write instead of trusting the earlier failure', async () => {
     const { dir, file, store } = createTempStore();
     try {

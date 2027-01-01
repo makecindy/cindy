@@ -79,6 +79,24 @@ afterEach(() => {
 });
 
 describe('model groups store', () => {
+  it('keeps the saved groups when a save without a revision was prepared while the file could not be read', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    writeModelGroupsConfig({ routes: [ROUTE] });
+    fs.appendFileSync(paths.file, '\n');
+    const original = fs.statSync as (...args: unknown[]) => unknown;
+    const spy = vi.spyOn(fs, 'statSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+      if (target === paths.file) throw Object.assign(new Error('EBUSY: simulated'), { code: 'EBUSY' });
+      return original(target, ...rest);
+    }) as never);
+    expect(readStoredModelGroupsConfig().routes).toEqual([]);
+    spy.mockRestore();
+
+    expect(() => writeModelGroupsConfig({ routes: [{ ...ROUTE, id: 'r2' }] })).toThrow(/refusing to replace/);
+    expect(hasModelGroup('r1')).toBe(true);
+    writeModelGroupsConfig({ routes: [...readStoredModelGroupsConfig().routes, { ...ROUTE, id: 'r2' }] });
+    expect([hasModelGroup('r1'), hasModelGroup('r2')]).toEqual([true, true]);
+  });
+
   it('distinguishes an existing group from a deleted group without resolving its fallback model', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     writeModelGroupsConfig({ routes: [ROUTE] });

@@ -165,6 +165,17 @@ it('refuses a single-display write while the file is still unreadable and leaves
   expect(fs.readFileSync(settingsFilePath(), 'utf-8')).toBe(savedLayout);
 });
 
+it('refuses a write that is the first use of an unreadable file', async () => {
+  fs.writeFileSync(settingsFilePath(), savedLayout);
+  failReadsOfSettingsFile('EBUSY');
+  const store = await import('../layoutPreferenceStore.js');
+
+  expect(() => store.writeAgentIslandLayoutPreference(1, { compactContentWidth: 320 })).toThrow(/unreadable/);
+  expect(() => store.writeAgentIslandLayoutPreferences(new Map(), [])).toThrow(/unreadable/);
+  vi.restoreAllMocks();
+  expect(fs.readFileSync(settingsFilePath(), 'utf-8')).toBe(savedLayout);
+});
+
 it('merges a single-display write into the real file once it can be read again', async () => {
   fs.writeFileSync(settingsFilePath(), savedLayout);
   const failure = failReadsOfSettingsFile('EPERM');

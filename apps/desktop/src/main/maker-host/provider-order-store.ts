@@ -37,6 +37,7 @@ export function readProviderOrder(): string[] {
 }
 
 export function setProviderOrder(visibleProviderIds: readonly string[]): boolean {
+  if (visibleProviderIds.length > 1) store.refuseEditBuiltOnDefaults({ providerOrder: visibleProviderIds });
   store.invalidateIfChanged();
   const current = readProviderOrder();
   const next = mergeObservedProviderOrder(current, normalizeProviderOrder(visibleProviderIds));

@@ -108,6 +108,7 @@ export interface OverrideSettingsFile<T> {
   ): Promise<OverrideSettingsSnapshot<T> & { status: 'ready' }>;
   onChanged(listener: () => void): () => void;
   writePatch(patch: Partial<T>, options?: OverrideSettingsPatchOptions, beforePublish?: () => void): void;
+  refuseEditBuiltOnDefaults(edit: object): void;
   writePatchAtomic(patch: Partial<T>, options?: { preserveDefaults?: boolean; assertWritable?: () => void }): Promise<void>;
   updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
@@ -166,7 +167,8 @@ export function createOverrideSettingsFile<T>(options: {
   let cachedFileIdentity: string | null = null;
   let lastStrictFailureKey: string | null = null;
   let diskReads = 0;
-  let servedDefaultsForUnreadFile = false;
+  let servedDefaultsFor: { file: string; scopeKey: string | undefined } | null = null;
+  let updating = false;
 
   const defaults = (): T =>
     clone(typeof options.defaults === 'function' ? (options.defaults as () => T)() : options.defaults);
@@ -305,7 +307,7 @@ export function createOverrideSettingsFile<T>(options: {
     }
 
     if (readStatus === 'missing') lastStrictFailureKey = null;
-    if (transientFailure) servedDefaultsForUnreadFile = true;
+    if (transientFailure) servedDefaultsFor = { file, scopeKey: cachedScopeKey };
     cachedFileIdentity = readStatus === 'unreadable' ? statFileIdentity() : null;
     cached = {
       value: defaults(),
@@ -323,7 +325,7 @@ export function createOverrideSettingsFile<T>(options: {
 
   function readPublicState(): OverrideSettingsState<T> {
     const state = readState();
-    if (!cached?.transientFailure) servedDefaultsForUnreadFile = false;
+    if (!cached?.transientFailure) servedDefaultsFor = null;
     return state;
   }
 
@@ -597,7 +599,9 @@ export function createOverrideSettingsFile<T>(options: {
           writeOptions?.prepareLockedWrite?.();
           refreshLockedState();
           const current = readWritableState();
-          const patch = updater(current);
+          updating = true;
+          let patch: Partial<T> | null;
+          try { patch = updater(current); } finally { updating = false; }
           if (patch === null) return current.value;
           checkWritable();
           const prepare = writeOptions?.prepareWrite;
@@ -725,7 +729,7 @@ export function createOverrideSettingsFile<T>(options: {
     }
     cachedFileIdentity = null;
     lastStrictFailureKey = null;
-    servedDefaultsForUnreadFile = false;
+    servedDefaultsFor = null;
     cached = {
       value: defaults(),
       isCustomized: false,
@@ -783,6 +787,10 @@ export function createOverrideSettingsFile<T>(options: {
       invalidateIfPathChanged();
       refusePatchBuiltOnDefaults(patch);
       writePatch(patch, writeOptions, beforePublish);
+    },
+    refuseEditBuiltOnDefaults: (edit) => {
+      invalidateIfPathChanged();
+      refusePatchBuiltOnDefaults(edit);
     },
     writePatchAtomic,
     updateAtomic,
@@ -851,16 +859,16 @@ export function createOverrideSettingsFile<T>(options: {
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = null;
     lastStrictFailureKey = null;
-    servedDefaultsForUnreadFile = false;
+    servedDefaultsFor = null;
   }
 
-  function refusePatchBuiltOnDefaults(patch: Partial<T>): void {
-    if (!servedDefaultsForUnreadFile) return;
+  function refusePatchBuiltOnDefaults(patch: object): void {
+    if (updating || servedDefaultsFor?.file !== options.filePath() || servedDefaultsFor.scopeKey !== options.scopeKey?.()) return;
     const values = Object.values(patch);
     if (values.length <= 1 && values.every(value => typeof value !== 'object' || value === null)) return;
     invalidate();
     const current = readWritableState();
-    servedDefaultsForUnreadFile = false;
+    servedDefaultsFor = null;
     if (!current.isCustomized) return;
     notifyChanged();
     throw new Error(`${options.label} settings were unreadable when this change was prepared; refusing to replace them`);

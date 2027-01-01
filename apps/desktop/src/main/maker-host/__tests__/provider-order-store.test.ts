@@ -45,6 +45,25 @@ describe('provider-order-store', () => {
     expect(readProviderOrder()).toEqual(['openai', 'anthropic', 'xd']);
   });
 
+  it.each(['statSync', 'readFileSync'] as const)('keeps the saved order when the page was drawn while the file could not be read (%s)', (method) => {
+    const file = path.join(tmpDir, 'provider-order-prefs.json');
+    const saved = ['xd', 'openai', 'claude', 'gemini'];
+    setProviderOrder(saved);
+    fs.appendFileSync(file, '\n');
+    const original = fs[method] as (...args: unknown[]) => unknown;
+    const spy = vi.spyOn(fs, method as 'readFileSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+      if (target === file) throw Object.assign(new Error('EBUSY: simulated'), { code: 'EBUSY' });
+      return original(target, ...rest);
+    }) as never);
+    expect(readProviderOrder()).toEqual(['xd']);
+    spy.mockRestore();
+
+    expect(() => setProviderOrder(['xd', 'gemini', 'claude', 'openai'])).toThrow(/refusing to replace/);
+    expect(readProviderOrder()).toEqual(saved);
+    expect(setProviderOrder(['xd', 'gemini', 'openai', 'claude'])).toBe(true);
+    expect(readProviderOrder()).toEqual(['xd', 'gemini', 'openai', 'claude']);
+  });
+
   it('does not reorder an already recorded provider when observing it alone', () => {
     setProviderOrder(['xd', 'custom', 'openai']);
     setProviderOrder(['openai', 'custom', 'xd']);

@@ -136,6 +136,21 @@ describe('compaction settings store', () => {
     expect(fs.existsSync(path.join(tempRoot, 'pi-compaction-migrated.json'))).toBe(true);
   });
 
+  it('does not remigrate Pi when only the record of the finished migration cannot be read', () => {
+    writeCompactionPct(72);
+    const marker = path.join(tempRoot, 'pi-compaction-migrated.json');
+    fs.writeFileSync(marker, JSON.stringify({ version: 1 }));
+    __testing.resetStores();
+    const original = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+      if (target === marker) throw Object.assign(new Error('EBUSY: simulated'), { code: 'EBUSY' });
+      return (original as (...args: unknown[]) => unknown)(target, ...rest);
+    }) as never);
+    expect(readPiCompactionPct()).not.toBe(72);
+    spy.mockRestore();
+    expect(fs.existsSync(path.join(tempRoot, 'pi-compaction-settings.json'))).toBe(false);
+  });
+
   it('does not remigrate Pi after the user restores the Pi default', () => {
     writeCompactionPct(80);
     __testing.resetStores();

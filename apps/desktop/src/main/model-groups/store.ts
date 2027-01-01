@@ -254,6 +254,7 @@ export function writeModelGroupsConfig(
 ): ModelGroupsConfig {
   invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
   invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
+  store.refuseEditBuiltOnDefaults(config);
   store.writePatch(modelGroupsPatch(readStoredModelGroupsConfig(), config, keep, sourceRouteEdits));
   invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
   invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);

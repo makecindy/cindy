@@ -133,12 +133,12 @@ function writeJsonAtomic(filePath: string, value: unknown): void {
   atomicWriteFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function isReadableJsonObject(filePath: string): boolean {
+function isMarked(filePath: string): boolean {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
-  } catch {
-    return false;
+  } catch (error) {
+    return isTransientFileReadError(error);
   }
 }
 
@@ -156,7 +156,7 @@ function readMigratedPiPct(piPath: string): number | 'unreadable' | null {
 
 function markPiMigrationDone(ownerRoot: string | null): void {
   const marker = piMigrationMarkerPath(ownerRoot ?? undefined);
-  if (isReadableJsonObject(marker)) return;
+  if (isMarked(marker)) return;
   writeJsonAtomic(marker, { version: 1 });
 }
 
@@ -172,7 +172,7 @@ const piStores = new Map<string, ReturnType<typeof createOverrideSettingsFile<Pi
 
 function migratePiFromLegacyIfNeeded(ownerRoot: string | null): void {
   const marker = piMigrationMarkerPath(ownerRoot ?? undefined);
-  if (isReadableJsonObject(marker)) return;
+  if (isMarked(marker)) return;
   const piPath = piSettingsFilePath(ownerRoot ?? undefined);
   const saved = readMigratedPiPct(piPath);
   if (saved === 'unreadable') return;
