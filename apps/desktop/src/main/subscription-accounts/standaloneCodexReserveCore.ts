@@ -10,6 +10,7 @@ const MAX_READINGS = 32;
 const SIGN_IN_REREAD_DELAY_MS = 100;
 const SLOWEST_NATIVE_READ_MS = 15_000 + 150 + 15_000;
 const QUOTA_WAIT_LIMIT_MS = 2 * SLOWEST_NATIVE_READ_MS + 4_700;
+const FAILURE_REPORT_INTERVAL_MS = 60_000;
 
 type AccountUsage = NonNullable<Parameters<typeof poolQuotaCurrent>[1]>;
 
@@ -23,6 +24,18 @@ type SignInFailure = 'READ_FAILED' | 'INCOMPLETE' | 'ACCOUNT_MISMATCH';
 export type ReportReserveFailure = (
   ...failure: ['sign-in', SignInFailure | 'KEEPS_CHANGING'] | ['quota', 'READ_FAILED' | 'OUTDATED' | 'TIMED_OUT']
 ) => void;
+
+export function throttleReserveFailures(warn: (failure: { stage: string; code: string }) => void): (stage: string, code: string) => void {
+  const loggedAt = new Map<string, number>();
+  return (stage, code) => {
+    const key = `${stage}:${code}`;
+    const now = Date.now();
+    const last = loggedAt.get(key);
+    if (last !== undefined && now >= last && now - last < FAILURE_REPORT_INTERVAL_MS) return;
+    loggedAt.set(key, now);
+    warn({ stage, code });
+  };
+}
 
 interface SignedInAccount {
   state: 'signed-in';

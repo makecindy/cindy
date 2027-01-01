@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { AgentDeps, AuthState } from '@cindy/maker-core';
 import { getActiveAppSession } from '../appSessionState.js';
 import { getActiveCatalog } from './active-catalog.js';
+import { isCodexLoginConnection } from './codexLoginConnection.js';
 import { terminateCodexLoginProcess, codexLoginArgs, type CodexLoginMode } from './codex-auth-state.js';
 import { prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
 import { prepareCodexGlobalRulesCopy } from './codex-global-rules.js';
@@ -181,12 +182,7 @@ const { broadcastCodexAccountAuthReady, broadcastCodexAccountAuthStarted } = por
 function isCodexAccountProvider(providerId?: string | null): boolean {
   return (
     !!providerId &&
-    (ports.isProvider ? ports.isProvider(providerId) : getActiveCatalog().providers.some(
-      (provider) =>
-        provider.id === providerId &&
-        provider.source === 'user' &&
-        provider.auth.native === 'codex',
-    ))
+    (ports.isProvider ? ports.isProvider(providerId) : isCodexLoginConnection(providerId))
   );
 }
 

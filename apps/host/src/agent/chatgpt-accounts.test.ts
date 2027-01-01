@@ -1533,6 +1533,20 @@ test('a separate ChatGPT connection outside the account list that is signed out 
   assert.equal(await f.beforeSend(), 'ok');
 });
 
+test('your own task on a separate ChatGPT login outside the account list stops at the smart routing reserve', unix, async t => {
+  const f = await ownLoginConnection(t, 50);
+  const saveReserve = (percent: number) => f.editStore('model-groups.json', JSON.stringify({ autoReservePercent: { 'auto:openai': percent } }));
+  saveReserve(RESERVE);
+  const session = await f.runTask('task', OLDER);
+  const turns = f.calls('turn').length;
+  assert.ok(turns > 0);
+
+  f.setUsed(SECOND, 95);
+  f.passTime(60_000);
+  await assert.rejects(session.send({ type: 'user', content: 'hello' } as never), BELOW_RESERVE);
+  assert.equal(f.calls('turn').length, turns);
+});
+
 test('a connection that uses its own OpenAI key is left to the engine', unix, async t => {
   const f = await ownLoginConnection(t, 95);
   await createCustomProvider({ id: 'own-key', name: 'Own key', auth: { method: 'api_key' },

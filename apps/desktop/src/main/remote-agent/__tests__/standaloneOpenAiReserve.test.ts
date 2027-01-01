@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { providerShareGuestPeer } from '@cindy/device-link';
-import type { AgentEvent, AgentSessionHandle, BaseAgent } from '@cindy/maker-core';
+import { AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AgentSessionHandle, type BaseAgent, type StartSessionOptions } from '@cindy/maker-core';
 import { BUNDLED_CATALOG, buildRegistry, buildUserProvider, type Catalog } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -86,7 +86,7 @@ import { parseCodexAccountIdentity } from '../../maker-host/codex-auth-identity.
 import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../model-groups/store.js';
 import { requireInheritedAutoReservePercent } from '../../device-link/providerShareReserveRuntime.js';
 import { autoRouteIdForProviderReserve } from '../../device-link/providerShareReserveCore.js';
-import { createSubscriptionProvider, resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
+import { createSubscriptionProvider, placeSubscriptionAccount, resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
 import { accountDirectory, accountOwnerPrefix, readAccountBinding, updatePool, writeAccountBindings } from '../../subscription-accounts/store.js';
 import { readBoundPluginEngineReserveHold, resetPluginEngineAccountsRuntimeForTests } from '../../plugin-engine-accounts/runtime.js';
 import { updatePluginEnginePool, writePluginEngineBindings } from '../../plugin-engine-accounts/store.js';
@@ -242,6 +242,156 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   fs.rmSync(env.root, { recursive: true, force: true });
+});
+
+function localTask({ kind = 'codex', options }: {
+  kind?: 'codex' | 'claude-code' | 'pi'; options?: Partial<StartSessionOptions>;
+} = {}) {
+  const reached: string[] = [];
+  const engineStarted = vi.fn(async () => ({
+    id: 'native', agentKind: kind, model: MODEL,
+    send: async () => { reached.push('send'); },
+    compactSession: async () => { reached.push('compactSession'); },
+    setModel: async () => {}, abort: async () => {}, close: async () => {},
+  } as unknown as AgentSessionHandle));
+  const agent = withSubscriptionAccounts({ kind, startSession: engineStarted } as unknown as BaseAgent, {
+    getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+  });
+  const start = () => agent.startSession({ sessionId: 'local-task', providerId: EXTRA, model: MODEL, workingDir: env.root, ...options } as StartSessionOptions);
+  return { reached, engineStarted, start };
+}
+
+async function localChat(input: Parameters<typeof localTask>[0] = {}) {
+  const { reached, start } = localTask(input);
+  const task = await start();
+  return { reached, task, compact: () => task.compactSession!(),
+    send: (options?: Parameters<AgentSessionHandle['send']>[1]) => task.send({ type: 'user', content: 'hello' }, options) };
+}
+
+describe('chats on this computer with an OpenAI connection outside the account pool', () => {
+  const saveReserve = (percent: number) => writeModelGroupsConfig({ ...readModelGroupsConfig(), autoReservePercent: { 'auto:openai': percent } });
+
+  const lowAfterStart = async (input?: Parameters<typeof localTask>[0]) => {
+    env.readUsage.mockImplementation(async () => quota(10));
+    const chat = await localChat(input);
+    signIn('second');
+    env.readUsage.mockReset();
+    env.readUsage.mockImplementation(async () => quota(85));
+    return chat;
+  };
+
+  it.each(['codex', 'claude-code', 'pi'] as const)('does not start %s below the smart routing reserve', async kind => {
+    env.readUsage.mockImplementation(async () => quota(85));
+    const task = localTask({ kind });
+
+    const failure = await task.start().catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect(String(failure)).toMatch(/belowReserve/);
+    expect(task.engineStarted).not.toHaveBeenCalled();
+    expect(env.readUsage).toHaveBeenCalledWith('openai', home());
+  });
+
+  it.each(['codex', 'claude-code', 'pi'] as const)('stops a running task at the smart routing reserve on %s', async kind => {
+    const chat = await lowAfterStart({ kind });
+
+    await expect(chat.send()).rejects.toThrow(/belowReserve/);
+    await expect(chat.compact()).rejects.toThrow(/belowReserve/);
+
+    expect(chat.reached).toEqual([]);
+  });
+
+  it('sends above the reserve and without one', async () => {
+    env.readUsage.mockImplementation(async () => quota(79));
+    const chat = await localChat();
+    await chat.send();
+    expect(env.readUsage).toHaveBeenCalledTimes(1);
+
+    saveReserve(0);
+    signIn('second');
+    env.readUsage.mockImplementation(async () => quota(100));
+    await chat.send();
+
+    expect(chat.reached).toEqual(['send', 'send']);
+    expect(env.readUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds the message while the quota cannot be read', async () => {
+    const chat = await lowAfterStart();
+    env.readUsage.mockImplementation(unreadable);
+
+    await expect(chat.send()).rejects.toThrow(/quotaUnreadable/);
+
+    expect(chat.reached).toEqual([]);
+    expect(env.readUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a signed-out connection to the engine', async () => {
+    signOut();
+    const chat = await localChat();
+
+    await chat.send();
+
+    expect(chat.reached).toEqual(['send']);
+  });
+
+  it('checks an older task that resumes on the connection without a saved account', async () => {
+    const id = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-00000000000c`;
+    await updatePool('openai', pool => ({ ...pool, legacyCodexAccounts: { [EXTRA]: id },
+      accounts: [...pool.accounts, { id, paused: false, limit: 4, weight: 1 }] }));
+    await placeSubscriptionAccount('openai', id, EXTRA);
+    const chat = await lowAfterStart({ options: { resumeSessionId: 'older-thread' } });
+
+    await expect(chat.send()).rejects.toThrow(/belowReserve/);
+
+    expect(readAccountBinding('native:older-thread', 'openai')).toBeUndefined();
+    expect(chat.reached).toEqual([]);
+  });
+
+  it.each(['stop', 'close', 'cancel'] as const)('does not wait for the quota or send after the user picks %s', async action => {
+    const chat = await lowAfterStart();
+    const reading = Promise.withResolvers<ReturnType<typeof quota>>();
+    env.readUsage.mockImplementation(() => reading.promise);
+    const cancel = new AbortController();
+    const refused = expect(chat.send({ signal: cancel.signal })).rejects.toThrow(TurnDispatchRejectedError);
+    await vi.waitFor(() => expect(env.readUsage).toHaveBeenCalled());
+
+    if (action === 'stop') await chat.task.abort();
+    else if (action === 'close') await chat.task.close();
+    else cancel.abort();
+    await refused;
+
+    reading.resolve(quota(10));
+    await reading.promise;
+    expect(chat.reached).toEqual([]);
+    if (action === 'close') return;
+    await chat.send();
+    expect(chat.reached).toEqual(['send']);
+  });
+
+  it('follows the connection picked while the quota is being read', async () => {
+    const chat = await lowAfterStart({ kind: 'pi' });
+    const reading = Promise.withResolvers<ReturnType<typeof quota>>();
+    env.readUsage.mockImplementation(() => reading.promise);
+    const sending = chat.send();
+    await vi.waitFor(() => expect(env.readUsage).toHaveBeenCalled());
+
+    await chat.task.setModel!('other-model', { providerId: 'own-key' });
+    reading.resolve(quota(85));
+    await sending;
+
+    expect(chat.reached).toEqual(['send']);
+  });
+
+  it('leaves the check for another computer\'s message to the remote host', async () => {
+    env.readUsage.mockImplementation(async () => quota(85));
+    const chat = await localChat({ options: { deviceHosted: { workingDir: '/controller' } } as Partial<StartSessionOptions> });
+
+    await chat.send();
+
+    expect(chat.reached).toEqual(['send']);
+    expect(env.readUsage).not.toHaveBeenCalled();
+  });
 });
 
 describe('remote chats on an OpenAI connection outside the account pool', () => {

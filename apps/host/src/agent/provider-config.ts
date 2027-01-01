@@ -25,6 +25,7 @@ import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
 import { createClaudeNativeCli } from '../../../desktop/src/main/maker-host/claude-native-cli.js';
 import { readClaudeCliLoginStatusBySpawn } from '@cindy/maker-core/claude-cli-login-status';
 import { setActiveCatalog, setCustomProviders, setCustomProviderConfigs, setSubscriptionPoolProviders, setLocalCatalogOverrides, getActiveCatalog, getActiveCatalogWithCodexModels, getActiveCatalogWithClaudeModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { isCodexLoginConnection } from '../../../desktop/src/main/maker-host/codexLoginConnection.js';
 import { filterLegacyGptContextProfiles } from '../../../desktop/src/main/maker-host/legacy-context-profiles.js';
 import { projectSubscriptionPoolCatalog, publishSubscriptionPoolProviders } from '../../../desktop/src/main/maker-host/subscriptionPoolCatalog.js';
 import { codexCatalogVersion } from '../../../desktop/src/main/agent-binaries/codexCatalogVersion.js';
@@ -80,8 +81,7 @@ export function createHostCodexAccounts(
   return createCodexAccountAuth({
     getUserDataDir: () => { scope.check(); return options.profileDir; },
     getCodexBinary: () => { scope.check(); return options.getCodexBinary?.() ?? null; },
-    isProvider: id => { scope.check(); return id === 'openai' || getActiveCatalog().providers.some(provider =>
-      provider.id === id && provider.source === 'user' && provider.auth.native === 'codex'); },
+    isProvider: id => { scope.check(); return id === 'openai' || isCodexLoginConnection(id); },
     accountHome: id => { scope.check(); return id === 'openai' ? path.join(options.profileDir, 'codex-home') : undefined; },
     broadcastCodexAccountAuthReady: providerId => {
       if (scope.closed() || activeOwnerScopeKey() !== scope.owner || isAppSessionBoundaryPending()) return;

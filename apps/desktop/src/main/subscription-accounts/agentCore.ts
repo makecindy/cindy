@@ -18,6 +18,7 @@ import {
 } from '@cindy/maker-core';
 import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers/classification';
 import type { ProviderGroupBinding } from '../provider-group/bindings.js';
+import { isCodexLoginConnection } from '../maker-host/codexLoginConnection.js';
 import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
 import { readModelGroupReserveForDispatch } from '../model-groups/sessionBindings.js';
 import { assertOpenAiDefaultAvailable, watchOpenAiPause } from './openAiPause.js';
@@ -45,7 +46,7 @@ import { readProviderAccountLimitCode } from '@cindy/maker-shared/error-redactio
 import type { ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import type { OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
 import { providerGroupUsageSnapshot, providerGroupUsageState } from '../provider-group/usage.js';
-import { poolReserveHoldError } from './poolSchedulingCore.js';
+import { poolReserveHoldError, type PoolReserveHold } from './poolSchedulingCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 
 interface SubscriptionRouteOptions {
@@ -60,6 +61,7 @@ export interface SubscriptionAccountAgentPorts extends Pick<typeof import('./run
   readonly kinds?: readonly SubscriptionProvider[];
   refreshSubscriptionPoolClaudeModels(force: boolean, providerId: string | undefined,
     refresh: (account: NativeSubscriptionAccount | undefined) => Promise<boolean>): Promise<boolean>;
+  readStandaloneReserveHold(providerId: string, model: string, reservePercent: number): Promise<PoolReserveHold | null>;
 }
 
 export interface SubscriptionAccountRouting extends Pick<AuthAdapter, 'getState'> {
@@ -74,7 +76,7 @@ export interface SubscriptionAccountRouting extends Pick<AuthAdapter, 'getState'
 export function createSubscriptionAccountAgents(ports: SubscriptionAccountAgentPorts) {
 const { acquireSubscriptionAccount, codexSubscriptionAccountForHistoryHome, isOrphanedCodexAccount, observeSubscriptionAccountUsage,
   readLegacySubscriptionBelowReserve, readSubscriptionAccountReserveHold, rediscoverSubscriptionPoolCodexModels, refreshSubscriptionPoolClaudeModels, isStandaloneApiKeyPoolConnection,
-  captureOpenAiGroupApiResponse, settleOpenAiGroupAccountHealth } = ports;
+  captureOpenAiGroupApiResponse, settleOpenAiGroupAccountHealth, readStandaloneReserveHold } = ports;
 const serves = (kind: SubscriptionProvider) => ports.kinds?.includes(kind) ?? true;
 
 async function readLocalReservePercent(
@@ -94,6 +96,19 @@ async function assertReserveAvailable(
   if (!reservePercent) return;
   const hold = await readSubscriptionAccountReserveHold(kind, accountId, model, reservePercent);
   if (hold) throw poolReserveHoldError([hold]);
+}
+
+const separateLoginOf = (providerId: string | null | undefined) => {
+  const connection = providerId?.trim();
+  return connection && isCodexLoginConnection(connection) ? connection : undefined;
+};
+
+async function readSeparateLoginHold(
+  auth: SubscriptionAccountRouting | undefined, sessionId: string | undefined, providerId: string | null | undefined, model: string | undefined,
+): Promise<PoolReserveHold | null> {
+  const connection = separateLoginOf(providerId);
+  const reservePercent = connection && await readLocalReservePercent(auth, sessionId, connection, model);
+  return connection && model && reservePercent ? readStandaloneReserveHold(connection, model, reservePercent) : null;
 }
 
 async function assertLegacyOpenAiReserveAvailable(model: string | undefined, reservePercent: number | undefined): Promise<void> {
@@ -429,7 +444,7 @@ function guardAccountSwitch(
   legacyDefaultProvider?: SubscriptionProvider,
   openAiAccountId?: string,
   verifyLinkedLogin?: SubscriptionAccountLease['verifyLinkedLogin'],
-  localReserve?: { kind: SubscriptionProvider; accountId: string },
+  localReserve?: { kind: SubscriptionProvider; accountId: string } | 'separate-login',
 ): AgentSessionHandle {
   const owner = activeOwnerScopeKey();
   let providerId = initial.providerId;
@@ -488,12 +503,35 @@ function guardAccountSwitch(
     }
     throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
   };
-  const assertLocalReserve = async ({ kind, accountId }: { kind: SubscriptionProvider; accountId: string }) => {
+  let dispatchGeneration = 0;
+  let closed = false;
+  let stopping = new AbortController();
+  const stopDispatch = () => {
+    dispatchGeneration += 1;
+    stopping.abort();
+    stopping = new AbortController();
+  };
+  const unlessStopped = <T>(work: Promise<T>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
+    const signals = signal ? [stopping.signal, signal] : [stopping.signal];
+    const stop = () => reject(new TurnDispatchRejectedError('Turn stopped before dispatch'));
+    for (const source of signals) source.addEventListener('abort', stop, { once: true });
+    void work.then(resolve, reject).finally(() => {
+      for (const source of signals) source.removeEventListener('abort', stop);
+    });
+    if (signals.some(source => source.aborted)) stop();
+  });
+  const reserveSource = () => localReserve === 'separate-login' && !separateLoginOf(providerId) ? undefined : localReserve;
+  const assertLocalReserve = async (source: NonNullable<typeof localReserve>, signal?: AbortSignal) => {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const checkedProvider = providerId;
       const checkedModel = currentModel;
-      await assertReserveAvailable(kind, accountId, checkedModel,
-        await readLocalReservePercent(auth, initial.sessionId, checkedProvider?.trim() || kind, checkedModel));
+      if (source === 'separate-login') {
+        const hold = await unlessStopped(readSeparateLoginHold(auth, initial.sessionId, checkedProvider, checkedModel), signal);
+        if (hold && providerId === checkedProvider && currentModel === checkedModel) throw poolReserveHoldError([hold]);
+      } else {
+        await assertReserveAvailable(source.kind, source.accountId, checkedModel,
+          await readLocalReservePercent(auth, initial.sessionId, checkedProvider?.trim() || source.kind, checkedModel));
+      }
       if (providerId === checkedProvider && currentModel === checkedModel) return;
     }
     throw poolReserveHoldError(['quotaUnreadable']);
@@ -501,13 +539,11 @@ function guardAccountSwitch(
   const guardLegacySteer = Boolean(initial.deviceHosted)
     && ((legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code')
       || legacyDefaultProvider === 'openai');
-  let dispatchGeneration = 0;
-  let closed = false;
   return new Proxy(handle, {
     get(target, property) {
       if (property === 'abort')
         return (...args: Parameters<AgentSessionHandle['abort']>) => {
-          dispatchGeneration += 1;
+          stopDispatch();
           return target.abort(...args);
         };
       if (property === 'send')
@@ -530,8 +566,9 @@ function guardAccountSwitch(
             assertOwnerCurrent(owner);
             assertNotStopped();
           }
-          if (localReserve && !closed) {
-            await assertLocalReserve(localReserve);
+          const source = reserveSource();
+          if (source && !closed) {
+            await assertLocalReserve(source, args[1]?.signal);
             assertOwnerCurrent(owner);
             assertNotStopped();
           }
@@ -569,8 +606,9 @@ function guardAccountSwitch(
               throw new TurnDispatchRejectedError('Turn stopped before dispatch');
             }
           }
-          if (localReserve && !closed) {
-            await assertLocalReserve(localReserve);
+          const source = reserveSource();
+          if (source && !closed) {
+            await assertLocalReserve(source);
             assertOwnerCurrent(owner);
             if (closed || generation !== dispatchGeneration) {
               throw new TurnDispatchRejectedError('Turn stopped before dispatch');
@@ -582,7 +620,7 @@ function guardAccountSwitch(
         const finish = target[property];
         return finish && (async (...args: Parameters<AgentSessionHandle['close']>) => {
           closed = true;
-          dispatchGeneration += 1;
+          stopDispatch();
           let completed = false;
           try {
             const result = await finish.apply(target, args);
@@ -692,7 +730,13 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
             assertOwnerCurrent(owner);
             const codexDefault = target.kind === 'codex' && provider === 'openai';
             const legacyDefaultProvider = provider && isSubscriptionProvider(provider) && (codexDefault || !readPool(provider)) ? provider : undefined;
+            const checksSeparateLogin = !options.deviceHosted && !options.remoteHostId;
             try {
+              if (checksSeparateLogin) {
+                const hold = await readSeparateLoginHold(auth, options.sessionId, options.providerId, options.model);
+                assertOwnerCurrent(owner);
+                if (hold) throw poolReserveHoldError([hold]);
+              }
               if (codexDefault) assertOpenAiDefaultAvailable();
               if (legacyDefaultProvider === 'openai') {
                 await assertLegacyOpenAiReserveAvailable(options.model, options.deviceHosted
@@ -716,7 +760,8 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
             } catch (error) {
               throw new AgentStartupStoppedError(error);
             }
-            return guardAccountSwitch(await target.startSession(options), target, options, auth, undefined, legacyDefaultProvider);
+            return guardAccountSwitch(await target.startSession(options), target, options, auth, undefined, legacyDefaultProvider,
+              undefined, undefined, checksSeparateLogin ? 'separate-login' : undefined);
           };
           const keys = [
             options.sessionId ? `task:${options.sessionId}` : '',

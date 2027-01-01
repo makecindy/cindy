@@ -26,6 +26,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { readInheritedAutoReservePercent } from '../device-link/providerShareReserveRuntime.js';
+import { isCodexLoginConnection } from '../maker-host/codexLoginConnection.js';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
@@ -278,7 +279,7 @@ export async function readModelGroupReservePolicyForDispatch(
 function readLocalReservePolicy(providerId: string): { percent: number; autoSwitch: boolean } | undefined {
   const plugin = parsePluginEngineProviderId(providerId);
   const subscription = plugin ? null : resolveSubscriptionPoolProvider(providerId);
-  if (plugin ? plugin.hostProviderId : !subscription || subscription.apiKey) return undefined;
+  if (plugin ? plugin.hostProviderId : subscription ? subscription.apiKey : !isCodexLoginConnection(providerId)) return undefined;
   const percent = readInheritedAutoReservePercent(providerId);
   return percent > 0 ? { percent, autoSwitch: true } : undefined;
 }

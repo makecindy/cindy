@@ -1,5 +1,6 @@
 import { captureOpenAiGroupApiResponse, settleOpenAiGroupAccountHealth } from '../provider-group/localOpenAiAccounts.js';
 import { createSubscriptionAccountAgents } from './agentCore.js';
+import { readLocalStandaloneCodexReserveHold } from './standaloneCodexReserve.js';
 import {
   acquireSubscriptionAccount,
   codexSubscriptionAccountForHistoryHome,
@@ -20,6 +21,7 @@ export const { withSubscriptionAccounts, resolveSubscriptionPoolProvider } = cre
   isStandaloneApiKeyPoolConnection,
   observeSubscriptionAccountUsage,
   readLegacySubscriptionBelowReserve,
+  readStandaloneReserveHold: readLocalStandaloneCodexReserveHold,
   readSubscriptionAccountReserveHold,
   rediscoverSubscriptionPoolCodexModels,
   refreshSubscriptionPoolClaudeModels,

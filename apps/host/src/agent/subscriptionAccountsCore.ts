@@ -387,6 +387,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     },
     observeSubscriptionAccountUsage: () => {},
     readLegacySubscriptionBelowReserve: ports.readLegacySubscriptionBelowReserve,
+    readStandaloneReserveHold: ports.readStandaloneReserveHold,
     async readSubscriptionAccountReserveHold(kind, accountId, model, reservePercent) {
       if (reservePercent <= 0) return null;
       const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });

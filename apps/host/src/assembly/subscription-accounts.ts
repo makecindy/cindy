@@ -7,7 +7,7 @@ import { readModelDisableOverrides, setProviderDisabled } from '../../../desktop
 import { setProfileHandoverEpoch } from '../../../desktop/src/main/profileHandoverEpoch.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { providerGroupCodexUsageFromReads } from '../../../desktop/src/main/provider-group/usage.js';
-import { createStandaloneCodexReserve, type ReportReserveFailure,
+import { createStandaloneCodexReserve, throttleReserveFailures, type ReportReserveFailure,
   type StandaloneCodexReservePorts } from '../../../desktop/src/main/subscription-accounts/standaloneCodexReserveCore.js';
 import { codexResetScope, type SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { createHostChatgptAccounts } from '../agent/chatgptAccountsCore.js';
@@ -33,20 +33,10 @@ export interface HostSubscriptionAccountsDeps
 
 type CodexEngine = Pick<CodexAgent, 'refreshLocalModels' | 'disposeAccountHosts' | 'disposeAccountUsageHost' | 'readAccountRateLimits'>;
 
-const RESERVE_FAILURE_LOG_INTERVAL_MS = 60_000;
 const log = createLogger('host-subscription-accounts');
 
-export function createReserveFailureLog(): (stage: string, code: string) => void {
-  const loggedAt = new Map<string, number>();
-  return (stage, code) => {
-    const key = `${stage}:${code}`;
-    const now = Date.now();
-    const last = loggedAt.get(key);
-    if (last !== undefined && now >= last && now - last < RESERVE_FAILURE_LOG_INTERVAL_MS) return;
-    loggedAt.set(key, now);
-    log.warn('hosted reserve check could not read the quota', { stage, code });
-  };
-}
+export const createReserveFailureLog = () =>
+  throttleReserveFailures(failure => log.warn('hosted reserve check could not read the quota', failure));
 
 export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexProvider, codexLogins, outboundFetch, assertWritable, remoteInvocationAllowed, codexAccounts, codexBinary,
   profileDir, republish, ...ports }: HostSubscriptionAccountsDeps) {
@@ -65,7 +55,9 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
     ...codexLogins,
     readUsage: async ({ providerId }) => ({ codexUsage: providerGroupCodexUsageFromReads(null, await readRateLimits(providerId), Date.now()) }),
   });
-  const reportReserveFailure = createReserveFailureLog();
+  const standaloneReserveHold = (report: ReturnType<typeof createReserveFailureLog>) =>
+    async (providerId: string, model: string, reservePercent: number) =>
+      await standalone?.readStandaloneCodexReserveHold(providerId, model, reservePercent, report) ?? null;
   const facts = createHostSubscriptionAccountFactsSource({
     owner: activeOwnerScopeKey, held: ports.held, holdGeneration: ports.holdGeneration, claude, codexHome, legacyCodexProvider,
     codexRateLimits: { readRateLimits },
@@ -98,8 +90,9 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
     ...createHostSubscriptionAccountsCore({ ...ports, facts, allocators, chatgpt,
       readLegacySubscriptionBelowReserve: (provider, model, reservePercent) =>
         readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent),
-      readStandaloneReserveHold: async (providerId, model, reservePercent) =>
-        await standalone?.readStandaloneCodexReserveHold(providerId, model, reservePercent, reportReserveFailure) ?? null }),
+      readStandaloneReserveHold: standaloneReserveHold(throttleReserveFailures(failure =>
+        log.warn('local reserve check could not read the quota', failure))) }),
+    readStandaloneReserveHold: standaloneReserveHold(createReserveFailureLog()),
     change: commands.run, signingIn: commands.signingIn,
   };
   const retire = setActiveHostSubscriptionAccounts(accounts);
