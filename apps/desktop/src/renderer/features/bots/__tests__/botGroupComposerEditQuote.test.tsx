@@ -22,6 +22,7 @@ import {
   enqueueBotGroupSend,
   getBotGroupOutbox,
   resetBotGroupOutboxForTests,
+  retryBotGroupSend,
   startBotGroupOutbox,
 } from '../botGroupOutbox';
 import { addBotGroupSelectionQuotes } from '../botGroupSelectionQuotes';
@@ -220,7 +221,7 @@ describe('BotGroupComposer restore guard with existing quote', () => {
     const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
     h.botGroupOutboxCommand = request => storage.command(sender, request);
     const post = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>()
-      .mockResolvedValue({ ok: true, messageId: 'delivered' });
+      .mockImplementation(async input => ({ ok: true, messageId: input.clientId === 'follower' ? 'delivered-follower' : 'delivered' }));
     h.sendBotGroupMessage.mockImplementation((input: BotGroupSendInput, execution: BotGroupOutboxExecution) =>
       storage.send(sender, input, execution, post));
     Object.assign(window.electronAPI.maker, {
@@ -276,10 +277,11 @@ describe('BotGroupComposer restore guard with existing quote', () => {
         stop = startBotGroupOutbox();
         window.dispatchEvent(new Event('focus'));
         window.dispatchEvent(new Event('online'));
-        await advance(6_000);
+        await advance(limitedAgain ? 0 : 6_000);
         expect(post.mock.calls.length).toBe(2);
       }
-      expect((await snapshot()).status).toBe('failed');
+      const stopped = await snapshot();
+      expect(stopped.status).toBe('failed');
       let edited = false;
       await act(async () => { edited = await editBotGroupSend(GROUP_ID, fields.clientId); });
       expect(edited).toBe(true);
@@ -287,6 +289,20 @@ describe('BotGroupComposer restore guard with existing quote', () => {
       cacheReady = false;
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.send' })); });
       await advance(0);
+      if (limitedAgain) {
+        const queued = await snapshot();
+        expect(queued.status).toBe('sending');
+        expect(queued.retryAt).toBe(stopped.retryAt);
+        const remaining = queued.retryAt! - Date.now();
+        expect(remaining).toBeGreaterThan(0);
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('online'));
+        await advance(0);
+        await advance(remaining - 1);
+        expect(post.mock.calls.length).toBe(2);
+        expect(preparations).toBe(1);
+        await advance(1);
+      }
       const failed = await snapshot();
       expect(failed.input.clientId).toBe(fields.clientId);
       expect(failed.signature).toBe(signature);
@@ -305,6 +321,11 @@ describe('BotGroupComposer restore guard with existing quote', () => {
         post.mockImplementationOnce(async () => ({ ok: false, errorCode: 'SERVICE_ERROR', message: 'new limit again',
           retryAt: Date.now() + 1_000, postRateLimited: true }));
       }
+      const follower = { ...fields, clientId: 'follower', text: 'Queued behind the replacement' };
+      await act(async () => {
+        await enqueueBotGroupSend({ input: follower, signature: botGroupSendSignature(follower, '[]'),
+          draft: follower.text, tracked: [], files: [], attachmentScope: DRAFT_KEY, enqueueOperationId: 'follower-submit' });
+      });
       cacheReady = true;
       window.dispatchEvent(new Event('focus'));
       window.dispatchEvent(new Event('online'));
@@ -313,19 +334,27 @@ describe('BotGroupComposer restore guard with existing quote', () => {
       expect(post.mock.calls.length).toBe(postsBeforeRetry);
       await advance(1);
       expect(preparations).toBe(3);
-      expect(post.mock.calls.length).toBe(postsBeforeRetry + 1);
+      expect(post.mock.calls[postsBeforeRetry]?.[0].clientId).toBe(fields.clientId);
+      expect(post.mock.calls[postsBeforeRetry]?.[0].attachments?.[0]?.id).toBe(clip.id);
       if (limitedAgain) {
-        expect((await snapshot()).status).toBe('sending');
-        await advance(999);
-        expect(post.mock.calls.length).toBe(postsBeforeRetry + 1);
-        await advance(1);
-        expect(post.mock.calls.length).toBe(postsBeforeRetry + 2);
         await advance(6_000);
-        expect(post.mock.calls.length).toBe(postsBeforeRetry + 2);
+        expect(post.mock.calls.length).toBe(3);
         expect((await snapshot()).status).toBe('failed');
         expect(preparations).toBe(3);
+        expect(getBotGroupOutbox(GROUP_ID).find(row => row.input.clientId === follower.clientId)?.status).toBe('sending');
+        await act(async () => { retryBotGroupSend(GROUP_ID, fields.clientId); });
+        await advance(0);
+        expect(post.mock.calls.length).toBe(4);
+        expect(post.mock.calls[3]?.[0].clientId).toBe(fields.clientId);
+        expect(post.mock.calls[3]?.[0].attachments?.[0]?.id).toBe(clip.id);
+        await advance(6_000);
+        expect(post.mock.calls.length).toBe(4);
+        expect((await snapshot()).status).toBe('failed');
+        expect(getBotGroupOutbox(GROUP_ID).find(row => row.input.clientId === follower.clientId)?.status).toBe('sending');
       } else {
         expect((await snapshot()).messageId).toBe('delivered');
+        expect(post.mock.calls.length).toBe(postsBeforeRetry + 2);
+        expect(post.mock.calls[postsBeforeRetry + 1]?.[0].clientId).toBe(follower.clientId);
       }
     } finally {
       stop();
