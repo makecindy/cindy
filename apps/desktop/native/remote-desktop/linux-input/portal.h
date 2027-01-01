@@ -479,6 +479,7 @@ static int portal_type_rank(const char *type, bool has_png) {
     return 3;
   if (!strcmp(type, "TARGETS") || !strcmp(type, "MULTIPLE") ||
       !strcmp(type, "TIMESTAMP") || !strcmp(type, "SAVE_TARGETS") ||
+      !strcmp(type, "application/x-kde-onlyReplaceEmpty") ||
       (has_png && (!strncmp(type, "image/", 6) || !strcmp(type, "application/x-qt-image"))))
     return -1;
   return 4;

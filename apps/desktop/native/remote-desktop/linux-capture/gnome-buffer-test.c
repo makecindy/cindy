@@ -69,6 +69,39 @@ int main(void) {
   chunk.size = 9; /* incomplete second row */
   read_frame(&buffer);
   assert(!g.frame && !g.line);
+
+  g.overlay = 0;
+  g.serial = "1";
+  g.bgrx = 1;
+  chunk.size = sizeof(pixels);
+  memset(pixels, 0, sizeof(pixels));
+  cursor.meta.bitmap_offset = offsetof(struct cursor_fixture, bitmap);
+  cursor.meta.position.x = cursor.meta.position.y = 1;
+  memcpy(cursor.rgba, (uint8_t[]){128, 0, 0, 128}, 4);
+  read_frame(&buffer);
+  assert(g.frame && !send_frame());
+  char *first = strdup(g.line);
+  assert(first && !g.frame[12] && !g.frame[14]);
+  draw_cursor(0);
+  assert(!g.frame[12] && g.frame[14] == 128 && !g.frame[2]);
+  draw_cursor(1);
+  assert(!g.frame[14]);
+  serial = g.frame_serial;
+  chunk.flags = SPA_CHUNK_FLAG_CORRUPTED;
+  cursor.meta.bitmap_offset = 0;
+  cursor.meta.position.x = 5;
+  read_frame(&buffer);
+  assert(g.frame_serial == serial && !send_frame() && strcmp(first, g.line));
+  free(first);
+  first = strdup(g.line);
+  cursor.meta.position.x = 1;
+  read_frame(&buffer);
+  assert(!send_frame() && strcmp(first, g.line));
+  cursor.meta.id = 0;
+  read_frame(&buffer);
+  assert(!send_frame() && !strcmp(first, g.line));
+  free(first);
+
   discard_frame();
   free(g.cursor_png);
   free(g.cursor_pixels);

@@ -182,6 +182,8 @@ which also carries the picture.
 Capture follows the PipeWire serial, since a node id is reused once its stream
 ends, and never reconnects to another source when a monitor goes away. Monitors are
 matched to streams by position; mirrored ones also need a matching shape.
+The pointer arrives as stream metadata: `video` draws it into the picture, and the
+theme's arrow stands in until KWin sends an image, which it does only on change.
 
 Text is pasted with Shift+Insert, since input methods swallow injected keysyms.
 The selection carries `x-kde-passwordManagerHint=secret` so clipboard history

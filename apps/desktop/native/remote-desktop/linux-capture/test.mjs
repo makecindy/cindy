@@ -207,7 +207,10 @@ int main(void) {
         '-o',
         binary,
       ]);
-      const [initial, padded, repaired, moved] = run(binary, []).split('\n').map(JSON.parse);
+      const [initial, padded, repaired, moved] = run(binary, [])
+        .split('\n')
+        .slice(0, 4)
+        .map(JSON.parse);
       assert.equal(initial.jpeg, padded.jpeg);
       assert.notEqual(initial.jpeg, repaired.jpeg);
       assert.equal(moved.jpeg, repaired.jpeg);

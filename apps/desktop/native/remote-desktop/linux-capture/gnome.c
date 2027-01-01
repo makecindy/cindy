@@ -63,9 +63,11 @@ static struct {
       cursor_width, cursor_height, hot_x, hot_y;
   char *cursor_png;
   unsigned char *cursor_pixels;
-  int cursor_bgra;
+  int cursor_bgra, cursor_straight;
+  unsigned long cursor_serial, encoded_cursor;
   const char *cursor_shape;
 } g;
+static int cursor_metadata(void) { return g.overlay || g.serial; }
 
 static GVariant *call(const char *name, const char *path, const char *iface,
                       const char *method, GVariant *args, const char *type) {
@@ -285,47 +287,17 @@ static const char *match_shape(const unsigned char *premultiplied, int width,
   next = (next + 1) % 16;
   return shape;
 }
-static void read_cursor(struct spa_buffer *buffer) {
-  struct spa_meta *meta = spa_buffer_find_meta(buffer, SPA_META_Cursor);
-  if (!meta || meta->size < sizeof(struct spa_meta_cursor))
-    return;
-  struct spa_meta_cursor *cursor = meta->data;
-  /* id 0: no pointer over this monitor (or hidden). */
-  if (!spa_meta_cursor_is_valid(cursor)) {
-    g.cursor_visible = 0;
-    return;
-  }
-  g.cursor_visible = 1;
-  g.cursor_x = cursor->position.x;
-  g.cursor_y = cursor->position.y;
-  if (!cursor->bitmap_offset)
-    return; /* Position-only update; the raster is unchanged. */
-  if (cursor->bitmap_offset < sizeof(*cursor) ||
-      cursor->bitmap_offset > meta->size - sizeof(struct spa_meta_bitmap))
-    return;
-  struct spa_meta_bitmap *bitmap =
-      SPA_PTROFF(cursor, cursor->bitmap_offset, struct spa_meta_bitmap);
-  uint32_t width = bitmap->size.width, height = bitmap->size.height;
-  g.cursor_known = 1;
-  int bgra = bitmap->format == SPA_VIDEO_FORMAT_BGRA;
-  if (!width || !height || (!bgra && bitmap->format != SPA_VIDEO_FORMAT_RGBA) ||
-      width > 256 || height > 256 || bitmap->stride < (int32_t)(width * 4) ||
-      bitmap->offset < sizeof(*bitmap) ||
-      bitmap->offset > meta->size - cursor->bitmap_offset ||
-      (size_t)bitmap->stride * (height - 1) + width * 4 >
-          meta->size - cursor->bitmap_offset - bitmap->offset) {
-    free(g.cursor_png);
-    g.cursor_png = NULL;
-    return;
-  }
-  const unsigned char *pixels = SPA_PTROFF(bitmap, bitmap->offset, uint8_t);
+static void set_cursor_image(const unsigned char *pixels, uint32_t width,
+                             uint32_t height, int32_t stride, int hot_x,
+                             int hot_y, int bgra) {
   if (g.cursor_png && g.cursor_width == (int)width &&
       g.cursor_height == (int)height &&
-      g.hot_x == cursor->hotspot.x && g.hot_y == cursor->hotspot.y &&
+      g.hot_x == hot_x && g.hot_y == hot_y &&
       g.cursor_bgra == bgra &&
-      cindy_same_pixels(g.cursor_pixels, pixels, width * 4, bitmap->stride,
+      cindy_same_pixels(g.cursor_pixels, pixels, width * 4, stride,
                         height))
     return;
+  g.cursor_serial++;
   free(g.cursor_png);
   g.cursor_png = NULL;
   g.cursor_opaque = 0;
@@ -337,7 +309,7 @@ static void read_cursor(struct spa_buffer *buffer) {
     int straight = 0;
     for (uint32_t y = 0; y < height; y++)
       for (uint32_t x = 0; x < width; x++) {
-        const unsigned char *s = pixels + (size_t)y * bitmap->stride + x * 4;
+        const unsigned char *s = pixels + (size_t)y * stride + x * 4;
         unsigned char *d = premultiplied + ((size_t)y * width + x) * 4;
         d[0] = s[bgra ? 2 : 0];
         d[1] = s[1];
@@ -361,14 +333,15 @@ static void read_cursor(struct spa_buffer *buffer) {
     g.cursor_png = cindy_png_base64(rgba, (int)width, (int)height);
     g.cursor_width = (int)width;
     g.cursor_height = (int)height;
-    g.hot_x = cursor->hotspot.x;
-    g.hot_y = cursor->hotspot.y;
-    g.cursor_shape = g.cursor_opaque
+    g.hot_x = hot_x;
+    g.hot_y = hot_y;
+    g.cursor_straight = straight;
+    g.cursor_shape = g.overlay && g.cursor_opaque
                          ? match_shape(premultiplied, (int)width, (int)height,
                                        g.hot_x, g.hot_y)
                          : NULL;
     /* Retain the producer's bytes for comparison, before channel/alpha conversion. */
-    cindy_copy_pixels(premultiplied, pixels, width * 4, bitmap->stride, height);
+    cindy_copy_pixels(premultiplied, pixels, width * 4, stride, height);
     free(g.cursor_pixels);
     g.cursor_pixels = premultiplied;
     g.cursor_bgra = bgra;
@@ -376,6 +349,66 @@ static void read_cursor(struct spa_buffer *buffer) {
   }
   free(premultiplied);
   free(rgba);
+}
+static void use_theme_cursor(void) {
+  const char *size = getenv("XCURSOR_SIZE");
+  int base = size ? atoi(size) : 0;
+  XcursorImage *image = XcursorLibraryLoadImage(
+      "default", getenv("XCURSOR_THEME"),
+      (int)fmin(256, (base > 0 ? base : 24) * g.scale));
+  if (!image)
+    return;
+  if (image->width && image->height && image->width <= 256 &&
+      image->height <= 256)
+    set_cursor_image((const unsigned char *)image->pixels, image->width,
+                     image->height, (int32_t)image->width * 4,
+                     (int)image->xhot, (int)image->yhot, 1);
+  XcursorImageDestroy(image);
+}
+static void read_cursor(struct spa_buffer *buffer) {
+  struct spa_meta *meta = spa_buffer_find_meta(buffer, SPA_META_Cursor);
+  if (!meta || meta->size < sizeof(struct spa_meta_cursor))
+    return;
+  struct spa_meta_cursor *cursor = meta->data;
+  /* id 0: no pointer over this monitor (or hidden). */
+  int visible = spa_meta_cursor_is_valid(cursor);
+  if (visible != g.cursor_visible ||
+      (visible && (g.cursor_x != cursor->position.x ||
+                   g.cursor_y != cursor->position.y)))
+    g.cursor_serial++;
+  g.cursor_visible = visible;
+  if (!visible)
+    return;
+  g.cursor_x = cursor->position.x;
+  g.cursor_y = cursor->position.y;
+  if (!cursor->bitmap_offset) {
+    if (g.serial && !g.cursor_known) {
+      g.cursor_known = 1;
+      use_theme_cursor();
+    }
+    return; /* Position-only update; the raster is unchanged. */
+  }
+  if (cursor->bitmap_offset < sizeof(*cursor) ||
+      cursor->bitmap_offset > meta->size - sizeof(struct spa_meta_bitmap))
+    return;
+  struct spa_meta_bitmap *bitmap =
+      SPA_PTROFF(cursor, cursor->bitmap_offset, struct spa_meta_bitmap);
+  uint32_t width = bitmap->size.width, height = bitmap->size.height;
+  g.cursor_known = 1;
+  int bgra = bitmap->format == SPA_VIDEO_FORMAT_BGRA;
+  if (!width || !height || (!bgra && bitmap->format != SPA_VIDEO_FORMAT_RGBA) ||
+      width > 256 || height > 256 || bitmap->stride < (int32_t)(width * 4) ||
+      bitmap->offset < sizeof(*bitmap) ||
+      bitmap->offset > meta->size - cursor->bitmap_offset ||
+      (size_t)bitmap->stride * (height - 1) + width * 4 >
+          meta->size - cursor->bitmap_offset - bitmap->offset) {
+    g.cursor_serial++;
+    free(g.cursor_png);
+    g.cursor_png = NULL;
+    return;
+  }
+  set_cursor_image(SPA_PTROFF(bitmap, bitmap->offset, uint8_t), width, height,
+                   bitmap->stride, cursor->hotspot.x, cursor->hotspot.y, bgra);
 }
 static void cursor_json(void) {
   if (!g.cursor_known || !g.cursor_png || !g.width || g.hot_x < 0 ||
@@ -457,7 +490,7 @@ static void on_param_changed(void *data, uint32_t id,
       &b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type,
       SPA_POD_Id(SPA_META_Header), SPA_PARAM_META_size,
       SPA_POD_Int(sizeof(struct spa_meta_header)));
-  if (g.overlay)
+  if (cursor_metadata())
     params[count++] = spa_pod_builder_add_object(
         &b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type,
         SPA_POD_Id(SPA_META_Cursor), SPA_PARAM_META_size,
@@ -477,15 +510,17 @@ static void read_frame(struct spa_buffer *buffer) {
     g.cursor_visible = 0;
     return;
   }
-  if (g.overlay)
+  if (cursor_metadata())
     read_cursor(buffer);
   struct spa_data *d = buffer->n_datas ? buffer->datas : NULL;
   struct spa_chunk *chunk = d ? d->chunk : NULL;
-  if (!chunk || !chunk->size) {
+  if (!chunk || !chunk->size ||
+      (g.serial && (chunk->flags & SPA_CHUNK_FLAG_CORRUPTED))) {
     /* Mutter marks the empty pixel chunk CORRUPTED on cursor-only updates.
      * The header and cursor metadata are still valid in that case. */
-    if (!g.overlay || !spa_buffer_find_meta_data(buffer, SPA_META_Cursor,
-                                                 sizeof(struct spa_meta_cursor)))
+    if (!cursor_metadata() ||
+        !spa_buffer_find_meta_data(buffer, SPA_META_Cursor,
+                                   sizeof(struct spa_meta_cursor)))
       discard_frame();
     return;
   }
@@ -681,11 +716,41 @@ static void stop_session(void) {
   g.session = NULL;
 }
 
+static unsigned char under_cursor[256 * 256 * 4];
+static void draw_cursor(int restore) {
+  if (g.overlay || !g.serial || !g.cursor_visible || !g.cursor_png)
+    return;
+  int left = g.cursor_x - g.hot_x, top = g.cursor_y - g.hot_y;
+  for (int y = 0; y < g.cursor_height; y++)
+    for (int x = 0; x < g.cursor_width; x++) {
+      if (left + x < 0 || top + y < 0 || left + x >= (int)g.width ||
+          top + y >= (int)g.height)
+        continue;
+      size_t at = ((size_t)y * g.cursor_width + x) * 4;
+      const unsigned char *from = g.cursor_pixels + at;
+      unsigned char *to =
+          g.frame + ((size_t)(top + y) * g.width + left + x) * 4;
+      if (restore) {
+        memcpy(to, under_cursor + at, 4);
+        continue;
+      }
+      memcpy(under_cursor + at, to, 4);
+      unsigned alpha = from[3];
+      for (int c = 0; c < 3; c++) {
+        unsigned color = from[g.cursor_bgra == g.bgrx ? c : 2 - c];
+        to[c] = (unsigned char)((color * (g.cursor_straight ? alpha : 255) +
+                                 to[c] * (255 - alpha) + 127) /
+                                255);
+      }
+    }
+}
 static int send_frame(void) {
-  if (g.encoded_serial != g.frame_serial || !g.line) {
+  if (g.encoded_serial != g.frame_serial || !g.line ||
+      (!g.overlay && g.encoded_cursor != g.cursor_serial)) {
     /* Unchanged pixels reuse the previous encoding (Mutter only sends damage). */
     free(g.line);
     g.line = NULL;
+    draw_cursor(0);
     int width, height, stride;
     const unsigned char *pixels =
         cindy_scale_pixels(g.frame, g.width, g.height, g.width * 4, &g.scaled,
@@ -703,6 +768,7 @@ static int send_frame(void) {
       if (length <= 1000000)
         break;
     }
+    draw_cursor(1);
     if (length > 1000000) {
       jpeg_release(jpeg);
       return -1;
@@ -712,6 +778,7 @@ static int send_frame(void) {
     if (!g.line)
       return -1;
     g.encoded_serial = g.frame_serial;
+    g.encoded_cursor = g.cursor_serial;
   }
   if (g.overlay) {
     printf("{\"jpeg\":\"%s\",\"cursor\":", g.line);

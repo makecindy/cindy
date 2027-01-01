@@ -393,6 +393,27 @@ describe('matching a monitor to its portal stream', () => {
     );
   });
 
+  it('records why monitors could not be listed, once per cause until it recovers', async () => {
+    const kde = await startCindy();
+    const denied = Object.assign(new Error('/home/someone/input denied'), { code: 'EACCES' });
+    const timedOut = Object.assign(new Error('timeout'), { code: null, signal: 'SIGTERM' });
+    for (const failure of [denied, denied, timedOut]) {
+      h.exec.mockRejectedValueOnce(failure);
+      await expect(kde.kdeMonitors()).rejects.toThrow();
+    }
+    h.exec.mockResolvedValueOnce({ stdout: '[{"id":' });
+    await expect(kde.kdeMonitors()).rejects.toThrow();
+    expect(await kde.kdeMonitors()).toHaveLength(2);
+    h.exec.mockResolvedValueOnce({ stdout: '[{"id":' });
+    await expect(kde.kdeMonitors()).rejects.toThrow();
+    expect(h.warn.mock.calls.map(([, details]) => details)).toEqual([
+      { stage: 'monitors', code: 'EACCES' },
+      { stage: 'monitors', code: 'SIGTERM' },
+      { stage: 'monitors', code: 'INVALID_OUTPUT' },
+      { stage: 'monitors', code: 'INVALID_OUTPUT' },
+    ]);
+  });
+
   it('tells mirrored monitors apart by shape and refuses to guess', async () => {
     const { matchKdeStream } = await startCindy();
     const mirrored = [view(0, 0, 2560, 1440), view(0, 0, 1920, 1200)];

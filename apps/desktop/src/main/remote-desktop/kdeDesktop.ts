@@ -26,9 +26,15 @@ const EXIT_UNAUTHORIZED = 5;
 const EXIT_USER_STOPPED = 6;
 const EXPECTED_EXITS: unknown[] = [0, EXIT_DENIED, EXIT_UNAUTHORIZED, EXIT_USER_STOPPED];
 
-const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
+const errorCode = (error: unknown) => {
+  const { code, signal } = (error ?? {}) as { code?: unknown; signal?: unknown };
+  return code ?? signal ?? 'UNKNOWN';
+};
 const lastFailure = new Map<string, unknown>();
-function reportHelperFailure(stage: 'probe' | 'build' | 'spawn' | 'exit', code: unknown): void {
+function reportHelperFailure(
+  stage: 'probe' | 'build' | 'spawn' | 'exit' | 'monitors',
+  code: unknown,
+): void {
   if (lastFailure.get(stage) === code) return;
   lastFailure.set(stage, code);
   log.warn('KDE remote control helper failed', { stage, code });
@@ -106,11 +112,18 @@ export function parseKdeMonitors(text: string): KdeMonitor[] {
 }
 
 export async function kdeMonitors(): Promise<KdeMonitor[]> {
-  const { stdout } = await exec(await resolveLinuxInputBinary(), ['--portal-monitors'], {
-    timeout: 3000,
-    maxBuffer: 64000,
-  });
-  return parseKdeMonitors(stdout);
+  let output: string | undefined;
+  try {
+    const binary = await resolveLinuxInputBinary();
+    const options = { timeout: 3000, maxBuffer: 64000 };
+    output = (await exec(binary, ['--portal-monitors'], options)).stdout;
+    const monitors = parseKdeMonitors(output);
+    lastFailure.delete('monitors');
+    return monitors;
+  } catch (error) {
+    reportHelperFailure('monitors', output === undefined ? errorCode(error) : 'INVALID_OUTPUT');
+    throw error;
+  }
 }
 
 export function kdeDisplay(m: KdeMonitor) {
