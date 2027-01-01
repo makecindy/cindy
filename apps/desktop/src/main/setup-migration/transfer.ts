@@ -187,9 +187,14 @@ function transferError(code: string): Error {
 
 const SETUP_TRANSFER_DECLINED_REPLY = '[SETUP_TRANSFER_DECLINED] setup transfer unavailable';
 const declinedTransfers = new WeakSet<Error>();
+const notDispatchedTransfers = new WeakSet<Error>();
 
 export function isSetupTransferDeclined(error: unknown): boolean {
   return error instanceof Error && declinedTransfers.has(error);
+}
+
+export function isSetupTransferNotDispatched(error: unknown): boolean {
+  return error instanceof Error && notDispatchedTransfers.has(error);
 }
 
 export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
@@ -408,6 +413,49 @@ export interface SetupTransferOutcome {
   finishSkills?(): Promise<void>;
 }
 
+export interface SetupTransferNegotiatedCaps {
+  capsVersion: number;
+  sendSkills: string[] | null;
+}
+
+function toTransferError(error: unknown, fallback: string): Error {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') return transferError('SETUP_SOURCE_OUTDATED');
+  if (typeof code === 'string' && /^(SETUP|SKILL|SSH)_[A-Z0-9_]+$/.test(code)) return transferError(code);
+  const message = error instanceof Error ? error.message : '';
+  return transferError(/\b(SETUP|SKILL|SSH)_[A-Z0-9_]+\b/.exec(message)?.[0] ?? fallback);
+}
+
+function throwNotDispatched(error: Error): never {
+  notDispatchedTransfers.add(error);
+  throw error;
+}
+
+export async function negotiateSetupTransfer(
+  deps: Pick<SetupTransferClientDeps, 'invoke'>,
+  input: {
+    deviceId: string;
+    hasSecrets: boolean;
+    hasSsh: boolean;
+    skills?: string[] | null;
+  },
+): Promise<SetupTransferNegotiatedCaps> {
+  let caps: unknown;
+  try {
+    caps = await deps.invoke(input.deviceId, { action: 'caps' });
+  } catch (error) {
+    throwNotDispatched(toTransferError(error, 'SETUP_SOURCE_UNAVAILABLE'));
+  }
+  const capsVersion = setupTransferCapsVersion(caps);
+  if (capsVersion < SETUP_TRANSFER_VERSION) throwNotDispatched(transferError('SETUP_SOURCE_OUTDATED'));
+  const wantedSkills = input.skills && input.skills.length > 0 ? input.skills : null;
+  const sendSkills = wantedSkills && capsVersion >= SETUP_TRANSFER_SKILLS_VERSION ? wantedSkills : null;
+  if (!input.hasSecrets && !input.hasSsh && !sendSkills) {
+    throwNotDispatched(transferError('SETUP_SOURCE_OUTDATED'));
+  }
+  return { capsVersion, sendSkills };
+}
+
 export async function requestSetupTransfer(
   deps: SetupTransferClientDeps,
   input: {
@@ -415,32 +463,29 @@ export async function requestSetupTransfer(
     secrets: SetupTransferSecretsRequest | null;
     ssh: SetupTransferSshRequest | null;
     skills?: string[] | null;
+    negotiated?: SetupTransferNegotiatedCaps;
     onCode(code: string): void;
   },
 ): Promise<SetupTransferOutcome> {
-  const failed = (error: unknown, fallback: string): never => {
-    const code = (error as { code?: unknown } | null)?.code;
-    if (code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') throw transferError('SETUP_SOURCE_OUTDATED');
-    if (typeof code === 'string' && /^(SETUP|SKILL|SSH)_[A-Z0-9_]+$/.test(code)) throw transferError(code);
-    const message = error instanceof Error ? error.message : '';
-    throw transferError(/\b(SETUP|SKILL|SSH)_[A-Z0-9_]+\b/.exec(message)?.[0] ?? fallback);
-  };
-  let caps: unknown;
-  try {
-    caps = await deps.invoke(input.deviceId, { action: 'caps' });
-  } catch (error) {
-    failed(error, 'SETUP_SOURCE_UNAVAILABLE');
-  }
-  const capsVersion = setupTransferCapsVersion(caps);
-  if (capsVersion < SETUP_TRANSFER_VERSION) throw transferError('SETUP_SOURCE_OUTDATED');
   const wantedSkills = input.skills && input.skills.length > 0 ? input.skills : null;
-  const sendSkills = wantedSkills && capsVersion >= SETUP_TRANSFER_SKILLS_VERSION ? wantedSkills : null;
+  const negotiated = input.negotiated ?? await negotiateSetupTransfer(deps, {
+    deviceId: input.deviceId,
+    hasSecrets: Boolean(input.secrets),
+    hasSsh: Boolean(input.ssh),
+    skills: wantedSkills,
+  });
+  const sendSkills = wantedSkills && negotiated.capsVersion >= SETUP_TRANSFER_SKILLS_VERSION ? wantedSkills : null;
   if (!input.secrets && !input.ssh && !sendSkills) {
-    throw transferError('SETUP_SOURCE_OUTDATED');
+    throwNotDispatched(transferError('SETUP_SOURCE_OUTDATED'));
   }
   const box = new SetupTransferBox();
   const requestId = deps.randomId();
-  input.onCode(setupTransferConfirmCode(box.publicKey));
+  try {
+    input.onCode(setupTransferConfirmCode(box.publicKey));
+  } catch (error) {
+    if (error instanceof Error) notDispatchedTransfers.add(error);
+    throw error;
+  }
   let raw: unknown;
   try {
     raw = await deps.invoke(input.deviceId, {
@@ -461,7 +506,7 @@ export async function requestSetupTransfer(
       declinedTransfers.add(declined);
       throw declined;
     }
-    failed(error, 'SETUP_SOURCE_UNAVAILABLE');
+    throw toTransferError(error, 'SETUP_SOURCE_UNAVAILABLE');
   }
   const transferReply = parseSetupTransferReply(raw);
   const secrets =
@@ -491,7 +536,7 @@ export async function requestSetupTransfer(
               chunkIndex,
             });
           } catch (error) {
-            failed(error, 'SKILL_TRANSFER_FAILED');
+            throw toTransferError(error, 'SKILL_TRANSFER_FAILED');
           }
           const chunkReply = parseSetupTransferSkillChunkReply(rawChunk);
           const payload = parseSetupTransferSkillChunkPayload(
