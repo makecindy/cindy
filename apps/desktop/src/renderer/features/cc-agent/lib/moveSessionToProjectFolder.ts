@@ -3,6 +3,7 @@ import {
   isDataOwnerGenerationCurrent,
   isDataOwnerPushStampCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { normalizeProjectKey, projectKeyComparisonKey } from '../../../../shared/projectKeys';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
 import { buildProjectKeyComparisonSet } from './sidebarProjectVisibility';
@@ -18,6 +19,8 @@ export async function pickMoveProjectFolder(): Promise<MoveProjectFolderPick | n
   const picked = await window.electronAPI.dialog.showOpenDirectory({ projectGrantScope });
   if (!isDataOwnerGenerationCurrent(owner)) return null;
   if (!picked.success || !picked.path) return null;
+  await askRepositoryTrust(picked.path);
+  if (!isDataOwnerGenerationCurrent(owner)) return null;
   const workingDir = normalizeWorkingDirForStorage(picked.path);
   if (!workingDir) throw new Error('Invalid project folder');
   return { workingDir, projectGrantScope };

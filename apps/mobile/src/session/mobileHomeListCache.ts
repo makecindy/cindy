@@ -1,3 +1,4 @@
+import { timedStallWork } from '@/debug/stallWork';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { utf8ByteLength } from './utf8ByteLength';
 export { utf8ByteLength } from './utf8ByteLength';
@@ -6,7 +7,7 @@ import { projectAliasesForCache } from './remoteProjectAliases';
 import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
 import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
-import { getSessionListActivityAt, hasPendingSessionInterruption, isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
+import { getSessionListActivityAt, pendingSessionInterruptionKind, isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
 import { compareSessionListStrings, type RemoteScheduleAutoRun, type RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -142,7 +143,7 @@ export function reconcileHomeDeviceDeletions(
   if (remaining.size !== current.size) publishHomeDeviceDeletions(scopeKey, remaining);
 }
 
-function parseCachedHomeListState(
+const parseCachedHomeListState = timedStallWork('home_restore', function (
   raw: string,
   expectedScopeOwner?: string,
   allowLegacyVersion = false,
@@ -160,7 +161,7 @@ function parseCachedHomeListState(
   } catch {
     return null;
   }
-}
+});
 
 async function claimLegacyHomeListScopeDirect(userId: string, scopeKey: string): Promise<boolean> {
   if (scopeKey === userId) return true;
@@ -908,9 +909,11 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   }
   if (session.pinnedAt && typeof item.summary === 'string') session.summary = truncateText(item.summary);
   if (typeof item.preview === 'string') session.preview = item.preview.slice(0, MAX_CACHED_HOME_PREVIEW_CHARS);
-  if (hasPendingSessionInterruption(item)) {
+  const interruption = pendingSessionInterruptionKind(item);
+  if (interruption) {
     session.activeTurnStartedAt = finiteNumber(item.activeTurnStartedAt);
     session.interruptedTurnStartedAt = finiteNumber(item.interruptedTurnStartedAt);
+    if (interruption === 'awaiting-answer') session.interruptedAwaitingAnswerAt = session.interruptedTurnStartedAt;
   }
 
   const extras: Record<string, unknown> = {};

@@ -52,6 +52,7 @@ import {
 } from '../../maker-ipc/scheduledModelSelection';
 import { createScheduledSessionBootstrap, ScheduledOwnerChangedError } from '../../maker-ipc/scheduledSessionBootstrap';
 import {
+  registerCodexScopedCustomProviderRoutes,
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
@@ -881,7 +882,19 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(prompt.includes('Reply with exactly NO_REPLY')).toBe(group);
       expect(prompt.includes('NO_REPLY would appear in chat')).toBe(!group);
       expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
-      if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      if (group) {
+        expect(finishCindy).toHaveBeenCalledExactlyOnceWith(
+          stop ? '' : result,
+          stop,
+          expect.objectContaining({
+            sessionId: 'bound-session',
+            inputClientId: 'client-1',
+            workingDir: null,
+            turnStartedAt: expect.any(Number),
+            turnEndedAt: expect.any(Number),
+          }),
+        );
+      }
       else expect(beginCindy).not.toHaveBeenCalled();
       if (stop) expect(notifier.notify).not.toHaveBeenCalled();
       else if (group) expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success', resultText: result, groupNeedsConfirmation: true });
@@ -5245,6 +5258,81 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.send).not.toHaveBeenCalled();
   });
 
+  it('仅登记在按范围代理的自定义图片供应商在排队心跳与空闲心跳下均不误报身份不一致', async () => {
+    const routeA = queuedImageGenerationRoutes[0]!;
+    const release = registerCodexScopedCustomProviderRoutes('scoped-proxy:hb', queuedImageGenerationRoutes);
+    try {
+      setCodexAppliedCustomProviderRoutes([]);
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        userSendAt: null,
+        providerId: routeA.providerId,
+      });
+      mocks.getSessionProvider.mockReturnValue(routeA.providerId);
+
+      const busyHarness = createSessionHarness(async () => ({ accepted: true }));
+      Object.defineProperties(busyHarness.session, {
+        agentKind: { value: 'codex' },
+        model: { value: 'shared-model', writable: true },
+        codexProxyActive: { value: true },
+        codexThreadModelProviderId: { value: routeA.modelProviderId },
+      });
+      const busyQueue = createQueueHarness({ busy: true });
+      const { runner: busyRunner, maker: busyMaker } = createRunnerHarness(busyHarness.session, busyQueue.deps, {
+        metaModel: 'shared-model',
+      });
+
+      const busyFire = busyRunner.fire(
+        heartbeatSchedule({
+          agentKind: 'codex',
+          model: 'shared-model',
+          providerId: routeA.providerId,
+        }),
+        createFireContext(),
+      );
+      await vi.waitFor(() => expect(busyQueue.enqueueCalls).toHaveLength(1));
+      await busyQueue.accept();
+      await vi.waitFor(() => expect(busyHarness.listenerCount()).toBe(1));
+      busyHarness.emit({ type: 'done', data: {}, source: 'codex' });
+
+      await expect(busyFire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(busyMaker.closeSession).not.toHaveBeenCalled();
+
+      const idleHarness = createSessionHarness(async () => ({ accepted: true }));
+      Object.defineProperties(idleHarness.session, {
+        agentKind: { value: 'codex' },
+        model: { value: 'shared-model', writable: true },
+        codexProxyActive: { value: true },
+        codexThreadModelProviderId: { value: routeA.modelProviderId },
+      });
+      const idleQueue = createQueueHarness({ busy: false });
+      const { runner: idleRunner, maker: idleMaker } = createRunnerHarness(idleHarness.session, idleQueue.deps, {
+        metaModel: 'shared-model',
+      });
+      (idleMaker as unknown as { listActiveSessions: () => unknown[] }).listActiveSessions = vi.fn(() => [
+        idleHarness.session,
+      ]);
+
+      const idleFire = idleRunner.fire(
+        heartbeatSchedule({
+          agentKind: 'codex',
+          model: 'shared-model',
+          providerId: routeA.providerId,
+        }),
+        createFireContext(),
+      );
+      await vi.waitFor(() => expect(idleQueue.enqueueCalls).toHaveLength(1));
+      await idleQueue.accept();
+      await vi.waitFor(() => expect(idleHarness.listenerCount()).toBe(1));
+      idleHarness.emit({ type: 'done', data: {}, source: 'codex' });
+
+      await expect(idleFire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(idleMaker.closeSession).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
   it.each(['valid', 'revoked', 'changed-group', 'independent-source'] as const)(
     'dispatches a mixed-pool heartbeat exactly once only on a valid reservation (%s)', async mode => {
       vi.useFakeTimers();
@@ -5626,6 +5714,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const queue = createQueueHarness({ busy: false });
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
     const archiveIfUntouched = vi.fn(async () => {});
+    const archivePerRoundIfUntouched = vi.fn(async () => {});
     const deleteUnusedIfUntouched = vi.fn(async () => {});
     if (!fresh) {
       mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'archived' })
@@ -5634,6 +5723,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const wrapped = withQuietRunArchive(runner, {
       isRunSilenced: () => false,
       archiveIfUntouched,
+      archivePerRoundIfUntouched,
       deleteUnusedIfUntouched,
       warn: vi.fn(),
     });
@@ -5653,9 +5743,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     if (fresh) {
       expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, ctx.runId);
       expect(archiveIfUntouched).not.toHaveBeenCalled();
+      expect(archivePerRoundIfUntouched).not.toHaveBeenCalled();
     } else {
       expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
       expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, 500, ctx.runId);
+      expect(archivePerRoundIfUntouched).not.toHaveBeenCalled();
     }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();

@@ -476,6 +476,8 @@ export async function readStatus(scope: ReviewScope): Promise<ReviewStatus> {
   const { stdout } = await runGit(['status', '--porcelain=2', '-z', '--branch', '--renames', '--untracked-files=all', '--ignore-submodules=none'], {
     cwd: scope.repoRoot,
     maxStdoutBytes: STATUS_MAX_STDOUT_BYTES,
+    settleAfterExit: true,
+    keepStdoutLimitAfterExit: true,
   });
   const status = parsePorcelainV2Status(stdout, scope);
   status.inProgress = scope.source === 'remote' ? [] : await readInProgressState(scope.repoRoot);

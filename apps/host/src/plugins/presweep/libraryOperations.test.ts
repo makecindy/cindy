@@ -7,11 +7,12 @@ import test, { type TestContext } from 'node:test';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { admitHostProfile } from '../../agent/handover-admission.js';
 import { assemblePluginInteractions } from '../../assembly/plugin-interactions-stage5.js';
-import { LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
+import { assertLibraryMetaOwner, LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import { GhostLibrarySlot } from '../../../../desktop/src/main/cindy-brain/librarySlot.js';
 import { DEFAULT_LIBRARY_LIMITS, LibraryVault } from '../../../../desktop/src/main/cindy-brain/libraryVault.js';
 import { LibrarySqlService } from '../../../../desktop/src/main/cindy-brain/librarySqlService.js';
 import { withGhostInstallLock } from '../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
+import type { GhostLibraryOverview, InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
 import { captureLibraryOverview, createLibraryOperations, type LibraryOperationPorts } from './libraryOperations.js';
 import { libraryPaths } from './libraryRecovery.js';
 
@@ -32,7 +33,7 @@ function verify(root: string, key = id) {
   try { assert.equal(db.prepare('SELECT value FROM t').get()?.value, 42); } finally { db.close(); }
 }
 
-async function fixture(t: TestContext, legacyLease = false) {
+async function fixture(t: TestContext, legacyLease = false, enableSlotGhost = false) {
   const tmp = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), 'library-host-')));
   const profile = join(tmp, 'profile'), picked = join(tmp, 'picked');
   fs.mkdirSync(profile);
@@ -62,8 +63,16 @@ async function fixture(t: TestContext, legacyLease = false) {
   const store = new LibraryBindingStore({
     getFile: () => paths.bindingFile, getManagedRoots: () => [profile], getDefaultRoot: paths.defaultRoot,
   });
+  const installedGhost: InstalledGhost = {
+    manifest: { schemaVersion: 3, id: 'hello', name: 'Hello', version: '1.0.0', kind: 'chip', entry: 'main.js', library: true },
+    dir: join(tmp, 'ghost'),
+    namespace: 'acme',
+    instanceKey: id,
+    enabled: true,
+    approval: { state: 'approved', revision: state.revision },
+  };
   const slot = new GhostLibrarySlot({
-    captureOwnerScope: () => state.owner, getGhost: () => null, bindingStore: store,
+    captureOwnerScope: () => state.owner, getGhost: key => enableSlotGhost && key === id ? installedGhost : null, bindingStore: store,
     getDefaultRoot: paths.defaultRoot, getStagingRoot: paths.stagingRoot,
     createVault: deps => new LibraryVault(deps), createSqlService: deps => new LibrarySqlService(deps),
     workerScriptPath: () => assert.fail(), betterSqliteModulePath: () => assert.fail(),
@@ -553,4 +562,65 @@ for (const name of ['original.txt', 'data.sqlite']) test('exclusive migration le
   assert.equal(fs.existsSync(f.paths.bindingFile), false);
   assert.deepEqual(fs.readdirSync(dir).filter(n => n.endsWith('.tmp')), []);
   verify(f.root);
+});
+
+test('relocating initializes full migrated layout so plugin can open custom library and revert to default', async t => {
+  const f = await fixture(t, false, true);
+  plant(f.root);
+  assert.deepEqual(await f.invoke('ghosts:library-relocate', [id, f.picked]), { ok: true });
+  const dst = join(f.picked, id);
+  verify(dst);
+  await assertLibraryMetaOwner(dst, id);
+  assert.equal(fs.statSync(join(dst, '.cindy-library', 'tmp')).isDirectory(), true);
+  assert.equal(fs.statSync(join(dst, '.cindy-library', 'backups')).isDirectory(), true);
+  assert.equal((await f.store.readSnapshot()).bindings[id]?.libraryReady, true);
+  const customOverview = await f.invoke('ghosts:library-overview') as GhostLibraryOverview;
+  assert.equal(customOverview.state, 'ready');
+  assert.equal(customOverview.reason, null);
+  assert.equal(customOverview.location, 'custom');
+  assert.equal(customOverview.customCandidate, f.picked);
+  const openedCustom = await f.slot.handleLibraryRequest(id, { op: 'open' });
+  assert.equal(openedCustom.ok, true);
+  if (!openedCustom.ok || openedCustom.op !== 'open') assert.fail('expected open result');
+  assert.equal(openedCustom.state, 'ready');
+  assert.equal(openedCustom.location, 'custom');
+  const readCustom = await f.slot.handleLibraryRequest(id, { op: 'read', path: 'original.txt' });
+  assert.equal(readCustom.ok, true);
+  if (!readCustom.ok || readCustom.op !== 'read') assert.fail('expected read result');
+  assert.equal(readCustom.content, id);
+
+  assert.deepEqual(await f.invoke('ghosts:library-revert-default'), { ok: true });
+  verify(f.root);
+  await assertLibraryMetaOwner(f.root, id);
+  assert.equal(fs.statSync(join(f.root, '.cindy-library', 'tmp')).isDirectory(), true);
+  assert.equal(fs.statSync(join(f.root, '.cindy-library', 'backups')).isDirectory(), true);
+  assert.equal((await f.store.readSnapshot()).bindings[id], undefined);
+  const defaultOverview = await f.invoke('ghosts:library-overview') as GhostLibraryOverview;
+  assert.equal(defaultOverview.state, 'ready');
+  assert.equal(defaultOverview.reason, null);
+  assert.equal(defaultOverview.location, 'default');
+  assert.equal(defaultOverview.customCandidate, null);
+  const openedDefault = await f.slot.handleLibraryRequest(id, { op: 'open' });
+  assert.equal(openedDefault.ok, true);
+  if (!openedDefault.ok || openedDefault.op !== 'open') assert.fail('expected open result');
+  assert.equal(openedDefault.state, 'ready');
+  assert.equal(openedDefault.location, 'default');
+});
+
+test('rejects relocating or reverting when library ownership metadata does not match', async t => {
+  const first = await fixture(t);
+  plant(first.root, '_ns__other__hello');
+  await assert.rejects(first.invoke('ghosts:library-relocate', [id, first.picked]), /library meta belongs to a different plugin/);
+  assert.equal(fs.existsSync(join(first.picked, id)), false);
+  assert.equal((await first.store.readSnapshot()).bindings[id], undefined);
+
+  const second = await fixture(t);
+  await second.bind();
+  fs.writeFileSync(
+    join(second.picked, id, '.cindy-library', 'meta.json'),
+    JSON.stringify({ version: 1, ghostId: '_ns__other__hello', createdAt: 1 }),
+  );
+  await assert.rejects(second.invoke('ghosts:library-revert-default'), /library meta belongs to a different plugin/);
+  assert.equal(fs.existsSync(second.root), false);
+  assert.equal((await second.store.readSnapshot()).bindings[id]?.root, second.picked);
 });

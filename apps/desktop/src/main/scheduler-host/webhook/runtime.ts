@@ -1,5 +1,5 @@
 import { githubAppAuthorization, configureGithubAppRefresh } from '../../git-context/githubAppAuthorization.desktop.js';
-import { app, BrowserWindow, Notification } from 'electron';
+import { app, BrowserWindow, Notification, powerMonitor } from 'electron';
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { ScheduleWebhookHost, type ScheduleWebhookReceiver } from './index.js';
 import type { RemoteWebhookQuota } from './remote.js';
@@ -11,6 +11,7 @@ type Logger = ConstructorParameters<typeof ScheduleWebhookHost>[1];
 let host: ScheduleWebhookHost | null = null;
 let generation = 0;
 let stopWatchingAuth: (() => void) | null = null;
+let stopWatchingPower: (() => void) | null = null;
 
 function localIngressEnabled(): boolean {
   return !app.isPackaged && process.env.XDT_SCHEDULE_WEBHOOK_LOCAL === '1';
@@ -90,6 +91,17 @@ export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger
     ownerGeneration = state.ownerGeneration;
     next.authChanged(changed);
   });
+  const onSystemResume = () => {
+    next.checkConnectionHealth();
+  };
+  if (typeof powerMonitor?.on === 'function') {
+    try {
+      powerMonitor.on('resume', onSystemResume);
+      stopWatchingPower = () => powerMonitor.removeListener('resume', onSystemResume);
+    } catch (error) {
+      logger.warn?.('[schedule-webhook] power monitor unavailable for resume check', { error: String(error) });
+    }
+  }
   try {
     await next.start();
   } catch (error) {
@@ -110,6 +122,8 @@ export async function stopScheduleWebhooks(): Promise<void> {
   host = null;
   stopWatchingAuth?.();
   stopWatchingAuth = null;
+  stopWatchingPower?.();
+  stopWatchingPower = null;
   await current?.stop();
 }
 

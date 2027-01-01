@@ -1,7 +1,12 @@
 import type { SetupMigrationResult } from '../../shared/setupMigration.js';
+import { collaborationPortableOptions } from '../maker-host/collaborationSettingsStoreCore.js';
 import type { SetupApplyDeps, SetupApplyInput } from './apply.js';
 import type { SetupReadBack } from './setupExecutionCore.js';
-import { splitSettingsValues } from './plan.js';
+import { completePortableSettingsValues, splitSettingsValues } from './plan.js';
+
+export function settingsValuesForImport(id: string, values: Record<string, unknown>) {
+  return id === 'collaboration' ? collaborationPortableOptions.filter(values) : completePortableSettingsValues(id, values);
+}
 
 function codeOf(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
@@ -95,8 +100,9 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   }
   for (const item of plan.settings) {
     if (!keys.has(item.key) && item.state !== 'present') continue;
-    const values = snapshot.settings.find(group => group.id === item.id)?.values;
-    await reconcile(item.key, JSON.stringify(values ?? null), async recorded => {
+    const source = snapshot.settings.find(group => group.id === item.id)?.values;
+    const values = source && settingsValuesForImport(item.id, source);
+    await reconcile(item.key, JSON.stringify(source ?? null), async recorded => {
       const group = deps.settingsGroup(item.id);
       if (!values || !Object.keys(values).length || !group) return false;
       let matchesLockedState = false;

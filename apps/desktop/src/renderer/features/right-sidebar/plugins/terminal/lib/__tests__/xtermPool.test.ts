@@ -718,3 +718,129 @@ describe('openTerminalExternalLink', () => {
     }
   });
 });
+
+describe('terminal selection copy shortcut', () => {
+  const originalElectronAPI = Object.getOwnPropertyDescriptor(window, 'electronAPI');
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
+  const mountTerminal = async (tabId: string, platform: 'darwin' | 'win32' | 'linux') => {
+    const clipboardWriteText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: clipboardWriteText },
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { platform },
+    });
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      matches: false,
+      media: '',
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })));
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const entry = getOrCreateXterm(tabId);
+    const emitted: string[] = [];
+    entry.terminal.onData((data) => emitted.push(data));
+    entry.terminal.open(container);
+    await new Promise<void>((resolve) => entry.terminal.write('running server on :3000\r\n', resolve));
+
+    return {
+      entry,
+      emitted,
+      clipboardWriteText,
+      cleanup: () => {
+        disposeXterm(tabId);
+        container.remove();
+      },
+    };
+  };
+
+  const dispatchKeydown = (target: HTMLElement, init: KeyboardEventInit): KeyboardEvent => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      code: 'KeyC',
+      keyCode: 67,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  afterEach(() => {
+    __resetPoolForTesting();
+    vi.unstubAllGlobals();
+    if (originalElectronAPI) Object.defineProperty(window, 'electronAPI', originalElectronAPI);
+    else delete (window as { electronAPI?: unknown }).electronAPI;
+    if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    else delete (navigator as { clipboard?: unknown }).clipboard;
+    vi.clearAllMocks();
+  });
+
+  it('on macOS copies on Cmd+C and still sends Ctrl+C (SIGINT) while text is selected', async () => {
+    const { entry, emitted, clipboardWriteText, cleanup } = await mountTerminal('mac-copy-sigint', 'darwin');
+    try {
+      entry.terminal.select(8, 0, 6);
+      expect(entry.terminal.hasSelection()).toBe(true);
+      const textarea = entry.terminal.textarea!;
+
+      const cmdC = dispatchKeydown(textarea, { metaKey: true });
+      expect(cmdC.defaultPrevented).toBe(true);
+      expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+      expect(clipboardWriteText).toHaveBeenCalledWith('server');
+      expect(emitted).toEqual([]);
+      expect(entry.terminal.hasSelection()).toBe(true);
+
+      const ctrlC = dispatchKeydown(textarea, { ctrlKey: true });
+      expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+      expect(emitted).toEqual(['\x03']);
+      expect(ctrlC.defaultPrevented).toBe(true);
+
+      entry.terminal.select(8, 0, 6);
+      const cmdCtrlC = dispatchKeydown(textarea, { metaKey: true, ctrlKey: true });
+      expect(cmdCtrlC.defaultPrevented).toBe(true);
+      expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+      expect(emitted).toEqual(['\x03']);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each(['win32', 'linux'] as const)(
+    'on %s copies on Ctrl+C (and Meta+C) with selection and interrupts on Ctrl+C without selection',
+    async (platform) => {
+      const { entry, emitted, clipboardWriteText, cleanup } = await mountTerminal(`copy-${platform}`, platform);
+      try {
+        entry.terminal.select(8, 0, 6);
+        const textarea = entry.terminal.textarea!;
+
+        const ctrlCSelected = dispatchKeydown(textarea, { ctrlKey: true });
+        expect(ctrlCSelected.defaultPrevented).toBe(true);
+        expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+        expect(clipboardWriteText).toHaveBeenCalledWith('server');
+        expect(emitted).toEqual([]);
+
+        const metaCSelected = dispatchKeydown(textarea, { metaKey: true });
+        expect(metaCSelected.defaultPrevented).toBe(true);
+        expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+        expect(emitted).toEqual([]);
+
+        entry.terminal.clearSelection();
+        dispatchKeydown(textarea, { ctrlKey: true });
+        expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+        expect(emitted).toEqual(['\x03']);
+      } finally {
+        cleanup();
+      }
+    },
+  );
+});

@@ -6,7 +6,7 @@ import type {
   MakeFeatureMergePlan,
 } from '../../shared/cindyMakeMerge.js';
 import { CINDY_PERSONAL_BRANCH, makeSourceCheckoutPath, makeSourceRoot } from './sourcePaths.js';
-import { removeMergeWorktreeResidue } from './mergeCleanupResidue.js';
+import { removeMergeWorktreeResidue, unlinkIgnoredWorkspaceLinks } from './mergeCleanupResidue.js';
 import { PERSONAL_TRACKING_REF } from './personalRemote.js';
 import { uncarriedChanges } from './carriedChanges.js';
 
@@ -17,6 +17,7 @@ import {
   type ContentGit,
 } from './sourceContent.js';
 import {
+  assertNoConflictMarkers,
   assertNoGitOperation,
   commitLocalFiles,
   commitPersonalFiles,
@@ -199,6 +200,11 @@ export async function cleanupMergedCandidate(
       tip = normalized.commit;
       await retainLegacyTip();
     } else await assertNoGitOperation(git, worktree);
+    if (
+      process.platform === 'win32' &&
+      !(await unlinkIgnoredWorkspaceLinks(worktree, git, canCleanup))
+    )
+      return false;
     try {
       await git(['-c', 'core.longpaths=true', 'worktree', 'remove', worktree], source);
     } catch (error) {
@@ -438,7 +444,7 @@ export async function applyUpstreamMerge(
       if (missing.length) throw missingError(missing, result.commit);
     }
     try {
-      await git(['diff', '--check', state.upstreamCommit, result.commit], worktree);
+      await assertNoConflictMarkers(git, worktree, state.upstreamCommit, result.commit);
     } catch {
       throw mergeError('checksFailed');
     }
@@ -488,7 +494,7 @@ export async function applyUpstreamMerge(
     state.baselineTree ??
     (await git(['rev-parse', state.baselineCommit + '^{tree}'], worktree)).trim();
   try {
-    await git(['diff', '--check', before, tree], worktree);
+    await assertNoConflictMarkers(git, worktree, before, tree);
   } catch {
     throw mergeError('checksFailed');
   }
@@ -662,7 +668,7 @@ export async function applyFeatureMerge(
   )
     throw mergeError('baselineChanged');
   await git(['merge-base', '--is-ancestor', state.baselineCommit!, candidate.commit], source);
-  await git(['diff', '--check', state.baselineTree!, candidate.tree], source);
+  await assertNoConflictMarkers(git, source, state.baselineTree!, candidate.tree);
   if (!isCurrent()) throw mergeError('busy');
   await git(
     ['update-ref', 'refs/cindy-make/features/' + state.id + '/after', candidate.commit],
@@ -879,7 +885,6 @@ async function startRebaseCandidate(
         'rebase.updateRefs=false',
         'rebase',
         '--no-autostash',
-        '--no-update-refs',
         '--signoff',
         '--onto',
         state.upstreamCommit,

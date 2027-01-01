@@ -10,6 +10,7 @@ import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { Session } from '@/lib/ccAgent.types';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { SessionTaskMenu } from '../SessionTaskMenu';
+import { TaskTagMenuSection } from '@/features/task-tags/TaskTags';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { excludeClosedOwnedShares, subscribeOwnedShareClosure } from '@/features/device-link/sharedTaskVisibility';
 import {
@@ -37,6 +38,9 @@ const state = vi.hoisted(() => ({
   closeLink: vi.fn(),
   openLink: vi.fn(),
   invoke: vi.fn(),
+  getCreationPreview: vi.fn(),
+  getDeviceSessions: vi.fn(),
+  remoteListeners: new Set<() => void>(),
   removeDevice: vi.fn(),
   writeClipboard: vi.fn(),
   setMuted: vi.fn(),
@@ -78,7 +82,16 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, values?: { title: string; link: string }) => key === 'sharedTask.invitationMessage' ? `Join ${values?.title}\n${values?.link}\nOpen Cindy on mobile.` : key === 'runtimePlugins.title' ? 'taskPlugins' : key === 'projectSettings.title' ? 'projectSettings' : key === 'chat.sideChat.title' ? 'sideChat' : key.startsWith('taskMigration.') ? key : key.split('.').at(-1) }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  remoteProjectsStore: { removeDevice: state.removeDevice, getDeviceName: () => undefined },
+  remoteProjectsStore: {
+    removeDevice: state.removeDevice,
+    getDeviceName: () => undefined,
+    getCreationPreview: state.getCreationPreview,
+    getDeviceSessions: state.getDeviceSessions,
+    subscribe(listener: () => void) {
+      state.remoteListeners.add(listener);
+      return () => { state.remoteListeners.delete(listener); };
+    },
+  },
   isRemoteDeviceMarkedDisconnected: () => false,
   getSessionDeviceId: () => undefined,
 }));
@@ -98,6 +111,7 @@ vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
 const session = { id: 'task', title: 'Task', status: 'active' } as Session;
 function Harness({
   target = session,
+  loadTags = false,
   blocked = false,
   snooze = false,
   contextMenu = false,
@@ -108,6 +122,7 @@ function Harness({
   hasUnreadOrBusyState = false,
 }: {
   target?: Session;
+  loadTags?: boolean;
   blocked?: boolean;
   snooze?: boolean;
   contextMenu?: boolean;
@@ -149,7 +164,7 @@ function Harness({
           onDelete={vi.fn()}
           onOpenInNewWindow={vi.fn()}
           move={target.status === 'active' ? slot('move') : null}
-          tags={slot('tags')}
+          tags={loadTags ? <TaskTagMenuSection session={target} onMore={() => {}} /> : slot('tags')}
           copy={slot('copy')}
           exportShare={slot('export')}
         />
@@ -171,6 +186,9 @@ async function openSharingSubmenu() {
 beforeEach(() => {
   __resetInstalledGhostsStoreForTest();
   vi.clearAllMocks();
+  state.invoke.mockReset();
+  state.getCreationPreview.mockReturnValue(undefined);
+  state.getDeviceSessions.mockReturnValue([]);
   state.runningSnapshot = new Map();
   state.sidebarWindow = false;
   state.openSideChatTab.mockResolvedValue(true);
@@ -393,6 +411,41 @@ it('reports a failed mute instead of leaving the row showing a state that never 
   openMenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'muteNotifications' }));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith('muteNotificationsFailed'));
+});
+
+it.each(['pending', 'failed'])('skips remote menu metadata for a %s preview until the session arrives', async (phase) => {
+  const target = { ...session, deviceLinkDeviceId: 'device-b' };
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:task-tags:execute'
+    ? { tags: [], sessions: [] }
+    : { available: false, detail: null });
+  state.getCreationPreview.mockReturnValue({ row: target, editAfterFailure: phase === 'failed' ? vi.fn() : undefined });
+  const view = render(<Harness target={target} loadTags />);
+  expect(state.remoteListeners.size).toBe(0);
+  await act(async () => openMenu());
+  expect(state.invoke).not.toHaveBeenCalled();
+  expect(labels()).not.toContain('title');
+  expect(state.getCreationPreview).toHaveBeenCalledWith(target.id);
+  expect(state.getDeviceSessions).toHaveBeenCalledWith('device-b');
+
+  state.getDeviceSessions.mockReturnValue([{ ...target }]);
+  await act(async () => state.remoteListeners.forEach(listener => listener()));
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+  expect(state.invoke).toHaveBeenCalledWith('device-b', 'local-db:task-tags:execute', [{ action: 'get', sessionIds: [target.id] }]);
+  expect(state.invoke).toHaveBeenCalledWith('device-b', 'maker:shared-task', [{ action: 'state', sessionId: target.id }]);
+  view.unmount();
+  expect(state.remoteListeners.size).toBe(0);
+});
+
+it.each(['handed-off', 'other-device'])('keeps metadata available for %s previews', async (kind) => {
+  const target = { ...session, deviceLinkDeviceId: 'device-b' };
+  state.getCreationPreview.mockReturnValue({
+    row: kind === 'other-device' ? { ...target, deviceLinkDeviceId: 'device-a' } : target,
+    handedOff: kind === 'handed-off',
+  });
+  render(<Harness target={target} />);
+  await act(async () => openMenu());
+  expect(labels()).toContain('tags');
+  expect(state.invoke).toHaveBeenCalledWith('device-b', 'maker:shared-task', [{ action: 'state', sessionId: target.id }]);
 });
 
 it('hides the mute entry for a task whose notifications another device sends', () => {

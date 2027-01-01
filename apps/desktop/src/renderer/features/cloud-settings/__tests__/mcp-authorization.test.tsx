@@ -80,17 +80,60 @@ describe('native cloud MCP credentials', () => {
       expect(f.manage.mock.calls.filter(([c]) => c.operation === 'list').length).toBe(2),
     );
   });
-  it('clears new input when leaving the category or losing the connection', async () => {
+  const headerField = (field: 'Name' | 'Value') =>
+    screen.getByLabelText<HTMLInputElement>(`settings.mcp.fields.header${field}Placeholder`);
+  const fillDrafts = (token: HTMLInputElement) => {
+    fireEvent.change(token, { target: { value: 'fixture-token' } });
+    fireEvent.change(headerField('Name'), { target: { value: 'X-Draft' } });
+    fireEvent.change(headerField('Value'), { target: { value: 'fixture-value' } });
+  };
+
+  it.each([
+    { action: 'remove saved header', label: 'settings.mcp.fields.removeRow X-API-Key', values: { headerName: 'X-API-Key' }, keepToken: true, keepHeader: true },
+    { action: 'save header', saveIndex: 1, values: { headerName: 'X-Draft', headerValue: 'fixture-value' }, keepToken: true, keepHeader: false },
+    { action: 'save token', saveIndex: 0, values: { bearerToken: 'fixture-token' }, keepToken: false, keepHeader: true },
+    { action: 'remove token', label: 'cloudSettings.mcpRemoveToken', values: {}, keepToken: false, keepHeader: true },
+  ])('keeps unrelated credential drafts after $action', async ({ label, saveIndex, values, keepToken, keepHeader }) => {
     const f = await setup();
-    fireEvent.change(f.token, { target: { value: 'synthetic-secret' } });
-    f.view.rerender(<CloudMcpAuthorization {...props} client={f.client} active={false} />);
+    fillDrafts(f.token);
+    const button = label
+      ? screen.getByRole('button', { name: label })
+      : screen.getAllByRole('button', { name: 'settings.mcp.save' })[saveIndex!];
+    fireEvent.click(button);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledOnce());
+    expect(f.manage.mock.calls.filter(([command]) => command.operation === 'run')).toEqual([
+      [expect.objectContaining({ values })],
+    ]);
+    expect(headerField('Name').value).toBe('X-Draft');
+    expect({
+      token: f.token.value,
+      header: headerField('Value').value,
+    }).toEqual({
+      token: keepToken ? 'fixture-token' : '',
+      header: keepHeader ? 'fixture-value' : '',
+    });
+  });
+
+  it.each([
+    { scenario: 'leaving the category', change: { active: false } },
+    { scenario: 'losing the connection', change: { online: false } },
+  ])('clears both credential drafts after $scenario and reopening', async ({ change }) => {
+    const f = await setup();
+    fillDrafts(f.token);
+    f.view.rerender(<CloudMcpAuthorization {...props} client={f.client} {...change} />);
     expect(screen.queryByLabelText('settings.mcp.fields.token')).toBeNull();
-    f.view.rerender(<CloudMcpAuthorization {...props} client={f.client} online={false} />);
-    expect(
-      screen
-        .getAllByRole('button', { name: 'cloudSettings.mcpCredentials' })
-        .every((b) => b.matches(':disabled')),
-    ).toBe(true);
+    expect(screen.queryByLabelText('settings.mcp.fields.headerValuePlaceholder')).toBeNull();
+    if (change.online === false) {
+      expect(screen.getAllByRole('button', { name: 'cloudSettings.mcpCredentials' })
+        .every((button) => button.matches(':disabled'))).toBe(true);
+    }
+    f.view.rerender(<CloudMcpAuthorization {...props} client={f.client} />);
+    await waitFor(() => expect(f.manage.mock.calls.filter(([command]) => command.operation === 'list')).toHaveLength(2));
+    fireEvent.click((await screen.findAllByRole('button', { name: 'cloudSettings.mcpCredentials' }))[0]);
+    expect(screen.getByLabelText<HTMLInputElement>('settings.mcp.fields.token').value).toBe('');
+    expect(headerField('Name').value).toBe('');
+    expect(headerField('Value').value).toBe('');
+    expect(f.manage.mock.calls.some(([command]) => command.operation === 'run')).toBe(false);
   });
   it('uses status after a lost write response without resubmitting the credential', async () => {
     const f = await setup();

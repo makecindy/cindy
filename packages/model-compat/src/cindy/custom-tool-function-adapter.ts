@@ -3,6 +3,7 @@ import { Transform, type TransformCallback } from 'node:stream';
 import { TextDecoder } from 'node:util';
 
 import { unwrapFreeformToolInput } from '../upstream/responses/apply-patch-envelope.js';
+import { nextSseBlock } from '../upstream/server/sse-payload-rewrite.js';
 import { shortenResponsesItemId } from './proxy/transform.js';
 import { ChatBridgeToolContext, type ChatBridgeToolSpec } from './tool-context.js';
 import type { ChatBridgeLogger, ResponsesRequest } from './types.js';
@@ -384,14 +385,10 @@ class CustomToolResponseTransform extends Transform {
     )).join('');
   }
   private drainFrames(): void {
-    for (;;) {
-      const lf = this.pending.indexOf('\n\n');
-      const crlf = this.pending.indexOf('\r\n\r\n');
-      const index = lf < 0 ? crlf : crlf < 0 ? lf : Math.min(lf, crlf);
-      if (index < 0) return;
-      const delimiter = index === crlf ? '\r\n\r\n' : '\n\n';
-      this.push(this.rewriteFrame(this.pending.slice(0, index), delimiter));
-      this.pending = this.pending.slice(index + delimiter.length);
+    let frame;
+    while ((frame = nextSseBlock(this.pending))) {
+      this.pending = frame.rest;
+      this.push(this.rewriteFrame(frame.block, frame.delimiter));
     }
   }
   override _transform(chunk: Buffer, _encoding: string, callback: TransformCallback): void {

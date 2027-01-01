@@ -183,6 +183,7 @@ interface UseCCAgentChatReturn {
   outputLimit: OutputLimitDetails | null;
   errorIsRecoverable: boolean;
   errorRetryText: string | null;
+  activeTurnRecovery: boolean;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
   blockedQueueHeadClientId: string | null;
@@ -192,6 +193,7 @@ interface UseCCAgentChatReturn {
   errorInstanceId?: string;
   errorPersistId: string | null;
   liveErrorPersistedRow: ChatMessage | null;
+  liveErrorPersistedRowPending: boolean;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait: { resumeAt: number } | null;
@@ -960,6 +962,7 @@ export function useCCAgentChat(
     outputLimit: lightState.error ? (lightState.outputLimit ?? null) : null,
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
+    activeTurnRecovery: lightState.activeTurnRecovery,
     queueHeadRetry: lightState.queueHeadRetry,
     inputNotDispatched: lightState.inputNotDispatched,
     blockedQueueHeadClientId: lightState.blockedQueueHeadClientId,
@@ -969,6 +972,7 @@ export function useCCAgentChat(
     errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
     liveErrorPersistedRow: lightState.liveErrorPersistedRow,
+    liveErrorPersistedRowPending: lightState.liveErrorPersistedRowPending === true,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,

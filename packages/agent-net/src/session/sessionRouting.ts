@@ -1,9 +1,10 @@
 import {
   DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
-  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isScopedPeer,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isLatestHistoryRead, isScopedPeer,
   type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type DeviceLinkPeerTransportReset, type Envelope, type InvokePayload, type LinkClosePayload,
 } from '@cindy/device-link';
+import { readWithLinkRecovery, readWithSessionRecovery } from './focusedHistoryRead.js';
 import { isSessionUnlinkedPushChannel, type AgentNetSessionLinks } from './sessionLinks.js';
 import {
   PEER_LINK_CONNECTION_METHODS, PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS,
@@ -21,6 +22,8 @@ function delegate(connection: DeviceLinkClient, names: readonly (PeerLinkConnect
 }
 
 const OWNED_BY_CONNECTION = [...PEER_LINK_CONNECTION_METHODS, ...PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS];
+const MOBILE_OPEN_ACCEPT_MIN_MS = 250;
+const MOBILE_OPEN_ACCEPT_MAX_MS = 500;
 const VIEW_PACKAGE_LOCAL_ONLY = 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY';
 
 function sessionInvokePayload(payload: InvokePayload): InvokePayload | null {
@@ -53,6 +56,10 @@ export interface RouteSessionPeersOptions {
   isHandoffBlocked?: (dst: string) => boolean;
   legacyForHandoff?: () => DeviceLinkClient | null;
   canRecoverPendingOpen?: (dst: string) => boolean;
+  onForeground?: (check: () => void) => () => void;
+  isFocusedHistory?: (dst: string, sessionId: string) => boolean;
+  historyFocusToken?: () => object | undefined;
+  recoverHistoryLink?: (deviceId: string, check: () => void) => Promise<void>;
   onSessionHandoff?: (dst: string) => void;
 }
 
@@ -80,7 +87,11 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
   const targetOutboundPeers = new Map<string, { pending: number; accepted: boolean }>();
   const targetCloseDecisions = new WeakMap<Envelope, boolean>();
   const targetReturnStalled = new Map<string, { generation: number; session: string; since: number }>();
+  const silentHistoryStreams = new Map<string, string>();
   const pruneStalledPeers = () => {
+    for (const [peer, stream] of silentHistoryStreams) {
+      if (links.sessionStreamId(peer) !== stream) silentHistoryStreams.delete(peer);
+    }
     for (const [peer, entry] of targetReturnStalled) {
       if (links.sessionStreamId(peer) !== entry.session || target.getPeerLinkGeneration(peer) !== entry.generation) {
         targetReturnStalled.delete(peer);
@@ -117,6 +128,20 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     const request = sessionInvokePayload(payload);
     return request ? links.invoke(dst, request, timeoutMs, options)
       : { ok: false, error: { code: 'IPC_ERROR', message: VIEW_PACKAGE_LOCAL_ONLY } };
+  };
+  const focusedHistoryAllowed = (dst: string, id: string) => !isScopedPeer(dst) && routeOptions?.isFocusedHistory?.(dst, id) === true
+    && routeOptions.canRecoverPendingOpen?.(dst) === true && !routeOptions.isHandoffBlocked?.(dst)
+    && !target.isOutboundExplicitlyClosed(dst) && !links.isOutboundExplicitlyClosed(dst);
+  const supplemented = new WeakSet<object>();
+  const sessionReads = new WeakSet<object>();
+  const ackWindow = (dst: string) => Math.max(1000, 4 * (links.peerRttMs?.(dst) ?? target.getRelayRttMs?.() ?? 0));
+  const historyAckStalled = (dst: string, checkSingleWrite = false) => target.getReliableSendQueueDepth(dst) >= (checkSingleWrite ? 1 : 2) && target.hasPendingRequestsTo(dst)
+    && (target.getReliableAckWaitMs?.(dst) ?? 0) >= ackWindow(dst);
+  const canReadFocusedHistory = (dst: string, id: string) => {
+    const stream = links.sessionStreamId(dst);
+    const focus = routeOptions?.historyFocusToken?.();
+    return !!stream && !(focus && (supplemented.has(focus) || sessionReads.has(focus))) && silentHistoryStreams.get(dst) !== stream && focusedHistoryAllowed(dst, id)
+      && (target.needsLinkRecovery(dst) || !target.isLinkReady(dst) || historyAckStalled(dst));
   };
   const invoke: Routed['invoke'] = async (dst, payload, timeoutMs, options) => {
     if (options?.cancelBeforeWrite) {
@@ -169,12 +194,12 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     const eligible = read || bootstrap || payload.channel === REMOTE_RESOURCE_MANIFEST_CHANNEL
       || payload.channel === REMOTE_RESOURCE_LIST_CHANNEL || payload.channel === REMOTE_RESOURCE_GET_CHANNEL;
     pruneStalledPeers();
-    const invokeOnTarget = async (callOptions: Parameters<DeviceLinkClient['invoke']>[3]) => {
+    const invokeOnTarget = async (callOptions: Parameters<DeviceLinkClient['invoke']>[3], budgetMs = timeoutMs) => {
       const targetWasReady = target.isLinkReady(dst);
       const targetGeneration = targetWasReady && session ? target.getPeerLinkGeneration(dst) : 0;
       const invokeStartedAt = performance.now();
       try {
-        const result = await target.invoke(dst, payload, timeoutMs, callOptions);
+        const result = await target.invoke(dst, payload, budgetMs, callOptions);
         const activeStalled = targetReturnStalled.get(dst);
         if (activeStalled && invokeStartedAt >= activeStalled.since) {
           targetReturnStalled.delete(dst);
@@ -194,6 +219,44 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         tryRetireSupersededTarget(dst);
       }
     };
+    const historyId = routeOptions?.isFocusedHistory && !options?.cancelWait && isLatestHistoryRead(payload)
+      && !options?.background && !options?.preSendAsync && !isScopedPeer(dst)
+      && typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined;
+    const focus = historyId && routeOptions?.historyFocusToken?.();
+    const focusedHistory = () => !!historyId && focus === routeOptions?.historyFocusToken?.() && focusedHistoryAllowed(dst, historyId);
+    const free = () => !focus || (!supplemented.has(focus) && !sessionReads.has(focus));
+    if (focusedHistory() && free()) {
+      const claim = () => {
+        if (!focus) return true;
+        if (supplemented.has(focus)) return false;
+        supplemented.add(focus);
+        return true;
+      };
+      const params = { dst, payload, options, timeoutMs, links, original: invokeOnTarget, silent: silentHistoryStreams,
+        checkAfterMs: () => ackWindow(dst), claim, current: focusedHistory,
+        releaseUnsent: () => { if (focus) supplemented.delete(focus); } };
+      const sessionFirst = async (stream: string, budgetMs: number | undefined) => {
+        if (focus) sessionReads.add(focus);
+        try {
+          return await readWithLinkRecovery({
+            ...params, stream, target, timeoutMs: budgetMs, recover: routeOptions?.recoverHistoryLink,
+          });
+        } finally { if (focus) sessionReads.delete(focus); }
+      };
+      const recovering = target.needsLinkRecovery(dst) || !target.isLinkReady(dst);
+      if (session && silentHistoryStreams.get(dst) !== session
+        && (recovering || targetReturnStalled.has(dst) || historyAckStalled(dst))) {
+        return sessionFirst(session, timeoutMs);
+      }
+      if (target.isLinkReady(dst)) {
+        const originalGeneration = target.getPeerLinkGeneration(dst);
+        return readWithSessionRecovery({ ...params, free, sessionFirst,
+          originalLink: () => target.getPeerLinkGeneration(dst) === originalGeneration,
+          connectionEpoch: () => target.getConnectionEpoch?.(),
+          ackStalled: single => historyAckStalled(dst, single),
+        });
+      }
+    }
     if (!session || (!pinned && (!eligible || !target.isLinkReady(dst)))) return invokeOnTarget(options);
     const control = useSession ? links : target;
     const generation = control.getPeerLinkGeneration(dst);
@@ -248,6 +311,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         }
       }
       options?.preSend?.();
+      options?.beforeDispatch?.();
       const useSession = outboundBySession(dst);
       pruneStalledPeers();
       if (useSession || links.involves(dst)) log?.debug(`agent-net session route openLink peer=${dst.slice(0, 24)} session=${useSession} owned=${links.ownsOutbound(dst)}`
@@ -296,14 +360,29 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         const accepted = await target.openLink(dst, payload, timeoutMs, watch ? {
           ...options,
           watchRecovery: resume => {
+            const deadline = performance.now() + (timeoutMs ?? Infinity);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            let waited = false;
             const check = (peer: string) => {
-              if (peer !== dst || targetOutboundPeers.get(dst) !== outbound || !links.available(dst)
+              if (peer !== dst || timer !== undefined || targetOutboundPeers.get(dst) !== outbound || !links.available(dst)
                 || links.ownsOutbound(dst) || target.connectionFor(dst) !== target || target.isLinkReady(dst)
                 || target.isOutboundExplicitlyClosed(dst) || !canHandoffOpenLink(dst)
                 || routeOptions?.canRecoverPendingOpen?.(dst) === false) return;
+              if (!waited && routeOptions?.canRecoverPendingOpen) {
+                const rtt = links.peerRttMs?.(dst) ?? 0;
+                const grace = Math.min(Math.max(MOBILE_OPEN_ACCEPT_MIN_MS, 4 * rtt),
+                  MOBILE_OPEN_ACCEPT_MAX_MS, Math.floor((deadline - performance.now()) / 4));
+                if (grace > 0) {
+                  waited = true;
+                  timer = setTimeout(() => { timer = undefined; check(dst); }, grace);
+                  return;
+                }
+              }
               resume(remainingMs => openOnSession(true, remainingMs));
             };
-            return both(() => links.onPeerSendProgress(check), () => target.onPeerSendProgress(check));
+            const off = both(() => links.onPeerSendProgress(check), () => target.onPeerSendProgress(check));
+            const offForeground = routeOptions?.onForeground?.(() => check(dst));
+            return () => { clearTimeout(timer); off(); offForeground?.(); };
           },
         } : options);
         outbound.accepted = target.isLinkReady(dst) || target.needsLinkRecovery(dst);
@@ -319,6 +398,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       if (direction !== 'inbound') {
         targetOutboundPeers.delete(dst);
         targetReturnStalled.delete(dst);
+        silentHistoryStreams.delete(dst);
         pendingRetire.delete(dst);
       }
       const session = direction === 'inbound' ? links.ownsInbound(dst) : links.ownsOutbound(dst) || links.needsLinkRecovery(dst);
@@ -442,6 +522,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     noteRemoteControlDisabled: (deviceId) => {
       targetOutboundPeers.delete(deviceId);
       targetReturnStalled.delete(deviceId);
+      silentHistoryStreams.delete(deviceId);
       links.noteRemoteControlDisabled(deviceId);
       target.noteRemoteControlDisabled(deviceId);
     },
@@ -452,7 +533,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       return [...sessions, ...target.getPeerLinkSnapshots().filter((snapshot) => !seen.has(snapshot.deviceId))];
     },
     start: () => { links.start(); return target.start(); },
-    stop: (options) => { desktopLeases.clear(); targetOutboundPeers.clear(); targetReturnStalled.clear(); links.stop(options); return target.stop(options); },
+    stop: (options) => { desktopLeases.clear(); targetOutboundPeers.clear(); targetReturnStalled.clear(); silentHistoryStreams.clear(); links.stop(options); return target.stop(options); },
   };
   const peerLinkCounters = (dst: string) => {
     const connection = target.connectionFor(dst);
@@ -466,6 +547,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
   const own = (connection: DeviceLinkClient): PeerLinks => ((connection as unknown) === target ? router : connection);
   const router: PeerLinks = {
     ...delegate(target, OWNED_BY_CONNECTION),
+    hasOfflineDirectPath: (dst) => target.connectionFor(dst).hasOfflineDirectPath(dst),
     onPeerTransportReset: (cb: (change: DeviceLinkPeerTransportReset) => void) =>
       target.onPeerTransportReset((change) => {
         if (targetIsSuperseded(change.deviceId)) return;
@@ -473,6 +555,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       }),
     ...perPeer,
     ...merged,
+    canReadFocusedHistory,
     connectionFor: (dst) => {
       const connection = target.connectionFor(dst);
       if ((connection as unknown) === target) return router;
