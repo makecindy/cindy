@@ -3280,6 +3280,28 @@ describe('group attachments', () => {
     expect(h.local.addPastedImages).not.toHaveBeenCalled();
   });
 
+  it('does not refocus the input when an attachment pick finishes after the composer goes offline', async () => {
+    h.chat.server = true;
+    const data = group({ supportsAttachments: true });
+    await render(data, 'ready', 'm1', '');
+    h.chat.online = false;
+    await render(data, 'ready', 'm1', '');
+    h.inputFocus.mockClear();
+    await act(async () => {
+      h.local.options.onPicked();
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    expect(h.inputFocus).not.toHaveBeenCalled();
+    h.chat.online = true;
+    await render(data, 'ready', 'm1', '');
+    h.inputFocus.mockClear();
+    await act(async () => {
+      h.local.options.onPicked();
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    expect(h.inputFocus).toHaveBeenCalledOnce();
+  });
+
   it.each([['bot', true], ['bot', false], ['user', true], ['user', false]] as const)('renders the original enterprise plugin after posting a %s reply to the group (authored=%s)', async (authorKind, sharedByAuthor) => {
     const api = await import('@/plugins/groupPluginShare');
     const pluginId = 'c' + '6'.repeat(24);

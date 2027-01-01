@@ -547,7 +547,11 @@ export function BotGroupComposer({
     return () => { pluginDraft.current = false; };
   }, [groupId, deviceId, topic]);
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const focusInput = () => requestAnimationFrame(() => inputRef.current?.focus());
+  const inputFocusAllowedRef = useRef(online && !hidden);
+  inputFocusAllowedRef.current = online && !hidden;
+  const focusInput = () => requestAnimationFrame(() => {
+    if (inputFocusAllowedRef.current) inputRef.current?.focus();
+  });
   const tray = useBotGroupComposerAttachments({
     deviceId,
     upload: uploadAttachment,
