@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { pinTransferEntry } from '../../../../desktop/src/main/device-link/remoteAttachmentCore.js';
 import { restorePeerWorkspace, type readPeerWorkspace } from '../../../../desktop/src/main/task-migration/peerWorkspaceCore.js';
 import { assertDiskCapacity, assertMemoryCapacity } from '../../../../desktop/src/main/task-migration/resources.js';
+import { samePersistedDigest } from '../../../../desktop/src/main/restartStableIdentityCore.js';
 import { maxRepository, reservedTaskPath, taskGitStamp } from '../../../../desktop/src/main/task-migration/taskGitCore.js';
 import { createRecoveryArchive } from '../../../../desktop/src/main/worktree/recoveryArchiveIO.js';
 import { captureRepository, localRepository, restoreRepository } from './taskRepositoryCore.js';
@@ -201,34 +202,51 @@ export function trackTaskDirectory(dir: string, check: Check) {
   return { dir, check: root, capture, clean, verify };
 }
 
-function treeEntries(dir: string) {
-  const entries: Array<[string, string]> = [];
+function treeSnapshot(dir: string) {
+  const root = lstatSync(dir, { bigint: true });
+  let stableEligible = process.platform !== 'win32' && root.isDirectory() && root.ino !== 0n && root.birthtimeNs > 0n;
+  const entries: Array<{ file: string; strict: string; stable: string }> = [];
   const walk = (current: string) => {
     for (const name of readdirSync(current).sort()) {
       const file = path.join(current, name);
       const s = lstatSync(file, { bigint: true });
-      entries.push([file, s.isDirectory() ? ['d', s.dev, s.ino].join(':') : ['f', s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':')]);
+      if (s.dev !== root.dev || s.birthtimeNs <= 0n || !s.ino) stableEligible = false;
+      const strict = s.isDirectory()
+        ? ['d', s.dev, s.ino].join(':')
+        : ['f', s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+      const stable = s.isDirectory()
+        ? ['d', s.ino, s.birthtimeNs].join(':')
+        : ['f', s.ino, s.birthtimeNs, s.size, s.mtimeNs, s.ctimeNs].join(':');
+      entries.push({ file, strict, stable });
       if (s.isDirectory()) walk(file);
     }
   };
   walk(dir);
-  return entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-}
-
-function treeDigest(dir: string, entries: Array<[string, string]>) {
-  return createHash('sha256').update(JSON.stringify(entries.map(([file, s]) => [path.relative(dir, file), s]))).digest('hex');
+  entries.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
+  const legacyDigest = createHash('sha256')
+    .update(JSON.stringify(entries.map(({ file, strict }) => [path.relative(dir, file), strict])))
+    .digest('hex');
+  const stableDigest = stableEligible
+    ? createHash('sha256')
+        .update(JSON.stringify([
+          ['r', root.ino.toString(), root.birthtimeNs.toString()],
+          ...entries.map(({ file, stable }) => [path.relative(dir, file), stable]),
+        ]))
+        .digest('hex')
+    : legacyDigest;
+  return { entries, legacyDigest, stableDigest };
 }
 
 export function taskTreeDigest(dir: string) {
-  return treeDigest(dir, treeEntries(dir));
+  return treeSnapshot(dir).stableDigest;
 }
 
 export function removeTaskTree(dir: string, expected: string, check: Check) {
   check();
-  const entries = treeEntries(dir);
-  if (treeDigest(dir, entries) !== expected) return false;
+  const { entries, legacyDigest, stableDigest } = treeSnapshot(dir);
+  if (!samePersistedDigest(stableDigest, legacyDigest, expected)) return false;
   try {
-    for (const [file, seen] of entries.reverse()) {
+    for (const { file, strict: seen } of entries.reverse()) {
       check();
       const s = lstatSync(file, { bigint: true });
       const now = s.isDirectory() ? ['d', s.dev, s.ino].join(':') : ['f', s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');

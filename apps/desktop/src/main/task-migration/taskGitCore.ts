@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { type BigIntStats, closeSync, constants, fstatSync, openSync, readSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { inflateSync } from 'node:zlib';
+import { samePersistedDigest } from '../restartStableIdentityCore.js';
 import type { PortableWorkspace } from './workspace.js';
 
 export const maxRepository = 32 * 1024 ** 2;
@@ -105,9 +106,12 @@ function indexFingerprint(file: string, initial: BigIntStats) {
 }
 
 function scanGit(root: string, recovery: boolean) {
-  const logical = recovery ? createHash('sha256') : undefined;
+  const legacyLogical = recovery ? createHash('sha256') : undefined;
+  const stableLogical = recovery ? createHash('sha256') : undefined;
   const hash = createHash('sha256');
   let count = 0;
+  let rootDev: bigint | undefined;
+  let stableEligible = process.platform !== 'win32';
   function scan(file: string, depth: number) {
     if (++count > 4096 || depth > 32) invalid();
     const stat = lstatSync(file, { bigint: true });
@@ -117,23 +121,32 @@ function scanGit(root: string, recovery: boolean) {
     const identity = [String(stat.ino), String(stat.birthtimeNs),
       ...(directory ? [] : [String(stat.ctimeNs), String(stat.size), String(stat.mtimeNs)])];
     hash.update(JSON.stringify([name, String(stat.dev), ...identity]));
-    if (logical) {
+    if (legacyLogical && stableLogical) {
+      if (stat.dev !== rootDev || stat.birthtimeNs <= 0n) stableEligible = false;
       const index = file === path.join(metadata, 'index') ? indexFingerprint(file, stat) : undefined;
-      logical.update(JSON.stringify([name, String(stat.dev), String(stat.uid), String(stat.gid),
+      legacyLogical.update(JSON.stringify([name, String(stat.dev), String(stat.uid), String(stat.gid),
+        String(stat.mode), index ?? identity]));
+      stableLogical.update(JSON.stringify([name, String(stat.uid), String(stat.gid),
         String(stat.mode), index ?? identity]));
     }
     if (directory) for (const name of readdirSync(file).sort()) scan(path.join(file, name), depth + 1);
   }
   const metadata = path.join(root, '.git');
-  if (logical) {
+  if (legacyLogical && stableLogical) {
     const project = lstatSync(root, { bigint: true });
     if (!project.isDirectory() || !project.ino) invalid();
-    logical.update(JSON.stringify([project.dev, project.ino, project.birthtimeNs, project.uid,
+    rootDev = project.dev;
+    if (project.birthtimeNs <= 0n) stableEligible = false;
+    legacyLogical.update(JSON.stringify([project.dev, project.ino, project.birthtimeNs, project.uid,
+      project.gid, project.mode].map(String)));
+    stableLogical.update(JSON.stringify([project.ino, project.birthtimeNs, project.uid,
       project.gid, project.mode].map(String)));
   }
   scan(metadata, 0);
   if (realpathSync.native(metadata) !== path.join(realpathSync.native(root), '.git')) invalid();
-  return { stamp: hash.digest('hex'), logical: logical?.digest('hex') };
+  const legacyDigest = legacyLogical?.digest('hex');
+  const stableDigest = stableEligible ? stableLogical?.digest('hex') : legacyDigest;
+  return { stamp: hash.digest('hex'), logical: stableDigest, legacyLogical: legacyDigest };
 }
 
 export function taskGitStamp(root: string) {
@@ -144,4 +157,14 @@ export function taskGitRecoveryStamp(root: string, strict?: string) {
   const { stamp, logical } = scanGit(root, true);
   if (!logical || (strict !== undefined && strict !== stamp) || taskGitStamp(root) !== stamp) invalid();
   return logical;
+}
+
+export function sameTaskGitRecoveryStamp(
+  root: string,
+  recorded: string | null | undefined,
+  options?: { readonly platform?: NodeJS.Platform },
+) {
+  const { stamp, logical, legacyLogical } = scanGit(root, true);
+  if (!logical || !legacyLogical || taskGitStamp(root) !== stamp) invalid();
+  return samePersistedDigest(logical, legacyLogical, recorded, options);
 }

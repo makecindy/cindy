@@ -14,7 +14,7 @@ import { migrationScope, type IncomingMigration, type MigrationRecord } from '..
 import { createMoveScope } from '../../../../desktop/src/main/task-migration/moveScopeCore.js';
 import { createTaskReceiver } from '../../../../desktop/src/main/task-migration/receiverCore.js';
 import { maxRepository } from '../../../../desktop/src/main/task-migration/taskGitCore.js';
-import { copyDirectory, ownedCopyDirectory, reconcilePeerCopy } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
+import { ownedCopyDirectory, reconcilePeerCopy, samePersistedCopyDirectory } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { restoreTaskBindings } from './taskBindingsCore.js';
 import { selectTaskProject, taskProjects } from './taskProjectCore.js';
 import { assertCopyRequest, providers, receiveDeviceCopy } from './taskReceiveCore.js';
@@ -157,7 +157,7 @@ async function settleDeviceRequest(request: TaskMigrationRequest, admission: Tas
     if (!ownedCopyDirectory(record, base)) conflict();
     current.assertCurrent();
     if (!lstatSync(record.workingDir, { bigint: true, throwIfNoEntry: false })) return;
-    if (copyDirectory(record.workingDir) !== record.copyProof?.directory) conflict();
+    if (!samePersistedCopyDirectory(record.workingDir, record.copyProof?.directory)) conflict();
     current.assertCurrent();
     if (record.selectedProject) {
       const tree = (record as { peerTree?: unknown }).peerTree;

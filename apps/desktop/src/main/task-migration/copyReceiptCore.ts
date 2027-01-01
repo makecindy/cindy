@@ -10,7 +10,8 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { migrationScope, type IncomingMigration } from './journal.js';
 import { readTaskMoveBindings, type RestoredBindings, type TaskMoveBindingsBundle } from './moveBindingsBundle.js';
-import { taskGitRecoveryStamp } from './taskGitCore.js';
+import { samePersistedIdentity } from '../restartStableIdentityCore.js';
+import { sameTaskGitRecoveryStamp, taskGitRecoveryStamp } from './taskGitCore.js';
 import { verifyTaskImages } from './taskImageCore.js';
 
 type Receive = Extract<TaskMigrationRequest, { action: 'receive' }>;
@@ -30,11 +31,34 @@ export function copyDirectory(directory: string) {
   return [stat.dev, stat.ino, stat.birthtimeNs, realpathSync.native(directory)].join(':');
 }
 
+export function samePersistedCopyDirectory(
+  directory: string,
+  recorded: string | null | undefined,
+  options?: { readonly platform?: NodeJS.Platform },
+) {
+  return samePersistedIdentity(copyDirectory(directory), recorded, {
+    requirePositiveBirthtimeIndex: 2,
+    platform: options?.platform,
+  });
+}
+
 export function ownedCopyDirectory(record: IncomingMigration, root: string) {
   const selected = record.selectedProject;
   if (!selected) return path.dirname(record.workingDir) === root && path.basename(record.workingDir).startsWith('project-');
   return path.dirname(record.workingDir) === path.resolve(selected.project) && path.basename(record.workingDir).startsWith('cindy-') &&
     selected.children.length === 1 && selected.children[0][0] === record.workingDir && !selected.worktree;
+}
+
+function splitDatabaseIdentity(value: string): { filePath: string; identity: string } | null {
+  const c3 = value.lastIndexOf(':');
+  if (c3 <= 0) return null;
+  const c2 = value.lastIndexOf(':', c3 - 1);
+  if (c2 <= 0) return null;
+  const c1 = value.lastIndexOf(':', c2 - 1);
+  if (c1 <= 0) return null;
+  const filePath = value.slice(0, c1);
+  if (!filePath) return null;
+  return { filePath, identity: value.slice(c1 + 1) };
 }
 
 export function projectDatabaseIdentity(client: Pick<DbClient, 'withMemberDatabase'>) {
@@ -45,6 +69,24 @@ export function projectDatabaseIdentity(client: Pick<DbClient, 'withMemberDataba
   return [realpathSync.native(name), stat.dev, stat.ino, stat.birthtimeNs].join(':');
 }
 
+export function samePersistedDatabaseIdentity(
+  client: Pick<DbClient, 'withMemberDatabase'>,
+  recorded: string | null | undefined,
+  options?: { readonly platform?: NodeJS.Platform },
+) {
+  if (!recorded) return false;
+  const live = projectDatabaseIdentity(client);
+  if (live === recorded) return true;
+  const liveParts = splitDatabaseIdentity(live);
+  const recParts = splitDatabaseIdentity(recorded);
+  if (!liveParts || !recParts || liveParts.filePath !== recParts.filePath) return false;
+  return samePersistedIdentity(liveParts.identity, recParts.identity, {
+    expectedParts: 3,
+    requirePositiveBirthtimeIndex: 2,
+    platform: options?.platform,
+  });
+}
+
 export type RepositoryProof = { stamp: string; database: string; recovery: string };
 
 export function captureTaskRepository(client: DbClient, root: string, stamp: string): RepositoryProof {
@@ -52,18 +94,18 @@ export function captureTaskRepository(client: DbClient, root: string, stamp: str
 }
 
 export function verifyTaskRepository(client: DbClient, root: string, proof: RepositoryProof) {
-  if (!proof || proof.database !== projectDatabaseIdentity(client) || !digestText(proof.stamp) ||
-      !digestText(proof.recovery) || taskGitRecoveryStamp(root) !== proof.recovery) conflict();
+  if (!proof || !samePersistedDatabaseIdentity(client, proof.database) || !digestText(proof.stamp) ||
+      !digestText(proof.recovery) || !sameTaskGitRecoveryStamp(root, proof.recovery)) conflict();
 }
 
 export function verifyCommittedCopyProject(client: DbClient, record: IncomingMigration) {
   const proof = record.copyProof;
-  if (!proof || copyDirectory(record.workingDir) !== proof.directory) conflict();
+  if (!proof || !samePersistedCopyDirectory(record.workingDir, proof.directory)) conflict();
   if (proof.repository) {
     if (!proof.dividerId) conflict();
     verifyTaskRepository(client, record.workingDir, proof.repository);
   }
-  if (proof.images && proof.images.database !== projectDatabaseIdentity(client)) conflict();
+  if (proof.images && !samePersistedDatabaseIdentity(client, proof.images.database)) conflict();
 }
 
 function validMoveProof(record: IncomingMigration) {
@@ -135,11 +177,24 @@ export async function reconcilePeerCopy(
   const initial = stamp(file);
   const parent = copyDirectory(path.dirname(file));
   let committed = false;
+  let liveWorkingDir: string | undefined;
+  let liveDatabase: string | undefined;
   let assets: (() => void) | undefined;
+  function verifyCommittedInProcess() {
+    verifyCommittedCopyProject(scope.db, record);
+    const currentDir = copyDirectory(record.workingDir);
+    if (liveWorkingDir !== undefined && currentDir !== liveWorkingDir) conflict();
+    liveWorkingDir = currentDir;
+    if (proof?.repository || proof?.images) {
+      const currentDb = projectDatabaseIdentity(scope.db);
+      if (liveDatabase !== undefined && currentDb !== liveDatabase) conflict();
+      liveDatabase = currentDb;
+    }
+  }
   function authorized() {
     delivery();
     journal.assertCurrent();
-    if (committed) verifyCommittedCopyProject(scope.db, record);
+    if (committed) verifyCommittedInProcess();
     assets?.();
     if (db !== getCurrentDbClientSnapshot() || self() !== record.receiverDeviceId ||
         caller !== getDeviceLinkInvokeContext() || caller?.controllerDeviceId !== peer ||
@@ -155,7 +210,7 @@ export async function reconcilePeerCopy(
     if (!proof?.images && !proof?.repository) return;
     const images = proof.images ? await verifyTaskImages(scope.db, record.id, proof.images, current) : undefined;
     const check = () => {
-      verifyCommittedCopyProject(scope.db, record);
+      verifyCommittedInProcess();
       images?.();
     };
     check();

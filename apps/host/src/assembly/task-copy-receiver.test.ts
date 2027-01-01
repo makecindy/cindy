@@ -616,3 +616,92 @@ for (const fault of ['image', 'bundle', 'copy'] as const) {
     assert.equal((await f.invoke(f.request)).stage, 'cancelled');
   });
 }
+
+test('Host receiver dispatches arrival continuation and cancels unsent project copy across reboot st_dev drift while rejecting replaced folders', { skip: process.platform === 'win32' }, async t => {
+  const shiftCopyDirectoryDev = (value: string, delta = 5n) => {
+    const sep = value.indexOf(':');
+    assert.ok(sep > 0);
+    return `${BigInt(value.slice(0, sep)) + delta}${value.slice(sep)}`;
+  };
+
+  const sent: string[] = [];
+  let live!: ReturnType<typeof createArrivalQueue>;
+  const f = await incomingCopy(t, { queue: (raw, lease) => {
+    live = createArrivalQueue(raw, sent, { profile: lease.profile, current: () => lease });
+    t.after(() => live.dispose());
+    return new Proxy({}, { get: (_, key) => {
+      const value = Reflect.get(live, key);
+      return typeof value === 'function' ? value.bind(live) : value;
+    } });
+  } });
+  const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move: { autoContinue: true } })));
+  assert.equal((await f.invoke({ ...f.receive, files: { ...f.files, manifest } })).stage, 'active');
+  const persisted = await read(f.file);
+  persisted.copyProof!.directory = shiftCopyDirectoryDev(persisted.copyProof!.directory);
+  await fs.writeFile(f.file, JSON.stringify(persisted));
+  const settled = await f.invoke(f.status);
+  assert.equal((settled.handoff as { continuation?: string } | undefined)?.continuation, 'accepted');
+  await until(() => sent.length > 0, 'drifted arrival dispatch');
+  assert.equal(sent.length, 1);
+
+  const sentReplaced: string[] = [];
+  let liveReplaced!: ReturnType<typeof createArrivalQueue>;
+  const fReplaced = await incomingCopy(t, { queue: (raw, lease) => {
+    liveReplaced = createArrivalQueue(raw, sentReplaced, { profile: lease.profile, current: () => lease });
+    t.after(() => liveReplaced.dispose());
+    return new Proxy({}, { get: (_, key) => {
+      const value = Reflect.get(liveReplaced, key);
+      return typeof value === 'function' ? value.bind(liveReplaced) : value;
+    } });
+  } });
+  const manifestReplaced = await fReplaced.upload(Buffer.from(JSON.stringify({ ...fReplaced.workspace, move: { autoContinue: true } })));
+  assert.equal((await fReplaced.invoke({ ...fReplaced.receive, files: { ...fReplaced.files, manifest: manifestReplaced } })).stage, 'active');
+  const recReplaced = await read(fReplaced.file);
+  await fs.rm(recReplaced.workingDir, { recursive: true });
+  await fs.mkdir(recReplaced.workingDir);
+  const settledReplaced = await fReplaced.invoke(fReplaced.status);
+  assert.equal((settledReplaced.handoff as { continuation?: string } | undefined)?.continuation, 'accepted');
+  assert.equal(sentReplaced.length, 0);
+
+  const f2 = await incomingCopy(t);
+  const project = path.join(f2.root, 'existing-project-drift');
+  await fs.mkdir(project);
+  f2.raw.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(project, 1);
+  const origTx = f2.client.tx;
+  let txCalls = 0;
+  f2.client.tx = async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
+    if (name === 'session.importShare' && ++txCalls === 1) {
+      f2.hold();
+      f2.state.held = false;
+    }
+    return origTx(name, input, transfer, check);
+  };
+  await assert.rejects(f2.invoke({ ...f2.receive, targetProject: project }));
+  const unsent = await read(f2.file);
+  assert.equal(sync.existsSync(unsent.workingDir), true);
+  unsent.copyProof!.directory = shiftCopyDirectoryDev(unsent.copyProof!.directory);
+  await fs.writeFile(f2.file, JSON.stringify(unsent));
+  const cancelled = await target(f2).invoke(f2.request);
+  assert.equal(cancelled.stage, 'cancelled');
+  assert.equal(sync.existsSync(unsent.workingDir), false);
+
+  const f3 = await incomingCopy(t);
+  const project3 = path.join(f3.root, 'existing-project-replaced');
+  await fs.mkdir(project3);
+  f3.raw.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(project3, 1);
+  const origTx3 = f3.client.tx;
+  f3.client.tx = async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
+    if (name === 'session.importShare') {
+      f3.hold();
+      f3.state.held = false;
+    }
+    return origTx3(name, input, transfer, check);
+  };
+  await assert.rejects(f3.invoke({ ...f3.receive, targetProject: project3 }));
+  const unsent3 = await read(f3.file);
+  await fs.rm(unsent3.workingDir, { recursive: true });
+  await fs.mkdir(unsent3.workingDir);
+  await fs.writeFile(path.join(unsent3.workingDir, 'user.txt'), 'keep');
+  await assert.rejects(target(f3).invoke(f3.request), /MIGRATION_ID_CONFLICT/);
+  assert.equal(await fs.readFile(path.join(unsent3.workingDir, 'user.txt'), 'utf8'), 'keep');
+});
