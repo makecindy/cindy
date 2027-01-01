@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-22T00:20:00.002Z",
+  "updatedAt": "2027-01-01T13:08:25.380Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -208,25 +208,6 @@
       "modelRef": "anthropic/claude-opus-5-6"
     },
     {
-      "id": "anthropic/claude-sonnet-5-6",
-      "name": "Sonnet 5.6",
-      "status": "active",
-      "sortOrder": 6,
-      "routes": [
-        {
-          "providerId": "anthropic",
-          "modelId": "claude-sonnet-5-6",
-          "agents": [
-            "claude-code",
-            "codex"
-          ],
-          "referencePriceGroup": "global"
-        }
-      ],
-      "nativeApi": "anthropic-messages",
-      "modelRef": "anthropic/claude-sonnet-5-6"
-    },
-    {
       "id": "anthropic/claude-opus-5-5",
       "name": "Opus 5.5",
       "status": "active",
@@ -244,6 +225,25 @@
       ],
       "nativeApi": "anthropic-messages",
       "modelRef": "anthropic/claude-opus-5-5"
+    },
+    {
+      "id": "anthropic/claude-sonnet-5-6",
+      "name": "Sonnet 5.6",
+      "status": "active",
+      "sortOrder": 6,
+      "routes": [
+        {
+          "providerId": "anthropic",
+          "modelId": "claude-sonnet-5-6",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "anthropic/claude-sonnet-5-6"
     },
     {
       "id": "anthropic/claude-sonnet-5-5",
@@ -850,6 +850,34 @@
           "contextWindow": 272000
         }
       }
+    },
+    {
+      "id": "openai/gpt-6.2-cyber",
+      "name": "GPT-6.2 Cyber",
+      "status": "active",
+      "routes": [
+        {
+          "providerId": "openai",
+          "modelId": "gpt-6.2-cyber",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "openai-responses",
+      "modelRef": "openai/gpt-6.2-cyber",
+      "perAgent": {
+        "codex": {
+          "contextWindow": 272000
+        },
+        "claude-code": {
+          "contextWindow": 272000
+        }
+      },
+      "sortOrder": 27,
+      "defaultEnabled": false
     },
     {
       "id": "openai/gpt-6.3-astra",
@@ -1556,6 +1584,29 @@
       ],
       "nativeApi": "openai-responses",
       "modelRef": "xai/grok-4.7-build-fast"
+    },
+    {
+      "id": "xai/grok-5-beta",
+      "name": "Grok 5 Beta",
+      "sortOrder": 48,
+      "routes": [
+        {
+          "providerId": "xai",
+          "modelId": "xai/grok-5-beta",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "openai-responses",
+      "modelRef": "xai/grok-5-beta",
+      "perAgent": {
+        "claude-code": {
+          "defaultEnabled": false
+        }
+      }
     },
     {
       "id": "xai/grok-4.6",
@@ -2431,12 +2482,7 @@
           "defaults": {
             "supportsFastMode": false
           },
-          "referencePriceGroup": "global",
-          "forceOverrides": {
-            "supportsImageInput": true
-          },
-          "overrideReason": "DeepSeek documents the legacy deepseek-v4-flash ID as an alias routed to DeepSeek V4.1 Flash, which accepts image input. The Cindy AI Gateway currently reports text-only modalities for this route, so correct that stale capability for the XD route only.",
-          "overrideVerifiedAt": "2026-11-26"
+          "referencePriceGroup": "global"
         }
       ],
       "nativeApi": "openai-completions",
@@ -2814,70 +2860,6 @@
       "modelRef": "moonshotai/kimi-k3"
     },
     {
-      "id": "moonshot-kimi-code/k3.2-flash",
-      "name": "Kimi K3.2 Flash",
-      "sortOrder": 38,
-      "routes": [
-        {
-          "providerId": "moonshot-kimi-code",
-          "modelId": "k3.2-flash",
-          "agents": [
-            "claude-code",
-            "codex"
-          ],
-          "defaults": {
-            "contextWindow": 1048576,
-            "modalities": {
-              "input": [
-                "text",
-                "image",
-                "video"
-              ],
-              "output": [
-                "text"
-              ]
-            },
-            "efforts": [
-              "low",
-              "high",
-              "max"
-            ],
-            "officialDocs": "https://www.kimi.com/code/docs/en/kimi-code/models.html"
-          },
-          "interfaces": [
-            {
-              "profileId": "moonshot-kimi-code-anthropic-messages"
-            },
-            {
-              "profileId": "moonshot-kimi-code-openai-completions"
-            },
-            {
-              "profileId": "moonshot-kimi-code-openai-responses"
-            }
-          ],
-          "preferredInterfaces": {
-            "claude-code": [
-              "moonshot-kimi-code-anthropic-messages"
-            ],
-            "codex": [
-              "moonshot-kimi-code-openai-responses",
-              "moonshot-kimi-code-openai-completions"
-            ],
-            "pi": [
-              "moonshot-kimi-code-anthropic-messages"
-            ]
-          }
-        }
-      ],
-      "nativeApi": "anthropic-messages",
-      "modelRef": "moonshotai/kimi-k3.2-flash",
-      "nativeApis": [
-        "anthropic-messages",
-        "openai-responses",
-        "openai-completions"
-      ]
-    },
-    {
       "id": "moonshotai/kimi-k3.1-pro",
       "name": "Kimi K3.1 Pro",
       "sortOrder": 39,
@@ -3022,6 +3004,105 @@
       ],
       "nativeApi": "anthropic-messages",
       "modelRef": "moonshotai/kimi-k3.1-pro-highspeed",
+      "nativeApis": [
+        "anthropic-messages",
+        "openai-responses",
+        "openai-completions"
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3.2-flash",
+      "name": "Kimi K3.2 Flash",
+      "sortOrder": 41,
+      "routes": [
+        {
+          "providerId": "moonshot-kimi-cn",
+          "modelId": "kimi-k3.2-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "cn",
+          "defaults": {
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        },
+        {
+          "providerId": "moonshot-kimi-global",
+          "modelId": "kimi-k3.2-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global",
+          "defaults": {
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        }
+      ],
+      "nativeApi": "openai-completions",
+      "modelRef": "moonshotai/kimi-k3.2-flash"
+    },
+    {
+      "id": "moonshot-kimi-code/k3.2-flash",
+      "name": "Kimi K3.2 Flash",
+      "sortOrder": 41,
+      "routes": [
+        {
+          "providerId": "moonshot-kimi-code",
+          "modelId": "k3.2-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "defaults": {
+            "efforts": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high",
+            "officialDocs": "https://www.kimi.com/code/docs/en/kimi-code/models.html"
+          },
+          "interfaces": [
+            {
+              "profileId": "moonshot-kimi-code-anthropic-messages"
+            },
+            {
+              "profileId": "moonshot-kimi-code-openai-completions"
+            },
+            {
+              "profileId": "moonshot-kimi-code-openai-responses"
+            }
+          ],
+          "preferredInterfaces": {
+            "claude-code": [
+              "moonshot-kimi-code-anthropic-messages"
+            ],
+            "codex": [
+              "moonshot-kimi-code-openai-responses",
+              "moonshot-kimi-code-openai-completions"
+            ],
+            "pi": [
+              "moonshot-kimi-code-anthropic-messages"
+            ]
+          }
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "moonshotai/kimi-k3.2-flash",
       "nativeApis": [
         "anthropic-messages",
         "openai-responses",
@@ -15406,78 +15487,6 @@
         }
       ],
       "contextWindow": 262144
-    },
-    {
-      "id": "openai/gpt-6.2-cyber",
-      "name": "GPT-6.2 Cyber",
-      "status": "active",
-      "routes": [
-        {
-          "providerId": "openai",
-          "modelId": "gpt-6.2-cyber",
-          "agents": [
-            "claude-code",
-            "codex"
-          ],
-          "referencePriceGroup": "global"
-        }
-      ],
-      "nativeApi": "openai-responses",
-      "modelRef": "openai/gpt-6.2-cyber",
-      "perAgent": {
-        "codex": {
-          "contextWindow": 272000
-        },
-        "claude-code": {
-          "contextWindow": 272000
-        }
-      },
-      "sortOrder": 27,
-      "defaultEnabled": false
-    },
-    {
-      "id": "moonshotai/kimi-k3.2-flash",
-      "name": "Kimi K3.2 Flash",
-      "sortOrder": 41,
-      "routes": [
-        {
-          "providerId": "moonshot-kimi-cn",
-          "modelId": "kimi-k3.2-flash",
-          "agents": [
-            "claude-code",
-            "codex"
-          ],
-          "referencePriceGroup": "cn",
-          "defaults": {
-            "efforts": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ]
-          }
-        },
-        {
-          "providerId": "moonshot-kimi-global",
-          "modelId": "kimi-k3.2-flash",
-          "agents": [
-            "claude-code",
-            "codex"
-          ],
-          "defaults": {
-            "efforts": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ]
-          }
-        }
-      ],
-      "nativeApi": "openai-completions",
-      "modelRef": "moonshotai/kimi-k3.2-flash"
     }
   ],
   "nativeApiRules": [
@@ -17648,6 +17657,52 @@
       ]
     },
     {
+      "id": "openai/gpt-6.2-cyber",
+      "aliases": [
+        "gpt-6.2-cyber"
+      ],
+      "defaults": {
+        "name": "GPT-6.2 Cyber",
+        "group": "gpt",
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000,
+        "efforts": [],
+        "defaultEffort": null,
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://developers.openai.com/api/docs/models/gpt-6.2-cyber",
+        "description": "OpenAI cyber security reasoning model; access requires Daybreak Red approval and separate model approval"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 40,
+              "outputPerMtok": 200,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.2-cyber",
+                "verifiedAt": "2026-12-22"
+              },
+              "cacheReadPerMtok": 2,
+              "cacheWritePerMtok": 50,
+              "maxInputTokens": 272001
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "openai/gpt-6.3-astra",
       "aliases": [
         "gpt-6.3-astra"
@@ -19018,6 +19073,62 @@
                 "kind": "provider-official",
                 "url": "https://docs.x.ai/developers/pricing",
                 "verifiedAt": "2026-09-24"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "xai/grok-5-beta",
+      "aliases": [
+        "grok-5-beta"
+      ],
+      "defaults": {
+        "name": "Grok 5 Beta",
+        "group": "grok",
+        "contextWindow": 576000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "maxOutputTokens": 128000,
+        "supportsImageInput": true,
+        "officialDocs": "https://docs.grok.com/developers/models/grok-5-beta"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1,
+              "outputPerMtok": 3,
+              "cacheReadPerMtok": 0.1,
+              "maxInputTokens": 256000,
+              "effectiveFrom": "2026-12-31",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://docs.grok.com/developers/pricing",
+                "verifiedAt": "2026-12-31"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "cacheReadPerMtok": 0.2,
+              "minInputTokens": 256000,
+              "effectiveFrom": "2026-12-31",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://docs.grok.com/developers/pricing",
+                "verifiedAt": "2027-01-01"
               }
             }
           ]
@@ -22704,49 +22815,6 @@
       }
     },
     {
-      "id": "moonshotai/kimi-k3.2-flash",
-      "aliases": [
-        "kimi-k3.2-flash",
-        "k3.2-flash"
-      ],
-      "defaults": {
-        "name": "Kimi K3.2 Flash",
-        "group": "china",
-        "contextWindow": 1048576,
-        "maxOutputTokens": 1048576,
-        "supportsImageInput": true,
-        "efforts": [
-          "low",
-          "high",
-          "max"
-        ],
-        "defaultEffort": "high",
-        "officialDocs": "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart"
-      },
-      "referencePriceGroups": [
-        {
-          "id": "cn",
-          "prices": [
-            {
-              "currency": "CNY",
-              "variant": "standard",
-              "inputPerMtok": 2,
-              "outputPerMtok": 8,
-              "cacheReadPerMtok": 0.04,
-              "cacheWritePerMtok": 2,
-              "cacheWrite1hPerMtok": 4,
-              "effectiveFrom": "2026-12-26",
-              "source": {
-                "kind": "provider-official",
-                "url": "https://platform.kimi.com/docs/pricing/chat",
-                "verifiedAt": "2026-12-26"
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
       "id": "moonshotai/kimi-k3.1-pro",
       "aliases": [
         "kimi-k3.1-pro",
@@ -22866,6 +22934,79 @@
                 "kind": "provider-official",
                 "url": "https://platform.kimi.ai/docs/pricing/chat",
                 "verifiedAt": "2026-11-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3.2-flash",
+      "aliases": [
+        "kimi-k3.2-flash",
+        "k3.2-flash"
+      ],
+      "defaults": {
+        "name": "Kimi K3.2 Flash",
+        "group": "china",
+        "contextWindow": 1048576,
+        "maxOutputTokens": 1048576,
+        "supportsImageInput": true,
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "officialDocs": "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart",
+        "modalities": {
+          "input": [
+            "text",
+            "image",
+            "video"
+          ],
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "referencePriceGroups": [
+        {
+          "id": "cn",
+          "prices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 8,
+              "cacheReadPerMtok": 0.04,
+              "cacheWritePerMtok": 2,
+              "cacheWrite1hPerMtok": 4,
+              "effectiveFrom": "2026-12-26",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.kimi.com/docs/pricing/chat",
+                "verifiedAt": "2026-12-26"
+              }
+            }
+          ]
+        },
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 1.2,
+              "cacheReadPerMtok": 0.006,
+              "cacheWritePerMtok": 0.3,
+              "cacheWrite1hPerMtok": 0.6,
+              "effectiveFrom": "2026-12-30",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.kimi.ai/docs/pricing/chat",
+                "verifiedAt": "2026-12-30"
               }
             }
           ]
@@ -24488,6 +24629,44 @@
       }
     },
     {
+      "id": "qwen/qwen-audio-3.1-tts-plus",
+      "aliases": [
+        "qwen-audio-3.1-tts-plus"
+      ],
+      "defaults": {
+        "name": "Qwen Audio 3.1 TTS Plus",
+        "mode": "audio_speech",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "audio"
+          ]
+        },
+        "officialDocs": "https://help.aliyun.com/zh/model-studio/non-realtime-tts-user-guide"
+      }
+    },
+    {
+      "id": "qwen/qwen-audio-3.1-tts-flash",
+      "aliases": [
+        "qwen-audio-3.1-tts-flash"
+      ],
+      "defaults": {
+        "name": "Qwen Audio 3.1 TTS Flash",
+        "mode": "audio_speech",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "audio"
+          ]
+        },
+        "officialDocs": "https://help.aliyun.com/zh/model-studio/non-realtime-tts-user-guide"
+      }
+    },
+    {
       "id": "alibaba/cosyvoice-v3.5-plus",
       "aliases": [
         "cosyvoice-v3.5-plus"
@@ -25682,52 +25861,6 @@
         },
         "officialDocs": "https://help.aliyun.com/zh/model-studio/qwen-audio-realtime-user-guides"
       }
-    },
-    {
-      "id": "openai/gpt-6.2-cyber",
-      "aliases": [
-        "gpt-6.2-cyber"
-      ],
-      "defaults": {
-        "name": "GPT-6.2 Cyber",
-        "group": "gpt",
-        "contextWindow": 1050000,
-        "maxOutputTokens": 128000,
-        "efforts": [],
-        "defaultEffort": null,
-        "modalities": {
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ]
-        },
-        "officialDocs": "https://developers.openai.com/api/docs/models/gpt-6.2-cyber",
-        "description": "OpenAI cyber security reasoning model; access requires Daybreak Red approval and separate model approval"
-      },
-      "referencePriceGroups": [
-        {
-          "id": "global",
-          "prices": [
-            {
-              "currency": "USD",
-              "variant": "standard",
-              "inputPerMtok": 40,
-              "outputPerMtok": 200,
-              "effectiveFrom": "2026-12-21",
-              "source": {
-                "kind": "provider-official",
-                "url": "https://developers.openai.com/api/docs/models/gpt-6.2-cyber",
-                "verifiedAt": "2026-12-22"
-              },
-              "cacheReadPerMtok": 2,
-              "cacheWritePerMtok": 50,
-              "maxInputTokens": 272001
-            }
-          ]
-        }
-      ]
     }
   ],
   "interfaceProfiles": [
@@ -28239,6 +28372,7 @@
       "martllm",
       "minimax-cn",
       "minimax-global",
+      "modelscope",
       "moonshot-kimi-cn",
       "moonshot-kimi-code",
       "moonshot-kimi-global",
@@ -28252,6 +28386,7 @@
       "tencent-tokenhub",
       "tokenrhythm",
       "trustedrouter",
+      "voight",
       "volcengine-agent-plan",
       "volcengine-api",
       "xd",

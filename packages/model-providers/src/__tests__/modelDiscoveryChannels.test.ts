@@ -10,7 +10,7 @@ import {
 } from '../modelMetadataLayers.js';
 import type { ProviderRuntimeModelConfig } from '../types.js';
 import { buildUserProvider } from '../user-provider.js';
-import { isAgentSelectableModel } from '../classification.js';
+import { classifyModel, isAgentSelectableModel } from '../classification.js';
 import { projectProviderMediaModels } from '../providerMediaModels.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
@@ -29,14 +29,19 @@ describe('shared provider discovery', () => {
     const discovered = parseModelsListResponse(response, baseUrl + '/models')!;
     expect(discovered.map(model => model.id)).toEqual(response.data.map(model => model.id));
     expect(discovered.map(model => model.discoveredMetadata?.mode)).toEqual([
-      'chat', 'image_generation', 'audio_speech', 'audio_transcription', 'video_generation', 'decision', 'chat',
+      'chat', 'image_generation', 'audio_speech', 'audio_transcription', 'video_generation', 'evaluation', 'chat',
     ]);
-    const rows = mergeDiscoveredRuntimeModels([], discovered);
+    const rows = mergeDiscoveredRuntimeModels([
+      { id: 'decision-model', name: 'Decision model', nativeApi: 'typesafe-system-one' },
+    ], discovered);
     const provider = buildUserProvider({ id: 'custom-connection', name: 'Connection', runtimes: {
       pi: { baseUrl, models: rows, wireProtocol: 'openai-chat' },
     } });
     expect(provider.models.pi?.filter(model => isAgentSelectableModel(model, { userProvider: true }))
       .map(model => model.id)).toEqual(['deepseek-v4.1-flash-1214', 'gemini-mixed']);
+    const decision = provider.models.pi?.find(model => model.id === 'decision-model')!;
+    expect(decision).toMatchObject({ mode: 'evaluation', nativeApi: 'typesafe-system-one' });
+    expect(classifyModel(decision)).toBe('decision');
     const lookalike = parseModelsListResponse(response, 'https://api.quicksilverpro.io.example.org/v1/models')!;
     expect(lookalike.every(model => model.discoveredMetadata?.mode === undefined)).toBe(true);
   });

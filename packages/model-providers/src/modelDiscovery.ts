@@ -135,7 +135,7 @@ const quickSilverSpecializedModes: ReadonlyMap<string, NonNullable<ModelMetadata
   ['audio.speech', 'audio_speech'],
   ['audio.transcriptions', 'audio_transcription'],
   ['videos', 'video_generation'],
-  ['systemone', 'decision'],
+  ['systemone', 'evaluation'],
 ]);
 
 function quickSilverModelMode(apis: unknown, outputs: unknown): ModelMetadata['mode'] {
