@@ -4,6 +4,7 @@ import type {
   ComposerDraftClearReason,
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
+import type { RemoteSerializedAttachment } from './types';
 
 export interface PendingRemoteDraftClear {
   baseRevision?: number;
@@ -17,6 +18,7 @@ export interface SyncedComposerDraftCacheEntry {
   sessionKey: string;
   text: string;
   attachments: ComposerDraftAttachment[];
+  localAttachments?: RemoteSerializedAttachment[];
   revision: number;
   updatedAt: number;
   dirtyText?: boolean;
@@ -142,7 +144,7 @@ function makePresenceKey(accountKey: string, sessionKey: string): string {
 
 function hasVisibleDraftContent(entry: SyncedComposerDraftCacheEntry | undefined): boolean {
   if (!entry) return false;
-  return entry.text.trim().length > 0 || entry.attachments.length > 0;
+  return entry.text.trim().length > 0 || entry.attachments.length > 0 || !!entry.localAttachments?.length;
 }
 
 function hasRetainedEntryState(entry: SyncedComposerDraftCacheEntry | undefined): boolean {
@@ -203,6 +205,7 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
       sessionKey: parsed.sessionKey,
       text: parsed.text,
       attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+      ...(Array.isArray(parsed.localAttachments) ? { localAttachments: parsed.localAttachments } : {}),
       revision:
         typeof parsed.revision === 'number' && Number.isFinite(parsed.revision)
           ? parsed.revision
@@ -440,6 +443,13 @@ export function writeSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  if (entry) {
+    const localAttachments = entry.localAttachments ?? memoryCache.get(cKey)?.localAttachments;
+    if (localAttachments?.length) {
+      const syncedIds = new Set(entry.attachments.map(attachment => attachment.id));
+      entry = { ...entry, localAttachments: localAttachments.filter(attachment => !syncedIds.has(attachment.id)) };
+    }
+  }
   evictedKeys.delete(cKey);
   pendingEvictedTextEdits.delete(cKey);
   entryMutationEpochs.delete(cKey);
@@ -485,6 +495,22 @@ export function writeSyncedComposerDraft(
   trimMemoryCache(cKey);
 }
 
+export function updateLocalComposerDraftAttachments(
+  deviceId: string,
+  sessionKey: string,
+  update: (attachments: RemoteSerializedAttachment[]) => RemoteSerializedAttachment[],
+): void {
+  const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
+  const previous = cached?.localAttachments ?? [];
+  const next = update(previous);
+  if (next === previous || (!previous.length && !next.length)) return;
+  writeSyncedComposerDraft(deviceId, sessionKey, {
+    deviceId, sessionKey, text: '', attachments: [], revision: 0, updatedAt: 0,
+    ...cached,
+    localAttachments: next,
+  });
+}
+
 export function recordPendingRemoteDraftClear(
   deviceId: string,
   sessionKey: string,
@@ -499,6 +525,7 @@ export function recordPendingRemoteDraftClear(
       sessionKey,
       text: '',
       attachments: [],
+      localAttachments: [],
       revision: prev?.revision ?? info.baseRevision ?? 0,
       updatedAt: info.clearedAt,
       pendingClear: info,
@@ -646,6 +673,7 @@ export function recordPendingLocalDraftText(
             sessionKey,
             text: latest.text,
             attachments: stored?.attachments ?? [],
+            ...(stored?.localAttachments ? { localAttachments: stored.localAttachments } : {}),
             revision: Math.max(stored?.revision ?? 0, latest.observedRevision),
             updatedAt: Math.max(latest.updatedAt, (stored?.updatedAt ?? 0) + 1),
             dirtyText: true,

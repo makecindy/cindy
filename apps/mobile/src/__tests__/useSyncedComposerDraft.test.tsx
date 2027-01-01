@@ -1750,6 +1750,74 @@ describe('useSyncedComposerDraft', () => {
     expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
   });
 
+  it.each([false, true])('restores completed uploads across conversation switches (pending clear: %s)', async (pendingClear) => {
+    const sessionKey = 'attachment-draft';
+    const deviceId = 'mac-mini';
+    let visible: RemoteSerializedAttachment[] = [];
+    let hostAttachments: ComposerDraftAttachment[] = [];
+    let revision = 1;
+    const makeUpload = (id: string, category: 'image' | 'file', size: number): RemoteSerializedAttachment => {
+      const ext = category === 'image' ? '.png' : '.bin';
+      const name = `${id}${ext}`;
+      const mimeType = category === 'image' ? 'image/png' : 'application/octet-stream';
+      const path = buildAttachmentOssRef({ ossKey: `uploads/${name}`, mimeType, originalName: name, size, sha256: 'f'.repeat(64) });
+      return { id, name, category, size, ext, mimeType, path, url: path };
+    };
+    const photo = makeUpload('photo', 'image', 2048);
+    const largeFile = makeUpload('large', 'file', 80 * 1024 * 1024);
+    const hostDraft = () => hostAttachments.length
+      ? { sessionKey, text: '', attachments: hostAttachments, revision, updatedAt: revision }
+      : null;
+    const mutations: string[] = [];
+    const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { draft: args[0] === sessionKey ? hostDraft() : null, revision };
+      }
+      const mutation = args[0] as { op: string; attachment?: ComposerDraftAttachment };
+      mutations.push(mutation.op);
+      revision += 1;
+      if (mutation.op === 'clear') hostAttachments = [];
+      if (mutation.attachment) {
+        hostAttachments = [...hostAttachments, {
+          ...mutation.attachment, mediaUrl: `cindy-media://blobs/${'e'.repeat(64)}.png`, addedAt: revision,
+        }];
+      }
+      return { applied: true, revision, draft: hostDraft(), ...(mutation.op === 'clear' ? { clearedAt: Date.now() } : {}) };
+    };
+    const hook = mountHook({
+      deviceId, sessionKey, connected: !pendingClear, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => visible,
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { visible = []; },
+    });
+    await act(async () => {});
+    if (pendingClear) act(() => { hook.current.clearSyncedDraft(); });
+    const uploads = pendingClear ? [photo] : [largeFile, photo];
+    visible = [...uploads];
+    await act(async () => {
+      for (const attachment of uploads) hook.current.syncUploadedAttachment(attachment);
+    });
+
+    const reopenDraft = async () => {
+      visible = [];
+      hook.rerender({ sessionKey: 'another-task' });
+      await act(async () => {});
+      expect(visible).toEqual([]);
+      hook.rerender({ sessionKey });
+      await act(async () => {});
+      expect(visible.map(attachment => attachment.id).sort()).toEqual(uploads.map(attachment => attachment.id).sort());
+    };
+    await reopenDraft();
+    if (pendingClear) {
+      expect(mutations).toEqual([]);
+      hook.rerender({ connected: true });
+      await act(async () => {});
+    }
+    await reopenDraft();
+    expect(hostAttachments.map(attachment => attachment.id)).toEqual([photo.id]);
+    expect(mutations).toEqual(pendingClear ? ['clear', 'addAttachment'] : ['addAttachment']);
+  });
+
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {
     const text = 'check attachments';
     const attachments: RemoteSerializedAttachment[] = [];

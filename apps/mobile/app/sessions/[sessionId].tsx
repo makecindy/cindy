@@ -1876,9 +1876,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         });
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
-      if (queueEditingRef.current || messageEditingRef.current || isCompanionSubpage) return;
+      if (queueEditingRef.current || messageEditingRef.current || isCompanionSubpage || isSharedTaskPeer(deviceId)) return;
       const draft = syncedComposerDraftRef.current;
-      if (remoteHistoryAvailable && draft?.localHydrated) draft.syncUploadedAttachment(attachment);
+      if (draft?.localHydrated) draft.syncUploadedAttachment(attachment);
       else uploadsBeforeHydration.current.add(attachment.id);
     },
     onError: setAttachmentError,
@@ -6551,12 +6551,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
 
   useEffect(() => {
-    if (!remoteHistoryAvailable || !syncedComposerDraft.localHydrated || !uploadsBeforeHydration.current.size) return;
+    if (!syncedComposerDraft.localHydrated || !uploadsBeforeHydration.current.size) return;
     for (const attachment of attachmentsRef.current) {
       if (uploadsBeforeHydration.current.has(attachment.id)) syncedComposerDraft.syncUploadedAttachment(attachment);
     }
     uploadsBeforeHydration.current.clear();
-  }, [remoteHistoryAvailable, syncedComposerDraft.localHydrated, syncedComposerDraft.syncUploadedAttachment]);
+  }, [syncedComposerDraft.localHydrated, syncedComposerDraft.syncUploadedAttachment]);
 
   const shareLightboxImage = useCallback(async (
     media: MobileMessageGalleryImage['payload']['media'],

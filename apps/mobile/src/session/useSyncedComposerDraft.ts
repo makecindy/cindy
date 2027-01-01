@@ -36,6 +36,7 @@ import {
   recordPendingRemoteDraftAttachmentRemoval,
   recordPendingRemoteDraftClear,
   retainSyncedComposerDraftObserver,
+  updateLocalComposerDraftAttachments,
   writeSyncedComposerDraft,
   type PendingRemoteDraftClear,
   type SyncedComposerDraftCacheEntry,
@@ -1725,12 +1726,9 @@ export function useSyncedComposerDraft(
         if (cached.pendingClear) {
           locallyClearedRef.current = true;
         }
-        if (cached.pendingClear && !hasNewDraftContent) {
-          if (optionsRef.current.getCurrentText() || optionsRef.current.getCurrentAttachments().length) {
-            clearPresentation('cached');
-          }
-          updateObservedComposerDraft(deviceId, sessionKey, revisionRef.current, true, '');
-          return;
+        if (cached.pendingClear && !hasNewDraftContent &&
+          (optionsRef.current.getCurrentText() || optionsRef.current.getCurrentAttachments().length)) {
+          clearPresentation('cached');
         }
         const currentText = optionsRef.current.getCurrentText();
         const pendingScopeEdit = localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey))?.textEdit;
@@ -1744,6 +1742,12 @@ export function useSyncedComposerDraft(
           }
           if (cached.attachments.length > 0) {
             applyRemoteAttachments(cached.attachments);
+          }
+          if (cached.localAttachments?.length) {
+            const current = optionsRef.current.getCurrentAttachments();
+            const currentIds = new Set(current.map(attachment => attachment.id));
+            const restored = cached.localAttachments.filter(attachment => !currentIds.has(attachment.id));
+            if (restored.length) optionsRef.current.onApplyRemoteAttachments([...current, ...restored]);
           }
         } finally {
           applyingRemoteRef.current = false;
@@ -2154,9 +2158,13 @@ export function useSyncedComposerDraft(
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
       const category = toDraftAttachmentCategory(attachment.category);
-      if (!shouldPreuploadComposerDraftAttachment(category, attachment.size)) return;
       const remoteRef = extractRemoteAttachmentRef(attachment);
       if (!remoteRef) return;
+      if (syncedAttachmentIdsRef.current.has(attachment.id) || inFlightAddIdsRef.current.has(attachment.id)) return;
+      updateLocalComposerDraftAttachments(targetDeviceId, targetSessionKey, (current) =>
+        current.some(item => item.id === attachment.id) ? current : [...current, attachment],
+      );
+      if (!shouldPreuploadComposerDraftAttachment(category, attachment.size)) return;
       if (!optionsRef.current.connected || unsupportedDraftSyncDevices.has(targetDeviceId)) return;
 
       const epoch = scopeEpochRef.current;
@@ -2209,7 +2217,8 @@ export function useSyncedComposerDraft(
           ) {
             return;
           }
-          const record = res && observeAttachmentReceipt(targetDeviceId, targetSessionKey, 'addAttachment', res);
+          const isStaleReceipt = res && res.revision < revisionRef.current;
+          const record = res && !isStaleReceipt && observeAttachmentReceipt(targetDeviceId, targetSessionKey, 'addAttachment', res);
           if (pendingRemovedIdsRef.current.has(attachment.id)) {
             if (res?.applied) {
               void invokeMutate(targetDeviceId, {
@@ -2240,7 +2249,7 @@ export function useSyncedComposerDraft(
             }
             return;
           }
-          if (!res?.applied) return;
+          if (!res?.applied || isStaleReceipt) return;
           if (record) {
             cachedHostAttachmentsRef.current = record.attachments.map((item) => ({ ...item }));
             syncedAttachmentIdsRef.current = new Set(record.attachments.map((item) => item.id));
@@ -2274,6 +2283,9 @@ export function useSyncedComposerDraft(
       const targetDeviceId = optionsRef.current.deviceId;
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
+      updateLocalComposerDraftAttachments(targetDeviceId, targetSessionKey, (current) =>
+        current.filter(item => item.id !== attachmentId),
+      );
       const wasSynced = syncedAttachmentIdsRef.current.delete(attachmentId);
       const wasInFlight = inFlightAddIdsRef.current.has(attachmentId);
       cachedHostAttachmentsRef.current = cachedHostAttachmentsRef.current.filter(
@@ -2375,6 +2387,11 @@ export function useSyncedComposerDraft(
     connected || (connecting && connectWaitTimedOutToken !== currentRemoteSyncToken);
   const localHydrated = activeScopeKey !== null && localHydratedToken === currentScopeToken;
   const hydrated = localHydrated && (!waitingForRemoteHydration || remoteHydratedToken === currentRemoteSyncToken);
+  useEffect(() => {
+    if (!deviceId || !sessionKey || !connected || !hydrated || paused) return;
+    const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
+    for (const attachment of cached?.localAttachments ?? []) syncUploadedAttachment(attachment);
+  }, [deviceId, sessionKey, connected, hydrated, paused, currentRemoteSyncToken, syncUploadedAttachment]);
 
   return {
     localHydrated,
