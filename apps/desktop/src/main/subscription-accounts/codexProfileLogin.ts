@@ -8,7 +8,7 @@ import { cleanProcessEnv } from '@cindy/maker-core';
 import { stringify } from 'smol-toml';
 import { parseCodexConfigToml } from '../maker-host/codex-config-toml.js';
 
-const UNREACHABLE_CLI_ERROR = /time(?:d)?\s*out|timeout|network|connect|dns|unreachable|sending request|routing discovery failed|tls|certificate|proxy|offline/i;
+const UNREACHABLE_CLI_ERROR = /time(?:d)?\s*out|timeout|network|connect|dns|unreachable|sending request|tls|certificate|proxy|offline/i;
 
 export function classifyCodexDiagnostic(message: string): string | undefined {
   if (/error loading config|failed to (?:load|parse|read) (?:codex )?config|invalid (?:codex )?config|toml parse error/i.test(message))

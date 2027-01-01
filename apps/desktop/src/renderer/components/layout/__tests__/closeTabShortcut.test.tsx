@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { useEffect, type PropsWithChildren } from 'react';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useOutletContext } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useNavigate, useOutletContext } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DesktopInstalledGhost } from '../../../../shared/ghost';
-import { createDefaultLayout } from '../../../../shared/layoutTree';
+import { createDefaultLayout, ensureTabGroupPane, tabGroupPanelKind } from '../../../../shared/layoutTree';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { SidebarTabWindowOpenRequest } from '../../../../shared/sidebarTabWindow';
 
@@ -70,9 +70,8 @@ vi.mock('@/cindy-brain/PluginUiContributions', () => ({
 }));
 vi.mock('@/layout/PanelDragController', () => ({ PanelDragController: () => null }));
 vi.mock('@/features/right-sidebar/TabDragController', () => ({ TabDragController: () => null }));
-vi.mock('@/features/right-sidebar/tabGroupPanes', () => ({ useTabGroupPanes: () => false }));
 vi.mock('@/features/right-sidebar/plugins/terminal/TerminalTabBody', () => ({
-  TerminalTabBody: () => <div>Terminal Body</div>,
+  TerminalTabBody: () => <div className="xterm"><textarea aria-label="Terminal input" /></div>,
 }));
 vi.mock('@/features/right-sidebar/plugins/review/ReviewTabBody', () => ({
   ReviewTabBody: () => <div>Review Body</div>,
@@ -195,20 +194,6 @@ vi.mock('@/contexts/AuthContext', () => ({
     user: null,
   }),
 }));
-vi.mock('@/layout/LayoutRoot', async () => {
-  const { useBuiltinPanelBridge } = await import('@/panels/BuiltinPanelBridge');
-  return {
-    LayoutRoot: () => {
-      const bridge = useBuiltinPanelBridge();
-      return (
-        <>
-          {bridge?.chatMain}
-          {bridge?.rightTabs}
-        </>
-      );
-    },
-  };
-});
 
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
@@ -229,6 +214,8 @@ import {
   setActiveTab,
 } from '@/features/right-sidebar/store';
 import { __resetTabGroupsForTest, setTabGroup } from '@/features/right-sidebar/tabGroups';
+import { tabGroupPanelComponent } from '@/features/right-sidebar/TabGroupPanel';
+import { registerPanelKind } from '@/panels/registry';
 import { MainLayout } from '../MainLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
 
@@ -250,9 +237,17 @@ function TaskScene({ sessionId }: { sessionId: string }) {
     setRightSidebarAvailable(true);
     setRightSidebarSessionId(sessionId);
     setRightSidebarWorkdir('/workspace/demo', null, null);
+    return () => { setRightSidebarAvailable(false); setRightSidebarSessionId(null); };
   }, [sessionId, setRightSidebarAvailable, setRightSidebarSessionId, setRightSidebarWorkdir]);
 
-  return <div>Task content</div>;
+  return <div><textarea aria-label="Chat input" />Task content</div>;
+}
+
+let goToPath: (to: string) => void = () => {};
+function Nav() {
+  const navigate = useNavigate();
+  goToPath = (to) => { void navigate(to); };
+  return null;
 }
 
 const scrollToDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo');
@@ -266,10 +261,11 @@ function installDomStubs() {
   Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: vi.fn() });
 }
 
-function installMainElectronApi() {
+function installMainElectronApi(initialLayout = createDefaultLayout()) {
   const windowCloseSelf = vi.fn();
   const terminalDispose = vi.fn(async (_tabId: string) => {});
-  let currentLayout = createDefaultLayout();
+  let currentLayout = initialLayout;
+  const layoutListeners = new Set<(payload: { layout: typeof currentLayout }) => void>();
   vi.stubGlobal('electronAPI', {
     platform: 'darwin',
     windowCloseSelf,
@@ -285,9 +281,13 @@ function installMainElectronApi() {
     terminal: { dispose: terminalDispose },
     layout: {
       getStateSync: () => ({ layout: currentLayout }),
-      onChanged: vi.fn(noopUnsubscribe),
+      onChanged: (cb: (payload: { layout: typeof currentLayout }) => void) => {
+        layoutListeners.add(cb);
+        return () => { layoutListeners.delete(cb); };
+      },
       set: vi.fn(async (next: typeof currentLayout) => {
         currentLayout = next;
+        layoutListeners.forEach((cb) => cb({ layout: next }));
       }),
     },
     rightSidebarWindow: {
@@ -365,14 +365,19 @@ afterEach(() => {
 });
 
 describe('MainLayout close-tab-or-window shortcut', () => {
-  async function mountMainLayout(sessionId = 'task-a') {
+  async function mountMainLayout(
+    sessionId = 'task-a',
+    openRight = true,
+    initialLayout?: ReturnType<typeof createDefaultLayout>,
+  ) {
     installDomStubs();
-    const spies = installMainElectronApi();
+    const spies = installMainElectronApi(initialLayout);
     const view = render(
       <MemoryRouter initialEntries={['/cc-agent/new']}>
         <Routes>
           <Route element={<MainLayout />}>
-            <Route path="/cc-agent/new" element={<TaskScene sessionId={sessionId} />} />
+            <Route path="/cc-agent/new" element={<><Nav /><TaskScene sessionId={sessionId} /></>} />
+            <Route path="/cc-agent/scheduled" element={<><Nav />Automations page</>} />
           </Route>
         </Routes>
       </MemoryRouter>,
@@ -381,11 +386,168 @@ describe('MainLayout close-tab-or-window shortcut', () => {
       expect(document.querySelector('[data-panel-drag-root="right-tabs"]')).not.toBeNull();
     });
     await act(async () => {
-      requestRightSidebarVisibility('open', { sessionId });
+      requestRightSidebarVisibility(openRight ? 'open' : 'close', { sessionId });
     });
     const panel = document.querySelector<HTMLElement>('[data-panel-drag-root="right-tabs"]')!;
     return { view, panel, ...spies };
   }
+
+  describe('focused split tab group', () => {
+    const sessionId = 'task-a';
+
+    async function pressAndWait(target: Element) {
+      await act(async () => {
+        pressCloseShortcut(target);
+      });
+    }
+
+    async function mountTwoTerminals(openRight = true) {
+      await ensureHydrated(sessionId);
+      const leftTab = await addTab(sessionId, 'terminal', { title: 'Left' }, { groupId: 'left' });
+      const rightTab = await addTab(sessionId, 'terminal', { title: 'Right' });
+      const app = await mountMainLayout(sessionId, openRight);
+      const left = app.view.container.querySelector<HTMLElement>('[data-tab-group="left"]')!;
+      const input = await within(left).findByRole('textbox', { name: 'Terminal input' });
+      expect(getBucket(sessionId).activeTabId).toBe(rightTab.id);
+      return { ...app, leftTab, rightTab, input };
+    }
+
+    it.each([true, false])('closes the focused left tab, right sidebar open=%s', async (open) => {
+      const app = await mountTwoTerminals(open);
+      fireEvent.pointerDown(app.input);
+      app.input.focus();
+
+      await pressAndWait(app.input);
+
+      expect(app.windowCloseSelf).not.toHaveBeenCalled();
+      expect(app.terminalDispose).toHaveBeenCalledExactlyOnceWith(app.leftTab.id);
+      await waitFor(() =>
+        expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual([app.rightTab.id]),
+      );
+    });
+
+    it('closes the left tab after a click on its non-focusable content', async () => {
+      const app = await mountTwoTerminals();
+      fireEvent.pointerDown(app.input.parentElement!);
+      expect(document.activeElement).toBe(document.body);
+
+      await pressAndWait(document.body);
+
+      expect(app.windowCloseSelf).not.toHaveBeenCalled();
+      expect(app.terminalDispose).toHaveBeenCalledExactlyOnceWith(app.leftTab.id);
+    });
+
+    it('closes the window after a left click then chat input focus', async () => {
+      const app = await mountTwoTerminals();
+      fireEvent.pointerDown(app.input.parentElement!);
+      const chat = app.view.getByRole('textbox', { name: 'Chat input' });
+      chat.focus();
+      await pressAndWait(chat);
+      expect(app.windowCloseSelf).toHaveBeenCalledOnce(); expect(app.terminalDispose).not.toHaveBeenCalled();
+      expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual([app.leftTab.id, app.rightTab.id]);
+    });
+
+    it('closes the window after the clicked left group is removed', async () => {
+      const app = await mountTwoTerminals();
+      fireEvent.pointerDown(app.input.parentElement!);
+      app.input.closest('[data-tab-group]')!.remove();
+      await pressAndWait(document.body);
+      expect(app.windowCloseSelf).toHaveBeenCalledOnce(); expect(app.terminalDispose).not.toHaveBeenCalled();
+      expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual([app.leftTab.id, app.rightTab.id]);
+    });
+
+    it('forgets the left group after a click on non-focusable chat content', async () => {
+      const app = await mountTwoTerminals();
+      fireEvent.pointerDown(app.input.parentElement!);
+      fireEvent.pointerDown(app.view.getByText('Task content'));
+
+      await pressAndWait(document.body);
+
+      expect(app.windowCloseSelf).toHaveBeenCalledOnce();
+      expect(app.terminalDispose).not.toHaveBeenCalled();
+    });
+
+    it('closes the window from an empty group, not a tab of another group', async () => {
+      await ensureHydrated(sessionId);
+      const rightTab = await addTab(sessionId, 'terminal', { title: 'Right' });
+      const initialLayout = ensureTabGroupPane(createDefaultLayout(), 'left').layout;
+      const app = await mountMainLayout(sessionId, true, initialLayout);
+      await act(async () => {
+        registerPanelKind({
+          kind: tabGroupPanelKind('left'),
+          Component: tabGroupPanelComponent('left'),
+          collapseMemory: 'none',
+        });
+      });
+      const left = await waitFor(() => {
+        const group = app.view.container.querySelector<HTMLElement>('[data-tab-group="left"]');
+        expect(group).not.toBeNull();
+        return group!;
+      });
+      const add = await within(left).findByRole('button', { name: 'rightSidebar.tabs.addAria' });
+      fireEvent.pointerDown(add);
+      add.focus();
+      expect(document.activeElement).toBe(add);
+
+      await pressAndWait(add);
+
+      expect(app.windowCloseSelf).toHaveBeenCalledOnce();
+      expect(app.terminalDispose).not.toHaveBeenCalled();
+      expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual([rightTab.id]);
+    });
+  });
+
+  describe('parked split tab group', () => {
+    const sessionId = 'task-a';
+
+    async function setupParkedLeftPlugin() {
+      await ensureHydrated(sessionId);
+      const pin = addGlobalPluginTab(boardInstanceId, { ghost: boardGhost, groupId: 'left' })!;
+      setActiveGlobalTabId(pin.id);
+      const app = await mountMainLayout(sessionId);
+      const group = () => document.querySelector<HTMLElement>('[data-tab-group="left"]')!;
+      await waitFor(() => expect(group()?.textContent).toContain('Plugin Body'));
+      const element = group();
+      fireEvent.pointerDown(within(element).getByText('Plugin Body'));
+      return { ...app, pin, element };
+    }
+
+    async function goTo(path: string) {
+      await act(async () => { goToPath(path); });
+    }
+
+    async function pressOnBody() {
+      act(() => { (document.activeElement as HTMLElement | null)?.blur?.(); });
+      await act(async () => { pressCloseShortcut(document.body); });
+    }
+
+    it('keeps the pinned tab and closes the window when a parked group was clicked', async () => {
+      const app = await setupParkedLeftPlugin();
+      await goTo('/cc-agent/scheduled');
+      await waitFor(() => expect(app.element.closest('[inert]')).not.toBeNull());
+      expect(document.body.textContent).toContain('Automations page');
+
+      await pressOnBody();
+
+      expect(app.windowCloseSelf).toHaveBeenCalledOnce();
+      expect(app.terminalDispose).not.toHaveBeenCalled();
+      expect(getGlobalTabs().some((tab) => tab.id === app.pin.id)).toBe(true);
+    });
+
+    it('closes the original tab after a parked group comes back', async () => {
+      const app = await setupParkedLeftPlugin();
+      await goTo('/cc-agent/scheduled');
+      await waitFor(() => expect(app.element.closest('[inert]')).not.toBeNull());
+      await goTo('/cc-agent/new');
+      await waitFor(() => expect(app.element.closest('[inert]')).toBeNull());
+      expect(document.querySelector('[data-tab-group="left"]')).toBe(app.element);
+
+      await pressOnBody();
+
+      expect(app.windowCloseSelf).not.toHaveBeenCalled();
+      await waitFor(() => expect(getGlobalTabs().some((tab) => tab.id === app.pin.id)).toBe(false));
+    });
+  });
 
   it('closes only the displayed plugin tab and keeps the background terminal alive', async () => {
     const sessionId = 'task-a';
