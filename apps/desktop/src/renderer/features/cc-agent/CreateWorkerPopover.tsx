@@ -21,6 +21,7 @@ import {
 } from '@cindy/device-link';
 import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
+import { isExecutionDeviceId } from '../../../shared/executionDevice';
 import { parseOrcaCollaborationSettings, type OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -186,7 +187,7 @@ export function parseExecutionDevices(value: unknown): ExecutionDeviceOption[] {
   if (!Array.isArray(devices)) return [];
   return devices.flatMap((item) => {
     const row = item as Record<string, unknown> | null;
-    if (!row || typeof row.deviceId !== 'string' || !row.deviceId) return [];
+    if (!row || !isExecutionDeviceId(row.deviceId)) return [];
     return [
       {
         deviceId: row.deviceId,

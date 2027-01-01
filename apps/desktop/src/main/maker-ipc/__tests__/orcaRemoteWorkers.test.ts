@@ -3,7 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { createOwnedWorkerLedger, createOwnedWorkerReceiver, type LeadOwnedWorker } from '../orcaRemoteWorkerWorktreeCore.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
+import {
+  DeviceLinkError, deviceShareGuestPeer, deviceShareHostPeer, providerShareGuestPeer, providerShareHostPeer,
+  sharedTaskGuestPeer, sharedTaskHostPeer, type InvokeResultPayload,
+} from '@cindy/device-link';
 
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
 import type { OrcaRemotePendingReport } from '../../../shared/orcaRemoteWorker.js';
@@ -297,6 +300,47 @@ describe('execution devices', () => {
       devices: [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', supported: true }],
     });
     expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('mac-mini', 'maker:orca:remote-worker:caps', []);
+  });
+});
+
+describe('Worker execution computer identity', () => {
+  const invalid = [
+    sharedTaskHostPeer('task', 'pc'), sharedTaskGuestPeer('task', 'member', 'pc'),
+    deviceShareHostPeer('device', 'pc'), deviceShareGuestPeer('device', 'member', 'pc'),
+    providerShareHostPeer('model', 'pc'), providerShareGuestPeer('model', 'member', 'pc'),
+    'share:original', '', ' pc ', 'bad id', 'pc\u0000', 'x'.repeat(129),
+  ];
+
+  it('only probes eligible computers and rejects other targets before model reads and creation', async () => {
+    const excluded = [...invalid.map(deviceId => device({ deviceId })), device({ deviceId: 'other', app: 'other-app' })];
+    const cloud = device({ deviceId: 'cloud-device-0123456789abcdef01234567', busy: true });
+    const { workers, remoteInvoke } = setup({ devices: [...excluded, cloud] });
+    try {
+      expect((await workers.listExecutionDevices()).map(row => row.deviceId)).toEqual([cloud.deviceId]);
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(cloud.deviceId, 'maker:orca:remote-worker:caps', []);
+      remoteInvoke.mockClear();
+      for (const { deviceId } of excluded) {
+        await expect(workers.readModels(deviceId, { agentDeviceId: null })).rejects.toThrow(/REMOTE_AGENT_DEVICE_UNREACHABLE/);
+        await expect(workers.readRemotePluginEngineSupport(deviceId)).resolves.toBeNull();
+        await expect(workers.openRemoteWorker({ ...openInput, deviceId })).resolves.toMatchObject({
+          ok: false, errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+        });
+      }
+      expect(remoteInvoke).not.toHaveBeenCalled();
+    } finally { workers.stop(); }
+  });
+
+  it('rejects invalid targets even when the directory fails and retains the ordinary computer fallback', async () => {
+    const { workers, remoteInvoke } = setup({ listDevices: async () => { throw new Error('offline'); } });
+    try {
+      for (const deviceId of invalid) {
+        await expect(workers.openRemoteWorker({ ...openInput, deviceId })).resolves.toMatchObject({
+          ok: false, errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+        });
+      }
+      expect(remoteInvoke).not.toHaveBeenCalled();
+      await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({ ok: true });
+    } finally { workers.stop(); }
   });
 });
 

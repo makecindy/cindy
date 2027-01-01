@@ -32,6 +32,7 @@ import * as workdirModelMemory from '@/state/workdirModelMemory';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../../shared/pluginEngines';
 import { resolveSessionExecutionSelection } from '../../../../main/maker-ipc/sessionExecutionSelection';
 import * as draftEffort from '../newMakerDraftModelPrefs';
+import { isExecutionDeviceId } from '../../../../shared/executionDevice';
 import { resolveDeviceLinkSubmission } from '../deviceLinkCreateArgs';
 import {
   classifyRemoteWorktreeDiscardFailure,
@@ -959,6 +960,7 @@ async function submit(options: {
     draftEnableOrcaOptions: () => ({}), createDeferredUiAssignment: () => undefined,
     getCollaborationStartErrorMessage: () => 'collaboration failed',
     deviceDirectory: null,
+    isExecutionDeviceId,
     deviceLinkDisplayName,
     revealOrcaWorkersTab: vi.fn(async () => {
       if (options.revealTeamSidebarFails) throw new Error('sidebar unavailable');
@@ -1074,6 +1076,22 @@ async function submit(options: {
 }
 
 describe('draft remote creation failures', () => {
+  it.each([
+    { entry: 'send', deviceId: sharedTaskHostPeer('task', 'pc') },
+    { entry: 'send', deviceId: 'bad id', plugin: true },
+    { entry: 'goal', deviceId: providerShareHostPeer('model', 'pc') },
+  ] as const)('rejects an invalid retained task computer before $entry', async options => {
+    const result = await submit({ ...options, activePluginEngine: 'plugin' in options ? syntheticPluginEngine : undefined });
+    expect(result.invokeRemote).not.toHaveBeenCalled();
+    expect(result.createSession).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    const message = 'newChat.addRemoteProject.requestedDeviceUnavailable';
+    if (options.entry === 'send') {
+      expect(result.accepted).toBe(false);
+      expect(result.toastWarning).toHaveBeenCalledWith(message);
+    } else expect(result.errors[0]).toMatchObject({ message });
+  });
+
   const fallback = 'ccAgent.draft.createSessionFailed';
   const accessGuidance = 'chat.remoteError.REMOTE_AGENT_ACCESS_DENIED';
   const ipcPrefix = "Error invoking remote method 'device-link:invoke': Error: ";

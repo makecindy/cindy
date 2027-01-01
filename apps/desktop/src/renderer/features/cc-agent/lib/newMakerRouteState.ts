@@ -1,3 +1,4 @@
+import { isExecutionDeviceId } from '../../../../shared/executionDevice';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getLastCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import type { DialogueDeviceTarget } from './dialogueCreateTarget';
@@ -138,7 +139,7 @@ export function readNewMakerDialogueTargetRequest(
   if (typeof record.requestId !== 'string' || record.requestId.length === 0) return null;
   const deviceId = record.deviceId;
   const deviceName = record.deviceName;
-  if (deviceId !== null && (typeof deviceId !== 'string' || deviceId.length === 0)) return null;
+  if (deviceId !== null && !isExecutionDeviceId(deviceId)) return null;
   if (deviceName !== null && typeof deviceName !== 'string') return null;
   if (deviceId === null && deviceName !== null) return null;
   const rawWorkingDir = record.workingDir;
@@ -179,10 +180,7 @@ export function makeProjectNewMakerRouteState(target: {
   rememberDeviceWorkspace?: boolean;
 }): NewMakerRouteState & { workspaceTargetRequest: NewMakerWorkspaceTargetRequest } {
   workspaceTargetRequestSequence += 1;
-  const deviceId =
-    typeof target.deviceId === 'string' && target.deviceId.trim().length > 0
-      ? target.deviceId.trim()
-      : null;
+  const deviceId = target.deviceId ?? null;
   const deviceName =
     deviceId !== null
       ? (typeof target.deviceName === 'string' && target.deviceName.trim().length > 0
@@ -215,10 +213,7 @@ export function makeExplicitDialogueWorkspaceRouteState(target: {
   rememberDeviceWorkspace?: boolean;
 }): NewMakerRouteState & { workspaceTargetRequest: NewMakerWorkspaceTargetRequest } {
   workspaceTargetRequestSequence += 1;
-  const deviceId =
-    typeof target.deviceId === 'string' && target.deviceId.trim().length > 0
-      ? target.deviceId.trim()
-      : null;
+  const deviceId = target.deviceId ?? null;
   const deviceName =
     deviceId !== null
       ? (typeof target.deviceName === 'string' && target.deviceName.trim().length > 0
@@ -249,7 +244,7 @@ export function readNewMakerWorkspaceTargetRequest(
   if (typeof record.requestId !== 'string' || record.requestId.length === 0) return null;
   const deviceId = record.deviceId;
   const deviceName = record.deviceName;
-  if (deviceId !== null && (typeof deviceId !== 'string' || deviceId.trim().length === 0)) return null;
+  if (deviceId !== null && !isExecutionDeviceId(deviceId)) return null;
   if (deviceName !== null && typeof deviceName !== 'string') return null;
   if (deviceId === null && deviceName !== null) return null;
   const rawWorkingDir = record.workingDir;
@@ -273,8 +268,8 @@ export function readNewMakerWorkspaceTargetRequest(
   const workingDir = rawWorkingDir === null ? null : newTaskTargetWorkingDir(rawWorkingDir, remoteHostId ?? deviceId);
   return {
     requestId: record.requestId,
-    deviceId: deviceId === null ? null : deviceId.trim(),
-    deviceName: deviceId === null ? null : (deviceName?.trim() || deviceId.trim()),
+    deviceId,
+    deviceName: deviceId === null ? null : (deviceName?.trim() || deviceId),
     ...(remoteHostId ? { remoteHostId } : {}),
     workingDir,
     explicitNoProject: record.explicitNoProject,

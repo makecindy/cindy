@@ -1,4 +1,5 @@
 import { useMemo, useRef } from 'react';
+import { isExecutionDeviceId } from '../../shared/executionDevice';
 import { isCindyApp, isControllableDevice as isControllableCindyDevice, isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   useDeviceLinkDeviceList,
@@ -14,7 +15,7 @@ export interface ControllableDevice {
 }
 
 export function isControllableDevice(d: DeviceLinkDeviceView): boolean {
-  return d.controlEnabled && isControllableCindyDevice(d);
+  return d.controlEnabled && isExecutionDeviceId(d.deviceId) && isControllableCindyDevice(d);
 }
 
 export function toControllableDevices(list: readonly DeviceLinkDeviceView[]): ControllableDevice[] {
@@ -41,6 +42,7 @@ export interface SelectableDevice extends ControllableDevice {
 }
 
 export function isSelectableDevice(d: DeviceLinkDeviceView): boolean {
+  if (!isExecutionDeviceId(d.deviceId)) return false;
   if (d.isSelf || !d.controlEnabled || !isCindyApp(d.app) || isMobilePlatform(d.platform)) return false;
   return d.online ? d.remoteControlEnabled : true;
 }

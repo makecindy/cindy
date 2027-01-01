@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deviceShareHostPeer } from '@cindy/device-link';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -105,6 +106,17 @@ describe('unified new-task route state and entry helpers', () => {
     resetPendingCreatedTaskWorkspacesForTests();
     vi.restoreAllMocks();
     setDataOwnerGeneration(null);
+  });
+
+  it.each([deviceShareHostPeer('share', 'pc'), ' pc ', 'bad id'])('does not restore or retarget an invalid task computer %s', deviceId => {
+    const target = { deviceId, deviceName: 'Studio', workingDir: '/srv/repo', remoteHostId: null };
+    localStorage.setItem('cindy:lastCreatedTaskWorkspace:v1:' + encodeURIComponent(OWNER_ID), JSON.stringify(target));
+    expect(resolveGenericNewTaskNavigation('/settings', OWNER_ID).deviceId).toBeNull();
+    expect(readNewMakerWorkspaceTargetRequest(makeProjectNewMakerRouteState(target))).toBeNull();
+    expect(readNewMakerWorkspaceTargetRequest(makeExplicitDialogueWorkspaceRouteState(target))).toBeNull();
+    const navigate = vi.fn();
+    openNewTaskInProject(navigate, target);
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it('round-trips project and dialogue workspaceTargetRequest states and rejects malformed inputs', () => {

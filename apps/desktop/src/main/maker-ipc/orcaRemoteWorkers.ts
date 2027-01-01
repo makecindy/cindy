@@ -18,10 +18,11 @@ import {
   type OrcaRemoteWorkerOpenResult as DeviceOpenResult,
   type OrcaRemoteWorkerWorktreeRequest,
 } from '@cindy/device-link';
-import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+import { isControllableDevice } from '@cindy/maker-shared/device-list';
 import type { EngineKind } from '@cindy/maker-core';
 
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
+import { isExecutionDeviceId } from '../../shared/executionDevice.js';
 import {
   archiveSingleWorkerSession,
   getRemoteWorkerByProxySession,
@@ -151,13 +152,7 @@ export function workerArchiveFailure(err: unknown) {
 }
 
 export function isExecutionDeviceCandidate(device: DeviceLinkDeviceView): boolean {
-  return (
-    device.online &&
-    device.remoteControlEnabled &&
-    device.controlEnabled &&
-    !device.isSelf &&
-    !isMobilePlatform(device.platform)
-  );
+  return device.controlEnabled && isExecutionDeviceId(device.deviceId) && isControllableDevice(device);
 }
 
 export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
@@ -909,7 +904,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       const devices = await refreshDeviceNames().catch(() => null);
       assertOwner(owner);
       const device = devices?.find((item) => item.deviceId === input.deviceId);
-      if (devices && (!device || !isExecutionDeviceCandidate(device))) {
+      if (devices ? !device || !isExecutionDeviceCandidate(device) : !isExecutionDeviceId(input.deviceId)) {
         if (pending) return unconfirmedWorker(pending, '指定电脑当前不可用。');
         return {
           ok: false,

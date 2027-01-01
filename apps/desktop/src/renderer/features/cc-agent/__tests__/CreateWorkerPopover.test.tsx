@@ -9562,6 +9562,12 @@ describe('CreateWorkerPopover execution device', () => {
   });
 
   it('creates on the chosen computer with its folder and leaves outdated computers unselectable', async () => {
+    listExecutionDevices.mockResolvedValueOnce({ devices: [
+      { deviceId: sharedTaskHostPeer('task', 'pc'), name: 'Shared task', supported: true },
+      { deviceId: 'bad id', name: 'Invalid computer', supported: true },
+      { deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', supported: true },
+      { deviceId: 'old-pc', name: 'Old PC', platform: 'win32', supported: false },
+    ] });
     const onCreate = vi.fn();
     render(
       <CreateWorkerPopover open leadSessionId="local-lead" executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />,
@@ -9575,6 +9581,7 @@ describe('CreateWorkerPopover execution device', () => {
     expect(screen.queryByRole('option')).toBeNull();
     fireEvent.keyDown(devicePicker, { key: 'ArrowDown' });
     const oldDevice = await screen.findByRole('option', { name: /Old PC/ });
+    expect(screen.queryAllByRole('option', { name: /Shared task|Invalid computer/ })).toHaveLength(0);
     expect(oldDevice.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(oldDevice);
     expect(onCreate).not.toHaveBeenCalled();

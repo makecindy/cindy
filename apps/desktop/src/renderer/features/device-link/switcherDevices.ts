@@ -1,7 +1,7 @@
 import { deviceDisplayName } from '@/lib/deviceName';
 
 import type { RemoteDeviceSummary } from './remoteProjectsStore';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isExecutionDeviceId } from '../../../shared/executionDevice';
 import { compareDevicesByName, isCindyApp, isMobilePlatform } from '@cindy/maker-shared/device-list';
 
 export type DeviceConnectionStatus = 'connected' | 'connecting' | 'rejected';
@@ -57,16 +57,13 @@ export function buildSwitcherDevices({
   for (const id of selfIds) candidates.delete(id);
   for (const id of controllerOnlyIds) candidates.delete(id);
 
-  if (registeredDeviceIds) {
-    for (const id of candidates) {
-      if (!registeredDeviceIds.has(id)) candidates.delete(id);
-    }
+  for (const id of candidates) {
+    if (!isExecutionDeviceId(id) || (registeredDeviceIds && !registeredDeviceIds.has(id))) candidates.delete(id);
   }
 
   const nameSources = [...candidates].map((deviceId) => ({ deviceId, name: nameById.get(deviceId) }));
   const devices: SwitcherDevice[] = [];
   for (const deviceId of candidates) {
-    if (isSharedTaskPeer(deviceId)) continue;
     const cachedDevice = cached.get(deviceId);
     let status: DeviceConnectionStatus = 'connecting';
     if (revoked.has(deviceId)) {

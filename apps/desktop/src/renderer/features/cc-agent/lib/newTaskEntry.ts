@@ -1,3 +1,4 @@
+import { isExecutionDeviceId } from '../../../../shared/executionDevice';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getLastCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
@@ -54,10 +55,10 @@ export function resolveContextualDialogueTarget(
   let deviceId: string | null = null;
   let deviceName: string | null = null;
 
-  if (typeof options.deviceId === 'string' && options.deviceId.trim().length > 0) {
-    deviceId = options.deviceId.trim();
+  if (isExecutionDeviceId(options.deviceId)) {
+    deviceId = options.deviceId;
     deviceName = resolveRemoteDeviceDisplayName(deviceId, options.deviceName);
-  } else if (options.deviceId === null) {
+  } else if (options.deviceId !== undefined) {
     deviceId = null;
     deviceName = null;
   } else {
@@ -143,18 +144,16 @@ export function openNewTaskInProject(
     rememberDeviceWorkspace?: boolean;
   },
 ): void {
-  const trimmedDeviceId =
-    typeof target.deviceId === 'string' && target.deviceId.trim().length > 0
-      ? target.deviceId.trim()
-      : null;
-  const resolvedDeviceName = trimmedDeviceId
-    ? resolveRemoteDeviceDisplayName(trimmedDeviceId, target.deviceName)
+  const deviceId = target.deviceId ?? null;
+  if (deviceId !== null && !isExecutionDeviceId(deviceId)) return;
+  const resolvedDeviceName = deviceId
+    ? resolveRemoteDeviceDisplayName(deviceId, target.deviceName)
     : null;
   navigate(NEW_TASK_ROUTE, {
     state: makeProjectNewMakerRouteState({
-      deviceId: trimmedDeviceId,
+      deviceId,
       deviceName: resolvedDeviceName,
-      remoteHostId: trimmedDeviceId ? null : target.remoteHostId,
+      remoteHostId: deviceId ? null : target.remoteHostId,
       workingDir: target.workingDir,
       rememberDeviceWorkspace: target.rememberDeviceWorkspace,
     }),

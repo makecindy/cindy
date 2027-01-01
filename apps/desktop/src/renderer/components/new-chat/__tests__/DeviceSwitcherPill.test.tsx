@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import {
+  deviceShareGuestPeer, deviceShareHostPeer, providerShareGuestPeer, providerShareHostPeer,
+  sharedTaskGuestPeer, sharedTaskHostPeer,
+} from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -7,10 +11,12 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 const directory = vi.hoisted(() => ({ devices: [] as Partial<DeviceLinkDeviceView>[] }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => directory.devices,
+  useDeviceLinkDeviceListRequestState: () => ({ status: 'ready' }),
+  useDeviceLinkDeviceListAuthoritative: () => true,
 }));
 
 import { DeviceSwitcherPill } from '../DeviceSwitcherPill';
-import type { SelectableDevice } from '@/hooks/useControllableDevices';
+import { useSelectableDevices, type SelectableDevice } from '@/hooks/useControllableDevices';
 
 afterEach(() => {
   cleanup();
@@ -26,6 +32,33 @@ const PEERS: SelectableDevice[] = [
 ];
 
 describe('DeviceSwitcherPill', () => {
+  it('only offers full computers from the directory and keeps offline computers disabled', () => {
+    const rejected = [
+      sharedTaskHostPeer('task', 'pc'), sharedTaskGuestPeer('task', 'member', 'pc'),
+      deviceShareHostPeer('device', 'pc'), deviceShareGuestPeer('device', 'member', 'pc'),
+      providerShareHostPeer('model', 'pc'), providerShareGuestPeer('model', 'member', 'pc'),
+      'share:original', '', 'bad id', 'pc\u0000', 'x'.repeat(129),
+    ];
+    const cloud = 'cloud-device-0123456789abcdef01234567';
+    const peer = { platform: 'linux', controlEnabled: true, remoteControlEnabled: true, online: true, isSelf: false };
+    directory.devices = [
+      ...rejected.map((deviceId, index) => ({ ...peer, deviceId, name: 'Invalid ' + index, online: index % 2 === 0 })),
+      { ...peer, deviceId: cloud, name: 'Cloud', busy: true },
+      { ...peer, deviceId: 'studio', name: 'Studio', online: false, remoteControlEnabled: false },
+      { ...peer, deviceId: 'revoked', name: 'Revoked', controlEnabled: false },
+    ];
+    const { result } = renderHook(useSelectableDevices);
+    const onChange = vi.fn();
+    render(<DeviceSwitcherPill devices={result.current.devices} value={rejected[0]} onChange={onChange}
+      open onOpenChange={vi.fn()} />);
+    expect(screen.getByTestId('create-agent-device-pill').textContent).toBe('settings.remote.deviceUnavailable');
+    expect(screen.getAllByTestId('create-agent-device-option')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: /Studio/ }));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Cloud/ }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(cloud, 'Cloud');
+  });
+
   it('keeps guest devices separate from ordinary remote control and denies missing policies', () => {
     const share = {
       shareId: 'guest', hostDeviceId: 'untrusted-host', deviceName: 'Shared Mac', online: true,

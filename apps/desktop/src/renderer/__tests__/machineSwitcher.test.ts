@@ -1,4 +1,4 @@
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { deviceShareGuestPeer, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
@@ -51,8 +51,10 @@ function mkSession(id: string, deviceLinkDeviceId?: string): Session {
   return { id, status: 'active', deviceLinkDeviceId } as unknown as Session;
 }
 
-it('never lists shared-task peers as devices, including disconnected and rejected peers', () => {
-  const peer = sharedTaskHostPeer('share-1', 'desktop');
+it.each([
+  sharedTaskHostPeer('share-1', 'desktop'), deviceShareGuestPeer('share', 'member', 'desktop'),
+  providerShareHostPeer('share', 'desktop'), 'bad id',
+])('never lists restricted or invalid computers, including disconnected and rejected peers: %s', peer => {
   expect(buildSwitcherDevices({
     fullList: [mkDevice('real-pc'), mkDevice(peer)],
     syncedDevices: [{ deviceId: peer, deviceName: 'Shared task', sessionCount: 1, connected: false }],

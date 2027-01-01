@@ -165,6 +165,7 @@ import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { YearRecapGift } from './YearRecapGift';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
 import { HomeEmptyImportCard, dismissHomeEmptyImport } from '@/components/onboarding/HomeEmptyImportCard';
+import { isExecutionDeviceId } from '../../../shared/executionDevice';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
 import { consumePendingRemoteCollab } from './remoteCollabHandoff';
 import { createRemoteSessionSubscription, ensureActiveRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
@@ -7055,6 +7056,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
       },
     ): Promise<boolean | undefined> => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return false;
+      if (effectiveDeviceLinkDeviceId != null && !isExecutionDeviceId(effectiveDeviceLinkDeviceId)) {
+        toast.warning(t('newChat.addRemoteProject.requestedDeviceUnavailable'));
+        return false;
+      }
       const dataOwnerAtSend = getDataOwnerGeneration();
       const requestedWorkspace = sharedDraft && sharedRequest(sharedDraft, sharedDevice, permissionMode, effectivePlanMode);
       if (sharedDraft && (!requestedWorkspace || activePluginEngine || isDeviceLinkDraft || effectiveRemoteHostId ||
@@ -9118,6 +9123,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
     async (objective: string, limits: GoalLimitValues): Promise<void> => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) {
         throw new Error(t('goal.newGoalDialog.busy'));
+      }
+      if (effectiveDeviceLinkDeviceId != null && !isExecutionDeviceId(effectiveDeviceLinkDeviceId)) {
+        throw new Error(t('newChat.addRemoteProject.requestedDeviceUnavailable'));
       }
       if (effectiveCollab.enabled && effectiveCollab.team && teamReviewNotice) {
         throw new Error(teamReviewNotice);

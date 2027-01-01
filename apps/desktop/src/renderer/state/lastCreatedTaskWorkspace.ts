@@ -1,3 +1,4 @@
+import { isExecutionDeviceId } from '../../shared/executionDevice';
 import { normalizeWorkingDirForProjectSettings } from '../../shared/workingDir';
 
 export interface TaskWorkspace {
@@ -27,10 +28,7 @@ let nextPendingWorkspaceId = 1;
 const pendingCreatedWorkspaces: PendingCreatedTaskWorkspaceEntry[] = [];
 
 function normalizeTaskWorkspace(workspace: TaskWorkspace): TaskWorkspace {
-  const deviceId =
-    typeof workspace.deviceId === 'string' && workspace.deviceId.trim().length > 0
-      ? workspace.deviceId.trim()
-      : null;
+  const { deviceId } = workspace;
   const deviceName =
     deviceId !== null && typeof workspace.deviceName === 'string' && workspace.deviceName.trim().length > 0
       ? workspace.deviceName.trim()
@@ -50,7 +48,7 @@ export function beginPendingCreatedTaskWorkspace(
   ownerId: string | null,
   workspace: TaskWorkspace,
 ): PendingCreatedTaskWorkspaceToken | null {
-  if (!ownerId) return null;
+  if (!ownerId || (workspace.deviceId !== null && !isExecutionDeviceId(workspace.deviceId))) return null;
   const id = nextPendingWorkspaceId++;
   pendingCreatedWorkspaces.push({
     id,
@@ -85,10 +83,9 @@ function findLatestPendingDeviceWorkspace(
   ownerId: string,
   deviceId: string | null,
 ): DeviceTaskWorkspace | null {
-  const normalizedTarget = deviceId ? deviceId.trim() : null;
   for (let i = pendingCreatedWorkspaces.length - 1; i >= 0; i -= 1) {
     const entry = pendingCreatedWorkspaces[i];
-    if (entry.ownerId === ownerId && entry.workspace.deviceId === normalizedTarget) {
+    if (entry.ownerId === ownerId && entry.workspace.deviceId === deviceId) {
       return {
         remoteHostId: entry.workspace.remoteHostId,
         workingDir: entry.workspace.workingDir,
@@ -108,8 +105,7 @@ function deviceWorkspacesStorageKey(ownerId: string): string {
 
 function deviceKey(deviceId: string | null): string | null {
   if (deviceId === null) return 'local';
-  const trimmed = deviceId.trim();
-  return trimmed.length > 0 ? `device:${trimmed}` : null;
+  return isExecutionDeviceId(deviceId) ? `device:${deviceId}` : null;
 }
 
 function nullableString(value: unknown): value is string | null {
@@ -150,7 +146,7 @@ export function getLastCreatedTaskWorkspace(ownerId: string | null): TaskWorkspa
     const value = JSON.parse(raw);
     if (
       !value ||
-      !nullableString(value.deviceId) ||
+      (value.deviceId !== null && !isExecutionDeviceId(value.deviceId)) ||
       !nullableString(value.deviceName) ||
       !nullableString(value.remoteHostId) ||
       !nullableString(value.workingDir) ||
@@ -200,7 +196,7 @@ export function getLastDeviceTaskWorkspace(
   const remembered = readDeviceWorkspaceMap(ownerId)[key];
   if (remembered) return remembered;
   const lastCreated = getLastCreatedTaskWorkspace(ownerId);
-  if (lastCreated && lastCreated.deviceId === (deviceId ? deviceId.trim() : null)) {
+  if (lastCreated && lastCreated.deviceId === deviceId) {
     return {
       remoteHostId: lastCreated.remoteHostId,
       workingDir: lastCreated.workingDir,
@@ -240,7 +236,7 @@ export function resolveDeviceSwitchWorkspace(
 }
 
 export function rememberCreatedTaskWorkspace(ownerId: string | null, workspace: TaskWorkspace): void {
-  if (!ownerId) return;
+  if (!ownerId || (workspace.deviceId !== null && !isExecutionDeviceId(workspace.deviceId))) return;
   const { deviceId, deviceName, remoteHostId, workingDir } = workspace;
   const normalizedDir = normalizeWorkingDirForProjectSettings(workingDir);
   try {

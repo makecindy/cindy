@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Check, ChevronDown, Laptop } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isExecutionDeviceId } from '../../../shared/executionDevice';
 
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -68,7 +69,9 @@ export function DeviceSwitcherPill({
   if (devices.length === 0 && !shared.length && !selectedShare) return null;
 
   const localLabel = t('ccAgent.sidebar.machineSwitcher.localMachine');
-  const label = selectedShare?.deviceName ?? resolveDeviceLabel(devices, value, localLabel);
+  const label = selectedShare?.deviceName ?? (value != null && !isExecutionDeviceId(value)
+    ? t('settings.remote.deviceUnavailable')
+    : resolveDeviceLabel(devices, value, localLabel));
   const current = value == null ? null : devices.find((d) => d.deviceId === value);
   const showDot = current != null;
   const identityOf = (device: SelectableDevice | DeviceLinkDeviceView | null | undefined) => ({
