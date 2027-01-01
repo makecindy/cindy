@@ -66,6 +66,7 @@
       "ssh": "Ainda indisponível no modo de serviço em segundo plano: projetos remotos SSH"
     },
     "shareOut": "Ainda indisponível no modo de serviço em segundo plano: partilhar modelos com outras pessoas. As partilhas existentes ficam em pausa até que uma versão futura o suporte.",
+    "selfHostedRelay": "Ainda indisponível no modo de serviço em segundo plano: relay próprio. Aguarde uma versão futura.",
     "providerGroup": "Ainda indisponível no modo de serviço em segundo plano: grupos de computadores"
   },
   "profileHandover": {
@@ -87,6 +88,7 @@
     "SWITCH_POSTPONED_UNSENT": "Existe conteúdo por enviar, pelo que o Cindy não mudou para o serviço em segundo plano desta vez. Volta a abrir o Cindy quando terminares para tentar novamente.",
     "SWITCH_POSTPONED_BUSY": "Existem tarefas em curso, pelo que o Cindy não mudou para o serviço em segundo plano desta vez. Volta a abrir o Cindy quando terminarem para tentar novamente.",
     "SWITCH_POSTPONED_SHARING": "Este computador está a partilhar modelos com outras pessoas e o serviço em segundo plano ainda não consegue assumir a partilha. Por isso, a mudança não foi feita desta vez. Revoga as partilhas e volta a abrir o Cindy, ou aguarda uma versão futura.",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Depois da mudança para o serviço em segundo plano, os relays próprios ainda não são suportados. Por isso, a mudança não é feita por agora.",
     "ENTRY_REFUSED": "O Cindy não reconhece este ficheiro na pasta de dados. Para proteger os teus dados, não foi aberto desta vez:",
     "ENTRY_REFUSED_HELP": "Fecha os programas que possam estar a usar o ficheiro, move-o para outro local sem o apagar e volta a abrir o Cindy. Se continuar a não abrir, reinicia o computador e tenta novamente.",
     "ENTRY_LINKED": "Este ficheiro na pasta de dados do Cindy está ligado a um ficheiro noutro local. Para proteger os teus dados, não foi aberto desta vez:",
@@ -15684,6 +15686,7 @@
       "syncing": "A verificar o estado da sessão…",
       "syncFailed": "Não foi possível atualizar o estado de algumas contas",
       "switchFailed": "Não foi possível mudar de conta. Inicie sessão nessa conta novamente",
+      "sharedExecution": "Este computador está a executar tarefas para outras pessoas através da partilha de dispositivos. Se continuar, essas tarefas serão interrompidas.",
       "runningTaskTitle": "Parar as tarefas em execução e mudar de conta?",
       "runningTaskDescription": "Há tarefas em execução. Mudar de conta irá pará-las primeiro e o trabalho inacabado não continuará.",
       "runningTaskConfirm": "Parar tarefas e mudar",
@@ -27258,6 +27261,7 @@
     },
     "confirm": {
       "logoutTitle": "Terminar sessão",
+      "logoutLocalInterruption": "Se sair da conta, as tarefas em curso neste dispositivo serão interrompidas.",
       "logoutDescription": "Terminar sessão na conta atual?",
       "logoutScheduleDescription_one": "{{count}} tarefa agendada será pausada e continuará quando iniciar sessão de novo.",
       "logoutScheduleDescription_other": "{{count}} tarefas agendadas serão pausadas e continuarão quando iniciar sessão de novo.",
