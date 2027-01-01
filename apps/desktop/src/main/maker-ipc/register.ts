@@ -5041,7 +5041,9 @@ const turnEndLog = createLogger('turn-end');
 const turnEndRecorder = createTurnEndRecorder({
   getSession: (sessionId) => getMaker().getSession(sessionId),
   save: (sessionId, record, barrier) => {
-    const save = () => saveTurnEndRecord(getDbClient(), sessionId, record);
+    // Keep the database that was current when the turn ended; a missing one is caught by the recorder.
+    const client = getDbClient();
+    const save = () => saveTurnEndRecord(client, sessionId, record);
     void barrier.then(save, save).catch(() => turnEndLog.warn('Could not save how the turn ended'));
   },
   log: (message) => turnEndLog.info(message),

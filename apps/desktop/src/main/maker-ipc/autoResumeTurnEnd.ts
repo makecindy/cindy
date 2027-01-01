@@ -29,10 +29,28 @@ export function createAutoResumeTurnEnd(deps: {
     );
   }
 
+  const isTerminalEvent = (terminal: TerminalIdentity) => terminal.type !== undefined && terminal.type !== 'status';
+  const hasIdentity = (terminal: TerminalIdentity) =>
+    terminal.sessionInstanceId !== undefined && terminal.sessionTurnGeneration !== undefined;
+
   function noteTurnEndHeldForAutoResume(sessionId: string, terminal: TerminalIdentity): void {
     const { sessionInstanceId, sessionTurnGeneration, turnScope, type, data } = terminal;
-    if ((sessionInstanceId !== undefined && sessionTurnGeneration !== undefined) || !held.has(sessionId)) {
-      held.set(sessionId, { sessionInstanceId, sessionTurnGeneration, turnScope, type, data, endedAt: Date.now() });
+    const next: HeldTerminal = { sessionInstanceId, sessionTurnGeneration, turnScope, type, data, endedAt: Date.now() };
+    const prev = held.get(sessionId);
+    if (!prev) {
+      held.set(sessionId, next);
+    } else if (isTerminalEvent(prev)) {
+      // The first real ending is the one that counts; a later close or idle status only fills in identity.
+      if (!hasIdentity(prev) && hasIdentity(next)) {
+        held.set(sessionId, { ...prev, sessionInstanceId, sessionTurnGeneration, turnScope: turnScope ?? prev.turnScope });
+      }
+    } else if (isTerminalEvent(next)) {
+      held.set(sessionId, hasIdentity(next) || !hasIdentity(prev) ? next : {
+        ...next, sessionInstanceId: prev.sessionInstanceId, sessionTurnGeneration: prev.sessionTurnGeneration,
+        turnScope: next.turnScope ?? prev.turnScope,
+      });
+    } else if (hasIdentity(next)) {
+      held.set(sessionId, next);
     }
   }
 

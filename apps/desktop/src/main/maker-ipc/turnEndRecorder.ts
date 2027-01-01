@@ -92,9 +92,11 @@ export function classifyTurnEnd(
 }
 
 export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
-  const pendingStops = new Map<string, { turnKey: string; note: TurnStopNote }>();
-  // A bare idle status is only a provisional ending: the real terminal event may follow and replaces it.
-  const recordedTurns = new Map<string, { turnKey: string; provisional: boolean; note?: TurnStopNote }>();
+  // Several stop requests can name the same turn; the first one still standing is the one that counts.
+  const pendingStops = new Map<string, { turnKey: string; notes: TurnStopNote[] }>();
+  // A bare idle status (or an identity-only report) is only a provisional ending:
+  // the real terminal event may follow and replaces it.
+  const recordedTurns = new Map<string, { turnKey: string; provisional: boolean }>();
 
   const currentTurnKey = (sessionId: string, event?: EndedTurnEvent): string | null => {
     if (event?.sessionInstanceId && typeof event.sessionTurnGeneration === 'number') {
@@ -108,12 +110,19 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
     /** Returns a function that withdraws this note if the stop turns out not to apply. */
     noteStop(sessionId: string, note: TurnStopNote): () => void {
       const turnKey = currentTurnKey(sessionId);
-      if (!turnKey || recordedTurns.get(sessionId)?.turnKey === turnKey) return () => {};
-      if (pendingStops.get(sessionId)?.turnKey === turnKey) return () => {};
-      const entry = { turnKey, note };
-      pendingStops.set(sessionId, entry);
+      const recorded = recordedTurns.get(sessionId);
+      if (!turnKey || (recorded?.turnKey === turnKey && !recorded.provisional)) return () => {};
+      let entry = pendingStops.get(sessionId);
+      if (entry?.turnKey !== turnKey) {
+        entry = { turnKey, notes: [] };
+        pendingStops.set(sessionId, entry);
+      }
+      const owner = entry;
+      owner.notes.push(note);
       return () => {
-        if (pendingStops.get(sessionId) === entry) pendingStops.delete(sessionId);
+        const at = owner.notes.indexOf(note);
+        if (at >= 0) owner.notes.splice(at, 1);
+        if (owner.notes.length === 0 && pendingStops.get(sessionId) === owner) pendingStops.delete(sessionId);
       };
     },
 
@@ -123,12 +132,13 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
       const turnKey = currentTurnKey(sessionId, event) ?? pending?.turnKey;
       if (!turnKey) return;
       const recorded = recordedTurns.get(sessionId);
-      const provisional = event?.type === 'status';
+      const provisional = typeof event?.type !== 'string' || event.type === 'status';
       const replacesProvisional = recorded?.turnKey === turnKey && recorded.provisional && !provisional;
       if (recorded?.turnKey === turnKey && !replacesProvisional) return;
-      const note = pending?.turnKey === turnKey ? pending.note : replacesProvisional ? recorded.note : undefined;
-      recordedTurns.set(sessionId, { turnKey, provisional, ...(note ? { note } : {}) });
-      pendingStops.delete(sessionId);
+      // A provisional record leaves the stop note in place for the terminal event that follows.
+      const note = pending?.turnKey === turnKey ? pending.notes[0] : undefined;
+      recordedTurns.set(sessionId, { turnKey, provisional });
+      if (!provisional) pendingStops.delete(sessionId);
       const record = classifyTurnEnd(event, note, event?.endedAt ?? deps.now?.() ?? Date.now());
       deps.log('turn ended ' + JSON.stringify({
         session: createHash('sha256').update(sessionId).digest('hex').slice(0, 12),

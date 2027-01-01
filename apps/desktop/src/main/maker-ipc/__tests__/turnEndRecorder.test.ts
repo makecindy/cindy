@@ -154,4 +154,32 @@ describe('turn end recorder', () => {
     });
     expect(() => recorder.recordEnd('task', { type: 'done' }, barrier)).not.toThrow();
   });
+
+  it('still honours a stop that arrives after the provisional idle status', () => {
+    const { recorder, saved, end } = setup();
+    end({ type: 'status', data: {} });
+    recorder.noteStop('task', { trigger: 'escape-key' });
+    end({ data: { replyInterrupted: true } });
+    expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([
+      ['completed', undefined],
+      ['stopped', 'escape-key'],
+    ]);
+  });
+
+  it('does not let an identity-only report replace a provisional ending', () => {
+    const { saved, end } = setup();
+    end({ type: 'status', data: {} });
+    end({ type: undefined, data: undefined });
+    end({ data: { silentStop: true } });
+    expect(saved.map(({ reason }) => reason)).toEqual(['completed', 'interrupted']);
+  });
+
+  it('keeps a concurrent stop when the first stop note is withdrawn', () => {
+    const { recorder, saved, end } = setup();
+    const withdraw = recorder.noteStop('task', { trigger: 'agent-request' });
+    recorder.noteStop('task', { trigger: 'stop-button' });
+    withdraw();
+    end();
+    expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([['stopped', 'stop-button']]);
+  });
 });
