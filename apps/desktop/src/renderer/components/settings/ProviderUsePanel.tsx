@@ -326,7 +326,7 @@ export function ProviderUseSection({ entry, view }: { entry: ProviderUseViewEntr
         className="flex min-w-0 items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >
         <span className="text-13 font-medium text-[var(--text-primary)]">{t('settings.providers.use.title')}</span>
-        <span className="min-w-0 flex-1 truncate text-12 text-[var(--text-tertiary)]">{summary}</span>
+        <span title={summary} className="min-w-0 flex-1 truncate text-12 text-[var(--text-tertiary)]">{summary}</span>
         {open ? <ChevronDown size={14} className="shrink-0 text-[var(--text-tertiary)]" />
           : <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" />}
       </button>
