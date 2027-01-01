@@ -53,7 +53,7 @@ beforeEach(() => {
     (message) => {
       messages.push(message);
       if (message.type === 'input')
-        viewer.receive({ type: 'ack', epoch: 'lease', sequence: message.sequence });
+        viewer.receive({ type: 'ack', epoch: message.epoch, sequence: message.sequence });
     },
     { desktop: true, net: REMOTE_DESKTOP_NETWORK, iceServers: [], keyCodes: DESKTOP_KEY_CODES },
   );
@@ -414,6 +414,164 @@ it.each(['control', 'meta'])('orders file copy and paste and replays ordinary %s
   key('KeyC');
   expect(intents()).toHaveLength(2);
   expect(messages.some(m => m.type === 'clipboardIntent' && m.action === 'copy')).toBe(true);
+});
+
+it.each([
+  ['a', 256 * 1024],
+  ['\n', 96 * 1024],
+  ['a', 64 * 1024],
+  ['汉', 11 * 1024],
+  ['🎉', 8192],
+  ['"', 16 * 1024],
+  ['a', 32_600],
+  ['a', 30 * 1024],
+  ['a', 251],
+  ['A', 121],
+  ['🎉', 121],
+] as const)('rejects an oversized fallback paste before queuing any input (%j × %i)', (character, count) => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(50);
+  messages = [];
+  const input = stage;
+  const key = (code: string, down: boolean) => input.dispatchEvent(new KeyboardEvent(
+    down ? 'keydown' : 'keyup', { code, ctrlKey: code === 'ControlLeft' && down, bubbles: true },
+  ));
+  const paste = (text: string) => input.dispatchEvent(Object.assign(
+    new Event('paste', { bubbles: true, cancelable: true }),
+    { clipboardData: { files: [], getData: () => text } },
+  ));
+  key('ControlLeft', true);
+  vi.advanceTimersByTime(50);
+  paste(character.repeat(count));
+  key('ControlLeft', false);
+  vi.advanceTimersByTime(100);
+  expect(messages.some(m => m.type === 'inputOverflow')).toBe(false);
+  expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(1);
+  expect(events().filter(e => e.kind === 'text')).toEqual([]);
+  expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
+    ['ControlLeft', true], ['ControlLeft', false],
+  ]);
+  paste('after');
+  key('ArrowLeft', true);
+  key('ArrowLeft', false);
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'text')).toEqual([{ kind: 'text', text: 'after' }]);
+  expect(events().filter(e => e.code === 'ArrowLeft').map(e => e.down)).toEqual([true, false]);
+});
+
+it('keeps complete fallback pastes within the native byte budget before the first native ack', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(50);
+  messages = [];
+  const input = stage;
+  const text = 'aA'.repeat(60);
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlLeft', ctrlKey: true, bubbles: true }));
+  input.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }),
+    { clipboardData: { files: [], getData: () => text } }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlLeft', bubbles: true }));
+  const rest = pasteSections(80);
+  vi.advanceTimersByTime(149);
+  const batches = messages.filter(m => m.type === 'input');
+  expect(batches.length).toBeGreaterThan(1);
+  const queued = batches.reduce((total, m) => total + Buffer.byteLength(JSON.stringify(m.events) + '\n'), 0);
+  expect(queued).toBeLessThanOrEqual(32_768);
+  expect(queued).toBeGreaterThan(30 * 1024);
+  expect(events().filter(e => e.kind === 'text').map(e => e.text).join('')).toBe(text + rest);
+  expect(messages.some(m => m.type === 'inputOverflow' || m.type === 'pasteTooLong')).toBe(false);
+});
+
+const pasteModes = [true, false].flatMap(desktopFiles =>
+  [false, true].flatMap(localIme =>
+    ['Left', 'Right'].flatMap(side => [false, true].map(swapCmdCtrl => ({
+      desktopFiles, localIme, swapCmdCtrl, ctrl: 'Control' + side, sent: (swapCmdCtrl ? 'Meta' : 'Control') + side,
+    }))),
+  ),
+);
+
+it.each(pasteModes)('uses the local paste event once on an input-only Mac with $ctrl as $sent, localIme=$localIme, files=$desktopFiles', ({ desktopFiles, localIme, ctrl, swapCmdCtrl, sent }) => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles, localIme, swapCmdCtrl, extendedKeys: true,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  const input = localIme ? document.getElementById('keyboard-input')! : stage;
+  expect(document.activeElement).toBe(input);
+  const key = (code: string, down: boolean, repeat = false) =>
+    input.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
+      code, ctrlKey: down || code === 'KeyV', bubbles: true, repeat, cancelable: true,
+    }));
+  const paste = (files: unknown[]) => input.dispatchEvent(Object.assign(
+    new Event('paste', { bubbles: true, cancelable: true }),
+    { clipboardData: { files, getData: (type: string) => type === 'text/plain' ? '示例\u200b!😀' : '' } },
+  ));
+  key(ctrl, true);
+  expect(key('KeyV', true)).toBe(true);
+  expect(paste([])).toBe(false);
+  expect(key('KeyV', true, true)).toBe(false);
+  key('KeyV', false);
+  key(ctrl, false);
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'key' || e.kind === 'text')).toEqual([
+    { kind: 'key', code: sent, down: true },
+    { kind: 'key', code: sent, down: false },
+    { kind: 'text', text: '示例\u200b!😀' },
+    { kind: 'key', code: sent, down: true },
+    { kind: 'key', code: sent, down: false },
+  ]);
+  expect(messages.filter(m => m.type === 'fileIntent' || m.type === 'clipboardIntent')).toEqual([]);
+  paste([{}]);
+  vi.advanceTimersByTime(100);
+  expect(messages.filter(m => m.type === 'fileIntent')).toHaveLength(desktopFiles ? 1 : 0);
+  viewer.receive({ type: 'control', enabled: false });
+  paste([]);
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'text')).toHaveLength(1);
+});
+
+it.each(pasteModes)('queues one Windows Ctrl+V for a Mac with $ctrl as $sent, localIme=$localIme, files=$desktopFiles', ({ desktopFiles, localIme, ctrl, swapCmdCtrl, sent }) => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles, localIme, swapCmdCtrl, extendedKeys: true,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteOnHost: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  const input = localIme ? document.getElementById('keyboard-input')! : stage;
+  expect(document.activeElement).toBe(input);
+  const key = (code: string, down: boolean, repeat = false) =>
+    input.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
+      code, ctrlKey: down || code === 'KeyV', bubbles: true, repeat, cancelable: true,
+    }));
+  key(ctrl, true);
+  vi.advanceTimersByTime(40);
+  key('KeyV', true);
+  key('KeyV', true, true);
+  key('KeyV', false);
+  key(ctrl, false);
+  key('Enter', true);
+  key('Enter', false);
+  vi.advanceTimersByTime(1500);
+  const intents = messages.filter(m => m.type === 'fileIntent' || m.type === 'clipboardIntent');
+  expect(intents).toEqual([expect.objectContaining({
+    type: desktopFiles ? 'fileIntent' : 'clipboardIntent', action: 'paste', pasteId: expect.any(Number),
+  })]);
+  expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
+    [sent, true], [sent, false],
+  ]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
+  vi.advanceTimersByTime(40);
+  expect(events().filter(e => e.code === 'KeyV')).toEqual([]);
+  expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
+    [sent, true], [sent, false], ['Enter', true], ['Enter', false],
+  ]);
 });
 
 function macToWindowsKeys(extendedKeys = false) {
@@ -1202,7 +1360,7 @@ it('flushes discrete inputs immediately and coalesces motion on a short 8ms wind
     { kind: 'key', code: 'Enter', down: true },
   ]);
 });
-async function connectInputChannels() {
+async function connectInputChannels(options: Record<string, unknown> = {}) {
   const channel = () => ({
     readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn(),
     onclose: null as (() => void) | null,
@@ -1226,7 +1384,7 @@ async function connectInputChannels() {
     async setLocalDescription() {}
   }
   vi.stubGlobal('RTCPeerConnection', Peer);
-  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600 });
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, ...options });
   const config = messages.findLast((message) => message.type === 'iceConfig')!;
   viewer.receive({
     type: 'iceConfig',
@@ -1237,6 +1395,188 @@ async function connectInputChannels() {
   await vi.advanceTimersByTimeAsync(0);
   return { reliable, unordered, configs, config };
 }
+
+function pasteFallbackText(text: string, target = stage) {
+  target.dispatchEvent(Object.assign(
+    new Event('paste', { bubbles: true, cancelable: true }),
+    { clipboardData: { files: [], getData: () => text } },
+  ));
+}
+
+it('follows IME focus changes and normalizes right Ctrl for an older input-only Mac', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  viewer.receive({ type: 'inputMode', localIme: true });
+  const input = document.getElementById('keyboard-input')!;
+  expect(document.activeElement).toBe(input);
+  messages = [];
+  pasteFallbackText('stale stage');
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlRight', ctrlKey: true, bubbles: true }));
+  pasteFallbackText('本地', input);
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true }));
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
+    ['ControlLeft', true], ['ControlLeft', false], ['ControlLeft', true], ['ControlLeft', false],
+  ]);
+  viewer.receive({ type: 'inputMode', localIme: false });
+  expect(document.activeElement).toBe(stage);
+  pasteFallbackText('stale input', input);
+  pasteFallbackText('远程');
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'text').map(e => e.text)).toEqual(['本地', '远程']);
+});
+
+function pasteSections(count: number, target = stage) {
+  const section = '汉'.repeat(120);
+  for (let i = 0; i < count; i++) pasteFallbackText(section, target);
+  return section.repeat(count);
+}
+
+it('gives each buffered fallback paste its own physical-key budget alongside IME input', async () => {
+  const { reliable } = await connectInputChannels({ fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  viewer.receive({ type: 'inputMode', localIme: true });
+  viewer.receive({ type: 'focusInput' });
+  const input = document.querySelector<HTMLTextAreaElement>('#keyboard-input')!;
+  reliable.send.mockClear();
+  reliable.bufferedAmount = 16384;
+  input.value = 'ime';
+  input.dispatchEvent(new Event('input'));
+  pasteFallbackText('a'.repeat(251), input);
+  const first = 'aA'.repeat(60);
+  const second = '🎉'.repeat(120);
+  pasteFallbackText(first, input);
+  pasteFallbackText(second, input);
+  expect(reliable.send).not.toHaveBeenCalled();
+  reliable.bufferedAmount = 0;
+  vi.advanceTimersByTime(150);
+  expect(reliable.send.mock.calls.map(([data]) => JSON.parse(data).events)).toEqual(
+    ['ime', first, second].map(text => [{ kind: 'text', text }]),
+  );
+  expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(1);
+});
+
+it.each(['a', '🎉'])('bounds two display viewers sharing a native queue before the first ack with %s', character => {
+  const root = document.createElement('div');
+  root.innerHTML = document.body.innerHTML.replaceAll('id="', 'id="other-');
+  Object.assign(root, { getElementById: (id: string) => root.querySelector('#other-' + id) });
+  const target = root.querySelector<HTMLElement>('#other-stage')!;
+  const other = mountRemoteDesktopViewer(root, message => {
+    messages.push(message);
+    if (message.type === 'input')
+      other.receive({ type: 'ack', epoch: message.epoch, sequence: message.sequence });
+  }, { desktop: true, net: REMOTE_DESKTOP_NETWORK, iceServers: [], keyCodes: DESKTOP_KEY_CODES });
+  try {
+    document.body.append(root);
+    const init = { type: 'init', width: 1000, height: 600, fileClipboard: true,
+      clipboardModifier: 'meta', ctrlPasteAsInput: true, fallbackDisplayCount: 2 };
+    const probe = character.repeat(120);
+    const rejected = character === '🎉';
+    messages = [];
+    viewer.receive({ ...init, epoch: 'first' });
+    viewer.receive({ type: 'control', enabled: true });
+    viewer.receive({ type: 'focusInput' });
+    const first = pasteSections(41);
+    pasteFallbackText(probe);
+    vi.advanceTimersByTime(70);
+    other.receive({ ...init, epoch: 'second' });
+    other.receive({ type: 'control', enabled: true });
+    other.receive({ type: 'focusInput' });
+    const second = pasteSections(41, target);
+    pasteFallbackText(probe, target);
+    vi.advanceTimersByTime(79);
+    const bytes = messages.filter(m => m.type === 'input')
+      .reduce((total, m) => total + Buffer.byteLength(JSON.stringify(m.events) + '\n'), 0);
+    expect(bytes).toBeLessThanOrEqual(32_768);
+    expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(rejected ? 2 : 0);
+    const entered = () => events().filter(e => e.kind === 'text').map(e => e.text).join('');
+    expect(entered()).toBe(rejected ? first + second : first + probe + second + probe);
+    pasteFallbackText('继续', target);
+    vi.advanceTimersByTime(70);
+    expect(entered().endsWith('继续')).toBe(true);
+    expect(messages.some(m => m.type === 'inputOverflow')).toBe(false);
+  } finally {
+    other.dispose();
+    root.remove();
+  }
+});
+
+it('counts pending and dispatched chunks together and clears reservations for the next lease', () => {
+  const init = (epoch: string) => {
+    viewer.receive({ type: 'init', epoch, width: 1000, height: 600,
+      fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+    viewer.receive({ type: 'control', enabled: true });
+    pointer('pointerdown');
+    pointer('pointerup');
+    vi.advanceTimersByTime(50);
+    messages = [];
+  };
+  init('lease');
+  const first = 'a'.repeat(32_000);
+  const second = '🎉'.repeat(120);
+  const entered = () => events().filter(e => e.kind === 'text').map(e => e.text).join('');
+  viewer.receive({ type: 'inputMode', localIme: true });
+  const input = document.querySelector<HTMLTextAreaElement>('#keyboard-input')!;
+  input.value = first;
+  input.dispatchEvent(new Event('input'));
+  expect(entered().length).toBeGreaterThan(0);
+  expect(entered().length).toBeLessThan(first.length);
+  pasteFallbackText(second, input);
+  vi.advanceTimersByTime(300);
+  expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(1);
+  expect(entered()).toBe(first);
+  viewer.receive({ type: 'inputMode', localIme: false });
+  viewer.receive({ type: 'stop' });
+  init('next');
+  pasteFallbackText(second);
+  vi.advanceTimersByTime(100);
+  expect(entered()).toBe(second);
+});
+
+it.each(['relay', 'direct', 'direct-to-relay'])(
+  'reserves dispatched fallback input across consecutive pastes over %s',
+  async route => {
+    const options = { fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true };
+    const channel = route === 'relay' ? null : (await connectInputChannels(options)).reliable;
+    if (!channel) viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, ...options });
+    viewer.receive({ type: 'control', enabled: true });
+    pointer('pointerdown');
+    pointer('pointerup');
+    vi.advanceTimersByTime(50);
+    messages = [];
+    channel?.send.mockClear();
+    const batches = () => [
+      ...(channel?.send.mock.calls.map(([data]) => JSON.parse(data).events) ?? []),
+      ...messages.filter(m => m.type === 'input').map(m => m.events),
+    ];
+    const entered = () => batches().flat().filter(e => e.kind === 'text').map(e => e.text).join('');
+    const first = pasteSections(83);
+    const second = '🎉'.repeat(120);
+    vi.advanceTimersByTime(70);
+    expect(entered()).toBe(first);
+    if (channel && route === 'direct-to-relay') {
+      channel.readyState = 'closed';
+      channel.onclose?.();
+    }
+    pasteFallbackText(second);
+    vi.advanceTimersByTime(79);
+    const bytes = batches().reduce((sum, batch) => sum + Buffer.byteLength(JSON.stringify(batch) + '\n'), 0);
+    expect(bytes).toBeLessThanOrEqual(32_768);
+    expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(1);
+    expect(entered()).toBe(first);
+    pasteFallbackText('小段😀');
+    vi.advanceTimersByTime(100);
+    expect(entered()).toBe(first + '小段😀');
+    vi.advanceTimersByTime(10_100);
+    pasteFallbackText(second);
+    vi.advanceTimersByTime(100);
+    expect(entered()).toBe(first + '小段😀' + second);
+    expect(messages.some(m => m.type === 'inputOverflow')).toBe(false);
+  },
+);
 
 it('keeps dragging through a busy reliable channel without passing unsent button edges', async () => {
   const { reliable, unordered } = await connectInputChannels();

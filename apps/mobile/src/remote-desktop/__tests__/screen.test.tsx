@@ -6845,6 +6845,105 @@ describe("remote desktop controls", () => {
     ]);
   });
 
+  it.each([
+    ["darwin", "plain", 1, 0],
+    ["darwin", "plain", 40 * 1024, 0],
+    ["darwin", "rich", 1, 0],
+    ["darwin", "cleared plain", 1, 0],
+    ["darwin", "cleared plain", 40 * 1024, 0],
+    ["darwin", "cleared rich", 1, 0],
+    ["darwin", "cleared new", 1, 1],
+    ["darwin", "failed", 1, 1],
+    ["darwin", "other device", 1, 1],
+    ["win32", "plain", 1, 1],
+  ] as const)("resumes sync after a manual %s paste (%s, %i characters)", async (platform, scenario, length, writes) => {
+    vi.useFakeTimers();
+    const { remotePresentation } = await import("../../../modules/cindy-remote-presentation/src");
+    const native = remotePresentation as Record<string, unknown>;
+    const text = "a".repeat(length);
+    const rich = JSON.stringify({ text, html: `<b>${text}</b>`, rtf: "styled" });
+    let localVersion = "1";
+    const read = vi.fn(async () => {
+      if (localVersion === "2") throw new Error("CLIPBOARD_EMPTY");
+      return rich;
+    });
+    const sync = vi.fn(async () => localVersion);
+    Object.assign(native, { clipboardVersion: async () => localVersion, readClipboard: read, writeClipboard: vi.fn(), syncClipboard: sync });
+    let version = 1;
+    let remote = scenario.endsWith("rich") ? rich : JSON.stringify({ text });
+    const chunks: string[] = [];
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const op = args[2][0];
+      if (op.op === "capabilities") return {
+        ...await original(...args), platform, clipboardText: true, clipboardContent: true,
+        clipboardSync: true, clipboardInline: true,
+      };
+      if (op.op === "clipboardSync") return { enabled: true };
+      if (op.op === "clipboardVersion") return { version: String(version) };
+      if (op.op !== "clipboardContent") return original(...args);
+      if (op.action === "begin") return { id: "manual" };
+      if (op.action === "write") chunks.push(op.data);
+      if (op.action === "commit") {
+        if (scenario === "failed") throw new Error("CLIPBOARD_CHANGED");
+        if (scenario.startsWith("cleared")) localVersion = "2";
+        if (scenario === "cleared new") remote = JSON.stringify({ text: "new during commit" });
+        version++;
+      }
+      if (op.action === "copy") return { length: remote.length, data: remote };
+      return { ok: true };
+    });
+    try {
+      await act(async () => root.render(<RemoteDesktopScreen />));
+      await connect();
+      act(() => button("keyboard").click());
+      act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+      if (scenario.startsWith("cleared")) {
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+        expect(fixture.invoke.mock.calls.some(([, , args]) => args[0].op === "clipboardVersion")).toBe(true);
+      }
+      await act(async () => button("pasteFromPhone").click());
+      expect(chunks.join("")).toBe(rich);
+      expect(chunks).toHaveLength(length === 1 ? 1 : 2);
+      expect(version).toBe(scenario === "failed" ? 1 : 2);
+      if (scenario.startsWith("cleared")) {
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(sync).toHaveBeenCalledTimes(writes);
+        if (!writes) {
+          version++;
+          await act(async () => vi.advanceTimersByTimeAsync(1000));
+        }
+        expect(sync).toHaveBeenCalledExactlyOnceWith(remote, localVersion);
+        return;
+      }
+      expect(read).toHaveBeenCalledOnce();
+      expect(sync).not.toHaveBeenCalled();
+      if (scenario === "other device") {
+        fixture.deviceId = "other-computer";
+        await act(async () => root.render(<RemoteDesktopScreen />));
+        await connect();
+        await act(async () => button("keyboard").click());
+        expect(fixture.invoke.mock.calls.some(([device, , args]) =>
+          device === "other-computer" && args[0].op === "clipboardVersion",
+        )).toBe(true);
+      }
+      version++;
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(sync).toHaveBeenCalledTimes(writes);
+      remote = JSON.stringify({ text: "new on computer" });
+      version++;
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(sync).toHaveBeenCalledTimes(writes + 1);
+      expect(sync).toHaveBeenLastCalledWith(remote, "1");
+    } finally {
+      delete native.clipboardVersion;
+      delete native.readClipboard;
+      delete native.writeClipboard;
+      delete native.syncClipboard;
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["darwin", "win32"])("starts %s virtual keyboard copy sync only after a pending paste gate sends the copy key", async (platform) => {
     vi.useFakeTimers();
     const { remotePresentation } = await import(

@@ -6,7 +6,10 @@ import {
   type ClipboardSyncBaseline,
   type LocalClipboardReadCache,
 } from "./clipboardSync";
-import type { RemoteDesktopRequest } from "@cindy/device-link";
+import {
+  CLIPBOARD_CHUNK_CHARS,
+  type RemoteDesktopRequest,
+} from "@cindy/device-link";
 
 function harness() {
   let local = "1",
@@ -20,7 +23,7 @@ function harness() {
       if (message.op === "clipboardVersion") return { version: remote };
       if (message.op !== "clipboardContent") return {};
       if (message.action === "copy")
-        return message.inline
+        return message.inline && remoteJson.length <= CLIPBOARD_CHUNK_CHARS
           ? { data: remoteJson, length: remoteJson.length }
           : { id: "transfer", length: remoteJson.length };
       if (message.action === "begin") {
@@ -29,7 +32,7 @@ function harness() {
       }
       if (message.action === "read")
         return {
-          data: remoteJson.slice(message.offset, message.offset + 65536),
+          data: remoteJson.slice(message.offset, message.offset + CLIPBOARD_CHUNK_CHARS),
         };
       if (message.action === "write") buffer += message.data;
       if (message.action === "commit" || message.action === "paste") {
@@ -228,6 +231,157 @@ describe("automatic clipboard synchronization", () => {
         ([r]) => r.op === "clipboardContent" && r.action === "paste",
       ),
     ).toBe(false);
+  });
+  it.each([1, CLIPBOARD_CHUNK_CHARS])(
+    "recognizes Mac plain-text echoes of URL-only writes with %i path characters",
+    async length => {
+      const h = harness();
+      const baseline: ClipboardSyncBaseline = { local: "", remote: "" };
+      const engine = new ClipboardSync({ ...h.deps, inline: true, remotePlatform: "darwin" }, baseline);
+      await engine.tick();
+      const url = "https://example.org/" + "a".repeat(length);
+      const original = JSON.stringify({ url });
+      const plain = JSON.stringify({ text: url });
+      h.local("2", original);
+      await engine.tick();
+      expect(baseline.localDigest).toBe(clipboardDigest(original));
+      expect(baseline.remoteDigest).toBe(clipboardDigest(original));
+      expect(baseline.remoteEchoDigest).toBe(clipboardDigest(plain));
+      h.remote("4", plain);
+      h.local("5", '{"text":"newer"}');
+      await engine.tick();
+      expect(h.write).not.toHaveBeenCalled();
+      expect(h.request).toHaveBeenCalledWith(expect.objectContaining({
+        action: "paste", data: '{"text":"newer"}', version: "4",
+      }));
+    },
+  );
+  it.each([
+    ["darwin", "plain", 0],
+    ["darwin", "original", 0],
+    ["darwin", "restyled", 1],
+    ["win32", "plain", 1],
+  ] as const)(
+    "recognizes a %s %s copy after a chunked rich write",
+    async (remotePlatform, format, writes) => {
+      const h = harness();
+      const baseline: ClipboardSyncBaseline = { local: "", remote: "" };
+      const deps = { ...h.deps, inline: true, remotePlatform };
+      const engine = new ClipboardSync(deps, baseline);
+      await engine.tick();
+      const text = "a".repeat(40 * 1024);
+      const plain = JSON.stringify({ text });
+      const rich = JSON.stringify({ text, html: `<b>${text}</b>` });
+      h.local("2", rich);
+      await engine.tick();
+      expect(
+        h.request.mock.calls.filter(
+          ([r]) => r.op === "clipboardContent" && r.action === "write",
+        ),
+      ).toHaveLength(2);
+      expect(baseline.localDigest).toBe(clipboardDigest(rich));
+      expect(baseline.remoteDigest).toBe(clipboardDigest(rich));
+      expect(baseline.remoteEchoDigest).toBe(
+        remotePlatform === "darwin" ? clipboardDigest(plain) : undefined,
+      );
+      expect(baseline.remoteWritten).toBeUndefined();
+      const resumed = new ClipboardSync(deps, baseline);
+      const copy = {
+        original: rich,
+        plain,
+        restyled: JSON.stringify({ text, html: `<i>${text}</i>` }),
+      }[format];
+      h.remote("4", copy);
+      await resumed.tick();
+      expect(h.write).toHaveBeenCalledTimes(writes);
+      if (writes) expect(h.write).toHaveBeenCalledWith(copy, "2");
+      h.remote("5", '{"text":"different"}');
+      await resumed.tick("copy");
+      expect(h.write).toHaveBeenCalledTimes(writes + 1);
+      expect(h.write).toHaveBeenLastCalledWith(
+        '{"text":"different"}',
+        writes ? "3" : "2",
+      );
+    },
+  );
+  it.each([1, 40 * 1024, CLIPBOARD_CHUNK_CHARS])(
+    "sends a local format removal exactly once after a Mac write with %i text characters",
+    async length => {
+      const h = harness();
+      const baseline: ClipboardSyncBaseline = { local: "", remote: "" };
+      const deps = { ...h.deps, inline: true, remotePlatform: "darwin" };
+      const engine = new ClipboardSync(deps, baseline);
+      await engine.tick();
+      const text = "a".repeat(length);
+      const rich = JSON.stringify({ text, html: `<b>${text}</b>` });
+      const plain = JSON.stringify({ text });
+      h.local("2", rich);
+      await engine.tick();
+      h.request.mockClear();
+      h.local("4", plain);
+      const resumed = new ClipboardSync(deps, baseline);
+      await resumed.tick();
+      h.local("5", plain);
+      await resumed.tick();
+      const actions = h.request.mock.calls.flatMap(([m]) =>
+        m.op === "clipboardContent" && m.action !== "cancel" ? [m.action] : [],
+      );
+      expect(actions).toEqual(plain.length > CLIPBOARD_CHUNK_CHARS
+        ? ["begin", "write", "write", "commit"] : ["paste"]);
+      expect(baseline.remoteDigest).toBe(clipboardDigest(plain));
+      expect(baseline.remoteEchoDigest).toBeUndefined();
+      expect(h.write).not.toHaveBeenCalled();
+      h.remote("6", rich);
+      await resumed.tick();
+      expect(h.write).toHaveBeenCalledExactlyOnceWith(rich, "5");
+    },
+  );
+  it.each([undefined, "copy"] as const)(
+    "sends a newer local copy when a Mac repeats a large rich write (%s)",
+    async intent => {
+      const h = harness();
+      const baseline = { local: "", remote: "" };
+      const deps = { ...h.deps, inline: true, remotePlatform: "darwin" };
+      const engine = new ClipboardSync(deps, baseline);
+      await engine.tick();
+      const text = "a".repeat(40 * 1024);
+      const rich = JSON.stringify({ text, html: `<b>${text}</b>` });
+      h.local("2", rich);
+      await engine.tick();
+      const resumed = new ClipboardSync(deps, baseline);
+      h.remote("4", rich);
+      h.local("5", '{"text":"newer"}');
+      await resumed.tick(intent);
+      expect(h.write).not.toHaveBeenCalled();
+      expect(h.request).toHaveBeenCalledWith(expect.objectContaining({
+        action: "paste", data: '{"text":"newer"}', version: "4",
+      }));
+      h.remote("6", rich);
+      await resumed.tick();
+      expect(h.write).toHaveBeenCalledWith(rich, "5");
+    },
+  );
+  it.each(["same", "stripped"] as const)("retires both Mac echoes when both sides converge on %s text", async format => {
+    const h = harness();
+    const engine = new ClipboardSync({ ...h.deps, inline: true, remotePlatform: "darwin" });
+    await engine.tick();
+    const text = "a".repeat(40 * 1024);
+    const rich = JSON.stringify({ text, html: `<b>${text}</b>` });
+    h.local("2", rich);
+    await engine.tick();
+    h.remote("4", rich);
+    await engine.tick();
+    h.remote("5", JSON.stringify({ text }));
+    await engine.tick();
+    expect(h.write).not.toHaveBeenCalled();
+    const agreed = format === "same" ? '{"text":"same"}' : JSON.stringify({ text });
+    h.local("6", agreed);
+    h.remote("6", agreed);
+    await engine.tick();
+    expect(h.write).not.toHaveBeenCalled();
+    h.remote("7", rich);
+    await engine.tick();
+    expect(h.write).toHaveBeenCalledExactlyOnceWith(rich, "6");
   });
   it("ignores key order but preserves different rich representations in its digest", () => {
     expect(clipboardDigest('{"text":"a","html":"<b>a</b>"}')).toBe(

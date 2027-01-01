@@ -11,15 +11,21 @@ export async function transferClipboardContent(
   request: <T>(message: RemoteDesktopRequest) => Promise<T>,
   check: () => void,
   clipboard: {
+    version?(): Promise<string>;
     read(): Promise<string>;
     write(json: string): Promise<void>;
     progress?(done: number, total: number): void;
   },
-): Promise<void> {
+) {
   let id: string | undefined;
   try {
     check();
     if (action === "paste") {
+      let local: string | undefined;
+      if (clipboard.version) {
+        local = await clipboard.version().catch(() => undefined);
+        check();
+      }
       const json = await clipboard.read();
       check();
       parseClipboardContent(json);
@@ -54,6 +60,7 @@ export async function transferClipboardContent(
       check();
       await request({ op: "clipboardContent", lease, action: "commit", id });
       check();
+      if (local) return { local, json };
     } else {
       const result = await request<{ id: string; length: number }>({
         op: "clipboardContent",

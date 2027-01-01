@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import {
   CLIPBOARD_MAX_CHARS,
   REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS,
+  clipboardPlainText,
   parseClipboardContent,
   type DesktopInput,
   type RemoteClipboardContent,
@@ -130,7 +131,8 @@ export function exchange(
   });
 }
 
-export function createWindowsClipboard(
+export function createStandbyClipboard(
+  platform: 'win32' | 'darwin',
   binary: string,
   input: (events: DesktopInput[]) => Promise<boolean>,
   transfer = exchange,
@@ -226,13 +228,14 @@ export function createWindowsClipboard(
     if (sync) return { version: value.version };
     if ((await readVersion()) !== value.version) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
     if (!isCurrent()) throw new Error(expired);
+    const modifier = platform === 'darwin' ? 'MetaLeft' : 'ControlLeft';
     if (
       !(await input([
         { kind: 'release' },
-        { kind: 'key', code: 'ControlLeft', down: true },
+        { kind: 'key', code: modifier, down: true },
         { kind: 'key', code: 'KeyV', down: true },
         { kind: 'key', code: 'KeyV', down: false },
-        { kind: 'key', code: 'ControlLeft', down: false },
+        { kind: 'key', code: modifier, down: false },
       ]))
     )
       throw new Error(failed);
@@ -277,9 +280,15 @@ export function createWindowsClipboard(
         }
       },
       async clipboardContent(action, content, isCurrent, options) {
+        if (platform === 'darwin' && action === 'clear') throw new Error('CLIPBOARD_UNSUPPORTED');
         if (action === 'paste' && !content) throw new Error('CLIPBOARD_EMPTY');
         if (content && Object.values(content).some((field) => field.includes('\0')))
           throw new Error('CLIPBOARD_UNSUPPORTED');
+        if (platform === 'darwin' && content) {
+          const text = clipboardPlainText(content);
+          if (!text) throw new Error('CLIPBOARD_UNSUPPORTED');
+          content = { text };
+        }
         return run(
           {
             textOnly: false,

@@ -37,6 +37,7 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 import { createDefaultPlatformAdapter } from '../platform/defaultAdapter.js';
+import * as diagnostics from '../platform/windowsDiagnostics.js';
 
 function stubExecFile(
   handler: (file: string, args: string[]) => { error?: Error; stdout?: string },
@@ -63,6 +64,22 @@ describe('createDefaultPlatformAdapter systemAudio and viewerDisplay probes', ()
   beforeEach(() => {
     mocks.execFile.mockReset();
     mocks.existsSync.mockReset().mockReturnValue(true);
+  });
+
+  it('routes Mac clipboard probe failures to the controlled diagnostic writer', async () => {
+    const report = vi.fn();
+    const log = vi.spyOn(diagnostics, 'createWindowsDiagnosticLog').mockReturnValue(report);
+    try {
+      stubExecFile(() => ({ error: Object.assign(new Error('private text'), { code: 'EACCES' }) }));
+      const adapter = createDefaultPlatformAdapter({
+        platform: 'darwin', inputBinaryPath: 'fixture', logsDir: 'fixture-logs',
+      });
+      expect(await adapter.clipboard!.supported()).toBe(false);
+      expect(log).toHaveBeenCalledWith('fixture-logs', 'clipboard');
+      expect(report.mock.calls).toEqual([['probe', 'ACCESS_DENIED']]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('dynamically checks Windows --check-audio after caching --version and retries after transient failures', async () => {

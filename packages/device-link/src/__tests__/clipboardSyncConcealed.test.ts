@@ -125,6 +125,21 @@ describe("concealed clipboard content", () => {
 });
 
 describe("clearing a synced copy", () => {
+  it("accepts the same plain text as a new Mac copy after clearing a rich transfer", async () => {
+    const h = fixture({ remotePlatform: "darwin" });
+    await h.tick();
+    h.copy(h.local, "sample");
+    h.local.json = JSON.stringify({ text: "sample", html: "<b>sample</b>" });
+    await h.tick();
+    h.fail(h.local, "CLIPBOARD_EMPTY");
+    await h.tick();
+    expect(h.actions).toEqual(["paste", "clear"]);
+    h.copy(h.remote, "sample");
+    await h.tick();
+    expect(h.local.error).toBe("");
+    expect(h.local.json).toBe(h.remote.json);
+  });
+
   it("clears the computer after this device is cleared", async () => {
     const h = fixture();
     await h.tick();

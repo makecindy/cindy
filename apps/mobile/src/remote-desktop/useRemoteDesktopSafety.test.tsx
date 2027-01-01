@@ -76,6 +76,8 @@ function Probe({ focused = true, viewOnly = false }: { focused?: boolean; viewOn
   return null;
 }
 beforeEach(() => {
+  h.platform.OS = "ios";
+  caps.platform = "darwin";
   h.privacy = false;
   h.hostMute = false;
   caps.privacyScreen = false;
@@ -86,6 +88,14 @@ beforeEach(() => {
   h.tick.mockReset().mockResolvedValue(undefined);
   h.request.mockReset().mockResolvedValue({ enabled: true });
   root = createRoot(document.createElement("div"));
+});
+
+it("uses the negotiated host platform when configuring clipboard sync", async () => {
+  await act(async () => root.render(createElement(Probe)));
+  expect(h.engine.remotePlatform).toBe("darwin");
+  caps.platform = "win32";
+  await act(async () => root.render(createElement(Probe)));
+  expect(h.engine.remotePlatform).toBe("win32");
 });
 
 it("privacy requests cannot clear a mute failure, and mute success clears its own failure", async () => {

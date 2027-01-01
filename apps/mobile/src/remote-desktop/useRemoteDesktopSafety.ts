@@ -8,6 +8,7 @@ import {
   type RemoteDesktopRequest,
 } from "@cindy/device-link";
 import { remotePresentation } from "../../modules/cindy-remote-presentation/src";
+import type { transferClipboardContent } from "./clipboardTransfer";
 import { useRemoteDesktopPreference } from "./useLockOnExitPreference";
 import {
   ClipboardSync,
@@ -226,6 +227,7 @@ export function useRemoteDesktopSafety(
         lease: lease.lease,
         current: valid,
         inline: caps?.clipboardInline === true,
+        remotePlatform: caps?.platform,
         localReadCache,
         trace: (stage, code) => {
           console.debug("[clipboard-sync] progress", { stage, code });
@@ -360,6 +362,7 @@ export function useRemoteDesktopSafety(
     foreground,
     syncSupported,
     caps?.clipboardInline,
+    caps?.platform,
     caps?.clipboardClear,
     request,
   ]);
@@ -367,29 +370,31 @@ export function useRemoteDesktopSafety(
     await triggerSync.current?.(intent);
   }, []);
   const withClipboardSyncPaused = useCallback(
-    async <T,>(work: () => Promise<T>): Promise<T> => {
+    async (work: () => Promise<Awaited<ReturnType<typeof transferClipboardContent>> | void>) => {
+      const baseline = syncBaseline.current;
       manualDepth.current++;
       cancelPollTimer.current?.();
       try {
         await inFlightTick.current;
-        const result = await work();
+        const digests = await work();
+        if (baseline !== syncBaseline.current) return;
         localPermissionDenied.current = false;
         setClipboardNotice((value) =>
           value === "clipboardSyncPermission" ? null : value,
         );
-        Object.assign(syncBaseline.current.value, {
-          local: "",
-          remote: "",
-          localDigest: undefined,
-          remoteDigest: undefined,
+        Object.assign(baseline.value, {
+          local: digests?.local ?? "",
+          remote: digests ? baseline.value.remote : "",
+          localDigest: digests?.localDigest,
+          remoteDigest: digests?.remoteDigest,
+          remoteEchoDigest: digests?.remoteEchoDigest,
           localWritten: undefined,
           remoteWritten: undefined,
           localDenied: undefined,
           localConcealed: undefined,
           syncedCopy: undefined,
-          initial: undefined,
+          initial: digests ? "manual-paste" : undefined,
         });
-        return result;
       } finally {
         manualDepth.current = Math.max(0, manualDepth.current - 1);
         if (manualDepth.current === 0) resumeSync.current?.();

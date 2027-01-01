@@ -32,6 +32,7 @@ it.skipIf(process.platform !== 'darwin')(
         'native away input gate passed',
         'native privacy gesture guard passed',
         'native viewer shortcut gate passed',
+        'native clipboard passed',
       ]);
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -67,6 +68,8 @@ it.skipIf(process.platform !== 'darwin')(
         ['--lock-screen'],
         ['--verify-owner', 'remove the privacy screen'],
         ['--request-permission'],
+        ['--clipboard-probe'],
+        ['--clipboard-transfer'],
         ['--clipboard-version'],
         ['--clipboard-content-version'],
         ['--clipboard-selection'],

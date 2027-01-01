@@ -1162,6 +1162,7 @@ export class RemoteDesktopViewerWindows {
               this.hasOtherClosingEntry(deviceId, entry)),
         );
       },
+      siblingDesktops: device => this.activeDesktopEntries(device, entry).map(peer => peer.connection),
       siblingState: () => this.siblingStateFor(entry),
       onDisplayChanged: () => this.syncPeerGroup(entry.connection.target?.deviceId),
       onPreferencesChanged: () => this.syncPeerGroup(entry.connection.target?.deviceId, entry),

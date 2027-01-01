@@ -1,16 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createWindowsClipboard } from '../platform/windowsClipboard.js';
+import { createStandbyClipboard } from '../platform/standbyClipboard.js';
 import { RemoteDesktopService } from '../remoteDesktopService.js';
 
-function fixture(probe: () => Promise<boolean>) {
+function fixture(platform: 'win32' | 'darwin', probe: () => Promise<boolean>) {
   let now = 0;
   const input = vi.fn(async () => true);
   const counter = { read: vi.fn(async () => '42'), stop: vi.fn() };
   const transfer = vi.fn(async () => '{}');
-  const clipboard = createWindowsClipboard('fixture', input, transfer, counter, probe, vi.fn(), () => now);
+  const clipboard = createStandbyClipboard(platform, 'fixture', input, transfer, counter, probe, vi.fn(), () => now);
   const service = new RemoteDesktopService({
     adapter: {
-      platform: 'win32',
+      platform,
       listDisplays: async () => [{ id: 'win', name: 'fixture', width: 320, height: 240 }],
       canControl: async () => true,
       clipboard,
@@ -29,7 +29,7 @@ function fixture(probe: () => Promise<boolean>) {
   };
 }
 
-describe('Windows clipboard capability recovery', () => {
+describe.each(['win32', 'darwin'] as const)('%s clipboard capability recovery', platform => {
   it.each(['timeout', 'negative reply'])('recovers after a transient %s', async failure => {
     let healthy = false;
     const probe = vi.fn(async () => {
@@ -37,7 +37,7 @@ describe('Windows clipboard capability recovery', () => {
       if (failure === 'timeout') throw Object.assign(new Error('fixture'), { killed: true });
       return false;
     });
-    const h = fixture(probe);
+    const h = fixture(platform, probe);
     try {
       expect(await h.caps()).not.toHaveProperty('clipboardSync');
       expect(probe).toHaveBeenCalledTimes(1);
@@ -57,7 +57,7 @@ describe('Windows clipboard capability recovery', () => {
 
   it('shares successful probes and continues to advertise support', async () => {
     const probe = vi.fn(async () => true);
-    const h = fixture(probe);
+    const h = fixture(platform, probe);
     try {
       const caps = await Promise.all([h.caps(), h.caps()]);
       for (const result of caps) expect(result).toHaveProperty('clipboardSync', true);
@@ -69,7 +69,7 @@ describe('Windows clipboard capability recovery', () => {
 
   it('does not advertise a helper that stays unavailable', async () => {
     const probe = vi.fn(async () => false);
-    const h = fixture(probe);
+    const h = fixture(platform, probe);
     try {
       expect(await h.caps()).not.toHaveProperty('clipboardSync');
       h.later();
