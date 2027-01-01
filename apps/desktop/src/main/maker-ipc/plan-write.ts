@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { createLogger } from '../logger.js';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
 import { MAKER_INVOKE } from './channels.js';
 
@@ -35,7 +36,10 @@ export function registerMakerPlanWriteIpc(): void {
           return { success: false, error: 'Only .md files are writable here' };
         }
 
-        await fs.promises.writeFile(normalized, content, 'utf-8');
+        await trackManualTeammateWrite(
+          { path: normalized },
+          () => fs.promises.writeFile(normalized, content, 'utf-8'),
+        );
         return { success: true };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

@@ -12,6 +12,7 @@ import { __testing as localGroupsTesting } from '../../provider-group/useLocalPr
 import { ProviderShareVisibilitySection } from '../ProviderShareVisibilitySection';
 import { ProviderShareManagePage } from '../ProviderShareManagePage';
 import { SubscriptionFastSetting } from '../SubscriptionFastSetting';
+import { ShareAccountStrategySection } from '../ShareAccountStrategySection';
 import {
   getProviderSharePendingRequests,
   getProviderSharePendingReshares,
@@ -27,6 +28,7 @@ vi.mock('react-i18next', () => ({
     i18n: { language: 'en' },
   }),
 }));
+vi.mock('../ShareAccountStrategySection', () => ({ ShareAccountStrategySection: vi.fn(() => null) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [
@@ -301,6 +303,26 @@ function renderPage(
 }
 
 describe('ProviderShareManagePage', () => {
+  it.each([
+    ['an existing account pool', { subscriptionAccountPool: 'openai' }, 'openai'],
+    ['a newly created account pool', { subscriptionPool: 'anthropic' }, 'anthropic'],
+    ['a connection merged into another pool', { subscriptionPool: 'openai', subscriptionPoolAlias: true }, undefined],
+    ['a connection without accounts', {}, undefined],
+  ])('offers the account choice for %s', async (_name, pool, poolKind) => {
+    const section = vi.mocked(ShareAccountStrategySection);
+    section.mockClear();
+    const previous = localCatalog.providers;
+    localCatalog.providers = [{ id: 'xd', source: 'builtin', auth: { method: 'oauth' }, ...pool }];
+    try {
+      renderPage();
+      await findMemberRow();
+      if (poolKind) expect(section.mock.lastCall?.[0]).toMatchObject({ providerId: 'xd', poolKind });
+      else expect(section).not.toHaveBeenCalled();
+    } finally {
+      localCatalog.providers = previous;
+    }
+  });
+
   it('requests a local roster save and reports a native save failure', async () => {
     const save = vi.mocked(window.electronAPI.providerShare.exportRoster);
     save.mockRejectedValueOnce(new Error('fixture write failure'));

@@ -1,7 +1,7 @@
 import { BrowserWindow, ipcMain, type WebContents } from 'electron';
 import {
   UNSENT_WORK_ANSWER_CHANNEL, UNSENT_WORK_READY_CHANNEL, UNSENT_WORK_REQUEST_CHANNEL,
-  UNSENT_WORK_WINDOW_TIMEOUT_MS, parseUnsentWorkKinds, type UnsentWorkKind,
+  UNSENT_WORK_WINDOW_TIMEOUT_MS, WINDOW_NOT_RESPONDING, parseUnsentWorkKinds, type UnsentWork,
 } from '../shared/unsentWork.js';
 import { isMainConfirmationHostWindowUrl } from './mainConfirmation.js';
 import { isResourceUsageWebContentsId } from './resource-usage-window/registry.js';
@@ -10,9 +10,10 @@ import { onWebContentsEvent, onceWebContentsEvent } from './webContentsEventHubC
 import { WindowDecisionBridge } from './windowConfirmationBridge.js';
 import { isAppContentWindow } from './windowFocusClassifier.js';
 
-export type UnsentWork = UnsentWorkKind | 'window-not-responding';
+export type { UnsentWork };
 
-const NOT_RESPONDING: readonly UnsentWork[] = ['window-not-responding'];
+const NOT_RESPONDING: readonly UnsentWork[] = [WINDOW_NOT_RESPONDING];
+const UNSENT_WORK_RECHECK_THRESHOLD_MS = 50;
 const bridge = new WindowDecisionBridge<object, readonly UnsentWork[]>(NOT_RESPONDING, { timeoutMs: UNSENT_WORK_WINDOW_TIMEOUT_MS });
 const ready = new Set<number>();
 const everReady = new Set<number>();
@@ -49,14 +50,15 @@ function isUnsentWorkWindow(win: BrowserWindow): boolean {
   } catch { return !isResourceUsageWebContentsId(contents.id); }
 }
 
-async function queryWindow(contents: WebContents): Promise<readonly UnsentWork[]> {
+async function queryWindow(contents: WebContents, deadline: number): Promise<readonly UnsentWork[]> {
   if (contents.isDestroyed() || (typeof contents.isCrashed === 'function' && contents.isCrashed())) return NOT_RESPONDING;
-  const deadline = Date.now() + UNSENT_WORK_WINDOW_TIMEOUT_MS;
   if (!ready.has(contents.id)) {
+    const waitMs = deadline - Date.now();
+    if (waitMs <= 0) return NOT_RESPONDING;
     track(contents);
     const becameReady = await new Promise<boolean>((resolve) => {
       const done = (ok: boolean) => { clearTimeout(timer); readyWaiters.get(contents.id)?.delete(done); resolve(ok); };
-      const timer = setTimeout(() => done(false), UNSENT_WORK_WINDOW_TIMEOUT_MS);
+      const timer = setTimeout(() => done(false), waitMs);
       const waiters = readyWaiters.get(contents.id) ?? new Set();
       waiters.add(done);
       readyWaiters.set(contents.id, waiters);
@@ -95,7 +97,22 @@ export function registerUnsentWorkIpc(): void {
 
 export async function readUnsentWork(): Promise<UnsentWork[]> {
   try {
-    const windows = BrowserWindow.getAllWindows().filter(isUnsentWorkWindow);
-    return [...new Set((await Promise.all(windows.map(({ webContents }) => queryWindow(webContents)))).flat())];
+    const deadline = Date.now() + UNSENT_WORK_WINDOW_TIMEOUT_MS;
+    let recheckedForWait = false;
+    for (;;) {
+      const windows = BrowserWindow.getAllWindows().filter(isUnsentWorkWindow);
+      if (windows.length === 0) return [];
+      const passStart = Date.now();
+      const found = [...new Set((await Promise.all(windows.map(({ webContents }) => queryWindow(webContents, deadline)))).flat())];
+      if (found.length > 0) return found;
+      const current = BrowserWindow.getAllWindows().filter(isUnsentWorkWindow);
+      const queried = new Set(windows.map(({ webContents }) => webContents));
+      const hasNewWindow = current.some(({ webContents }) => !queried.has(webContents));
+      const shouldRecheckForWait = !recheckedForWait && windows.length > 1
+        && Date.now() - passStart >= UNSENT_WORK_RECHECK_THRESHOLD_MS;
+      if (!hasNewWindow && !shouldRecheckForWait) return [];
+      if (shouldRecheckForWait) recheckedForWait = true;
+      if (Date.now() >= deadline) return [...NOT_RESPONDING];
+    }
   } catch { return [...NOT_RESPONDING]; }
 }

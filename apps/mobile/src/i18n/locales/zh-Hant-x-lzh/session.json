@@ -457,6 +457,7 @@
     "shareNoLocalImage": "無法取得本地圖卷",
     "shareFailedTitle": "分享未成",
     "shareImageFailed": "分享之圖未能生成或開啟，請再試。",
+    "shareMarkdownFailed": "分享之文未能生成或開啟，請再試。",
     "shareUnsupported": "此版客戶端暫不支援分享，請更新至最新版後再試。",
     "downloadFailed": "取下未成",
     "voiceNoRemoteDevice": "無遠端裝置，不能始語音輸入。",
@@ -541,6 +542,7 @@
     "clearAll": "盡去所選",
     "cancel": "罷分享",
     "share": "分享圖",
+    "shareMarkdown": "分享文",
     "generating": "方備…",
     "checkboxLabel": "擇欲分享之訊",
     "shareMessage": "分享此訊"

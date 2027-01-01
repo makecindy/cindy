@@ -10,6 +10,7 @@ import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
 import { isUndeliveredSend } from '../undeliveredSend';
+import { isUndeliveredResumeRefusal } from '../../maker-ipc/sharedSessionResumeRecovery';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 import { noteRemoteSendFailure, remoteSendDiagnosticScope, type RemoteSendFailure } from '../sendDiagnostics';
 
@@ -87,6 +88,16 @@ describe('remote stream close settles the product turn', () => {
     const f = fixture('codex', error);
     try {
       await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
+      expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  it('proves a resume refusal on reconnect happened before the input was written', async () => {
+    const error = new Error('[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer');
+    const f = fixture('codex', error);
+    try {
+      await expect(f.session.send('not sent')).rejects.toBe(error);
+      expect(isUndeliveredResumeRefusal(error)).toBe(true);
       expect(f.invoke).not.toHaveBeenCalled();
     } finally { await f.session.close(); }
   });

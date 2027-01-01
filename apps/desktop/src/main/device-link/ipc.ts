@@ -156,6 +156,7 @@ import {
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
+import { withoutLocalSourceMissing } from '../../shared/attachmentSafety';
 import { createDraftAttachmentUploads, readDraftAttachmentRequest, reportInterruptedAdd } from './draftAttachmentUploads.js';
 import { createSentImageRetainer } from './remoteMediaPersistentCache';
 import { withOutboundReviewConfirmation } from '../maker-ipc/reviewOutboundInput.js';
@@ -1400,7 +1401,7 @@ export async function handleInvoke(
         && 'requireStructuredHistoryMiss' in scheduling && scheduling.requireStructuredHistoryMiss === true) {
       throwIpcError('INTERNAL', result.error.message);
     }
-    throw new Error(result.error.message);
+    throw new Error(withoutLocalSourceMissing(result.error.message));
   }
   if (channel === 'local-db:messages:around-client-id' && result.error.code === 'NOT_FOUND') {
     throwIpcError('NOT_FOUND', result.error.message.replace(/^\[NOT_FOUND\]\s*/, ''));
@@ -2327,7 +2328,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     try { return await deviceCodes.handle(scope, raw); }
     catch { throwIpcError('PRECONDITION_FAILED', 'Authorization code unavailable; retry from the current card'); }
   });
-  ipcMain.handle('device-share:manage', async (event, raw: unknown) => {
+  const manageDeviceShare = async (event: import('electron').IpcMainInvokeEvent, raw: unknown) => {
     const scope = deviceCodeScope(event);
     try {
       if (scope !== deviceCodeScope(event)) throw new Error('DEVICE_SHARE_OWNER_CHANGED');
@@ -2337,7 +2338,9 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     } catch {
       throwIpcError('PRECONDITION_FAILED', 'Device sharing unavailable');
     }
-  });
+  };
+  ipcMain.handle('device-share:manage', manageDeviceShare);
+  ipcMain.handle('device-share:prepare-project', manageDeviceShare);
   const skillConfirmations = new Set<number>();
   ipcMain.handle('device-link:confirm-skill-mutation', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

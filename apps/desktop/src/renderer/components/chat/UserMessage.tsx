@@ -961,13 +961,27 @@ export function UserMessage({
     [messageClientId, sessionId],
   );
 
+  const forkSourceProbeRef = useRef<RewindSourceProbe<UserImageItem> | null>(null);
+  const resolveForkDraftAttachments = useCallback(() => {
+    const probe = forkSourceProbeRef.current;
+    return remoteDeviceId ? [] : buildRewindDraftAttachments({
+      images: probe && probe.images === images ? probe.imagesForDraft() : images,
+      files,
+    });
+  }, [remoteDeviceId, images, files]);
   const handleFork = useForkAtMessage({
     sessionId,
     messageClientId,
     forkBlocked: shouldBlockUserFork(sessionRunning, delivery),
     draftText: quotesEncoded ? undefined : draftBody,
     draftDocument: quoteDraftDocument,
+    draftAttachments: resolveForkDraftAttachments,
   });
+  const handleForkClick = useCallback(async (options?: Parameters<typeof handleFork>[0]) => {
+    const probe = !remoteDeviceId && images ? startRewindSourceProbe(images) : null;
+    forkSourceProbeRef.current = probe;
+    try { await handleFork(options); } finally { if (forkSourceProbeRef.current === probe) forkSourceProbeRef.current = null; }
+  }, [handleFork, images, remoteDeviceId]);
   const handleDelete = useDeleteMessage({
     sessionId,
     messageClientId,
@@ -1130,7 +1144,7 @@ export function UserMessage({
           ? t('bots.groupChat.server.openTopic', { count: dmThread.thread.replyCount })
           : t('bots.groupChat.server.startTopic'),
       } : undefined}
-      onFork={!isBlocked && canFork ? handleFork : undefined}
+      onFork={!isBlocked && canFork ? handleForkClick : undefined}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
       onDelete={!cloudOnly && !sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}

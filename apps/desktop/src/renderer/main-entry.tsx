@@ -42,6 +42,7 @@ import {
 import { installRenderLoopWatchdog } from './lib/renderLoopWatchdog';
 import { installStructuredDiagnosticsCapture } from './lib/structuredDiagnostics';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
+import { installPowerSavingMotion } from './lib/powerSavingMotion';
 import { installInteractionJankProbe } from './lib/interactionJankProbe';
 import { installSwallowActivationClick } from './lib/swallowActivationClick';
 import { installEarlyKeyDownCapture } from './lib/earlyKeyDownCapture';
@@ -61,6 +62,7 @@ import.meta.hot?.dispose(disposeNetworkFileKeyTransferFilter);
 const disposeForegroundRecoveryDiagnostics = installForegroundRecoveryDiagnostics();
 const disposeRenderLoopWatchdog = installRenderLoopWatchdog();
 const disposeHiddenAnimationGate = installHiddenAnimationGate();
+import.meta.hot?.dispose(installPowerSavingMotion(window.electronAPI?.agentPowerNotice));
 const disposeStructuredDiagnosticsCapture = installStructuredDiagnosticsCapture();
 import.meta.hot?.dispose(disposeStructuredDiagnosticsCapture);
 

@@ -947,16 +947,15 @@ describe('authorized file peer source', () => {
       try { return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) }; }
       catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: String(error) } }; }
     });
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
     setFilePeerStreamTransport(() => true, () => routePath, () => rtt);
     try {
       const transfer = tryPeerFile(`device-pipe-${routePath}`, 'xdt-file://local/?path=/test', invoke);
       await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(pendingReads.length).toBe(expectedMaxInFlight);
-      if (rtt === 320) {
-        pendingReads.shift()!();
-        await vi.waitFor(() => expect(pendingReads.length).toBe(6));
-      }
+      pendingReads.shift()!();
+      await vi.waitFor(() => expect(pendingReads.length).toBe(6));
       gateOpen = true;
       for (const release of pendingReads.splice(0)) release();
       const received = await transfer;
@@ -972,6 +971,7 @@ describe('authorized file peer source', () => {
         expect(reads.at(-1)).toMatchObject({ offset: big.length, maxBytes: 1 });
       }
     } finally {
+      now.mockRestore();
       gateOpen = true;
       for (const release of pendingReads.splice(0)) release();
       setFilePeerStreamTransport(() => false);

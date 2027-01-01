@@ -28,6 +28,7 @@ import { WallpaperSettingsProvider } from './hooks/useWallpaperSettings';
 import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { themeService } from './themes/theme-service';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
+import { installPowerSavingMotion } from './lib/powerSavingMotion';
 import { installNetworkFileKeyTransferFilter } from './lib/networkFileKeyTransfer';
 import { installUnsentWorkResponder } from './lib/unsentWork';
 import { PluginModelPickerHost } from './cindy-brain/PluginModelPickerHost';
@@ -35,6 +36,7 @@ import { MainConfirmationHost } from './components/MainConfirmationHost';
 
 document.documentElement.dataset.platform = window.electronAPI.platform;
 installHiddenAnimationGate();
+installPowerSavingMotion(window.electronAPI.agentPowerNotice);
 installNetworkFileKeyTransferFilter();
 const disposeUnsentWorkResponder = installUnsentWorkResponder();
 import.meta.hot?.dispose(disposeUnsentWorkResponder);
