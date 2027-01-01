@@ -1,8 +1,12 @@
-// desktop typecheck 分片之二：渲染器与离屏 capture 渲染器。
-// 与 tsconfig.main.json、tsconfig.main-tests.json 合起来必须覆盖 tsconfig.json 原来的 `src/**/*`；
-// 漏掉的文件不会被任何一片检查到，scripts/check-typecheck-shards.mjs 负责拦这道。
-// 本片实测堆 2026-11-13 为 8.0 GiB，2026-11-29 为 9.53 GiB（含 src/shared 与 vite-env.d.ts）；
+// desktop typecheck 分片之二：渲染器与离屏 capture 渲染器的全部源码，以及 tsconfig.renderer-tests*.json
+// 之外的渲染器测试。所有分片合起来必须覆盖 tsconfig.json 原来的 `src/**/*`；漏掉的文件不会被任何一片
+// 检查到，scripts/check-typecheck-shards.mjs 负责拦这道。
+// 本片实测堆 2026-11-13 为 8.0 GiB，2026-11-29 为 9.53 GiB，2027-01-01 为 11.74 GiB（上限的 98%），
+// 当天把测试拆到 tsconfig.renderer-tests.json、-b、-c 三片。拆后 renderer 片
+// 8.90 GiB，三个测试片 8.61–8.83 GiB。vite-env.d.ts 的类型引用会带进大量主进程源码，哪怕只查
+// 一个测试也要约 7 GiB；要再降，先减少从渲染器带进来的主进程代码，再考虑继续拆。
 // 实际用量由 scripts/typecheck-shard.mjs 每次运行时报出。
+// exclude 与三个测试分片的 include 必须一致。
 {
   "extends": "./tsconfig.json",
   "include": [
@@ -10,5 +14,13 @@
     "src/capture-renderer/**/*",
     "src/shared/**/*",
     "*.d.ts"
+  ],
+  "exclude": [
+    "src/renderer/__tests__/**/*",
+    "src/renderer/features/cc-agent/**/__tests__/**/*",
+    "src/renderer/features/bots/**/__tests__/**/*",
+    "src/renderer/features/right-sidebar/**/__tests__/**/*",
+    "src/renderer/features/plugin/**/__tests__/**/*",
+    "src/renderer/components/**/__tests__/**/*"
   ]
 }
