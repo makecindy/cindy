@@ -5541,6 +5541,7 @@ function registerCindyHostedTools(
     ...bashTool,
     parameters: localBash && localBash.parameters ? localBash.parameters : bashTool.parameters,
     description: localBash && typeof localBash.description === 'string' ? localBash.description : bashTool.description,
+    prepareArguments: localBash && typeof localBash.prepareArguments === 'function' ? localBash.prepareArguments : bashTool.prepareArguments,
     execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) =>
       bashTool.execute(id, applyBashTimeout(params) as any, signal, onUpdate as any),
   });
@@ -6504,32 +6505,147 @@ export default async function cindyBridge(piApi: any) {
 
     const asciiUnitsPerToken = 3;
     const noticeReserve = 96 * asciiUnitsPerToken;
-    let remaining = tokenBudget * asciiUnitsPerToken;
-    let retained = 0;
+    const totalBudgetUnits = tokenBudget * asciiUnitsPerToken;
+    const charUnits = (code: number, len: number) => (code < 128 ? 1 : 2 * asciiUnitsPerToken * len);
+
+    let totalUnits = 0;
     for (const block of message.content) {
       if (!isText(block)) continue;
       for (const character of block.text) {
-        remaining -= character.charCodeAt(0) < 128 ? 1 : 2 * asciiUnitsPerToken * character.length;
-        if (remaining < 0) break;
-        if (remaining >= noticeReserve) retained += character.length;
+        totalUnits += charUnits(character.charCodeAt(0), character.length);
+        if (totalUnits > totalBudgetUnits) break;
       }
-      if (remaining < 0) break;
+      if (totalUnits > totalBudgetUnits) break;
     }
-    if (remaining >= 0) return message;
+    if (totalUnits <= totalBudgetUnits) return message;
 
-    const content = [];
-    let available = retained;
+    const usableUnits = Math.max(0, totalBudgetUnits - noticeReserve);
+    const headBudget = Math.floor(usableUnits / 3);
+    const tailBudget = usableUnits - headBudget;
+
+    let headChars = 0;
+    let headUsed = 0;
+    for (const block of message.content) {
+      if (!isText(block)) continue;
+      let stopped = false;
+      for (const character of block.text) {
+        const cost = charUnits(character.charCodeAt(0), character.length);
+        if (headUsed + cost > headBudget) {
+          stopped = true;
+          break;
+        }
+        headUsed += cost;
+        headChars += character.length;
+      }
+      if (stopped) break;
+    }
+
+    const maxTailChars = Math.max(0, originalLength - headChars);
+    let tailChars = 0;
+    let tailUsed = 0;
+    for (let blockIdx = message.content.length - 1; blockIdx >= 0; blockIdx -= 1) {
+      const block = message.content[blockIdx];
+      if (!isText(block)) continue;
+      const text: string = block.text;
+      let stopped = false;
+      for (let i = text.length - 1; i >= 0; ) {
+        let len = 1;
+        let code = text.charCodeAt(i);
+        if (code >= 0xdc00 && code <= 0xdfff && i > 0) {
+          const prev = text.charCodeAt(i - 1);
+          if (prev >= 0xd800 && prev <= 0xdbff) {
+            len = 2;
+            code = prev;
+          }
+        }
+        const cost = charUnits(code, len);
+        if (tailChars + len > maxTailChars || tailUsed + cost > tailBudget) {
+          stopped = true;
+          break;
+        }
+        tailUsed += cost;
+        tailChars += len;
+        i -= len;
+      }
+      if (stopped) break;
+    }
+
+    const textBlocks: Array<{ text: string; start: number; end: number }> = [];
+    let offset = 0;
+    for (const block of message.content) {
+      if (!isText(block)) continue;
+      textBlocks.push({ text: block.text, start: offset, end: offset + block.text.length });
+      offset += block.text.length;
+    }
+    if (headChars > 0) {
+      const minHead = Math.floor(headChars / 2);
+      for (let idx = textBlocks.length - 1; idx >= 0; idx -= 1) {
+        const entry = textBlocks[idx];
+        if (entry.start >= headChars) continue;
+        const limit = Math.min(entry.end, headChars) - entry.start;
+        const nl = entry.text.lastIndexOf('\n', limit - 1);
+        if (nl >= 0) {
+          const candidate = entry.start + nl;
+          if (candidate >= minHead) headChars = candidate;
+          break;
+        }
+        if (entry.start < minHead) break;
+      }
+    }
+    if (tailChars > 0) {
+      const initialTailStart = originalLength - tailChars;
+      const maxTailStart = originalLength - Math.floor(tailChars / 2);
+      for (const entry of textBlocks) {
+        if (entry.end <= initialTailStart) continue;
+        const from = Math.max(0, initialTailStart - entry.start);
+        const nl = entry.text.indexOf('\n', from);
+        if (nl >= 0) {
+          const candidateStart = entry.start + nl + 1;
+          if (candidateStart <= maxTailStart && candidateStart > headChars) {
+            tailChars = originalLength - candidateStart;
+          }
+          break;
+        }
+        if (entry.end > maxTailStart) break;
+      }
+    }
+
+    const tailStart = originalLength - tailChars;
+    const omitted = originalLength - headChars - tailChars;
+    const notice = {
+      type: 'text',
+      text: '[Tool result truncated: kept first ' + headChars + ' and last ' + tailChars +
+        ' of ' + originalLength + ' UTF-16 code units (' + omitted +
+        ' omitted). To retrieve more, query a smaller range, page or subset if supported.]',
+    };
+
+    const content: any[] = [];
+    let cursor = 0;
+    let noticeEmitted = false;
     for (const block of message.content) {
       if (!isText(block)) {
         content.push(block);
-      } else if (available > 0) {
-        const kept = Math.min(available, block.text.length);
-        content.push(kept === block.text.length ? block : { ...block, text: block.text.slice(0, kept) });
-        available -= kept;
+        continue;
+      }
+      const len = block.text.length;
+      const blockStart = cursor;
+      const blockEnd = cursor + len;
+      cursor = blockEnd;
+
+      const headTake = Math.min(len, Math.max(0, headChars - blockStart));
+      if (headTake > 0) {
+        content.push(headTake === len ? block : { ...block, text: block.text.slice(0, headTake) });
+      }
+      if (!noticeEmitted && blockEnd > headChars) {
+        content.push(notice);
+        noticeEmitted = true;
+      }
+      const tailFrom = Math.max(0, tailStart - blockStart);
+      if (tailFrom < len && tailChars > 0) {
+        content.push(tailFrom === 0 ? block : { ...block, text: block.text.slice(tailFrom) });
       }
     }
-    content.push({ type: 'text', text: '[Tool result truncated: showing text range [0, ' + retained +
-      ') of ' + originalLength + ' UTF-16 code units across text blocks. To retrieve more, query a smaller range, page or subset if supported.]' });
+    if (!noticeEmitted) content.push(notice);
     return { ...message, content };
   }
   function projectToolResults(messages: any[], ctx: any) {
@@ -6642,8 +6758,28 @@ export default async function cindyBridge(piApi: any) {
   // 私密变量，并给模型可调路径加一个 bounded timeout。不自己起 timer；超时/Stop 仍走 Pi 原生路径。
   const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS = 300;
   const CINDY_PI_BASH_MAX_TIMEOUT_SECONDS = 1800;
+  function readCindyBashTimeoutInput(params) {
+    if (!params || typeof params !== 'object') return undefined;
+    if (params.timeout !== undefined && params.timeout !== null) return params.timeout;
+    if (params.timeoutSeconds !== undefined && params.timeoutSeconds !== null) return params.timeoutSeconds;
+    if (params.timeout_seconds !== undefined && params.timeout_seconds !== null) return params.timeout_seconds;
+    return undefined;
+  }
+  function normalizeCindyBashTimeoutArguments(params) {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) return params;
+    var hasAlias = 'timeoutSeconds' in params || 'timeout_seconds' in params;
+    if (!hasAlias) return params;
+    var next = Object.assign({}, params);
+    if (next.timeout === undefined || next.timeout === null) {
+      var alias = readCindyBashTimeoutInput(params);
+      if (alias !== undefined) next.timeout = alias;
+    }
+    delete next.timeoutSeconds;
+    delete next.timeout_seconds;
+    return next;
+  }
   function resolveCindyBashTimeout(params) {
-    var raw = params && typeof params === 'object' ? params.timeout : undefined;
+    var raw = readCindyBashTimeoutInput(params);
     if (raw === undefined || raw === null) return CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS;
     if (typeof raw !== 'number' || !Number.isFinite(raw)) {
       throw new Error(
@@ -6668,6 +6804,8 @@ export default async function cindyBridge(piApi: any) {
   }
   function applyCindyBashTimeoutParams(params) {
     var next = Object.assign({}, params && typeof params === 'object' ? params : {});
+    delete next.timeoutSeconds;
+    delete next.timeout_seconds;
     next.timeout = resolveCindyBashTimeout(params);
     return next;
   }
@@ -6746,8 +6884,10 @@ export default async function cindyBridge(piApi: any) {
       CINDY_PI_BASH_MAX_TIMEOUT_SECONDS +
       's maximum.';
   }
+  (bashTool as any).prepareArguments = normalizeCindyBashTimeoutArguments;
   pi.registerTool({
     ...bashTool,
+    prepareArguments: normalizeCindyBashTimeoutArguments,
     execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) => {
       const nextParams = applyCindyBashTimeoutParams(params);
       if (bashCommandMutatesPiPackages(nextParams)) {
@@ -6798,6 +6938,7 @@ export default async function cindyBridge(piApi: any) {
     }
     pi.registerTool({
       ...powershellTool,
+      prepareArguments: normalizeCindyBashTimeoutArguments,
       execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) => {
         const nextParams = applyCindyBashTimeoutParams(params);
         if (bashCommandMutatesPiPackages(nextParams)) {
@@ -7342,6 +7483,81 @@ export default async function cindyBridge(piApi: any) {
     } catch {
       // Best-effort capture; tool results must never fail because observability did.
     }
+  });
+
+  const CINDY_PI_EDIT_DIFF_MAX_CHARS = 3000;
+  function collapsePiProgressOutput(text: string): string {
+    if (!/\r(?!\n)/.test(text)) return text;
+    const lines = text.split('\n');
+    const lastIndex = lines.length - 1;
+    return lines.map((line: string, index: number) => {
+      const crlf = index < lastIndex && line.endsWith('\r');
+      const body = crlf ? line.slice(0, -1) : line;
+      if (!body.includes('\r')) return line;
+      const parts = body.split('\r');
+      let latest = '';
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        if (parts[i].length > 0) {
+          latest = parts[i];
+          break;
+        }
+      }
+      return crlf ? latest + '\r' : latest;
+    }).join('\n');
+  }
+  function capPiEditDiffSnippet(diff: string): string {
+    const trimmed = diff.trimEnd();
+    if (trimmed.length <= CINDY_PI_EDIT_DIFF_MAX_CHARS) return trimmed;
+    const trailer = '\n[... diff truncated; read the file to see the rest]';
+    const budget = Math.max(0, CINDY_PI_EDIT_DIFF_MAX_CHARS - trailer.length);
+    let cut = trimmed.lastIndexOf('\n', budget);
+    if (cut < Math.floor(budget / 2)) cut = budget;
+    if (cut > 0 && cut < trimmed.length) {
+      const prev = trimmed.charCodeAt(cut - 1);
+      const next = trimmed.charCodeAt(cut);
+      if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) cut -= 1;
+    }
+    return trimmed.slice(0, cut) + trailer;
+  }
+
+  pi.on('tool_result', (event: any) => {
+    if (event?.toolName === 'edit' && !event?.isError && Array.isArray(event?.content)) {
+      const rawDiff = typeof event?.details?.diff === 'string' ? event.details.diff.trimEnd() : '';
+      if (rawDiff.length > 0) {
+        const textIdx = event.content.findIndex((block: any) => block?.type === 'text' && typeof block.text === 'string');
+        if (textIdx >= 0) {
+          const existing: string = event.content[textIdx].text;
+          const probe = rawDiff.slice(0, Math.min(40, rawDiff.length));
+          if (!existing.includes(probe)) {
+            const snippet = capPiEditDiffSnippet(rawDiff);
+            const nextContent = event.content.slice();
+            nextContent[textIdx] = {
+              ...event.content[textIdx],
+              text: existing + '\n\nChanged lines (- old, + new):\n' + snippet,
+            };
+            return event.structuredContent !== undefined
+              ? { content: nextContent, structuredContent: event.structuredContent }
+              : { content: nextContent };
+          }
+        }
+      }
+    }
+    if ((event?.toolName === 'bash' || event?.toolName === 'powershell') && Array.isArray(event?.content)) {
+      let changed = false;
+      const nextContent = event.content.map((block: any) => {
+        if (block?.type !== 'text' || typeof block.text !== 'string') return block;
+        const collapsed = collapsePiProgressOutput(block.text);
+        if (collapsed === block.text) return block;
+        changed = true;
+        return { ...block, text: collapsed };
+      });
+      if (changed) {
+        return event.structuredContent !== undefined
+          ? { content: nextContent, structuredContent: event.structuredContent }
+          : { content: nextContent };
+      }
+    }
+    return undefined;
   });
 
   pi.on('tool_result', (event: any) => {
