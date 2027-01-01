@@ -235,7 +235,7 @@ test('device access fence lock artifacts leave the shared profile reboot witness
   let cycle = 0;
   const verify = async () => {
     const cutover = await prepareRetirementCutover({
-      target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: String(cycle) }),
+      target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: bootNamed(String(cycle)) }),
       barrier: {
         assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
         writers: async () => ({ complete: true, pids: [] }),

@@ -459,7 +459,7 @@ for (const agentDeviceId of ['device-b', 'share:abc']) {
     const starting: string[] = [];
     const reserved = new Set<string>();
     const hooks = (providerGroupDevices?: object) => createHostMakerLifecycleHooks(
-      { prepareStartOptions: async (id: string) => { starting.push(id); } } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+      { prepareStartOptions: async (id: string) => { starting.push(id); }, preparePersonalization: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
       { deviceLink: () => null, readSessionForRun: async (id: string) => ({ id, source: 'desktop', agentDeviceId, status: 'active' }),
         readProviderGroupBinding, providerGroupDevices } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[1]);
     const start = (id: string, owner = hooks()) => owner!.prepareStartOptions!(id,
