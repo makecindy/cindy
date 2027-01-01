@@ -58,6 +58,7 @@ import {
   nextRemoteMediaManualRetryToken,
   parseRemoteMediaUrl,
   toRemoteMediaManualRetryUrl,
+  toRequestedRemoteMediaUrl,
 } from '../../../shared/remoteMediaUrl';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { openFileInSidebarFileBrowser } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
@@ -990,7 +991,7 @@ function ImageLightboxContent({
   annotateShortcutRef.current = handleAnnotateShortcut;
 
   async function materializeAnnotatedImage(sourceUrl: string): Promise<{ blob: Blob; mimeType: string }> {
-    const source = await loadImageSourceBase64(sourceUrl);
+    const source = await loadImageSourceBase64(toRequestedRemoteMediaUrl(sourceUrl));
     return burnInAnnotations(source, visibleMarks());
   }
 
@@ -1290,7 +1291,7 @@ function ImageLightboxContent({
         };
       } else {
         const rasterizeToAttachment = async (): Promise<AttachedFile> => {
-          const source = await loadImageSourceBase64(actionSrc);
+          const source = await loadImageSourceBase64(toRequestedRemoteMediaUrl(actionSrc));
           const { blob, mimeType } = await burnInAnnotations(source, [], 'image/png');
           const name = `image-${Date.now()}.png`;
           const cached = await window.electronAPI.cacheImageFromBuffer({
@@ -1545,7 +1546,7 @@ function ImageLightboxContent({
         <img
           key={`${retryVersion}:${itemImage.revision}:${previewImgSrc === undefined}`}
           ref={imgRef}
-          src={previewImgSrc}
+          src={previewImgSrc && toRequestedRemoteMediaUrl(previewImgSrc)}
           alt=""
           draggable={false}
           style={{
