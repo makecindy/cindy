@@ -51,6 +51,7 @@ import { readHostRemoteContextWindowCatalog, wireProviderDirectory, type Provide
 import { createHostServerApi } from '../server-api.js';
 import { hostOutbound } from '../outbound.mjs';
 import { parityRow, PARITY_ENDPOINT } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
+import { CONTROLLED_MODEL_CATALOG_CHANGED, CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../../desktop/src/shared/controlledModelCatalog.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
@@ -59,6 +60,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
+import { createHostSharedModelSource } from './shared-model-source.js';
 
 const OWNER = 'synthetic-catalog-transport-owner';
 const SHARE_A_PEER = providerShareHostPeer('share-a', 'owner-mac-share-a');
@@ -357,6 +359,12 @@ async function fixture(context: TestContext, alias = false, handover = true) {
     captureDocument: (ctx) => confirmations.captureDocument(ctx, getActiveDataOwnerPushStamp, lease),
   };
   const bindings = providerDirectoryFamily.bind(wireProviderDirectory(services));
+  const sharedModelSource = createHostSharedModelSource({
+    serverApi: upstream, account: () => services.account, deviceId: () => 'host', deviceLink: () => hostRef.current,
+    passportId: () => 'guest-passport', holdGeneration: () => holdGen, isProfileHeld: () => false, onProfileHold: () => () => {},
+    warn: code => assert.fail(code),
+  });
+  t.after(() => sharedModelSource.close());
   const host = createHostDeviceLink({
     profileDir: profile,
     worktree: createHostWorktreeLifecycle(profile),
@@ -364,7 +372,9 @@ async function fixture(context: TestContext, alias = false, handover = true) {
     providerDirectory: {
       services, link: () => hostRef.current, realm: 'global',
       peerSocket: (_, headers) => new WebSocket(peer.url, { headers }),
+      shareSession: () => sharedModelSource.directorySession,
     },
+    modelCatalog: sharedModelSource.modelCatalog,
     profileHoldGeneration: () => holdGen,
     getWsUrl: () => relay.url,
     getToken: async () => 'synthetic-host',
@@ -553,13 +563,14 @@ async function fixture(context: TestContext, alias = false, handover = true) {
       v: PROTOCOL_VERSION, kind: 'link-close', dst: 'host', payload: { reason: 'peer-closed' },
     })));
   }
-  return { controller, raw, closeShare, retries: relay.retries, backlog, captured,
+  const pick = (request: object) => controller.invoke('host', { channel: CONTROLLED_MODEL_CATALOG_CHANNEL, args: [request] });
+  return { controller, raw, pick, closeShare, retries: relay.retries, backlog, captured,
     set onQueue(cb: () => unknown) { onQueue = cb; },
     get changed() { return changed; },
     get scrubbed() { return scrubbed; },
     set blocked(id: string) { blocked = id; },
     set realm(v: typeof region) { region = v; },
-    desktopSettings, sharePeer, host, services, peer, window, prefs, saved, requested, tmp,
+    desktopSettings, sharePeer, sharedModelSource, host, services, peer, window, prefs, saved, requested, tmp,
     get calls() { return calls; }, set away(v: boolean) { away = v; }, set home(v: boolean) { home = v; },
     set extra(v: boolean) { extra = v; }, set fault(v: boolean) { fault = v; }, set missing(v: boolean) { missing = v; },
     set revoked(v: boolean) { revoked = v; }, set localMember(v: string) { localMember = v; },
@@ -587,6 +598,63 @@ test('Host context window catalog reads the received share through the scoped li
   await assert.rejects(readHostRemoteContextWindowCatalog(services, host, 'share:share-a'));
   assert.equal(sharePeer.invoked.length, 1);
   assert.equal(peer.invoked.length, 0);
+});
+
+test('choosing a model on a Host offers a received share, reads its models from the sharer and hears when the share ends', async t => {
+  const received = await fixture(t);
+  const { controller, pick, sharedModelSource, sharePeer } = received;
+  const notices: unknown[] = [];
+  controller.onFrame(frame => {
+    if (frame.kind === 'push' && (frame.payload as { channel: string }).channel === CONTROLLED_MODEL_CATALOG_CHANGED) notices.push(frame.payload);
+  });
+  assert.ok((await controller.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] })).ok);
+
+  assert.deepEqual(await pick({ op: 'locations' }), { ok: true, result: { status: 'complete', locations: [{
+    agentDeviceId: 'share:share-a', name: 'Anthropic · Owner',
+    favoriteSource: { shareId: 'share-a', memberId: 'member-1', providerId: 'anthropic', owner: { region: 'global' } },
+  }] } });
+
+  const models = await pick({ op: 'read', agentDeviceId: 'share:share-a', channel: 'maker:provider:list', args: [] });
+  assert.ok(models.ok, JSON.stringify(models));
+  assert.match(JSON.stringify(models.result), /"id":"anthropic"/);
+  assert.doesNotMatch(JSON.stringify(models.result), /private@/);
+  sharePeer.state.reply = { ok: true, result: ['claude-code'] };
+  assert.deepEqual(await pick({ op: 'read', agentDeviceId: 'share:share-a', channel: 'maker:list-available-agents', args: [] }), sharePeer.state.reply);
+  assert.deepEqual(sharePeer.invoked.map(({ channel, args }) => [channel, args]), [['maker:provider:list', []], ['maker:list-available-agents', []]]);
+
+  received.home = false;
+  await sharedModelSource.recheckAccess('share:share-a');
+  await until(() => notices.length > 0);
+  assert.deepEqual(await pick({ op: 'locations' }), { ok: true, result: { status: 'complete', locations: [] } });
+  const ended = await pick({ op: 'read', agentDeviceId: 'share:share-a', channel: 'maker:provider:list', args: [] });
+  assert.ok(!ended.ok);
+  assert.equal(sharePeer.invoked.length, 2);
+  assert.equal(notices.length, 1);
+});
+
+test('a Host that may not read received shares offers none in the picker, without asking the server, until it may again', async t => {
+  const f = await fixture(t);
+  const relay = ownerScopedUserDataPath('device-link-relay');
+  const ownRelay = path.join(relay, 'config.json');
+  const encryptedShares = path.join(relay, 'agent-net', 'sharing-v2.enc');
+  fs.mkdirSync(path.dirname(encryptedShares), { recursive: true });
+  const rules: Array<[string, () => unknown, () => unknown]> = [
+    ['own relay', () => fs.writeFileSync(ownRelay, '{}'), () => fs.unlinkSync(ownRelay)],
+    ['encrypted sharing', () => fs.writeFileSync(encryptedShares, ''), () => fs.unlinkSync(encryptedShares)],
+    ['encrypted connections only', () => f.desktopSettings.writeDeviceLinkSetting('agentNetOnlyEncrypted', true),
+      () => f.desktopSettings.writeDeviceLinkSetting('agentNetOnlyEncrypted', false)],
+  ];
+  const read = () => f.pick({ op: 'read', agentDeviceId: 'share:share-a', channel: 'maker:provider:list', args: [] });
+  for (const [name, start, end] of rules) {
+    await start();
+    const calls = f.calls;
+    assert.deepEqual(await f.pick({ op: 'locations' }), { ok: true, result: { status: 'complete', locations: [] } }, name);
+    assert.equal(f.calls, calls, name);
+    assert.equal((await read()).ok, false, name);
+    await end();
+    assert.match(JSON.stringify(await f.pick({ op: 'locations' })), /"share:share-a"/, name);
+    assert.equal((await read()).ok, true, name);
+  }
 });
 
 test('the share host admits only anonymous provider relay link opens', async t => {

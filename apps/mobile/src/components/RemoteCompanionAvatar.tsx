@@ -14,6 +14,7 @@ import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { resolveMobileRemoteMedia, type MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
 import { DEVICE_LINK_API_BASE_URL, getActiveMobileSessionRealm } from '@/config/env';
 import { createPeerFileCache } from '@/device-link/peerFileCache';
+import { cacheNotificationAvatar } from '@/notifications/notificationAvatarCache';
 import { useTheme } from '@/theme';
 import { lineHeight, radius, typeScale } from '@/theme/tokens';
 
@@ -93,8 +94,12 @@ export function useCachedRemoteAvatarUri({
   useEffect(() => {
     let cancelled = false;
     if (!imageUrl && avatar?.kind !== 'media') return;
+    const shareWithNotifications = (uri: string) => {
+      if (!imageUrl && avatar?.kind === 'media') cacheNotificationAvatar(owner, deviceId, value, uri);
+    };
     const memHit = !failedFile && resolvedAvatarUriCache.get(binding);
     if (memHit) {
+      shareWithNotifications(memHit);
       setImage({ request, failedFile, uri: memHit });
       return;
     }
@@ -114,6 +119,10 @@ export function useCachedRemoteAvatarUri({
       const stillOwned = () =>
         inflightAvatarReads.get(request) === newEntry
         && isMobileAuthOwnerCurrent(ownerSnapshot) && getActiveMobileSessionRealm() === realm;
+      const remember = (uri: string) => {
+        rememberResolvedAvatar(binding, uri);
+        shareWithNotifications(uri);
+      };
       const emitUri = (uri: string) => {
         if (!stillOwned()) return;
         newEntry.latestUri = uri;
@@ -125,7 +134,7 @@ export function useCachedRemoteAvatarUri({
         const hit = await cache?.lookupAvatar(identity).catch(() => null);
         if (!stillOwned()) return null;
         if (hit && hit.uri !== failedFile) {
-          rememberResolvedAvatar(binding, hit.uri);
+          remember(hit.uri);
           emitUri(hit.uri);
           return hit.uri;
         }
@@ -158,7 +167,7 @@ export function useCachedRemoteAvatarUri({
         if (savedOk && stillOwned()) {
           const saved = await cache?.lookupAvatar(identity).catch(() => null);
           if (saved && stillOwned()) {
-            rememberResolvedAvatar(binding, saved.uri);
+            remember(saved.uri);
             emitUri(saved.uri);
             return saved.uri;
           }

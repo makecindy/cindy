@@ -279,4 +279,41 @@ describe('generation capabilities of predecessors that follow the connection rou
     expect(projectRelay(agent, [{ id: 'glm-5.99', name: 'Target' }])[0])
       .toMatchObject({ contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW, efforts: [] });
   });
+
+  it('invalidates cached public generation layers if a mutable registry changes in place', () => {
+    const registry = {
+      ...BUNDLED_CATALOG.modelRegistry!,
+      baseModels: [...(BUNDLED_CATALOG.modelRegistry!.baseModels ?? [])],
+      models: [...BUNDLED_CATALOG.modelRegistry!.models],
+    };
+    const config = {
+      id: 'relay-cache-check',
+      name: 'Relay cache check',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://relay.example/v1',
+          wireProtocol: 'openai-responses' as const,
+          models: [{ id: 'synthetic-gen-2.0', name: 'Synthetic Gen 2.0' }],
+        },
+      },
+    };
+    const before = buildUserProvider(config, { ...BUNDLED_CATALOG, modelRegistry: registry }).models.codex![0]!;
+    expect(before.contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+
+    registry.baseModels.push({
+      id: 'vendor/synthetic-gen-1.0',
+      aliases: ['synthetic-gen-1.0'],
+      defaults: { contextWindow: 512_000, maxOutputTokens: 32_000, efforts: ['low', 'high'], defaultEffort: 'high' },
+    });
+    registry.models.push({
+      id: 'vendor/synthetic-gen-1.0',
+      name: 'Synthetic Gen 1.0',
+      modelRef: 'vendor/synthetic-gen-1.0',
+      nativeApi: 'openai-responses',
+      routes: [],
+    });
+
+    const after = buildUserProvider(config, { ...BUNDLED_CATALOG, modelRegistry: registry }).models.codex![0]!;
+    expect(after).toMatchObject({ contextWindow: 512_000, efforts: ['low', 'high'], defaultEffort: 'high' });
+  });
 });

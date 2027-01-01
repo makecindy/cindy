@@ -17,9 +17,10 @@ import {
   refreshAuthoritativeSessionModelState,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
-import { isSamePluginEngineChoice } from '@/session/pluginEngines';
+import { isPluginEngineSwitchSourceAllowed, isSamePluginEngineChoice } from '@/session/pluginEngines';
 import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 import type { RemoteSession } from '@/session/types';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
@@ -35,7 +36,7 @@ const callbackNames = [
 ];
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && callbackNames.includes(node.name.getText(source))) {
-    callbacks.set(node.name.getText(source), (node.initializer as ts.CallExpression).arguments[0].getText(source));
+    callbacks.set(node.name.getText(source), callbackExpression(node.initializer)!.getText(source));
   }
   ts.forEachChild(node, visit);
 }
@@ -55,6 +56,26 @@ const runControlActionJs = compileSingleCallback('runControlAction');
 const writeSwitchJs = compileSingleCallback('writeSessionAgentSwitchIntent');
 const pluginEngineJs = compileSingleCallback('selectComposerPluginEngine');
 const studioProviders = [{ id: 'studio-account' }];
+
+it.each([
+  ['active', 'desktop', true], ['archived', 'desktop', true], ['archived', 'review', false],
+])('offers every model choice regardless of archiving (%s, %s)', (status, taskSource, eligible) => {
+  const values = ['pluginEngineSwitchEligible', 'sessionModelGroupsEligible'].map((name) => {
+    let initializer: ts.Expression | undefined;
+    const find = (node: ts.Node) => {
+      if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) initializer = node.initializer;
+      ts.forEachChild(node, find);
+    };
+    find(source);
+    const env = {
+      currentSession: { status, source: taskSource }, deviceId: 'studio', isSharedTaskPeer: () => false,
+      isPluginEngineSwitchSourceAllowed, pluginEngineTask: false, sessionAgentSwitchSupported: true,
+    };
+    return new Function(...Object.keys(env), `return ${initializer!.getText(source)};`)(...Object.values(env));
+  });
+  expect(values).toEqual([eligible, eligible]);
+});
+
 function harness(
   saved = true,
   session: Record<string, unknown> = {},
@@ -394,6 +415,50 @@ it('requests post-settle reseed when a newer model push is masked during immedia
   }
 });
 
+it('keeps the latest same-ACP effort when an earlier model reply settles after remount', async () => {
+  const deviceId = 'dev-acp-remount';
+  const sessionId = 's-acp-remount';
+  const providerId = 'acp-plugin:test:engine';
+  const first = createDeferred<{ effectiveEffort: string }>();
+  const second = createDeferred<{ effectiveEffort: string }>();
+  const setModel = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const requestPostSettleModelSync = vi.fn();
+  const current = () => remoteSessionStore.getSessions().find(row => row.id === sessionId);
+  function selectOnMount(modelId: string) {
+    const env = {
+      deviceId, sessionId, currentSession: current(), maker: { setModel },
+      sessionMetaWriteGuard, sessionPendingWrites, remoteSessionStore, requestPostSettleModelSync,
+      canUseRemoteSessionControls: true, controlBusy: false, outboxConnectionDispatchBlocked: false,
+      setControlBusy: vi.fn(), setError: vi.fn(), formatRemoteError: String, recoverOptimisticControlPatch,
+      pluginEngineTask: true, currentPluginEngineIsRemote: false, isBoundByokRoute: () => false,
+      isSamePluginEngineChoice, isModelSetSuperseded, noteSafetyRefusalModelSwitched: vi.fn(),
+      safetySwitchInFlightCountRef: { current: 0 }, setSafetySwitchSettledSeq: vi.fn(),
+    };
+    const runControlAction = new Function(...Object.keys(env), runControlActionJs)(...Object.values(env));
+    const select = new Function(...Object.keys(env), 'runControlAction', pluginEngineJs)(...Object.values(env), runControlAction);
+    return select({ providerId, modelId });
+  }
+
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [
+    makeRemoteSession(sessionId, { agentKind: 'acp', providerId, effort: 'low' }),
+  ]);
+  try {
+    const selectingB = selectOnMount('model-b');
+    const selectingC = selectOnMount('model-c');
+    first.resolve({ effectiveEffort: 'medium' });
+    await selectingB;
+    const afterB = current()?.effort;
+    second.resolve({ effectiveEffort: 'high' });
+    expect(await selectingC).toBe(true);
+    expect(current()).toMatchObject({ model: 'model-c', effort: 'high' });
+    expect(afterB).toBe('low');
+    expect(requestPostSettleModelSync).not.toHaveBeenCalled();
+  } finally {
+    remoteSessionStore.clear();
+  }
+});
+
 it('requests post-settle reseed when a newer model push is masked during immediate plugin-engine switch reconciliation', async () => {
   const deviceId = 'dev-immediate-acp';
   const sessionId = 's-immediate-acp';
@@ -617,7 +682,7 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
 function runReconnectEffect(env: Record<string, unknown>): () => void {
   const code = source.getFullText();
   const start = code.lastIndexOf('useEffect(() => {', code.indexOf('const seq = ++agentSwitchIntentLoadSeqRef.current'));
-  const effect = ts.transpileModule(code.slice(start, code.indexOf('const syncSession = useCallback', start)), {
+  const effect = ts.transpileModule(code.slice(start, code.indexOf('const syncSession = ', start)), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   let cleanup!: () => void;

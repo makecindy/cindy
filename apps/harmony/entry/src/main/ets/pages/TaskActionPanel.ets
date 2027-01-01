@@ -20,6 +20,7 @@ export struct TaskActionPanel {
   @Prop running:boolean = false;
   @State private queueId:string = '';
   @State private queueText:string = '';
+  @State private queueFiles:TaskOption[] = [];
   @Prop directory: string = '';
   openFiles: () => void = () => {};
   @State private reset?: ResetOffer = undefined;
@@ -319,9 +320,23 @@ export struct TaskActionPanel {
     ForEach(this.queued,(row:QueuedRow,i:number) => {
       Column({space:4}) {
         if (this.queueId === row.id) {
+          ForEach(this.queueFiles, (file: TaskOption, index: number) => {
+            Row({ space: 8 }) {
+              Text(file.title).fontSize(14*this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+                .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+              IconAction({ icon:$r('sys.symbol.xmark'), label:$r('app.string.remove'), controlId:'remove-queue-file-'+index,
+                available:!this.busy, onTap:()=>this.run(async()=>{ this.queueFiles=this.session!.changeQueueFile(index); }) })
+            }.width('100%')
+          }, (file:TaskOption)=>file.id+file.title)
+          Row({space:8}) {
+            PillAction({ label:$r('app.string.album'), available:!this.busy && this.queueFiles.length<20,
+              onTap:()=>this.run(async()=>{ this.queueFiles=await this.session!.addQueueFiles('image'); }) })
+            PillAction({ label:$r('app.string.add_file'), available:!this.busy && this.queueFiles.length<20,
+              onTap:()=>this.run(async()=>{ this.queueFiles=await this.session!.addQueueFiles('file'); }) })
+          }
           TextArea({text:this.queueText}).id('queue-editor').onChange((v:string) => { this.queueText = v; })
           Row({space:8}) {
-            PillAction({label:$r('app.string.save'),prominent:true,onTap:() => this.run(async () => {
+            PillAction({label:$r('app.string.save'),prominent:true,available:!this.busy && (!!this.queueText.trim() || !!this.queueFiles.length),onTap:() => this.run(async () => {
               await this.session!.saveQueue(row.id,this.queueText); this.queueId = '';
             })}).id('queue-save')
             PillAction({label:$r('app.string.cancel'),onTap:() => this.run(async () => { await this.session!.endQueueEdit(); this.queueId = ''; })})
@@ -332,7 +347,7 @@ export struct TaskActionPanel {
           if (!this.queueId) {
             Flex({wrap:FlexWrap.Wrap}) {
               IconAction({icon:$r('sys.symbol.square_and_pencil'),label:$r('app.string.message_edit'),available:row.edit,controlId:'queue-edit-'+i,onTap:() => this.run(async () => {
-                const text = await this.session!.editQueue(row.id); this.queueId = row.id; this.queueText = text;
+                const text = await this.session!.editQueue(row.id); this.queueId = row.id; this.queueText = text; this.queueFiles = this.session!.queueFiles();
               })})
               IconAction({icon:$r('sys.symbol.arrow_up'),label:$r('app.string.move_up'),available:row.up,controlId:'queue-up-'+i,onTap:() => this.queueAction(row.id,'up')})
               IconAction({icon:$r('sys.symbol.arrow_down'),label:$r('app.string.move_down'),available:row.down,controlId:'queue-down-'+i,onTap:() => this.queueAction(row.id,'down')})

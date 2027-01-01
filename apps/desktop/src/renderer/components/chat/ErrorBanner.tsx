@@ -10,12 +10,14 @@ import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused, isMemberTokenLimitPaused } from '../../../shared/providerShareBudget';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { usageModelSelection } from '../../../shared/usageModelLabel';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { rememberFailedToolModel } from '@/lib/toolFailureRecovery';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
+import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
@@ -28,19 +30,25 @@ import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { readDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { useProviders } from '@/hooks/useProviders';
 
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import type { TFunction } from 'i18next';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import {
   isCodexResumeNotReadyProjectionError,
   isWorkdirMissingProjectionError,
   readRemoteModelWindowRefusal,
   remoteModelWindowPair,
+  remoteModelVersionMismatch,
 } from '@cindy/maker-shared/agent-input-projection';
 import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+  CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON,
   codexCompactProxyLimit,
   isRequestBodyTooLargeAfterRecovery,
   isRequestBodyTooLargeErrorMessage,
@@ -95,7 +103,7 @@ import { providerLimitFromMessage, providerRateLimitText } from '@/utils/quotaEr
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
-import { errorReasonI18nKey as resolveErrorReasonI18nKey, isInputLimitGuidance, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
+import { errorReasonI18nKey as resolveErrorReasonI18nKey, isInputLimitGuidance, localizeCodexLocalRequestBodyLimit, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
 import { isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason';
 import { getToolLoopFailureDetails, getToolLoopI18nKey } from './toolLoopI18n';
 import {
@@ -114,11 +122,22 @@ import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 export interface ErrorRecoverySwitchOffer { label: string; onSwitch: () => Promise<boolean> }
 export type PendingModelSwitch = Pick<AgentSwitchIntentRecord, 'model' | 'preparation'>;
 
+export function localizePiContextWindowBudget(t: TFunction, reason: string | null | undefined, message: string) {
+  if (reason !== CONTEXT_OVERFLOW_REASON || !message.startsWith(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE)) return;
+  const details = /^ Estimated input: (\d+) tokens\. Available input: (\d+) tokens \((\d+) window, (\d+) reserved for output\)\.$/
+    .exec(message.slice(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE.length));
+  if (!details) return;
+  const [estimatedInput, availableInput, contextWindow, outputReserve] = details.slice(1).map(Number);
+  if (![estimatedInput, availableInput, contextWindow, outputReserve].every(Number.isSafeInteger)) return;
+  return t('chat.errorBanner.piContextWindowBudget', { estimatedInput, availableInput, contextWindow, outputReserve });
+}
+
 interface ErrorBannerProps {
   onReselectFailedModel?: () => void;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
+  onResendAfterReroute?: () => void;
   error: string;
   failureId?: string;
   pendingModelSwitch?: PendingModelSwitch | null;
@@ -154,9 +173,12 @@ interface ErrorBannerProps {
   modelId?: string;
   pendingModelId?: string;
   providerId?: string | null;
+  contextTokens?: number;
+  contextWindow?: number;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
+  errorSourceProviderPending?: boolean;
   errorSourceProviderName?: string;
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
@@ -207,6 +229,7 @@ export function ErrorBanner({
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal = false,
   onChooseComputer,
+  onResendAfterReroute,
   error,
   failureId,
   pendingModelSwitch,
@@ -242,9 +265,12 @@ export function ErrorBanner({
   modelId,
   pendingModelId,
   providerId,
+  contextTokens,
+  contextWindow,
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
+  errorSourceProviderPending = false,
   errorSourceProviderName,
   silentEncryptedRetryEnabled = false,
   onForkStripEncrypted,
@@ -339,6 +365,7 @@ export function ErrorBanner({
     agentKind === 'codex' && errorReason === 'codex_history_oversized';
   const compactLimit = agentKind === 'codex' && !errorReason && isLocalAuthSession && sessionSource === 'desktop'
     ? codexCompactProxyLimit(error) : undefined;
+  const localRequestBodyLimit = localizeCodexLocalRequestBodyLimit(t, errorReason, error);
   const isLocalCompanionPi =
     sessionSource === 'bot' && agentKind === 'pi' && !isAnyRemoteSession && !agentDeviceId;
   const isCompanionRequestTooLarge =
@@ -444,13 +471,29 @@ export function ErrorBanner({
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(error) : null;
   const showSavedInterruptedReply = savedInterruptedReply && !isRecoverable && !isProviderSafetyRefusal;
   const continueSavedReply = showSavedInterruptedReply && retryAsContinuation;
-  const reasonKey = resolveErrorReasonI18nKey(errorReason, error);
+  const reasonKey = resolveErrorReasonI18nKey(errorReason, error, sessionSource);
   const toolModelChanged = useToolFailureModelChanged(
     reasonKey === 'chat.errorBanner.modelToolsUnsupported' ? failureId : undefined,
     modelId,
     pendingModelSwitch,
   );
-  const errorReasonI18nKey = toolModelChanged ? 'chat.errorBanner.replyFailed' : reasonKey;
+  const ollamaContextNearLimit =
+    !reasonKey
+    && !errorSourceProviderPending
+    && agentKind === 'pi'
+    && isLocalAuthSession
+    && (explicitErrorSourceProviderId ?? normalizedProviderId) === MANAGED_OLLAMA_PROVIDER_ID
+    && /No user query found in messages\.?/i.test(error)
+    && typeof contextTokens === 'number'
+    && Number.isFinite(contextTokens)
+    && contextTokens > 0
+    && typeof contextWindow === 'number'
+    && Number.isFinite(contextWindow)
+    && contextWindow > 0
+    && contextTokens >= contextWindow * 0.75;
+  const errorReasonI18nKey = toolModelChanged ? 'chat.errorBanner.replyFailed'
+    : ollamaContextNearLimit ? 'chat.errorBanner.piOllamaContextNearLimit'
+    : reasonKey;
   const mediaLimit = errorReasonI18nKey === 'chat.errorBanner.acpInlineMediaLimit';
   const continueWithText = mediaLimit && agentKind === 'acp' && isLocalAuthSession && sessionSource === 'desktop'
     && !window.electronAPI?.hostClientMode && !isRecoverable && !inputNotDispatched && !queuedSendRecovery && !!onContinueAfterError;
@@ -458,6 +501,7 @@ export function ErrorBanner({
     mediaLimit
     || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryContextUnavailable'
+    || errorReasonI18nKey === 'chat.errorBanner.piRetryContextCompactionNoop'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || errorReasonI18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? errorReasonI18nKey
@@ -472,7 +516,7 @@ export function ErrorBanner({
       : toolLoopI18nKey && toolLoop
         ? t(toolLoopI18nKey, { count: toolLoop.count })
         : errorReasonI18nKey
-          ? t(errorReasonI18nKey)
+          ? localizePiContextWindowBudget(t, errorReason, error) ?? t(errorReasonI18nKey)
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
   const attachmentSourceUnavailable = parseAttachmentSourceUnavailable(ipcRefusal);
@@ -559,15 +603,17 @@ export function ErrorBanner({
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
   const blockMediaRetry = mediaLimit && (!agentKind || agentKind === 'acp') && !continueWithText;
   const hideRetryBase = blockMediaRetry || isAttachmentSourceUnavailable || modelChangeRequired || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
-    remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
+    (remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' && !(isRemoteResumeRejected && onResendAfterReroute)) ||
+    remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
     isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
-    isRemoteResumeRejected ||
+    (isRemoteResumeRejected && !onResendAfterReroute) ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
     isCodexThreadStale ||
     hideRetryForEncryptedRecovery ||
     isOversizedHistoryError ||
+    errorReason === CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON ||
     isCompanionRequestTooLarge ||
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
     openAiReconnectRequired ||
@@ -582,10 +628,11 @@ export function ErrorBanner({
     && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
   const continueFallbackAllowed =
     !isRecoverable && !isInputLimitGuidance(errorReasonI18nKey) && !requiresAgentErrorConfigurationChange(error);
-  const retryAction = safeRetryText
+  const resendAfterReroute = isRemoteResumeRejected && !hideRetry ? onResendAfterReroute : undefined;
+  const retryAction = resendAfterReroute ?? (safeRetryText
     ? () => onRetry(safeRetryText)
     : !hideRetry && continueFallbackAllowed
-      ? onContinueAfterError : undefined;
+      ? onContinueAfterError : undefined);
   const switchRetryAction = switchRetryText
     ? () => onRetry(switchRetryText)
     : !hideRetryBase && continueFallbackAllowed
@@ -723,7 +770,12 @@ export function ErrorBanner({
   } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (remoteWindow) {
-    displayError = remoteModelWindowPair(remoteWindow, modelId, pendingModelId) + t(`chat.errorBanner.${remoteWindow.reason}`);
+    const pair = remoteModelWindowPair(remoteWindow, modelId, pendingModelId);
+    const versions = (pair || !remoteWindow.to) && agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId)
+      && !isSharedTaskPeer(deviceLinkDeviceId)
+      ? remoteModelVersionMismatch(readDeviceLinkDeviceList(), deviceLinkDeviceId, agentDeviceId) : null;
+    displayError = pair + t(`chat.errorBanner.${remoteWindow.reason}`)
+      + (versions ? '\n' + t('chat.errorBanner.remoteModelVersions', versions) : '');
     hasSpecialGuidance = false;
   } else if (windowRefused || usageUnknown) {
     displayError = modelSwitchErrorText(new Error(error), t);
@@ -735,6 +787,9 @@ export function ErrorBanner({
     displayError = piCloudContextRecovery;
   } else if (compactLimit) {
     displayError = t('chat.errorBanner.codexCompactProxyLimit', { ...compactLimit, interpolation: { escapeValue: false } });
+    hasSpecialGuidance = false;
+  } else if (localRequestBodyLimit) {
+    displayError = localRequestBodyLimit;
     hasSpecialGuidance = false;
   } else if (isCompanionRequestStillTooLarge) {
     displayError = t('chat.errorBanner.requestStillTooLarge');
@@ -992,7 +1047,7 @@ export function ErrorBanner({
     'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED',
   ].includes(remoteErrorCode ?? '');
   if (sharedRecoveryReason && !keepRemoteGuidance && !remoteRunKey) {
-    displayError = t(`sharedTaskRecovery.reason.${sharedRecoveryReason}`);
+    displayError = t(remoteAppNotRunningI18nKey(error) ?? `sharedTaskRecovery.reason.${sharedRecoveryReason}`);
     explain = undefined;
   }
   const canShowErrorDetails =

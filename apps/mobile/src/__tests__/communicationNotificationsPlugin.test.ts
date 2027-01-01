@@ -48,19 +48,26 @@ describe('communication notification extension', () => {
     }
     const info = plist.parse(readFileSync(path.join(root, 'CindyNotificationService/Info.plist'), 'utf8'));
     expect(info.NSExtension.NSExtensionPointIdentifier).toBe('com.apple.usernotifications.service');
+    const group = `group.${bundleIdentifier}`;
+    expect(info.CindyAppGroupId).toBe(group);
+    expect(pbx.hasFile('CindyNotificationService/NotificationAvatarCache.swift')).toBeTruthy();
+    expect(existsSync(path.join(root, 'CindyNotificationService/NotificationAvatarCache.swift'))).toBe(true);
     expect(pbx.hasFile('CindyNotificationService/NotificationRetirement.swift')).toBeTruthy();
     expect(readFileSync(path.join(root, 'CindyNotificationService/NotificationRetirement.swift'), 'utf8')).toContain('enum NotificationRetirement');
     expect(readFileSync(path.join(root, 'CindyNotificationService/teammate-cindy.png')).length).toBeGreaterThan(0);
     const extensionEntitlements = plist.parse(readFileSync(path.join(root, 'CindyNotificationService/CindyNotificationService.entitlements'), 'utf8'));
+    expect(extensionEntitlements['com.apple.security.application-groups']).toEqual([group]);
     expect(extensionEntitlements).not.toHaveProperty('com.apple.developer.usernotifications.communication');
     const configured = plugin(config);
     const mainInfo = await configured.mods.ios.infoPlist({ ...configured, modResults: {}, modRequest: { introspect: true } });
+    expect(mainInfo.modResults.CindyAppGroupId).toBe(group);
     expect(mainInfo.modResults.UIBackgroundModes).toContain('remote-notification');
     const mainEntitlements = await configured.mods.ios.entitlements({ ...configured, modResults: {}, modRequest: { introspect: true } });
+    expect(mainEntitlements.modResults['com.apple.security.application-groups']).toEqual([group]);
     expect(mainEntitlements.modResults['com.apple.developer.usernotifications.communication']).toBe(true);
     expect(configured.extra.eas.build.experimental.ios.appExtensions).toEqual([{
       targetName: 'CindyNotificationService', bundleIdentifier: `${bundleIdentifier}.CindyNotificationService`,
-      entitlements: { 'keychain-access-groups': [`$(AppIdentifierPrefix)${bundleIdentifier}.agent-net-notifications`] },
+      entitlements: { 'com.apple.security.application-groups': [group], 'keychain-access-groups': [`$(AppIdentifierPrefix)${bundleIdentifier}.agent-net-notifications`] },
     }]);
   });
 

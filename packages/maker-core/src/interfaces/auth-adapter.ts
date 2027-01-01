@@ -20,7 +20,7 @@ export interface CodexAccountReadRetryIdentity {
   owner: string;
   providerId: string;
   accountId: string;
-  nativeKey: string;
+  nativeKey?: string;
   accountKey: string;
 }
 
@@ -50,6 +50,8 @@ export interface AuthAdapter {
   logout(): Promise<void>;
 
   getAuthEnv(options?: AuthAdapterOptions): Promise<Record<string, string>>;
+
+  getSignedInAccountKey?(options?: AuthAdapterOptions): Promise<string | undefined>;
 
   getOneShotAuth?(): Promise<{ apiKey: string; baseURL?: string } | null>;
 

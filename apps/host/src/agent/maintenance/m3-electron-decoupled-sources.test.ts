@@ -12,6 +12,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/sr
 import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbClient.js';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { GLOBAL_MEMORY_TIDY_STATE_FILE } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
+import { saveBotSkillSettings } from '../../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { teammateWorkspaceDir } from '../../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { accountOwnerPrefix, updatePool } from '../../../../desktop/src/main/subscription-accounts/store.js';
@@ -24,6 +25,8 @@ function fixture(t: test.TestContext, overrides: {
   inspectModel?: Parameters<typeof createHostMaintenanceLeafCommands>[0]['inspectModel'];
   readSubscriptionPoolModelAvailability?: (providerId: string, model: string) => Promise<boolean | null> | boolean | null;
   onCreateSession?: (opts: { agentKind?: string; providerId?: string | null; model?: string }) => void;
+  getRunningSessionChecker?: Parameters<typeof createHostMaintenanceLeafCommands>[0]['getRunningSessionChecker'];
+  onSend?: () => Promise<void> | void;
 } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maintenance-sources-'));
   configureUserDataDir(profile);
@@ -85,6 +88,7 @@ function fixture(t: test.TestContext, overrides: {
           async send(message, options) {
             activity.beforeSend();
             options?.onDispatching?.();
+            await overrides.onSend?.();
             activity.sends++;
             activity.prompt = typeof message === 'string' ? message : String(message.content);
             emit({ type: 'text', data: { text: 'Updated skills', isFinal: true } });
@@ -95,6 +99,7 @@ function fixture(t: test.TestContext, overrides: {
       },
       async closeSession() {},
     }),
+    getRunningSessionChecker: overrides.getRunningSessionChecker,
     inspectModel: overrides.inspectModel ?? (async () => { activity.beforeRoute(); return { current: local, available: [{ route: local }] }; }),
     readSubscriptionPoolModelAvailability: overrides.readSubscriptionPoolModelAvailability
       ?? ((providerId, model) => readDefaultSubscriptionPoolModelAvailability(providerId, model)),
@@ -465,6 +470,65 @@ test('Host maintenance requires readSubscriptionPoolModelAvailability and evalua
 
   insertUsage('openai', secondId, healthyCodex);
   assert.equal(await readDefaultSubscriptionPoolModelAvailability('openai', 'gpt-5.4'), true);
+});
+
+test('Host tidy marks a buddy concurrent when a skill is saved via Host skill settings during tidy', async t => {
+  let targetRoot = '';
+  let targetWorkspace = '';
+  let saveDuringSend = false;
+  const f = fixture(t, {
+    getRunningSessionChecker: () => () => false,
+    async onSend() {
+      if (!saveDuringSend) {
+        fs.writeFileSync(path.join(targetWorkspace, '.cindy', 'memory', 'MEMORY.md'), 'tidied cleanly\n', 'utf8');
+        return;
+      }
+      await saveBotSkillSettings(
+        targetRoot,
+        'bot',
+        {
+          slug: 'host-manual-skill',
+          name: 'Host Manual Skill',
+          description: 'Edited via Host settings during tidy',
+          body: 'Keep host manual skill content.',
+        },
+        {
+          projectMode: true,
+          workspace: targetWorkspace,
+          assertWritable() {},
+        },
+        () => null,
+      );
+    },
+  });
+  targetRoot = f.root;
+  targetWorkspace = f.workspace;
+  f.sql.exec('ALTER TABLE sessions ADD COLUMN working_dir TEXT; ALTER TABLE sessions ADD COLUMN project_dir TEXT;');
+  f.seedBot();
+  fs.mkdirSync(path.join(f.workspace, '.cindy', 'memory'), { recursive: true });
+  fs.mkdirSync(path.join(f.workspace, '.agents', 'skills'), { recursive: true });
+  fs.writeFileSync(path.join(f.workspace, '.cindy', 'memory', 'MEMORY.md'), 'initial\n', 'utf8');
+
+  await f.commands['maker:memory:tidy-run'](f.grant);
+  const cleanRun = (await f.commands['maker:memory:tidy-status'](f.grant)).recentRuns?.[0];
+  assert.ok(cleanRun?.id);
+  assert.equal(cleanRun.undoableFileCount, 1);
+
+  saveDuringSend = true;
+  await f.commands['maker:memory:tidy-run'](f.grant);
+  const status = await f.commands['maker:memory:tidy-status'](f.grant);
+  const run = status.recentRuns?.[0];
+  assert.ok(run?.id);
+  assert.equal(run.undoableFileCount, 0);
+
+  const detail = await f.commands['maker:memory:tidy-run-detail'](f.grant, run.id);
+  assert.equal(detail?.bots[0]?.concurrentActivity, true);
+
+  const undo = await f.commands['maker:memory:tidy-run-undo'](f.grant, run.id);
+  assert.equal(undo.status, 'not-undoable');
+  assert.equal(undo.blockedReason, 'concurrent-activity');
+  const savedSkill = fs.readFileSync(path.join(f.workspace, '.agents', 'skills', 'host-manual-skill', 'SKILL.md'), 'utf8');
+  assert.match(savedSkill, /Keep host manual skill content\./);
 });
 
 test('readDefaultSubscriptionPoolModelAvailability reads .bak native auth without repair writes', async t => {

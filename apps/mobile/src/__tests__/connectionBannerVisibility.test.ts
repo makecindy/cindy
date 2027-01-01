@@ -98,6 +98,15 @@ describe('isBlockingConnectionIssue / isOptimisticConnectionError / resolveVisib
     }
   });
 
+  it('shows that the app on the other computer is not running but stays quiet while it upgrades', () => {
+    for (const error of ['[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED', 'CINDY_UPSTREAM_DISCONNECTED']) {
+      expect(resolveVisibleConnectionError(error, false)).toBe(error);
+    }
+    for (const error of ['[IPC_ERROR] CINDY_APP_UPGRADING', '[IPC_ERROR] CINDY_DAEMON_UPGRADING']) {
+      expect(resolveVisibleConnectionError(error, false)).toBeNull();
+    }
+  });
+
   it('preserves permanent and actionable remote errors for visible banners', () => {
     for (const error of [
       '[ACCESS_REVOKED] access revoked by target device',

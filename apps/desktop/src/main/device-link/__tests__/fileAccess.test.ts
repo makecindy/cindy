@@ -1,14 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import os from 'node:os';
+import path from 'node:path';
+import { FILE_PEER_RANGE_BYTES, sharedTaskHostPeer } from '@cindy/device-link';
+import * as peerStreams from '../peerMediaStream';
+import * as videoCache from '../remoteVideoCache';
+import { createVideoRangeCache } from '../remoteVideoCacheCore';
 const peer = vi.hoisted(() => vi.fn());
 const rangePeer = vi.hoisted(() => vi.fn());
 const remove = vi.hoisted(() => vi.fn());
+const openCloud = vi.hoisted(() => vi.fn());
 const owner = vi.hoisted(() => ({ current: true }));
 const cache = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../remoteFileVersionCache', () => ({ remoteFileVersionCache: () => cache }));
 vi.mock('../filePeer', () => ({ tryPeerFile: peer, tryPeerFileRange: rangePeer }));
-vi.mock('../mediaTransfer.desktop', () => ({ removeRemote: remove }));
+vi.mock('../mediaTransfer.desktop', () => ({ removeRemote: remove, openMediaStream: openCloud }));
 vi.mock('../broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({}),
   isDataOwnerBroadcastScopeCurrent: () => owner.current,
@@ -209,6 +215,57 @@ describe('desktop shared file access', () => {
     },
   );
 
+  it.each(['same', 'changed'] as const)('preserves retained peer progress only for the same file (cloud version: %s)', async change => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'file-access-progress-'));
+    const received = 2 * FILE_PEER_RANGE_BYTES;
+    const size = received + 12;
+    const version = 'a'.repeat(64);
+    const metadata = { size, version, mimeType: 'application/zip', ossKey: '' };
+    const progress = vi.fn();
+    const cloudVersion = change === 'same' ? version : 'b'.repeat(64);
+    const cacheSpy = vi.spyOn(videoCache, 'downloadCache').mockImplementation((_device, _url, media) =>
+      createVideoRangeCache(root, media.version!, size, () => {}, () => {}));
+    const streamSpy = vi.spyOn(peerStreams, 'openRemotePeerMediaStream').mockResolvedValue(null);
+    try {
+      const file = path.join(root, 'received');
+      await fs.writeFile(file, Buffer.alloc(received, 1));
+      peer.mockImplementationOnce(async (_device, _url, _invoke, _signal, report, _metadata, _preview, partial) => {
+        report(received, size);
+        expect(await partial.keep(file, received, metadata)).toBe(true);
+        return null;
+      });
+      const invoke = vi.fn(async () => ({ ok: true, result: { ...metadata, transferRequired: true } }));
+      const fallback = vi.fn(async () => ({ ...metadata, version: cloudVersion, ossKey: 'archive' }));
+      const suffix = new Uint8Array(size - received);
+      const range = change === 'same' ? `bytes=${received}-${size - 1}` : undefined;
+      openCloud.mockResolvedValueOnce(change === 'same'
+        ? new Response(suffix, { status: 206, headers: { 'content-range': `bytes ${received}-${size - 1}/${size}` } })
+        : new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(suffix);
+            controller.enqueue(new Uint8Array(received));
+            controller.close();
+          },
+        }), { headers: { 'content-length': String(size) } }));
+      remove.mockResolvedValueOnce(undefined);
+      const result = await readRemoteDeviceFile('d', 'xdt-file://archive', invoke, { onProgress: progress, fallback });
+      if (!('path' in result)) throw new Error('expected a staged download');
+      try {
+        expect(openCloud).toHaveBeenCalledTimes(1);
+        expect(openCloud).toHaveBeenCalledWith('archive', range, undefined);
+        expect(progress.mock.calls).toEqual(change === 'same'
+          ? [[received, size], [size, size]]
+          : [[received, size], [suffix.length, size], [size, size]]);
+      } finally {
+        await result.dispose();
+      }
+    } finally {
+      cacheSpy.mockRestore();
+      streamSpy.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('resets discarded partial bytes before falling back to OSS', async () => {
     const progress = vi.fn();
     peer.mockImplementationOnce(async (_device, _url, _invoke, _signal, onProgress) => {
@@ -233,6 +290,56 @@ describe('desktop shared file access', () => {
       [40, 100],
       [0, 100],
     ]);
+  });
+
+  it('reuses only a confirmed capability and authorizes each file again after revocation or rejection', async () => {
+    const device = 'preview-peer';
+    const operations: string[] = [];
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      operations.push(request.op ?? 'read');
+      if (request.op === 'caps') return { ok: true, result: { fileRead: true } };
+      if (request.op === 'fileUrl') return { ok: true, result: request.relPath === 'denied'
+        ? { ok: false, message: 'DENIED' }
+        : { ok: true, url: 'xdt-file://open?path=/p/' + request.relPath } };
+      expect(request).not.toHaveProperty('metadataOnly');
+      return { ok: true, result: { size: 1, mimeType: 'text/plain', ossKey: '', inlineBase64: 'YQ==' } };
+    });
+    const fallback = vi.fn();
+    const read = (relPath: string) => readRemoteDeviceFile(device, relPath, invoke, {
+      workdir: '/p', relPath, cacheFirst: false, maxBytes: 1, fallback,
+    });
+    await read('one');
+    await expect(read('denied')).rejects.toThrow('DENIED');
+    await read('two');
+    invalidateFilePeerScopes(device);
+    await read('three');
+    expect(operations).toEqual(['caps', 'fileUrl', 'read', 'fileUrl', 'caps', 'fileUrl', 'read', 'caps', 'fileUrl', 'read']);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('requests inline image bytes on a cold read and only metadata on revalidation', async () => {
+    const image = { size: 100_000, version: 'a'.repeat(64), mimeType: 'image/png', ossKey: '' };
+    const inline = { ...image, inlineBase64: Buffer.alloc(image.size, 1).toString('base64') };
+    const prepare: unknown[] = [];
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      if (request.op === 'caps') return { ok: true, result: { fileRead: true } };
+      if (request.op === 'fileUrl') return { ok: true, result: { ok: true, url: 'xdt-file://open?path=/p/a.png' } };
+      prepare.push(request);
+      return { ok: true, result: request.mediaStart ? inline : { ...image, transferRequired: true } };
+    });
+    const read = () => readRemoteDeviceFile('inline-peer', 'a.png', invoke, {
+      workdir: '/p', relPath: 'a.png', cacheFirst: false, maxBytes: image.size, fallback: vi.fn(),
+    });
+    expect(await read()).toEqual(inline);
+    expect(cache.put).toHaveBeenCalledWith(Buffer.alloc(image.size, 1));
+    expect(peer).not.toHaveBeenCalled();
+    peer.mockResolvedValueOnce({ ...image, path: '/cached', dispose: vi.fn() });
+    await read();
+    expect(prepare).toHaveLength(2);
+    expect(prepare[0]).toMatchObject({ prepareOnly: true, metadataOnly: true, mediaStart: 'image' });
+    expect(prepare[1]).toMatchObject({ prepareOnly: true, metadataOnly: true });
+    expect(prepare[1]).not.toHaveProperty('mediaStart');
+    expect(peer).toHaveBeenCalledOnce();
   });
 
   it('keeps old hosts on two-stage export without synchronous media upload', async () => {

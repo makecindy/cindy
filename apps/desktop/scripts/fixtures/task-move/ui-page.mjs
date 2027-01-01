@@ -6,7 +6,9 @@ export default {
   real: 'Continue-on-another-computer dialog, the source task banner states and the move dividers',
   notCovered: 'Actual device transport, packing and the target computer. Uses fixture devices and move states.',
   stubs: {
-    'src/renderer/features/bots/useRemoteBots': 'export const useRemoteBots = () => []; export const readRemoteBots = () => [];',
+    'src/renderer/components/chat/GhostToolCard':
+      'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
+    'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/features/bots/BotCollaborationCard': 'export const BotTaskCard = () => null; export const BotSessionTaskCard = () => null; export const BotSessionTaskMessageTrace = () => null;',
     'src/renderer/features/learn/LearnStatusCard': 'export const LearnStatusCard = () => null;',
   },
@@ -17,6 +19,13 @@ export default {
     'narrow-relay': { about: 'Attachment refusal above the actions at 320px', data: { running: false, refusal: 'MIGRATION_RELAY_BLOCKED' }, viewport: { width: 320, height: 720 } },
     'peer-refused': { about: 'The destination declined the task', data: { running: false, refusal: 'MIGRATION_PEER_REJECTED' } },
     'no-space': { about: 'The destination needs more space', data: { running: false, refusal: 'MIGRATION_NO_SPACE' } },
+    'borrowed-model': { about: 'The chosen computer has no model for the task, so the original computer keeps providing it', data: { running: false, picked: 'codex' } },
+    asleep: { about: 'A sleeping computer that is woken up before the task moves', data: { running: false, picked: 'mini', wakeable: true } },
+    waking: { about: 'Waiting for the sleeping computer to come online, can still be cancelled', data: { running: false, picked: 'mini', wakeable: true, waking: true } },
+    queued: { about: 'A task with queued messages moves once they are done', data: { queued: true } },
+    'waiting-for': { about: 'Waiting for queued messages, for another task in the folder, and checking an unclear arrival', data: { view: 'waiting-for' }, viewport: { width: 580, height: 420 } },
+    'menu-asleep': { about: 'Move submenu with a sleeping computer that can be chosen', data: { view: 'menu', wakeable: true } },
+    'too-many-files': { about: 'A project over the file limit cannot start the move', data: { running: false, tooManyFiles: true } },
     changes: { about: 'Dialog for a Git project: only the code changes go, into the same repository there', data: { running: false, changesOnly: true }, viewport: { width: 760, height: 1000 } },
     banners: { about: 'Waiting, moving with progress, moved with paused bindings, failed with size detail, and both dividers', data: { view: 'banners' } },
     'wait-failures': { about: 'Move interrupted after the turn by an offline peer, maintenance or revoked access', data: { view: 'wait-failures' }, viewport: { width: 580, height: 510 } },
@@ -25,6 +34,8 @@ export default {
     'narrow-dialog': { about: 'Dialog at 320px', viewport: { width: 320, height: 720 } },
     menu: { about: 'Move submenu: projects on this computer, then the other computers (offline one disabled)', data: { view: 'menu' } },
     'running-here': { about: 'Moving a running task to another project on the same computer: wait for this turn or stop it now', data: { view: 'running-here' } },
+    'waiting-in-chat': { about: 'Full conversation view with header inline chip and unobstructed content', data: { view: 'waiting-in-chat' }, viewport: { width: 1280, height: 800 } },
+    'crowded-header': { about: 'Crowded header with project, bot chip, branch, two PRs, right sidebar and pending move chip', data: { view: 'waiting-in-chat', crowded: true }, viewport: { width: 1280, height: 800 } },
     'narrow-running-here': { about: 'The same question at 320px', data: { view: 'running-here' }, viewport: { width: 320, height: 720 } },
     picked: { about: 'Dialog opened from the Move menu for a computer that cannot take the task: it stays chosen with its reason', data: { picked: 'old' } },
   },
@@ -41,6 +52,10 @@ export default {
       await page.getByRole('menuitem', { name: /Studio/ }).waitFor();
       return;
     }
+    if (view === 'waiting-in-chat') {
+      await page.locator('[data-pending-task-move-chip]').waitFor();
+      return;
+    }
     if (view === 'running-here') {
       await page.getByRole('alertdialog').or(page.getByRole('dialog')).first().waitFor();
       return;
@@ -49,7 +64,7 @@ export default {
       await page.locator('[role="radio"]:not([disabled])').first().waitFor();
       return;
     }
-    await page.locator('[data-task-move-banner="failed"], [role="radio"][aria-checked="true"]').first().waitFor();
+    await page.locator('[data-task-move-banner="failed"], [data-task-move-banner="confirming"], [role="radio"][aria-checked="true"]').first().waitFor();
     if (view === 'refusal') {
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('button', { name: /Studio/ }).click();
@@ -72,9 +87,25 @@ export default {
       await page.getByText(await ui.t('taskMove.otherComputers'), { exact: true }).waitFor();
       const item = async (name) => page.getByRole('menuitem', { name: await ui.t('taskMove.toComputer', { name }) });
       assert.equal(await (await item('Studio')).isEnabled(), true);
-      assert.equal(await (await item('Mac mini')).getAttribute('aria-disabled'), 'true');
+      assert.equal(await (await item('Mac mini')).getAttribute('aria-disabled'), ui.data.wakeable ? null : 'true');
+      assert.equal(await (await item('MacBook Air')).getAttribute('aria-disabled'), 'true');
       assert.equal(await (await item('MacBook Pro')).count(), 0);
       assert.equal(await (await item('iPhone')).count(), 0);
+      return;
+    }
+    if (ui.data.view === 'waiting-in-chat') {
+      const chip = page.locator('[data-pending-task-move-chip]');
+      await chip.waitFor();
+      const cancel = chip.getByRole('button', { name: await ui.t('taskMove.banner.cancel'), exact: true });
+      assert.equal(await cancel.count(), 1);
+      const [headerBox, chipBox, cancelBox] = await Promise.all([
+        page.locator('header').boundingBox(),
+        chip.boundingBox(),
+        cancel.boundingBox(),
+      ]);
+      assert.ok(headerBox && chipBox && cancelBox);
+      assert.ok(chipBox.x + chipBox.width <= headerBox.x + headerBox.width + 1);
+      assert.ok(cancelBox.x + cancelBox.width <= chipBox.x + chipBox.width + 1);
       return;
     }
     if (ui.data.view === 'running-here') {
@@ -85,12 +116,38 @@ export default {
         assert.equal(await dialog.getByRole('button', { name: label, exact: true }).count(), 1, label);
       return;
     }
+    if (ui.data.view === 'waiting-for') {
+      assert.equal(await page.locator('[data-task-move-banner="waiting"]').count(), 2);
+      for (const key of ['waitingQueue', 'waitingDirectory', 'confirming'])
+        await page.getByText(await ui.t('taskMove.banner.' + key, { name: 'Studio' }), { exact: true }).waitFor();
+      return;
+    }
+    if (ui.data.picked === 'mini') {
+      const dialog = page.getByRole('dialog');
+      const row = dialog.getByRole('radio', { name: /Mac mini/ });
+      assert.equal(await row.getAttribute('aria-checked'), 'true');
+      await row.getByText(await ui.t('taskMove.wakes'), { exact: true }).waitFor();
+      const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: 'Mac mini' }) });
+      assert.equal(await start.isEnabled(), true);
+      if (!ui.data.waking) return;
+      await start.click();
+      await dialog.getByRole('button', { name: await ui.t('taskMove.dialog.waking', { name: 'Mac mini' }) }).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: await ui.t('taskMigration.cancel'), exact: true }).isEnabled(), true);
+      return;
+    }
+    if (ui.data.picked === 'codex') {
+      const dialog = page.getByRole('dialog');
+      assert.equal(await dialog.getByRole('radio', { name: /Build box/ }).getAttribute('aria-checked'), 'true');
+      await dialog.getByText(await ui.t('taskMove.dialog.borrowsModel', { name: 'Build box', source: 'MacBook Pro' }), { exact: true }).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: 'Build box' }) }).isEnabled(), true);
+      return;
+    }
     if (ui.data.picked) {
       const dialog = page.getByRole('dialog');
       const computers = dialog.getByRole('radiogroup', { name: await ui.t('taskMove.dialog.device') });
       await computers.getByText(await ui.t('taskMove.dialog.unavailable.upgrade')).waitFor();
       assert.equal(await computers.getByRole('radio', { checked: true }).count(), 0);
-      const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: await ui.t('taskMigration.selectedComputer') }) });
+      const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.choose') });
       assert.equal(await start.isEnabled(), false);
       return;
     }
@@ -113,19 +170,24 @@ export default {
       assert.match(await moved.innerText(), /Group report/);
       assert.ok(!(await moved.innerText()).includes(await ui.t('taskMove.bindingReasons.failed')));
       assert.equal(await page.getByRole('progressbar').getAttribute('aria-valuenow'), '42');
-      assert.equal(await page.getByRole('separator').count(), 2);
+      assert.equal(await page.getByRole('separator').count(), 4);
       return;
     }
     const dialog = page.getByRole('dialog');
-    const offline = await ui.t('taskMove.dialog.unavailable.offline');
-    await dialog.getByText(offline, { exact: true }).waitFor();
-    assert.equal(await dialog.getByRole('radio', { name: /iPhone/ }).count(), 0);
+    const offline = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.offlineCount', { count: 2 }) });
+    assert.equal(await offline.getAttribute('aria-expanded'), 'false');
+    assert.equal(await dialog.getByRole('radio', { name: /iPhone|Chrome|Mac mini/ }).count(), 0);
     const wait = await ui.t('taskMove.dialog.whenRunning.wait');
-    assert.equal(await dialog.getByRole('radio', { name: wait }).count(), ui.data.running === false ? 0 : 1);
+    assert.equal(await dialog.getByRole('radio', { name: wait }).count(), ui.data.running === false || ui.data.queued ? 0 : 1);
+    if (ui.data.queued) await dialog.getByText(await ui.t('taskMove.dialog.queued'), { exact: true }).waitFor();
     await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Nightly' }), { exact: true }).waitFor();
     await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Group report' }), { exact: true }).waitFor();
     const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: 'Studio' }) });
-    assert.equal(await start.isEnabled(), true);
+    assert.equal(await start.isEnabled(), !ui.data.tooManyFiles);
+    if (ui.data.tooManyFiles) {
+      assert.equal(await dialog.getByRole('alert').innerText(), await ui.t('taskMigration.estimateTooManyFiles', { limit: 500_000 }));
+      return;
+    }
     if (ui.data.refusal) {
       const alert = dialog.getByRole('alert');
       assert.equal(await alert.innerText(), await ui.t('taskMigration.errors.' + ui.data.refusal));

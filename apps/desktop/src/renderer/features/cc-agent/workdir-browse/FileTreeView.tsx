@@ -809,7 +809,7 @@ function InlineTreeRow({
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault();
       commit();
-    } else if (e.key === 'Escape') {
+    } else if (e.key === 'Escape' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
       e.preventDefault();
       cancel();
     }

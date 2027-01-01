@@ -30,7 +30,7 @@ import {
 } from './git-review-commands-stage5.js';
 
 function git(cwd: string, ...args: string[]) {
-  return execFileSync('git', ['--no-optional-locks', ...args], {
+  return execFileSync('git', ['--no-optional-locks', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'receive.autogc=false', ...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -69,6 +69,11 @@ async function ensureGitSeedTemplate(reflog: boolean) {
   const seedBare = path.join(seedRoot, 'remote.git');
   git(seedRoot, 'init', '-q', '-b', 'main', seedRepo);
   git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedBare);
+  for (const repository of [seedRepo, seedBare]) {
+    git(repository, 'config', 'gc.auto', '0');
+    git(repository, 'config', 'maintenance.auto', 'false');
+    git(repository, 'config', 'receive.autogc', 'false');
+  }
   if (!reflog) git(seedRepo, 'config', 'core.logAllRefUpdates', 'false');
   git(seedRepo, 'config', 'core.autocrlf', 'false');
   git(seedRepo, 'config', 'user.email', 'fixture@example.invalid');
@@ -102,7 +107,7 @@ async function fixture(t: TestContext, reflog = true) {
     if (connection?.open) connection.close();
     fs.rmSync(root, { recursive: true, force: true });
   });
-  fs.cpSync(seed.root, root, { recursive: true });
+  fs.cpSync(seed.root, root, { recursive: true, filter: () => true });
   const repo = path.join(root, 'repo'),
     bare = path.join(root, 'remote.git'),
     profile = path.join(root, 'profile');
