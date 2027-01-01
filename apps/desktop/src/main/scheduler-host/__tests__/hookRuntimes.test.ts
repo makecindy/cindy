@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetHookRuntimeCacheForTest, hasSystemNode } from '../hook-runtimes.js';
-import { executePreRunHook } from '../pre-run-hook.js';
+import { configurePreRunPosixLauncher, executePreRunHook } from '../pre-run-hook.js';
+
+configurePreRunPosixLauncher(path.resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
 
 const hungStatTargets = new Set<string>();
 const deferredStatTargets = new Set<string>();
