@@ -23,6 +23,7 @@ function fixture(options: { imagesKey?: string | null; signedIn?: boolean; statu
   const urls: Array<{ url: string; auth: string }> = [];
   const applied: Array<{ providerId: string; snapshot: unknown }> = [];
   const keyFlags: boolean[] = [];
+  const triggers: Array<string | undefined> = [];
   const fetchImpl = (async (url: string, init?: { headers?: Record<string, string> }) => {
     urls.push({ url, auth: String(init?.headers?.Authorization ?? '') });
     if (options.holdXai && url.includes('x.ai')) await options.holdXai;
@@ -35,7 +36,7 @@ function fixture(options: { imagesKey?: string | null; signedIn?: boolean; statu
   const discovery = createHostMediaModelDiscovery({
     grok: {
       hasGrokOAuthLogin: () => options.signedIn !== false,
-      getGrokAccessToken: async () => 'token-xai',
+      getGrokAccessToken: async (_id: string, request?: { trigger?: string }) => { triggers.push(request?.trigger); return 'token-xai'; },
       getGrokOAuthCredentialGeneration: () => credentialGeneration.value,
       peekGrokAccessToken: () => 'token-xai',
       recoverGrokAuthAfterRejection: async () => 'failed',
@@ -48,7 +49,7 @@ function fixture(options: { imagesKey?: string | null; signedIn?: boolean; statu
     applyMedia: (providerId, snapshot) => { applied.push({ providerId, snapshot }); },
     setImagesKeyConfigured: configured => { keyFlags.push(configured); },
   });
-  return { discovery, urls, applied, keyFlags, key, credentialGeneration, held };
+  return { discovery, urls, applied, keyFlags, key, credentialGeneration, held, triggers };
 }
 
 const scope = (ended = () => false) => ({ signal: new AbortController().signal, assertBeforeCommit() { if (ended()) throw new Error('ended'); } });
@@ -65,6 +66,7 @@ test('refreshing the Grok image and video models succeeds with the account sign-
   assert.equal(publish(), true);
   assert.ok(f.urls.some(call => call.url.endsWith('/image-generation-models')) && f.urls.some(call => call.url.endsWith('/video-generation-models')));
   assert.ok(f.urls.every(call => call.auth === 'Bearer token-xai'));
+  assert.ok(f.triggers.length > 0 && f.triggers.every(trigger => trigger === 'background'));
 });
 
 test('refreshing the ChatGPT image models succeeds with the saved images key', async () => {

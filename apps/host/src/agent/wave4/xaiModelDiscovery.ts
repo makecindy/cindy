@@ -5,6 +5,7 @@ import { setXaiDiscoveredModels, type XaiDiscoveredModel } from '../../../../des
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { subscriptionAccountKind } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { createXaiAuthInvalidationHost } from '../../../../desktop/src/main/maker-host/xaiAuthInvalidationCore.js';
+import type { GrokAccessTokenOptions } from '../../../../desktop/src/main/maker-host/grok-oauth-login.js';
 import type { CredentialsRotationScope } from '../../../../desktop/src/main/model-access/credentialsSync.js';
 
 type XaiAuthPorts = Parameters<typeof createXaiAuthInvalidationHost>[0];
@@ -12,7 +13,7 @@ type XaiAuthPorts = Parameters<typeof createXaiAuthInvalidationHost>[0];
 export interface HostXaiModelDiscoveryPorts {
   grok: XaiAuthPorts & {
     hasGrokOAuthLogin(providerId?: string): boolean;
-    getGrokAccessToken(providerId?: string): Promise<string>;
+    getGrokAccessToken(providerId?: string, options?: GrokAccessTokenOptions): Promise<string>;
   };
   fetchImpl: typeof fetch;
   accountIds(): readonly string[];
@@ -68,7 +69,7 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
   const deps = (providerId: string, refresh = true): XaiModelDiscoveryDeps => {
     const built: XaiModelDiscoveryDeps = {
     fetchImpl: ports.fetchImpl,
-    getAccessToken: () => ports.grok.getGrokAccessToken(providerId),
+    getAccessToken: () => ports.grok.getGrokAccessToken(providerId, { trigger: 'background' }),
     peekAccessToken: () => ports.grok.peekGrokAccessToken(providerId),
     hasLogin: () => ports.isCurrent() && !(refresh && held()) && ports.grok.hasGrokOAuthLogin(providerId)
       && (providerId === 'xai' || subscriptionAccountKind(providerId) === 'xai'),

@@ -4,12 +4,13 @@ import { setDiscoveredProviderMediaModels, setOpenAiImagesApiKeyConfigured } fro
 import { createOpenAiMediaDiscovery } from '../../../../desktop/src/main/maker-host/model-discovery/openaiMediaDiscoveryCore.js';
 import { createXaiMediaDiscovery } from '../../../../desktop/src/main/maker-host/model-discovery/xaiMediaDiscoveryCore.js';
 import { createXaiAuthInvalidationHost } from '../../../../desktop/src/main/maker-host/xaiAuthInvalidationCore.js';
+import type { GrokAccessTokenOptions } from '../../../../desktop/src/main/maker-host/grok-oauth-login.js';
 import type { CredentialsRotationScope } from '../../../../desktop/src/main/model-access/credentialsSync.js';
 
 export interface HostMediaModelDiscoveryPorts {
   grok: Parameters<typeof createXaiAuthInvalidationHost>[0] & {
     hasGrokOAuthLogin(providerId?: string): boolean;
-    getGrokAccessToken(providerId?: string): Promise<string>;
+    getGrokAccessToken(providerId?: string, options?: GrokAccessTokenOptions): Promise<string>;
     getGrokOAuthCredentialGeneration(providerId?: string): number;
   };
   readImagesApiKey(): string | null;
@@ -58,7 +59,7 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
   const xai = createXaiMediaDiscovery({
     ...common,
     hasOAuthLogin: () => ports.isCurrent() && !held() && ports.grok.hasGrokOAuthLogin('xai'),
-    getAccessToken: () => ports.grok.getGrokAccessToken('xai'),
+    getAccessToken: () => ports.grok.getGrokAccessToken('xai', { trigger: 'background' }),
     getCredentialGeneration: () => ports.grok.getGrokOAuthCredentialGeneration('xai') + holdEpoch * HOLD_STEP,
     applySnapshot: guardedApply('xai'),
     onAuthRejected: async failure => (held() ? 'ignored' as const : invalidation.invalidateXaiBridgeAuth(failure)),

@@ -33,6 +33,7 @@ function fixture(options: { accounts?: string[]; tokens?: Record<string, string>
   const unauthorized = new Set<string>();
   const held = { value: false };
   const recovered: string[] = [];
+  const triggers: Array<string | undefined> = [];
   const applied: Array<{ providerId: string; ids: string[] }> = [];
   const calls: Array<{ url: string; token: string }> = [];
   const fetchImpl = (async (url: string, init?: { headers?: Record<string, string> }) => {
@@ -47,7 +48,8 @@ function fixture(options: { accounts?: string[]; tokens?: Record<string, string>
   const discovery = createHostXaiModelDiscovery({
     grok: {
       hasGrokOAuthLogin: (id: string) => Boolean(tokens[id as keyof typeof tokens]),
-      getGrokAccessToken: async (id: string) => {
+      getGrokAccessToken: async (id: string, request?: { trigger?: string }) => {
+        triggers.push(request?.trigger);
         const token = tokens[id as keyof typeof tokens];
         if (!token) throw new Error('The xAI sign-in has expired');
         return token;
@@ -64,7 +66,7 @@ function fixture(options: { accounts?: string[]; tokens?: Record<string, string>
     clear: providerId => { cleared.push(providerId); },
     overrides: { getConnectionSource: () => 'explicit-provider-oauth', getScopeKey: () => 'owner', hasLogin: () => true },
   });
-  return { discovery, applied, cleared, calls, served, failing, unauthorized, held, recovered, profileDir, tokens };
+  return { discovery, applied, cleared, calls, served, failing, unauthorized, held, recovered, profileDir, tokens, triggers };
 }
 
 test.afterEach(async () => {
@@ -86,6 +88,7 @@ test('an extra Grok account such as grok-work is discovered with its own sign-in
   assert.equal(await f.discovery.refreshAccount('grok-work'), true);
   assert.deepEqual(f.applied, [{ providerId: 'grok-work', ids: ['xai/grok-work-only'] }]);
   assert.ok(f.calls.length > 0 && f.calls.every(call => call.token === 'token-work'));
+  assert.deepEqual(f.triggers, ['background']);
   assert.ok(fs.existsSync(cacheFile('grok-work')));
   assert.ok(!fs.existsSync(cacheFile('xai')));
 });
