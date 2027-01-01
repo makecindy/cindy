@@ -26,6 +26,7 @@ import { VIDEO_COVER_MIME, videoCoverResponse } from '../cindy-media/videoCover'
 import { remoteInvoke } from './index';
 import { DeviceLinkError, DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, validFileVersion } from '@cindy/device-link';
 import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer.desktop';
+import { captureAgentNetMediaGuard, isAgentNetMediaReference } from './agentNetMediaRouting';
 import * as cache from './remoteMediaCacheStore';
 import type { RemoteMediaEntry, StreamEntry } from './remoteMediaCacheStore';
 import { activeOwnerScopeKey } from '../appSessionState';
@@ -628,22 +629,43 @@ async function fetchVideoCover(url: string): Promise<Buffer | null> {
   return cover?.inlineBase64 && cover.mimeType === VIDEO_COVER_MIME ? Buffer.from(cover.inlineBase64, 'base64') : null;
 }
 
+const STORAGE_CONNECTIONS_PER_HOST = 6;
+let storageDownloads = 0;
+const waitingForStorage: Array<() => void> = [];
+
+async function withStorageConnection<T>(download: () => Promise<T>): Promise<T> {
+  if (storageDownloads < STORAGE_CONNECTIONS_PER_HOST) storageDownloads++;
+  else await new Promise<void>((resolve) => waitingForStorage.push(resolve));
+  try {
+    return await download();
+  } finally {
+    const startNext = waitingForStorage.shift();
+    if (startNext) startNext();
+    else storageDownloads--;
+  }
+}
+
 async function downloadLocalEntry(
   deviceId: string,
   origUrl: string,
   fetched: MediaFetchResult,
   assertCurrent: () => void,
 ): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+  const assertRoute = isAgentNetMediaReference(fetched.ossKey) ? undefined : captureAgentNetMediaGuard();
   let versioned: ReturnType<typeof remoteFileVersionCache> = null;
   try { versioned = remoteFileVersionCache(deviceId, origUrl, { ...fetched, assertCacheCurrent: assertCurrent }); } catch { }
   try {
-    const { bytes } = await downloadToBuffer(fetched.ossKey);
+    const { bytes } = await (assertRoute ? withStorageConnection(() => {
+      assertCurrent();
+      assertRoute();
+      return downloadToBuffer(fetched.ossKey);
+    }) : downloadToBuffer(fetched.ossKey));
     assertCurrent();
     await versioned?.put(bytes).catch(() => undefined);
     assertCurrent();
     return cache.recordLocal(deviceId, origUrl, bytes, fetched.mimeType);
   } finally {
-    void removeRemote(fetched.ossKey);
+    void removeRemote(fetched.ossKey, assertRoute);
   }
 }
 
