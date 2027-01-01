@@ -133,7 +133,7 @@ import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAtta
 import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
-import type { UnsentInputMutation } from '@cindy/device-link';
+import type { Topic, UnsentInputMutation } from '@cindy/device-link';
 import {
   useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
@@ -237,7 +237,10 @@ import {
   resolveVisibleConnectionError,
 } from '@/components/connectionBannerVisibility';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLinkPeerDetail } from '@/device-link/deviceLinkStateStore';
+import {
+  useDeviceLinkPeerDetail,
+  useDeviceLinkSubscriptionIdentity,
+} from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
 import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
@@ -1282,6 +1285,7 @@ const ENQUEUE_RECONNECT_BACKOFF_MS = 300;
 const COMPOSER_ACTIVITY_SETTLE_MS = 600;
 const MOBILE_AGENT_PREWARM_INTERVAL_MS = 30_000;
 const EMPTY_PROVIDER_VIEWS: readonly ProviderView[] = [];
+const EMPTY_SUBSCRIPTION_TOPICS: readonly Topic[] = [];
 const EMPTY_MODEL_OPTIONS: readonly MobileModelOption[] = [];
 const RETURN_FALSE_ASYNC = () => Promise.resolve(false);
 const RETURN_FALSE = () => false;
@@ -2392,9 +2396,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [readAckSyncedKey, setReadAckSyncedKey] = useState<string | null>(null);
   const [contentSyncedKey, setContentSyncedKey] = useState<string | null>(null);
-  const subscriptionAck = deviceId && sessionId
-    ? (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null)
-      : null;
+  const subscriptionTopics = useMemo<readonly Topic[]>(
+    () => (deviceId && sessionId ? ['sessions', `session:${sessionId}`] : EMPTY_SUBSCRIPTION_TOPICS),
+    [deviceId, sessionId],
+  );
+  const subscriptionAck = useDeviceLinkSubscriptionIdentity(deviceId, subscriptionTopics);
   const contentRecoveryKey = subscriptionAck === null ? null
     : JSON.stringify([deviceId, sessionId, connectionEpoch, subscriptionAck]);
   const contentRecoveryKeyRef = useRef(contentRecoveryKey);
