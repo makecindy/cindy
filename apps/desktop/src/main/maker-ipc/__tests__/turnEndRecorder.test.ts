@@ -111,4 +111,47 @@ describe('turn end recorder', () => {
     expect(output).not.toContain('task-private');
     expect(output).not.toContain('MacBook Pro');
   });
+
+  it('lets the real terminal event replace a provisional idle status, keeping the stop note', () => {
+    const { recorder, saved, end } = setup();
+    end({ type: 'status', data: { status: 'idle' } });
+    end({ data: { silentStop: true } });
+    end();
+    expect(saved.map(({ reason, errorCode }) => [reason, errorCode])).toEqual([
+      ['completed', undefined],
+      ['interrupted', 'silent_stop'],
+    ]);
+    const stopped = setup();
+    stopped.recorder.noteStop('task', { trigger: 'stop-button' });
+    stopped.end({ type: 'status', data: {} });
+    stopped.end({ data: { replyInterrupted: true } });
+    expect(stopped.saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([
+      ['stopped', 'stop-button'],
+      ['stopped', 'stop-button'],
+    ]);
+    expect(recorder).toBeDefined();
+  });
+
+  it('stamps a delayed replay with the time the turn really ended', () => {
+    const { saved, end } = setup();
+    end({ type: 'error', data: { message: 'x', isTerminal: true }, endedAt: 500 });
+    expect(saved).toEqual([{ reason: 'error', endedAt: 500 }]);
+  });
+
+  it('withdraws a stop note that turned out not to apply', () => {
+    const { recorder, saved, end } = setup();
+    const withdraw = recorder.noteStop('task', { trigger: 'agent-request' });
+    withdraw();
+    end();
+    expect(saved.map(({ reason }) => reason)).toEqual(['completed']);
+  });
+
+  it('keeps settling the turn when saving the record throws', () => {
+    const recorder = createTurnEndRecorder({
+      getSession: () => ({ instanceId: 'instance', getTurnGeneration: () => 1 }),
+      save: () => { throw new Error('no database'); },
+      log: vi.fn(),
+    });
+    expect(() => recorder.recordEnd('task', { type: 'done' }, barrier)).not.toThrow();
+  });
 });

@@ -1600,7 +1600,7 @@ import {
 } from './orcaManualInterrupt.js';
 import { tryInjectProjectContext } from './projectContextInject.js';
 import { buildCreateSessionLogFields, registerMakerSessionCreateHandler } from './sessionCreateHandler.js';
-import { createTurnEndRecorder, readTurnStopNote } from './turnEndRecorder.js';
+import { createTurnEndRecorder, readTurnStopNote, type EndedTurnEvent } from './turnEndRecorder.js';
 import { saveTurnEndRecord } from '../localDb/turnEndRecords.js';
 import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { confirmSessionStop, receiveExplicitStop, observeExplicitAbort, type StopDiagnostic } from './explicitStopDiagnostics.js';
@@ -5041,8 +5041,7 @@ const turnEndLog = createLogger('turn-end');
 const turnEndRecorder = createTurnEndRecorder({
   getSession: (sessionId) => getMaker().getSession(sessionId),
   save: (sessionId, record, barrier) => {
-    const client = getDbClient();
-    const save = () => saveTurnEndRecord(client, sessionId, record);
+    const save = () => saveTurnEndRecord(getDbClient(), sessionId, record);
     void barrier.then(save, save).catch(() => turnEndLog.warn('Could not save how the turn ended'));
   },
   log: (message) => turnEndLog.info(message),
@@ -5050,7 +5049,7 @@ const turnEndRecorder = createTurnEndRecorder({
 
 function markTurnEndedAfterPersistDrain(
   sessionId: string,
-  event?: Parameters<typeof markSessionTurnEndedAfterBarrier>[2],
+  event?: Parameters<typeof markSessionTurnEndedAfterBarrier>[2] & Pick<EndedTurnEvent, 'type' | 'data' | 'endedAt'>,
 ): void {
   const barrier = drainPersistQueue();
   turnEndRecorder.recordEnd(sessionId, event, barrier);
@@ -27899,9 +27898,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   explicitStopImpl = async (sessionId, options) => {
-    await inputCoordinator.ensureQueueRestored(sessionId);
-    if (options?.stillOwned && !options.stillOwned()) return;
-    turnEndRecorder.noteStop(sessionId, { trigger: options?.trigger ?? 'unspecified' });
+    // Note the stop against the turn that is running now; the turn can end while the queue is restored.
+    const withdrawStopNote = turnEndRecorder.noteStop(sessionId, { trigger: options?.trigger ?? 'unspecified' });
+    try {
+      await inputCoordinator.ensureQueueRestored(sessionId);
+    } catch (error) {
+      withdrawStopNote();
+      throw error;
+    }
+    if (options?.stillOwned && !options.stillOwned()) {
+      withdrawStopNote();
+      return;
+    }
     resetAutomaticRecoveryForExplicitStop(sessionId);
     contextOverflowRolloverHolder?.cancelRecovery(sessionId);
     const goalPause = pauseGoalBeforeExplicitStop(sessionId);

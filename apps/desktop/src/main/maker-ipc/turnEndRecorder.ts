@@ -27,6 +27,8 @@ export interface EndedTurnEvent {
   turnScope?: string;
   sessionInstanceId?: string;
   sessionTurnGeneration?: number;
+  /** When the turn really ended, if this report is a delayed replay of an earlier ending. */
+  endedAt?: number;
 }
 
 export interface TurnStopNote {
@@ -91,7 +93,8 @@ export function classifyTurnEnd(
 
 export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
   const pendingStops = new Map<string, { turnKey: string; note: TurnStopNote }>();
-  const recordedTurns = new Map<string, string>();
+  // A bare idle status is only a provisional ending: the real terminal event may follow and replaces it.
+  const recordedTurns = new Map<string, { turnKey: string; provisional: boolean; note?: TurnStopNote }>();
 
   const currentTurnKey = (sessionId: string, event?: EndedTurnEvent): string | null => {
     if (event?.sessionInstanceId && typeof event.sessionTurnGeneration === 'number') {
@@ -102,25 +105,31 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
   };
 
   return {
-    noteStop(sessionId: string, note: TurnStopNote): void {
+    /** Returns a function that withdraws this note if the stop turns out not to apply. */
+    noteStop(sessionId: string, note: TurnStopNote): () => void {
       const turnKey = currentTurnKey(sessionId);
-      if (!turnKey || recordedTurns.get(sessionId) === turnKey) return;
-      if (pendingStops.get(sessionId)?.turnKey === turnKey) return;
-      pendingStops.set(sessionId, { turnKey, note });
+      if (!turnKey || recordedTurns.get(sessionId)?.turnKey === turnKey) return () => {};
+      if (pendingStops.get(sessionId)?.turnKey === turnKey) return () => {};
+      const entry = { turnKey, note };
+      pendingStops.set(sessionId, entry);
+      return () => {
+        if (pendingStops.get(sessionId) === entry) pendingStops.delete(sessionId);
+      };
     },
 
     recordEnd(sessionId: string, event: EndedTurnEvent | undefined, barrier: Promise<unknown>): void {
       if (event?.turnScope === 'background') return;
       const pending = pendingStops.get(sessionId);
       const turnKey = currentTurnKey(sessionId, event) ?? pending?.turnKey;
-      if (!turnKey || recordedTurns.get(sessionId) === turnKey) return;
-      recordedTurns.set(sessionId, turnKey);
+      if (!turnKey) return;
+      const recorded = recordedTurns.get(sessionId);
+      const provisional = event?.type === 'status';
+      const replacesProvisional = recorded?.turnKey === turnKey && recorded.provisional && !provisional;
+      if (recorded?.turnKey === turnKey && !replacesProvisional) return;
+      const note = pending?.turnKey === turnKey ? pending.note : replacesProvisional ? recorded.note : undefined;
+      recordedTurns.set(sessionId, { turnKey, provisional, ...(note ? { note } : {}) });
       pendingStops.delete(sessionId);
-      const record = classifyTurnEnd(
-        event,
-        pending?.turnKey === turnKey ? pending.note : undefined,
-        deps.now?.() ?? Date.now(),
-      );
+      const record = classifyTurnEnd(event, note, event?.endedAt ?? deps.now?.() ?? Date.now());
       deps.log('turn ended ' + JSON.stringify({
         session: createHash('sha256').update(sessionId).digest('hex').slice(0, 12),
         reason: record.reason,
@@ -129,7 +138,11 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
         request: record.requestId,
         errorCode: record.errorCode,
       }));
-      deps.save(sessionId, record, barrier);
+      try {
+        deps.save(sessionId, record, barrier);
+      } catch {
+        deps.log('turn end record could not be saved');
+      }
     },
   };
 }
