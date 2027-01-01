@@ -15,6 +15,12 @@ export default {
     'src/renderer/features/bots/BotRosterView': 'export const BotRosterView = () => null;',
   },
   cases: {
+    'profile-owner-empty': { about: 'Owner opens group info with an empty topic and description', data: { role: 'owner', noAbout: true } },
+    'profile-owner-filled': { about: 'Owner opens group info with a topic and description', data: { role: 'owner' } },
+    'profile-admin-empty': { about: 'Admin opens group info with an empty topic and description', data: { role: 'admin', noAbout: true } },
+    'profile-admin-filled': { about: 'Admin opens group info with a topic and description', data: { role: 'admin' } },
+    'profile-member-filled': { about: 'Member reads the group topic and description', data: { role: 'member' } },
+    'profile-member-empty': { about: 'An empty group info section stays hidden for members', data: { role: 'member', noAbout: true } },
     'unregistered-folder': { about: 'Group management shows how to add an unregistered folder', data: { role: 'owner', unregisteredFolder: true } },
     computer: { about: 'A member chooses the computer for their own group Cindy', data: { role: 'member', assistant: 'on', computers: true } },
     'member-invites': { about: 'Owner manages friend invitations; members can still invite their own teammates', data: { role: 'owner', memberInvites: true } },
@@ -40,6 +46,37 @@ export default {
   async check(page, ui) {
     const t = name => ui.t(key(name));
     const dialog = page.getByRole('dialog');
+    if (ui.case.startsWith('profile-')) {
+      const heading = dialog.getByRole('heading', { name: await t('about'), exact: true });
+      const editLabel = await t(ui.data.noAbout && ui.role === 'before' ? 'add' : 'edit');
+      const edit = dialog.getByRole('button', { name: editLabel, exact: true });
+      if (ui.data.role === 'member') {
+        assert.equal(await edit.count(), 0);
+        assert.equal(await heading.count(), ui.data.noAbout ? 0 : 1);
+      } else {
+        await heading.waitFor();
+        assert.equal(await edit.count(), 1);
+        if (ui.data.noAbout) {
+          await dialog.getByText(await t('aboutEmpty'), { exact: true }).waitFor();
+          if (ui.role === 'after') {
+            assert.equal(await edit.evaluate(button => button.parentElement?.contains(button.closest('section')?.querySelector('h2, h3'))), true);
+          }
+        }
+        await edit.click();
+        await dialog.getByRole('heading', { name: await t('editTitle'), exact: true }).waitFor();
+        for (const field of ['name', 'topic', 'description']) {
+          await dialog.getByRole('textbox', { name: await t(field), exact: true }).waitFor();
+        }
+        await dialog.getByText(await t('topicHint'), { exact: true }).waitFor();
+        await ui.capture('edit-group-info');
+        await dialog.getByRole('button', { name: await t('back'), exact: true }).click();
+      }
+      if (!ui.data.noAbout) {
+        await dialog.getByText('周四发版前收口 Android 更新卡与伙伴群聊', { exact: true }).waitFor();
+        await dialog.getByText(/这里讨论每周发版/).waitFor();
+      }
+      return;
+    }
     const invite = page.getByTestId('chat-group-invite');
     const manage = await row(page, await t('manage'));
     if (ui.case === 'unregistered-folder') {

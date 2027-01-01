@@ -15,6 +15,7 @@ import { registerTabKind } from '../../registry';
 import type { TabKindPlugin, TabKindBodyProps } from '../../types';
 import type { DiffViewMode } from './DiffViewer/PlainUnifiedDiff';
 import { seedReviewDiffsExpanded } from './diffExpansionPreference';
+import { isValidReviewRepoRelativePath } from './ReviewRepoSelector';
 
 const WorkspaceReview = lazy(() =>
   import('./ReviewTabBody').then((module) => ({ default: module.ReviewTabBody })),
@@ -45,6 +46,7 @@ export interface ReviewState {
   hideWhitespace: boolean;
   richMarkdownPreview: boolean;
   branchBaseRef: string | null;
+  selectedRepoPath?: string | null;
 }
 
 const DEFAULT_STATE: ReviewState = {
@@ -59,6 +61,7 @@ const DEFAULT_STATE: ReviewState = {
   hideWhitespace: false,
   richMarkdownPreview: true,
   branchBaseRef: null,
+  selectedRepoPath: null,
 };
 
 function ReviewTabPillTitle({ t }: { state: ReviewState; t: TFunction }) {
@@ -125,6 +128,9 @@ const plugin: TabKindPlugin<ReviewState> = {
       (!persistedDescriptor && descriptor.kind === 'turn-set'
         ? (legacyTurnTarget?.jumpTarget ?? null)
         : null);
+    const selectedRepoPath = isValidReviewRepoRelativePath(obj.selectedRepoPath)
+      ? obj.selectedRepoPath
+      : null;
     return {
       descriptor,
       messageSnapshot,
@@ -137,6 +143,7 @@ const plugin: TabKindPlugin<ReviewState> = {
       hideWhitespace,
       richMarkdownPreview,
       branchBaseRef,
+      selectedRepoPath,
     };
   },
   onBeforeClose: (state, { sessionId }) => {

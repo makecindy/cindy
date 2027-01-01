@@ -27,7 +27,7 @@ const provider = (
     agents: [agent],
     routing: { [agent]: {} },
     models: {
-      [agent]: models.map((entry) => ({ ...entry, name: entry.displayName })),
+      [agent]: models.map((entry) => ({ ...entry, name: entry.displayName, contextWindowVerified: true })),
     },
   }) as unknown as ProviderView;
 

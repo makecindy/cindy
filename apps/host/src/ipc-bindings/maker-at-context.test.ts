@@ -6,7 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { removeRecentWorkdir, upsertRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
@@ -584,5 +584,52 @@ for (const [destinationAdapter, sourceAdapter] of [['.agents', '.claude'], ['.cl
     } finally {
       await fs.chmod(skills, 0o755);
     }
+  });
+}
+
+for (const kind of ['project root', 'attachment'] as const) {
+  test(`local Host scans persisted macOS ${kind} across reboot device drift and keeps live TOCTOU strict`, {
+    skip: process.platform !== 'darwin',
+  }, async t => {
+    const fixture = await projectGrantFixture(t, kind);
+    const { target } = fixture;
+    const storeFile = ownerScopedUserDataPath('project-directories.json');
+    const persisted = JSON.parse(await fs.readFile(storeFile, 'utf8')) as {
+      directories: Record<string, unknown>;
+      roots: Record<string, { path: string; canonical: string; ancestors: string[] }>;
+      directoryIdentities: Record<string, Array<{ path: string; canonical: string; ancestors: string[] }>>;
+    };
+    const shift = (ancestors: readonly string[], delta: bigint) => ancestors.map((entry) => {
+      const [dev, ino] = entry.split(':');
+      return `${BigInt(dev!) + delta}:${ino!}`;
+    });
+    for (const root of Object.values(persisted.roots ?? {})) {
+      root.ancestors = shift(root.ancestors, 41n);
+    }
+    for (const list of Object.values(persisted.directoryIdentities ?? {})) {
+      for (const root of list) root.ancestors = shift(root.ancestors, 41n);
+    }
+    await fs.writeFile(storeFile, JSON.stringify(persisted));
+
+    const reply: { prepare?: () => Promise<() => void> } = {};
+    const scanned = await fixture.scan(target, true, prepare => { reply.prepare = prepare; });
+    assert.equal(scanned.success, true, scanned.error);
+    assert.ok(scanned.items.some(item => item.relPath === 'private.txt'));
+    assert.ok(scanned.items.some(item => 'description' in item && item.description === 'Private fixture'));
+    assert.ok(reply.prepare);
+    const finalizeOk = await reply.prepare();
+    assert.doesNotThrow(finalizeOk);
+
+    const replySwap: { prepare?: () => Promise<() => void> } = {};
+    const beforeSwap = await fixture.scan(target, true, prepare => { replySwap.prepare = prepare; });
+    assert.equal(beforeSwap.success, true, beforeSwap.error);
+    assert.ok(replySwap.prepare);
+    const finalizeAfterSwap = await replySwap.prepare();
+    await fs.rename(target, target + '-replaced');
+    await fs.mkdir(target);
+    assert.throws(finalizeAfterSwap, { code: 'PERMISSION_DENIED' });
+
+    const rejected = await fixture.scan(target, true);
+    assert.equal(rejected.success, false);
   });
 }

@@ -1,7 +1,8 @@
 import { pinHookDirectory } from './hookScriptFiles.js';
-import { readdir, realpath } from 'node:fs/promises';
+import { access, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pluginSkillProjectionRoot, matchSkillProjection, shellQuotePath } from './hookCommandCore.js';
+import { hasSystemNode, type HasSystemNodeOptions } from './hook-runtimes.js';
 export {
   remapMissingPluginSkillProjection,
   stabilizeManagedSkillLinks,
@@ -12,12 +13,14 @@ export {
 import type { AgentKind, Maker } from '@cindy/maker-core';
 import type { PreRunHookRunResult } from '@cindy/maker-scheduler';
 import type { UtilityTextFailure, UtilityTextResult } from '../../shared/utilityTextResult.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 export interface GenerateHookScriptInput {
   description: string;
   scheduleName?: string;
   workingDir?: string;
   currentCommand?: string;
+  keepCurrentLocation?: boolean;
   providerId?: string;
   agentKind?: AgentKind;
   model?: string;
@@ -46,7 +49,7 @@ export interface HookScriptGeneratorDeps {
       model?: string;
     },
   ) => Promise<UtilityTextResult>;
-  hasSystemNode?: () => Promise<boolean>;
+  hasSystemNode?: (opts?: HasSystemNodeOptions) => Promise<boolean>;
 }
 
 export type HookScriptUtilityModelErrorCode =
@@ -213,16 +216,37 @@ async function stabilizeHookScriptContent(script: string): Promise<string> {
   return content;
 }
 
+function isMissing(file: string): Promise<boolean> {
+  return access(file).then(() => false, error => error.code === 'ENOENT' || error.code === 'ENOTDIR');
+}
+
+function rejectRelocation(script: string, directory: string): never {
+  const project = path.resolve(path.dirname(script), '..', '..');
+  const managed = path.relative(path.join(project, 'scripts', 'schedule-checks'), path.dirname(script)) === '';
+  throwIpcError('INVALID_PARAMS', [
+    `This schedule already runs ${script}, which is not in ${directory}. Nothing was written and the schedule is unchanged.`,
+    managed
+      ? `To update that script in place, call again with workingDir "${project}".`
+      : 'To keep that script, edit the file directly.',
+    'To install a new script instead, call again with the workingDir that should hold it.',
+  ].join(' '));
+}
+
 async function withHookScript(
   deps: HookScriptGeneratorDeps,
   input: InstallHookScriptInput,
   produce: (previous?: string) => Promise<string>,
 ): Promise<GenerateHookScriptResult> {
-  const workspace = input.workingDir?.trim();
-  const root = path.resolve(workspace || deps.fallbackDir);
-  const generatedDir = workspace ? path.join(root, 'scripts', 'schedule-checks') : root;
+  const workspace = input.workingDir?.trim() ? input.workingDir : undefined;
   const previous = parseGeneratedScriptPath(input.currentCommand);
-  const previousTarget = previous && (workspace || path.isAbsolute(previous)) ? path.resolve(root, previous) : null;
+  const previousTarget = previous && (workspace || path.isAbsolute(previous))
+    ? path.resolve(workspace || deps.fallbackDir, previous)
+    : null;
+  const staysInFallback = input.keepCurrentLocation && previousTarget !== null &&
+    path.relative(deps.fallbackDir, path.dirname(previousTarget)) === '' && !(await isMissing(previousTarget));
+  const project = staysInFallback ? undefined : workspace;
+  const root = path.resolve(project || deps.fallbackDir);
+  const generatedDir = project ? path.join(root, 'scripts', 'schedule-checks') : root;
   const relative = previousTarget && path.relative(root, previousTarget);
   const outside = !!relative && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative));
   const authored = !!input.script?.trim();
@@ -237,6 +261,9 @@ async function withHookScript(
     const reusable = targetDir !== null && path.relative(generatedDir, targetDir) === '' &&
       generated.directoryIdentity !== null && generated.directoryIdentity === existing?.directoryIdentity;
     const old = existing && target ? await existing.access(path.basename(target), 'read') : null;
+    if (input.keepCurrentLocation && previousTarget && !(reusable && old !== null) && !(await isMissing(previousTarget))) {
+      rejectRelocation(previousTarget, generatedDir);
+    }
     deps.assertCurrent?.();
     const startedAt = Date.now();
     const content = await stabilizeHookScriptContent(await produce(old?.slice(0, CURRENT_SCRIPT_CAP)));
@@ -308,10 +335,13 @@ export function buildHookCommand(
   return `node ${shellQuotePath(filePath)}`;
 }
 
-async function requireNodeForGeneration(deps: HookScriptGeneratorDeps): Promise<void> {
-  const probe = deps.hasSystemNode ?? (await import('./hook-runtimes.js')).hasSystemNode;
+async function requireNodeForGeneration(deps: HookScriptGeneratorDeps, workingDir?: string): Promise<void> {
+  const probe = deps.hasSystemNode ?? hasSystemNode;
   deps.assertCurrent?.();
-  if (!(await probe({ forceProbe: true }))) {
+  const cwd = workingDir?.trim() ? workingDir : undefined;
+  const available = await probe({ forceProbe: true, ...(cwd ? { cwd } : {}) });
+  deps.assertCurrent?.();
+  if (!available) {
     throw Object.assign(new Error('Node.js is required to generate a pre-run check. Install Node.js, add its executable directory to the PATH used to launch Cindy, restart Cindy and try again.'), { code: 'HOOK_NODE_REQUIRED' });
   }
 }
@@ -323,7 +353,7 @@ export async function generateHookScript(
   if (!deps.maker && !deps.requestText) {
     throw new Error('hook script generation failed: maker not ready');
   }
-  await requireNodeForGeneration(deps);
+  await requireNodeForGeneration(deps, input.workingDir);
   return withHookScript(deps, input, previous => requestHookContent(deps, input, previous));
 }
 
@@ -361,11 +391,14 @@ export type HookScriptSelfTest = PreRunHookRunResult;
 export interface InstallHookScriptInput extends Omit<GenerateHookScriptInput, 'description'> {
   description?: string;
   script?: string;
+  timeoutMs?: number;
 }
 
 export interface InstallHookScriptResult extends GenerateHookScriptResult {
   test: HookScriptSelfTest;
 }
+
+const DEFAULT_SELF_TEST_TIMEOUT_MS = 30_000;
 
 export async function installHookScript(
   deps: HookScriptGeneratorDeps,
@@ -374,7 +407,7 @@ export async function installHookScript(
   let written: GenerateHookScriptResult;
   const script = input.script?.trim();
   if (script) {
-    await requireNodeForGeneration(deps);
+    await requireNodeForGeneration(deps, input.workingDir);
     written = await withHookScript(deps, input, async () => script);
   } else {
     const description = input.description?.trim();
@@ -385,10 +418,14 @@ export async function installHookScript(
   }
 
   const { executePreRunHook } = await import('./pre-run-hook.js');
+  const selfTestTimeoutMs =
+    typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+      ? Math.floor(input.timeoutMs)
+      : DEFAULT_SELF_TEST_TIMEOUT_MS;
   const test = await executePreRunHook({
     command: written.command,
     assertCurrent: deps.assertCurrent,
-    timeoutMs: 30_000,
+    timeoutMs: selfTestTimeoutMs,
     cwd: input.workingDir,
     stdinPayload: {
       event: 'schedule-pre-run',

@@ -4,7 +4,10 @@ import {
   type VoiceConversationDictationCoordinator,
 } from '../voice-conversation/index.js';
 import { hasVoiceConversationLease } from '../voice-conversation/lease.js';
-import { VOICE_CONVERSATION_ACTIVE_MESSAGE } from '../../shared/voiceInputErrors.js';
+import {
+  VOICE_CONVERSATION_ACTIVE_MESSAGE,
+  VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE,
+} from '../../shared/voiceInputErrors.js';
 import { app, ipcMain, shell, systemPreferences, type WebContents } from 'electron';
 import fs from 'node:fs/promises';
 
@@ -46,7 +49,16 @@ import {
 import { getMaker } from '../maker-host/index.js';
 import { getEffectiveAuxiliaryModelChainSnapshot } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
+import { getProviderSecretStore, readCustomProviderKey } from '../secrets/providerSecretStore.js';
+import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import {
+  OpenAiCompatibleTranscriptionProvider,
+} from './OpenAiCompatibleTranscriptionProvider.js';
+import {
+  listReusableCustomAsrProviders,
+  resolveCustomAsrHttpConnection,
+  type CustomAsrReusableProviderSummary,
+} from './customAsrProviderReuse.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedTopLevelCindyRendererEvent,
@@ -169,6 +181,7 @@ import {
 } from '../../shared/voiceInputRefinerProfiles.js';
 import {
   canReuseVoiceInputCustomAsrCredential,
+  isCustomHttpBatchAsrProtocol,
   MAX_CUSTOM_ASR_API_KEY_CHARS,
   resolveVoiceInputCustomAsrWebsocketUrl,
 } from '../../shared/voiceInputCustomAsr.js';
@@ -252,7 +265,12 @@ type VoiceInputReadiness = {
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
-  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+  failureReason?:
+    | 'custom-asr-config-missing'
+    | 'custom-asr-key-missing'
+    | 'custom-asr-provider-unavailable'
+    | 'codex-realtime-unsupported'
+    | 'local-asr-model-unavailable';
 };
 
 type VoiceInputRefinerReadiness = {
@@ -291,6 +309,7 @@ type VoiceInputModelSelectionIpcResult = {
   }>;
   readiness: VoiceInputReadiness;
   customAsrApiKeyConfigured: boolean;
+  customAsrReusableProviders?: CustomAsrReusableProviderSummary[];
 };
 
 type VoiceInputSystemPermissions = {
@@ -830,8 +849,36 @@ function resolveVoiceInputProviderModel(provider: VoiceInputProviderKind): strin
     : getVoiceInputAsrProfile(provider).model;
 }
 
+function isActiveCustomHttpBatchAsr(selection?: VoiceInputModelSelection): boolean {
+  const active = selection ?? readActiveVoiceInputModelSelection('check-custom-http-batch');
+  return active.asrProvider === 'custom-realtime-asr'
+    && isCustomHttpBatchAsrProtocol(active.customAsr?.protocol);
+}
+
+function readCustomAsrReusableProviders(): CustomAsrReusableProviderSummary[] {
+  try {
+    return listReusableCustomAsrProviders(getActiveCatalog(), readCustomProviderKey);
+  } catch (error) {
+    log.warn('failed to list reusable custom ASR providers', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
+}
+
+function resolveActiveCustomHttpBatchConnection(customAsr: VoiceInputCustomAsrConfig | undefined) {
+  return resolveCustomAsrHttpConnection(
+    customAsr,
+    getActiveCatalog(),
+    readCustomProviderKey,
+    () => getProviderSecretStore().get('voice-asr'),
+    claudeUpstreamEndpoint(),
+  );
+}
+
 function voiceInputConnectionTestConfigurationKey(
   selection: VoiceInputModelSelection,
+  customHttpConnection: ReturnType<typeof resolveActiveCustomHttpBatchConnection> | null,
 ): string {
   return JSON.stringify({
     ownerIdentity: getActiveAppSession().dataOwnerId ?? 'local',
@@ -839,6 +886,9 @@ function voiceInputConnectionTestConfigurationKey(
     asrProvider: selection.asrProvider,
     asrProviderChain: selection.asrProviderChain,
     customAsr: selection.customAsr ?? null,
+    customHttpRoute: customHttpConnection?.ok
+      ? [customHttpConnection.endpointUrl, customHttpConnection.allowUnauthenticated]
+      : customHttpConnection?.error ?? null,
     customAsrCredentialRevision,
   });
 }
@@ -1341,7 +1391,7 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   if (disableRealtimePreconnect || connectingDictationProviders > 0) return;
   if (isVoiceInputByokMode() || !isCindyVoiceServiceReady()) return;
   const offlineMode = resolveOfflineVoiceInputMode();
-  if (offlineMode === 'always') return;
+  if (offlineMode === 'always' || offlineMode === 'blocked') return;
   if (!canSuspendVoiceConversationForDictation() || activeByWebContentsId.size > 0) return;
 
   const ownerScopeKey = activeOwnerScopeKey();
@@ -1350,6 +1400,11 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   const canRefine = (options?.refinementEnabled ?? storedSettings.refinementEnabled) !== false;
   const generation = ++pressPrewarmGeneration;
   const cloudAsrChain = await resolveStartableAsrChain();
+  const modeAfterAsrResolution = resolveOfflineVoiceInputMode();
+  if (modeAfterAsrResolution === 'always' || modeAfterAsrResolution === 'blocked') {
+    discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed');
+    return;
+  }
   if (generation !== pressPrewarmGeneration || cloudAsrChain.length === 0) return;
   const parallelSherpaAvailable = offlineMode === 'fallback'
     && typeof getLocalAsrService().getEngine === 'function';
@@ -1493,6 +1548,7 @@ export async function prewarmVoiceInputProvider(options?: {
     });
     return;
   }
+  if (offlineMode === 'blocked') return;
   if (process.platform === 'darwin') {
     const localeContext = resolveDesktopSpeechLocaleContext(
       options?.sourceLanguage ?? voiceInputDataStore.getSettings().language,
@@ -1535,6 +1591,8 @@ export async function prewarmVoiceInputProvider(options?: {
       });
     }
   }
+  const modeAfterRefinerResolution = resolveOfflineVoiceInputMode();
+  if (modeAfterRefinerResolution === 'always' || modeAfterRefinerResolution === 'blocked') return;
   const asrLanguageHint = resolveAsrLanguageHint(sourceLanguage);
   const providerLanguageKey = `${provider}:${asrLanguageHint ?? 'auto'}`;
   const prewarmKey = `${providerLanguageKey}:refine-${refinementEnabled ? `${refinerProfile.id}:${refinerProfile.model}` : 'off'}`;
@@ -1562,20 +1620,25 @@ export async function prewarmVoiceInputProvider(options?: {
         ? prewarmVoiceInputRefiner(refinerPrewarmProfiles)
         : Promise.resolve();
       if (byokMode && profile.mode === 'realtime-websocket' && profile.realtime?.prewarmable && !disableRealtimePreconnect) {
+        const modeBeforeAsrPrewarm = resolveOfflineVoiceInputMode();
+        if (modeBeforeAsrPrewarm === 'always' || modeBeforeAsrPrewarm === 'blocked') return;
         const recognitionHints = readCurrentAsrRecognitionHints();
         if (provider === 'custom-realtime-asr') {
           const customAsr = readActiveVoiceInputModelSelection('custom-asr-prewarm').customAsr;
-          const customAsrKey = getProviderSecretStore().get('voice-asr');
-          if (customAsr && customAsrKey) {
-            await prewarmRealtimeAsrWebSocketSession(buildCustomRealtimeAsrProviderOptions(
-              customAsr,
-              asrLanguageHint,
-              recognitionHints,
-            ));
+          if (customAsr && !isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
+            const customAsrKey = getProviderSecretStore().get('voice-asr');
+            if (customAsrKey) {
+              await prewarmRealtimeAsrWebSocketSession(buildCustomRealtimeAsrProviderOptions(
+                customAsr,
+                asrLanguageHint,
+                recognitionHints,
+              ));
+            }
           }
         } else if (profile.auth === 'codex') {
           const token = await desktopCodexAuthAdapter.getAccessToken();
-          if (token) {
+          const modeAfterToken = resolveOfflineVoiceInputMode();
+          if (token && modeAfterToken !== 'always' && modeAfterToken !== 'blocked') {
             await prewarmRealtimeAsrWebSocketSession(buildRealtimeAsrProviderOptions(
               profile,
               asrLanguageHint,
@@ -1624,6 +1687,7 @@ type AsrCredentialReadiness = {
   error?: string;
   authErrorReason?: string;
   failureReason?: VoiceInputReadiness['failureReason'];
+  gatewayConflict?: true;
 };
 
 async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): Promise<AsrCredentialReadiness> {
@@ -1647,6 +1711,26 @@ async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): 
         error: profile.missingCredentialMessage,
         failureReason: 'custom-asr-config-missing',
       };
+    }
+    if (isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
+      let resolved: ReturnType<typeof resolveActiveCustomHttpBatchConnection>;
+      try {
+        resolved = resolveActiveCustomHttpBatchConnection(customAsr);
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : profile.missingCredentialMessage,
+          failureReason: 'custom-asr-provider-unavailable',
+        };
+      }
+      return resolved.ok
+        ? { ok: true }
+        : {
+            ok: false,
+            error: resolved.error,
+            failureReason: resolved.failureReason,
+            gatewayConflict: resolved.gatewayConflict,
+          };
     }
     const hasCustomAsrKey = getProviderSecretStore().has('voice-asr');
     return {
@@ -1740,9 +1824,12 @@ function createDesktopHybridSherpaProvider(language: string | undefined): AsrPro
   });
 }
 
-function resolveOfflineVoiceInputMode(): 'off' | 'fallback' | 'always' {
+function resolveOfflineVoiceInputMode(): 'off' | 'fallback' | 'always' | 'blocked' {
   const settings = voiceInputDataStore.getSettings();
-  if (!settings.offlineAsrEnabled || !getLocalAsrService().isReady()) return 'off';
+  const localAsr = getLocalAsrService();
+  if (!settings.offlineAsrEnabled || !localAsr.supported) return 'off';
+  if (settings.offlineAsrAlwaysLocal && !localAsr.isReady()) return 'blocked';
+  if (!localAsr.isReady()) return 'off';
   return settings.offlineAsrAlwaysLocal ? 'always' : 'fallback';
 }
 
@@ -1752,22 +1839,33 @@ async function getVoiceInputReadiness(): Promise<VoiceInputReadiness> {
   const localReadiness = () => toVoiceInputReadiness(
     LOCAL_ASR_PROVIDER_KIND,
     getVoiceInputAsrProfile(LOCAL_ASR_PROVIDER_KIND),
-    { ok: true },
+    offlineMode === 'blocked'
+      ? { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE, failureReason: 'local-asr-model-unavailable' }
+      : { ok: true },
     serviceMode,
   );
-  if (offlineMode === 'always') return localReadiness();
-  for (const kind of resolveVoiceInputAsrChain()) {
-    const profile = getVoiceInputAsrProfile(kind);
-    const credential = await getAsrProfileCredentialReadiness(profile);
-    if (credential.ok) return toVoiceInputReadiness(kind, profile, credential, serviceMode);
-  }
-  if (offlineMode === 'fallback') return localReadiness();
+  if (offlineMode === 'always' || offlineMode === 'blocked') return localReadiness();
   const primary = resolveVoiceInputProviderKind();
   const primaryProfile = getVoiceInputAsrProfile(primary);
+  const customCredential = primary === 'custom-realtime-asr'
+    ? await getAsrProfileCredentialReadiness(primaryProfile)
+    : undefined;
+  if (customCredential?.gatewayConflict) {
+    return toVoiceInputReadiness(primary, primaryProfile, customCredential, serviceMode);
+  }
+  for (const kind of resolveVoiceInputAsrChain()) {
+    const profile = getVoiceInputAsrProfile(kind);
+    const credential = (kind === primary ? customCredential : undefined)
+      ?? await getAsrProfileCredentialReadiness(profile);
+    if (credential.ok || credential.gatewayConflict) {
+      return toVoiceInputReadiness(kind, profile, credential, serviceMode);
+    }
+  }
+  if (offlineMode === 'fallback') return localReadiness();
   return toVoiceInputReadiness(
     primary,
     primaryProfile,
-    await getAsrProfileCredentialReadiness(primaryProfile),
+    customCredential ?? await getAsrProfileCredentialReadiness(primaryProfile),
     serviceMode,
   );
 }
@@ -1987,13 +2085,24 @@ function assertCustomAsrCredentialScope(
   patch: VoiceInputModelSelectionPatch,
   secretUpdate: CustomAsrSecretUpdate,
 ): void {
-  if (!Object.prototype.hasOwnProperty.call(patch, 'customAsr')) return;
-  if (!patch.customAsr || secretUpdate.action !== 'none') return;
+  const hasCustomAsrPatch = Object.prototype.hasOwnProperty.call(patch, 'customAsr');
+  const nextCustomAsr = hasCustomAsrPatch ? patch.customAsr : currentSelection.customAsr;
+  if (!nextCustomAsr) return;
+  if (nextCustomAsr.providerId) {
+    if (secretUpdate.action === 'set') {
+      throwIpcError(
+        'INVALID_PARAMS',
+        'customAsrApiKey must not be saved when reusing a configured model provider',
+      );
+    }
+    return;
+  }
+  if (!hasCustomAsrPatch || secretUpdate.action !== 'none') return;
   if (!getProviderSecretStore().has('voice-asr')) return;
 
   if (!canReuseVoiceInputCustomAsrCredential(
-    currentSelection.customAsr?.websocketUrl,
-    patch.customAsr.websocketUrl,
+    currentSelection.customAsr?.providerId ? undefined : currentSelection.customAsr?.websocketUrl,
+    nextCustomAsr.websocketUrl,
   )) {
     throwIpcError(
       'INVALID_PARAMS',
@@ -2089,7 +2198,29 @@ async function buildVoiceInputModelSelectionIpcResult(
     })),
     readiness,
     customAsrApiKeyConfigured: getProviderSecretStore().has('voice-asr'),
+    customAsrReusableProviders: readCustomAsrReusableProviders(),
   };
+}
+
+function createCustomHttpBatchAsrProvider(
+  resolved: ReturnType<typeof resolveActiveCustomHttpBatchConnection>,
+  model: string,
+  sourceLanguage?: string,
+  recognitionHints?: AsrRecognitionHints,
+): OpenAiCompatibleTranscriptionProvider {
+  if (!resolved.ok) throw new Error(resolved.error);
+  return new OpenAiCompatibleTranscriptionProvider({
+    endpointUrl: resolved.endpointUrl,
+    apiKey: resolved.apiKey,
+    allowUnauthenticated: resolved.allowUnauthenticated,
+    readGatewayUrl: resolved.source === 'standalone' ? claudeUpstreamEndpoint : undefined,
+    model,
+    sourceLanguage,
+    recognitionHints,
+    missingCredentialMessage: resolved.source === 'provider'
+      ? 'API key is required for the selected model provider.'
+      : 'API key is required for custom HTTP batch ASR.',
+  });
 }
 
 async function createVoiceInputProvider(
@@ -2116,11 +2247,20 @@ async function createVoiceInputProvider(
     }
     const customAsr = readActiveVoiceInputModelSelection('custom-asr-create').customAsr;
     if (!customAsr) throw new Error(profile.missingCredentialMessage);
+    const recognitionHints = readCurrentAsrRecognitionHints();
+    if (isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
+      return createCustomHttpBatchAsrProvider(
+        resolveActiveCustomHttpBatchConnection(customAsr),
+        customAsr.model,
+        sourceLanguage,
+        recognitionHints,
+      );
+    }
     if (!getProviderSecretStore().has('voice-asr')) throw new Error(profile.missingCredentialMessage);
     return new RealtimeAsrWebSocketProvider(buildCustomRealtimeAsrProviderOptions(
       customAsr,
       sourceLanguage,
-      readCurrentAsrRecognitionHints(),
+      recognitionHints,
     ));
   }
   const recognitionHints = readCurrentAsrRecognitionHints();
@@ -2284,6 +2424,7 @@ export function registerVoiceInputIpc(): void {
       getLocalAsrService().cancelDownload();
       getLocalAsrService().releaseEngine('offline_disabled');
     }
+    discardManagedVoiceInputPressPrewarm('offline_asr_settings_changed');
     invalidateVoiceInputReadiness();
     void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
   });
@@ -2300,7 +2441,10 @@ export function registerVoiceInputIpc(): void {
       const language = resolveAsrLanguageHint(voiceInputDataStore.getSettings().language);
       const managed = !isVoiceInputByokMode();
       const chain = (await resolveStartableAsrChain()).filter(
-        (kind) => getVoiceInputAsrProfile(kind).mode !== 'batch-http',
+        (kind) => (
+          getVoiceInputAsrProfile(kind).mode !== 'batch-http'
+          && !(kind === 'custom-realtime-asr' && isActiveCustomHttpBatchAsr())
+        ),
       );
       assertVoiceInputOwnerScopeCurrent(owner, snapshot);
       if (!chain.length || (managed && !isCindyVoiceServiceReady())) throw new Error('ASR unavailable');
@@ -2460,7 +2604,9 @@ export function registerVoiceInputIpc(): void {
       const selection = readActiveVoiceInputModelSelection('connection-test');
       const provider = selection.asrProvider;
       const profile = getVoiceInputAsrProfile(provider);
-      const providerModel = resolveVoiceInputProviderModel(provider);
+      const providerModel = provider === 'custom-realtime-asr'
+        ? selection.customAsr?.model ?? profile.model
+        : profile.model;
 
       if (
         !isVoiceInputByokMode()
@@ -2475,14 +2621,30 @@ export function registerVoiceInputIpc(): void {
         };
       }
 
+      const customHttpConnection = isActiveCustomHttpBatchAsr(selection)
+        ? resolveActiveCustomHttpBatchConnection(selection.customAsr)
+        : null;
       return runSerializedVoiceInputConnectionTest({
         provider,
         providerModel,
-        configurationKey: voiceInputConnectionTestConfigurationKey(selection),
-        createProvider: () => {
+        configurationKey: voiceInputConnectionTestConfigurationKey(selection, customHttpConnection),
+        apiKey: customHttpConnection?.ok ? customHttpConnection.apiKey : undefined,
+        createProvider: async () => {
           invalidatePrewarmedRealtimeAsrWebSocketSession();
+          if (customHttpConnection) {
+            return createCustomHttpBatchAsrProvider(
+              customHttpConnection, providerModel, undefined, readCurrentAsrRecognitionHints(),
+            );
+          }
           return createVoiceInputProvider(provider, undefined);
         },
+        probe: customHttpConnection
+          ? async (asrProvider) => {
+            if (asrProvider instanceof OpenAiCompatibleTranscriptionProvider) {
+              await asrProvider.probeConnection();
+            }
+          }
+          : undefined,
         onError: (error) => {
           log.warn('voice input connection test failed', {
             provider,
@@ -2610,6 +2772,7 @@ export function registerVoiceInputIpc(): void {
       registerActiveInlineVoiceInputWebContents(event.sender);
     }
 
+    const initialOfflineMode = resolveOfflineVoiceInputMode();
     const readiness = await refreshVoiceInputReadinessCache('start');
     if (!isStartCurrent()) {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
@@ -2623,8 +2786,16 @@ export function registerVoiceInputIpc(): void {
         authErrorReason: readiness.auth === 'codex' ? readiness.authErrorReason : undefined,
       };
     }
+    const modeAfterReadiness = resolveOfflineVoiceInputMode();
+    if (modeAfterReadiness === 'blocked') {
+      discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_start');
+      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+      return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
+    }
     const useCindyVoiceService = !isVoiceInputByokMode();
-    const offlineMode = resolveOfflineVoiceInputMode();
+    const offlineMode = initialOfflineMode === 'always' || modeAfterReadiness === 'always'
+      ? 'always'
+      : modeAfterReadiness;
     const alwaysLocal = offlineMode === 'always';
     const shouldRefine = payload?.refinementEnabled !== false && !(alwaysLocal && useCindyVoiceService);
     const [
@@ -2643,6 +2814,17 @@ export function registerVoiceInputIpc(): void {
     if (!isStartCurrent()) {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return invalidStart;
+    }
+    const modeAfterProviders = resolveOfflineVoiceInputMode();
+    if (modeAfterProviders === 'blocked') {
+      discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
+      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+      return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
+    }
+    if (modeAfterProviders === 'always' && offlineMode !== 'always') {
+      discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
+      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+      return { ok: false, error: 'Voice input mode changed while starting.' };
     }
     const primaryRefinerProfile = refinerChainProfiles[0] ?? null;
     const primaryRefinerReadiness = refinerReadinessList[0] ?? null;
@@ -2864,7 +3046,18 @@ export function registerVoiceInputIpc(): void {
     let terminalReported = false;
     const timelineEvents = new Map<string, VoiceTimelineEvent>();
     const logger = new VoiceTimelineLogger((timelineEvent) => {
-      log.debug('timeline', summarizeTimelineEventForLog(timelineEvent));
+      const timelineSummary = summarizeTimelineEventForLog(timelineEvent);
+      log.debug('timeline', timelineSummary);
+      if (
+        timelineEvent.type === 'asr_stall_warning' ||
+        timelineEvent.type === 'asr_recovery_attempted' ||
+        timelineEvent.type === 'asr_recovery_failed' ||
+        timelineEvent.type === 'asr_session_rotation_failed' ||
+        timelineEvent.type === 'asr_stop_error_ignored' ||
+        timelineEvent.type === 'transcript_salvaged'
+      ) {
+        log.warn(timelineEvent.type.replace(/_/g, ' '), timelineSummary);
+      }
       timelineEvents.set(`${timelineEvent.runId}:${timelineEvent.type}`, timelineEvent);
       if (timelineEvent.type === 'asr_connected') {
         firstAsrConnectedMs ??= Math.round(timelineEvent.elapsedMs);
@@ -2921,7 +3114,17 @@ export function registerVoiceInputIpc(): void {
       sessionRotation: voiceContext
         ? { getMaxSessionMs: () => voiceContext.maxSessionMs() }
         : undefined,
-      recoveryErrorMessage: voiceContext ? getVoiceInputRateLimitMessage : undefined,
+      recoveryErrorMessage: alwaysLocal
+        ? (error) => {
+          const modelReady = getLocalAsrService().isReady();
+          log.warn('local-only ASR stop failed', {
+            stage: 'stop',
+            modelReady,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+          return modelReady ? undefined : VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE;
+        }
+        : (voiceContext ? getVoiceInputRateLimitMessage : undefined),
       logger,
       callbacks: {
         onStateChanged: (state, outcome) => {

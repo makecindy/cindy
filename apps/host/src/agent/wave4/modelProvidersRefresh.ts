@@ -1,7 +1,11 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
-import type { ProviderView } from '@cindy/model-providers';
+import { isProviderDisabled, type ProviderView } from '@cindy/model-providers';
 import { createProviderModelRefreshCoordinator } from '../../../../desktop/src/main/maker-host/provider-model-auto-refresh.js';
+import { getProviderRouteCredentialRevision } from '../../../../desktop/src/main/maker-host/provider-route.js';
 import { isBuiltinRefreshableProviderId } from '../../../../desktop/src/shared/providerModelRefresh.js';
+import { getHostModelAccessStore, readModelDisableOverrides } from '../../../../desktop/src/main/maker-host/model-disable-store.js';
+import { readCreatedSubscriptionProvidersIfReadable, resolveSubscriptionPoolProvider } from '../../../../desktop/src/main/subscription-accounts/placement.js';
+import { readOpenAiLegacyAccountsIfReadable } from '../../../../desktop/src/main/subscription-accounts/store.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { createHostModelRefreshSources } from '../provider-refresh-sources.js';
 import type { HostModelGroups } from '../model-groups.js';
@@ -26,11 +30,19 @@ export interface OwnerRefreshPorts extends Pick<Execution, 'maker' | 'subscripti
   onClaudeModels: Execution['onClaudeModels'];
 }
 
+function canAutoRefreshStandaloneCodex(id: string): boolean {
+  return !isProviderDisabled(readModelDisableOverrides(), id) && !getHostModelAccessStore().isUnreadable()
+    && readOpenAiLegacyAccountsIfReadable() !== null && readCreatedSubscriptionProvidersIfReadable() !== null
+    && !resolveSubscriptionPoolProvider(id);
+}
+
 export function createOwnerRefreshBridge(context: Context, ownerId: string, ports: OwnerRefreshPorts,
   writer: BuiltinApiKeyWriter) {
   const log = createLogger('host-provider-refresh');
   const active = new Map<string, AbortController>();
   const refreshing = new Set<AbortSignal>();
+  const rediscovering = new Set<AbortSignal>();
+  const revisions = new Map<string, number>();
   const unscoped = (): never => { throw new Error('A provider request scope is required'); };
   const coordinator = createProviderModelRefreshCoordinator({ listProviders: unscoped, refreshProvider: unscoped, now: Date.now, log });
   function claim(id: string, parent: AbortSignal) {
@@ -40,7 +52,7 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
     const controller = new AbortController();
     active.set(id, controller);
     if (previous) {
-      if (refreshing.has(previous.signal) && isBuiltinRefreshableProviderId(id)) coordinator.resetCooldowns(id);
+      if (refreshing.has(previous.signal)) coordinator.resetCooldowns(id);
       previous.abort();
     }
     return AbortSignal.any([controller.signal, parent]);
@@ -59,6 +71,9 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
       owned.add(token);
     };
     if (named && isBuiltinRefreshableProviderId(input)) markRefreshing(input);
+    const rediscovery = named && !isBuiltinRefreshableProviderId(input) ? active.get(input)!.signal : null;
+    if (rediscovery) rediscovering.add(rediscovery);
+    const standalone = new Map<string, AbortController | undefined>();
     function claimChild(id: string) {
       const child = claim(id, signal);
       children.set(id, child);
@@ -84,6 +99,19 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
             modelGroupCurrentBinding: null,
           }),
         },
+        assertStandaloneCodexEligible(id) {
+          if (canAutoRefreshStandaloneCodex(id)) return;
+          coordinator.resetCooldowns(id);
+          throw new Error('Provider automatic refresh unavailable');
+        },
+        claimStandaloneCodex(id) {
+          if (active.get(id) !== standalone.get(id)) throw new Error('Provider refresh superseded');
+          const retired = active.get(id)?.signal;
+          if (retired) refreshing.delete(retired);
+          const child = claim(id, signal);
+          markRefreshing(id);
+          return child;
+        },
         onCodexModels: (id, models) => ports.onCodexModels(id, models, scope()),
         refresh: {
           async listProviders() {
@@ -98,7 +126,21 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
               if (previous && active.get(id) !== previous.get(id)) continue;
               claimChild(id);
             }
-            return providers.filter(p => children.has(p.subscriptionAccountPool ?? p.subscriptionPool ?? p.id));
+            for (const { id, connected, source, auth } of providers) {
+              if (!connected || source !== 'user' || auth?.native !== 'codex' || children.has(id)
+                || !canAutoRefreshStandaloneCodex(id)) continue;
+              const pending = active.get(id)?.signal;
+              if (pending && rediscovering.has(pending)) continue;
+              const revision = getProviderRouteCredentialRevision(id);
+              if (revisions.has(id) && revisions.get(id) !== revision) {
+                if (pending && refreshing.has(pending)) claim(id, signal);
+                else coordinator.resetCooldowns(id);
+              }
+              revisions.set(id, revision);
+              standalone.set(id, active.get(id));
+            }
+            return providers.filter(p => standalone.has(p.id) ||
+              children.has(p.subscriptionAccountPool ?? p.subscriptionPool ?? p.id));
           },
           async refreshProvider(id) {
             const guard = scope(children.get(id));
@@ -118,12 +160,14 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
         },
       };
     }, log);
-    const deliver = () => { signal.throwIfAborted(); for (const child of children.values()) child.throwIfAborted(); reply(); };
+    const assertStandaloneAuthorized = () => { signal.throwIfAborted(); reply(); };
+    const deliver = () => { for (const child of children.values()) child.throwIfAborted(); assertStandaloneAuthorized(); };
     caller.registerReplyCheck?.(() => { try { deliver(); return true; } catch { return false; } });
     try {
-      return await capture(command, input, { owner: caller.owner, remote: false, signal, assertAuthorized: deliver })();
+      return await capture(command, input, { owner: caller.owner, remote: false, signal, assertAuthorized: deliver, assertStandaloneAuthorized })();
     } finally {
       for (const token of owned) refreshing.delete(token);
+      if (rediscovery) rediscovering.delete(rediscovery);
     }
   }
   return { claim, refresh, rotate: (scope: CredentialsRotationScope) => ports.modelAccess.rotateForOwner(scope, writer) };

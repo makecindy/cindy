@@ -131,6 +131,25 @@ it('projects only usage fields across the boundary', async () => {
   f.silent();
 });
 
+it('projects Vercel credits as decimal strings and rejects other values', async () => {
+  const f = fixture();
+  f.catalog.v = provider('v', 'https://ai-gateway.vercel.sh/v1', 'vercel-ai-gateway');
+  const snapshot = { kind: 'vercel-gateway-credits', fetchedAt: 1, balance: '-0.02', tokenPass: { remaining: null, resetsAt: 9,
+    window: { used: '0.0042', limit: '20', resetsAt: null } } } as const;
+  const usage = (value: object) => {
+    f.changed.result = { status: 'ready', stale: false, snapshot: value } as Result;
+    return f.core.usage(f.scope, { providerId: 'v' });
+  };
+  expect(await usage({ ...snapshot, total_used: '4', tokenPass: { ...snapshot.tokenPass, credential: 'fixture' } }))
+    .toStrictEqual({ status: 'ready', stale: false, snapshot });
+  expect(await usage({ ...snapshot, tokenPass: null })).toMatchObject({ snapshot: { tokenPass: null } });
+  await expect(usage({ ...snapshot, balance: 'private' })).rejects.toThrow();
+  await expect(usage({ ...snapshot, tokenPass: { ...snapshot.tokenPass, window: { used: 'private', limit: '1', resetsAt: null } } })).rejects.toThrow();
+  f.changed.result = { status: 'unavailable', error: 'auth', usageKind: 'vercel-gateway-credits' };
+  expect(await f.core.usage(f.scope, { providerId: 'v' })).toEqual(f.changed.result);
+  f.silent();
+});
+
 it('only invalidates Bailian after the actual change callback and settlement', async () => {
   const f = fixture();
   f.changed.notify = false;

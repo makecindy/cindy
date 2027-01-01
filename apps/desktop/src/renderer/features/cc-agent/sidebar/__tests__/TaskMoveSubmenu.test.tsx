@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { SessionProjectMoveSubmenu } from '../SessionProjectMoveSubmenu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getPendingLocalTaskMoveNotice } from '../runningTaskMove';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { toast } from '@/lib/toast';
@@ -58,15 +59,26 @@ beforeEach(() => {
   vi.clearAllMocks();
   setDataOwnerGeneration('owner');
   h.list.mockResolvedValue({
-    devices: ['A', 'B', 'offline', 'local'].map((deviceId) => ({
-      deviceId,
-      name: deviceId,
-      online: deviceId !== 'offline',
-      isSelf: deviceId === 'local',
-      controlEnabled: true,
-      remoteControlEnabled: true,
-      platform: 'darwin',
-    })),
+    devices: [
+      ...['A', 'B', 'offline', 'local'].map((deviceId) => ({
+        deviceId,
+        name: deviceId,
+        online: deviceId !== 'offline',
+        isSelf: deviceId === 'local',
+        controlEnabled: true,
+        remoteControlEnabled: true,
+        platform: 'darwin',
+      })),
+      {
+        deviceId: 'harmony-phone',
+        name: 'harmony-phone',
+        online: true,
+        isSelf: false,
+        controlEnabled: true,
+        remoteControlEnabled: false,
+        platform: 'harmonyos',
+      },
+    ],
   });
   h.request.mockImplementation(async (device, command) => ({
     supported: true,
@@ -215,7 +227,8 @@ it('asks how to move a running remote task and moves it once the turn ends', asy
   expect(dialog.textContent).toContain('taskMove.running.description');
   expect(screen.getByRole('button', { name: 'taskMove.dialog.whenRunning.stop' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'taskMove.running.wait' }));
-  await waitFor(() => expect(toast.info).toHaveBeenCalledWith('taskMove.banner.waiting', expect.anything()));
+  await waitFor(() => expect(getPendingLocalTaskMoveNotice('task', 'A')?.name).toBe('another'));
+  expect(toast.info).not.toHaveBeenCalled();
   vi.useFakeTimers();
   try {
     await vi.advanceTimersByTimeAsync(5000);
@@ -225,6 +238,7 @@ it('asks how to move a running remote task and moves it once the turn ends', asy
   } finally {
     vi.useRealTimers();
   }
+  expect(getPendingLocalTaskMoveNotice('task', 'A')).toBeNull();
   expect(h.request).toHaveBeenCalledWith('A', {
     action: 'move-project',
     sessionId: 'task',
@@ -255,6 +269,7 @@ it('lists the other computers under Move and opens the move dialog for the one p
   await mount(session, h.elsewhere);
   await screen.findByRole('menuitem', { name: /to:B/ });
   expect(screen.queryByRole('menuitem', { name: /to:A/ })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: /to:harmony-phone/ })).toBeNull();
   expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
   expect(screen.getByRole('menuitem', { name: /to:local/ }).textContent).toContain(
     'settings.devices.thisDevice',

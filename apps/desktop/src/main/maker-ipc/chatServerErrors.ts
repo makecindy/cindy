@@ -153,15 +153,16 @@ const CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const ROOM_ID_COLLECTIONS = new Set(['messages', 'media', 'plans', 'executions']);
 
 export function chatRouteNonIds(route: string): string[] {
-  const [, root, rootId, collection, itemId, maskExecutionId] = route.split('?')[0]!.split('/');
+  const [, root, rootId, collection, itemId, nextSegment] = route.split('?')[0]!.split('/');
   const nonIds: string[] = [];
   const inspect = (slot: string, value: string | undefined) => {
     if (value && !CHAT_ID.test(value)) nonIds.push(slot);
   };
   if (root === 'actors' || root === 'conversations') inspect(root, rootId);
   if (root === 'conversations') {
+    if (collection === 'messages' && itemId === 'search' && nextSegment === undefined) return nonIds;
     if (collection && ROOM_ID_COLLECTIONS.has(collection)) inspect(collection, itemId);
-    if (collection === 'mask' && itemId === 'executions') inspect('executions', maskExecutionId);
+    if (collection === 'mask' && itemId === 'executions') inspect('executions', nextSegment);
   }
   return nonIds;
 }
@@ -174,7 +175,7 @@ export function chatGroupFailure(error: unknown): BotGroupFailure {
     'INVALID_ATTACHMENT', 'ATTACHMENT_UNAVAILABLE', 'ATTACHMENT_TOO_LARGE', 'MEDIA_UPLOAD_FAILED',
     'LIFECYCLE_UNAVAILABLE', 'LAST_OWNER', 'AUTH_REQUIRED', 'IMPORT_PENDING', 'REQUEST_TIMEOUT', 'REVISION_CONFLICT', 'QUOTE_UNAVAILABLE',
     'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'MESSAGE_DELETE_FORBIDDEN',
-    'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN',
+    'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED',
     'STOP_OWNERSHIP_UNKNOWN', 'NOTHING_TO_STOP'].includes(code)) errorCode = code as BotGroupErrorCode;
   else if (code === 'CONVERSATION_NOT_FOUND' || code === 'OWNER_CHANGED') errorCode = 'NOT_FOUND';
   else if (['ROLE_REQUIRED', 'ACTOR_NOT_OWNED', 'OWNER_REQUIRED'].includes(code) || status === 403) errorCode = 'PERMISSION_DENIED';

@@ -4,6 +4,7 @@ import {
   canStagePeerMedia,
   installPeerFileDownload,
   peerMediaUri,
+  protectPeerMedia,
   recordPeerMedia,
   releasePeerMedia,
   tryMobilePeerFile,
@@ -45,6 +46,25 @@ describe("peer file staging ownership", () => {
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(abandon).toHaveBeenCalledTimes(1);
   });
+  it("keeps a staged file until its last concurrent reader finishes, but not across an account reset", () => {
+    vi.useFakeTimers();
+    const staged = { ossKey: "", size: 10, mimeType: "video/mp4" };
+    const dispose = vi.fn();
+    recordPeerMedia({ ...staged }, "file:///shared", dispose);
+    const first = protectPeerMedia("file:///shared");
+    const second = protectPeerMedia("file:///shared");
+    first();
+    first();
+    releasePeerMedia("file:///shared");
+    vi.advanceTimersByTime(300000);
+    expect(dispose).not.toHaveBeenCalled();
+    second();
+    expect(dispose).toHaveBeenCalledOnce();
+    recordPeerMedia({ ...staged }, "file:///shared", dispose);
+    protectPeerMedia("file:///shared");
+    clearPeerMedia();
+    expect(dispose).toHaveBeenCalledTimes(2);
+  });
   it("bounds aggregate staging storage and keeps replacement providers registered", async () => {
     expect(
       recordPeerMedia(
@@ -78,6 +98,24 @@ describe("peer file staging ownership", () => {
     await tryMobilePeerFile('device', 'url', undefined, 43, metadata);
     expect(peer).toHaveBeenLastCalledWith('device', 'url', undefined, 43, metadata, undefined);
     remove();
+  });
+  it("pauses staging TTL while protected and disposes immediately on close when requested", () => {
+    vi.useFakeTimers();
+    const dispose = vi.fn();
+    recordPeerMedia(
+      { ossKey: "", size: 128, mimeType: "audio/mpeg" },
+      "file:///staging/long-track.mp3",
+      dispose,
+    );
+    const release = protectPeerMedia("file:///staging/long-track.mp3", true);
+    expect(release).not.toBeNull();
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(dispose).not.toHaveBeenCalled();
+    releasePeerMedia("file:///staging/long-track.mp3");
+    expect(dispose).not.toHaveBeenCalled();
+    release!();
+    release!();
+    expect(dispose).toHaveBeenCalledTimes(1);
   });
 });
 

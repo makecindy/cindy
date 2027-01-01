@@ -6,13 +6,13 @@ import {
   forgetGrant, grantPath, markDeviceRemoved, readGrant, removedScopePath, stopRequestPath, turnAuthorizationId, type RecoveryGrant,
 } from '../../../../remote-daemon/src/credentials/recovery.js';
 import { rememberWindowsStandby, windowsStandbyRemoved } from '../../../../remote-daemon/src/service/windowsStandby.js';
-import { MacStandbyRecovery, migrateMacStandby } from '../../../../remote-daemon/src/service/macStandby.js';
+import { MacStandbyRecovery, migrateMacStandby, type MacStandbyStateDiagnostic } from '../../../../remote-daemon/src/service/macStandby.js';
 import { runServiceCommand, uninstallPlatformService } from '../../../../remote-daemon/src/service/serviceManager.js';
 import type { RemoteDaemonEdgeConfig, RemoteDaemonSettings } from '../../../../remote-daemon/src/protocol.js';
 import {
   ensureAndAttachIndependentRemoteDaemon, getActiveRemoteDaemonBridge,
   revokeRemoteDaemonEdge, syncSettingsToRemoteDaemon,
-} from './index.desktop.js';
+} from './bridgeCore.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('remote-desktop-service');
@@ -53,6 +53,7 @@ export function startDesktopStandby(options: {
   };
   let stopped = false;
   let savingStop = false;
+  let saving = Promise.resolve();
   let revision = 0;
   let queue = Promise.resolve();
   let lastRefresh = 0;
@@ -76,7 +77,7 @@ export function startDesktopStandby(options: {
     if (stopped) return;
     if (!savingStop && options.disableDesktop && fs.existsSync(stopRequestPath(rootDir))) {
       savingStop = true;
-      void consumeDesktopStop(options.profile, options.disableDesktop)
+      saving = consumeDesktopStop(options.profile, options.disableDesktop)
         .catch(() => log.warn('could not save desktop stop request'))
         .finally(() => { savingStop = false; });
     }
@@ -122,8 +123,12 @@ export function startDesktopStandby(options: {
       }
       if (!attached && !await ensureAndAttachIndependentRemoteDaemon({
         rootDir, desktopStandby: true, registerService: true, serviceName: options.serviceName,
-        macStandby: process.platform === 'darwin' ? { recovery: macRecovery ??= new MacStandbyRecovery(), authorized } : undefined,
-        authorized, getSettings: options.settings, loadDesktopVideoIce: options.loadIce,
+        macStandby: process.platform === 'darwin' ? {
+          recovery: macRecovery ??= new MacStandbyRecovery((state: MacStandbyStateDiagnostic) =>
+            log.warn('macOS remote desktop standby state', state)),
+          authorized,
+        } : undefined,
+        authorized, stopped: () => stopped, getSettings: options.settings, loadDesktopVideoIce: options.loadIce,
         onRemoteDesktopChanged: options.onActivity,
         onInvoke: async () => { throw new Error('DESKTOP_ONLY'); },
       })) return;
@@ -176,9 +181,9 @@ export function startDesktopStandby(options: {
   reconcile(true);
   const timer = setInterval(() => reconcile(), 10000);
   timer.unref();
-  return () => {
+  return Object.assign(() => {
     stopped = true;
     clearInterval(timer);
     off();
-  };
+  }, { settled: async () => { await Promise.all([queue, saving]); } });
 }

@@ -49,6 +49,7 @@ export interface ExtractedPayloadToolMediaLike {
   title?: string;
   previewable: boolean;
   actions?: ExtractedPayloadToolMediaActionsLike;
+  cardId?: string;
 }
 
 export interface PayloadAttachmentLike {
@@ -367,6 +368,12 @@ export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayl
 
   const items: ExtractedPayloadToolMediaLike[] = [];
   const actions = parsePayloadToolMediaActions(parsed._xdt_actions);
+  const anchorId = readPayloadString(parsed.xdt_anchor_card_id);
+  const cardIds = {
+    image: parsed.xdt_images_in_card === true ? anchorId : undefined,
+    audio: parsed.xdt_audio_in_card === true ? anchorId : undefined,
+    video: undefined,
+  };
   const push = (
     kind: ExtractedPayloadToolMediaLike['kind'],
     url: string,
@@ -379,6 +386,7 @@ export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayl
       title,
       previewable: isPayloadDirectPreviewableUrl(url),
       ...(mediaActions ? { actions: mediaActions } : {}),
+      ...(cardIds[kind] ? { cardId: cardIds[kind] } : {}),
     });
   };
 

@@ -1,4 +1,5 @@
 import { FileInput, FolderMinus, Pin, PinOff } from 'lucide-react';
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   classifyProjectSettingsSaveErrorKey,
@@ -105,16 +106,20 @@ export function ProjectSettingsDialog({
   onTogglePin,
   onImport,
   onRemove,
+  onRemoveEmpty,
   onClose,
   create = false,
   navigate,
   onCreated,
   onImportStarted,
+  projectGrantScope: initialProjectGrantScope,
 }: {
   project: ProjectNode;
+  projectGrantScope?: string;
   isPinned?: boolean;
   onTogglePin?: (project: ProjectNode, currentlyPinned: boolean) => void;
   onImport?: (project: ProjectNode) => void;
+  onRemoveEmpty?: () => void;
   onRemove?: (project: ProjectNode) => void;
   onCreated?(path: string): void;
   onImportStarted?(job: ProjectImportJob): void;
@@ -135,7 +140,7 @@ export function ProjectSettingsDialog({
     }
   };
   const snapshot = useProjectInfo(project.deviceLinkDeviceId);
-  const [projectGrantScope] = useState(() => crypto.randomUUID());
+  const [projectGrantScope] = useState(() => initialProjectGrantScope ?? crypto.randomUUID());
   const [remoteBrowse, setRemoteBrowse] = useState<'main' | 'additional' | null>(null);
   const [directory, setDirectory] = useState(project.workingDir);
   const key = create ? `local:${directory}` : projectHostKey(project);
@@ -229,7 +234,7 @@ export function ProjectSettingsDialog({
       setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, key, project.displayName]);
-  const initializedCreationKey = useRef(key);
+  const initializedCreationKey = useRef(create ? 'local:' : key);
   useEffect(() => {
     if (!create || !snapshot || !initial || initializedCreationKey.current === key) return;
     initializedCreationKey.current = key;
@@ -344,6 +349,7 @@ export function ProjectSettingsDialog({
       const picked = await window.electronAPI.dialog.showOpenDirectory({
         projectGrantScope, defaultPath: conflict.requestedPath,
       });
+      if (picked.success && picked.path) await askRepositoryTrust(picked.path);
       if (epoch === formEpoch.current && isDataOwnerGenerationCurrent(owner) && picked.success && picked.path)
         setDirectory(picked.path);
     } catch {
@@ -581,6 +587,9 @@ export function ProjectSettingsDialog({
           <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
           <Dialog.Content
             onInteractOutside={(event) => event.preventDefault()}
+            onEscapeKeyDown={(event) => {
+              if (event.isComposing || event.keyCode === 229) event.preventDefault();
+            }}
             onOpenAutoFocus={(event) => {
               event.preventDefault();
             }}
@@ -799,13 +808,17 @@ export function ProjectSettingsDialog({
                                 setRemoteBrowse('main');
                                 return;
                               }
+                              const epoch = formEpoch.current;
                               try {
                                 const result = await window.electronAPI.dialog.showOpenDirectory({
                                   projectGrantScope,
                                 });
+                                if (result.success && result.path && !localImport)
+                                  await askRepositoryTrust(result.path);
                                 if (
                                   result.success &&
                                   result.path &&
+                                  epoch === formEpoch.current &&
                                   isDataOwnerGenerationCurrent(owner)
                                 ) {
                                   if (localImport) setImportParent(result.path);
@@ -877,6 +890,12 @@ export function ProjectSettingsDialog({
                       <Button variant="secondary" tone="quiet" disabled={busy} onClick={() => leave(() => onImport(project))}>
                         <FileInput size={15} />
                         {t('settings.sessionImport.projectMenu')}
+                      </Button>
+                    )}
+                    {project.scope === 'local' && onRemoveEmpty && (
+                      <Button variant="secondary" tone="quiet" disabled={busy} onClick={() => leave(onRemoveEmpty)}>
+                        <FolderMinus size={15} />
+                        {t('ccAgent.sidebar.projectAction.emptyProjects')}
                       </Button>
                     )}
                     {project.scope === 'local' && onRemove && (

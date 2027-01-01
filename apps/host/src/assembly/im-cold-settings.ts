@@ -4,8 +4,20 @@ import type {
   BotImConnectionLanesPayload,
 } from '../../../desktop/src/shared/botImConnection.js';
 import type { TelegramPersonaConfig } from '../../../desktop/src/main/im/telegram/behaviorStore.js';
-import type { ImChatRoute, ImChatSettingsList, ImChatSettingsView } from '../../../desktop/src/shared/imChatSettings.js';
+import type {
+  ImChatCompanionDefaults,
+  ImChatRoute,
+  ImChatSettingsList,
+  ImChatSettingsView,
+} from '../../../desktop/src/shared/imChatSettings.js';
+import type {
+  ImExistingTask,
+  ImExistingTasksFollowResult,
+  ImExistingTasksView,
+  ImProjectUse,
+} from '../../../desktop/src/shared/imExistingTasks.js';
 import { createImChatSettingsCore } from '../agent/imChatSettingsCore.js';
+import { createImExistingTasksCore } from '../agent/imExistingTasksCore.js';
 import {
   createImColdSettingsCore,
   type DiscordLifecycleSetResult,
@@ -60,6 +72,35 @@ const lanesFields = {
 };
 
 type ChatView = ImChatSettingsView;
+type LegacyChatView = Omit<ChatView, 'receiveTopicVideos' | 'memberPermission' | 'groupActivation'>;
+type V2ChatView = Omit<ChatView, 'memberPermission' | 'groupActivation'>;
+type LegacyChatList = Omit<ImChatSettingsList, 'companionDefaults'>;
+
+function legacyChatView({
+  receiveTopicVideos: _video,
+  memberPermission: _memberPermission,
+  groupActivation: _groupActivation,
+  ...view
+}: ChatView): LegacyChatView {
+  return view;
+}
+
+function v2ChatView({
+  memberPermission: _memberPermission,
+  groupActivation: _groupActivation,
+  ...view
+}: ChatView): V2ChatView {
+  return view;
+}
+
+function legacyChatList({ companionDefaults: _companion, ...list }: ImChatSettingsList): LegacyChatList {
+  return { ...list, chats: list.chats.map(legacyChatView) };
+}
+
+function v2ChatList({ companionDefaults: _companion, ...list }: ImChatSettingsList): LegacyChatList {
+  return { ...list, chats: list.chats.map(v2ChatView) };
+}
+
 type ProjectConfig = NonNullable<NonNullable<ChatView['project']>['config']>;
 type ChannelProject = NonNullable<ImChatSettingsList['channelProject']>;
 
@@ -73,7 +114,10 @@ const chatRouteFields = {
 } satisfies ResultFields<ImChatRoute>;
 const projectConfigFields = { route: required, permissionMode: required } satisfies ResultFields<ProjectConfig>;
 
-const chatViewTables = (at: string): Record<string, Readonly<Record<string, typeof required | typeof optional>>> => ({
+const chatViewTables = (
+  at: string,
+  version: 'v1' | 'v2' | 'v3' = 'v1',
+): Record<string, Readonly<Record<string, typeof required | typeof optional>>> => ({
   [at]: {
     chatId: required,
     kind: required,
@@ -85,7 +129,16 @@ const chatViewTables = (at: string): Record<string, Readonly<Record<string, type
     members: required,
     membersPaused: required,
     memberLimit: optional,
-  } satisfies ResultFields<ChatView>,
+    ...(version === 'v2' || version === 'v3'
+      ? { receiveTopicVideos: optional } satisfies ResultFields<Pick<ChatView, 'receiveTopicVideos'>>
+      : {}),
+    ...(version === 'v3'
+      ? {
+          memberPermission: optional,
+          groupActivation: optional,
+        } satisfies ResultFields<Pick<ChatView, 'memberPermission' | 'groupActivation'>>
+      : {}),
+  } satisfies ResultFields<LegacyChatView>,
   [`${at}.project`]: {
     token: required,
     name: required,
@@ -97,7 +150,7 @@ const chatViewTables = (at: string): Record<string, Readonly<Record<string, type
   [`${at}.route`]: chatRouteFields,
 });
 
-const chatViewFields = chatViewTables('result');
+const chatViewFields = chatViewTables('result', 'v1');
 
 const chatListFields = {
   result: {
@@ -108,8 +161,8 @@ const chatListFields = {
     chats: required,
     projects: required,
     channelProject: required,
-  } satisfies ResultFields<ImChatSettingsList>,
-  ...chatViewTables('result.chats[]'),
+  } satisfies ResultFields<LegacyChatList>,
+  ...chatViewTables('result.chats[]', 'v1'),
   'result.projects[]': {
     token: required,
     name: required,
@@ -123,6 +176,31 @@ const chatListFields = {
   'result.channelProject.config': projectConfigFields,
   'result.channelProject.config.route': chatRouteFields,
 };
+
+const chatListV3Fields = {
+  ...chatListFields,
+  result: {
+    ...chatListFields.result,
+    companionDefaults: optional,
+  } satisfies ResultFields<ImChatSettingsList>,
+  ...chatViewTables('result.chats[]', 'v3'),
+  'result.companionDefaults': {
+    botId: required,
+    name: required,
+    route: required,
+    permissionMode: required,
+  } satisfies ResultFields<ImChatCompanionDefaults>,
+  'result.companionDefaults.route': chatRouteFields,
+};
+
+const existingTaskFields = {
+  sessionId: required,
+  title: required,
+  channel: required,
+  personal: required,
+  workspace: required,
+  followsDefault: required,
+} satisfies ResultFields<ImExistingTask>;
 
 export const imColdSettingsFamily = {
   family: 'im-cold-settings',
@@ -140,6 +218,23 @@ export const imColdSettingsFamily = {
     'maker:im-chat-settings:list': chatListFields,
     'maker:im-chat-settings:resume-members': chatViewFields,
     'maker:im-chat-settings:set': chatViewFields,
+    'maker:im-chat-settings:list:v2': { ...chatListFields, ...chatViewTables('result.chats[]', 'v2') },
+    'maker:im-chat-settings:resume-members:v2': chatViewTables('result', 'v2'),
+    'maker:im-chat-settings:set:v2': chatViewTables('result', 'v2'),
+    'maker:im-chat-settings:list:v3': chatListV3Fields,
+    'maker:im-chat-settings:resume-members:v3': chatViewTables('result', 'v3'),
+    'maker:im-chat-settings:set:v3': chatViewTables('result', 'v3'),
+    'maker:im-existing-tasks:follow-default': {
+      result: { tasks: required, changed: required } satisfies ResultFields<ImExistingTasksFollowResult>,
+      'result.tasks[]': existingTaskFields,
+    },
+    'maker:im-existing-tasks:list': {
+      result: { tasks: required, projectUses: optional } satisfies ResultFields<ImExistingTasksView>,
+      'result.tasks[]': existingTaskFields,
+      'result.projectUses[]': {
+        workspace: required, channel: required, scope: required, name: required,
+      } satisfies ResultFields<ImProjectUse>,
+    },
     'telegramBot:set-behavior': telegramBehaviorFields,
     'telegramBot:set-group-activation': telegramBehaviorFields,
     'telegramBot:set-persona': telegramPersonaSetFields,
@@ -147,6 +242,7 @@ export const imColdSettingsFamily = {
   bind(ctx) {
     const core = createImColdSettingsCore();
     const chats = createImChatSettingsCore();
+    const existingTasks = createImExistingTasksCore();
     const bind = <T>(run: (scope: ReturnType<Source['captureImColdSettings']>, payload: unknown) => Promise<T>): HostIpcBinding =>
       ([payload], caller) => run(ctx.captureImColdSettings(caller), payload);
     const bindArgs = <T>(run: (scope: ReturnType<Source['captureImColdSettings']>, args: readonly unknown[]) => Promise<T>): HostIpcBinding =>
@@ -157,9 +253,21 @@ export const imColdSettingsFamily = {
       'botImConnection:reset-lane': bind((scope, payload) => core.resetBotImLane(scope, payload)),
       'discordBot:set-lifecycle-announcement': bind((scope, payload) => core.setDiscordLifecycleAnnouncement(scope, payload)),
       'feishuBot:set-lifecycle-announcement': bind((scope, payload) => core.setFeishuLifecycleAnnouncement(scope, payload)),
-      'maker:im-chat-settings:list': bindArgs((scope, args) => chats.list(scope, args)),
-      'maker:im-chat-settings:resume-members': bindArgs((scope, args) => chats.resumeMembers(scope, args)),
-      'maker:im-chat-settings:set': bindArgs((scope, args) => chats.set(scope, args)),
+      'maker:im-chat-settings:list': bindArgs(async (scope, args) =>
+        legacyChatList(await chats.list(scope, args))),
+      'maker:im-chat-settings:resume-members': bindArgs(async (scope, args) =>
+        legacyChatView(await chats.resumeMembers(scope, args))),
+      'maker:im-chat-settings:set': bindArgs(async (scope, args) => legacyChatView(await chats.set(scope, args))),
+      'maker:im-chat-settings:list:v2': bindArgs(async (scope, args) =>
+        v2ChatList(await chats.list(scope, args))),
+      'maker:im-chat-settings:resume-members:v2': bindArgs(async (scope, args) =>
+        v2ChatView(await chats.resumeMembers(scope, args))),
+      'maker:im-chat-settings:set:v2': bindArgs(async (scope, args) => v2ChatView(await chats.set(scope, args))),
+      'maker:im-chat-settings:list:v3': bindArgs((scope, args) => chats.list(scope, args)),
+      'maker:im-chat-settings:resume-members:v3': bindArgs((scope, args) => chats.resumeMembers(scope, args)),
+      'maker:im-chat-settings:set:v3': bindArgs((scope, args) => chats.set(scope, args)),
+      'maker:im-existing-tasks:follow-default': bind((scope, payload) => existingTasks.followDefault(scope, payload)),
+      'maker:im-existing-tasks:list': bind((scope) => existingTasks.list(scope)),
       'telegramBot:set-behavior': bind((scope, payload) => core.setTelegramBehavior(scope, payload)),
       'telegramBot:set-group-activation': bind((scope, payload) => core.setTelegramGroupActivation(scope, payload)),
       'telegramBot:set-persona': bind((scope, payload) => core.setTelegramPersona(scope, payload)),

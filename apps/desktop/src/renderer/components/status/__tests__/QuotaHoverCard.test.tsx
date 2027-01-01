@@ -178,6 +178,26 @@ describe('QuotaHoverCard', () => {
     expect(countdown.getAttribute('title')).toBe('1小时 5分钟后重置');
   });
 
+  it.each([
+    [0, '0%'], [0.13, '<1%'], [0.81, '<1%'], [1, '1%'], [1.8, '2%'],
+  ] as const)('distinguishes %s percent remaining in regular and compact rows', (remaining, label) => {
+    const account = { windows: [
+      { key: 'week', title: '周限', showRemaining: true, window: { utilization: 100 - remaining } },
+    ] };
+    const { rerender } = render(<UsageCard account={account} />);
+    expect(screen.getByText(`剩余 ${label}`)).toBeTruthy();
+    rerender(<UsageCard account={account} variant="embedded" />);
+    expect(screen.getByText(label).getAttribute('title')).toBe(`剩余 ${label}`);
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuetext')).toBe(`剩余 ${label}`);
+  });
+
+  it('keeps the used percentage on its existing integer scale', () => {
+    render(<UsageCard account={{ windows: [
+      { key: 'week', title: '周限', showRemaining: false, window: { utilization: 0.13 } },
+    ] }} />);
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuetext')).toBe('已用 0%');
+  });
+
   it('keeps full embedded quota and reset wording available to screen readers', () => {
     render(
       <UsageCard
@@ -562,6 +582,7 @@ describe('QuotaHoverCard', () => {
         sessionUsage={{
           costText: '$0.75',
           costIsEstimate: true,
+          costIsSubscriptionValue: true,
           actualCostText: '$0.25',
           estimatedValueText: '$0.50',
         }}
@@ -628,6 +649,7 @@ describe('QuotaHoverCard', () => {
         turnUsage={{
           costText: '$0.46',
           costIsEstimate: true,
+          costIsSubscriptionValue: true,
           totalTokensText: '74.1K',
         }}
       />,

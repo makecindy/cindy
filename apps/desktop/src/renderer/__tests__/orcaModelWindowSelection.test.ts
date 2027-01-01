@@ -1,23 +1,35 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readProviderShareGroupSize } from '@cindy/device-link';
+import { remoteInvocationModels } from '@cindy/model-providers';
 import { isAgentSwitchEchoConfigConsistent, resolveAgentSwitchAckAction } from '../components/new-chat/agentSwitchConfirmation';
 import { callbacksFromSessionModule } from '../features/cc-agent/__tests__/loadSidebarCallback';
 import { assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
   shouldBlockLegacyRemotePiModelWindowSwitch } from '../../shared/modelSwitchAssessment';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
+import { resolveRemoteContextWindow } from '../../shared/sessionContextWindow';
+import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 
 const source = ts.createSourceFile('ChatInput.tsx', readFileSync(resolve(__dirname,
   '../components/new-chat/ChatInput.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer) &&
-      ['confirmModelSwitchContextGuard', 'performAgentSwitch'].includes(node.name.getText(source))) {
+      ['confirmModelSwitchContextGuard', 'performAgentSwitch', 'handleEffortChange', 'handleFastModeChange'].includes(node.name.getText(source))) {
     callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
   }
   ts.forEachChild(node, visit);
 }
 visit(source);
+
+const originalWindow = (globalThis as { window?: unknown }).window;
+afterEach(() => {
+  const global = globalThis as { window?: unknown };
+  if (originalWindow === undefined) delete global.window;
+  else global.window = originalWindow;
+});
 
 function setup(options: { agent?: string; role?: string; used?: number; current?: number;
   target?: number; remote?: boolean; hostGuard?: boolean; displayedAgent?: string;
@@ -28,6 +40,17 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
   const release = vi.fn();
   const finish = vi.fn();
   const context = { contextTokens: options.used ?? 240000, contextWindow: options.current ?? 1000000, isRunning: false };
+  (globalThis as { window?: unknown }).window = {
+    electronAPI: {
+      maker: {
+        getSessionContextWindowBounds: vi.fn(async () => ({
+          providerId: 'provider', defaultWindow: 200000, maxWindow: 200000, modelLimit: null,
+          budget: null, budgetCustomized: false, defaultEffectiveWindow: 200000,
+          maxEffectiveWindow: 200000, effectiveWindowsReported: true,
+        })),
+      },
+    },
+  };
   const bindings = {
     hostSupportsRemoteModelWindowRebuild: options.ownerRebuild === true,
     sessionId: 's1', sessionOrcaRole: options.role ?? 'worker', settingsLocked: false,
@@ -48,6 +71,11 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
     isSessionScopeCurrent: (a: string, b: string) => a === b,
     effectiveSourceIdForModel: (_providers: unknown, id: string) => id,
     resolveProviderModelContextWindow: vi.fn(() => options.target ?? 200000),
+    resolveRemoteContextWindow,
+    remoteInvocationModels,
+    readProviderShareGroupSize,
+    normalizeContextWindowBudget,
+    isProviderShareAgentDeviceId,
     assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT, shouldBlockLegacyRemotePiModelWindowSwitch,
     t: (key: string) => key, toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
     resolveModelEfforts: () => ({ efforts: ['high'], defaultEffort: 'high' }),
@@ -63,6 +91,34 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
 }
 
 describe('Agent switch push and deferred acknowledgement ordering', () => {
+  it.each((['effort', 'fast'] as const).flatMap(axis => [
+    { axis, target: 'pi', runtime: 'pi', device: undefined, currentDevice: null },
+    { axis, target: 'claude-code', runtime: 'codex', device: undefined, currentDevice: null },
+    { axis, target: 'codex', runtime: 'codex', device: 'other-computer', currentDevice: null },
+    { axis, target: 'codex', runtime: 'codex', device: null, currentDevice: 'other-computer' },
+  ]))('keeps staged $target/$device $axis edits on their target switch path', async ({ axis, target, runtime, device, currentDevice }) => {
+    const switchAgent = vi.fn(async () => true);
+    const bindings = {
+      sessionId: 's1', settingsLocked: false, runtimeAgentKind: runtime, agentDeviceId: currentDevice,
+      activeModel: 'pending', activeEffort: 'high', effectiveSourceId: 'provider',
+      makerChatStore: { getAgentSwitchIntent: () => ({ target, model: 'pending', providerId: 'provider', agentDeviceId: device }) },
+      builtinAgentSwitchIntent: (intent: unknown) => intent,
+      performAgentSwitch: switchAgent, performAgentSwitchRef: { current: switchAgent },
+      deviceLinkDeviceId: undefined, getSessionDeviceId: () => undefined,
+      modelGroups: { managedMeta: { pendingSwitch: true } },
+      persistFastModeChange: vi.fn(async () => true), getDataOwnerGeneration: () => 0, isDataOwnerGenerationCurrent: () => true,
+      modelMemory: null, currentModelAgentKind: null, syncSessionDraftModelPrefs: vi.fn(),
+      enqueueEffortChange: vi.fn(async () => {}), effortChangeCoordinatorRef: { current: {} },
+    };
+    const compiled = ts.transpileModule(`return ${callbacks.get(axis === 'effort' ? 'handleEffortChange' : 'handleFastModeChange')};`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const edit = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
+    expect(await edit(axis === 'effort' ? 'low' : true)).toBe(true);
+    expect(switchAgent).toHaveBeenCalledExactlyOnceWith(target, 'pending', 'provider',
+      expect.objectContaining(axis === 'effort' ? { effort: 'low', axesOnly: true } : { fastMode: true, axesOnly: true }));
+  });
+
   function setupSwitch(agentDeviceId?: string, remote = false) {
     const { pick, switchSessionAgent, bindings } = setup({ role: '', agentLocationAware: true, agentDeviceId, remote });
     let revision = 0;
@@ -193,6 +249,7 @@ describe('Orca same-Agent window preflight', () => {
     expect(await h.pick('claude-code', 'old-model', 'small-provider')).toBe(true);
     expect(h.bindings.resolveProviderModelContextWindow).toHaveBeenCalledWith({
       providers: [], providerId: 'small-provider', modelId: 'old-model', agentKind: 'claude-code',
+      sessionBudget: null, modelLimit: null,
     });
     expect(h.switchSessionAgent).toHaveBeenCalledWith('s1', 'claude-code', 'old-model', 'small-provider', 'high', false,
       { confirmedContextWindow: 200000 }, undefined);

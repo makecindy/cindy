@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   read: vi.fn(), action: vi.fn(), upsert: vi.fn(), push: null as null | ((device: string, payload: any) => void),
   link: { openLink: vi.fn(), connectionEpoch: 1, status: 'online', invoke: vi.fn(), onRemoteResourceChanged: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn() },
 }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('react-native', async () => {
   const { createElement: el } = await import('react');
   const view = ({ children, testID }: any) => el('div', { 'data-testid': testID }, children);
@@ -53,6 +54,7 @@ vi.mock('@/device-link/remoteResources', async (importOriginal) => ({ ...await i
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessionDeviceId: () => null, upsertDeviceSession: h.upsert } }));
 vi.mock('@/theme', () => ({ useThemedStyles: () => ({}), useTheme: () => ({ colors: {} }) }));
 import Screen from '../../app/resources/[collectionId]/[resourceId]';
+import { beginPendingOpen } from '@/session/pendingOpen';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const resource = (stage: string) => ({ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' }, display: { title: 'Mimi' }, revision: stage, links: stage === 'ready' ? [{ rel: 'conversation', target: { kind: 'session', sessionId: 'chat-1' } }] : [], blocks: [{ id: 'invitation', primitive: 'status', fallbackMarkdown: '', data: { stage } }], actions: stage === 'failed' ? [{ id: 'opaque-retry', label: 'Retry' }] : [] });
 let container: HTMLDivElement;
@@ -66,6 +68,14 @@ beforeEach(() => {
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); });
+it('clears the tapped companion as soon as its page is shown', async () => {
+  h.read.mockResolvedValue(resource('skills'));
+  const request = beginPendingOpen({ kind: 'companion', id: 'bot-1', deviceId: 'mac' })!;
+  await act(async () => { request.go(() => {}); await new Promise(requestAnimationFrame); });
+  expect([request.sent, request.live]).toEqual([true, true]);
+  await act(async () => root.render(createElement(Screen)));
+  expect(request.live).toBe(false);
+});
 it('keeps preparation in place and opens the canonical chat only after the host is ready', async () => {
   h.read.mockResolvedValue(resource('skills'));
   await act(async () => root.render(createElement(Screen)));
@@ -171,6 +181,41 @@ it('keeps a failed preparation on screen with an inline notice when its retry fa
   expect(container.textContent).toContain('devices.companions.invitation.retryFailed');
   expect(container.textContent).not.toContain('DEVICE_UNRESPONSIVE');
 });
+it.each(['before progress', 'after progress', 'after a new failure'] as const)('clears an Android retry failure when the host resumes preparation (%s)', async order => {
+  h.platform = 'android';
+  h.read.mockResolvedValue(resource('failed'));
+  let rejectRetry!: (reason: Error) => void;
+  h.action.mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
+  await act(async () => root.render(createElement(Screen)));
+  const showsFailure = () => container.textContent?.includes('devices.companions.invitation.retryFailed');
+  const stage = (value: string) => act(async () => {
+    h.read.mockResolvedValue(resource(value));
+    h.push!('mac', { collectionId: 'teammates' });
+  });
+  const reject = () => act(async () => rejectRetry(new Error('connection interrupted')));
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteResourceResolver.retryInvitation"]')!.click());
+  if (order === 'before progress') {
+    await reject();
+    expect(showsFailure()).toBe(true);
+    await stage('failed');
+    expect(showsFailure()).toBe(true);
+  }
+  await stage('skills');
+  if (order === 'after progress') await reject();
+  expect(container.querySelector('[data-testid="remoteResourceResolver.preparationStage"]')?.textContent).toBe('devices.companions.invitation.skills');
+  expect(showsFailure()).toBe(false);
+  await stage('failed');
+  if (order === 'after a new failure') await reject();
+  expect(container.querySelector('[data-testid="remoteResourceResolver.retryInvitation"]')).not.toBeNull();
+  expect(showsFailure()).toBe(false);
+  expect(h.action).toHaveBeenCalledTimes(1);
+  h.action.mockRejectedValueOnce(new Error('new retry failed'));
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteResourceResolver.retryInvitation"]')!.click());
+  expect(showsFailure()).toBe(true);
+  expect(h.action).toHaveBeenCalledTimes(2);
+  expect(h.router.replace).not.toHaveBeenCalled();
+});
+
 it('reassures the user while preparing and shows the live stage beside the spinner', async () => {
   h.read.mockResolvedValue(resource('profile'));
   await act(async () => root.render(createElement(Screen)));
@@ -194,4 +239,39 @@ it('opens existing history after the failed teammate settings close', async () =
   expect(h.router.push).not.toHaveBeenCalled();
   await act(async () => (container.querySelector('[data-testid="profile-history"]') as HTMLButtonElement).click());
   expect(h.router.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/sessions/[sessionId]', params: expect.objectContaining({ sessionId: 'chat-1', deviceId: 'mac', openSearch: '1', openSearchRequest: 'history-request' }) }));
+});
+
+it.each(['resource', 'device', 'account', 'epoch', 'late-success', 'return-to-resource'] as const)('keeps retry feedback and its lock on the original %s', async boundary => {
+  h.platform = 'android';
+  const previous = { ...h.params }, previousAccount = h.generation, previousEpoch = h.link.connectionEpoch;
+  h.read.mockImplementation(async (_invoke, _host, key) => ({ ...resource('failed'), ref: { ...resource('failed').ref, id: key.id } }));
+  const settle: Array<(ok?: boolean) => void> = [];
+  h.action.mockImplementation(() => new Promise<void>((done, fail) => { settle.push(ok => ok ? done() : fail(new Error('retry failed'))); }));
+  const tapRetry = () => act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteResourceResolver.retryInvitation"]')!.click());
+  try {
+    await act(async () => root.render(createElement(Screen)));
+    await tapRetry();
+    if (boundary === 'resource' || boundary === 'late-success' || boundary === 'return-to-resource') h.params.resourceId = 'bot-2';
+    if (boundary === 'device') h.params.deviceId = 'pc-2';
+    if (boundary === 'account') h.generation += 1;
+    if (boundary === 'epoch') h.link.connectionEpoch += 1;
+    await act(async () => root.render(createElement(Screen)));
+    if (boundary === 'return-to-resource') {
+      h.params.resourceId = previous.resourceId;
+      await act(async () => root.render(createElement(Screen)));
+    }
+    const readCount = h.read.mock.calls.length;
+    await tapRetry();
+    expect(h.action).toHaveBeenCalledTimes(2);
+    await act(async () => settle[0](boundary === 'late-success'));
+    expect(h.read).toHaveBeenCalledTimes(readCount);
+    expect(container.textContent).not.toContain('devices.companions.invitation.retryFailed');
+    await tapRetry();
+    expect(h.action).toHaveBeenCalledTimes(2);
+    await act(async () => settle[1]());
+    expect(container.textContent).toContain('devices.companions.invitation.retryFailed');
+  } finally {
+    Object.assign(h.params, previous); h.generation = previousAccount; h.link.connectionEpoch = previousEpoch;
+    h.action.mockReset();
+  }
 });

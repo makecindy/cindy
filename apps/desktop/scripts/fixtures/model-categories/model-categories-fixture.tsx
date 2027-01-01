@@ -5,7 +5,22 @@ import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import { UnifiedModelList } from '../../../src/renderer/components/settings/UnifiedModelList';
 
-const provider: ProviderView = {
+const managedModels = BUNDLED_CATALOG.presets!.find(item => item.id === 'tencent-tokenhub')!
+  .runtimes.pi!.media!.models.map(model => ({
+    ...model, id: 'byok-cloud/' + model.id, currency: 'CNY' as const, costDiscount: 0.2,
+    nativeApi: model.mode === 'image_generation'
+      ? model.id.startsWith('minimax-') ? 'tokenhub-minimax-image' : 'tokenhub-si-image'
+      : model.mode === 'video_generation'
+        ? model.id.startsWith('minimax-') ? 'tokenhub-minimax-video-v2' : 'tokenhub-vega-videos'
+        : 'tokenhub-minimax-tts',
+    inputCostPerToken: 0.00001,
+  }));
+const provider: ProviderView = ctx.case === 'managed-media' ? {
+  id: 'byok-tenant', name: 'TokenHub', source: 'organization', connected: true,
+  auth: { method: 'managed' }, access: { kind: 'managed' }, agents: [], models: {}, routing: {},
+  byokMediaModels: managedModels,
+  availableMediaModelIds: managedModels.map(model => model.id),
+} : {
   ...BUNDLED_CATALOG.providers.find(p => p.id === 'xd')!,
   connected: true,
   agents: ['codex'],
@@ -30,7 +45,7 @@ function Fixture() {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     void setModelVisibilityOwner('categories-fixture', 1, 'cloud').then(() =>
-      setModelVisibilities(provider.id, [...provider.availableMediaModelIds!, ...provider.models.codex!.map(model => model.id)]
+      setModelVisibilities(provider.id, [...provider.availableMediaModelIds!, ...(provider.models.codex ?? []).map(model => model.id)]
         .map(modelId => ({ agent: 'codex' as const, modelId })), true),
     ).then(() => ctx.case === 'two-axes'
       ? setModelVisibilities(provider.id, [{ agent: 'codex' as const, modelId: 'demo/astra-mini' }], false)

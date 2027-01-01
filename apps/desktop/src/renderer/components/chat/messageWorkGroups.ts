@@ -18,6 +18,7 @@ import {
   isSteerUserRow,
   type WorkProcessFoldState,
 } from '@cindy/maker-shared/message-render';
+import type { SilentTurnContent } from '@cindy/maker-shared/silent-turn-fold';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import type { GeneratedFileRef } from '@/lib/generatedFiles';
 import type { TurnChangeSetSummary } from '../../../shared/turnChangeSet';
@@ -30,6 +31,7 @@ export type MessageRenderItem = {
   key: string;
   message: ChatMessage;
   pending?: true;
+  hasOpenQuestion?: true;
   collapsedClientIds?: readonly string[];
 };
 type AgentPlanRenderItem = {
@@ -45,6 +47,7 @@ export type ToolSegmentRenderItem = {
   key: string;
   toolCalls: ChatMessage[];
   resultMap: Map<string, string>;
+  resultIsErrorMap?: Map<string, boolean>;
   settledIds: Set<string>;
   resultTsMap: Map<string, number>;
 };
@@ -55,6 +58,7 @@ export type AgentTaskRenderItem = {
   update?: AgentTaskUpdate;
   result?: string;
   persistedStatus?: AgentTaskTerminalStatus;
+  fallbackStatus?: 'stopped';
   durableStatus?: AgentTaskStatus;
   resultTsMs?: number;
 };
@@ -81,6 +85,13 @@ type GeneratedFilesRenderItem = {
   turnStartMs: number | null;
   turnEndMs: number | null;
   turnSealed?: boolean;
+};
+
+export type SilentTurnsRenderItem = {
+  type: 'silent_turns';
+  key: string;
+  turns: SilentTurnContent<RenderItem>[];
+  preview: string;
 };
 
 export type WorkChildItem = ToolSegmentRenderItem | AgentTaskRenderItem | MessageRenderItem;
@@ -135,7 +146,8 @@ export type RenderItem =
       dataGhostPlacement?: string;
       ghostCardPlacement?: string;
     }
-  | WorkGroupRenderItem;
+  | WorkGroupRenderItem
+  | SilentTurnsRenderItem;
 
 export function isCompletedAssistantMessage(message: ChatMessage): boolean {
   if (message.failedSamplingAttempt) return false;
@@ -159,9 +171,14 @@ function isWorkChild(it: RenderItem): it is WorkChildItem {
   );
 }
 
+export function agentTaskStatusOf(it: RenderItem): AgentTaskStatus | null {
+  if (it.type !== 'agent_task') return null;
+  return resolveAgentTaskItemStatus(it);
+}
+
 export function resolveAgentTaskItemStatus(it: AgentTaskRenderItem): AgentTaskStatus {
   if (isWorkflowTaskItem(it)) {
-    return it.update?.status ?? (it.result ? 'completed' : 'running');
+    return it.update?.status ?? it.fallbackStatus ?? (it.result ? 'completed' : 'running');
   }
   const provider =
     it.update?.provider ??
@@ -177,7 +194,7 @@ export function resolveAgentTaskItemStatus(it: AgentTaskRenderItem): AgentTaskSt
     (it.toolCall?.toolName !== undefined
       ? isClaudeSubagentToolName(it.toolCall.toolName)
       : provider === 'claude-code');
-  return deriveAgentTaskStatus(it.update?.status, it.result, {
+  return deriveAgentTaskStatus(it.update?.status ?? it.fallbackStatus, it.result, {
     persistedStatus: it.persistedStatus,
     durableStatus: it.durableStatus,
     resultIsLaunchReceipt:
@@ -187,8 +204,8 @@ export function resolveAgentTaskItemStatus(it: AgentTaskRenderItem): AgentTaskSt
   });
 }
 
-function isRunningAgentTask(it: RenderItem): boolean {
-  return it.type === 'agent_task' && resolveAgentTaskItemStatus(it) === 'running';
+export function isRunningAgentTask(it: RenderItem): boolean {
+  return agentTaskStatusOf(it) === 'running';
 }
 
 function isWorkflowTaskItem(it: RenderItem): boolean {
@@ -203,7 +220,7 @@ function isBashTaskItem(it: RenderItem): boolean {
 }
 
 function isPersistentSubagentTaskItem(it: RenderItem): boolean {
-  return it.type === 'agent_task' && !isWorkflowTaskItem(it) && !isBashTaskItem(it);
+  return it.type === 'agent_task' && !it.fallbackStatus && !isWorkflowTaskItem(it) && !isBashTaskItem(it);
 }
 
 function isWorkActivityItem(it: RenderItem): it is WorkChildItem {

@@ -1,7 +1,13 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { MetadataContinuityReader } from '@cindy/device-link';
 import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
-import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
+import { capacityPlanTierKey } from '@cindy/maker-shared/subscription-capacity';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ProviderShareCommand } from '../../shared/providerShare.js';
@@ -45,6 +51,7 @@ export interface ProviderShareQuotaAccountPorts {
   claudeSubscriptionUsage: typeof readClaudeSubscriptionUsageSnapshotForDeviceLink;
   xaiSubscriptionUsage: typeof readXaiSubscriptionUsageSnapshotForDeviceLink;
   codexRateLimits: typeof readCodexRateLimitsForHost;
+  codexCachedUsage?(providerId: string): Promise<CodexAccountUsagePayload | null>;
   personalCloudMember(): boolean;
   creditUsage(): Promise<unknown>;
   refreshClaudeAccountUsage(force: boolean): Promise<void>;
@@ -100,7 +107,7 @@ function pluginEngineQuotaAccount(
   usage: GhostHarnessUsage | null,
   now: number,
 ): ProviderShareQuotaAccount {
-  if (!usage) return empty('unavailable');
+  if (!usage || usage.windowsTruncated) return empty('unavailable');
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(usage.windows);
   const windows = (usage.windows ?? [])
     .filter(row => !hasResolvedModelScopes || row.models?.length !== 0)
@@ -146,7 +153,9 @@ function pluginEngineQuotaAccount(
   };
 }
 
-function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQuotaAccount {
+function windowsAccount(
+  value: ReturnType<typeof claudeSource>, account?: Parameters<typeof capacityPlanTierKey>[1],
+): ProviderShareQuotaAccount {
   const windows = value.windows.filter((window) => window.kind !== 'period').map((window) => ({
     kind: window.kind as 'session' | 'week' | 'scoped',
     label: window.label ?? null,
@@ -154,9 +163,12 @@ function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQu
     resetsAt: window.resetsAtMs,
     windowMinutes: window.windowMinutes,
   }));
+  const capacityTier = windows.length
+    ? capacityPlanTierKey(value.family, account) ?? capacityPlanTierKey(value.family, { plan: value.capacityPlan ?? value.plan }) : null;
   return {
     state: windows.length ? 'ready' : 'unavailable',
     updatedAt: value.updatedAtMs,
+    ...(capacityTier ? { capacityTier } : {}),
     windows,
     balance: null,
   };
@@ -169,11 +181,36 @@ export interface ProviderShareQuotaScope {
   assertCurrent(): void;
 }
 
+function routingWindowNeedsSupportedModels(
+  window: ProviderShareQuotaAccount['windows'][number],
+  hasResolvedModelScopes: boolean,
+): boolean {
+  if (window.models === undefined) return true;
+  return !hasResolvedModelScopes
+    && window.models.length === 0
+    && labelHasModelScope(window.label);
+}
+
+function routingWindowAppliesToModel(
+  window: ProviderShareQuotaAccount['windows'][number],
+  model: string,
+  hasResolvedModelScopes: boolean,
+): boolean {
+  if (window.models === undefined) {
+    return !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, { id: model });
+  }
+  return pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes);
+}
+
+export interface ProviderShareQuotaReadOptions {
+  cacheOnly?: boolean;
+}
+
 export interface ProviderShareQuotaAccounts {
   captureScope(): ProviderShareQuotaScope;
   readonly reader: MetadataContinuityReader;
-  account(providerId: string): Promise<ProviderShareQuotaAccount>;
-  accounts(providerId: string): Promise<ProviderShareQuotaAccount[]>;
+  account(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount>;
+  accounts(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount[]>;
   result(providerId: string): Promise<ProviderShareQuotaAccountResult>;
 }
 
@@ -202,10 +239,13 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     return tilde > 0 && ports.pluginEngineSuspended(key.slice(0, tilde));
   }
 
-  async function readPluginEngineQuotaAccounts(providerId: string): Promise<ProviderShareQuotaAccount[]> {
+  async function readPluginEngineQuotaAccounts(
+    providerId: string,
+    options?: ProviderShareQuotaReadOptions,
+  ): Promise<ProviderShareQuotaAccount[]> {
     const assertCurrent = ports.captureManagement();
     if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
-    const entries = await ports.pluginEnginePoolUsages(providerId);
+    const entries = await ports.pluginEnginePoolUsages(providerId, options?.cacheOnly ? { cacheOnly: true } : undefined);
     assertCurrent();
     if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
     if (entries === 'unsupported') return [empty('unsupported')];
@@ -213,14 +253,24 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     const now = ports.now();
     const accounts = entries.map((entry) => pluginEngineQuotaAccount(entry.usage, now));
     if (!isAntigravityProviderId(providerId)) return accounts;
-    const models = [...new Set(accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])))];
+    const models = [...new Set([
+      ...accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])),
+      ...entries.flatMap((entry, index) => {
+        const account = accounts[index];
+        if (!account) return [];
+        const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
+        return account.windows.some(window => routingWindowNeedsSupportedModels(window, hasResolvedModelScopes))
+          ? entry.routing?.supportedModels ?? [] : [];
+      }),
+    ])];
     if (models.length > MAX_WINDOW_MODELS) return accounts;
     return accounts.map((account, index) => {
       const routing = entries[index]?.routing;
       if (!routing || account.state !== 'ready' || account.balance) return account;
+      const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
       const eligible = routing.admissible ? models.filter(model =>
         (!routing.supportedModels || routing.supportedModels.includes(model))
-        && account.windows.some(window => window.models === undefined || window.models.includes(model))) : [];
+        && account.windows.some(window => routingWindowAppliesToModel(window, model, hasResolvedModelScopes))) : [];
       const scopes = new Set(['', ...eligible.map(model => coolingScope(model))]);
       const coolingScopes = Object.fromEntries(Object.entries(routing.coolingScopes).filter(([scope, until]) =>
         scopes.has(scope) && validTimestamp(until) && until > now));
@@ -228,23 +278,38 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     });
   }
 
-  async function readAccount(provider: ProviderView): Promise<ProviderShareQuotaAccount> {
+  async function readAccount(provider: ProviderView, cacheOnly = false): Promise<ProviderShareQuotaAccount> {
     if (!provider.connected || provider.removed || provider.suspended) return empty('unavailable');
     const source = providerWeeklyQuotaSource(provider);
     if (source === 'kimi' || source === 'opencode-go') return empty('unsupported');
     if (source) {
       const now = ports.now();
       if (source === 'claude') {
-        let value = claudeSource(provider, await ports.claudeSubscriptionUsage(provider.id), now);
-        if (value.windows.length === 0) {
+        const snapshot = cacheOnly
+          ? await ports.claudeSubscriptionUsage(provider.id, { cacheOnly: true })
+          : await ports.claudeSubscriptionUsage(provider.id);
+        let value = claudeSource(provider, snapshot, now);
+        if (!cacheOnly && value.windows.length === 0) {
           value = claudeSource(provider, await ports.claudeSubscriptionUsage(provider.id, { fresh: true }), ports.now());
         }
         return windowsAccount(value);
       }
       const value =
         source === 'xai'
-          ? xaiSource(provider, await ports.xaiSubscriptionUsage(provider.id), now)
-          : codexSource(provider, (await ports.codexRateLimits(provider.id))?.rateLimits ?? null, now);
+          ? xaiSource(
+              provider,
+              cacheOnly
+                ? await ports.xaiSubscriptionUsage(provider.id, { cacheOnly: true })
+                : await ports.xaiSubscriptionUsage(provider.id),
+              now,
+            )
+          : codexSource(
+              provider,
+              cacheOnly
+                ? (ports.codexCachedUsage ? await ports.codexCachedUsage(provider.id) : null)
+                : (await ports.codexRateLimits(provider.id))?.rateLimits ?? null,
+              now,
+            );
       return windowsAccount(value);
     }
     if (provider.id !== 'xd') return empty('unsupported');
@@ -270,7 +335,7 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
         },
       };
     }
-    await ports.refreshClaudeAccountUsage(false);
+    if (!cacheOnly) await ports.refreshClaudeAccountUsage(false);
     const snapshot = ports.claudeAccountUsage();
     if (!snapshot) return empty(ports.claudeAccountQuotaClear()?.quotaState === 'unlimited' ? 'unlimited' : 'unavailable');
     return {
@@ -287,9 +352,9 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     };
   }
 
-  async function account(providerId: string): Promise<ProviderShareQuotaAccount> {
+  async function account(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount> {
     if (pluginEngineKeyFromProviderId(providerId)) {
-      const accounts = await readPluginEngineQuotaAccounts(providerId);
+      const accounts = await readPluginEngineQuotaAccounts(providerId, options);
       return accounts[0] ?? empty('unavailable');
     }
     const scope = captureQuotaScope();
@@ -297,6 +362,11 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     const provider = (await ports.listProviders()).find((item) => item.id === providerId);
     assertCurrent();
     if (!provider) return empty('unavailable');
+    if (options?.cacheOnly) {
+      const result = await readAccount(provider, true).catch(() => empty('unavailable'));
+      assertCurrent();
+      return result;
+    }
     const key = JSON.stringify(provider);
     const { value: result } = await quotaReader.read(
       {
@@ -318,12 +388,12 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     return JSON.stringify(latest) === key ? result : empty('unavailable');
   }
 
-  async function accounts(providerId: string): Promise<ProviderShareQuotaAccount[]> {
-    if (pluginEngineKeyFromProviderId(providerId)) return readPluginEngineQuotaAccounts(providerId);
+  async function accounts(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount[]> {
+    if (pluginEngineKeyFromProviderId(providerId)) return readPluginEngineQuotaAccounts(providerId, options);
     const assertCurrent = ports.captureManagement();
-    const pooled = await ports.subscriptionPoolUsages(providerId);
+    const pooled = await ports.subscriptionPoolUsages(providerId, options?.cacheOnly ? { cacheOnly: true } : undefined);
     assertCurrent();
-    if (pooled === undefined) return [await account(providerId)];
+    if (pooled === undefined) return [await account(providerId, options)];
     const provider = (await ports.listProviders()).find((item) => item.id === providerId);
     assertCurrent();
     if (!provider?.connected || provider.removed || provider.suspended) return [empty('unavailable')];
@@ -337,6 +407,7 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
         isClaude
           ? claudeSource(provider, entry.usage?.claudeUsage ?? null, now)
           : codexSource(provider, (entry.usage?.codexUsage ?? null) as unknown as CodexAccountUsagePayload | null, now),
+        entry.account,
       );
     });
   }

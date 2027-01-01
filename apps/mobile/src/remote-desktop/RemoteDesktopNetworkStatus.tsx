@@ -2,23 +2,27 @@ import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { formatVideoReceiveQuality } from "@cindy/maker-shared/remote-desktop-quality";
 import { spacing, typeScale, useTheme } from "@/theme";
-import { formatReceiveRate, type DesktopNetworkStats } from "./networkStats";
+import { formatReceiveRate } from "./networkStats";
+import { useNetworkStats, type NetworkStatsStore } from "./networkStatsStore";
 
 export function RemoteDesktopNetworkStatus({
-  stats,
+  store,
+  active,
   video,
   top,
   right = spacing.sm,
   send,
   foreground,
 }: {
-  stats: DesktopNetworkStats | null;
+  store: NetworkStatsStore;
+  active: boolean;
   video: boolean;
   top: number;
   right?: number;
   send: (message: object) => void;
   foreground?: string;
 }) {
+  const stats = useNetworkStats(store, active);
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const textColor = foreground ?? colors.textPrimary;

@@ -19,14 +19,15 @@ export interface OwnerAccessScope {
   policyRevision(): number;
   remoteControlEnabled(): boolean;
   models: {
-    read(providerId: string): { providerModels: string[] | null };
+    read(providerId: string, memberId?: string): { models?: string[] | null; providerModels: string[] | null };
     allows(providerId: string, model: string, memberId: string): boolean;
   };
   plugin?: {
     offered(providerId: string): boolean;
     refresh(providerId: string): void;
   };
-  insights?: Required<Pick<ProviderShareInsightsDeps, 'visibility' | 'owner' | 'budget' | 'tokenLimit' | 'history' | 'quota'>>;
+  insights?: Required<Pick<ProviderShareInsightsDeps, 'visibility' | 'owner' | 'budget' | 'tokenLimit' | 'history' | 'quota'>>
+    & Pick<ProviderShareInsightsDeps, 'reshareAllows' | 'reshareQuota'>;
 }
 
 const PEER_REFRESH_INTERVAL_MS = 5_000;
@@ -131,7 +132,9 @@ export function createProviderShareOwnerAccessCore(
     owner: () => sources().owner(),
     shares: () => requireScope().lifecycle.loaded() ?? denied(),
     history: provider => sources().history(provider),
-    quota: provider => sources().quota(provider),
+    quota: (provider, viewer) => sources().quota(provider, viewer),
+    reshareAllows: (peer, key) => sources().reshareAllows?.(peer, key) === true,
+    reshareQuota: provider => sources().reshareQuota?.(provider) ?? denied(),
     budget: (provider, member) => sources().budget(provider, member),
     tokenLimit: (provider, member) => sources().tokenLimit(provider, member),
   });
@@ -190,6 +193,15 @@ export function createProviderShareOwnerAccessCore(
         const access = scope?.lifecycle.guestAccess(controller);
         return !!scope && !!access && 'access' in access && access.access.providerId === providerId
           && scope.models.allows(providerId, model, access.access.memberId);
+      } catch { return false; }
+    },
+    hasExplicitModelSelection(controller: string, providerId: string) {
+      try {
+        const scope = current();
+        const access = scope?.lifecycle.guestAccess(controller);
+        if (!scope || !access || !('access' in access) || access.access.providerId !== providerId) return false;
+        const rule = scope.models.read(providerId, access.access.memberId);
+        return (rule.models !== undefined && rule.models !== null) || rule.providerModels !== null;
       } catch { return false; }
     },
     refreshPluginEngine(providerId: string) {

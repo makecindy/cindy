@@ -5,13 +5,15 @@ import {
   buildFtsMatch,
   buildMessagesFtsMatch,
   buildMessagesFtsPhrase,
+  buildCloudHistorySegmentedCjkFtsMatch,
   buildExplicitAllTokensMessagesFtsMatch,
+  buildExplicitCloudHistorySegmentedCjkFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
   extractMessagesFtsTokens,
-  extractSqlLowerLiteralUnderscoreTokens,
-  isSingleUnderscoreIdentifier,
+  extractSqlLowerLiteralCompoundTokens,
+  isSingleCompoundIdentifier,
   visibleTextContainsLiteralQuery,
   visibleTextMatchesAllMessagesFtsTokens,
   visibleTextMatchesMessagesFtsQuery,
@@ -147,20 +149,72 @@ describe('visibleTextMatchesMessagesFtsQuery', () => {
     expect(visibleTextMatchesMessagesFtsQuery('结论。', 'turn17search1')).toBe(false);
   });
 
-  it('下划线标识符保持整体短语，不拆成零散子词', () => {
+  it('下划线、点号、冒号与连字符标识符保持整体短语，句尾标点不误伤', () => {
     expect(extractMessagesFtsTokens('ios_build_manifest')).toEqual(['ios_build_manifest']);
     expect(extractMessagesFtsTokens('__init__ hotfix')).toEqual(['__init__', 'hotfix']);
+    expect(extractMessagesFtsTokens('Directory.Build.targets')).toEqual(['Directory.Build.targets']);
+    expect(extractMessagesFtsTokens('maker:get-session std::vector')).toEqual([
+      'maker:get-session',
+      'std::vector',
+    ]);
+    expect(extractMessagesFtsTokens('cindy-github v0.1.202-beta .env --force-with-lease :3000')).toEqual([
+      'cindy-github',
+      'v0.1.202-beta',
+      '.env',
+      '--force-with-lease',
+      ':3000',
+    ]);
+    expect(extractMessagesFtsTokens('error: timeout done. 1. first a - b ios_build_manifest.')).toEqual([
+      'error',
+      'timeout',
+      'done',
+      '1',
+      'first',
+      'a',
+      'b',
+      'ios_build_manifest',
+    ]);
+    expect(extractMessagesFtsTokens('https://api.github.com/makecindy/cindy')).toEqual([
+      'https',
+      'api.github.com',
+      'makecindy',
+      'cindy',
+    ]);
     expect(buildMessagesFtsMatch('ios_build_manifest')).toBe('"ios build manifest"');
     expect(buildMessagesFtsMatch('ios_build_manifest hotfix')).toBe('"ios build manifest" OR "hotfix"');
+    expect(buildMessagesFtsMatch('Directory.Build.targets')).toBe('"Directory Build targets"');
+    expect(buildMessagesFtsMatch('maker:get-session')).toBe('"maker get session"');
+    expect(buildMessagesFtsMatch('cindy-github')).toBe('"cindy github"');
+    expect(buildMessagesFtsMatch('error: timeout')).toBe('"error" OR "timeout"');
     expect(buildMessagesFtsPhrase('Directory.Build.targets')).toBe('"Directory Build targets"');
-    expect(isSingleUnderscoreIdentifier('ios_build_manifest')).toBe(true);
-    expect(isSingleUnderscoreIdentifier('ios_build_manifest hotfix')).toBe(false);
-    expect(isSingleUnderscoreIdentifier('___')).toBe(false);
+    expect(isSingleCompoundIdentifier('ios_build_manifest')).toBe(true);
+    expect(isSingleCompoundIdentifier('Directory.Build.targets')).toBe(true);
+    expect(isSingleCompoundIdentifier('maker:get-session')).toBe(true);
+    expect(isSingleCompoundIdentifier('std::vector')).toBe(true);
+    expect(isSingleCompoundIdentifier('cindy-github')).toBe(true);
+    expect(isSingleCompoundIdentifier('.env')).toBe(true);
+    expect(isSingleCompoundIdentifier('--force-with-lease')).toBe(true);
+    expect(isSingleCompoundIdentifier(':3000')).toBe(true);
+    expect(isSingleCompoundIdentifier('ios_build_manifest hotfix')).toBe(false);
+    expect(isSingleCompoundIdentifier('done.')).toBe(false);
+    expect(isSingleCompoundIdentifier('error:')).toBe(false);
+    expect(isSingleCompoundIdentifier('___')).toBe(false);
+    expect(isSingleCompoundIdentifier('---')).toBe(false);
+    expect(isSingleCompoundIdentifier('...')).toBe(false);
+    expect(isSingleCompoundIdentifier(':::')).toBe(false);
     expect(visibleTextMatchesMessagesFtsQuery('check ios_build_manifest now', 'ios_build_manifest')).toBe(true);
     expect(visibleTextMatchesMessagesFtsQuery('iOS build manifest without underscore', 'ios_build_manifest')).toBe(false);
+    expect(visibleTextMatchesMessagesFtsQuery('edit Directory.Build.targets', 'Directory.Build.targets')).toBe(true);
+    expect(visibleTextMatchesMessagesFtsQuery('Directory Build targets', 'Directory.Build.targets')).toBe(false);
+    expect(visibleTextMatchesMessagesFtsQuery('call maker:get-session', 'maker:get-session')).toBe(true);
+    expect(visibleTextMatchesMessagesFtsQuery('maker get session', 'maker:get-session')).toBe(false);
+    expect(visibleTextMatchesMessagesFtsQuery('use cindy-github', 'cindy-github')).toBe(true);
+    expect(visibleTextMatchesMessagesFtsQuery('use cindy github', 'cindy-github')).toBe(false);
+    expect(visibleTextMatchesMessagesFtsQuery('load .env', '.env')).toBe(true);
+    expect(visibleTextMatchesMessagesFtsQuery('load env', '.env')).toBe(false);
     expect(visibleTextContainsLiteralQuery('edit Directory.Build.targets', 'directory.build.targets')).toBe(true);
-    expect(visibleTextMatchesAllMessagesFtsTokens('Directory and targets for Build', 'Directory.Build.targets')).toBe(true);
-    expect(visibleTextMatchesAllMessagesFtsTokens('Build only', 'Directory.Build.targets')).toBe(false);
+    expect(visibleTextMatchesAllMessagesFtsTokens('Directory and targets for Build', 'Directory Build targets')).toBe(true);
+    expect(visibleTextMatchesAllMessagesFtsTokens('Build only', 'Directory Build targets')).toBe(false);
     expect(classifyVisibleFtsMatchTier('hit login error now', 'login error')).toBe(3);
     expect(classifyVisibleFtsMatchTier('login ok then error', 'login error')).toBe(2);
     expect(classifyVisibleFtsMatchTier('login fine', 'login error')).toBe(1);
@@ -217,15 +271,64 @@ describe('visibleTextMatchesMessagesFtsQuery', () => {
     );
   });
 
-  it('超长下划线标识符在完整子词边界截断且纯下划线长串保持线性返回空', () => {
-    const overlong = `foo_${'a'.repeat(253)}`;
-    expect(extractMessagesFtsTokens(overlong)).toEqual(['foo']);
-    expect(buildMessagesFtsMatch(overlong)).toBe('"foo"');
-    expect(extractMessagesFtsTokens('_'.repeat(40_000))).toEqual([]);
-    expect(extractMessagesFtsTokens(`${'_'.repeat(300)}a`)).toEqual([]);
-    expect(extractSqlLowerLiteralUnderscoreTokens('IOS_Build_Manifest 中文_Tag Ü_Build')).toEqual([
+  it('超长复合标识符在完整子词边界截断且纯连接符长串保持线性返回空', () => {
+    for (const sep of ['_', '.', ':', '-'] as const) {
+      const overlong = `foo${sep}${'a'.repeat(253)}`;
+      expect(extractMessagesFtsTokens(overlong)).toEqual(['foo']);
+      expect(buildMessagesFtsMatch(overlong)).toBe('"foo"');
+      expect(extractMessagesFtsTokens(sep.repeat(40_000))).toEqual([]);
+      expect(extractMessagesFtsTokens(`${sep.repeat(300)}a`)).toEqual([]);
+    }
+    expect(
+      extractSqlLowerLiteralCompoundTokens(
+        'IOS_Build_Manifest Directory.Build.targets Maker:Get-Session 中文-Tag Ü-Build',
+      ),
+    ).toEqual([
       'ios_build_manifest',
-      '中文_tag',
+      'directory.build.targets',
+      'maker:get-session',
+      '中文-tag',
     ]);
+  });
+
+  it('显式引号中英混排短语保留外置前缀星号，超长截断时抑制星号并按汉/非汉边界拆分兜底', () => {
+    expect(buildMessagesFtsPhrase('登录err', { prefix: true })).toBe('"登 录 err"*');
+    expect(buildMessagesFtsPhrase('登e', { prefix: true })).toBe('"登 e"*');
+    expect(buildMessagesFtsPhrase('登录12', { prefix: true })).toBe('"登 录 12"*');
+    expect(buildMessagesFtsPhrase('running', { prefix: true })).toBe('"running"');
+    expect(buildMessagesFtsPhrase('登录失败', { prefix: true })).toBe('"登 录 失 败"');
+    expect(buildMessagesFtsPhrase('登录err ', { prefix: true })).toBe('"登 录 err"');
+    const tokenCapTruncated = buildMessagesFtsPhrase(`${'token '.repeat(40)}tail`, { prefix: true })!;
+    expect(tokenCapTruncated.endsWith('*')).toBe(false);
+    const charCapTruncated = buildMessagesFtsPhrase(`${`${'a'.repeat(200)} `.repeat(12)}tail`, {
+      prefix: true,
+    })!;
+    expect(charCapTruncated.length).toBeLessThanOrEqual(2048);
+    expect(charCapTruncated.endsWith('*')).toBe(false);
+
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: '登录err' }], 'OR')).toBe(
+      '"登 录" OR "err"',
+    );
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: '甲\u0301err' }], 'OR')).toBe(
+      '"甲\u0301" OR "err"',
+    );
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: '登录失败' }], 'OR')).toBe(
+      '"登 录 失 败"',
+    );
+    expect(buildCloudHistorySegmentedCjkFtsMatch(['登录', 'login'])).toBe('"登" AND "录"');
+    expect(buildCloudHistorySegmentedCjkFtsMatch(['中文_测试'])).toBe('"中" AND "文" AND "测" AND "试"');
+    expect(buildCloudHistorySegmentedCjkFtsMatch(['登登'])).toBe('"登"');
+    expect(buildExplicitCloudHistorySegmentedCjkFtsMatch([{ text: 'err登录err' }], 'OR')).toBe(
+      '"err"* AND "登" AND "录"',
+    );
+    expect(buildExplicitCloudHistorySegmentedCjkFtsMatch([{ text: 'wide' }], 'AND')).toBeNull();
+  });
+
+  it('希腊终结 sigma 在可见校验与分层打分中与 FTS5 折叠一致', () => {
+    expect(visibleTextMatchesMessagesFtsQuery('οσ', 'ΟΣ')).toBe(true);
+    expect(visibleTextMatchesMessagesFtsQuery('ΟΣ', 'οσ')).toBe(true);
+    expect(visibleTextContainsLiteralQuery('ΟΣΑ', 'ΟΣ')).toBe(true);
+    expect(classifyVisibleFtsMatchTier('follow οδος route', 'ΟΔΟΣ')).toBe(3);
+    expect(classifyVisibleFtsMatchTier('follow ΟΔΟΣ route', 'οδοσ')).toBe(3);
   });
 });

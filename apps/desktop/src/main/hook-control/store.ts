@@ -37,11 +37,13 @@ export interface SlackHookConfigState {
   discordEnabled: boolean;
   wecomEnabled: boolean;
   dingtalkEnabled: boolean;
+  taptapEnabled: boolean;
   xCompanionBotId?: string | null;
   companionBotIds?: Partial<Record<OfficialCompanionProvider, string | null>>;
   urlOverride: string | null;
   workspaces: Record<string, string>;
   retiredWorkspaces?: Record<string, string>;
+  removedProjects?: Record<string, string>;
   projectCatalogMigrated?: boolean;
   bindingsCache: HookBindingCacheEntry[];
   lifecycleAnnouncementOverride: boolean | null;
@@ -52,12 +54,14 @@ export interface SlackHookConfigState {
   discordBindingCache: ProviderBindingCacheEntry | null;
   wecomBindingCache: ProviderBindingCacheEntry | null;
   dingtalkBindingCache: ProviderBindingCacheEntry | null;
+  taptapBindingCache: ProviderBindingCacheEntry | null;
   xDefaultWorkspace: string | null;
   telegramDefaultWorkspace: string | null;
   feishuDefaultWorkspace: string | null;
   discordDefaultWorkspace: string | null;
   wecomDefaultWorkspace: string | null;
   dingtalkDefaultWorkspace: string | null;
+  taptapDefaultWorkspace: string | null;
 }
 
 export const DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT = false;
@@ -82,6 +86,7 @@ export interface HookConnectionConfig {
   companionBotId?: string | null;
   workspaces: Record<string, string>;
   retiredWorkspaceNames?: readonly string[];
+  removedProjectRoots?: readonly string[];
   createdAt: number;
 }
 
@@ -156,7 +161,7 @@ export interface SlackHookStore {
   setFeishuGroupSettings?(appId: string, settings: FeishuGroupSettings): SlackHookConfigState;
   setEnabled(enabled: boolean): SlackHookConfigState;
   setProviderEnabled(
-    provider: 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+    provider: 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
     enabled: boolean,
   ): SlackHookConfigState;
   anyProviderEnabled(): boolean;
@@ -164,6 +169,7 @@ export interface SlackHookStore {
   applyProjectWorkspaces(plan: {
     workspaces: Record<string, string>;
     retired: Record<string, string>;
+    removed?: Record<string, string>;
     renames: ReadonlyArray<{ from: string; to: string }>;
   }): SlackHookConfigState;
   markProjectCatalogMigrated(): SlackHookConfigState;
@@ -171,18 +177,18 @@ export interface SlackHookStore {
   setLifecycleAnnouncementOverride(enabled: boolean | null): SlackHookConfigState;
   setFeishuBindingsCache(entries: ProviderBindingCacheEntry[]): SlackHookConfigState;
   setProviderBindingCache(
-    provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+    provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
     entry: ProviderBindingCacheEntry | null,
   ): SlackHookConfigState;
   setProviderDefaultWorkspace(
-    provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+    provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
     alias: string | null,
   ): SlackHookConfigState;
   setXCompanionBotId(botId: string | null): SlackHookConfigState;
   setCompanionBotId(provider: OfficialCompanionProvider, botId: string | null): SlackHookConfigState;
 }
 
-export const OFFICIAL_COMPANION_PROVIDERS = ['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk'] as const;
+export const OFFICIAL_COMPANION_PROVIDERS = ['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk', 'taptap'] as const;
 export type OfficialCompanionProvider = (typeof OFFICIAL_COMPANION_PROVIDERS)[number];
 
 export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore & {
@@ -238,6 +244,12 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       bindingCache: ProviderBindingCacheEntry | null;
       defaultWorkspace: string | null;
     };
+    taptap: {
+      enabled: boolean;
+      companionBotId?: string | null;
+      bindingCache: ProviderBindingCacheEntry | null;
+      defaultWorkspace: string | null;
+    };
   }
 
   interface StoredDocument {
@@ -245,6 +257,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     urlOverride: string | null;
     workspaces: Record<string, string>;
     retiredAliases?: Record<string, string>;
+    removedProjects?: Record<string, string>;
     projectCatalogMigrated?: boolean;
     accounts: Record<string, AccountState>;
     legacyAccount?: AccountState;
@@ -313,6 +326,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         discordEnabled: false,
         wecomEnabled: false,
         dingtalkEnabled: false,
+        taptapEnabled: false,
         urlOverride: null,
         workspaces,
         bindingsCache: [],
@@ -323,12 +337,14 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         discordBindingCache: null,
         wecomBindingCache: null,
         dingtalkBindingCache: null,
+        taptapBindingCache: null,
         xDefaultWorkspace: null,
         telegramDefaultWorkspace: null,
         feishuDefaultWorkspace: null,
         discordDefaultWorkspace: null,
         wecomDefaultWorkspace: null,
         dingtalkDefaultWorkspace: null,
+        taptapDefaultWorkspace: null,
       };
       const legacyIds = rows.map((r) => (typeof r.id === 'string' ? r.id : '')).filter(Boolean);
       try {
@@ -361,6 +377,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     discord: { enabled: false, bindingCache: null, defaultWorkspace: null },
     wecom: { enabled: false, bindingCache: null, defaultWorkspace: null },
     dingtalk: { enabled: false, bindingCache: null, defaultWorkspace: null },
+    taptap: { enabled: false, bindingCache: null, defaultWorkspace: null },
   });
 
   function parseBindingsCache(raw: unknown): HookBindingCacheEntry[] {
@@ -436,6 +453,10 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       row.dingtalk && typeof row.dingtalk === 'object' && !Array.isArray(row.dingtalk)
         ? (row.dingtalk as Record<string, unknown>)
         : {};
+    const taptap =
+      row.taptap && typeof row.taptap === 'object' && !Array.isArray(row.taptap)
+        ? (row.taptap as Record<string, unknown>)
+        : {};
     return {
       slack: {
         enabled: slack.enabled === true,
@@ -505,6 +526,13 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         defaultWorkspace:
           typeof dingtalk.defaultWorkspace === 'string' ? dingtalk.defaultWorkspace : null,
       },
+      taptap: {
+        enabled: taptap.enabled === true,
+        companionBotId: typeof taptap.companionBotId === 'string' && taptap.companionBotId.length <= 200 ? taptap.companionBotId : null,
+        bindingCache: parseProviderBindingCache(taptap.bindingCache),
+        defaultWorkspace:
+          typeof taptap.defaultWorkspace === 'string' ? taptap.defaultWorkspace : null,
+      },
     };
   }
 
@@ -539,6 +567,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         discord: { enabled: false, bindingCache: null, defaultWorkspace: null },
         wecom: { enabled: false, bindingCache: null, defaultWorkspace: null },
         dingtalk: { enabled: false, bindingCache: null, defaultWorkspace: null },
+        taptap: { enabled: false, bindingCache: null, defaultWorkspace: null },
       },
     };
   }
@@ -583,11 +612,13 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
           }
         }
         const retiredAliases = parseWorkspaces(row.retiredAliases, MAX_RETIRED_WORKSPACES);
+        const removedProjects = parseWorkspaces(row.removedProjects);
         return {
           version: 2,
           urlOverride,
           workspaces,
           ...(Object.keys(retiredAliases).length > 0 ? { retiredAliases } : {}),
+          ...(Object.keys(removedProjects).length > 0 ? { removedProjects } : {}),
           ...(row.projectCatalogMigrated === true ? { projectCatalogMigrated: true } : {}),
           accounts,
           ...(row.legacyAccount !== undefined
@@ -603,6 +634,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         discordEnabled: false,
         wecomEnabled: false,
         dingtalkEnabled: false,
+        taptapEnabled: false,
         urlOverride,
         workspaces,
         bindingsCache: parseBindingsCache(row.bindingsCache),
@@ -613,12 +645,14 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         discordBindingCache: null,
         wecomBindingCache: null,
         dingtalkBindingCache: null,
+        taptapBindingCache: null,
         xDefaultWorkspace: null,
         telegramDefaultWorkspace: null,
         feishuDefaultWorkspace: null,
         discordDefaultWorkspace: null,
         wecomDefaultWorkspace: null,
         dingtalkDefaultWorkspace: null,
+        taptapDefaultWorkspace: null,
       });
     } catch (err) {
       if (requestAdmission) throw new Error('Unable to read official settings', { cause: err });
@@ -657,7 +691,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     const accounts = [...Object.values(document.accounts), document.legacyAccount];
     for (const account of accounts) {
       if (account === undefined) continue;
-      for (const provider of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
+      for (const provider of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'] as const) {
         const alias = account[provider].defaultWorkspace;
         if (alias === null || alias === undefined) continue;
         if (isSelectableWorkspace(document, alias)) continue;
@@ -685,7 +719,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       selectableDefaultWorkspace(document, account.x.defaultWorkspace) ??
       selectableDefaultWorkspace(document, account.discord.defaultWorkspace) ??
       selectableDefaultWorkspace(document, account.wecom.defaultWorkspace) ??
-      selectableDefaultWorkspace(document, account.dingtalk.defaultWorkspace);
+      selectableDefaultWorkspace(document, account.dingtalk.defaultWorkspace) ??
+      selectableDefaultWorkspace(document, account.taptap.defaultWorkspace);
     return {
       enabled: account.slack.enabled,
       telegramEnabled: account.telegram.enabled,
@@ -697,6 +732,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       discordEnabled: account.discord.enabled,
       wecomEnabled: account.wecom.enabled,
       dingtalkEnabled: account.dingtalk.enabled,
+      taptapEnabled: account.taptap.enabled,
       xCompanionBotId: account.x.companionBotId ?? null,
       companionBotIds: {
         slack: account.slack.companionBotId ?? null,
@@ -706,10 +742,12 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         x: account.x.companionBotId ?? null,
         wecom: account.wecom.companionBotId ?? null,
         dingtalk: account.dingtalk.companionBotId ?? null,
+        taptap: account.taptap.companionBotId ?? null,
       },
       urlOverride: document.urlOverride,
       workspaces: { ...document.workspaces },
       retiredWorkspaces: { ...(document.retiredAliases ?? {}) },
+      removedProjects: { ...(document.removedProjects ?? {}) },
       projectCatalogMigrated: document.projectCatalogMigrated === true,
       bindingsCache: account.slack.bindingsCache.map((entry) => ({ ...entry })),
       lifecycleAnnouncementOverride: account.slack.lifecycleAnnouncementOverride,
@@ -724,12 +762,14 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       discordBindingCache: account.discord.bindingCache ? { ...account.discord.bindingCache } : null,
       wecomBindingCache: account.wecom.bindingCache ? { ...account.wecom.bindingCache } : null,
       dingtalkBindingCache: account.dingtalk.bindingCache ? { ...account.dingtalk.bindingCache } : null,
+      taptapBindingCache: account.taptap.bindingCache ? { ...account.taptap.bindingCache } : null,
       xDefaultWorkspace: defaultWorkspace,
       telegramDefaultWorkspace: defaultWorkspace,
       feishuDefaultWorkspace: defaultWorkspace,
       discordDefaultWorkspace: defaultWorkspace,
       wecomDefaultWorkspace: defaultWorkspace,
       dingtalkDefaultWorkspace: defaultWorkspace,
+      taptapDefaultWorkspace: defaultWorkspace,
     };
   }
 
@@ -797,6 +837,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       if (raw.version !== 2 || !isSettingsRecord(raw.accounts) || !isSettingsRecord(raw.accounts[fingerprint])) return null;
       return viewOf({
         version: 2, urlOverride: null, workspaces: parseWorkspaces(raw.workspaces),
+        removedProjects: parseWorkspaces(raw.removedProjects),
         accounts: { [fingerprint]: parseAccount(raw.accounts[fingerprint]) },
       }, fingerprint);
     },
@@ -852,7 +893,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       const state = read();
       return (
         state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled ||
-        state.wecomEnabled || state.dingtalkEnabled
+        state.wecomEnabled || state.dingtalkEnabled || state.taptapEnabled
       );
     },
     setWorkspaces(workspaces) {
@@ -868,7 +909,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       const renamed = new Map(plan.renames.map((rename) => [rename.from, rename.to] as const));
       for (const account of [...Object.values(current.document.accounts), current.document.legacyAccount]) {
         if (account === undefined) continue;
-        for (const provider of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
+        for (const provider of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'] as const) {
           const alias = account[provider].defaultWorkspace;
           const next = alias === null || alias === undefined ? undefined : renamed.get(alias);
           if (next !== undefined && Object.hasOwn(workspaces, next)) {
@@ -880,6 +921,11 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       const retired = parseWorkspaces(plan.retired, MAX_RETIRED_WORKSPACES);
       if (Object.keys(retired).length > 0) current.document.retiredAliases = retired;
       else delete current.document.retiredAliases;
+      if (plan.removed) {
+        const removed = parseWorkspaces(plan.removed);
+        if (Object.keys(removed).length > 0) current.document.removedProjects = removed;
+        else delete current.document.removedProjects;
+      }
       pruneStaleDefaultWorkspaces(current.document);
       writeDocument(current.document);
       return viewOf(current.document, current.fingerprint);
@@ -978,6 +1024,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         account.discord.defaultWorkspace = normalized;
         account.wecom.defaultWorkspace = normalized;
         account.dingtalk.defaultWorkspace = normalized;
+        account.taptap.defaultWorkspace = normalized;
       });
     },
     setXCompanionBotId(botId) {

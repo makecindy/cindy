@@ -35,6 +35,29 @@ export function platformLabel(platform: string | null): string {
   }
 }
 
+const VERSIONED_PLATFORMS: ReadonlySet<string | null> = new Set(['darwin', 'ios', 'android']);
+const WINDOWS_11_BUILD = 22_000;
+
+export function systemLabel(platform: string | null, osVersion: string | null | undefined): string {
+  const name = platformLabel(platform);
+  const version = osVersion?.trim() ?? '';
+  if (platform === 'win32') {
+    const build = Number(/^10\.0\.(\d+)/.exec(version)?.[1]);
+    return Number.isFinite(build) ? `${name} ${build >= WINDOWS_11_BUILD ? 11 : 10}` : name;
+  }
+  return VERSIONED_PLATFORMS.has(platform) && /^\d+(\.\d+)*$/.test(version) ? `${name} ${version}` : name;
+}
+
+export function hardwareLabel(deviceInfo: DeviceLinkDeviceInfo | null | undefined): string | null {
+  return deviceInfo?.modelLabel?.trim() || deviceInfo?.cpuLabel?.trim() || null;
+}
+
+export function memoryLabel(memoryGb: number | null | undefined): string | null {
+  if (typeof memoryGb !== 'number' || !Number.isFinite(memoryGb) || memoryGb <= 0) return null;
+  const formatted = new Intl.NumberFormat(appI18n.language, { maximumFractionDigits: 1 }).format(memoryGb);
+  return `${formatted} GB`;
+}
+
 export function relativeTime(iso: string | null, t: T, now = Date.now()): string {
   if (!iso) return '—';
   const ts = Date.parse(iso);

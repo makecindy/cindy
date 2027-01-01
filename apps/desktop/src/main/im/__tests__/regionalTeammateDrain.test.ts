@@ -521,6 +521,35 @@ it.each(['draining', 'quarantined', 'remote'])('fences the real iMessage teammat
   }
 });
 
+it('identifies dedicated Feishu messages as teammate inbound even without a personal transport', async () => {
+  const host = { paths: { feishuMediaDir: profile }, secrets: { read: () => null } } as unknown as IMHost;
+  const im = new FeishuIM(host, { ipc: false });
+  const messages = vi.spyOn(im, 'onMessage');
+  const dispatch = vi.fn();
+  const unexpected = (): never => { throw new Error('unexpected transport'); };
+  const detach = bindImRuntimePorts({
+    sessionControl: { registerSwitchedSessionVendorOptionsResolver: () => vi.fn() },
+    runInbound: dispatch,
+  } as unknown as ImRuntimePorts);
+  try {
+    const transport = createBotImTransport({
+      id: id(3), channel: 'feishu', botId: 'team', botContextId: null, createdAt: 1,
+    }, {
+      createBotFeishuIM: () => im, createBotTelegramIM: unexpected, createBotDiscordIM: unexpected,
+      createBotWecomIM: unexpected, createBotDingTalkIM: unexpected, createBotIMessageIM: unexpected,
+    }, { feishu: { ui: { cards: { project: {} } } } as never, telegram: unexpected, discord: unexpected });
+    try {
+      await messages.mock.calls[0]![0]({} as never);
+      expect(dispatch).toHaveBeenCalledWith('feishu', expect.any(Function), 'teammate');
+    } finally {
+      transport.orchestrator.unregister();
+    }
+  } finally {
+    detach();
+    await im.dispose();
+  }
+});
+
 it('binds message and card admission to the original orchestrator during drain and remote ownership', async () => {
   const { gate, enable, closing, startedClose } = fixture();
   enable();

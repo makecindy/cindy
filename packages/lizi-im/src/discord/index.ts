@@ -45,6 +45,7 @@ import type { ClientLike, DMChannelLike, SentMessageLike } from './outbound.js';
 import {
   DISCORD_CARD_PAGE_BUTTON_ID,
   buildCardMessage,
+  completeCommandFile,
   parseInteraction,
 } from './components.js';
 import type { ButtonInteractionLike } from './components.js';
@@ -654,7 +655,8 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   ): Promise<{ messageId: string }> {
     const generation = this.configVersion;
     const channel = await this.requireTargetChannel(userId);
-    const sent = await channel.send(buildCardMessage(spec));
+    const file = completeCommandFile(spec);
+    const sent = await channel.send({ ...buildCardMessage(spec), ...(file ? { files: [file] } : {}) });
     const messageId = encodeMessageId(channel.id, sent.id);
     this.cardSpecs.set(messageId, cloneCardSpec(spec));
     if (opts?.questionRespondentId && generation === this.configVersion) {

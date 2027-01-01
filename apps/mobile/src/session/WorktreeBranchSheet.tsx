@@ -154,6 +154,7 @@ export function WorktreeBranchSheet({
 
   const showSyncCard = !sync.unsupported && Boolean(activeBranch) && activeBranch !== 'HEAD';
   const syncButtonDisabled = Boolean(sync.disabled || checkout.busy || disabled);
+  const branchRetryLabel = t(failed ? 'session.new.worktreeBranchesRetry' : 'session.new.worktreeBranchesEmpty');
 
   return (
     <SheetModal
@@ -425,13 +426,13 @@ export function WorktreeBranchSheet({
             </View>
           ) : failed || count === 0 ? (
             <Pressable
-              accessibilityLabel={t('session.new.worktreeBranchesRetry')}
+              accessibilityLabel={branchRetryLabel}
               accessibilityRole="button"
               onPress={onRetryBranches}
               style={({ pressed }) => [styles.statusRow, pressed && styles.pressed]}
               testID="newSession.worktreeBranchSheet.retry"
             >
-              <Text style={styles.statusText}>{t('session.new.worktreeBranchesRetry')}</Text>
+              <Text style={styles.statusText}>{branchRetryLabel}</Text>
             </Pressable>
           ) : remoteBranches.length + localBranches.length === 0 ? (
             <View style={styles.statusRow}>

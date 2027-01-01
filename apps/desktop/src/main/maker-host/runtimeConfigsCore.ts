@@ -148,7 +148,7 @@ export function buildPiRuntimeConfig(host: PiRuntimeConfigHost): AgentRuntimeCon
     userDataPath: host.userDataPath,
   };
   Object.defineProperty(config, 'piAutoCompactThresholdPct', {
-    get: () => DEFAULT_MODEL_COMPACTION_PCT,
+    get: () => undefined,
     enumerable: true,
     configurable: false,
   });
@@ -184,7 +184,9 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       const bin = path.join(dir, file);
       if (!fs.existsSync(bin)) continue;
       if (process.platform !== 'win32') {
-        try { fs.chmodSync(bin, 0o755); } catch { }
+        try {
+          if (!(fs.statSync(bin).mode & 0o100)) fs.chmodSync(bin, 0o755);
+        } catch { }
       }
       cachedBundledRipgrepDir = dir;
       return dir;
@@ -246,7 +248,7 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       configurable: false,
     });
     Object.defineProperty(config, 'autoCompactThresholdPct', {
-      get: () => DEFAULT_MODEL_COMPACTION_PCT,
+      get: () => undefined,
       enumerable: true,
       configurable: false,
     });

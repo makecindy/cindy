@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,9 +47,12 @@ import {
   assertPageManualCommitted,
   buildWindowsAuthenticodeAuditCommand,
   createWindowsHotfixZip,
+  MANAGED_HOST_UNVERIFIED,
+  shouldRunStartupInPackageDesktop,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
+import { startupSupport } from './ci/startup-host.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -304,6 +307,7 @@ async function finishDarwin({
   noSign,
   macSigningIdentity,
   webAuthnProvisioningProfile,
+  managedHost,
 }) {
   const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-darwin-${arch}`);
   const appPath = path.join(packagedDir, `${appName}.app`);
@@ -331,6 +335,7 @@ async function finishDarwin({
       baseName,
       identity: macSigningIdentity ?? { ...resolveAppleIdentity(), applePassword },
       webAuthnProvisioningProfile,
+      managedHost,
     });
     return { files, signing: { mode: 'developer-id+notarized' } };
   }
@@ -361,6 +366,28 @@ async function finishDarwinBuildStage({ artifactDir, baseName, appName, arch, we
   };
 }
 
+function assertStartupPossible(platform, archs) {
+  for (const arch of archs) {
+    const support = startupSupport({ platform, arch });
+    if (support.ok) continue;
+    console.error(`ERROR: 打包前检查没通过:${platform}-${arch} 打好后无法在本机做启动检查。`);
+    console.error(`       ${support.reason}`);
+    if (platform === 'darwin') {
+      console.error('       也可以加 --stage build 分步打包,签名后在能启动它的 Mac 上执行 release:verify-startup。');
+    }
+    process.exit(1);
+  }
+}
+
+function verifyStartup(buildInfoPath) {
+  const result = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify-startup.mts', '--build-info', buildInfoPath], {
+    cwd: DESKTOP_ROOT,
+    stdio: 'inherit',
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error('最终包没有通过启动检查,已删除本次产物。');
+}
+
 async function finishLinux({ artifactDir, baseName, arch }) {
   const makeBaseDir = path.join(DESKTOP_ROOT, 'out', 'make');
   const debPath = findInstallerArtifact(makeBaseDir, 'deb');
@@ -388,6 +415,13 @@ async function main() {
     loadDotenv(undefined, { refreshReleaseConfig: false });
   }
   const buildStage = args.stage === 'build';
+  const { mustStart, managedHostUnverified, startsHere } = shouldRunStartupInPackageDesktop({
+    versionSpec,
+    ciArtifact,
+    stage: args.stage,
+    managedHost: args.managedHost,
+    platform,
+  });
   process.env.CINDY_AUTH_REGION = region;
   if (platform === 'darwin' && !noSign && !buildStage) applyMacSigningConfigToEnv(region);
 
@@ -395,6 +429,8 @@ async function main() {
     console.error(`ERROR: 不支持交叉打包(当前 ${process.platform},目标 ${platform});请在目标平台机器上执行。`);
     process.exit(1);
   }
+
+  if (startsHere) assertStartupPossible(platform, archs);
 
   const { version, versionless } = await resolvePackageVersion(versionSpec, () =>
     fetchCdnBaselineVersion(platform === 'darwin' ? 'darwin-arm64' : `${platform}-${archs[0]}`, region),
@@ -492,7 +528,8 @@ async function main() {
     cleanOutDir();
     runForgeMake({
       managedHost: args.managedHost && JSON.stringify({
-        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha,
+        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha, sha256: args.managedHostSha256,
+        handover: args.managedHostSwitch,
       }),
       platform,
       arch,
@@ -502,7 +539,7 @@ async function main() {
       ciArtifact,
       noSign,
       webAuthnAppleTeamId,
-      deferMacSigning: skipSmoke && Boolean(macSigningIdentity),
+      deferMacSigning: Boolean(macSigningIdentity) || buildStage || arch === 'x64',
     });
 
     verifyPackagedSourceMetadata({
@@ -523,6 +560,11 @@ async function main() {
 
     if (skipSmoke) {
       console.log('==> Skipping packaged smoke test (--skip-smoke)');
+    } else if (!versionless) {
+      if (managedHostUnverified) console.warn(`WARN: ${MANAGED_HOST_UNVERIFIED}`);
+      else console.log(buildStage
+        ? '==> 启动检查在签名后进行:release:sign 完成后执行 release:verify-startup'
+        : '==> 启动检查将在签名和生成安装包之后,用最终包进行');
     } else if (platform === 'darwin' && arch === 'arm64' && !isPhysicalArm64Mac()) {
       verifyMacBinaryArch(appName, arch);
       console.log('==> Skipping smoke: arm64 artifact not runnable on Intel host (binary arch verified)');
@@ -543,6 +585,7 @@ async function main() {
         macSigningIdentity,
         webAuthnProvisioningProfile,
         webAuthnAppleTeamId,
+        managedHost: { sha256: args.managedHostSha256, version, region, commit: meta.commitSha },
       });
 
       const buildInfo = buildBuildInfo({
@@ -559,10 +602,14 @@ async function main() {
         signing,
         mcpAppsManual,
         vendors,
+        managedHost: Boolean(args.managedHost),
+        managedHostSwitch: args.managedHostSwitch,
+        awaitingStartup: mustStart,
       });
       if (ciArtifact) buildInfo.purpose = 'ci-functional';
       const buildInfoPath = path.join(artifactDir, 'build-info.json');
       fs.writeFileSync(buildInfoPath, JSON.stringify(buildInfo, null, 2) + '\n');
+      if (startsHere) verifyStartup(buildInfoPath);
       return { files, buildInfoPath };
     });
 
@@ -578,6 +625,7 @@ async function main() {
     }
     console.log(`Build info: ${r.buildInfoPath}`);
   }
+  if (managedHostUnverified) console.warn(`WARN: ${MANAGED_HOST_UNVERIFIED}`);
   if (versionless) {
     console.log('注意: 版本无关包(0.0.0)不参与热更新,仅供本地/社区使用,不能作为发布产物。');
   }

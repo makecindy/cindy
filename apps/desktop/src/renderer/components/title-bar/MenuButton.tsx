@@ -21,7 +21,6 @@ import {
 import { Tip } from '@/components/ui/tooltip';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
-import { useSharedTaskTasks } from '@/features/device-link/useSharedTaskTasks';
 import { SharedTaskEndedNotice } from '@/features/device-link/SharedTaskEndedNotice';
 
 export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void }) {
@@ -32,7 +31,6 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
   const settingsShortcut = useAppShortcutDisplay('open-settings');
   const commandPaletteShortcut = useAppShortcutDisplay('command-palette');
   const cheatSheetShortcut = useAppShortcutDisplay('shortcut-cheatsheet');
-  useSharedTaskTasks();
 
   return (
     <><DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>

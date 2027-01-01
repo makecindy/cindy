@@ -1,3 +1,4 @@
+import { pluginAccountReconnectNotice } from "./pluginAccountReconnectNotice";
 import {
   Host,
   Background,
@@ -153,6 +154,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
     />
   );
   const notices = pluginDetailNotices(model);
+  const accountNotice = pluginAccountReconnectNotice(model, p.row.host.deviceName, t);
   const status = notices.top ? (
     <VStack modifiers={[listRowSeparator("hidden")]}>
       <PluginNativeNotice
@@ -225,6 +227,9 @@ export function PluginDetailView(p: PluginDetailViewProps) {
               <VStack modifiers={[listRowSeparator("hidden")]}><PluginNativeNotice {...p.pageNotice} /></VStack>
             ) : null}
             {status}
+            {accountNotice ? (
+              <VStack modifiers={[listRowSeparator("hidden")]}><PluginNativeNotice {...accountNotice} /></VStack>
+            ) : null}
             {p.uiApprovalNotice ? (
               <VStack modifiers={[listRowSeparator("hidden")]}><PluginNativeNotice {...p.uiApprovalNotice} /></VStack>
             ) : null}

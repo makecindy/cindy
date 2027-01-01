@@ -52,7 +52,6 @@
   "src/main/__tests__/authCredentialRecovery.test.ts": 536,
   "src/main/__tests__/authCredentialRecoveryWiring.test.ts": 1253,
   "src/main/__tests__/authCredentialStoreHealth.test.ts": 186,
-  "src/main/__tests__/authHostedCallback.test.ts": 313,
   "src/main/__tests__/authLoginBack.test.ts": 2459,
   "src/main/__tests__/authLoginFlowReset.test.ts": 234,
   "src/main/__tests__/authLoopbackCallback.test.ts": 323,

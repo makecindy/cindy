@@ -4,16 +4,27 @@ description: "用 Cindy AI、订阅账号、API Key 或本机服务发出第一�
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
+  - "apps/desktop/src/main/maker-host/pi-host.ts"
+  - "apps/desktop/src/main/maker-host/pi-native-catalog.ts"
+  - "apps/desktop/src/main/maker-host/model-plane/localCatalogOverrides.ts"
+  - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/OwnRemoteProviders.tsx"
+  - "apps/desktop/src/renderer/components/settings/ReadOnlyProviderModels.tsx"
   - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
+  - "apps/desktop/src/main/maker-ipc/agent-input-coordinator.ts"
+  - "apps/desktop/src/main/maker-ipc/makerSendTransaction.ts"
   - "apps/desktop/src/main/plugin-engine-accounts/runtime.ts"
   - "apps/desktop/src/main/plugin-engine-accounts/agent.ts"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
@@ -33,8 +44,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-20
-verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
+verified: 2026-12-31
+verifiedRevision: 2bb40f5e5674cda18a1cfd6fa954832faaeeef2d
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -45,6 +56,37 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 - **本机或自托管服务**：先启动模型服务并加载模型。在向导里选择检测到的服务，或点 **没找到？添加自定义**，填写服务实际提供的接口地址和模型 ID。
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
+
+要查看同账号另一台电脑上的最新模型，在 **设置 → 模型供应商** 中选择那台电脑的供应商，再到 **可用的模型** 区域点 **刷新模型列表**。如果刷新失败，点提示里的 **重试**。
+
+如果添加或刷新 Google Vertex AI 连接时无法获取模型列表，请检查 API Key 和权限。即使对话可用，密钥也可能没有列出模型的权限。你可以在添加或编辑连接时手动填写模型 ID。
+
+## 限制自建 vLLM 模型的思考长度
+
+如果模型用完输出额度却没有返回正文，先确认服务支持 `thinking_token_budget`。不支持时，服务可能拒绝请求。此设置适用于 Pi 通过 Chat Completions 使用的自定义模型。即使模型没有声明推理档位，或你把推理强度设为「不指定」，Pi 也会发送你设置的预算。明确不支持推理的模型除外。
+
+退出 Cindy，在当前账号数据目录的 `model-catalog-overrides.json` 中找到 `patches` 下的 `供应商 ID:模型 ID`。在该条目的 `perAgent.pi` 中加入 `"thinkingTokenBudget": 8192`，保留其他设置。供应商 ID 使用连接的内部 ID，需要 URL 编码。模型 ID 保留原文。新文件示例如下。
+
+```json
+{
+  "version": 1,
+  "patches": {
+    "local-reasoner:qwen/test": {
+      "perAgent": { "pi": { "thinkingTokenBudget": 8192 } }
+    }
+  }
+}
+```
+
+保存后重启 Cindy。各推理档位共用这个正整数上限。输出空间不足时，Pi 会缩小预算，为正文预留 1024 个 token。输出上限不超过 1024 时省略预算。删除 `thinkingTokenBudget` 后重启即可恢复默认行为，通用自定义连接默认不发送预算，vLLM 预设按档位自动计算。
+
+## 在电脑上查看企业模型组额度
+
+登录企业账号，在新任务里打开模型选择器，点击模型旁的剩余额度或用尽提示。详情会列出你的已用金额、上限、剩余额度和可用的重置时间。
+
+企业里的 Cindy AI 模型和企业自带密钥（BYOK）模型都支持查看额度，包括只能通过插件使用的模型。如果模型还需申请、可通过不限额组使用，或使用的是你的个人 API Key，模型旁不会显示企业组额度。
+
+同一模型同时受日限额和月限额约束时，列表显示较小的余额，并标明是今日还是本月。点击可查看两个周期的明细。两项额度都用尽时，列表优先提示较晚重置的一项。两项都有余额后才能继续使用该模型。
 
 ## 为什么没看到年度回顾卡片？
 
@@ -73,10 +115,21 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 
 如果任务已在等待网络恢复，Cindy 会在恢复时复查需要核对的账号。确认是原账号后，任务才能继续。如果任务已停下，回到任务点 **重试**。若显示的邮箱与原账号不同，请先核对绑定，再决定是否切换。
 
+## Codex 断线后，怎样继续发送排队中的消息？
+
+如果只是暂时连不上账号服务，已有任务中正在等待重试的消息会留在原来的来源，恢复连接后自动发出，不会自动换到其他来源。
+
+如果 Cindy 无法确认原来的 Codex 订阅账号，消息会留在队列中。要沿用这个账号，请在执行任务的电脑上打开 **设置 → 模型供应商 → OpenAI**，确认原账号已登录，再回到任务点 **重试**。
+
+要换个来源继续，请在原任务中选择其他供应商、供应电脑或引擎，再点 **重试**。切换生效后，Cindy 会用新来源发送你排队的消息。只调整同一来源的模型或推理强度，仍需核对原账号。无需重复发送同一条消息。
+
 ## 在本机连接 OpenAI 订阅时遇到问题
 
 - **Codex 组件不可用**：重启 Cindy，再到 **设置 → 模型供应商 → OpenAI** 重试。
 - **未能确认 ChatGPT 登录状态**：核对 Codex 是否使用目标 ChatGPT 账号登录。仅配置 API Key 不能确认 ChatGPT 登录；这条提示也不代表订阅已过期。
+- **Codex 正在使用 API Key**：请改用 ChatGPT 登录 Codex，或选择**登录另一个账号**来使用独立配置。
+- **Codex 配置或账号请求错误**：检查 Codex 配置和 ChatGPT 登录状态后重试。如果 Codex 进程退出了，请重启 Cindy 后重试。
+- **无法连接账号服务**：检查网络连接后重试。
 
 ## 复用已有的 Codex 登录
 
@@ -106,5 +159,7 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 ## 在 Pi 中使用 Google AI Ultra
 
 在 **设置 → 模型供应商** 中点 **添加供应商**，选择 **Google AI Ultra (Pi)**。如果 Cindy 检测到本机 Pi 已有 Ultra 登录，点 **使用本机 Pi 登录**。否则点 **登录**，在浏览器完成 Google 授权。新建 Pi 任务后即可选择 Ultra 订阅模型。
+
+Google AI Ultra 依赖 Pi 的本机登录。如果跨电脑调用或通过 SSH 启动任务时提示无法使用此供应商，请换用其他供应商，或在已登录的电脑上新建本机 Pi 任务。
 
 Cindy 从 `PI_CODING_AGENT_DIR` 指定的 Pi 目录读取 Ultra 登录，默认目录为 `~/.pi/agent`。导入后，Cindy 会为当前用户保存一份独立副本，供 Cindy 的 Pi 运行时自行刷新。授权失效或在命令行切换账号后，可以重新打开连接页并导入目标账号。

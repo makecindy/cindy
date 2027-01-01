@@ -70,8 +70,8 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('historyTouchTriggeredRef.current = true');
     expect(source).toContain('onTouchStart={handleHistoryTouchStart}');
     expect(source).toContain('onTouchMove={handleHistoryTouchMove}');
-    expect(source).toContain('onTouchEnd={handleHistoryTouchEnd}');
-    expect(source).toContain('onTouchCancel={handleHistoryTouchCancel}');
+    expect(source).toMatch(/onTouchEnd=\{\(event\) => \{\s*handleHistoryTouchEnd\(event\);/);
+    expect(source).toMatch(/onTouchCancel=\{\(\) => \{\s*handleHistoryTouchCancel\(\);/);
     expect(listSource).not.toContain('onTouchMove={handleHistoryTouchMove}');
     expect(source).toContain('if (readingOlderRef.current || queuedLoadEarlierRef.current) return;');
     expect(source).toContain('const firstItemKey = itemKeys[0] ?? null;');
@@ -81,16 +81,14 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('readingOlderRef.current = true');
     expect(source).toContain('void Promise.resolve(result).then(');
     expect(source).toContain('transaction.promiseSettled = true');
-    expect(source).toContain('transaction.startProgressKey !== historyProgressKey');
+    expect(source).toContain('transaction.startProgressKey !== committedHistoryProgressKey');
     expect(source).toContain('transaction.pageCommitted = true');
     expect(source).toContain('transaction.anchorStable = true');
     expect(source).toContain('loadingEarlierRef.current || !transaction.promiseSettled');
     expect(source).toContain('setLoadEarlierEvaluationVersion((version) => version + 1);');
-    expect(source).toContain('[attemptAutoLoadEarlier, loadEarlierEvaluationVersion]');
-    expect(source).toContain('mobileMessageHistoryOnlyExpandedFirstWorkGroup(');
-    expect(source).toContain('regroupedHistoryContinuationRef.current = transaction.continueAfterRegroup');
-    expect(source).toContain('const continueAfterRegroup = userScrolledForOlder');
-    expect(source).toContain('if (continueAfterRegroup) {');
+    expect(source).toMatch(/useEffect\(\(\) => \{\s*attemptAutoLoadEarlier\(\);\s*\}, \[[^\]]*historyProgressKey,[^\]]*onLoadEarlier, loadEarlierEvaluationVersion\]\);/);
+    expect(source).toContain('!mobileHistoryPageAddedRows(transaction.startItems, listDataRef.current)');
+    expect(source).toContain('lastAutoLoadEarlierKeyRef.current = committedHistoryProgressKey;');
     expect(source).not.toContain('message.historyLoadConfirmation');
     expect(source).toContain('MOBILE_HISTORY_ANCHOR_VERIFY_MAX_FRAMES');
     expect(source).toContain('MOBILE_HISTORY_ANCHOR_VERIFY_MAX_MS');
@@ -100,16 +98,17 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('const currentOffset = scrollMetricsRef.current.offsetY;');
     expect(source).not.toContain('const currentOffset = listState.scroll;');
     expect(source).not.toContain('if (finalTarget !== null) scrollToOffsetProgrammatically(finalTarget, false);');
-    expect(source).toContain('const restoreHistoryAnchorOnce = useCallback');
-    expect(source).toContain('restoreHistoryAnchorOnce(transaction.generation)');
+    expect(source).toContain('shouldStageAndroidHistoryPrepend(');
+    expect(source).toContain('shouldDisableAndroidHistoryPrependNativeMvcp(');
+    expect(source).toContain('releaseAndroidPrependViewportOwnership(');
+    expect(source).toContain('CANCEL_LEGEND_LIST_SCROLL_SENTINEL');
     expect(source).toContain('transaction.userControlledAfterCommit = true');
     expect(source).toContain('if (viewportTakenOver) transaction.userControlledDuringRequest = true;');
-    expect(source).toContain('if (transaction.userControlledDuringRequest) {');
     const touchStartStart = source.indexOf('const handleHistoryTouchStart = useCallback');
     const touchStartEnd = source.indexOf('const maybeTriggerHistoryTouch', touchStartStart);
     const touchStartSource = source.slice(touchStartStart, touchStartEnd);
     expect(touchStartSource).toContain('handoffHistoryPrependToUser(false)');
-    const triggerTouchStart = source.indexOf('const maybeTriggerHistoryTouch = useCallback');
+    const triggerTouchStart = source.indexOf('const maybeTriggerHistoryTouch = (');
     const triggerTouchEnd = source.indexOf('const handleHistoryTouchMove', triggerTouchStart);
     expect(source.slice(triggerTouchStart, triggerTouchEnd)).toContain('handoffHistoryPrependToUser();');
     const maybeFinishStart = source.indexOf('const maybeFinishHistoryPrependTransaction = useCallback');
@@ -122,27 +121,15 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('transaction.userHandoffPending = true;');
     expect(source).toContain('currentTransaction.userHandoffPending = false;');
     expect(source).toContain('queuedLoadEarlierRef.current = true');
-    expect(source).toContain('setHistoryPrependNativeMvcpDisabled(true)');
-    expect(source).toMatch(
-      /MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR\s+&& !historyPrependNativeMvcpDisabledRef\.current/,
-    );
-    expect(source).toContain('if (!historyPrependNativeMvcpDisabled) return;');
-    expect(source).toContain('flushQueuedLoadEarlier();');
     expect(source).toContain('isMomentumScrollingRef.current');
     expect(listSource).toContain('onMomentumScrollBegin={handleMomentumScrollBegin}');
-    expect(listSource).toContain('onMomentumScrollEnd={handleMomentumScrollEnd}');
-    const beginLoadEarlierStart = source.indexOf('const beginLoadEarlier = useCallback');
+    expect(listSource).toMatch(/onMomentumScrollEnd=\{\(event\) => \{\s*handleMomentumScrollEnd\(event\);/);
+    const beginLoadEarlierStart = source.indexOf('const beginLoadEarlier = (');
     const beginLoadEarlierEnd = source.indexOf('const flushQueuedLoadEarlier', beginLoadEarlierStart);
     const beginLoadEarlierSource = source.slice(beginLoadEarlierStart, beginLoadEarlierEnd);
-    const flushLoadEarlierStart = source.indexOf('const flushQueuedLoadEarlier = useCallback');
-    const flushLoadEarlierEnd = source.indexOf('const requestLoadEarlier', flushLoadEarlierStart);
-    const flushLoadEarlierSource = source.slice(flushLoadEarlierStart, flushLoadEarlierEnd);
     expect(beginLoadEarlierSource).toContain('if (userScrollForOlderRef.current)');
     expect(beginLoadEarlierSource).toContain('nearBottomRef.current = false');
-    expect(flushLoadEarlierSource).toContain('isDraggingRef.current');
-    expect(flushLoadEarlierSource).toContain('isMomentumScrollingRef.current');
-    expect(flushLoadEarlierSource).toContain('historyTouchStartYRef.current !== null');
-    const dragStart = source.indexOf('const handleScrollBeginDrag = useCallback');
+    const dragStart = source.indexOf('const handleScrollBeginDrag = usePositionBoundHandler');
     const dragEnd = source.indexOf('const handleScrollEndDrag', dragStart);
     const dragSource = source.slice(dragStart, dragEnd);
     expect(dragSource).not.toContain('readingOlderRef.current = false');
@@ -151,7 +138,7 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     const touchStart = source.indexOf('const handleHistoryTouchStart = useCallback');
     const touchMove = source.indexOf('const maybeTriggerHistoryTouch', touchStart);
     expect(source.slice(touchStart, touchMove)).toContain('isMomentumScrollingRef.current = false');
-    const scrollStart = source.indexOf('const handleScroll = useCallback');
+    const scrollStart = source.indexOf('const handleScroll = (');
     const scrollEnd = source.indexOf('const handleHistoryTouchStart', scrollStart);
     const scrollSource = source.slice(scrollStart, scrollEnd);
     expect(scrollSource.indexOf('if (readingOlderRef.current)'))
@@ -202,7 +189,7 @@ it('resets identity-bound row state before a recycled cell displays another item
     expect(bubbleSource).toContain('useRecyclingState(false)');
     expect(bubbleSource).toContain('useRecyclingState<{');
     expect(bubbleSource).toContain('useRecyclingState<string | null>(null)');
-    expect(source).toContain('const [contentWidth, setContentWidth] = useRowState(0);');
+    expect(source).toContain('const [measuredBody, setMeasuredBody] = useRowState({');
     expect(source).toContain('<LegendListRowContext.Provider value>');
     for (const component of ['AttachmentStrip', 'MediaPreview', 'PendingAttachmentImage']) {
       const componentStart = source.indexOf(`function ${component}(`);
@@ -294,7 +281,7 @@ it('renders message bodies natively with in-place per-block selectable text', ()
       /\{!showTableDocument \? \(\s*<View\s+collapsable=\{false\}\s+style=\{\[\s+pinSettledWidth \? \{ width: contentWidth, maxWidth: '100%' \} : null,/,
     );
     expect(markdownBodySource).toContain(
-      "key={`${group.key}:${pinSettledWidth ? contentWidth : 'hug'}`}",
+      "const key = `${group.key}:${textWidthKey}`;",
     );
     expect(markdownBodySource).not.toContain('SelectableMarkdownWebView');
     expect(source).not.toContain('SelectableMarkdownWebView');

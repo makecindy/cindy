@@ -1,4 +1,8 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import {
+  evaluateCapabilityPolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import { isAsyncQuestionReplyClientId, parseAsyncQuestionReplyWireText } from '@cindy/maker-shared/interaction';
 import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import {
@@ -88,7 +92,15 @@ function isExactPiPackageCommand(text: string): boolean {
 
 function canTrustDesktopPiCommand(item: AgentInputQueuedMessage): boolean {
   const semanticOrigin = item.origin as { kind?: unknown } | undefined;
-  return isExactPiPackageCommand(item.text)
+  const subject = resolveHostExecutionSubject({
+    accountScopeActive: !item.sourcePlugin,
+    outlet: 'desktop',
+    sharedTaskGuest: Boolean(item.sharedTaskAuthor),
+    channelGuest: Boolean(item.feishuGuestScope || item.channelGuestInput),
+    peerInboxGuest: Boolean(item.peerInbox),
+  });
+  return evaluateCapabilityPolicy(subject, 'plugins').allowed
+    && isExactPiPackageCommand(item.text)
     && extractPlainText(item.persistedContent) === item.text
     && (item.files?.length ?? 0) === 0
     && (item.mentions?.length ?? 0) === 0
@@ -203,6 +215,25 @@ export function queuedDeviceInputOrigin(item: AgentInputQueuedMessage): DeviceIn
   if (!isDeviceInputSource(item) || item.originalSyntheticTrigger || item.silent || item.directSessionRecovery) return 'unknown';
   if (item.sourceDevice || item.fromMobileClient) return 'remote';
   return item.localRendererInput === true ? 'local' : 'unknown';
+}
+
+export const QUEUED_EXECUTION_SOURCE = Symbol('queued-execution-source');
+export interface QueuedExecutionSource {
+  readonly originKind?: string;
+  readonly autoResume: boolean;
+  readonly sourcePlugin: boolean;
+  readonly forwardedRequest: boolean;
+}
+
+export function queuedExecutionSource(item: AgentInputQueuedMessage): QueuedExecutionSource {
+  return {
+    originKind: item.origin?.kind,
+    autoResume: item.autoResume === true,
+    sourcePlugin: Boolean(item.sourcePlugin),
+    forwardedRequest: item.autoReviewUserText
+      ? typeof item.autoReviewUserText === 'object'
+      : item.origin?.kind === 'session',
+  };
 }
 
 export function stampTrustedDeviceLinkQueuedOrigin(

@@ -48,7 +48,7 @@ export function RunningElapsed({ startedAtMs }: { startedAtMs: number }) {
 export function tailOutputLines(text: string, maxLines = OUTPUT_TAIL_MAX_LINES): string[] {
   // eslint-disable-next-line no-control-regex
   const withoutAnsi = text.replace(
-    /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g,
+    /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g,
     '',
   );
   const lines = withoutAnsi.split('\n').map((line) => {

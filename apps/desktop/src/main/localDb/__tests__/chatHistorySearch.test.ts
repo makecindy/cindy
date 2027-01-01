@@ -10,16 +10,17 @@ const embeddingMocks = vi.hoisted(() => ({
   embedSync: vi.fn(),
 }));
 
-vi.mock('../client/current', () => ({
-  getDbClient: () => ({
+vi.mock('../client/current', () => {
+  const client = {
     vecAvailable: true,
     query: dbMocks.query,
     queryOne: dbMocks.queryOne,
     drizzle: {
       select: dbMocks.select,
     },
-  }),
-}));
+  };
+  return { getDbClient: () => client };
+});
 
 vi.mock('../../embedding-host', () => ({
   getEmbeddingService: () => embeddingMocks,
@@ -40,6 +41,24 @@ vi.mock('../../logger', () => ({
 
 import { prepareChatHistorySearch, searchChatHistoryHybrid } from '../chatHistorySearch';
 import { setChatEmbeddingEnabled } from '../../embedders/chat-history-embedder';
+
+type SearchRow = Record<string, unknown>;
+
+function answerRankedRead(rows: readonly SearchRow[], sql: string, params: unknown[]): unknown[] | null {
+  if (sql.includes(' AS rowids')) return [{ rowids: JSON.stringify(rows.map((_, index) => index + 1)) }];
+  if (!sql.includes('json_each(?) hit')) return null;
+  const rowids = params.map((param) => {
+    try { return JSON.parse(String(param)) as unknown; } catch { return null; }
+  }).find(Array.isArray) as number[];
+  return rowids
+    .map((rowid, hitIndex) => ({ ...rows[rowid - 1]!, hitIndex }))
+    .slice(0, Number(params.at(-1)));
+}
+
+function mockSearchRows(rows: readonly SearchRow[]): void {
+  dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) =>
+    answerRankedRead(rows, sql, params) ?? rows);
+}
 
 describe('searchChatHistoryHybrid', () => {
   beforeEach(() => {
@@ -67,7 +86,9 @@ describe('searchChatHistoryHybrid', () => {
       skipVector: true,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(1);
+    expect(dbMocks.query).toHaveBeenCalledTimes(2);
+    expect(dbMocks.query.mock.calls[0][0]).toContain('messages_fts');
+    expect(dbMocks.query.mock.calls[1][0]).toContain('CROSS JOIN messages m');
     expect(dbMocks.queryOne).not.toHaveBeenCalled();
     expect(embeddingMocks.embedSync).not.toHaveBeenCalled();
     expect(result.vectorUsed).toBe(false);
@@ -92,7 +113,9 @@ describe('searchChatHistoryHybrid', () => {
       offset: 0,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(1);
+    expect(dbMocks.query).toHaveBeenCalledTimes(2);
+    expect(dbMocks.query.mock.calls[0][0]).toContain('messages_fts');
+    expect(dbMocks.query.mock.calls[1][0]).toContain('CROSS JOIN messages m');
     expect(dbMocks.queryOne).not.toHaveBeenCalled();
     expect(embeddingMocks.embedSync).not.toHaveBeenCalled();
     expect(result.vectorUsed).toBe(false);
@@ -125,7 +148,7 @@ describe('searchChatHistoryHybrid', () => {
   });
 
   it('hydrates every radius-zero anchor with one batch query', async () => {
-    dbMocks.query.mockResolvedValue([
+    mockSearchRows([
       { messageId: 'm1', sessionId: 's1', role: 'user', createdAt: 1_000, snippet: 'first' },
       { messageId: 'm2', sessionId: 's1', role: 'assistant', createdAt: 2_000, snippet: 'second' },
     ]);
@@ -180,7 +203,7 @@ describe('searchChatHistoryHybrid', () => {
   });
 
   it('keeps a radius-zero hit when its anchor row is missing', async () => {
-    dbMocks.query.mockResolvedValue([
+    mockSearchRows([
       { messageId: 'm1', sessionId: 's1', role: 'user', createdAt: 1_000, snippet: 'first' },
       { messageId: 'm2', sessionId: 's1', role: 'assistant', createdAt: 2_000, snippet: 'second' },
     ]);
@@ -263,9 +286,9 @@ describe('searchChatHistoryHybrid', () => {
         rewindAt: null,
       },
     };
-    dbMocks.query.mockImplementation(async (sql: string) => {
+    dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
       if (sql.includes('messages_fts')) {
-        return [
+        return answerRankedRead([
           {
             messageId: 'm2',
             sessionId: 's1',
@@ -273,7 +296,10 @@ describe('searchChatHistoryHybrid', () => {
             createdAt: 2_000,
             snippet: 'anchor',
           },
-        ];
+        ], sql, params);
+      }
+      if (sql.includes('CROSS JOIN messages m')) {
+        return [];
       }
       return [
         { ...rows.before, _anchorOrder: 0, _side: 0 },
@@ -299,14 +325,14 @@ describe('searchChatHistoryHybrid', () => {
       skipVector: true,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(2);
+    expect(dbMocks.query).toHaveBeenCalledTimes(4);
     expect(result.hits[0].context.map((item) => item.id)).toEqual(['m1', 'm2', 'm3']);
   });
 
   it('keeps another batched context intact when an anchor disappears before hydration', async () => {
-    dbMocks.query.mockImplementation(async (sql: string) => {
+    dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
       if (sql.includes('messages_fts')) {
-        return [
+        return answerRankedRead([
           {
             messageId: 'missing',
             sessionId: 's1',
@@ -321,7 +347,10 @@ describe('searchChatHistoryHybrid', () => {
             createdAt: 2_000,
             snippet: 'present',
           },
-        ];
+        ], sql, params);
+      }
+      if (sql.includes('CROSS JOIN messages m')) {
+        return [];
       }
       return [
         {
@@ -372,9 +401,8 @@ describe('searchChatHistoryHybrid', () => {
       createdAt: 1_000 + index,
       snippet: `billing ${index + 1}`,
     }));
-    dbMocks.query.mockImplementation(async (_sql: string, params: unknown[]) => {
-      const limit = Number(params.at(-1));
-      return ftsRows.slice(0, limit);
+    dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
+      return answerRankedRead(ftsRows, sql, params) ?? [];
     });
     dbMocks.select.mockImplementation((selection?: unknown) => ({
       from: () => ({
@@ -413,10 +441,12 @@ describe('searchChatHistoryHybrid', () => {
       fusePoolLimit: 51,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(1);
-    expect(dbMocks.query.mock.calls[0][0]).toContain('substr(m.content, 1, ?)');
-    expect(dbMocks.query.mock.calls[0][1][0]).toBe(16_384);
-    expect(dbMocks.query.mock.calls[0][1].at(-1)).toBe(51);
+    expect(dbMocks.query).toHaveBeenCalledTimes(3);
+    expect(dbMocks.query.mock.calls[0][0]).toContain(' AS rowids');
+    expect(dbMocks.query.mock.calls[1][0]).toContain('substr(m.content, 1, ?)');
+    expect(dbMocks.query.mock.calls[1][1][0]).toBe(16_384);
+    expect(dbMocks.query.mock.calls[1][1].at(-1)).toBe(51);
+    expect(dbMocks.query.mock.calls[2][0]).toContain('CROSS JOIN messages m');
     expect(result.hits.map((hit) => hit.sessionId)).toEqual(['s2']);
     expect(result.nextOffset).toBeNull();
   });
@@ -430,7 +460,7 @@ describe('searchChatHistoryHybrid', () => {
       distance: index,
     }));
     dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes('messages_fts')) return [];
+      if (sql.includes('messages_fts') || sql.includes('CROSS JOIN messages m')) return [];
       const limit = Number(params.at(-1));
       return vectorRows.slice(0, limit);
     });
@@ -472,8 +502,8 @@ describe('searchChatHistoryHybrid', () => {
       fusePoolLimit: 51,
     });
 
-    expect(dbMocks.query).toHaveBeenCalledTimes(2);
-    expect(dbMocks.query.mock.calls[1][1].at(-1)).toBe(51);
+    expect(dbMocks.query).toHaveBeenCalledTimes(3);
+    expect(dbMocks.query.mock.calls[2][1].at(-1)).toBe(51);
     expect(result.hits.map((hit) => hit.sessionId)).toEqual(['s2']);
     expect(result.nextOffset).toBeNull();
   });
@@ -496,7 +526,7 @@ describe('searchChatHistoryHybrid', () => {
       },
     ];
     dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes('messages_fts')) return [];
+      if (sql.includes('messages_fts') || sql.includes('CROSS JOIN messages m')) return [];
       const limit = Number(params.at(-1));
       return vectorRows.slice(0, limit);
     });
@@ -542,7 +572,7 @@ describe('searchChatHistoryHybrid', () => {
     await searchChatHistoryHybrid({ ...baseArgs, offset: 1 });
 
     expect(embeddingMocks.embedSync).toHaveBeenCalledTimes(1);
-    expect(dbMocks.query).toHaveBeenCalledTimes(4);
+    expect(dbMocks.query).toHaveBeenCalledTimes(6);
   });
 
   it.each([false, true])('reuses retrieval without changing pages (embedding failure: %s)', async (embeddingFails) => {
@@ -554,7 +584,7 @@ describe('searchChatHistoryHybrid', () => {
       content: `billing ${index + 1}`,
       distance: index,
     }));
-    dbMocks.query.mockResolvedValue(rows);
+    mockSearchRows(rows);
     dbMocks.queryOne.mockResolvedValue({ rowid: 1 });
     if (embeddingFails) embeddingMocks.embedSync.mockRejectedValue(new Error('offline'));
     else embeddingMocks.embedSync.mockResolvedValue({ embeddings: [[0.1, 0.2]] });
@@ -595,7 +625,7 @@ describe('searchChatHistoryHybrid', () => {
     expect(prepared.every(page => page.poolCapped && page.poolSize === 3)).toBe(true);
     expect(prepared.every(page => page.vectorUsed === !embeddingFails)).toBe(true);
     expect(prepared[0].hits[0].context[0].content).toBe('billing 1');
-    expect(dbMocks.query).toHaveBeenCalledTimes(embeddingFails ? 1 : 2);
+    expect(dbMocks.query).toHaveBeenCalledTimes(embeddingFails ? 3 : 4);
     expect(dbMocks.queryOne).toHaveBeenCalledTimes(1);
     expect(embeddingMocks.embedSync).toHaveBeenCalledTimes(1);
   });
@@ -609,7 +639,7 @@ describe('searchChatHistoryHybrid', () => {
       agentKind: null, roles: null, contextRadius: 0, skipVector: true,
     } as const;
     const page = { limit: 2, offset: 0 };
-    const setHit = (messageId: string) => dbMocks.query.mockResolvedValue([
+    const setHit = (messageId: string) => mockSearchRows([
       { messageId, sessionId: 's1', role: 'user', createdAt: 1_000, content: messageId },
     ]);
     setHit('old');
@@ -622,6 +652,6 @@ describe('searchChatHistoryHybrid', () => {
     expect((await oldSearch(page)).hits.map(hit => hit.messageId)).toEqual(['old']);
     expect((await refreshedSearch(page)).hits.map(hit => hit.messageId)).toEqual(['new']);
     expect((await otherSearch(page)).hits.map(hit => hit.messageId)).toEqual(['other-query']);
-    expect(dbMocks.query).toHaveBeenCalledTimes(3);
+    expect(dbMocks.query).toHaveBeenCalledTimes(9);
   });
 });

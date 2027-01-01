@@ -37,7 +37,7 @@ import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
 
 import { useRuns } from '../hooks/useRuns';
 import { useSessionReferences } from '../hooks/useSessionReferences';
-import { cronToConfig, formatIntervalDuration, summarizeConfig } from '../lib/cronCodexPreset';
+import { formatIntervalDuration, summarizeCron } from '../lib/cronCodexPreset';
 import {
   describeDestination,
   formatDuration,
@@ -448,7 +448,7 @@ export function RunHistoryPane({
   const isProjectSchedule = s.source === 'project';
   const timingText = s.manual
     ? t('scheduler.detail.manualTrigger')
-    : s.intervalMs ? formatIntervalDuration(s.intervalMs, appI18n.language) : summarizeConfig(cronToConfig(s.cronExpr), t);
+    : s.intervalMs ? formatIntervalDuration(s.intervalMs, appI18n.language) : summarizeCron(s.cronExpr, t);
   const rules = schedulePrTriggers(s);
   const prText = rules.map(rule => `${rule.url.replace(/^https:\/\/github\.com\//, '').replace('/pull/', '#')
     .replace(/^https:\/\/[^/]+\//, '').replace('/-/merge_requests/', '!')} · ${t(`scheduler.prTrigger.${rule.change}`)}`).join(', ');
@@ -846,7 +846,7 @@ export function RunHistoryPane({
                           ? 'bg-[var(--card-status-error)]'
                           : run.status === 'running'
                             ? 'bg-[var(--status-bar-accent)]'
-                            : 'bg-[var(--text-tertiary)]/35';
+                            : 'bg-[color-mix(in_srgb,var(--text-tertiary)_35%,transparent)]';
                     return (
                       <button
                         key={run.id}

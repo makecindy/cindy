@@ -2,15 +2,21 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEventHan
 import { useTranslation } from 'react-i18next';
 import { useInRouterContext, useLocation, useNavigate, type Location, type NavigateFunction } from 'react-router-dom';
 import { cn } from '@/lib/utils';
+import { AttentionDot } from '@/components/sidebar/AttentionDot';
+import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
+import type { PluginMarketItem } from '../../../shared/pluginMarket';
+import { usePluginRatingStatistics } from './lib/usePluginReviews';
 import { PluginReviewsSection } from './PluginReviewsSection';
+import type { PluginQuestionDetails } from './PluginAskCindy';
 
 type ReviewNavigationProps = {
   identity: string;
+  marketItem?: PluginMarketItem | null;
   pluginId?: string;
   name: string;
   installedVersion?: string;
+  pluginFallback?: Partial<PluginQuestionDetails>;
   onChanged?: () => void;
-  onShowDetails?: () => void;
   children: (navigation: {
     openReviews?: MouseEventHandler<HTMLButtonElement>;
     showShortcut?: boolean;
@@ -34,8 +40,13 @@ export function PluginDetailReviewNavigation(props: ReviewNavigationProps) {
     : props.children({});
 }
 
-function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, onShowDetails, children }: ReviewNavigationProps & { pluginId: string }) {
+function RoutedReviewNavigation({ pluginId, marketItem, name, installedVersion, pluginFallback, onChanged, children }: ReviewNavigationProps & { pluginId: string }) {
   const { t } = useTranslation();
+  const ratingCount = usePluginRatingStatistics(marketItem)?.count;
+  const hasFeedback = usePluginReviewUpdates().feedback?.some(item => item.kind !== 'public' && item.pluginId === pluginId);
+  const reviewLabel = ratingCount
+    ? t('settings.ghosts.reviews.tabWithCount', { count: ratingCount })
+    : t('settings.ghosts.reviews.tab');
   const location = useLocation();
   const navigate = useNavigate();
   const id = useId();
@@ -47,7 +58,7 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, o
   const [pastTabs, setPastTabs] = useState(false);
   const route = location.state?.pluginReview;
   const currentUrl = { pathname: location.pathname, search: location.search, hash: location.hash };
-  const showingReviews = Boolean(onShowDetails) || route?.pluginId === pluginId;
+  const showingReviews = route?.pluginId === pluginId;
 
   useEffect(() => {
     const node = tabs.current;
@@ -99,8 +110,8 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, o
   }
   function showDetails() {
     if (!showingReviews) return;
-    if (onShowDetails) {
-      onShowDetails();
+    if (route?.direct) {
+      clearPluginReviewLocation(location, navigate);
       detailTab.current?.focus({ preventScroll: true });
       return;
     }
@@ -133,7 +144,8 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, o
             selected ? 'border-[var(--text-primary)] font-medium text-[var(--text-primary)]'
               : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]')}
           onClick={reviews ? openReviews : showDetails}>
-          {t(reviews ? 'settings.ghosts.reviews.tab' : 'settings.ghosts.market.details')}
+          {reviews ? reviewLabel : t('settings.ghosts.market.details')}
+          {reviews && !showingReviews && hasFeedback ? <AttentionDot tone="done" className="ms-1 inline-block align-middle" /> : null}
         </button>;
       })}
     </div>
@@ -143,7 +155,8 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, o
     </div>
     <div role="tabpanel" id={`${id}-reviews-panel`} aria-labelledby={`${id}-reviews-tab`} tabIndex={0} hidden={!showingReviews}
       className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]">
-      {showingReviews ? <PluginReviewsSection request={{ pluginId }} name={name} installedVersion={installedVersion} onChanged={onChanged} /> : null}
+      {showingReviews ? <PluginReviewsSection request={{ pluginId }} name={name} marketItem={marketItem}
+        installedVersion={installedVersion} pluginFallback={pluginFallback} onChanged={onChanged} /> : null}
     </div>
   </>;
   return children({ openReviews, showShortcut: pastTabs && !showingReviews, leaveDetail, renderDetails });

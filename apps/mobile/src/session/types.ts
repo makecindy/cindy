@@ -1,3 +1,4 @@
+import type { AppNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import type { MobileSessionAgentSwitchIntent } from '@cindy/maker-shared/device-link-contract';
@@ -59,6 +60,7 @@ export interface RemoteSession {
   clearedAt?: string | null;
   activeTurnStartedAt?: number | null;
   interruptedTurnStartedAt?: number | null;
+  interruptedAwaitingAnswerAt?: number | null;
   lastTurnEndedAt?: number | null;
   lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   status: RemoteSessionStatus;
@@ -66,6 +68,8 @@ export interface RemoteSession {
   agentDeviceId?: string | null;
   agentSwitchIntent?: RemoteSessionAgentSwitchIntent | null;
   pluginEngineSwitchIntent?: import('./pluginEngines').MobilePluginEngineSwitchIntent | null;
+  pluginEngineDisplay?: import('@cindy/maker-shared').SessionPluginEngineDisplay | null;
+  remoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   modelGroupBinding?: RemoteSessionModelGroupBinding | null;
   source?: string | null;
   imChannel?: string | null;
@@ -118,7 +122,13 @@ export interface RemoteSession {
   cacheSeeded?: boolean;
   pendingLocalCreation?: boolean;
   creationPreviewOnly?: boolean;
-  sideChatCreationError?: 'session.sideChat.unsupported' | 'session.sideChat.waitForReply' | 'session.sideChat.createFailed';
+  sideChatCreationError?:
+    | 'session.sideChat.unsupported'
+    | 'session.sideChat.waitForReply'
+    | 'session.sideChat.unavailable'
+    | 'message.queue.codexResumeNotReady'
+    | 'session.sideChat.createFailed'
+    | AppNotRunningI18nKey;
 }
 
 export interface RemoteSessionModelGroupBinding {
@@ -280,6 +290,8 @@ export interface QueueProjectionSource {
 
 export interface InputProjection {
   clearBoundary?: { deviceId: string; value: number | null };
+  restoredQuestionClientIds?: string[];
+  restoredQuestionBatch?: string;
   queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];

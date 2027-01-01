@@ -63,6 +63,7 @@ export default function OnboardingScreen() {
   const { width, height } = useWindowDimensions();
   const translateX = useRef(new Animated.Value(0)).current;
   const activePageRef = useRef(0);
+  const pageWidthRef = useRef(width);
   const demoTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [activePage, setActivePage] = useState(0);
   const [demoPlaying, setDemoPlaying] = useState(false);
@@ -114,14 +115,14 @@ export default function OnboardingScreen() {
       activePageRef.current = next;
       setActivePage(next);
       Animated.spring(translateX, {
-        toValue: -next * width,
+        toValue: -next * pageWidthRef.current,
         damping: 24,
         stiffness: 210,
         mass: 0.78,
         useNativeDriver: true,
       }).start();
     },
-    [pages.length, stopDemo, translateX, width],
+    [pages.length, stopDemo, translateX],
   );
 
   const startDemo = useCallback(() => {
@@ -147,6 +148,7 @@ export default function OnboardingScreen() {
   }, [accountId, router, stopDemo]);
 
   useEffect(() => {
+    pageWidthRef.current = width;
     translateX.setValue(-activePageRef.current * width);
   }, [translateX, width]);
 

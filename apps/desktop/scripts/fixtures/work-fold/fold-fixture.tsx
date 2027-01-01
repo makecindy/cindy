@@ -48,6 +48,16 @@ const generatedImage: ChatMessage[] = [
   say('poster-answer', 42, '海报画好了：海边、花田和小火车都在画面里。', { assistantPhase: 'final_answer', turnCompleted: true }),
 ];
 
+const chartUrl = (index: number) => `xdt-image://fixture/chart-${index}.png`;
+const commandImages: ChatMessage[] = [
+  { ...say('chart-ask', 0, '把五个地区的销量各画一张图。'), role: 'user' },
+  call('chart-read', 2, 'Read', { file_path: '/repo/sales.csv' }), result('chart-read', 3, 'region,sales'),
+  say('chart-note', 4, '数据读好了，开始画图。', { assistantPhase: 'commentary' }),
+  call('chart-draw', 5, 'Bash', { command: 'python draw.py' }),
+  result('chart-draw', 20, JSON.stringify({ text: 'saved 5 charts', cindy_process_media: [1, 2, 3, 4, 5].map((index) => ({ kind: 'image', url: chartUrl(index), source: 'command' })) })),
+  say('chart-answer', 22, '五张图都画好了，华东的增长最快。', { assistantPhase: 'final_answer', turnCompleted: true }),
+];
+
 function rowsFor(scenario: string): ChatMessage[] {
   if (scenario === 'automation-repeat') {
     return ['PR #18522', 'PR #18523', '构建检查与自动化回归测试结果汇总及异常提醒'].flatMap((scheduleName, i) => [
@@ -60,6 +70,19 @@ function rowsFor(scenario: string): ChatMessage[] {
     const rows = rowsFor(scenario === 'automation-live' ? 'default' : 'completed');
     const scheduleName = scenario === 'automation-long' ? 'Daily build verification and failure report' : 'PR #18522';
     return [{ ...rows[0], automationOrigin: { kind: 'scheduler', scheduleName, scheduleId: 'pr' } }, ...rows.slice(1)];
+  }
+  if (scenario === 'delivery-video') {
+    const files = [
+      { path: '/exports/trailer.mp4', title: '游戏预告片 · 完整版', size: 74555240 },
+      { path: '/exports/teaser.mp4', title: '游戏预告片 · 预览版', size: 17152893 },
+    ];
+    const refs = files.map(({ path, title, size }) => ({ url: 'xdt-file://open?path=' + encodeURIComponent(path), title, size }));
+    return [
+      { ...say('ask-files', 0, '把两版预告片发给我。'), role: 'user' },
+      call('delivery', 1, 'mcp:cindy:deliver_files', { files }),
+      result('delivery', 2, JSON.stringify({ ok: true, xdt_delivered_files: refs })),
+      say('answer-files', 3, '两版都已导出，可以点开预览。', { assistantPhase: 'final_answer', turnCompleted: true }),
+    ];
   }
   if (scenario === 'delivery') {
     const files = ['项目概览', '设计提案', '用户调研', '交互说明', '验收报告'].map(name => ({ path: '/repo/' + name + '.pdf' }));
@@ -74,6 +97,7 @@ function rowsFor(scenario: string): ChatMessage[] {
     ];
   }
   if (scenario === 'generated-image') return generatedImage;
+  if (scenario === 'command-images') return commandImages;
   if (scenario === 'single') return phases.slice(0, 7).filter((row) => row.clientId !== 'note-1');
   if (scenario === 'completed') return [...phases, result('test', 90, 'Tests: 214 passed'), answer];
   return phases;
