@@ -50,13 +50,13 @@ export async function persistSubagentTranscript(runId: string, raw: unknown, all
     const payload = JSON.stringify(entry);
     await db.exec(
       `INSERT INTO subagent_transcript_entries (run_id, event_id, entry, revision)
-       SELECT id, ?, ?, (SELECT coalesce(max(revision), 0) + 1 FROM subagent_transcript_entries WHERE run_id = ?)
-       FROM subagent_runs WHERE id = ? AND deleted_at IS NULL AND rewind_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM subagent_transcript_entries WHERE run_id = ? AND event_id = ?
-           AND json_remove(entry, '$.occurredAt') = json_remove(?, '$.occurredAt'))
-       ON CONFLICT (run_id, event_id) DO UPDATE SET entry = excluded.entry, revision = excluded.revision
-       WHERE json_remove(entry, '$.occurredAt') <> json_remove(excluded.entry, '$.occurredAt')`,
-      [id, payload, runId, runId, runId, id, payload],
+       SELECT r.id, p.event_id, p.entry, (SELECT coalesce(max(revision), 0) + 1 FROM subagent_transcript_entries WHERE run_id = r.id)
+       FROM (SELECT ? AS event_id, ? AS entry) AS p JOIN subagent_runs AS r ON r.id = ?
+       WHERE r.deleted_at IS NULL AND r.rewind_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM subagent_transcript_entries AS e WHERE e.run_id = r.id AND e.event_id = p.event_id
+           AND json_remove(e.entry, '$.occurredAt') = json_remove(p.entry, '$.occurredAt'))
+       ON CONFLICT (run_id, event_id) DO UPDATE SET entry = excluded.entry, revision = excluded.revision`,
+      [id, payload, runId],
     );
   }
 }

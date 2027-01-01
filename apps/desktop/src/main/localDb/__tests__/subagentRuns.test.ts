@@ -1643,6 +1643,7 @@ describe('durable Subagent runs', () => {
       await write(other, stored);
       const before = rows(run);
       const otherBefore = rows(other);
+      expect(otherBefore).toHaveLength(3);
       resetWal();
 
       await write(run, later(stored));
