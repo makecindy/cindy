@@ -7,6 +7,7 @@ import { evaluateTransportStatement } from './agentNetTransportStatement.js';
 import { DirectMediaRouteState, agentNetStunServer, extractDateHeader, stripTrailingSlashes } from '@cindy/agent-net-protocol';
 import { AgentNetMembership } from '@cindy/agent-net';
 import { normalizeAgentNetReportedName } from '@cindy/device-link';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import { readAgentNetDirectoryCache, writeAgentNetDirectoryCache } from './agentNetDirectoryCache.js';
 import {
   getCachedPeerOfficialStunServer,
@@ -361,9 +362,9 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     const live = liveMembers();
     if (live) opened.restrictPeers?.(live.rule());
     if (sessionConfig) opened.useSessions?.(sessionConfig);
-    let renewal: ReturnType<typeof setTimeout> | undefined;
+    let renewal: (() => void) | undefined;
     const scheduleRenewal = (expiresAt: number, retry = false) => {
-      renewal = setTimeout(() => {
+      renewal = scheduleUnrefTimeout(() => {
         if (socket !== opened) return;
         void ensureClient().then(async (next) => {
           assertCurrent(); if (socket !== opened) return;
@@ -380,11 +381,11 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
           scheduleRenewal(next.certificate.expiresAt);
         }).catch(() => { if (socket === opened) scheduleRenewal(expiresAt, true); });
       }, retry ? 60_000 : Math.max(60_000, expiresAt - Date.now() - RENEWAL_MARGIN_MS));
-      (renewal as { unref?: () => void }).unref?.();
     };
     scheduleRenewal(api.certificate.expiresAt);
     opened.once('close', () => {
-      if (renewal) clearTimeout(renewal);
+      renewal?.();
+      renewal = undefined;
       if (socket === opened) { socket = null; connectedAt.clear(); delegationsChanged(null); }
     });
     return opened;
