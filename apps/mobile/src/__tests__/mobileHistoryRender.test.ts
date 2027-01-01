@@ -119,6 +119,64 @@ it('shows already read history above a gap row and replaces it once the pages in
   }
 });
 
+describe('a question whose turn is only partly loaded', () => {
+  const question = row(0, 'user', 'Long task');
+  const work = Array.from({ length: 60 }, (_, step) => [row(step * 3 + 1, 'assistant', `Progress ${step}`),
+    call(step * 3 + 2), row(step * 3 + 3, 'tool_result', 'ok', `tool-${step * 3 + 2}`)]).flat();
+  const all = [question, ...work];
+  function paged(pageItems: number) {
+    const items = projectHistoryView(all, true);
+    const view = new HistoryViewController<RemoteMessage>({
+      page: async (before) => {
+        const end = before ? items.findIndex((item) => (item.type === 'work' ? item.summary.firstMessageId : item.messages[0]!.id) === before) : items.length;
+        const start = Math.max(0, end - pageItems);
+        const first = items[start]!;
+        return { version: 1, items: items.slice(start, end), hasMore: start > 0,
+          nextCursor: first.type === 'work' ? first.summary.firstMessageId : first.messages[0]!.id };
+      },
+      details: vi.fn(), expanded: vi.fn(async () => undefined),
+    });
+    const render = (options: { staleTail?: ReadonlySet<string>; localUserClientIds?: ReadonlySet<string> }) => buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages: all, streaming: true, sessionId: 'session', ...options },
+      raw: { cacheKey: 'test', messages: all, options: { sessionId: 'session' } },
+    }).items;
+    return { view, render };
+  }
+
+  it.each(['staleTail', 'localUserClientIds'] as const)('marks what is still unloaded below it and drops the mark once loaded (%s)', async (kept) => {
+    const { view, render } = paged(40);
+    const options = { [kept]: new Set([question.clientId]) };
+    try {
+      await view.refresh();
+      const before = render(options);
+      expect(before.map((item) => item.type)).toEqual(['message', 'history_gap', 'work_group']);
+      expect(before[1]).toMatchObject({ key: 'history-gap-message-client-0', loading: false });
+      const older = view.loadOlder();
+      expect(render(options)[1]).toMatchObject({ type: 'history_gap', loading: true });
+      await older;
+      expect(render(options)[1]).toMatchObject({ key: before[1]!.key, loading: false });
+      while (view.getSnapshot().hasMore) await view.loadOlder();
+      expect(render(options).map((item) => item.type)).toEqual(['message', 'work_group']);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  it('adds no mark when the page starts at the question or nothing is pinned above it', async () => {
+    const whole = paged(500);
+    const partial = paged(40);
+    try {
+      await whole.view.refresh();
+      expect(whole.render({ staleTail: new Set([question.clientId]) }).map((item) => item.type)).toEqual(['message', 'work_group']);
+      await partial.view.refresh();
+      expect(partial.render({}).map((item) => item.type)).toEqual(['work_group']);
+    } finally {
+      whole.view.setActive(false);
+      partial.view.setActive(false);
+    }
+  });
+});
+
 describe('remote history preserves original folding', () => {
   it.each([false, true])('keeps the file summary after the whole dispatch (history=%s)', async (ready) => {
     const queued = (index: number, head: number, kind: 'orca' | 'session') => ({

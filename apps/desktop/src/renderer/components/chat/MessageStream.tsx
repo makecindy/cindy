@@ -14,7 +14,7 @@ import { historyAfter } from './historyAfter';
 import { isCloudScrollbackMessage, mergeCloudPrependMessages } from '@/features/bots/useCompanionCloudScrollback';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
+import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistant, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import type { MessageViewportEntry } from './useMessageViewport';
@@ -452,7 +452,7 @@ import {
   collectBotMessageTimeGroups,
   findFirstUnreadBotReplyClientId,
 } from '@/features/bots/botConversationTimeline';
-import { NAVIGATION_KEYS, useNavigationKeyListener } from './useNavigationKeyListener';
+import { NAVIGATION_KEYS, shouldHandleNavigationKey, useNavigationKeyListener } from './useNavigationKeyListener';
 export function isScrollNavigationKey(key: string): boolean {
   return NAVIGATION_KEYS.has(key);
 }
@@ -499,7 +499,7 @@ type MessageStreamProps = {
   simplifiedBotConversation?: boolean;
   foldsSilentTurns?: boolean;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, shown?: ChatMessage) => void;
   messages: ChatMessage[];
   activeErrorClientId?: string | null;
   retryErrorClientId?: string | null;
@@ -1703,26 +1703,34 @@ export function buildRenderItems(
   const resultIsErrorByToolUseId = new Map<string, boolean>();
   const resultTsByToolUseId = new Map<string, number>();
   const resultByToolCall = new Map<ChatMessage, ChatMessage | undefined>();
-  const activeToolCalls = new Map<string, { calls: ChatMessage[]; result?: ChatMessage }>();
+  const activeToolCalls = new Map<string, { calls: ChatMessage[]; boundary: number; result?: ChatMessage }>();
   const settledCardIds = new Set<string>();
   const toolNameByUseId = new Map<string, string>();
   const resultOfAnotherTool = (tool: ChatMessage, result: ChatMessage) => isToolResultOfAnotherTool(
     { toolUseId: tool.toolUseId ?? undefined, toolName: tool.toolName ?? '' }, result, toolNameByUseId,
   );
+  let turnBoundary = 0;
   for (const m of messages) {
+    if (m.role === 'user' || m.role === 'assistant') {
+      turnBoundary += 1;
+    }
     if (m.role === 'tool_use' && m.toolUseId) {
       toolNameByUseId.set(m.toolUseId, m.toolName ?? '');
       const previous = activeToolCalls.get(m.toolUseId);
-      const updatable = m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep';
+      const isAcpTool = m.persistedAgentKind === 'acp' || Boolean(m.acp || m.mcpToolName);
+      const updatable =
+        (m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep') &&
+        !isAcpTool &&
+        previous?.boundary === turnBoundary;
       if (previous?.result && !updatable && !previous.calls.some((call) => call.clientId === m.clientId)) {
         for (const call of previous.calls) resultByToolCall.set(call, previous.result);
-        activeToolCalls.set(m.toolUseId, { calls: [m] });
+        activeToolCalls.set(m.toolUseId, { calls: [m], boundary: turnBoundary });
         resultByToolCall.set(m, undefined);
       } else if (previous) {
         previous.calls.push(m);
         if (previous.calls.some((call) => resultByToolCall.has(call))) resultByToolCall.set(m, previous.result);
       } else {
-        activeToolCalls.set(m.toolUseId, { calls: [m] });
+        activeToolCalls.set(m.toolUseId, { calls: [m], boundary: turnBoundary });
       }
     }
     if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
@@ -5276,9 +5284,13 @@ export function MessageStream({
       if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
         return;
       }
+      if (scrollKey && turnTopAnchoredKeyRef.current !== null && turnTopAnchoredWhileCollapsedRef.current) {
+        resetSessionScrollToLatest(scrollKey);
+        return;
+      }
       saveScrollSnapshot(true);
     };
-  }, [saveScrollSnapshot, sessionId]);
+  }, [saveScrollSnapshot, scrollKey, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -5374,7 +5386,8 @@ export function MessageStream({
     const acknowledge = () => {
       if (restoringRef.current || document.visibilityState !== 'visible' || !document.hasFocus() || !isNearBottomRef.current) return;
       const at = latestSettledAssistantMs(unfoldedRenderItems);
-      if (at > 0) onBotReadThrough(at);
+      const saved = latestSettledAssistant(unfoldedRenderItems, 'saved');
+      if (at > 0) onBotReadThrough(at, saved.at, latestSettledAssistantMs(unfoldedRenderItems, 'finished'), saved.message);
     };
     const frame = requestAnimationFrame(acknowledge);
     window.addEventListener('focus', acknowledge);
@@ -5693,6 +5706,11 @@ export function MessageStream({
   useEffect(() => {
     const root = scrollRef.current;
     if (!root) return;
+    const onUserScrollInput = (event: Event) => {
+      if (root.clientWidth === 0) return;
+      if (event instanceof KeyboardEvent && !shouldHandleNavigationKey(event.key, event.target)) return;
+      turnTopAnchoredWhileCollapsedRef.current = false;
+    };
     const onWheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.metaKey) return;
       clearChipJumpSuppression();
@@ -5803,6 +5821,9 @@ export function MessageStream({
     const onVisibilityChange = () => {
       if (document.hidden) endScrollbarDrag();
     };
+    root.addEventListener('wheel', onUserScrollInput, { passive: true });
+    root.addEventListener('touchmove', onUserScrollInput, { passive: true });
+    root.addEventListener('keydown', onUserScrollInput);
     root.addEventListener('wheel', onWheel, { passive: true });
     root.addEventListener('touchstart', onTouchStart, { passive: true });
     root.addEventListener('touchmove', onTouchMove, { passive: true });
@@ -5815,6 +5836,9 @@ export function MessageStream({
     window.addEventListener('blur', onWindowBlur);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      root.removeEventListener('wheel', onUserScrollInput);
+      root.removeEventListener('touchmove', onUserScrollInput);
+      root.removeEventListener('keydown', onUserScrollInput);
       root.removeEventListener('wheel', onWheel);
       root.removeEventListener('touchstart', onTouchStart);
       root.removeEventListener('touchmove', onTouchMove);
@@ -6919,9 +6943,10 @@ export function MessageStream({
       ) {
         const target = findRenderItemElement(itemsRef.current, turnTopAnchoredTargetKeyRef.current ?? undefined);
         const rect = target?.getBoundingClientRect();
+        const awaitingExpandedMeasure = el.clientWidth > 0 && turnTopAnchoredWhileCollapsedRef.current;
         if (
-          draggingScrollbar || !rect?.height ||
-          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0
+          draggingScrollbar || (!awaitingExpandedMeasure && (!rect?.height ||
+          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0))
         ) {
           turnTopAnchoredKeyRef.current = null;
           setIsTurnTopAnchored(false);

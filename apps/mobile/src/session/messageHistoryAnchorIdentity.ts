@@ -40,20 +40,13 @@ export function mobileMessageHistoryRowKeyByIdentity(
   return items.find((item) => mobileMessageHistoryItemContainsIdentity(item, identityKey))?.key;
 }
 
-export function mobileMessageHistoryOnlyExpandedFirstWorkGroup(
+export function mobileHistoryPageAddedRows(
   previousItems: readonly MobileMessageRenderItem[],
   nextItems: readonly MobileMessageRenderItem[],
 ): boolean {
-  const previousFirst = previousItems[0];
-  const nextFirst = nextItems[0];
-  if (
-    previousFirst?.type !== 'work_group'
-    || nextFirst?.type !== 'work_group'
-    || previousFirst.key === nextFirst.key
-  ) return false;
-  const identityKey = mobileMessageHistoryAnchorIdentity(previousFirst);
-  return identityKey !== undefined
-    && mobileMessageHistoryItemContainsIdentity(nextFirst, identityKey);
+  const visibleRows = (items: readonly MobileMessageRenderItem[]) =>
+    items.reduce((count, item) => item.type === 'history_gap' ? count : count + 1, 0);
+  return visibleRows(nextItems) > visibleRows(previousItems);
 }
 
 function mobileMessageHistoryItemContainsIdentity(

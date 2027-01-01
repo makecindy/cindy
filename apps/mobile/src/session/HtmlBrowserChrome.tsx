@@ -13,6 +13,7 @@ import {
   ChevronRight,
   CodeXml,
   Copy,
+  Download,
   Ellipsis,
   File,
   MessageSquarePlus,
@@ -209,6 +210,13 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
         </View>
           }
         <View pointerEvents="none" style={styles.spacer} />
+        {p.onSave ? button(
+          Download,
+          t("files.preview.saveToPhone"),
+          p.onSave,
+          "filePreview.save",
+          p.busy,
+        ) : null}
         {button(
           Share,
           t("files.preview.a11yShare"),

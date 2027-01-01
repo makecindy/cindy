@@ -104,6 +104,8 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
+import { imageMimeFromUrl } from './remoteMediaDiskCache';
+import { nativeFileSave } from './nativeFileSave';
 import { usePluginResultCard } from './usePluginResultCard';
 import { PluginCardImageGrid, pluginCardSections, pluginCardShowsUrl, urlsShownOutsideCard } from './PluginCardImageGrid';
 import { releaseYieldingHome, releaseYieldingHomeWhen, trackShownBody } from './homeYield';
@@ -372,6 +374,7 @@ import {
   classifyChatPathLinkTarget,
   classifyInlineCodePathCandidate,
 } from '@/session/chatPathCandidate';
+import { ChatContentMarker, ChatKeyboardContext, ChatKeyboardRise, useInlineEditingReport } from '@/session/chatKeyboardFollow';
 import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActivation } from '@/session/chatFilePathContext';
 import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
 import { AgentMessageView } from '@/session/AgentMessageView';
@@ -563,7 +566,7 @@ import {
 import { createMobileScrollMotion, useHeldReadingWindow } from '@/session/useHeldReadingWindow';
 import {
   mobileMessageHistoryAnchorIdentity,
-  mobileMessageHistoryOnlyExpandedFirstWorkGroup,
+  mobileHistoryPageAddedRows,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
 import { observeSessionTail, sessionOpenFor } from '@/debug/sessionOpen';
@@ -766,7 +769,6 @@ function resolveMobileMessageHistoryAnchorOffset(
 interface MobileHistoryPrependTransaction {
   anchor: MobileHistoryAnchor | null;
   anchorStable: boolean;
-  continueAfterRegroup: boolean;
   generation: number;
   pageCommitted: boolean;
   pendingCorrection: MobileHistoryAnchorPendingCorrection | null;
@@ -958,6 +960,7 @@ export function MessageRenderer(incomingProps: {
   isReadingPositionActive?: () => boolean;
   bottomOverlayHeight?: number;
   renderScrollComponent?: (props: ScrollViewProps) => ReactElement<ScrollViewProps>;
+  onInlineEditingChange?: (editing: boolean) => void;
   contentBottomInset?: number;
   topOverlayHeight?: number;
   focusedItemKey?: string | null;
@@ -1086,6 +1089,7 @@ export function MessageRenderer(incomingProps: {
   bottomOverlayHeight,
   contentBottomInset,
   renderScrollComponent,
+  onInlineEditingChange,
   isSessionStreaming,
   makerTurnRunning,
   continuationTurnClientId,
@@ -1379,7 +1383,6 @@ export function MessageRenderer(incomingProps: {
     });
   }, [remoteDeviceId, scrollResetKey, listRevealed, historyActive, historyPositioning]);
   const [loadEarlierEvaluationVersion, setLoadEarlierEvaluationVersion] = useState(0);
-  const regroupedHistoryContinuationRef = useRef(false);
   const visibleCompanionReplyKeysRef = useRef(new Set<string>());
   const shownCompanionReplyAtRef = useRef(0);
   const prevHistoryViewportKeyRef = useRef(historyViewportKey);
@@ -1416,7 +1419,6 @@ export function MessageRenderer(incomingProps: {
     readingOlderRequestGenerationRef.current += 1;
     historyPrependTransactionRef.current = null;
     queuedLoadEarlierRef.current = false;
-    regroupedHistoryContinuationRef.current = false;
     if (androidPrependStage !== null) setAndroidPrependStage(null);
     androidPrependStageRef.current = null;
     if (androidMvcpDrainTimerRef.current !== null) {
@@ -1968,7 +1970,9 @@ export function MessageRenderer(incomingProps: {
           return;
         }
         pending.nativeMissedFrames = undefined;
-        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        if (!historyActiveRef.current || readingOlderRef.current || isUserControllingScroll()
+          || inlineEditorCountRef.current > 0 || processViewport.inspecting.current
+          || Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
           releaseYieldingHome();
           return;
         }
@@ -2039,7 +2043,7 @@ export function MessageRenderer(incomingProps: {
       }
     };
     reopeningFrameRef.current = requestAnimationFrame(step);
-  }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll, requestLoadNewer]);
+  }, [getCurrentHistoryTopOffsetAdjustment, isUserControllingScroll, markProgrammaticScroll, processViewport.inspecting, requestLoadNewer]);
 
   useLayoutEffect(() => {
     committedReadingRowsRef.current = readingRows;
@@ -2071,9 +2075,6 @@ export function MessageRenderer(incomingProps: {
       cancelAnimationFrame(historyAnchorVerifyFrameRef.current);
       historyAnchorVerifyFrameRef.current = null;
     }
-    regroupedHistoryContinuationRef.current = transaction.continueAfterRegroup
-      && transaction.userInitiated
-      && !transaction.userControlledDuringRequest;
     historyPrependTransactionRef.current = null;
     readingOlderRef.current = false;
     if (androidPrependStageRef.current?.generation === generation) {
@@ -2145,7 +2146,6 @@ export function MessageRenderer(incomingProps: {
     readingOlderRef.current = false;
     historyPrependTransactionRef.current = null;
     queuedLoadEarlierRef.current = false;
-    regroupedHistoryContinuationRef.current = false;
     clearAndroidPrependDrainCapTimer();
     if (hadStage) {
       clearProgrammaticScroll();
@@ -2554,12 +2554,11 @@ export function MessageRenderer(incomingProps: {
     if (!transaction) return;
     if (holdingAndroidHistoryPrepend) return;
     if (transaction.startProgressKey !== committedHistoryProgressKey) {
+      if (!transaction.pageCommitted && transaction.userInitiated
+        && !mobileHistoryPageAddedRows(transaction.startItems, listDataRef.current)) {
+        lastAutoLoadEarlierKeyRef.current = committedHistoryProgressKey;
+      }
       transaction.pageCommitted = true;
-      transaction.continueAfterRegroup = transaction.userInitiated
-        && mobileMessageHistoryOnlyExpandedFirstWorkGroup(
-          transaction.startItems,
-          listDataRef.current,
-        );
       if (!MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR) {
         transaction.anchorStable = true;
         maybeFinishHistoryPrependTransaction(transaction.generation);
@@ -2649,6 +2648,22 @@ export function MessageRenderer(incomingProps: {
   const initialLightboxImage = attachmentPages?.[attachmentIndex] ?? (lightboxImages
     ? lightboxImages[galleryImageIndexForPayload(lightboxImages, payload)]
     : undefined);
+  const saveLightboxImage = useCallback(async (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
+  ) => {
+    const pages = attachmentPages ?? lightboxImages ?? [];
+    const image = pages.find((page): page is MobileMessageGalleryImage =>
+      'payload' in page && page.payload?.media === media)
+      ?? pages.find((page): page is MobileMessageGalleryImage =>
+        'payload' in page && page.payload?.media.url === media.url);
+    const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+    const { saveMediaUrlToPhone } = await import('./saveFileToPhone');
+    await saveMediaUrlToPhone(displayUri, mime, image?.title || media.title || 'image', signal);
+  }, [attachmentPages, lightboxImages]);
+  const saveLightboxAvailable = !!nativeFileSave();
   const bottomPadding = mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset);
   const topPadding = mobileMessageListTopPadding(topOverlayHeight);
   listBottomPaddingRef.current = bottomPadding;
@@ -2954,6 +2969,16 @@ export function MessageRenderer(incomingProps: {
       setInlineEditorCount(count => count - 1);
     };
   }, [setIsAwayFromBottom]);
+  const inlineEditing = inlineEditorCount > 0;
+  useInlineEditingReport(inlineEditing, onInlineEditingChange);
+  const chatKeyboard = useContext(ChatKeyboardContext);
+  const keyboardCoverRef = useRef(0);
+  const bottomAligned = !conversationHeader && processLeadingSpace === null;
+  useLayoutEffect(() => {
+    if (!chatKeyboard) return;
+    chatKeyboard.followsLatest.value = !isAwayFromBottom;
+    chatKeyboard.bottomAligned.value = bottomAligned;
+  }, [bottomAligned, chatKeyboard, isAwayFromBottom]);
   const [stickyShareClientId, setStickyShareClientId] = useState<string | null>(null);
   const stickyCheckSeqRef = useRef(0);
   const stickyCheckLastRunAtRef = useRef(0);
@@ -3166,9 +3191,11 @@ export function MessageRenderer(incomingProps: {
         ? Math.max(0, bottomOverlayHeightRef.current)
         : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0);
     const bottomOverlayInset = Math.max(listBottomPaddingValue, rawBottomOverlayValue);
+    const keyboardCover = typeof keyboardCoverRef !== 'undefined' ? keyboardCoverRef.current : 0;
+    const viewportHeight = scrollMetricsRef.current.viewportHeight + keyboardCover;
     const unobscuredViewportHeight = Math.max(
       0,
-      scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
+      viewportHeight - topOverlayInset - bottomOverlayInset,
     );
     const readBlockExpanded =
       typeof expandedBlockMemory !== 'undefined'
@@ -3184,20 +3211,28 @@ export function MessageRenderer(incomingProps: {
           ? (idx) => listState.positionAtIndex(idx)
           : undefined,
     });
+    const currentAnchoredTargetIndex =
+      anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
+        ? anchoredTurnTopTargetIndexRef.current
+        : null;
+    const questionFits = (readableViewportHeightPx: number, minVisibleReplyOpeningPx?: number) => questionLead !== null
+      && shouldAnchorTurnToQuestion({
+        leadHeightPx: questionLead.leadHeightPx, readableViewportHeightPx, minVisibleReplyOpeningPx,
+      });
+    const questionFitsScreen = questionFits(unobscuredViewportHeight);
     const useQuestionAnchor =
       questionLead !== null
-      && shouldAnchorTurnToQuestion({
-        leadHeightPx: questionLead.leadHeightPx,
-        readableViewportHeightPx: unobscuredViewportHeight,
-      });
+      && (questionFits(unobscuredViewportHeight - keyboardCover)
+        || (questionFitsScreen && currentAnchoredTargetIndex === questionLead.questionIndex
+          && questionFits(unobscuredViewportHeight - keyboardCover, lineHeight.bodyLarge)));
     const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
-    const anchorLeadHeightPx = useQuestionAnchor ? questionLead.leadHeightPx : 0;
+    const anchorLeadHeightPx = questionLead !== null && questionFitsScreen ? questionLead.leadHeightPx : 0;
     const measuredReplyHeightPx = measureMobileTurnReplySpanHeightPx(currentItems, reply.index, listState);
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
       imageCount: reply.imageCount,
-      viewportHeight: scrollMetricsRef.current.viewportHeight,
+      viewportHeight,
       contentHeight: effectiveContentHeight,
       replyGrowthDeltaPx,
       topInsetPx: topOverlayInset,
@@ -3205,17 +3240,13 @@ export function MessageRenderer(incomingProps: {
       measuredReplyHeightPx,
       leadHeightPx: anchorLeadHeightPx,
     });
-    const currentAnchoredTargetIndex =
-      anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
-        ? anchoredTurnTopTargetIndexRef.current
-        : null;
     const decision = evaluateMobileTurnTopAnchor({
       replyKey: reply.key,
       replyIndex: reply.index,
       anchorIndex: targetAnchorIndex,
       anchoredTargetIndex: currentAnchoredTargetIndex,
       contentHeight: effectiveContentHeight,
-      viewportHeight: scrollMetricsRef.current.viewportHeight,
+      viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
       explicitBottomOverrideKey: explicitBottomOverrideKeyRef.current,
       isOverflowingViewport,
@@ -3229,6 +3260,7 @@ export function MessageRenderer(incomingProps: {
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       tailFollowerRef.current?.reset();
+      if (chatKeyboard) chatKeyboard.questionStopTime.value = Date.now();
       if (decision.targetIndex !== null) {
         const desiredViewportOffset = topOverlayInset + DEFAULT_TURN_TOP_PADDING_PX;
         const targetItem = currentItems[decision.targetIndex];
@@ -3247,13 +3279,16 @@ export function MessageRenderer(incomingProps: {
             source: 'turn-top',
           };
         }
-        scrollToIndexProgrammatically(
-          decision.targetIndex,
-          0,
-          desiredViewportOffset,
-        );
-        if (typeof reconcileReopeningAnchor === 'function') {
-          reconcileReopeningAnchor();
+        const pending = reopeningAnchorRef.current;
+        const positioned = scrollToIndexProgrammatically(decision.targetIndex, 0, desiredViewportOffset);
+        reconcileReopeningAnchor();
+        if (pending?.source === 'turn-top' && positioned) {
+          void positioned.then(() => {
+            if (reopeningAnchorRef.current !== pending || pending.corrections !== 0
+              || pending.nativeMissedFrames !== undefined || !historyPositioningRef.current || Date.now() > pending.expires) return;
+            pending.nativeMissedFrames = 0;
+            reconcileReopeningAnchor();
+          }, () => {});
         }
       }
       return 'anchor-reply-top';
@@ -3395,7 +3430,6 @@ export function MessageRenderer(incomingProps: {
     historyPrependTransactionRef.current = {
       anchor,
       anchorStable: !MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR,
-      continueAfterRegroup: false,
       generation,
       pageCommitted: false,
       pendingCorrection: null,
@@ -3480,21 +3514,8 @@ export function MessageRenderer(incomingProps: {
       && !detachedReading
       && !userScrolledForOlder
       && initialHistoryAutofillRemainingRef.current > 0;
-    const continueAfterRegroup = userScrolledForOlder
-      && regroupedHistoryContinuationRef.current;
-    if (!userScrolledForOlder && !initialAutoFillAllowed && !continueAfterRegroup) return;
+    if (!userScrolledForOlder && !initialAutoFillAllowed) return;
     if (historyProgressKey !== null && lastAutoLoadEarlierKeyRef.current === historyProgressKey) return;
-    if (continueAfterRegroup) {
-      if (!loadEarlierAction.visible) {
-        regroupedHistoryContinuationRef.current = false;
-        return;
-      }
-      if (loadEarlierAction.disabled || historyProgressKey === null) return;
-      regroupedHistoryContinuationRef.current = false;
-      lastAutoLoadEarlierKeyRef.current = historyProgressKey;
-      requestLoadEarlier();
-      return;
-    }
     if (
       nativeMetrics
       && nativeMetrics.offsetY <= MOBILE_ANCHOR_VERIFY_TOLERANCE
@@ -4141,6 +4162,11 @@ export function MessageRenderer(incomingProps: {
     setHasNewMessages,
     setIsAwayFromBottom,
   ]);
+
+  const handleMessageListLayout = useCallback((event: LayoutChangeEvent) => {
+    keyboardCoverRef.current = chatKeyboard?.coveredHeight.current ?? 0;
+    handleListLayout(event);
+  }, [chatKeyboard, handleListLayout]);
 
   const { restore: restoreSidebarPosition, settle: settleSidebarPosition, registry: sidebarReplies } = useSidebarReadingPosition({
     paneEdge: detachedReading ? undefined : paneEdge,
@@ -4930,6 +4956,7 @@ export function MessageRenderer(incomingProps: {
   const foldsSilentTurns = silentTurns !== undefined;
   const listHeaderElement = useMemo(() => (
     <>
+      <ChatContentMarker at="contentTop" />
       {foldsSilentTurns && <ListSizeHold holdRef={holdListSizeRef} />}
       {processLeadingSpace !== null && processLeadingSpace > 0 && <View style={{ height: processLeadingSpace }} />}
       {conversationHeader}
@@ -4957,11 +4984,13 @@ export function MessageRenderer(incomingProps: {
     styles.loadEarlierButton,
     styles.loadEarlierText,
   ]);
+  const marksContentEnd = chatKeyboard !== null && !bottomAligned;
   const listFooterElement = useMemo(() => (
-    (queueFooter || processViewport.footerHeight > 0
-      ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}</>
+    (queueFooter || processViewport.footerHeight > 0 || marksContentEnd
+      ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}
+        {marksContentEnd && <ChatContentMarker at="contentEnd" />}</>
       : null) ?? undefined
-  ), [processViewport.footerHeight, queueFooter]);
+  ), [marksContentEnd, processViewport.footerHeight, queueFooter]);
 
   return (
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
@@ -5013,14 +5042,15 @@ export function MessageRenderer(incomingProps: {
         viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
-        alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
+        alignItemsAtEnd={bottomAligned}
         maintainScrollAtEnd={false}
         maintainVisibleContentPosition={historyPrependNativeMvcpDisabled
           ? false
           : { data: anchorVisibleRowsOnDataChange, size: true }}
         contentContainerStyle={[
           styles.messages,
-          conversationHeader || processLeadingSpace !== null ? styles.messagesWithRoot : undefined,
+          bottomAligned ? styles.messagesNativelyAtEnd : styles.messagesWithRoot,
+          conversationHeader ? styles.messagesBelowOriginal : undefined,
           { paddingBottom: bottomPadding, paddingTop: topPadding },
           viewportLayout.wideViewport && styles.messagesWide,
           viewportLayout.wideViewport && { maxWidth: viewportLayout.contentMaxWidth },
@@ -5033,9 +5063,9 @@ export function MessageRenderer(incomingProps: {
                       )
                     }
         ListHeaderComponent={listHeaderElement}
-        ListHeaderComponentStyle={conversationHeader || processLeadingSpace !== null ? undefined : styles.messagesAtEnd}
+        ListHeaderComponentStyle={bottomAligned ? styles.messagesAtEnd : undefined}
         ListFooterComponent={listFooterElement}
-        onLayout={handleListLayout}
+        onLayout={handleMessageListLayout}
         onMetricsChange={handleListMetricsChange}
         onContentSizeChange={handleContentSize}
         onScroll={handleListScroll}
@@ -5082,7 +5112,8 @@ export function MessageRenderer(incomingProps: {
           </View>
         </View>
       ) : null}
-      {inlineEditorCount === 0 && (detachedReading || hasNewMessages || showJumpToLatest) ? (
+      {!inlineEditing && (detachedReading || hasNewMessages || showJumpToLatest) ? (
+        <ChatKeyboardRise>
         <PaneRightAnchor style={styles.jumpAnchor} pointerEvents="box-none">
         <MessageScrollToBottomButton hasNewMessages={!detachedReading && hasNewMessages}
           onPress={detachedReading ? onExitDetachedReading ?? handleJumpToBottom : handleJumpToBottom}
@@ -5090,6 +5121,7 @@ export function MessageRenderer(incomingProps: {
           testID={!detachedReading && hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
         </PaneRightAnchor>
+        </ChatKeyboardRise>
       ) : null}
       {subagentDetailTarget ? <Suspense fallback={null}><PiSubagentControlSheet
         key={`${accountGeneration}:${subagentDetailTarget.deviceId}:${subagentDetailTarget.sessionId}:${subagentDetailTarget.provider}:${subagentDetailTarget.runIdOrAlias}`}
@@ -5110,6 +5142,7 @@ export function MessageRenderer(incomingProps: {
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
           onShareImage={onShareImage}
+          onSaveFile={saveLightboxAvailable ? saveLightboxImage : undefined}
         />
       ) : attachmentPages && initialLightboxImage ? (
         <ImageLightbox
@@ -5121,6 +5154,7 @@ export function MessageRenderer(incomingProps: {
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
           onShareImage={onShareImage}
+          onSaveFile={saveLightboxAvailable ? saveLightboxImage : undefined}
         />
       ) : (
         <MessagePayloadModal
@@ -12164,7 +12198,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   messageListScroller: Platform.OS === 'android' ? { flex: 1, overflow: 'visible' } : { flex: 1 },
   jumpAnchor: { bottom: 0, position: 'absolute', top: 0, width: '100%' },
   messagesWithRoot: { justifyContent: 'flex-start' },
+  messagesBelowOriginal: Platform.OS === 'android' ? { position: 'absolute', width: '100%', minHeight: '100%' } : {},
   messagesAtEnd: { marginTop: Platform.OS === 'android' ? 'auto' : undefined },
+  messagesNativelyAtEnd: { minHeight: Platform.OS === 'android' ? 0 : undefined },
   messages: {
     flexGrow: 1,
     justifyContent: Platform.OS === 'android' ? 'flex-start' : 'flex-end',

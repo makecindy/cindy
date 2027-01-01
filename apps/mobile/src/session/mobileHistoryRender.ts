@@ -142,18 +142,33 @@ function buildEarlierWindowItems(
   return items;
 }
 
+function markUnloadedHistoryBelowPinnedRows(
+  { snapshot, view }: Parameters<typeof buildMobileHistoryRenderItems>[0],
+  items: MobileMessageRenderItem[],
+): MobileMessageRenderItem[] {
+  const first = snapshot.items[0];
+  if (!snapshot.hasMore || !first) return items;
+  const firstLoadedMs = first.type === 'work' ? first.summary.startedAtMs : Date.parse(first.messages[0]?.createdAt ?? '');
+  const firstLoadedIndex = items.findIndex((item) => item.type !== 'message'
+    || !(Date.parse(item.message.source.createdAt) < firstLoadedMs));
+  if (firstLoadedIndex <= 0) return items;
+  return [...items.slice(0, firstLoadedIndex),
+    { type: 'history_gap', key: `history-gap-${items[firstLoadedIndex - 1].key}`, loading: view.isLoadingOlder() },
+    ...items.slice(firstLoadedIndex)];
+}
+
 function buildLoadedHistoryItems(
   history: Parameters<typeof buildMobileHistoryRenderItems>[0],
 ): MobileMessageRenderItem[] {
   const { earlier } = history.snapshot;
-  if (!earlier) return buildMobileHistoryRenderItems(history);
+  if (!earlier) return markUnloadedHistoryBelowPinnedRows(history, buildMobileHistoryRenderItems(history));
   const isUpdated = (row: RemoteMessage) => row.agentMeta?.isStreaming === true
     || history.pendingHandoff?.has(row.clientId) === true || history.staleTail?.has(row.clientId) === true;
   const windowIds = earlier.windows.map((window) => new Set(historyViewLeaves(window.items)
     .flatMap((item) => item.type === 'messages' ? item.messages.map((row) => row.clientId) : [])));
-  let items = buildMobileHistoryRenderItems({
+  let items = markUnloadedHistoryBelowPinnedRows(history, buildMobileHistoryRenderItems({
     ...history, messages: history.messages.filter((row) => !windowIds.some((ids) => ids.has(row.clientId))),
-  });
+  }));
   const keys = new Set(items.map((item) => item.key));
   for (let index = earlier.windows.length - 1; index >= 0; index--) {
     const window = earlier.windows[index];

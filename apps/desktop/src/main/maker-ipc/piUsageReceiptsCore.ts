@@ -218,13 +218,17 @@ async function broadcastPersistedPiSpend(owner: PiUsageOwner, sessionId: string)
 
 const recoveries = new WeakMap<PiUsageOwner['db'], { promise: Promise<void>; again: boolean }>();
 
-export function retryPendingPiUsageReceipts(): Promise<void> {
+export function retryPendingPiUsageReceipts(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot) return Promise.resolve();
   const existing = recoveries.get(snapshot.client);
   if (existing) { existing.again = true; return existing.promise; }
   const owner: PiUsageOwner = { db: snapshot.client, scope: captureDataOwnerBroadcastScope(), contexts: new Map() };
-  const current = () => getCurrentDbClientSnapshot() === snapshot && isDataOwnerBroadcastScopeCurrent(owner.scope);
+  const current = () =>
+    !signal?.aborted &&
+    getCurrentDbClientSnapshot() === snapshot &&
+    isDataOwnerBroadcastScopeCurrent(owner.scope);
   const state = { again: false, promise: Promise.resolve() };
   state.promise = (async () => {
     do {
