@@ -49,8 +49,11 @@ interface ActiveCapture {
   commandId: string;
   session: MobileVoiceControllerSession;
   refiner: SwitchableVoiceKeyboardRefiner;
+  initialDeliveryMode: VoiceKeyboardDeliveryMode;
+  initialTargetLanguage: VoiceKeyboardTargetLanguage;
   deliveryMode: VoiceKeyboardDeliveryMode;
   targetLanguage: VoiceKeyboardTargetLanguage;
+  rawSubmittedText: string;
   settled: string;
   pending: string;
   level: number;
@@ -190,8 +193,11 @@ export class VoiceKeyboardRunner {
       commandId: command.id,
       session: null as unknown as MobileVoiceControllerSession,
       refiner,
+      initialDeliveryMode: command.deliveryMode,
+      initialTargetLanguage: command.targetLanguage,
       deliveryMode: command.deliveryMode,
       targetLanguage: command.targetLanguage,
+      rawSubmittedText: '',
       settled: '',
       pending: '',
       level: 0,
@@ -200,7 +206,6 @@ export class VoiceKeyboardRunner {
     const session = createSession({
       credential,
       refiner,
-      pauseRefinementEnabled: false,
       onDeviceAsr: null,
       requestedAt: this.now(),
       connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
@@ -252,6 +257,11 @@ export class VoiceKeyboardRunner {
           updatedAtMs: this.now(),
         }));
       },
+      onTimelineEvent: (event) => {
+        if (event.type === 'submitted') {
+          capture.rawSubmittedText = event.text;
+        }
+      },
       onError: (message) => {
         if (this.activeCapture?.commandId !== command.id) return;
         this.activeCapture = null;
@@ -289,6 +299,8 @@ export class VoiceKeyboardRunner {
       return;
     }
     this.activeCapture = null;
+    const deliveryChanged = command.deliveryMode !== active.initialDeliveryMode
+      || command.targetLanguage !== active.initialTargetLanguage;
     active.deliveryMode = command.deliveryMode;
     active.targetLanguage = command.targetLanguage;
     active.refiner.setDelivery(command.deliveryMode, command.targetLanguage);
@@ -304,7 +316,25 @@ export class VoiceKeyboardRunner {
     }));
 
     try {
-      const finalText = (await active.session.stop()).trim();
+      let finalText: string;
+      if (deliveryChanged) {
+        const stoppedDraft = (await active.session.stop({ refinementDeadlineMs: 0 })).trim();
+        const rawSource = (active.rawSubmittedText || stoppedDraft).trim();
+        if (rawSource) {
+          const refined = await active.refiner.refine({
+            text: rawSource,
+            runId: command.id,
+            segmentIds: [command.id],
+          });
+          finalText = (
+            refined.accepted ? (refined.refinedText ?? refined.basedOnText) : refined.basedOnText
+          ).trim() || rawSource;
+        } else {
+          finalText = '';
+        }
+      } else {
+        finalText = (await active.session.stop()).trim();
+      }
       const renewedUntil = this.deps.native.armBackgroundAudio(this.armDurationSeconds);
       this.deps.native.setAudioCaptureActive(false);
       if (!finalText) {

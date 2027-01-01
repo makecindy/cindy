@@ -159,16 +159,32 @@ describe('VoiceKeyboardRunner', () => {
     const { native, states, captureEvents } = createFakeNative();
     let capturedOptions: Parameters<typeof import('@/session/mobileVoiceController').createMobileVoiceControllerSession>[0] | undefined;
 
+    let stopOptionsReceived: Parameters<MobileVoiceControllerSession['stop']>[0];
     const fakeSession: MobileVoiceControllerSession = {
       start: vi.fn(async () => {
         capturedOptions?.onLiveTranscript?.({ settled: '今天把翻译输入法', pending: '发测试版', source: 'cloud' });
         capturedOptions?.onAudioLevel?.(0.62);
       }),
-      stop: vi.fn(async () => {
+      stop: vi.fn(async (stopOptions) => {
+        stopOptionsReceived = stopOptions;
+        capturedOptions?.onTimelineEvent?.({
+          type: 'submitted',
+          runId: 'run-1',
+          at: 1_002_000,
+          text: '今天把翻译输入法发测试版',
+          source: 'stable',
+        });
         const refiner = capturedOptions?.refiner as SwitchableVoiceKeyboardRefiner | undefined;
         expect(refiner?.getDeliveryMode()).toBe('translate');
         expect(refiner?.getTargetLanguage()).toBe('en');
-        return 'Ship the translation keyboard to TestFlight today.';
+        vi.spyOn(refiner!, 'refine').mockResolvedValueOnce({
+          accepted: true,
+          sourceSegmentIds: ['utt-1'],
+          basedOnText: '今天把翻译输入法发测试版',
+          refinedText: 'Ship the translation keyboard to TestFlight today.',
+          elapsedMs: 120,
+        });
+        return '今天把翻译输入法发测试版。';
       }),
       cancel: vi.fn(async () => undefined),
       currentDraft: vi.fn(() => ''),
@@ -204,7 +220,7 @@ describe('VoiceKeyboardRunner', () => {
       sentAtMs: 1_002_000,
     });
 
-    expect(capturedOptions?.pauseRefinementEnabled).toBe(false);
+    expect(stopOptionsReceived).toEqual({ refinementDeadlineMs: 0 });
     expect(captureEvents).toEqual([true, false]);
     expect(states.some((s) => s.phase === 'listening' && s.settled === '今天把翻译输入法')).toBe(true);
     expect(states.some((s) => s.phase === 'translating')).toBe(true);
@@ -212,6 +228,49 @@ describe('VoiceKeyboardRunner', () => {
     expect(committed?.phase).toBe('committed');
     expect(committed?.finalText).toBe('Ship the translation keyboard to TestFlight today.');
     expect(committed?.finalMode).toBe('translate');
+  });
+
+  it('keeps live pause refinement intact when delivery mode and target language stay unchanged on stop', async () => {
+    const { native, states } = createFakeNative();
+    let stopArgsCount = -1;
+    const fakeSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async (...args) => {
+        stopArgsCount = args.length;
+        return 'Ship the translation keyboard to TestFlight today.';
+      }),
+      cancel: vi.fn(async () => undefined),
+      currentDraft: vi.fn(() => ''),
+    };
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: () => fakeSession,
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-keep',
+      action: 'start',
+      deliveryMode: 'translate',
+      targetLanguage: 'en',
+      sentAtMs: 1_000_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-keep',
+      action: 'stop',
+      deliveryMode: 'translate',
+      targetLanguage: 'en',
+      sentAtMs: 1_002_000,
+    });
+
+    expect(stopArgsCount).toBe(0);
+    expect(states.at(-1)?.phase).toBe('committed');
+    expect(states.at(-1)?.finalText).toBe('Ship the translation keyboard to TestFlight today.');
   });
 
   it('translates existing input text without starting microphone capture', async () => {

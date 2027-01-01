@@ -102,7 +102,6 @@ type MobileVoiceControllerOptions = {
   onDeviceAsr?: AsrProvider | null;
   cloudFlushBudgetMs?: number;
   refiner?: MobileDictationRefiner | null;
-  pauseRefinementEnabled?: boolean;
   connectionProvider?: (provider: string, signal?: AbortSignal) => Promise<MobileCindyVoiceAsrConnection>;
   refinerTargetProvider?: (provider: string, options?: { refreshAccessToken?: boolean }) => Promise<{
     url: string;
@@ -523,7 +522,7 @@ export function createMobileVoiceControllerSession(
   const controller = new VoiceInputController({
     asr,
     refiner,
-    pauseRefinementEnabled: options.pauseRefinementEnabled ?? true,
+    pauseRefinementEnabled: true,
     refineRequestBudget: options.refineRequestBudget,
     sessionRotation: options.maxSessionMs ? { getMaxSessionMs: options.maxSessionMs } : undefined,
     retryEmptyTranscript: true,
