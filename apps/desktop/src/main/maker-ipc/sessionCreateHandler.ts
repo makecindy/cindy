@@ -1,5 +1,9 @@
 import { assertSessionCreationCurrent, currentSessionCreationSignal, runSessionCreationAttempt } from '../localDb/sessionRuntimeCleanup.js';
-import type { EngineKind } from '@cindy/maker-core';
+import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { isScopedPeer } from '@cindy/device-link';
+import { LOCAL_AGENT_CLIENT, type EngineKind } from '@cindy/maker-core';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
@@ -71,6 +75,25 @@ export function buildCreateSessionLogFields(
     usedProjectContext: extra.usedProjectContext,
     extraDirsCount: o.extraDirs?.length ?? 0,
     ...(extra.deferredRuntimeStart ? { deferredRuntimeStart: true } : {}),
+  };
+}
+
+function attachRemoteProjectMemoryInheritance(o: MakerSessionCreateOpts): void {
+  if (typeof o.isNewMakerTask === 'function' || o.makerMemoryEnabled !== undefined) return;
+  if (o.workspaceKind === 'dialogue' || o.resumeSessionId) return;
+  if (o.reviewMode || o.botRuntimeProfile || o.readOnlyTools || o.remoteHostId || o.makerMemorySwitchOwned) return;
+  if (o[LOCAL_AGENT_CLIENT]) return;
+  const context = getDeviceLinkInvokeContext();
+  if (!context || context.sharedTask || isScopedPeer(context.controllerDeviceId)) return;
+  const sessionId = typeof o.id === 'string' && o.id ? o.id : undefined;
+  o.isNewMakerTask = async () => {
+    const target = o.agentDeviceId;
+    if (typeof target !== 'string' || !target || isScopedPeer(target) || isProviderShareAgentDeviceId(target)) return false;
+    assertSessionCreationCurrent();
+    if (!sessionId) return true;
+    const fresh = await getSessionRowSnapshotStrict(sessionId).then(row => row === null, () => false);
+    assertSessionCreationCurrent();
+    return fresh;
   };
 }
 
@@ -152,6 +175,7 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
           return prepared;
         }
       }
+      attachRemoteProjectMemoryInheritance(o);
       let bootstrapped: Awaited<ReturnType<typeof deps.bootstrapSession>>;
       try {
         bootstrapped = await deps.bootstrapSession(o);

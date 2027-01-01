@@ -1,10 +1,15 @@
 import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
 import { describe, expect, it, vi } from 'vitest';
+import { providerShareGuestPeer } from '@cindy/device-link';
 
 import { MAKER_INVOKE } from '../channels';
 import { registerMakerSessionCreateHandler } from '../sessionCreateHandler';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { IpcHarness } from './helpers/ipcHarness';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
+
+const getSessionRowSnapshotStrict = vi.hoisted(() => vi.fn());
+vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({ getSessionRowSnapshotStrict }));
 
 const warn = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', async (importOriginal) => {
@@ -567,6 +572,156 @@ describe('maker session CREATE_SESSION IPC handler', () => {
         deferredRuntimeStart: true,
       }),
     );
+  });
+});
+
+describe('remote create-session project memory inheritance', () => {
+  const invokeRemoteCreate = (harness: IpcHarness, args: Record<string, unknown>,
+    context: { controllerDeviceId?: string; sharedTask?: true } = {}) =>
+    runDeviceLinkInvokeContext({
+      controllerDeviceId: context.controllerDeviceId ?? 'controller-a',
+      channel: 'maker:create-session',
+      ...(context.sharedTask ? { sharedTask: {} as never } : {}),
+    }, () => harness.invoke(MAKER_INVOKE.CREATE_SESSION, args));
+
+  const remoteProjectArgs = (patch: Record<string, unknown> = {}) => ({
+    id: 'session-1',
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    workingDir: '/repo',
+    model: 'gpt-5.4',
+    agentDeviceId: 'agent-pc',
+    ...patch,
+  });
+
+  it('provides a fresh-task probe to the remote proxy when the controller omits makerMemoryEnabled', async () => {
+    getSessionRowSnapshotStrict.mockReset().mockResolvedValue(null);
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await invokeRemoteCreate(harness, remoteProjectArgs());
+
+    const opts = deps.bootstrapSession.mock.calls[0]![0] as {
+      makerMemoryEnabled?: boolean; agentDeviceId?: string; isNewMakerTask?: () => Promise<boolean>;
+    };
+    expect(opts.makerMemoryEnabled).toBeUndefined();
+    expect(opts.agentDeviceId).toBe('agent-pc');
+    await expect(opts.isNewMakerTask?.()).resolves.toBe(true);
+    expect(getSessionRowSnapshotStrict).toHaveBeenCalledWith('session-1');
+  });
+
+  it('treats a create without workspaceKind as a project session', async () => {
+    getSessionRowSnapshotStrict.mockReset().mockResolvedValue(null);
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await invokeRemoteCreate(harness, { ...remoteProjectArgs(), workspaceKind: undefined });
+
+    const opts = deps.bootstrapSession.mock.calls[0]![0] as { isNewMakerTask?: () => Promise<boolean> };
+    await expect(opts.isNewMakerTask?.()).resolves.toBe(true);
+  });
+
+  it('reports an already persisted task as not new', async () => {
+    getSessionRowSnapshotStrict.mockReset().mockResolvedValue({ status: 'active' });
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await invokeRemoteCreate(harness, remoteProjectArgs());
+
+    const opts = deps.bootstrapSession.mock.calls[0]![0] as { isNewMakerTask?: () => Promise<boolean> };
+    await expect(opts.isNewMakerTask?.()).resolves.toBe(false);
+  });
+
+  it('treats a create without a caller-provided id as a new task without reading the database', async () => {
+    getSessionRowSnapshotStrict.mockReset().mockRejectedValue(new Error('DbClient not ready'));
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await invokeRemoteCreate(harness, remoteProjectArgs({ id: undefined }));
+
+    const opts = deps.bootstrapSession.mock.calls[0]![0] as { isNewMakerTask?: () => Promise<boolean> };
+    await expect(opts.isNewMakerTask?.()).resolves.toBe(true);
+    expect(getSessionRowSnapshotStrict).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['explicit enabled', { makerMemoryEnabled: true }],
+    ['explicit disabled', { makerMemoryEnabled: false }],
+    ['dialogue', { workspaceKind: 'dialogue' }],
+    ['resume', { resumeSessionId: 'native-thread' }],
+    ['review', { reviewMode: true }],
+    ['bot', { botRuntimeProfile: { botId: 'bot-1' } }],
+    ['read only', { readOnlyTools: true }],
+  ])('does not attach the probe for %s creates', async (_name, patch) => {
+    getSessionRowSnapshotStrict.mockReset();
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await invokeRemoteCreate(harness, remoteProjectArgs(patch));
+
+    const opts = deps.bootstrapSession.mock.calls[0]![0] as { isNewMakerTask?: () => Promise<boolean> };
+    expect(opts.isNewMakerTask).toBeUndefined();
+  });
+
+  it.each([
+    ['a shared-task invoke context', { sharedTask: true as const }],
+    ['a scoped share controller', { controllerDeviceId: providerShareGuestPeer('share-1', 'member-1', 'controller-a') }],
+  ])('does not attach the probe for %s', async (_name, context) => {
+    getSessionRowSnapshotStrict.mockReset();
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await invokeRemoteCreate(harness, remoteProjectArgs(), context);
+
+    const opts = deps.bootstrapSession.mock.calls[0]![0] as { isNewMakerTask?: () => Promise<boolean> };
+    expect(opts.isNewMakerTask).toBeUndefined();
+  });
+
+  it('does not attach the probe without a device-link invoke context', async () => {
+    getSessionRowSnapshotStrict.mockReset();
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, remoteProjectArgs());
+
+    const opts = deps.bootstrapSession.mock.calls[0]![0] as { isNewMakerTask?: () => Promise<boolean> };
+    expect(opts.isNewMakerTask).toBeUndefined();
+  });
+
+  it('refuses the probe for a provider share target', async () => {
+    getSessionRowSnapshotStrict.mockReset().mockResolvedValue(null);
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await invokeRemoteCreate(harness, remoteProjectArgs({ agentDeviceId: 'share:share-1' }));
+
+    const opts = deps.bootstrapSession.mock.calls[0]![0] as { isNewMakerTask?: () => Promise<boolean> };
+    await expect(opts.isNewMakerTask?.()).resolves.toBe(false);
+    expect(getSessionRowSnapshotStrict).not.toHaveBeenCalled();
+  });
+
+  it('refuses the probe after a model group route switches to a provider share target', async () => {
+    getSessionRowSnapshotStrict.mockReset().mockResolvedValue(null);
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await invokeRemoteCreate(harness, remoteProjectArgs());
+
+    const opts = deps.bootstrapSession.mock.calls[0]![0] as {
+      agentDeviceId?: string; isNewMakerTask?: () => Promise<boolean>;
+    };
+    opts.agentDeviceId = 'share:share-1';
+    await expect(opts.isNewMakerTask?.()).resolves.toBe(false);
+    expect(getSessionRowSnapshotStrict).not.toHaveBeenCalled();
   });
 });
 
