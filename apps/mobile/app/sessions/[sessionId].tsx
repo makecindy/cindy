@@ -9519,7 +9519,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : '[NOT_CONNECTED]');
       return;
     }
-    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true });
+    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
     if (isAndroid) androidStopInFlightRef.current = true;
     playHaptic('commit');
     setStopPending(true);
@@ -16766,6 +16766,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 openVoiceOverlayRef={openVoiceOverlayRef}
                 voiceOverlayAvailableRef={voiceOverlayAvailableRef}
                 holdToTalkHybridDriver={holdToTalkHybridDriver}
+                screenFocused={pluginScreenFocused}
                   />
                 </>
                         ) : null}
@@ -17504,6 +17505,7 @@ interface SessionComposerInputProps {
   openVoiceOverlayRef: RefObject<((options?: OpenTapOverlayOptions) => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
+  screenFocused: boolean;
 }
 
 const ignoreCollapsedPress = () => undefined;
@@ -17517,7 +17519,7 @@ function SessionComposerInput({
   preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, remoteStopUnavailable, remoteUnavailableReason, voiceState, voiceStartPending, onKeyboardVoice, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, voiceBubbleShown, onVoiceSendPending, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, voiceBubbleShown, onVoiceSendPending, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver, screenFocused,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
@@ -17623,6 +17625,7 @@ function SessionComposerInput({
       voiceStartPending,
       sending,
     }),
+    focused: screenFocused,
     tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending && !voiceBubbleShown,
     inputFocused: composerFocused,
     onHoldStart: () => {
