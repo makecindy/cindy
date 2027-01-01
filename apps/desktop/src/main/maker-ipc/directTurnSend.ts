@@ -9,13 +9,9 @@ export interface DirectTurnInput extends Partial<Pick<AgentInputQueuedMessage,
   autoReviewUserText?: unknown;
 }
 
-export interface TrackedDirectTurn extends DirectTurnInput {
-  automatic: boolean;
-}
-
 export interface DirectTurnTracker {
   getInputAbortSignal(sessionId: string): AbortSignal;
-  trackDirectTurn(runtime: object, generation: number, input: TrackedDirectTurn, signal: AbortSignal): () => void;
+  trackDirectTurn(runtime: object, generation: number, input: DirectTurnInput, signal: AbortSignal): () => void;
 }
 
 interface DirectTurnSession {
@@ -50,19 +46,17 @@ export async function sendDirectTurn(
   input: DirectTurnInput,
   opts: SessionSendOptions,
 ): Promise<SessionSendResult> {
-  const executionActor = directTurnActor(session.id, input);
   const signal = tracker?.getInputAbortSignal(session.id);
   let release: (() => void) | undefined;
   try {
     const result = await session.send(message, {
       ...opts,
-      executionActor,
+      executionActor: directTurnActor(session.id, input),
       onDispatching: () => {
         opts.onDispatching?.();
         const generation = session.getTurnGeneration?.();
         if (tracker && signal && generation !== undefined) {
-          release = tracker.trackDirectTurn(session, generation,
-            { ...input, automatic: executionActor.kind !== 'owner' }, signal);
+          release = tracker.trackDirectTurn(session, generation, input, signal);
         }
       },
     });

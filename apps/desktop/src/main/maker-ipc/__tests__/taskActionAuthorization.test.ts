@@ -2166,8 +2166,11 @@ describe('restorable local task action delivery authorization', () => {
     const handoff = { origin: { kind: 'session' as const, senderSessionId: 'dispatcher', displayText: 'go' },
       autoReviewUserText: { kind: 'agent-request' } };
 
-    it('needs the task permission for another task, as a queued message does', async () => {
-      const { request } = await direct(handoff);
+    it.each<[string, Partial<DirectTurnInput>]>([
+      ['another task', handoff],
+      ['the host after an input handoff', { clientId: 'input-handoff-result:request' }],
+    ])('needs the task permission for a message from %s, as a queued message does', async (_label, turn) => {
+      const { request } = await direct(turn);
       await expect(request('send_to_session', { target_session_id: 'elsewhere', message: 'hi' })).resolves
         .toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED' });
     });

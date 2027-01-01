@@ -172,7 +172,7 @@ import {
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
   visibleReplayClientId,
 } from './queuedInputOrigin.js';
-import type { DirectTurnInput, TrackedDirectTurn } from './directTurnSend.js';
+import type { DirectTurnInput } from './directTurnSend.js';
 import { DEVICE_INPUT_ORIGIN, isDeviceInputSource, type DeviceInputOrigin } from './mobileClientPromptNote.js';
 import type {
   DesktopSessionDispatchFailure,
@@ -1598,9 +1598,9 @@ export class AgentInputCoordinator {
   private readonly undeliveredActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
-  private readonly directTurns = new WeakMap<object, { generation: number; input: TrackedDirectTurn; signal: AbortSignal }>();
+  private readonly directTurns = new WeakMap<object, { generation: number; input: DirectTurnInput; signal: AbortSignal }>();
 
-  trackDirectTurn(runtime: object, generation: number, input: TrackedDirectTurn, signal: AbortSignal): () => void {
+  trackDirectTurn(runtime: object, generation: number, input: DirectTurnInput, signal: AbortSignal): () => void {
     const turn = { generation, input, signal };
     this.directTurns.set(runtime, turn);
     return () => {
@@ -1608,14 +1608,15 @@ export class AgentInputCoordinator {
     };
   }
 
-  getActiveDirectTurn(sessionId: string): TrackedDirectTurn & { generation: number } | null {
+  getActiveDirectTurn(sessionId: string): DirectTurnInput & { generation: number; automatic: boolean } | null {
     if (this.states.get(sessionId)?.activeTurn) return null;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     const turn = runtime ? this.directTurns.get(runtime) : undefined;
     if (!turn || turn.signal.aborted || turn.generation !== this.deps.getTurnGeneration?.(sessionId)) return null;
     const terminal = this.readObservedCurrentTurnTerminal(sessionId);
     return terminal && terminal.kind !== 'none' && terminal.generation === turn.generation
-      ? null : { ...turn.input, generation: turn.generation };
+      ? null
+      : { ...turn.input, generation: turn.generation, automatic: !this.inputHasOwnerAuthor(turn.input, false) };
   }
 
   rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
@@ -2117,7 +2118,8 @@ export class AgentInputCoordinator {
     return origin?.kind === 'scheduler' && origin.runId ? origin : undefined;
   }
 
-  private inputHasOwnerAuthor(item: AgentInputQueuedMessage | null | undefined, allowContinuation: boolean,
+  private inputHasOwnerAuthor(item: DirectTurnInput & Partial<Omit<AgentInputQueuedMessage, keyof DirectTurnInput>> | null | undefined,
+    allowContinuation: boolean,
     allowHostEnvelope = false): boolean {
     const originKind = (item?.origin as { kind?: unknown } | undefined)?.kind;
     if (!item || item.directSessionRecovery || (originKind !== undefined && originKind !== 'desktop')) return false;
