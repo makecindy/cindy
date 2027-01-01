@@ -88,6 +88,10 @@ export function DeviceSharePanel() {
     try {
       await api.revoke(shareId);
     } catch (error) {
+      if (editor?.shareId === shareId) {
+        setEditor(undefined);
+        setDirectoryError(undefined);
+      }
       void refreshAfterFailedRevoke(shareId);
       throw error;
     }

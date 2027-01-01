@@ -195,6 +195,37 @@ describe('device sharing settings', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it.each([0, 1])('closes only the edit form of the share whose revocation failed (editing row %i)', async editing => {
+    const policy = (path: string) => ({ directories: [path], maxPermissionMode: 'plan', worktree: 'disabled' });
+    const list = vi.fn().mockResolvedValueOnce({ owned: [{ shareId: 'one', policy: policy('/first') },
+      { shareId: 'two', policy: policy('/second') }], received: [], platform: 'darwin' }).mockRejectedValue(new Error('private-detail'));
+    vi.stubGlobal('electronAPI', { deviceShare: { list, revoke: vi.fn().mockRejectedValue(new Error('private-detail')) } });
+    render(<DeviceSharePanel />);
+    fireEvent.click((await screen.findAllByText('deviceShare.edit'))[editing]);
+    fireEvent.click(screen.getAllByText('deviceShare.revoke')[0]);
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    expect(screen.queryByDisplayValue('/first')).toBeNull();
+    expect(screen.queryAllByDisplayValue('/second')).toHaveLength(editing);
+    expect(screen.queryAllByText('common.save')).toHaveLength(editing);
+  });
+
+  it('does not show old permissions from a read that started before a failed revocation', async () => {
+    const owned = [{ shareId: 'one', policy: { directories: ['/first'], maxPermissionMode: 'plan', worktree: 'disabled' } }];
+    const late = Promise.withResolvers<unknown>();
+    const revoking = Promise.withResolvers<void>();
+    const list = vi.fn().mockResolvedValueOnce({ owned, received: [], platform: 'darwin' }).mockReturnValueOnce(late.promise)
+      .mockRejectedValue(new Error('private-detail'));
+    vi.stubGlobal('electronAPI', { deviceShare: { list, revoke: vi.fn(() => revoking.promise) } });
+    render(<DeviceSharePanel />);
+    fireEvent.click(await screen.findByText('deviceShare.revoke'));
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => { revoking.reject(new Error('private-detail')); });
+    await act(async () => { late.resolve({ owned, received: [], platform: 'darwin' }); });
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(/\/first/)).toBeNull();
+  });
+
   it('keeps every permission and does not read again when joining fails', async () => {
     const list = vi.fn().mockResolvedValue({ owned: [{ shareId: 'one', guestSubject: 'Guest',
       policy: { directories: ['/first'], maxPermissionMode: 'plan', worktree: 'disabled' } }], received: [], platform: 'darwin' });
