@@ -59,7 +59,7 @@ function ancestorsMatch(
 ): boolean {
   if (expected.length === 0 || expected.length !== current.length) return false;
   if (expected.every((id, index) => id === current[index])) return true;
-  if (!allowDeviceDrift || process.platform !== 'darwin') return false;
+  if (!allowDeviceDrift || process.platform === 'win32') return false;
   const oldToNew = new Map<string, string>();
   const newToOld = new Map<string, string>();
   for (let index = 0; index < expected.length; index += 1) {

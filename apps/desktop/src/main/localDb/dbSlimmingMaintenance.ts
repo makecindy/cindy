@@ -1,6 +1,6 @@
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { compactToolCardResult } from '../../shared/toolResultPersistCap.js';
-import { openMaintenanceDirectory, type MaintenanceDirectory } from '../utils/maintenanceDirectory.js';
+import { matchesMaintenanceDirectoryIdentity, openMaintenanceDirectory, type MaintenanceDirectory } from '../utils/maintenanceDirectory.js';
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -517,8 +517,13 @@ function resolveBackupPaths(dbFilePath: string, request: DbSlimmingRequestRecord
   let pinned: MaintenanceDirectory | undefined;
   try {
     if (!request.backupDirectoryIdentity) throw Error('Backup directory authorization is missing');
-    pinned = openMaintenanceDirectory(request.backupDirectory, { expectedIdentity: request.backupDirectoryIdentity });
-    if (pinned.identity !== request.backupDirectoryIdentity) throw Error('Backup directory authorization changed');
+    pinned = openMaintenanceDirectory(request.backupDirectory, {
+      expectedIdentity: request.backupDirectoryIdentity,
+      allowPersistedDeviceDrift: true,
+    });
+    if (!matchesMaintenanceDirectoryIdentity(pinned, request.backupDirectoryIdentity, { allowPersistedDeviceDrift: true })) {
+      throw Error('Backup directory authorization changed');
+    }
     return { paths: maintenancePaths(dbFilePath, request, pinned.path), pinned };
   } catch (cause) {
     pinned?.close();

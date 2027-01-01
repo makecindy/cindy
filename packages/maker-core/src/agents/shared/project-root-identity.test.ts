@@ -774,4 +774,82 @@ describe('Windows 8.3 verification logic with mocked fs', () => {
       ancestors: ['1:10', '1:20', '1:30', '1:40'],
     })).toThrow();
   });
+
+  it('resolves persisted Linux roots across uniform device drift while rejecting replaced ancestors, non-bijective drift, strict checks, and Windows drift', async ({ onTestFinished }) => {
+    const stats = new Map<string, BigIntStats>([
+      [volume, fakeStat(10n, 2n)],
+      [users, fakeStat(10n, 20n)],
+      [longUser, fakeStat(10n, 30n)],
+      [longRepo, fakeStat(10n, 40n)],
+    ]);
+    onTestFinished(installMockFs(stats, longRepo, 'linux'));
+
+    const registered = await captureProjectRoot(longRepo);
+    const drifted = {
+      ...registered,
+      ancestors: registered.ancestors.map((entry) => shiftDevice(entry, 17n)),
+    };
+
+    await expect(resolvePersistedProjectRoot(drifted)).resolves.toEqual(registered);
+    expect(resolvePersistedProjectRootSync(drifted)).toEqual(registered);
+    await expect(assertProjectRoot(drifted)).rejects.toThrow();
+    expect(() => assertProjectRootSync(drifted)).toThrow();
+
+    const nonBijective = {
+      ...registered,
+      ancestors: registered.ancestors.map((entry, index) =>
+        index === registered.ancestors.length - 1 ? shiftDevice(entry, 50n) : shiftDevice(entry, 17n),
+      ),
+    };
+    await expect(resolvePersistedProjectRoot(nonBijective)).rejects.toThrow();
+    expect(() => resolvePersistedProjectRootSync(nonBijective)).toThrow();
+
+    const replacedLeaf = {
+      ...drifted,
+      ancestors: [...drifted.ancestors.slice(0, -1), '27:41'],
+    };
+    await expect(resolvePersistedProjectRoot(replacedLeaf)).rejects.toThrow();
+    expect(() => resolvePersistedProjectRootSync(replacedLeaf)).toThrow();
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a real replaced directory on disk under Linux even when device drift is allowed', async ({ onTestFinished }) => {
+    const base = await mkdtemp(path.join(tmpdir(), 'cindy-project-root-linux-replace-'));
+    onTestFinished(() => rm(base, { recursive: true, force: true }));
+    const project = path.join(await realpath(base), 'project');
+    await mkdir(project, { recursive: true });
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    onTestFinished(() => platformSpy.mockRestore());
+
+    const registered = await captureProjectRoot(project);
+    const drifted = {
+      ...registered,
+      ancestors: registered.ancestors.map((entry) => shiftDevice(entry, 19n)),
+    };
+    await expect(resolvePersistedProjectRoot(drifted)).resolves.toEqual(registered);
+    expect(resolvePersistedProjectRootSync(drifted)).toEqual(registered);
+
+    await rename(project, project + '-old');
+    await mkdir(project);
+    await expect(resolvePersistedProjectRoot(drifted)).rejects.toThrow('Project directory changed');
+    expect(() => resolvePersistedProjectRootSync(drifted)).toThrow('Project directory changed');
+  });
+
+  it('rejects persisted device drift on Windows', async ({ onTestFinished }) => {
+    const stats = new Map<string, BigIntStats>([
+      [volume, fakeStat(10n, 2n)],
+      [users, fakeStat(10n, 20n)],
+      [longUser, fakeStat(10n, 30n)],
+      [longRepo, fakeStat(10n, 40n)],
+    ]);
+    onTestFinished(installMockFs(stats, longRepo, 'win32'));
+
+    const registered = await captureProjectRoot(longRepo);
+    const drifted = {
+      ...registered,
+      ancestors: registered.ancestors.map((entry) => shiftDevice(entry, 17n)),
+    };
+
+    await expect(resolvePersistedProjectRoot(drifted)).rejects.toThrow();
+    expect(() => resolvePersistedProjectRootSync(drifted)).toThrow();
+  });
 });

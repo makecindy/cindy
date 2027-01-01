@@ -361,6 +361,79 @@ describe('runDbSlimmingMaintenance', () => {
     if (mode === 'unchanged') expect(fs.existsSync(path.join(directory, path.basename(dbFilePath) + '.slimming-backup'))).toBe(true);
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'tolerates reboot st_dev drift for 3-part backup identities while rejecting drifted legacy 2-part records and replaced directories',
+    async () => {
+      createCleanupFixture();
+      const directory = path.join(tmpDir, 'selected-drift-new-3part');
+      fs.mkdirSync(directory);
+      const stat = fs.statSync(directory, { bigint: true });
+      const driftedDev = (stat.dev + 11n).toString();
+      const outcome = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: request({
+          backupEnabled: true,
+          backupDirectory: directory,
+          backupDirectoryIdentity: `${driftedDev}:${stat.ino}:${stat.birthtimeNs}`,
+        }),
+        log,
+      });
+      expect(outcome.originalDatabaseReady).toBe(true);
+      expect(outcome.result.status).toBe('completed');
+      expect(fs.existsSync(path.join(directory, path.basename(dbFilePath) + '.slimming-backup'))).toBe(true);
+
+      const legacySameDevDir = path.join(tmpDir, 'selected-legacy-same-dev');
+      fs.mkdirSync(legacySameDevDir);
+      const legacySameStat = fs.statSync(legacySameDevDir, { bigint: true });
+      const legacySameOut = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: request({
+          backupEnabled: true,
+          backupDirectory: legacySameDevDir,
+          backupDirectoryIdentity: `${legacySameStat.dev}:${legacySameStat.ino}`,
+        }),
+        log,
+      });
+      expect(legacySameOut.originalDatabaseReady).toBe(true);
+      expect(legacySameOut.result.status).toBe('completed');
+
+      const legacyDriftedDir = path.join(tmpDir, 'selected-legacy-drifted');
+      fs.mkdirSync(legacyDriftedDir);
+      const legacyDriftedStat = fs.statSync(legacyDriftedDir, { bigint: true });
+      const legacyDriftedFailed = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: request({
+          backupEnabled: true,
+          backupDirectory: legacyDriftedDir,
+          backupDirectoryIdentity: `${legacyDriftedStat.dev + 11n}:${legacyDriftedStat.ino}`,
+        }),
+        log,
+      });
+      expect(legacyDriftedFailed.originalDatabaseReady).toBe(true);
+      expect(legacyDriftedFailed.result).toMatchObject({ status: 'failed', reason: 'backup-failed' });
+      expect(fs.readdirSync(legacyDriftedDir)).toEqual([]);
+
+      const replacedDir = path.join(tmpDir, 'selected-replaced-new-3part');
+      fs.mkdirSync(replacedDir);
+      const beforeStat = fs.statSync(replacedDir, { bigint: true });
+      const beforeIdentity = `${beforeStat.dev + 11n}:${beforeStat.ino}:${beforeStat.birthtimeNs}`;
+      fs.rmSync(replacedDir, { recursive: true });
+      fs.mkdirSync(replacedDir);
+      const failed = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: request({ backupEnabled: true, backupDirectory: replacedDir, backupDirectoryIdentity: beforeIdentity }),
+        log,
+      });
+      expect(failed.originalDatabaseReady).toBe(true);
+      expect(failed.result).toMatchObject({ status: 'failed', reason: 'backup-failed' });
+      expect(fs.readdirSync(replacedDir)).toEqual([]);
+    },
+  );
+
   it('keeps the only visible turn images across repeated slimming and counts only compactable results', async () => {
     const url = (id: string) => `cindy-media://blobs/${id.repeat(64)}.png`;
     const padding = '图'.repeat(2800);

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
+import { samePersistedDirectoryAuthorization } from '../restartStableIdentityCore.js';
 import { resolveApprovedUserDataRoot, type ApprovedUserDataRootResolution } from './approvedUserDataRoot.js';
 import { toUint64StatId } from './pinnedDirectory.js';
 import { openWindowsMaintenanceDirectory } from './windowsMaintenanceDirectory.js';
@@ -8,6 +9,8 @@ import { openWindowsMaintenanceDirectory } from './windowsMaintenanceDirectory.j
 export interface MaintenanceDirectory {
   path: string;
   identity: string;
+  persistedIdentity?: string;
+  birthtimeNs?: bigint;
   close(): void;
 }
 
@@ -15,6 +18,43 @@ interface DirectoryOptions {
   createTail?: number;
   parent?: MaintenanceDirectory;
   expectedIdentity?: string;
+  allowPersistedDeviceDrift?: boolean;
+}
+
+function parseMaintenanceIdentity(value: string): { dev: string; ino: string; birthtimeNs?: string } | null {
+  const parts = value.split(':');
+  if (parts.length !== 2 && parts.length !== 3) return null;
+  if (!/^-?\d+$/.test(parts[0]!) || !/^-?[1-9]\d*$/.test(parts[1]!)) return null;
+  if (parts.length === 3 && !/^\d+$/.test(parts[2]!)) return null;
+  return parts.length === 3
+    ? { dev: parts[0]!, ino: parts[1]!, birthtimeNs: parts[2]! }
+    : { dev: parts[0]!, ino: parts[1]! };
+}
+
+export function matchesMaintenanceDirectoryIdentity(
+  dir: Pick<MaintenanceDirectory, 'identity' | 'persistedIdentity' | 'birthtimeNs'>,
+  expectedIdentity: string | null | undefined,
+  options?: { readonly allowPersistedDeviceDrift?: boolean; readonly platform?: NodeJS.Platform },
+): boolean {
+  if (!expectedIdentity) return false;
+  if (options?.allowPersistedDeviceDrift !== true) {
+    return (
+      dir.identity === expectedIdentity ||
+      (dir.persistedIdentity !== undefined && dir.persistedIdentity === expectedIdentity)
+    );
+  }
+  const parsed = parseMaintenanceIdentity(expectedIdentity);
+  const liveParsed = parseMaintenanceIdentity(dir.identity);
+  if (!parsed || !liveParsed) return false;
+  return samePersistedDirectoryAuthorization(
+    {
+      dev: BigInt(liveParsed.dev),
+      ino: BigInt(liveParsed.ino),
+      birthtimeNs: dir.birthtimeNs ?? 0n,
+    },
+    parsed,
+    { platform: options?.platform },
+  );
 }
 
 type ApprovedResolution = Extract<ApprovedUserDataRootResolution, { status: 'approved' }>;
@@ -104,7 +144,7 @@ function resolveApprovedForMaintenance(candidate: string, createTail: number | u
 }
 
 export function openMaintenanceDirectory(directory: string, options: DirectoryOptions = {}): MaintenanceDirectory {
-  const { createTail, parent, expectedIdentity } = options;
+  const { createTail, parent, expectedIdentity, allowPersistedDeviceDrift } = options;
   if (!path.isAbsolute(directory)) throw Error('Absolute directory required');
   const candidate = parent ? directory : path.resolve(directory);
   const parentState = parent ? approvedHandles.get(parent) : undefined;
@@ -189,6 +229,7 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
   const close = () => { for (const fd of fds.splice(0).reverse()) fs.closeSync(fd); };
   let anchor = parent?.path ?? volume;
   let identity = '';
+  let leafStat: fs.BigIntStats | null = null;
   try {
     verifyCurrent();
     if (resolved.mode === 'approved' && configuredSegmentIndex === -1) {
@@ -218,6 +259,7 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
       fds.push(fd);
       const stat = fs.fstatSync(fd, { bigint: true });
       if (!stat.isDirectory() || stat.dev !== entry.dev || stat.ino !== entry.ino) throw Error('Directory changed');
+      leafStat = stat;
       identity = stat.dev + ':' + stat.ino;
       anchor = process.platform === 'darwin' ? `/.vol/${stat.dev}/${stat.ino}` : `/proc/self/fd/${fd}`;
       const live = fs.statSync(anchor, { bigint: true });
@@ -244,14 +286,23 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
     verifyCurrent();
     if (!identity) {
       const stat = fs.statSync(volume, { bigint: true });
+      leafStat = stat;
       identity = stat.dev + ':' + stat.ino;
     }
-    if (expectedIdentity !== undefined && identity !== expectedIdentity) {
+    const birthtimeNs = leafStat?.birthtimeNs ?? 0n;
+    const persistedIdentity = birthtimeNs > 0n ? `${identity}:${birthtimeNs}` : identity;
+    const candidateDir = { identity, persistedIdentity, birthtimeNs };
+    if (
+      expectedIdentity !== undefined &&
+      !matchesMaintenanceDirectoryIdentity(candidateDir, expectedIdentity, { allowPersistedDeviceDrift })
+    ) {
       throw Error('Backup directory authorization changed');
     }
     const result: MaintenanceDirectory = {
       path: anchor,
       identity,
+      persistedIdentity,
+      birthtimeNs,
       close() {
         approvedHandles.delete(result);
         close();
