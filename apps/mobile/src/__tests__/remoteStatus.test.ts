@@ -96,6 +96,23 @@ describe('remoteStatus', () => {
     expect(describeRemoteError('REMOTE_WORKDIR_NOT_FOUND missing folder')).not.toBe(i18n.t('deviceLink.remoteError.notFound'));
   });
 
+  it('says the app on the other computer is not running', () => {
+    const direct = Object.assign(new Error('CINDY_UPSTREAM_DISCONNECTED'), { code: 'IPC_ERROR' });
+    const agent = '[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=abc; channel=maker:remote-agent:v1';
+    expect(i18n.t('deviceLink.remoteError.appNotRunning')).toBe('这台电脑上的 Cindy 没有运行，请在那台电脑上打开。');
+    expect(humanizeRemoteError(direct)).toBe('这台电脑上的 Cindy 没有运行，请在那台电脑上打开。');
+    expect(describeRemoteError('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED')).toBe('这台电脑上的 Cindy 没有运行，请在那台电脑上打开。');
+    expect(describeRemoteError(agent)).toBe('运行 Agent 的电脑上的 Cindy 没有运行，请在那台电脑上打开。');
+  });
+
+  it('keeps the copy for an upgrading, offline or silent computer', () => {
+    for (const marker of ['CINDY_APP_UPGRADING', 'CINDY_DAEMON_UPGRADING', '[INVOKE_TIMEOUT] timed out']) {
+      expect(describeRemoteError(marker)).toBe(i18n.t('deviceLink.remoteError.transient'));
+    }
+    expect(describeRemoteError('[DEVICE_OFFLINE] offline')).toBe(i18n.t('session.menu.aiRenameOffline'));
+    expect(describeRemoteError('[DEVICE_UNRESPONSIVE] open')).toBe(i18n.t('deviceLink.deviceUnresponsiveHint'));
+  });
+
   it('describes Expo Android DNS failure in the connection banner language', () => {
     const error = 'fetch failed: java.net.UnknownHostException: Unable to resolve host "relay.example.invalid": No address associated with hostname';
     expect(describeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.transient'));
@@ -128,6 +145,10 @@ describe('remoteStatus', () => {
     } finally {
       await i18n.changeLanguage(previousLanguage);
     }
+    const closedApp = '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED';
+    const closedAppCopy = i18n.t('deviceLink.remoteError.appNotRunning');
+    expect(describeNewSessionError(closedApp)).toBe(closedAppCopy);
+    expect(describeNewSessionError(newSessionErrorFromSubmit(new Error(closedApp), 'host', 'Tower'))).toBe(closedAppCopy);
     const otherPrecondition = '[PRECONDITION_FAILED] another precondition';
     expect(describeNewSessionError(otherPrecondition)).toBe(otherPrecondition);
   });

@@ -231,6 +231,24 @@ describe('a burst of input events that leaves no idle time', () => {
     await alternateCaret(editor, [first, text.length + 1], (i) => expect(h.at?.query).toBe(text.split(' ')[i].slice(1)));
   });
 
+  it.each<[string, string, [number, number], [string, string]]>([
+    ['in one @ query', '@hello', [3, 5], ['h', 'hel']],
+    ['between two mentions', '@a @b', [3, 6], ['a', 'b']],
+  ])('keeps following the caret %s once the first scan has finished', async (_where, text, positions, queries) => {
+    const editor = await mountComposer(text);
+    moveCaret(editor, positions[1]);
+    await vi.waitFor(() => expect(h.scans.at(-1)?.query).toBe(queries[1]), { timeout: 4_000 });
+    h.scans.at(-1)!.finish({ success: true, items: [file('found')], truncated: false });
+    await vi.waitFor(() => expect(h.at?.state).toEqual({
+      kind: 'ready', items: [file('found')], warning: undefined, truncated: false,
+    }), { timeout: 4_000 });
+    await alternateCaret(editor, positions, (i) => {
+      expect(h.at?.query).toBe(queries[i]);
+      expect(h.at?.state).toMatchObject({ kind: 'ready', items: [file('found')] });
+    });
+    await vi.waitFor(() => expect(h.at?.state).toMatchObject({ kind: 'ready', items: [file('found')], searching: true }));
+  });
+
   it.each([['/', false], ['@', false], ['/', true], ['@', true]])('keeps following text typed into a %s query (composing: %s)', async (sigil, composing) => {
     h.commands = [skill('a'.repeat(EVENTS))];
     const editor = await mountComposer('');
