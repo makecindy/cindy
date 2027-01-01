@@ -83,6 +83,8 @@
     "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。",
     "ROUTINES_WAITING": "有同伴之旧常务未转为自运，Cindy 故未移至后台服务，诸务与资料皆存原处。请重开 Cindy 再试。若仍见此示，请将下列同伴之名送交支援。",
     "SWITCH_POSTPONED": "此次未能移至后台服务，Cindy 照常可用。下次开启时当再试。",
+    "SWITCH_POSTPONED_UNSENT": "今有未发之稿，此次未移至后台服务。毕后再启 Cindy，当复试之。",
+    "SWITCH_POSTPONED_BUSY": "今有差事方行，此次未移至后台服务。待其毕后再启 Cindy，当复试之。",
     "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
     "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",
@@ -90,7 +92,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能携入旧窗资料（内嵌浏览器登录、界面设置、草稿与窗位等）。原处资料无损。可重试，或暂不携入而径启 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
     "WINDOW_DATA_COPY_SKIP": "暂不携入",
-    "WINDOW_DATA_COPY_CANCEL": "退"
+    "WINDOW_DATA_COPY_CANCEL": "退",
+    "MAC_LOGIN_SESSION_BUSY": "既出 macOS 登录而复启 Cindy，旧后台尚有任事未毕，暂不重启。今任中或暂不能启网页、文件或系统弹窗，俟任毕退而重开 Cindy 即复。"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",
@@ -7262,32 +7265,42 @@
     "agentResource": {
       "saveFailed": "存之未成，请再试。",
       "title": "Agent 资源之占",
-      "description": "限 Agent 命令行差事所占之系统资源，免并行测试或构建拖慢此机。常例全速，唯施于此机之 Agent，不及远程（SSH）之机。",
+      "description": "限 Agent 命令行差事所占之系统资源，免并行测试或构建拖慢此机。常例自适，唯施于此机之 Agent，不及远程（SSH）之机。",
       "preset": "等第",
       "presets": {
         "full": "疾行",
-        "balanced": "中和",
-        "background": "隐行"
+        "balanced": "自适",
+        "background": "徐行"
       },
       "presetHints": {
-        "full": "不设限（常例），Agent 全速用系统资源；自他档切回时，已在跑之 Agent 须重启方全复全速。",
-        "balanced": "命令排队 + 低优先级 + 工具链限核：Agent 照常理事，前台操作恒居其先。",
-        "background": "最低优先级（macOS 上压至能效核）+ 严限并发：机器静如止水，Agent 明显趋缓。",
+        "full": "不设限，Agent 全速用系统资源；自他档切回时，已在跑之 Agent 须重启方全复全速。",
+        "balanced": "常例之等。机闲则如常而行；机滞或内存告急，则少启繁重之命令，缓则渐复。",
+        "background": "最低优先级 + 严限并发：机器静如止水，Agent 明显趋缓。",
         "custom": "今为自订之组合，可径调下方各项。"
       },
       "maxConcurrent": "并行命令之限",
-      "maxConcurrentHint": "Claude Code 引擎诸命令之并发上限，逾者排队以待；0 谓不限。Codex 命令行于自身沙箱、不经此闸，由优先级与限核之层涵之。",
+      "maxConcurrentHint": "本机诸差事共之。测试、构建等繁重命令（后台者亦计）及限则排队以待；0 谓不限。Pi 与法器引擎不排队，由优先级与限核涵之。",
       "priority": "进程先后",
-      "priorityHint": "调低则 Agent 唯用闲置资源，前台应用居先；约 15 秒内施于方行之 Agent，调回正常则唯施于新启之 Agent。",
+      "priorityHint": "调低则 Agent 及其所启之命令让出资源，前台应用居先；约 15 秒内施于方行之命令。于 Mac，「低」唯机滞时乃行，调回即复；于他系统，方行之 Agent 或须重启方全复。",
       "priorityOptions": {
         "normal": "常",
         "low": "低",
         "lowest": "至低"
       },
       "capThreads": "限工具链并行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。",
+      "capThreadsHint": "注入 CARGO_BUILD_JOBS、GOMAXPROCS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。",
       "delegationDepth": "嵌套派单深度之限",
-      "delegationDepthHint": "任务沿来源链至多可续派生新任务几层，常例 4；设为 0 则不限深度校验（并发与频次熔断仍行）。调高或闭之则立效。"
+      "delegationDepthHint": "任务沿来源链至多可续派生新任务几层，常例 4；设为 0 则不限深度校验（并发与频次熔断仍行）。调高或闭之则立效。",
+      "powerSaving": "电力不足时自行节电",
+      "powerSavingHint": "于 Mac，电量降至 20%、接电而犹耗，或已启低电量模式，则繁重命令至多并行 2 条，Agent 降为最低优先级。所设不改，电力既复则自还。",
+      "powerNotice": {
+        "lowBattery": "电量不足，Agent 已缓行以节电。",
+        "losingCharge": "充不敌耗，Agent 已缓行以节电。",
+        "lowPowerMode": "低电量模式已启，Agent 已缓行以节电。",
+        "resume": "复原速",
+        "dismiss": "闭此提示",
+        "resumeFailed": "复原速未成，请再试。"
+      }
     },
     "piPackages": {
       "title": "Pi 扩充",
@@ -9599,7 +9612,8 @@
           "hintProjectUnavailable": "项目「{{project}}」于「案与模型」所定之模型今不可用。可往彼处重择，或于此为此群另择之。",
           "hintFixed": "此群另定模型。群中未另改模型之差事，得下一言时即换之；新差事径用之。",
           "followDefault": "从「新言谈配置」",
-          "followProject": "从项目「{{project}}」"
+          "followProject": "从项目「{{project}}」",
+          "followCompanion": "跟随同伴"
         },
         "permission": {
           "label": "权柄",
@@ -9659,14 +9673,44 @@
           "resume": "复",
           "chip": "群众可问",
           "pausedChip": "群众暂止",
-          "resumeFailed": "复之未成，请稍后再试"
+          "resumeFailed": "复之未成，请稍后再试",
+          "enabledHint": "既启，群中他人 @ 机器人亦得应答，仍用本群所设之项目与模型。",
+          "allChip": "群友同予权限",
+          "permission": {
+            "label": "群友权限",
+            "default": {
+              "title": "至多按自审而行",
+              "hint": "彼等所请不代君授，涉外及要害改动先请君允；君自问则仍依本群权限。"
+            },
+            "all": {
+              "title": "群友皆依本群权限而行（与予无异）",
+              "hint": "群友所请径依本群权限而行，惟改易私忆与跨务操控仍守旧禁。"
+            },
+            "allConfirm": {
+              "title": "令「{{name}}」群友皆依本群权限而行？",
+              "description": "放行之后，群友不再止于自审，径依本群今设权限（「{{mode}}」）而行；他日若改为「完全访问」，群友亦同之。改易私忆与跨务操控仍受护持。",
+              "bypassTitle": "令「{{name}}」群友皆按完全访问而行？",
+              "bypassDescription": "本群今为「完全访问」。放行之后，群中任一人 @ 之皆可免请径于此机读写文档、行令；群言亦或诱之行事。改易私忆与跨务操控仍受护持。惟全信之群可启。",
+              "confirm": "允行",
+              "cancel": "罢"
+            },
+            "allBypassWarning": "今为「完全访问」：群中任一人 @ 之皆可免请读写文档、行令。"
+          }
         },
         "statusCustom": "已另定",
         "shownHint": "已示前 {{shown}} / {{total}}，书其名可筛之。",
-        "fieldsNote": "易项目、模型、权柄者，群中下次新启差事乃行，进行之差事不移。",
+        "fieldsNote": "模型与权限自下条讯息生效；易项则于下回新启差事生效，既行者不移。",
         "dm": {
           "name": "私语",
           "kind": "诸私语"
+        },
+        "dmNote": "模型与权限自下条讯息生效。",
+        "groupActivation": {
+          "label": "应答之机",
+          "hint": "「悉数回应」将遍览群中诸言，调用渐增。",
+          "mention": "仅 @ 方答",
+          "always": "悉数回应",
+          "alwaysChip": "悉数回应"
         }
       },
       "companionBots": {
@@ -9680,7 +9724,8 @@
         "chats": "群议与私语",
         "chatsHint": "启一行可别设项目、模型与权限，未别设者随上之默认。",
         "more": "更多设置",
-        "connection": "连接"
+        "connection": "连接",
+        "chatsHintCompanion": "展其一行，可独定项目、模型与权限；未另设者从同伴之常。"
       },
       "bots": {
         "title": "机器人",
@@ -19746,6 +19791,10 @@
       "inputNotSupported": "此机尚不能向此差事传此类之讯。",
       "taskClearedBeforeSend": "差事已清或方清，讯犹存于此机。",
       "pluginEngineLeadOnly": "彼机唯受 Lead 所在之机传于此法器引擎差事之讯。",
+      "attachmentMissingNamed": "附件「{{name}}」之卷未见，或已移去，或已删除。归于原处，可再试之。",
+      "attachmentMissingList": "此诸附件之卷未见：{{names}}。或已移去，或已删除，归于原处，可再试之。",
+      "attachmentMissingUnnamed": "附件之卷未见，或已移去，或已删除。归于原处，可再试之。",
+      "attachmentMissingMayHaveArrived": "彼机或已收此讯，再试必先核之。",
       "invalidInput": "此讯有误，此机未收。",
       "maintenanceRetry": "Cindy 后台服务将修，稿已留存，请稍后再试。",
       "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",
@@ -20065,7 +20114,17 @@
       "ruleSeparator": "、",
       "submitting": "方呈确认…",
       "submissionFailed": "未收确认之果。请查连接，若确认框仍在，可再点之。",
-      "requestEnded": "此权柄请求已终或已处理，请以最新之状为准。"
+      "requestEnded": "此权柄请求已终或已处理，请以最新之状为准。",
+      "attachmentTargetLabel": "致",
+      "attachmentExternalBadge": "外群",
+      "attachmentExternalHint": "此乃外邦群议，发则不可追，审核所往与附件。",
+      "attachmentTopicLabel": "话题：",
+      "attachmentFilesHeaderOne": "附件 · 凡 1 册",
+      "attachmentFilesHeader": "附件 · 凡 {{count}} 册",
+      "attachmentTotalSize": "共计 {{size}}",
+      "attachmentMoreFilesOne": "余 1 册",
+      "attachmentMoreFiles": "余 {{count}} 册",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "机",
@@ -21048,8 +21107,8 @@
       "piContextWindowBudget": "本机估之，虽节工具所得，此请尚需约 {{estimatedInput, number}} tokens，可纳输入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供输出）。故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
       "piOllamaContextNearLimit": "上下文恐近其限，本机模型报模板之误。可先压缩上下文再试，或缩小单次工具所出，必要时另立任务，述继续所需。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
-      "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
-      "attachmentSourceUnavailable": "有附件已不可用",
+      "attachmentSourceUnavailableNamed": "附件「{{name}}」之卷未见",
+      "attachmentSourceUnavailable": "有附件之卷未见",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而后遣讯。",
       "workdirMissing": "此差事之工作目录已亡，此信未发。",
       "checkoutMissingObject": "Git 未能读取检出所需之对象，请补全本地仓库后再试",
@@ -23933,6 +23992,12 @@
           "truncatedNotice": "仅呈前 {{shownRows}} 行、前 {{shownCols}} 列（凡 {{totalRows}} 行、{{totalCols}} 列）",
           "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
           "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
+        },
+        "docx": {
+          "loading": "方載文書預覽…",
+          "empty": "此文書為空",
+          "truncatedNotice": "文書頗繁，已截短僅呈其要 —— 於系統中啟之，以覽全文",
+          "numberingIncompleteNotice": "部分条列序号未能详复，未敢妄自重排"
         },
         "outline": {
           "title": "纲目",
@@ -30292,8 +30357,18 @@
       "refused": "模型拒此请",
       "location": "此务不可用此处"
     },
-    "cooldownKind": {"connection": "连接失败", "billing": "计费失败", "model": "模型失败", "device": "设备失败"},
-    "cooldownScope": {"device": "设备范围", "provider": "供应商范围", "account": "账号范围", "model": "模型范围"},
+    "cooldownKind": {
+      "connection": "连接失败",
+      "billing": "计费失败",
+      "model": "模型失败",
+      "device": "设备失败"
+    },
+    "cooldownScope": {
+      "device": "设备范围",
+      "provider": "供应商范围",
+      "account": "账号范围",
+      "model": "模型范围"
+    },
     "why": {
       "cooldownUntil": "近因失败暂跳过，冷却诸差事共享；选择时距可重试约 {{seconds}} 秒。",
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",

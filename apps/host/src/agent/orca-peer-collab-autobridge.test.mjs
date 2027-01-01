@@ -3849,21 +3849,38 @@ test('4.05-N r4: real Host auto-resume inherits unresolved explicit report only 
         await settleTicks(30);
         assert.ok(h.input.projection(sidM).autoResumePending, `real auto-resume must arm for ${scenario}`);
 
-        for (
-          let i = 0;
-          i < 120 && !(h.input.projection(sidM).turnInProgress && h.maker.getSession(sidM)?.isTurnRunning());
-          i += 1
-        ) {
-          t.mock.timers.tick(500);
-          await settleTicks(15);
-        }
+        let resumeTicks = 0;
+        let lastTickAt = performance.now();
+        await settleUntil(
+          () => {
+            const proj = h.input.projection(sidM);
+            if (proj.turnInProgress && h.maker.getSession(sidM)?.isTurnRunning()) return true;
+            const now = performance.now();
+            if (!proj.turnInProgress && proj.autoResumePending && resumeTicks < 120 && now - lastTickAt >= 25) {
+              t.mock.timers.tick(500);
+              resumeTicks += 1;
+              lastTickAt = now;
+            }
+            return false;
+          },
+          `real auto-resume must start turn for ${scenario}`,
+          15_000,
+        );
         const mResumed = h.maker.getSession(sidM);
         assert.equal(mResumed?.isTurnRunning(), true, `real auto-resume must start turn for ${scenario}`);
         const resumedSnap = h.coordinator.getActiveTurnDeliveredInputs(sidM);
         assert.equal(resumedSnap?.inputs.some((entry) => entry.retrySourceClientId === idA), true);
 
         await h.finishTurn(sidM, `FINAL_A_${scenario}`);
-        await settleTicks(40);
+        if (scenario === 'still-failing') {
+          await settleUntil(
+            () => (h.deliveredTurns.get(leadId) ?? []).slice(baseLead).some((x) => x.text.includes('reminder')),
+            'still-failing reminder reached lead',
+            15_000,
+          );
+        } else {
+          await settleTicks(40);
+        }
         if (h.maker.getSession(leadId)?.isTurnRunning()) {
           await h.finishTurn(leadId, 'ack post resume');
         }

@@ -116,13 +116,13 @@ function fakeWatch(t: TestContext) {
 
 async function cloud(t: TestContext) {
   const state = { reject: false, redirect: '', servers: [] as string[], gate: Promise.resolve() as Promise<unknown>, puts: [] as { key: string; body: Buffer }[],
-    issued: [] as string[], removed: [] as string[], aborted: [] as string[], owners: [] as string[], onBytes: () => {} };
+    issued: [] as string[], removed: [] as string[], aborted: [] as string[], owners: [] as string[], onBytes: (_key: string) => {} };
   const server = http.createServer(async (request, response) => {
     const key = request.url!.slice(1);
     const chunks: Buffer[] = [];
     let aborted = false;
     try {
-      for await (const chunk of request) { chunks.push(chunk); state.onBytes(); }
+      for await (const chunk of request) { chunks.push(chunk); state.onBytes(key); }
     } catch { aborted = true; }
     if (aborted || !request.complete) {
       state.aborted.push(key);
@@ -631,24 +631,25 @@ test('a small file upload stops mid-stream when encryption becomes required, hel
   const small = path.join(w.repo, 'small.bin');
   fs.writeFileSync(small, Buffer.alloc(16 << 20));
 
-  remote.onBytes = () => { state.settings = { status: 'ready', value: { agentNetEnabled: true, agentNetOnlyEncrypted: true } }; };
+  const duringUpload = (key: string, change: () => void) => (uploading: string) => { if (uploading === key) change(); };
+  remote.onBytes = duringUpload('marker-d3-key-0', () => { state.settings = { status: 'ready', value: { agentNetEnabled: true, agentNetOnlyEncrypted: true } }; });
   const encrypted = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
   await until(() => remote.removed.includes('marker-d3-key-0'));
   assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-0'), false, 'small upload finished instead of stopping mid-stream');
   await refused(call('exportFileStatus', encrypted), /unknown transfer/);
 
   state.settings = ready;
-  remote.onBytes = () => { state.held = 'handing over'; };
+  remote.onBytes = duringUpload('marker-d3-key-1', () => { state.held = 'handing over'; });
   const held = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
   await until(() => remote.removed.includes('marker-d3-key-1'));
   assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-1'), false, 'held small upload finished instead of stopping mid-stream');
   await refused(call('exportFileStatus', held), /unknown transfer/);
 
   state.held = null;
-  remote.onBytes = () => {
+  remote.onBytes = duringUpload('marker-d3-key-2', () => {
     commitVolatileAppSession('cloud', 'B', true);
     setCurrentDbClient(w.db, 'B');
-  };
+  });
   const switched = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
   await until(() => remote.aborted.includes('marker-d3-key-2'));
   assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-2'), false, 'account-switched small upload finished instead of stopping mid-stream');

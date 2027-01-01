@@ -1,10 +1,12 @@
 import fsp from 'node:fs/promises';
+import { parseCodexAccountIdentity } from './codex-auth-identity.js';
 import { commitRenewedCodexLogin } from './codexRenewedLoginCore.js';
 
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const OPENAI_TOKEN_URL = 'https://auth.openai.com/oauth/token';
 const REFRESH_MARGIN_SEC = 120;
 const REFRESH_FETCH_TIMEOUT_MS = 15_000;
+const REJECTED_LOGIN_CODES = new Set(['invalid_grant', 'refresh_token_expired', 'refresh_token_reused', 'refresh_token_invalidated']);
 
 export interface CodexAuthFile {
   auth_mode?: string;
@@ -25,13 +27,16 @@ export const CODEX_LOGIN_RENEWAL_NOTES = {
 };
 
 const refreshChains = new Map<string, Promise<void>>();
+const rejectedRefreshTokens = new Set<string>();
 
-export function createCodexLoginRenewal({ outboundFetch, log }: CodexLoginRenewalPorts) {
-async function readAuthFile(authPath: string): Promise<CodexAuthFile | null> {
+function isRejectedLogin(status: number, body: string): boolean {
+  if (status < 400 || status >= 500 || status === 429) return false;
   try {
-    return JSON.parse(await fsp.readFile(authPath, 'utf-8')) as CodexAuthFile;
+    const { error } = JSON.parse(body) as { error?: unknown };
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : error;
+    return typeof code === 'string' && REJECTED_LOGIN_CODES.has(code.toLowerCase());
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -50,6 +55,33 @@ function jwtExpSec(token: string | undefined): number | null {
 function isExpired(accessToken: string | undefined): boolean {
   const exp = jwtExpSec(accessToken);
   return exp !== null && Date.now() / 1000 >= exp - REFRESH_MARGIN_SEC;
+}
+
+export interface CodexUsageLogin {
+  key: string;
+  state: 'live' | 'renewing' | 'ended';
+}
+
+export async function readCodexUsageLogin(authPath: string, accessToken: string): Promise<CodexUsageLogin | null> {
+  const raw = await fsp.readFile(authPath, 'utf-8').catch(() => null);
+  const key = raw === null ? undefined : parseCodexAccountIdentity(raw)?.principal;
+  if (raw === null || !key) return null;
+  const { tokens } = JSON.parse(raw) as CodexAuthFile;
+  if (tokens?.access_token !== accessToken) return null;
+  const expiresAt = jwtExpSec(accessToken);
+  if (expiresAt === null || Date.now() / 1000 < expiresAt) return { key, state: 'live' };
+  const refreshToken = tokens.refresh_token;
+  const ended = !refreshToken || rejectedRefreshTokens.has(refreshToken);
+  return { key, state: ended ? 'ended' : 'renewing' };
+}
+
+export function createCodexLoginRenewal({ outboundFetch, log }: CodexLoginRenewalPorts) {
+async function readAuthFile(authPath: string): Promise<CodexAuthFile | null> {
+  try {
+    return JSON.parse(await fsp.readFile(authPath, 'utf-8')) as CodexAuthFile;
+  } catch {
+    return null;
+  }
 }
 
 async function renew(authPath: string, current: CodexAuthFile, stale: (accessToken: string | undefined) => boolean): Promise<CodexAuthFile> {
@@ -75,7 +107,9 @@ async function renew(authPath: string, current: CodexAuthFile, stale: (accessTok
       signal: AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS),
     });
     if (!res.ok) {
-      log.warn('codex token 刷新失败', { status: res.status, body: (await res.text().catch(() => '')).slice(0, 300) });
+      const body = await res.text().catch(() => '');
+      if (isRejectedLogin(res.status, body)) rejectedRefreshTokens.add(refreshToken);
+      log.warn('codex token 刷新失败', { status: res.status, body: body.slice(0, 300) });
       result = fresh;
       return;
     }
@@ -85,6 +119,7 @@ async function renew(authPath: string, current: CodexAuthFile, stale: (accessTok
       result = fresh;
       return;
     }
+    rejectedRefreshTokens.delete(refreshToken);
     const next: CodexAuthFile = {
       ...fresh,
       last_refresh: new Date().toISOString(),

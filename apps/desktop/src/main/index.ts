@@ -48,6 +48,7 @@ import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
 import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
+import { inspectUpdateChannelSettings } from './updateChannelStore.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
 import { desktopCredentialKey } from './desktopCredentialKey.js';
@@ -298,6 +299,14 @@ async function startDesktop(): Promise<void> {
       packaged: typeof __CINDY_PACKAGED_HANDOVER__ === 'undefined' ? null : __CINDY_PACKAGED_HANDOVER__,
       appData, region: CURRENT_CINDY_REGION, argv: process.argv,
       started: () => managedHandoverStarted({ source, appData, region: CURRENT_CINDY_REGION, platform: process.platform }),
+      beta: () => {
+        try {
+          const inspected = inspectUpdateChannelSettings();
+          return inspected.status === 'ready' && inspected.value.enableBeta === true;
+        } catch {
+          return false;
+        }
+      },
     });
     const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
     const verify = coldStartVerifier(originalFs, pin, {

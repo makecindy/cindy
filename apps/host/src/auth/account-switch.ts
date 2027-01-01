@@ -34,7 +34,7 @@ import {
   reconcileHostSkillProjectionOwner,
   withHostOwnerCommit,
 } from '../agent/skill-projection-owner.ts';
-import { classifyHostStartFailure } from '../start-failure.ts';
+import { classifyHostStartFailure, readTemporarySignInFailure } from '../start-failure.ts';
 import { serializeHostSession } from './device-identity.mjs';
 import {
   HOST_REFRESH_REPLACEMENT_RECHECK_DELAYS_MS,
@@ -115,7 +115,7 @@ export interface HostAccountSwitcherDeps {
   }) => Promise<void>;
   readonly commitVolatileCloud: (ownerId: string) => void;
   readonly persistCloudSessionMode?: () => Promise<void> | void;
-  readonly enterErrorState: (reason: HostStartFailureReason) => void;
+  readonly enterErrorState: (reason: HostStartFailureReason, retryAt?: number) => void;
   readonly clearUnavailable: () => void;
   readonly clearEvents: () => void;
   readonly publishAuthChanged: () => void;
@@ -597,7 +597,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           await deps.disposeRuntime();
         } catch {
         }
-        deps.enterErrorState(reason);
+        deps.enterErrorState(reason, readTemporarySignInFailure(error)?.retryAt);
       });
       return {
         kind: 'error',
@@ -706,7 +706,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           }
         }
         const reason: HostStartFailureReason = classifyHostStartFailure(error) ?? 'HOST_START_FAILED';
-        deps.enterErrorState(reason);
+        deps.enterErrorState(reason, readTemporarySignInFailure(error)?.retryAt);
         deps.resumeOwnerRequests?.();
         deps.clearEvents();
         deps.publishAuthChanged();

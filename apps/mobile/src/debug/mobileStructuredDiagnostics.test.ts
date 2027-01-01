@@ -156,7 +156,7 @@ describe('mobile structured diagnostics wiring', () => {
       env.heapMiBTotal = 900;
       env.stall!.severe(6_000, {
         longTaskMs: 5_500, frameHandleMs: 0, messageBuildMs: 40, cryptoMs: 0, home_restore: 0, home_build: 0,
-        store_notify: 0, code_lex: 0, history_fit: 0, history_json: 0, history_fs: 0,
+        store_notify: 0, code_lex: 0, history_fit: 0, history_json: 0, history_fs: 0, history_compare: 0, react_render: 0,
       });
       env.heapMiBTotal = 1_200;
       env.stall!.burst({ code: 'JS_STALL_BURST', durationMs: 2_000, stallCount: 3, foregroundElapsedMs: 9_000 });

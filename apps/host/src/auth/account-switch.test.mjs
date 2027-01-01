@@ -32,6 +32,7 @@ import { markProfileHold, runHostRequest } from '../agent/profile-hold.ts';
 import { reconcileHostSkillProjectionOwner, withHostOwnerCommit } from '../agent/skill-projection-owner.ts';
 import { serializeHostSession } from './device-identity.mjs';
 import { createHostAccountSwitcher, RUNNING_TURNS_CONFIRMATION_REQUIRED } from './account-switch.ts';
+import { HostRefreshDeferredError } from './refresh.mjs';
 import { logoutHostSession } from './logout.mjs';
 import { resolveHostStartupOwner } from './startup-owner.ts';
 
@@ -118,6 +119,7 @@ async function createSwitchHarness(t, opts = {}) {
   let hasRunningTurns = opts.hasRunningTurns ?? false;
   let currentAccount = initialOwner ? { ownerId: initialOwner, realm: 'global' } : null;
   let errorState = null;
+  let errorRetryAt;
   const authChangedEvents = [];
   const authCalls = [];
   const ownerBoundary = createOwnerBoundaryStop({
@@ -253,9 +255,10 @@ async function createSwitchHarness(t, opts = {}) {
     commitVolatileCloud: (ownerId) => {
       trace.push(`hook:commitVolatileCloud:${ownerId}`);
     },
-    enterErrorState: (reason) => {
+    enterErrorState: (reason, retryAt) => {
       trace.push(`hook:enterErrorState:${reason}`);
       errorState = reason;
+      errorRetryAt = retryAt;
       currentAccount = null;
       hasActiveRuntime = false;
     },
@@ -291,6 +294,7 @@ async function createSwitchHarness(t, opts = {}) {
     setLoginCommitSealed: (v) => { loginCommitSealed = v; },
     getCurrentAccount: () => currentAccount,
     getErrorState: () => errorState,
+    getErrorRetryAt: () => errorRetryAt,
     hasActiveRuntime: () => hasActiveRuntime,
   };
 }
@@ -445,6 +449,16 @@ test('Tier 3: B fails and reopening A also fails -> session stays A, runtime ent
   assert.equal(h.hasActiveRuntime(), false);
   assert.deepEqual(h.authChangedEvents.at(-1), { owner: null, errorState: 'HOST_DATABASE_LOCKED' });
 });
+
+for (const withRuntime of [true, false]) {
+  test(`a switch that ends without an account keeps the wait the sign-in service asked for (${withRuntime ? 'an account was open' : 'none was open'})`, async (t) => {
+    const busy = () => { throw new HostRefreshDeferredError('the renewal failed for now', { status: 503, retryAt: 1_800_000_000_000 }); };
+    const h = await createSwitchHarness(t, { onActivateRuntime: busy, onReopenPreviousRuntime: busy, ...(withRuntime ? {} : { initialOwner: null }) });
+    await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB }));
+    assert.equal(h.getErrorState(), 'HOST_SIGN_IN_SERVICE_UNREACHABLE');
+    assert.equal(h.getErrorRetryAt(), 1_800_000_000_000);
+  });
+}
 
 test('desktop-held gate (⑥): refuses switch and sync with 0 auth calls & 0 writes; list reports mutationAllowed=false', async (t) => {
   const h = await createSwitchHarness(t, { held: true });
