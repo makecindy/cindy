@@ -7371,6 +7371,7 @@ export function ChatInput({
         agentDeviceId?: string | null;
         thinking?: boolean;
         onSwitchStaged?: (revision: number) => void;
+        onSelectionApplied?: () => void;
       },
     ): Promise<boolean> => {
       if (!sessionId || settingsLocked) return false;
@@ -7610,6 +7611,7 @@ export function ChatInput({
             : await sameEngineReselectRef.current.byModel(newModelId, result.sameEngineRevision);
           if (applied === false) return false;
           makerChatStore.clearAgentSwitchIntent(sourceSessionId);
+          overrides?.onSelectionApplied?.();
           return true;
         }
         makerChatStore.noteAgentSwitched(sourceSessionId, targetAgentKind);
@@ -7638,6 +7640,7 @@ export function ChatInput({
         if (!result.engineReady) {
           toast.error(t('newChat.chatInput.agentSwitch.engineNotReady'), { duration: 4000 });
         }
+        overrides?.onSelectionApplied?.();
         return true;
       } catch (err) {
         toast.error(
@@ -7701,12 +7704,14 @@ export function ChatInput({
         favoriteUid?: string | null;
       },
       onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
     ): Promise<boolean> => {
-      const overrides = effort || fast !== undefined || onSwitchStaged
+      const overrides = effort || fast !== undefined || onSwitchStaged || onSelectionApplied
         ? {
             ...(effort ? { effort } : {}),
             ...(fast !== undefined ? { fastMode: fast } : {}),
             ...(onSwitchStaged ? { onSwitchStaged } : {}),
+            ...(onSelectionApplied ? { onSelectionApplied } : {}),
           }
         : undefined;
       const applied = await performAgentSwitchRef.current(
@@ -7927,14 +7932,18 @@ export function ChatInput({
       newModelId: string,
       expectedAgentSwitchRevision?: number,
       onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
     ) => {
       if (settingsLocked) return false;
       if (sessionId && sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind &&
           expectedAgentSwitchRevision === undefined) {
         const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId));
-        return onSwitchStaged
+        return onSwitchStaged || onSelectionApplied
           ? performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
-            intent ? intent.providerId : effectiveSourceId ?? null, { onSwitchStaged })
+            intent ? intent.providerId : effectiveSourceId ?? null, {
+              ...(onSwitchStaged ? { onSwitchStaged } : {}),
+              ...(onSelectionApplied ? { onSelectionApplied } : {}),
+            })
           : performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
             intent ? intent.providerId : effectiveSourceId ?? null);
       }
@@ -7964,6 +7973,7 @@ export function ChatInput({
         return await performAgentSwitch(intent.target, newModelId, null, {
           ...(intent.effort ? { effort: intent.effort as Effort } : {}),
           ...(onSwitchStaged ? { onSwitchStaged } : {}),
+          ...(onSelectionApplied ? { onSelectionApplied } : {}),
         });
       }
       let rollbackModelAfterPersistFailure: { model: string; seq: number } | null = null;
@@ -8067,6 +8077,7 @@ export function ChatInput({
             if (remoteDeferred && isSourceSessionCurrent()) {
               toast.success(t('newChat.chatInput.credentialSwitchDeferred'), { duration: 4000 });
             }
+            if (!remoteDeferred) onSelectionApplied?.();
           } else {
             const switchSeqBySession = localRuntimeSwitchSeqBySessionRef.current;
             const rollbackSeq = (switchSeqBySession.get(sessionId) ?? 0) + 1;
@@ -8132,6 +8143,7 @@ export function ChatInput({
             if (!deferredUntilTurnEnd && modelFastSupported(newModelId, effectiveSourceId)) {
               makerChatStore.mirrorSessionFields(sessionId, { fastMode: restoredFast });
             }
+            if (!deferredUntilTurnEnd) onSelectionApplied?.();
           }
           onModelDidChange?.(newModelId);
           onEffortDidChange?.(newEffort, sessionId, sourceRemoteDeviceId);
@@ -8211,11 +8223,12 @@ export function ChatInput({
       newModelId: string,
       expectedAgentSwitchRevision?: number,
       onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
     ): Promise<void | boolean> => {
       const remoteDeviceId = sessionId
         ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId))
         : undefined;
-      const select = () => performModelChange(newModelId, expectedAgentSwitchRevision, onSwitchStaged);
+      const select = () => performModelChange(newModelId, expectedAgentSwitchRevision, onSwitchStaged, onSelectionApplied);
       if (!sessionId) return select();
       if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
       if (sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind && expectedAgentSwitchRevision === undefined) {
@@ -8475,6 +8488,7 @@ export function ChatInput({
       expectedAgentSwitchRevision?: number,
       reconciledFast?: boolean | 'ultrafast',
       onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
     ) => {
       if (settingsLocked) return false;
       if (sessionId && sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind &&
@@ -8485,6 +8499,7 @@ export function ChatInput({
             effort: reconciledEffort,
             fastMode: reconciledFast,
             ...(onSwitchStaged ? { onSwitchStaged } : {}),
+            ...(onSelectionApplied ? { onSelectionApplied } : {}),
           });
       }
       const sourceSessionId = sessionId;
@@ -8523,6 +8538,7 @@ export function ChatInput({
             ...(nextEffort ? { effort: nextEffort as Effort } : {}),
             ...(reconciledFast !== undefined ? { fastMode: reconciledFast } : {}),
             ...(onSwitchStaged ? { onSwitchStaged } : {}),
+            ...(onSelectionApplied ? { onSelectionApplied } : {}),
           },
         );
       }
@@ -8629,6 +8645,7 @@ export function ChatInput({
         if (remoteDeferred && isSourceSessionCurrent()) {
           toast.success(t('newChat.chatInput.credentialSwitchDeferred'), { duration: 4000 });
         }
+        if (!remoteDeferred) onSelectionApplied?.();
         return;
       }
 
@@ -8724,6 +8741,7 @@ export function ChatInput({
           if (!deferredUntilTurnEnd && modelFastSupported(modelId, newProviderId)) {
             makerChatStore.mirrorSessionFields(sessionId, { fastMode: restoredFast });
           }
+          if (!deferredUntilTurnEnd) onSelectionApplied?.();
         }
         onModelDidChange?.(modelId);
         onEffortDidChange?.(eff, sessionId);
@@ -8829,6 +8847,7 @@ export function ChatInput({
       expectedAgentSwitchRevision?: number,
       reconciledFast?: boolean | 'ultrafast',
       onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
     ): Promise<void | boolean> => {
       const remoteDeviceId = sessionId
         ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId))
@@ -8840,6 +8859,7 @@ export function ChatInput({
         expectedAgentSwitchRevision,
         reconciledFast,
         onSwitchStaged,
+        onSelectionApplied,
       );
       if (!sessionId) return select();
       if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
@@ -9318,7 +9338,7 @@ export function ChatInput({
     (newModelId: string) =>
       runModelPickerSelection((callbacks) =>
         callbacks
-          ? handleModelChange(newModelId, undefined, callbacks.onSwitchStaged)
+          ? handleModelChange(newModelId, undefined, callbacks.onSwitchStaged, callbacks.onSelectionApplied)
           : handleModelChange(newModelId),
       ),
     [handleModelChange, runModelPickerSelection],
@@ -9332,7 +9352,7 @@ export function ChatInput({
     ) =>
       runModelPickerSelection((callbacks) =>
         callbacks
-          ? handleProviderChange(providerId, modelId, effort, undefined, fast, callbacks.onSwitchStaged)
+          ? handleProviderChange(providerId, modelId, effort, undefined, fast, callbacks.onSwitchStaged, callbacks.onSelectionApplied)
           : handleProviderChange(providerId, modelId, effort, undefined, fast),
       ),
     [handleProviderChange, runModelPickerSelection],
@@ -9351,7 +9371,7 @@ export function ChatInput({
     return {
       ...sessionEngineFilter,
       onCrossEngineSelect: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
-        runModelPickerSelection((callbacks) => performCrossEngineSelect(args, callbacks?.onSwitchStaged)),
+        runModelPickerSelection((callbacks) => performCrossEngineSelect(args, callbacks?.onSwitchStaged, callbacks?.onSelectionApplied)),
       onCrossEngineConfigure: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
         performCrossEngineSelect(args),
     };
@@ -9365,6 +9385,10 @@ export function ChatInput({
               onSwitchStaged: (revision) => {
                 overrides?.onSwitchStaged?.(revision);
                 callbacks.onSwitchStaged(revision);
+              },
+              onSelectionApplied: () => {
+                overrides?.onSelectionApplied?.();
+                callbacks.onSelectionApplied();
               },
             })
           : performAgentSwitch(targetAgent, targetModel, targetProviderId, overrides),

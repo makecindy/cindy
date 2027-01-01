@@ -502,7 +502,10 @@ it('notifies recovery after a model-only picker applies a replacement model', as
   await act(async () => {
     expect(await h.selectModel!('safe-model')).not.toBe(false);
   });
-  expect(onModelPickerSelectionApplied).toHaveBeenCalledExactlyOnceWith({ requestNonce: 1 });
+  expect(onModelPickerSelectionApplied).toHaveBeenCalledExactlyOnceWith({
+    requestNonce: 1,
+    directSelectionApplied: true,
+  });
 });
 
 describe('ordinary composer model picker recovery selection forwarding', () => {
@@ -727,6 +730,82 @@ describe('ordinary composer model picker recovery selection forwarding', () => {
       } finally {
         window.electronAPI = prevElectronApi;
       }
+    } finally {
+      makerChatStore.clearAgentSwitchIntent(sessionId);
+    }
+  });
+
+  it('forwards directSelectionApplied when an ordinary task switches immediately without a staged revision', async () => {
+    const onModelPickerSelectionApplied = vi.fn();
+    const sessionId = 'ordinary-immediate-switch';
+    const openai = sshNativeCodexProvider([sshModel('gpt-5.4'), sshModel('gpt-5.5')]);
+    const anthropic = anthropicProvider();
+    h.localProviders = [openai, anthropic];
+    const renderWith = (modelPickerRequest: number) => (
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="gpt-5.4"
+        initialProviderId="openai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={modelPickerRequest}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        onSend={vi.fn()}
+      />
+    );
+    const view = render(renderWith(1));
+    try {
+      await waitFor(() => expect(h.selectSessionEngineFilter).toBeDefined());
+      view.rerender(renderWith(0));
+
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: true, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true,
+      });
+      view.rerender(renderWith(2));
+      await act(async () => {
+        expect(await h.selectSessionEngineFilter!.onCrossEngineSelect({
+          targetAgent: 'claude-code',
+          providerId: anthropic.id,
+          modelId: 'claude-sonnet-4-6',
+          effort: '',
+        })).toBe(true);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 2,
+        directSelectionApplied: true,
+      });
+
+      act(() => {
+        makerChatStore.clearAgentSwitchIntent(sessionId);
+      });
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: true, agentKind: 'codex', model: 'gpt-5.5', engineReady: true,
+      });
+      view.rerender(renderWith(3));
+      await act(async () => {
+        expect(await h.selectModel!('gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 3,
+        directSelectionApplied: true,
+      });
+
+      act(() => {
+        makerChatStore.clearAgentSwitchIntent(sessionId);
+      });
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: true, agentKind: 'codex', model: 'gpt-5.5', engineReady: true,
+      });
+      view.rerender(renderWith(4));
+      await act(async () => {
+        expect(await h.selectProvider!('openai', 'gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 4,
+        directSelectionApplied: true,
+      });
     } finally {
       makerChatStore.clearAgentSwitchIntent(sessionId);
     }
