@@ -1107,6 +1107,80 @@ describe('a single turn that outgrows the scan budget', () => {
     }
   });
 
+  const lateResultTurn = (call: number, agentEnd: number, notesFrom: number, every: number) => {
+    const agent = 'toolu_agent';
+    const source: HistoryMessageSource[] = [{ ...row(0, 'user'), content: 'Question' }];
+    while (source.length < 13_998) {
+      const index = source.length;
+      const use = index === 3000 ? { id: agent, name: 'Agent' } : index === call ? { id: 'late', name: 'Bash' } : undefined;
+      source.push(use ? { ...row(index, 'tool_use'), toolUseId: use.id, content: { toolName: use.name, toolUseId: use.id, input: {} } }
+        : index >= notesFrom && index % every === 0
+          ? { ...row(index, 'assistant'), content: `Checked ${index}`, agentMeta: { usage: 'x'.repeat(3300) } }
+          : { ...row(index), content: 'x', ...(index > 3000 && index <= agentEnd ? { agentMeta: { parentUuid: agent } } : {}) });
+    }
+    source.push({ ...row(13_998, 'tool_result'), toolUseId: 'late', content: '' });
+    return delivered(source);
+  };
+  const ofNote = (message: HistoryMessageSource) => message.role === 'assistant' && Number(message.id) < 13_999;
+  const ofAgent = (message: HistoryMessageSource) =>
+    !!(message.agentMeta as { parentUuid?: string } | null | undefined)?.parentUuid;
+
+  it.each([
+    { name: 'notes after the subagent', source: () => lateResultTurn(4000, 9500, 11_000, 2) },
+    { name: 'notes beside the subagent', source: () => lateResultTurn(3100, 12_000, 3200, 6) },
+    { name: 'subagent ending near the last result', source: () => lateResultTurn(5000, 13_000, 11_000, 2) },
+    { name: 'subagent working until the last result', source: () => lateResultTurn(4000, 13_997, 11_000, 2) },
+  ])('keeps splitting when a late result and a subagent hold the turn together ($name)', async ({ source: build }) => {
+    const source = build();
+    const { api, page } = stored(source);
+    const { received } = await walkHistory(api, source, true);
+    expect(coveredIds(source, received).filter((id) => !ofAgent(source[Number(id)])))
+      .toEqual(source.filter((message) => !ofAgent(message)).map((message) => message.id));
+    const split = await page(source.at(-1)!.id);
+    expect(split.rows).toBe(split.distinct);
+  });
+
+  it('keeps every step on the subagent card when splitting past it', async () => {
+    const source = lateResultTurn(4000, 9500, 11_000, 2);
+    const { received } = await walkHistory(stored(source).api, source, true);
+    const cards = historyViewLeaves(received).flatMap((item) => item.type === 'messages' && item.deferred ? [item.deferred] : []);
+    expect(cards.map((card) => [card.parentToolUseId, card.messageCount])).toEqual([['toolu_agent', source.filter(ofAgent).length]]);
+  });
+
+  it('keeps a short call beside its result when it straddles the middle of the remaining turn', async () => {
+    const source = lateResultTurn(4000, 9500, 9600, 2).map((message, index) => index > 11_238 && ofNote(message)
+      ? { ...row(index), content: 'x' } : message);
+    source[11_250] = { ...row(11_250, 'assistant'), content: 'Checked 11250' };
+    source[11_249] = { ...row(11_249, 'tool_use'), toolUseId: 'short', content: { toolName: 'Bash', toolUseId: 'short', input: {} } };
+    source[11_270] = { ...row(11_270, 'tool_result'), toolUseId: 'short', content: '' };
+    const start = Number((await stored(source).page(source.at(-1)!.id)).nextCursor);
+    expect(start).toBeGreaterThan(9500);
+    expect(start > 11_249 && start <= 11_270).toBe(false);
+  });
+
+  it('leaves a turn held together by a late result whole when its page fits the byte limit', async () => {
+    const source = lateResultTurn(4000, 9500, 11_000, 2).map((message, index) => ofNote(message)
+      ? { ...row(index, 'assistant'), content: `Checked ${index}` } : message);
+    const page = await stored(source).page(source.at(-1)!.id);
+    expect(Buffer.byteLength(JSON.stringify(page.items))).toBeGreaterThan(512 * 1024);
+    expect(Number(page.nextCursor)).toBeLessThanOrEqual(4000);
+  });
+
+  it('keeps other calls beside their results when splitting a turn held together by a late result', async () => {
+    const source = lateResultTurn(4000, 9500, 11_000, 2);
+    const pairs: [number, number][] = [];
+    for (let index = 11_001; index + 16 < 13_998; index += 20) {
+      const toolUseId = `pair-${index}`;
+      source[index] = { ...row(index, 'tool_use'), toolUseId, content: { toolName: 'Bash', toolUseId, input: {} } };
+      source[index + 16] = { ...row(index + 16, 'tool_result'), toolUseId, content: '' };
+      pairs.push([index, index + 16]);
+    }
+    const split = await stored(source).page(source.at(-1)!.id);
+    const start = Number(split.nextCursor);
+    expect(start).toBeGreaterThan(9500);
+    expect(pairs.filter(([call, result]) => call < start && start <= result)).toEqual([]);
+  });
+
   it('ends at a large first call without an empty page', async () => {
     const agent = 'toolu_agent';
     const source = [{ ...row(0, 'tool_use'), toolUseId: agent, agentMeta: { usage: 'x'.repeat(1_100_000) },

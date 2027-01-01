@@ -204,7 +204,7 @@ function historyTurnStarts(calls: readonly HistoryCallIndexes[], unreachable: Un
 
 function historyTurnSplit(
   rows: readonly HistoryMessageSource[], calls: readonly HistoryCallIndexes[], from: number, stored: number,
-  complete: boolean,
+  complete: boolean, shrink: boolean,
 ): number {
   const tiers: UnreachableCalls[] = complete ? ['keep'] : ['keep', 'omit-results', 'omit-all'];
   for (const unreachable of tiers) {
@@ -214,7 +214,53 @@ function historyTurnSplit(
     return early.find((index) => isTurnCommentary(rows[index - 1]))
       ?? early.find((index) => isTurnSplitMark(rows[index].id)) ?? starts[0];
   }
-  return complete ? -1 : rows.findIndex((row, index) => index >= from && index < stored && row.role !== 'tool_result');
+  if (complete) return -1;
+  return shrink ? historyLeastSevered(rows, calls, from, stored)
+    : rows.findIndex((row, index) => index >= from && index < stored && row.role !== 'tool_result');
+}
+
+function historyLeastSevered(
+  rows: readonly HistoryMessageSource[], calls: readonly HistoryCallIndexes[], from: number, stored: number,
+): number {
+  const severed = new Array<number>(calls.length + 1).fill(0);
+  calls.forEach(({ subagent, result }, index) => {
+    for (const origin of [subagent, result]) {
+      if (origin < 0 || origin >= index) continue;
+      severed[origin + 1] += 1;
+      severed[index + 1] -= 1;
+    }
+  });
+  let best = -1;
+  let fewest = Infinity;
+  let count = 0;
+  for (let index = 0; index < stored; index++) {
+    count += severed[index];
+    if (index < from || rows[index].role === 'tool_result') continue;
+    const early = index - from <= (stored - from) / 2;
+    if (count < fewest || (count === fewest && early && isTurnCommentary(rows[index - 1]) && !isTurnCommentary(rows[best - 1]))) {
+      best = index;
+      fewest = count;
+    }
+  }
+  return best;
+}
+
+function historySubagentStart(calls: readonly HistoryCallIndexes[], boundary: number): number {
+  for (let reach = boundary; ; boundary = reach) {
+    for (let index = boundary; index < calls.length; index++) {
+      if (calls[index].subagent >= 0) reach = Math.min(reach, calls[index].subagent);
+    }
+    if (reach === boundary) return boundary;
+  }
+}
+
+function historySubagentEnd(calls: readonly HistoryCallIndexes[], start: number): number {
+  for (let reach = start; ; start = reach) {
+    for (let index = start + 1; index < calls.length; index++) {
+      if (calls[index].subagent >= 0 && calls[index].subagent <= start) reach = index;
+    }
+    if (reach === start) return start + 1;
+  }
 }
 
 function historyPageStart<T extends HistoryMessageSource>(
@@ -269,25 +315,15 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let items: HistoryViewItem<T>[] = [];
       let live: T[] = [];
       let processFolds: ReadonlyMap<string, string> = new Map();
-      let projectedFolds = new Map<string, string>();
       const rowBytes: number[] = [];
       let scannedBytes = 0;
-      let projectedStart = 0;
       const project = (live: T[], split = false, selfContained = false, turnStart?: number) => {
-        const folds = projectedFolds = new Map<string, string>();
+        const folds = new Map<string, string>();
         const rows = [...raw, ...live];
         const calls = historyCallIndexes(rows);
         let boundary = turnStart ?? (exhausted ? 0 : split ? raw.findIndex(isHistoryPageBoundary) : historyPageBoundary(rows, calls, selfContained));
-        if (boundary < 0) return [];
-        if (split) {
-          for (let reach = boundary; ; boundary = reach) {
-            for (let index = boundary; index < rows.length; index++) {
-              if (calls[index].subagent >= 0) reach = Math.min(reach, calls[index].subagent);
-            }
-            if (reach === boundary) break;
-          }
-        }
-        projectedStart = boundary;
+        if (boundary < 0) return { items: [], folds, start: boundary };
+        if (split) boundary = historySubagentStart(calls, boundary);
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
         const projected = projectHistoryView(
@@ -296,7 +332,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           new Set(rows.filter((_, index) => index >= boundary && calls[index].subagent < boundary).map((row) => row.id)),
           (keys) => { for (const key of keys) folds.set(key, keys[0]); },
         );
-        return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
+        return { items: context ? projected.filter((item) => firstId(item) !== context.id) : projected, folds, start: boundary };
       };
       const projectTurn = (complete: boolean, after = -1) => {
         const rows = [...raw, ...live];
@@ -305,16 +341,20 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         let folds = processFolds;
         let full = false;
         let start = after;
+        const shrink = !complete && after >= 0;
         for (;;) {
-          const from = start < 0 ? 0 : start + Math.ceil((raw.length - start) / 2);
-          const split = from < raw.length ? historyTurnSplit(rows, calls, from, raw.length, complete) : -1;
+          const oversized = shrink && start === after;
+          const middle = start < 0 ? 0 : start + Math.ceil((raw.length - start) / 2);
+          const from = oversized ? Math.max(middle, historySubagentEnd(calls, start)) : middle;
+          let split = from < raw.length ? historyTurnSplit(rows, calls, from, raw.length, complete, shrink) : -1;
+          if (split < 0 && oversized && from < raw.length) split = from;
           if (split < 0) break;
           const next = project(live, true, false, split);
-          if (next.length === 0 || projectedStart <= start) break;
-          projected = next;
-          folds = projectedFolds;
-          start = projectedStart;
-          if (!next.slice(-HISTORY_VIEW_PAGE_ITEMS).some((item) =>
+          if (next.items.length === 0 || next.start <= start) break;
+          projected = next.items;
+          folds = next.folds;
+          start = next.start;
+          if (!projected.slice(-HISTORY_VIEW_PAGE_ITEMS).some((item) =>
             Buffer.byteLength(JSON.stringify(item), 'utf8') > TURN_SPLIT_ITEM_BYTES)) break;
           full = true;
         }
@@ -358,8 +398,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           cut = true;
         }
         options.onLiveRows?.(live.map((row) => row.id));
-        items = measureTraceOperation('local-db:messages:project', () => project(live, false, selfContained && !cut));
-        processFolds = projectedFolds;
+        ({ items, folds: processFolds } = measureTraceOperation('local-db:messages:project', () => project(live, false, selfContained && !cut)));
         insideTurn = false;
         stale = false;
       };
@@ -431,8 +470,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       }
       if (stale) projectAll();
       if (cut && items.length === 0) {
-        items = project(live, true);
-        processFolds = projectedFolds;
+        ({ items, folds: processFolds } = project(live, true));
       }
       const splitTurn = () => {
         const turn = projectTurn(!cut, turnStart);
