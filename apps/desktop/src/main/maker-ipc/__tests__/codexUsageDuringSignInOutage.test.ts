@@ -13,6 +13,11 @@ const h = vi.hoisted(() => {
   return { root, network: null as unknown as (url: string, init?: RequestInit) => Promise<Response> };
 });
 
+vi.mock('node:os', async importOriginal => {
+  const original = await importOriginal<typeof import('node:os')>();
+  const homedir = () => process.env.HOME!;
+  return { ...original, homedir, default: { ...original, homedir } };
+});
 vi.mock('electron', async importOriginal => {
   const original = await importOriginal<typeof import('electron')>();
   return {
