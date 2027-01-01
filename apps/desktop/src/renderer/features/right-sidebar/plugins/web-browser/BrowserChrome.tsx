@@ -102,6 +102,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     const inputRef = useRef<HTMLInputElement | null>(null);
     const addressButtonRef = useRef<HTMLButtonElement>(null);
     const suppressNextBlurSubmitRef = useRef(false);
+    const editStartUrlRef = useRef(url);
 
     useLayoutEffect(() => {
       if (editing && visible) {
@@ -115,6 +116,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
 
     const beginEdit = useCallback(() => {
       suppressNextBlurSubmitRef.current = false;
+      editStartUrlRef.current = url;
       setEditingValue(url);
       setEditing(true);
     }, [url]);
@@ -169,13 +171,18 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
           suppressNextBlurSubmitRef.current = false;
           return;
         }
-        if (e.relatedTarget?.closest('[data-cancel-address-edit]')) {
+        const value = e.currentTarget.value;
+        if (
+          e.relatedTarget?.closest('[data-cancel-address-edit]') ||
+          url !== editStartUrlRef.current ||
+          value.trim() === url.trim()
+        ) {
           exitEdit();
           return;
         }
-        submitValue(e.currentTarget.value);
+        submitValue(value);
       },
-      [exitEdit, submitValue, visible],
+      [exitEdit, submitValue, url, visible],
     );
 
     const handleKey = useCallback(

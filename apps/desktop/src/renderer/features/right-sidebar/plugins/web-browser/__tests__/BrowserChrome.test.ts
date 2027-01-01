@@ -86,6 +86,43 @@ describe('BrowserChrome', () => {
     vi.clearAllMocks();
   });
 
+  it.each(['unchanged', 'restored'])('leaves the current page intact on %s address blur', (mode) => {
+    const url = 'https://example.test/form';
+    const { onNavigate } = renderChrome(url);
+    fireEvent.click(screen.getByRole('button', { name: url }));
+    const input = screen.getByRole('textbox');
+    if (mode === 'restored') {
+      fireEvent.change(input, { target: { value: 'https://example.test/other' } });
+      fireEvent.change(input, { target: { value: url } });
+    }
+    fireEvent.blur(input);
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('still navigates once when Enter explicitly submits the current address', () => {
+    const url = 'https://example.test/form';
+    const { onNavigate } = renderChrome(url);
+    fireEvent.click(screen.getByRole('button', { name: url }));
+    const input = screen.getByRole('textbox');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith(url);
+  });
+
+  it('cancels a changed address on Escape', () => {
+    const url = 'https://example.test/form';
+    const { onNavigate } = renderChrome(url);
+    fireEvent.click(screen.getByRole('button', { name: url }));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'https://example.test/other' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    fireEvent.blur(input);
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
   it('submits Ctrl+Enter once and suppresses the following blur submit', () => {
     const { onNavigate } = renderChrome();
 

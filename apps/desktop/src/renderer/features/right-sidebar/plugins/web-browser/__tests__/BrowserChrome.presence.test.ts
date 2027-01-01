@@ -24,6 +24,21 @@ const props: BrowserChromeProps = {
   onToggleComment: noop, onOpenInSystemBrowser: noop, onCopyLink: noop,
 };
 
+it.each(['navigated', 'hidden'])('discards stale address edits when the page is %s', (reason) => {
+  const onNavigate = vi.fn();
+  const view = render(createElement(BrowserChrome, { ...props, onNavigate }));
+  fireEvent.click(screen.getByRole('button', { name: props.url }));
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'https://example.test/draft' } });
+  const url = reason === 'navigated' ? 'https://example.test/redirect' : props.url;
+  view.rerender(createElement(BrowserChrome, { ...props, url, visible: reason !== 'hidden', onNavigate }));
+  fireEvent.blur(input);
+  view.rerender(createElement(BrowserChrome, { ...props, url, onNavigate }));
+  expect(onNavigate).not.toHaveBeenCalled();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.getByRole('button', { name: url })).toBeTruthy();
+});
+
 function animation(element: Element, type: 'animationstart' | 'animationend', name: string) {
   const event = new Event(type, { bubbles: true });
   Object.defineProperty(event, 'animationName', { value: name });

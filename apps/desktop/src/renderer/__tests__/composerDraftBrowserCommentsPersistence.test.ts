@@ -254,13 +254,14 @@ describe('composer draft browserComments persistence', () => {
     flushComposerDraftPersistence();
 
     const draftFile = path.join(tmpProfile, 'owner-a', 'composer-drafts.json');
-    await vi.waitFor(() => {
+    const rawText = await vi.waitFor(() => {
       const raw = fs.readFileSync(draftFile, 'utf8');
       expect(raw).toContain('align button spacing');
       expect(raw).toContain('fix header');
+      expect(raw).toContain(ATTACHMENT_BLOB);
+      return raw;
     });
 
-    const rawText = fs.readFileSync(draftFile, 'utf8');
     expect(rawText).not.toContain('SHOULD_NOT_BE_PERSISTED_IN_DRAFT_JSON');
     const protectedUrls = composerDraftMediaUrls(JSON.parse(rawText));
     expect(protectedUrls.has(SCREENSHOT_BLOB_1)).toBe(true);
