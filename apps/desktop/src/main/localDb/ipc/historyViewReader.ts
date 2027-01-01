@@ -318,7 +318,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             Buffer.byteLength(JSON.stringify(item), 'utf8') > TURN_SPLIT_ITEM_BYTES)) break;
           full = true;
         }
-        return { items: projected, folds, start, full };
+        return { items: projected, folds, start, full: full || projected.length > HISTORY_VIEW_PAGE_ITEMS };
       };
       const pageSafeStarts = () => {
         const rows = [...raw, ...live];
@@ -408,7 +408,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             turnStart = turn.start;
             processFolds = turn.folds;
             insideTurn = items.length > 0;
-            if (turn.full || historyPageStart(items, pageSafeStarts(), true, processFolds, true) > 0) break;
+            if (turn.full) break;
             continue;
           }
           projectAll(firstChunk);

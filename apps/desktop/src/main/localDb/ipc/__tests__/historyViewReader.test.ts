@@ -790,23 +790,55 @@ describe('a single turn that outgrows the scan budget', () => {
   });
 
   it('stops reading a running turn once the latest page is full', async () => {
-    const source = steps(6500, 10).map((message) => message.role === 'assistant'
-      ? { ...message, content: `${message.content} ${'x'.repeat(2000)}` } : message);
+    const source = steps(6500, 10);
     const { api, rowsRead } = open(source, true);
     const page = await api.page('s', undefined, true);
     expect(rowsRead()).toBe(2000);
     expect(page.items.length).toBeGreaterThanOrEqual(19);
-    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(140 * 1024);
   });
 
-  it('reads on while the folded steps of a running turn leave room on the latest page', async () => {
-    const source = steps(6500, 10);
+  it('loads the rest of a running turn within the budget in one older page', async () => {
+    const source = steps(3000, 40);
     const { api, rowsRead } = open(source, true);
-    const page = await api.page('s', undefined, true);
-    expect(rowsRead()).toBe(8000);
-    const bytes = Buffer.byteLength(JSON.stringify(page));
-    expect(bytes).toBeGreaterThan(120 * 1024);
-    expect(bytes).toBeLessThan(140 * 1024);
+    const latest = await api.page('s', undefined, true);
+    expect(rowsRead()).toBe(2000);
+    const older = await api.page('s', latest.nextCursor!, true);
+    expect(older.hasMore).toBe(false);
+    expect(coveredIds(source, [...older.items, ...latest.items])).toEqual(source.map((message) => message.id));
+  });
+
+  it('brings new steps on every page of a running turn with subagents past the scan budget', async () => {
+    const source: HistoryMessageSource[] = [{ ...row(0, 'user'), content: 'Question' }];
+    const add = (role: string, fields: Partial<HistoryMessageSource>) => source.push({ ...row(source.length, role), ...fields });
+    const agents: string[] = [];
+    for (let step = 0; source.length < 24_000; step++) {
+      const agent = step % 100 === 50 ? `toolu_${step}` : undefined;
+      const id = agent ?? `call-${step}`;
+      add('tool_use', { toolUseId: id, content: { toolName: agent ? 'Agent' : 'Bash', toolUseId: id, input: {} } });
+      if (agent) {
+        agents.push(agent);
+        for (let index = 0; index < 150; index++) add('thinking', { content: 'x', agentMeta: { parentUuid: agent } });
+      }
+      add('tool_result', { toolUseId: id, content: '{"ok":true}' });
+      if (step % 5 === 4) add('assistant', { content: `Checked ${step}` });
+    }
+    const { api, rowsRead } = open(source, true);
+    const received: HistoryViewItem<HistoryMessageSource>[] = [];
+    const main = source.filter((message) => !(message.agentMeta as { parentUuid?: string } | null | undefined)?.parentUuid);
+    let before: string | undefined;
+    let pages = 0;
+    do {
+      const page = await api.page('s', before, true);
+      if (!pages) expect(rowsRead()).toBe(2000);
+      if (page.nextCursor) expect(Number(page.nextCursor)).toBeLessThan(Number(before ?? source.length) - 1000);
+      received.unshift(...page.items);
+      before = page.nextCursor ?? undefined;
+      pages++;
+    } while (before && pages < 20);
+    expect(pages).toBeLessThanOrEqual(12);
+    expect(coveredIds(source, received)).toEqual(main.map((message) => message.id));
+    const cards = historyViewLeaves(received).flatMap((item) => item.type === 'messages' && item.deferred ? [item.deferred] : []);
+    expect(cards.map((card) => [card.parentToolUseId, card.messageCount])).toEqual(agents.map((agent) => [agent, 150]));
   });
 
   it('keeps the latest page near its fold limit when an earlier call returns last', async () => {
@@ -822,15 +854,6 @@ describe('a single turn that outgrows the scan budget', () => {
     const bytes = Buffer.byteLength(JSON.stringify(page));
     expect(bytes).toBeGreaterThan(120 * 1024);
     expect(bytes).toBeLessThan(140 * 1024);
-  });
-
-  it('opens a running turn on its question when the folded steps fit one page', async () => {
-    const source = steps(1500, 10);
-    const page = await open(source, true).api.page('s', undefined, true);
-    expect(source.length).toBeGreaterThan(3000);
-    expect(page.items.length).toBeGreaterThan(20);
-    expect(page.hasMore).toBe(false);
-    expect(coveredIds(source, page.items)).toEqual(source.map((message) => message.id));
   });
 
   it('fills an older page with folded steps when the rest of the scan is hidden subagent work', async () => {
@@ -1068,6 +1091,19 @@ describe('a single turn that outgrows the scan budget', () => {
       if (!current.nextCursor) break;
       expect(Number(current.nextCursor)).toBeLessThan(Number(before ?? Infinity));
       before = current.nextCursor;
+    }
+  });
+
+  it('narrows a large folded page before reading its bodies past the scan budget', async () => {
+    const source = withUsage(delivered(steps(9600, 2).map((message) => message.role === 'assistant'
+      ? { ...message, content: `${message.content} ${'x'.repeat(300)}` } : message)), 1500);
+    const { page } = stored(source);
+    let before = (await page()).nextCursor!;
+    for (let turn = 0; turn < 4; turn++) {
+      const current = await page(before);
+      expect(current.rows).toBeGreaterThan(0);
+      expect(current.rows).toBeLessThan(1000);
+      before = current.nextCursor!;
     }
   });
 
