@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import {
   AlignJustify,
   ChevronDown,
@@ -105,12 +105,14 @@ function ViewStyleMenu({
 }) {
   const { t } = useTranslation();
   const OPTIONS = VIEW_STYLE_OPTIONS;
+  const sortHeadingId = useId();
+  const displayHeadingId = useId();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent side="bottom" align="end" sideOffset={4} className="min-w-[128px]">
-        <DropdownMenuGroup aria-label={t('ccAgent.sidebar.filterSortByHeading')}>
-          <DropdownMenuLabel>{t('ccAgent.sidebar.filterSortByHeading')}</DropdownMenuLabel>
+        <DropdownMenuGroup aria-labelledby={sortHeadingId}>
+          <DropdownMenuLabel id={sortHeadingId}>{t('ccAgent.sidebar.filterSortByHeading')}</DropdownMenuLabel>
           {(
             [
               {
@@ -139,8 +141,8 @@ function ViewStyleMenu({
           ))}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuGroup aria-label={t('ccAgent.sidebar.displayHeading')}>
-          <DropdownMenuLabel>{t('ccAgent.sidebar.displayHeading')}</DropdownMenuLabel>
+        <DropdownMenuGroup aria-labelledby={displayHeadingId}>
+          <DropdownMenuLabel id={displayHeadingId}>{t('ccAgent.sidebar.displayHeading')}</DropdownMenuLabel>
           {OPTIONS.map((opt) => (
             <DropdownMenuItem
               key={opt.value}

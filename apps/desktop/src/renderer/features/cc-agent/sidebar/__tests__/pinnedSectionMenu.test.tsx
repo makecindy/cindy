@@ -39,7 +39,7 @@ it('reports the current sorting and row style of the pinned display menu', async
   };
   await openMenu();
   expect(screen.getAllByRole('group').map((group) => [
-    group.getAttribute('aria-label'),
+    document.getElementById(group.getAttribute('aria-labelledby') ?? '')?.textContent,
     within(group).getAllByRole('menuitemradio').map((row) => [row.textContent, row.getAttribute('aria-checked')]),
   ])).toEqual([
     ['ccAgent.sidebar.filterSortByHeading', [
@@ -52,6 +52,8 @@ it('reports the current sorting and row style of the pinned display menu', async
       ['ccAgent.sidebar.viewStyleListWide', 'true'],
     ]],
   ]);
+  expect(screen.getByRole('group', { name: 'ccAgent.sidebar.filterSortByHeading' }).hasAttribute('aria-label')).toBe(false);
+  expect(screen.getByRole('group', { name: 'ccAgent.sidebar.displayHeading' }).hasAttribute('aria-label')).toBe(false);
   fireEvent.click(screen.getByRole('menuitemradio', { name: 'ccAgent.sidebar.filterSortBy.manual' }));
   expect(props.onSortByChange).toHaveBeenCalledWith('manual');
   await openMenu();
