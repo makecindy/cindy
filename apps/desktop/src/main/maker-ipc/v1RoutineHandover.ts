@@ -44,11 +44,18 @@ export function createDesktopRoutineHandover(
     postpone: postponeManagedSwitch,
     hint: (reason) => withdrawn() || showNoticeInWindow(
       getMainWindow(),
-      t(reason === 'unsent' ? 'profileHandover.SWITCH_POSTPONED_UNSENT' : 'profileHandover.SWITCH_POSTPONED'),
+      t(reason === 'busy'
+        ? 'profileHandover.SWITCH_POSTPONED_BUSY'
+        : reason === 'unsent'
+          ? 'profileHandover.SWITCH_POSTPONED_UNSENT'
+          : 'profileHandover.SWITCH_POSTPONED'),
     ),
     retire() {
-      if (!withdrawn() && app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),
-        check => log.warn('handover postponed to the next start: the sign-in key could not be read', { check }))) app.quit();
+      if (withdrawn() || !app.hasSingleInstanceLock() || isAppSessionBoundaryPending()) return false;
+      if (!requestManagedRetirement(getActiveAppSession(),
+        check => log.warn('handover postponed to the next start: the sign-in key could not be read', { check }))) return false;
+      app.quit();
+      return true;
     },
     show(names) {
       const window = getMainWindow();

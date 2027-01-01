@@ -61,7 +61,11 @@ export function HostSwitchCell() {
       {...setting.anchorProps}
       title={setting.title}
       hint={state?.postponed
-        ? t(state.postponedReason === 'unsent' ? 'profileHandover.SWITCH_POSTPONED_UNSENT' : 'profileHandover.SWITCH_POSTPONED')
+        ? t(state.postponedReason === 'busy'
+          ? 'profileHandover.SWITCH_POSTPONED_BUSY'
+          : state.postponedReason === 'unsent'
+            ? 'profileHandover.SWITCH_POSTPONED_UNSENT'
+            : 'profileHandover.SWITCH_POSTPONED')
         : state?.failed ? t('settings.hostSwitch.notStarted') : setting.description}
       trailing={
         <Switch
