@@ -2010,6 +2010,9 @@ export function createTurnExecutor(deps) {
       check();
       if (createOpts.agentKind === 'codex' && isProviderShareAgentDeviceId(createOpts.agentDeviceId) && deps.captureSharedAccess) {
         turn.sharedGrant = captureSharedGrant(createOpts.agentDeviceId);
+        if (!turn.group && !stored.botId && !stored.orcaRole && await holdsRestoredInputs(sessionId)) {
+          turn.rebuiltGrant = turn.sharedGrant;
+        }
       }
       if (turn.group) assertHostTaskExecutionSupported({ ...createOpts, agentDeviceId: null }, { ...stored, agentDeviceId: null });
       else {
@@ -2042,6 +2045,7 @@ export function createTurnExecutor(deps) {
           bindTurnSession(sessionId, session);
         }
       }
+      if (session && turn.rebuiltGrant) turn.rebuilt = { grant: turn.rebuiltGrant, session };
       setSessionProvider(sessionId, createOpts.providerId ?? null);
     })();
     setSendToSessionLockStage(sessionId, 'host-dispatch-turn');

@@ -1542,6 +1542,7 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
     if ((args[1] as { clientId?: string }).clientId === 'current') await savedHooks.shift()?.();
     return saved;
   };
+  const startHooks: Array<() => unknown> = [];
   const armedRecoveries = new Set<() => void>();
   const networkRecoveries: string[] = [];
   const buildQueue = () => createInputQueue({
@@ -1550,6 +1551,7 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
     sent() {},
     supportsDeviceAgent: true,
     persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    readSessionExtraDirs: async () => { await startHooks.shift()?.(); return []; },
     loadQueueSnapshot: loadAgentInputQueueSnapshotState,
     getPersistedClientIds: getPersistedInputClientIds,
     loadClearBoundary: async (sessionId: string) =>
@@ -1632,7 +1634,7 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
       t.after(() => next.dispose());
       return next;
     },
-    ...w, maker, queue, patch, message, rows, catalogReads, catalogHooks, savedHooks, codexStarts, engineHooks,
+    ...w, maker, queue, patch, message, rows, catalogReads, catalogHooks, savedHooks, startHooks, codexStarts, engineHooks,
     nativeId: () => db().drizzle.select().from(sessions).where(eq(sessions.id, SESSION_ID)).get()!.sdkSessionId,
     markers: () => rows().filter(row => row.role === 'context_rebuild').length,
     handoffs: () => rows().filter(row => row.role === 'context_rebuild').map(row => String((JSON.parse(row.content) as { handoff: string }).handoff)),
@@ -2108,4 +2110,94 @@ test('a restart after the task was cleared resumes a newly queued input on its o
 
   await waitFor(() => w.sameLedger.sends.length === 1, 'the restored input is delivered');
   assert.equal(occurrences(w.sameLedger.sends[0]!, 'current-question'), 0);
+});
+
+async function waitingForReleaseWithHandoverPending(t: TestContext) {
+  const w = await sharedResumeWorld(t);
+  await w.seedGoneConversation();
+  w.sameLedger.failFreshOpens = 1;
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await w.reported();
+  const next = await w.restart();
+  await w.startupResume(next);
+  assert.deepEqual([w.sameLedger.sends.length, w.markers()], [0, 1]);
+  const release = () => next.setHold(SESSION_ID, null, { releaseClientId: 'current' });
+  const failed = () => waitFor(() => !next.projection(SESSION_ID).turnInProgress && Boolean(next.projection(SESSION_ID).error), 'the attempt is refused');
+  return { w, next, release, failed };
+}
+
+const continuationMoments: Array<[string, (w: SharedResumeWorld) => void]> = [
+  ['the session is about to be created', w => { w.startHooks.push(() => { w.state.accessEpoch++; }); }],
+  ['the new conversation has not yet captured access', w => {
+    w.engineHooks.push(() => { w.state.accessEpoch++; return true; });
+  }],
+  ['the new conversation is being opened', w => {
+    w.sameLedger.onOpen = () => { w.sameLedger.onOpen = null; w.state.accessEpoch++; };
+  }],
+  ['the message is about to be sent', w => { w.savedHooks.push(() => { w.state.accessEpoch++; }); }],
+];
+
+for (const [moment, regrantDuring] of continuationMoments) {
+  test(`a released input does not continue the pending handover when the share is granted again while ${moment}`, async t => {
+    const { w, next, release, failed } = await waitingForReleaseWithHandoverPending(t);
+    regrantDuring(w);
+
+    await release();
+    await failed();
+
+    assert.equal(w.sameLedger.sends.length, 0);
+    assert.equal(w.maker.getSession(SESSION_ID), undefined);
+    assert.equal(next.projection(SESSION_ID).autoResumePending ?? null, null);
+    assert.equal(w.automaticReplays()[0], 0);
+
+    await next.retryLastError(SESSION_ID);
+    await waitFor(() => w.sameLedger.sends.length === 1, 'the reconfirmed input is delivered');
+    assert.equal(occurrences(w.sameLedger.sends[0]!, 'current-question'), 1);
+    assert.equal(occurrences(w.sameLedger.sends[0]!, 'earlier-fact-149 '), 1);
+    assert.equal(w.markers(), 1);
+  });
+}
+
+test('a released input continues the pending handover once while the share stays as it was', async t => {
+  const { w, release } = await waitingForReleaseWithHandoverPending(t);
+
+  await release();
+  await waitFor(() => w.sameLedger.sends.length === 1, 'the released input is delivered');
+  await waitFor(() => w.handoffConsumed(), 'the handover is marked delivered');
+
+  assert.equal(w.sameLedger.sends.length, 1);
+  assert.equal(occurrences(w.sameLedger.sends[0]!, 'earlier-fact-149 '), 1);
+});
+
+test('an explicit retry in the same process is bound to the access it started with', async t => {
+  const w = await sharedResumeWorld(t);
+  await w.seedGoneConversation();
+  w.sameLedger.failFreshOpens = 1;
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await w.reported();
+  w.savedHooks.push(() => { w.state.accessEpoch++; });
+
+  await w.queue.retryLastError(SESSION_ID);
+  await w.reported();
+  await w.runArmedRecoveries();
+
+  assert.equal(w.sameLedger.sends.length, 0);
+  assert.equal(w.maker.getSession(SESSION_ID), undefined);
+});
+
+test('an open session does not carry the pending handover into a share granted again during the retry', async t => {
+  const w = await sharedResumeWorld(t);
+  await w.seedGoneConversation();
+  w.savedHooks.push(() => { throw new Error('synthetic save refusal'); });
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await w.reported();
+  assert.ok(w.maker.getSession(SESSION_ID));
+  w.savedHooks.push(() => { w.state.accessEpoch++; });
+
+  await w.queue.retryLastError(SESSION_ID);
+  await w.reported();
+  await w.runArmedRecoveries();
+
+  assert.equal(w.sameLedger.sends.length, 0);
+  assert.equal(w.maker.getSession(SESSION_ID), undefined);
 });
