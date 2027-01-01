@@ -133,6 +133,7 @@ export function useRemoteDeviceControlState(
   }, [bumpProbeEpoch, probeTargetKey]);
 
   const confirmAppNotRunningRef = useRef<(deviceId: string) => void>(() => {});
+  const readAwaitedTaskCountRef = useRef<(deviceId: string) => void>(() => {});
 
   const setRunningTasks = useCallback((deviceId: string, sentOrder: number, count: number | null): boolean => {
     if (sentOrder < (runningTasksRef.current.get(deviceId)?.sentOrder ?? 0)) return false;
@@ -153,6 +154,7 @@ export function useRemoteDeviceControlState(
         if (previous.has(deviceId) === marked.has(deviceId)) continue;
         setRunningTasks(deviceId, latestAppReplySentOrder(deviceId), null);
         awaitingTaskCountRef.current.add(deviceId);
+        if (!marked.has(deviceId)) queueMicrotask(() => readAwaitedTaskCountRef.current(deviceId));
       }
     });
   }, [setRunningTasks]);
@@ -161,16 +163,19 @@ export function useRemoteDeviceControlState(
     async (deviceId: string): Promise<void> => {
       const attempt = capturePeerUpstreamAttempt(deviceId);
       const epoch = probeEpochRef.current.get(deviceId) ?? 0;
+      const stopAwaitingIfLatest = () => {
+        if (attempt.sentOrder >= latestAppReplySentOrder(deviceId)) awaitingTaskCountRef.current.delete(deviceId);
+      };
       try {
         const raw = await window.electronAPI.deviceLink.invoke(deviceId, MACHINE_STATUS_CHANNEL, [], { background: true });
         noteAppReplySuccess(deviceId, attempt);
         if (!mountedRef.current || (probeEpochRef.current.get(deviceId) ?? 0) !== epoch) return;
         if (appNotRunningDevicesStore.getSnapshot().has(deviceId)) return;
         if (setRunningTasks(deviceId, attempt.sentOrder, parseMachineStatus(raw)?.runningTasks ?? null)) {
-          awaitingTaskCountRef.current.delete(deviceId);
+          stopAwaitingIfLatest();
         }
       } catch (error) {
-        if (isPermanentRemoteRejection(error)) awaitingTaskCountRef.current.delete(deviceId);
+        if (isPermanentRemoteRejection(error)) stopAwaitingIfLatest();
         if (noteAppReplyFailure(deviceId, error, attempt)) confirmAppNotRunningRef.current(deviceId);
       }
     },
@@ -283,6 +288,12 @@ export function useRemoteDeviceControlState(
     },
     [readMachineStatus],
   );
+
+  readAwaitedTaskCountRef.current = (deviceId) => {
+    if (!mountedRef.current || !awaitingTaskCountRef.current.has(deviceId)) return;
+    if (!probeTargetsRef.current.some((item) => item.deviceId === deviceId)) return;
+    void readMachineStatus(deviceId);
+  };
 
   confirmAppNotRunningRef.current = (deviceId) => {
     const timers = confirmTimersRef.current;
