@@ -65,6 +65,7 @@
       "shareCrossRegion": "Ainda indisponível no modo de serviço em segundo plano: modelos partilhados de outra região",
       "ssh": "Ainda indisponível no modo de serviço em segundo plano: projetos remotos SSH"
     },
+    "shareOut": "Ainda indisponível no modo de serviço em segundo plano: partilhar modelos com outras pessoas. As partilhas existentes ficam em pausa até que uma versão futura o suporte.",
     "providerGroup": "Ainda indisponível no modo de serviço em segundo plano: grupos de computadores"
   },
   "profileHandover": {
@@ -85,6 +86,7 @@
     "SWITCH_POSTPONED": "Desta vez não foi possível mudar para o serviço em segundo plano. Podes continuar a usar o Cindy normalmente. Será feita uma nova tentativa da próxima vez que o abrires.",
     "SWITCH_POSTPONED_UNSENT": "Existe conteúdo por enviar, pelo que o Cindy não mudou para o serviço em segundo plano desta vez. Volta a abrir o Cindy quando terminares para tentar novamente.",
     "SWITCH_POSTPONED_BUSY": "Existem tarefas em curso, pelo que o Cindy não mudou para o serviço em segundo plano desta vez. Volta a abrir o Cindy quando terminarem para tentar novamente.",
+    "SWITCH_POSTPONED_SHARING": "Este computador está a partilhar modelos com outras pessoas e o serviço em segundo plano ainda não consegue assumir a partilha. Por isso, a mudança não foi feita desta vez. Revoga as partilhas e volta a abrir o Cindy, ou aguarda uma versão futura.",
     "ENTRY_REFUSED": "O Cindy não reconhece este ficheiro na pasta de dados. Para proteger os teus dados, não foi aberto desta vez:",
     "ENTRY_REFUSED_HELP": "Fecha os programas que possam estar a usar o ficheiro, move-o para outro local sem o apagar e volta a abrir o Cindy. Se continuar a não abrir, reinicia o computador e tenta novamente.",
     "ENTRY_LINKED": "Este ficheiro na pasta de dados do Cindy está ligado a um ficheiro noutro local. Para proteger os teus dados, não foi aberto desta vez:",

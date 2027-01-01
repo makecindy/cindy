@@ -10,30 +10,41 @@ import {
   appendQuoteToDraft,
   clearComposerVoiceDictation,
   clearDraft,
+  flushDraft,
   getDraft,
   hasComposerVoiceDictation,
   markComposerVoiceDictation,
   plainTextToTiptapDoc,
   saveDraft,
+  tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
+import { normalizeComposerDocumentJSON } from '@/lib/composerListDocument';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 
 function loadFillComposerWithSuggestion(): (prompt: string) => boolean {
   const source = readFileSync(resolve(__dirname, '../features/cc-agent/NewMakerDraftRoute.tsx'), 'utf8');
+  const helperStart = source.indexOf('const insertedSuggestionPrompts = new Set<string>();');
+  const helperEnd = source.indexOf('export function NewMakerDraftRoute()');
   const start = source.indexOf('  const fillComposerWithSuggestion = useCallback(');
   const end = source.indexOf('  const handleResolveBranchConflict = useCallback(');
-  if (start < 0 || end <= start) throw new Error('fillComposerWithSuggestion not found in NewMakerDraftRoute.tsx');
-  const code = ts.transpileModule(`${source.slice(start, end)}\nreturn fillComposerWithSuggestion;`, {
+  if (helperStart < 0 || helperEnd <= helperStart || start < 0 || end <= start) {
+    throw new Error('fillComposerWithSuggestion not found in NewMakerDraftRoute.tsx');
+  }
+  const snippet = `${source.slice(helperStart, helperEnd)}\n${source.slice(start, end)}\nreturn fillComposerWithSuggestion;`;
+  const code = ts.transpileModule(snippet, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
   const bindings: Record<string, unknown> = {
     useCallback: (fn: unknown) => fn,
     sendInFlightRef: { current: false },
     composerMutationLockedRef: { current: false },
+    flushDraft,
     getComposerDraft: getDraft,
     saveComposerDraft: saveDraft,
     clearComposerVoiceDictation,
     plainTextToTiptapDoc,
+    tiptapDocHasContent,
+    normalizeComposerDocumentJSON,
     NEW_MAKER_DRAFT_KEY,
   };
   return new Function(...Object.keys(bindings), code)(...Object.values(bindings));
@@ -48,14 +59,53 @@ afterEach(() => {
 });
 
 describe('voice dictation marker when something else writes the draft', () => {
-  it('drops the marker when a suggestion card replaces the dictated draft', () => {
+  it('keeps the marker when a suggestion prepends ahead of dictated text and drops it when no user text remains', () => {
+    const fill = loadFillComposerWithSuggestion();
     saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('帮我查下天器'), attachments: [] });
     markComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
 
-    expect(loadFillComposerWithSuggestion()('找出几件你能帮我的事')).toBe(true);
+    expect(fill('找出几件你能帮我的事')).toBe(true);
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text?.content?.map((n) => n.content?.[0]?.text)).toEqual([
+      '找出几件你能帮我的事',
+      '帮我查下天器',
+    ]);
+    expect(hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY)).toBe(true);
 
+    expect(fill('整理下桌面和下载目录')).toBe(true);
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text?.content?.map((n) => n.content?.[0]?.text)).toEqual([
+      '整理下桌面和下载目录',
+      '帮我查下天器',
+    ]);
+    expect(hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY)).toBe(true);
+
+    clearDraft(NEW_MAKER_DRAFT_KEY);
+    markComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    expect(fill('找出几件你能帮我的事')).toBe(true);
     expect(draftText(NEW_MAKER_DRAFT_KEY)).toBe(JSON.stringify(plainTextToTiptapDoc('找出几件你能帮我的事')));
     expect(hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY)).toBe(false);
+
+    markComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    expect(fill('整理下桌面和下载目录')).toBe(true);
+    expect(draftText(NEW_MAKER_DRAFT_KEY)).toBe(JSON.stringify(plainTextToTiptapDoc('整理下桌面和下载目录')));
+    expect(hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY)).toBe(false);
+
+    expect(fill('Short header')).toBe(true);
+    expect(fill('Short header\nSecond line')).toBe(true);
+    saveDraft(NEW_MAKER_DRAFT_KEY, {
+      text: {
+        type: 'doc',
+        content: [
+          ...(plainTextToTiptapDoc('Short header\nSecond line').content ?? []),
+          ...(plainTextToTiptapDoc('Tail user line').content ?? []),
+        ],
+      },
+      attachments: [],
+    });
+    expect(fill('Final suggestion')).toBe(true);
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text?.content?.map((n) => n.content?.[0]?.text)).toEqual([
+      'Final suggestion',
+      'Tail user line',
+    ]);
   });
 
   it('keeps the marker when a quote is appended to the dictated draft', () => {
