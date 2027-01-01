@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { MobileAgentKind, MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import {
@@ -75,5 +75,6 @@ export function useAtResourcePalette({ deviceId, agentKind, workingDir, sessionI
       clearTimeout(timer);
     };
   }, [scope, deviceId, agentKind, workingDir, query, maker, openLink, attempt]);
-  return { ...(scan.scope === scope ? scan : empty), retry: () => setAttempt(value => value + 1) };
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
+  return { ...(scan.scope === scope ? scan : empty), retry };
 }

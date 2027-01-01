@@ -194,3 +194,18 @@ it('does not mix workspaces or write a late reply to the cache after dismissal',
   expect(setItems).toHaveBeenCalledTimes(1);
   expect(readSlashCommandCache('current-project')).toBeNull();
 });
+
+it('keeps the @ palette retry handler referentially stable across rerenders', async () => {
+  const maker = { scanAtResources: vi.fn<MobileMakerTransport['scanAtResources']>().mockResolvedValue(listed) };
+  const openLink = vi.fn(async (_deviceId: string) => {});
+  const retries: Array<() => void> = [];
+  function Probe({ query }: { query?: string }) {
+    const palette = useAtResourcePalette({ deviceId: 'device', agentKind: 'pi', workingDir: '/project', query, maker, openLink });
+    retries.push(palette.retry);
+    return null;
+  }
+  await act(async () => root.render(<Probe query="" />));
+  await act(async () => root.render(<Probe query="file" />));
+  expect(retries.length).toBeGreaterThanOrEqual(2);
+  expect(retries[0]).toBe(retries[retries.length - 1]);
+});

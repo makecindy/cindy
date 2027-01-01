@@ -17274,11 +17274,12 @@ function SessionComposerPalette({
       : [],
     [canUseComposer, canUseSideChats, composerTrigger, slashCommands, t],
   );
+  const canLoadPalette = canUseComposer && !shareSelectionActive;
   const atPalette = useAtResourcePalette({
     deviceId,
     sessionId: currentSession?.id,
     agentKind: currentSession ? agentKindForSession(currentSession) : 'claude-code',
-    workingDir: canUseRemoteSessionControls ? currentSession?.workingDir : undefined,
+    workingDir: canLoadPalette ? currentSession?.workingDir : undefined,
     query: composerTrigger.kind === 'at' ? composerTrigger.query : undefined,
     maker,
     openLink,
@@ -17292,13 +17293,12 @@ function SessionComposerPalette({
 
   const slashSessionId = currentSession?.id ?? null;
   const slashSessionAgentKind = currentSession?.agentKind ?? null;
-  const slashSessionAgentDeviceId = currentSession?.agentDeviceId ?? null;
   const slashSessionWorkingDir = currentSession?.workingDir ?? '';
   const currentSessionForSlashRef = useRef(currentSession);
   currentSessionForSlashRef.current = currentSession;
   useEffect(() => {
     const currentSession = currentSessionForSlashRef.current;
-    if (!canUseRemoteSessionControls || composerTrigger.kind !== 'slash' || !currentSession || !deviceId) {
+    if (!canLoadPalette || composerTrigger.kind !== 'slash' || !currentSession || !deviceId) {
       partialSlash.current = null;
       setSlashCommands([]);
       setSlashPaletteLoading(false);
@@ -17307,11 +17307,10 @@ function SessionComposerPalette({
     }
     pendingSkillSelectionRef.current = null;
     const isPluginSlash = isPluginEngineSessionKind(currentSession.agentKind);
-    const pluginSlashRemote = isPluginSlash && !!currentSession.agentDeviceId;
     const agentKind = isPluginSlash ? ('acp' as const) : agentKindForSession(currentSession);
     const paletteCacheKey = buildComposerPaletteCacheKey(
       deviceId,
-      pluginSlashRemote ? 'acp:remote' : agentKind,
+      agentKind,
       currentSession.workingDir ?? '',
       currentSession.id,
     );
@@ -17321,7 +17320,7 @@ function SessionComposerPalette({
       connect: () => openLink(deviceId),
       sources: {
         commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(agentKind, { sessionId: currentSession.id }),
-        skills: pluginSlashRemote ? undefined : () => maker.listAgentSkills(agentKind, {
+        skills: () => maker.listAgentSkills(agentKind, {
           ...(currentSession.workingDir ? { workingDir: currentSession.workingDir } : {}),
           forceReload: false,
           sessionId: currentSession.id,
@@ -17332,7 +17331,20 @@ function SessionComposerPalette({
       setLoading: setSlashPaletteLoading,
       setFailed: setSlashFailed,
     });
-  }, [slashRetry, canUseRemoteSessionControls, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionAgentDeviceId, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
+  }, [slashRetry, canLoadPalette, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
+
+  const prevCanUseRemoteControlsRef = useRef(canUseRemoteSessionControls);
+  useEffect(() => {
+    const becameAvailable = !prevCanUseRemoteControlsRef.current && canUseRemoteSessionControls;
+    prevCanUseRemoteControlsRef.current = canUseRemoteSessionControls;
+    if (!becameAvailable || !canLoadPalette) return;
+    if (composerTrigger.kind === 'slash' && slashFailed) {
+      setSlashRetry(value => value + 1);
+    }
+    if (composerTrigger.kind === 'at' && atPalette.failure === 'retryable') {
+      atPalette.retry();
+    }
+  }, [canUseRemoteSessionControls, canLoadPalette, composerTrigger.kind, slashFailed, atPalette.failure, atPalette.retry]);
 
 
   return (

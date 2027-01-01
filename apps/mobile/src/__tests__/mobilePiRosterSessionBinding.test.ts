@@ -26,4 +26,30 @@ describe('mobile Pi roster session binding', () => {
     expect(source).not.toContain('maker.listAgentCommands(agentKind, { sessionId:');
     expect(source).toMatch(/maker\.listAgentSkills\(agentKind, \{[\s\S]*?forceReload: false,[\s\S]*?\}\)/);
   });
+
+  it('loads skills for remote plugin engines on both task and new-task palettes', () => {
+    const sessionSource = readRoute('[sessionId].tsx');
+    const newSource = readRoute('new.tsx');
+
+    for (const source of [sessionSource, newSource]) {
+      expect(source).not.toContain('pluginSlashRemote');
+      expect(source).not.toContain("'acp:remote'");
+    }
+  });
+
+  it('keeps session slash and @ palettes loading during remote control recovery and retries on reconnect', () => {
+    const source = readRoute('[sessionId].tsx');
+    const paletteStart = source.indexOf('function SessionComposerPalette(');
+    const paletteEnd = source.indexOf('function SessionComposerInput(', paletteStart);
+    expect(paletteStart).toBeGreaterThan(-1);
+    expect(paletteEnd).toBeGreaterThan(paletteStart);
+    const palette = source.slice(paletteStart, paletteEnd);
+
+    expect(palette).toContain('const canLoadPalette = canUseComposer && !shareSelectionActive;');
+    expect(palette).toContain('workingDir: canLoadPalette ? currentSession?.workingDir : undefined,');
+    expect(palette).toContain("if (!canLoadPalette || composerTrigger.kind !== 'slash' || !currentSession || !deviceId)");
+    expect(palette).toContain('const becameAvailable = !prevCanUseRemoteControlsRef.current && canUseRemoteSessionControls;');
+    expect(palette).toContain("if (composerTrigger.kind === 'slash' && slashFailed)");
+    expect(palette).toContain("if (composerTrigger.kind === 'at' && atPalette.failure === 'retryable')");
+  });
 });
