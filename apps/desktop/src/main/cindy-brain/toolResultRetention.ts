@@ -49,6 +49,7 @@ interface CompanionReader {
   pluginId: string;
   grant: string;
   isCurrent(): Promise<boolean>;
+  isGrantCurrent?(): boolean;
 }
 
 export interface ToolResultRetention {

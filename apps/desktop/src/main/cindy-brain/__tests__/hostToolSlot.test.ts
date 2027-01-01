@@ -1262,6 +1262,38 @@ describe('retained tool result readback', () => {
       ],
     }, 'verify', false))).toBe('PERMISSION_DENIED');
 
+    let firstDeliveryGrantActive = true;
+    const MID_AWAIT_TOKEN_A = '1111222233334444';
+    const MID_AWAIT_TOKEN_B = 'ffffffffffffffff';
+    store.put(MID_AWAIT_TOKEN_A, {
+      sessionId: 'session-mid-await-a', toolUseId: '', file: keepFile('mid-await-a'), chars: 11, point: 'will-model-request',
+    });
+    store.put(MID_AWAIT_TOKEN_B, {
+      sessionId: 'session-mid-await-b', toolUseId: '', file: keepFile('mid-await-b'), chars: 11, point: 'will-model-request',
+    });
+    const firstDeliveryAlias = store.bindCompanionReader(MID_AWAIT_TOKEN_A, {
+      grant: 'grant-race-1',
+      pluginId: 'dashboard',
+      isCurrent: async () => firstDeliveryGrantActive,
+      isGrantCurrent: () => firstDeliveryGrantActive,
+    })!;
+    const slowSecondDeliveryAlias = store.bindCompanionReader(MID_AWAIT_TOKEN_B, {
+      grant: 'grant-race-2',
+      pluginId: 'dashboard',
+      isCurrent: async () => {
+        await Promise.resolve();
+        firstDeliveryGrantActive = false;
+        return true;
+      },
+      isGrantCurrent: () => true,
+    })!;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [
+        { token: firstDeliveryAlias, sha256: sha256('mid-await-a') },
+        { token: slowSecondDeliveryAlias, sha256: sha256('mid-await-b') },
+      ],
+    }, 'verify', false))).toBe('PERMISSION_DENIED');
+
     granted = false;
     expect(code(await lifecycleCall(f, store, {
       checks: [{ token: aliasA, sha256: sha256('first-payload') }],

@@ -75,6 +75,15 @@ const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
 const RETAINED_TOKEN_RE = /^[0-9a-f]{16}$/;
 const RETAINED_SHA256_RE = /^[0-9a-f]{64}$/;
 
+function isCompanionGrantCurrent(companion: NonNullable<ReturnType<ToolResultRetention['companionReader']>>): boolean {
+  if (!companion.isGrantCurrent) return true;
+  try {
+    return companion.isGrantCurrent();
+  } catch {
+    return false;
+  }
+}
+
 function parseRetainedVerifyChecks(raw: unknown): Array<{ token: string; sha256: string }> | null {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > RETAINED_VERIFY_MAX_CHECKS) return null;
   const checks: Array<{ token: string; sha256: string }> = [];
@@ -148,7 +157,9 @@ async function verifyRetainedOriginals(
       if (!item.meta || !item.retainedToken) continue;
       const point: RetainedPayloadPoint = item.meta.point ?? 'did-tool-result';
       if (item.companion) {
-        if (store.meta(item.retainedToken) !== item.meta || store.companionReader(item.token) !== item.companion) {
+        if (store.meta(item.retainedToken) !== item.meta
+          || store.companionReader(item.token) !== item.companion
+          || !isCompanionGrantCurrent(item.companion)) {
           return fail('PERMISSION_DENIED');
         }
       } else if (store.meta(item.retainedToken) !== item.meta || !isSelected(item.meta.sessionId, point, pluginId)) {
@@ -204,7 +215,9 @@ async function handleLifecycleTool(
         (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
     if (companion) {
       if (companion.pluginId !== pluginId || !await companion.isCurrent().catch(() => false) || !current()
-        || store.meta(retainedToken) !== meta || store.companionReader(token) !== companion) {
+        || activeOwnerScopeKey() !== currentOwnerId
+        || store.meta(retainedToken) !== meta || store.companionReader(token) !== companion
+        || !isCompanionGrantCurrent(companion)) {
         return fail('PERMISSION_DENIED');
       }
     } else if (!isSelected(meta.sessionId, point, pluginId)) return fail('PERMISSION_DENIED');
