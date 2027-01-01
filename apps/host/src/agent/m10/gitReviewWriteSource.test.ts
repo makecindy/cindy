@@ -25,7 +25,8 @@ import { bindGitReviewWriteSource, type GitReviewSourceWrite } from './gitReview
 const QUEUED_AT_CHECK = 4;
 
 function git(cwd: string, ...args: string[]) {
-  return execFileSync('git', ['--no-optional-locks', '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture',
+  return execFileSync('git', ['--no-optional-locks', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'receive.autogc=false',
+    '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture',
     '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
@@ -48,6 +49,11 @@ function ensureGitSeedTemplate() {
   git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedBare);
   git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedOther);
   git(seedRepo, 'init', '-q', '-b', 'main');
+  for (const repository of [seedRepo, seedBare, seedOther]) {
+    git(repository, 'config', 'gc.auto', '0');
+    git(repository, 'config', 'maintenance.auto', 'false');
+    git(repository, 'config', 'receive.autogc', 'false');
+  }
   git(seedRepo, 'config', 'core.autocrlf', 'false');
   fs.writeFileSync(path.join(seedRepo, 'guide.md'), '# Guide\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n');
   git(seedRepo, 'add', '-A');
@@ -64,7 +70,7 @@ async function fixture(context: TestContext) {
   const seed = ensureGitSeedTemplate();
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'git-review-source-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.cpSync(seed.root, root, { recursive: true });
+  fs.cpSync(seed.root, root, { recursive: true, filter: () => true });
   const dir = (name: string) => { const at = path.join(root, name); fs.mkdirSync(at, { recursive: true }); return at; };
   const profile = dir('profile');
   configureUserDataDir(profile);

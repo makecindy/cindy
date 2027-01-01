@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgentNetSessionLinks, SESSION_INVOKE_REPLAY, SessionPeer, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions, type SessionLane } from '@cindy/agent-net';
-import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkError, DeviceLinkUnsentInvokeError, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkError, DeviceLinkUnsentInvokeError, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
   RoutedDeviceLinkClient, type DeviceLinkClientOptions, type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createRelayFixture } from '../../../../../../scripts/device-link/relayFixture';
 import { ensureInvokeLinkReady } from '../linkRecovery';
+import { createSharedTaskHostSessionNotifier } from '../sharedTaskHostSession';
 import { desktopTransferCodec } from '../transferCodec';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -12,7 +13,7 @@ const openPayload = { controllerName: 'test', protocolVersion: 1, appVersion: 't
 
 function pair(options: { connected?: boolean; connectedAt?(id: string): number | null; hostKey?: string; controllerKey?: string;
   connect?(id: string): Promise<boolean>; agentNetPeer?(id: string): 'online' | 'offline' | null; controllerEpoch?(id: string): number;
-  reopenLink?(id: string): void; hostInvokeEpoch?(id: string): string | null; controllerLog?: AgentNetSessionLinksOptions['log'];
+  reopenLink?(id: string): void; onSessionClosed?(id: string): void; hostInvokeEpoch?(id: string): string | null; controllerLog?: AgentNetSessionLinksOptions['log'];
   controllerPath?(id: string): 'direct' | 'relay' | null; controllerRttMs?(id: string): number | null;
   onRelayStall?(id: string): void; onDirectStall?(id: string): void; onSuspendWakeDetected?(): void;
   requestTimeoutMs?: number; holdBodies?: boolean } = {}) {
@@ -25,7 +26,7 @@ function pair(options: { connected?: boolean; connectedAt?(id: string): number |
       selfDeviceId: () => 'a-host', transferCodec: desktopTransferCodec, invokeEpoch: options.hostInvokeEpoch, log: quiet }),
     controller: new AgentNetSessionLinks({ session: (id) => (id === hostKey ? sessions.controller : null), connectionEpoch: options.controllerEpoch ?? (() => 3),
       selfDeviceId: () => 'b-controller', transferCodec: desktopTransferCodec, connectedAt: options.connectedAt, connect: options.connect,
-      agentNetPeer: options.agentNetPeer, reopenLink: options.reopenLink, log: options.controllerLog ?? quiet,
+      agentNetPeer: options.agentNetPeer, reopenLink: options.reopenLink, onSessionClosed: options.onSessionClosed, log: options.controllerLog ?? quiet,
       path: options.controllerPath, rttMs: options.controllerRttMs, onRelayStall: options.onRelayStall,
       onDirectStall: options.onDirectStall, onSuspendWakeDetected: options.onSuspendWakeDetected, requestTimeoutMs: options.requestTimeoutMs }),
   };
@@ -95,6 +96,47 @@ function listResult(rows: number, changed = -1) {
   return { items: Array.from({ length: rows }, (_, index) => ({ id: `session-${index}`, title: `Task number ${index}`,
     updatedAt: index === changed ? 2_000_000 : 1_000_000 + index, preview: 'x'.repeat(120) })) };
 }
+
+describe('shared task host session signal', () => {
+  const hostKey = sharedTaskHostPeer('share', 'host-device'), controllerKey = sharedTaskGuestPeer('share', 'member', 'guest-device');
+
+  it.each(['shutdown', 'user', 'transport-timeout', null] as const)('announces a lost and a restored host session after close reason %s', async (reason) => {
+    const states: { deviceId: string; connected: boolean }[] = [];
+    let stopped = false;
+    const reopenLink = vi.fn();
+    let controller: AgentNetSessionLinks | undefined;
+    const note = createSharedTaskHostSessionNotifier({
+      isAvailable: id => controller?.available(id) === true, isStopped: () => stopped, notify: state => states.push(state),
+    });
+    const { links, sessions, connect } = pair({ hostKey, controllerKey, reopenLink, onSessionClosed: note });
+    controller = links.controller;
+    answerOnSession(links.host);
+    await links.controller.openLink(hostKey, openPayload);
+    if (reason) await links.controller.handlers(hostKey).onClose?.(reason);
+    sessions.controller!.dispose('DEVICE_OFFLINE');
+    await Promise.resolve();
+    expect(states).toEqual([{ deviceId: hostKey, connected: false }]);
+
+    connect();
+    note(hostKey);
+    await Promise.resolve();
+    expect(states).toEqual([{ deviceId: hostKey, connected: false }, { deviceId: hostKey, connected: true }]);
+    expect(reopenLink).toHaveBeenCalledTimes(reason === 'shutdown' || reason === 'user' ? 0 : 1);
+
+    stopped = true;
+    sessions.controller!.dispose('DEVICE_OFFLINE');
+    await Promise.resolve();
+    expect(states).toHaveLength(2);
+  });
+
+  it('stays silent for guests, provider shares and ordinary devices', async () => {
+    const notify = vi.fn();
+    const note = createSharedTaskHostSessionNotifier({ isAvailable: () => true, isStopped: () => false, notify });
+    for (const peer of [controllerKey, providerShareHostPeer('share', 'host-device'), 'host-device']) note(peer);
+    await Promise.resolve();
+    expect(notify).not.toHaveBeenCalled();
+  });
+});
 
 it('keeps a guarded retry on a ready Device Link and refuses an Agent-Net handoff', async () => {
   const calls: string[] = [];

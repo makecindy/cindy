@@ -13,7 +13,7 @@ export function hasOwnHighlight(className: string | undefined): boolean {
 export interface MenuHighlightOptions {
   current?: (rows: readonly HTMLElement[]) => HTMLElement | null | undefined;
   currentAttributes?: readonly string[];
-  keyboardSource?: EventTarget;
+  keyboardSource?: EventTarget | (() => EventTarget | null);
 }
 
 export const MENU_CURRENT_ROW_ATTR = 'data-menu-current';
@@ -245,7 +245,8 @@ export function attachMenuHighlight(
   panel.addEventListener('pointermove', onMove);
   panel.addEventListener('pointerleave', onLeave);
   panel.addEventListener('keydown', onKey, true);
-  options.keyboardSource?.addEventListener('keydown', onKey, true);
+  const keyboardSource = typeof options.keyboardSource === 'function' ? options.keyboardSource() : options.keyboardSource;
+  keyboardSource?.addEventListener('keydown', onKey, true);
   panel.addEventListener('focusin', schedule);
   panel.addEventListener('scroll', onLayout, true);
   syncResizeTargets();
@@ -259,7 +260,7 @@ export function attachMenuHighlight(
     panel.removeEventListener('pointermove', onMove);
     panel.removeEventListener('pointerleave', onLeave);
     panel.removeEventListener('keydown', onKey, true);
-    options.keyboardSource?.removeEventListener('keydown', onKey, true);
+    keyboardSource?.removeEventListener('keydown', onKey, true);
     panel.removeEventListener('focusin', schedule);
     panel.removeEventListener('scroll', onLayout, true);
   };

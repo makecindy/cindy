@@ -1,84 +1,32 @@
 import { app } from 'electron';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { CatalogModel } from '@cindy/model-providers';
-import { isBinaryVersionNotOlder, normalizeBinaryVersion } from '../agent-binaries/binary-version-probe.js';
-import { shouldSuppressLocalCodexAuth } from './codex-auth-invalidation.js';
 import { isNativeProviderAuthBound } from './nativeProviderAuthBinding.js';
-import { mapCodexModelsToCatalog } from './codexModelMapping.js';
+import {
+  CODEX_MODELS_CACHE_MAX_AGE_MS,
+  isCodexModelsCacheStale,
+  isCodexModelsCacheStaleInHome,
+  readCodexDiscoveredModelsForAuthRefresh as readCodexDiscoveredModelsForAuthRefreshCore,
+  readCodexDiscoveredModelsFromHome,
+} from './codexModelDiscoveryCore.js';
+
 export { mapCodexModelsToCatalog, mapCodexAppServerModelsToCatalog } from './codexModelMapping.js';
+export { CODEX_MODELS_CACHE_MAX_AGE_MS, isCodexModelsCacheStale };
 
 function desktopCodexHome(): string {
   return path.join(app.getPath('userData'), 'codex-home');
 }
 
-async function hasActiveDesktopCodexOAuth(codexHome: string): Promise<boolean> {
-  if (!isNativeProviderAuthBound('openai')) return false;
-  const authPath = path.join(codexHome, 'auth.json');
-  if (shouldSuppressLocalCodexAuth(codexHome, authPath)) return false;
-  try {
-    const raw: unknown = JSON.parse(await fsp.readFile(authPath, 'utf-8'));
-    const accessToken = (raw as { tokens?: { access_token?: unknown } } | null)?.tokens
-      ?.access_token;
-    return typeof accessToken === 'string' && accessToken.length > 0;
-  } catch {
-    return false;
-  }
+export function readCodexDiscoveredModels(): Promise<CatalogModel[] | null> {
+  return readCodexDiscoveredModelsFromHome(desktopCodexHome(), isNativeProviderAuthBound('openai'));
 }
 
-export async function readCodexDiscoveredModels(): Promise<CatalogModel[] | null> {
-  const codexHome = desktopCodexHome();
-  if (!(await hasActiveDesktopCodexOAuth(codexHome))) return [];
-  try {
-    const raw: unknown = JSON.parse(
-      await fsp.readFile(path.join(codexHome, 'models_cache.json'), 'utf-8'),
-    );
-    if (!raw || typeof raw !== 'object' || !Array.isArray((raw as { models?: unknown }).models)) {
-      return null;
-    }
-    return mapCodexModelsToCatalog(raw);
-  } catch {
-    return null;
-  }
+export function isDesktopCodexModelsCacheStale(currentCodexVersion: string): Promise<boolean> {
+  return isCodexModelsCacheStaleInHome(desktopCodexHome(), currentCodexVersion);
 }
 
-export const CODEX_MODELS_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
-export function isCodexModelsCacheStale(
-  raw: unknown,
-  currentCodexVersion: string,
-  now: number = Date.now(),
-): boolean {
-  if (!raw || typeof raw !== 'object') return true;
-  const { client_version: clientVersion, fetched_at: fetchedAt } = raw as {
-    client_version?: unknown;
-    fetched_at?: unknown;
-  };
-  const cacheVersion =
-    typeof clientVersion === 'string' ? normalizeBinaryVersion(clientVersion) : null;
-  const current = normalizeBinaryVersion(currentCodexVersion);
-  if (!cacheVersion || (current && !isBinaryVersionNotOlder(cacheVersion, current))) return true;
-  const fetched = typeof fetchedAt === 'string' ? Date.parse(fetchedAt) : Number.NaN;
-  return !Number.isFinite(fetched) || now - fetched > CODEX_MODELS_CACHE_MAX_AGE_MS;
-}
-
-export async function isDesktopCodexModelsCacheStale(currentCodexVersion: string): Promise<boolean> {
-  try {
-    const raw: unknown = JSON.parse(
-      await fsp.readFile(path.join(desktopCodexHome(), 'models_cache.json'), 'utf-8'),
-    );
-    return isCodexModelsCacheStale(raw, currentCodexVersion);
-  } catch {
-    return true;
-  }
-}
-
-export async function readCodexDiscoveredModelsForAuthRefresh(
+export function readCodexDiscoveredModelsForAuthRefresh(
   read: () => Promise<CatalogModel[] | null> = readCodexDiscoveredModels,
 ): Promise<CatalogModel[]> {
-  try {
-    return (await read()) ?? [];
-  } catch {
-    return [];
-  }
+  return readCodexDiscoveredModelsForAuthRefreshCore(read);
 }

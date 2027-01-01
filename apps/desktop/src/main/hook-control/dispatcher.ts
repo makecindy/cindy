@@ -158,6 +158,7 @@ export interface HookRunRequest {
   projectAccess?: HookProjectAccess;
   requiresProjectAccess?: boolean;
   directWorkspace?: boolean;
+  busyRetryInputId?: string;
   worktreeContinuation?: { inputId: string; handoff: string };
   replacementOfSessionId?: string;
   replacementPrompt?: string;
@@ -208,6 +209,7 @@ export interface HookRunOutcome {
   attachments?: TaskAttachment[];
   xMediaIds?: string[];
   process?: StreamingProcessRecord;
+  busyRetryInputId?: string;
   requestWorktree?: { inputId: string; handoff: string };
 }
 
@@ -215,7 +217,7 @@ export type PrepareWorktreeResult =
   | { ok: true; sessionId: string; path: string; cleanup: () => Promise<void> }
   | { ok: false; message: string };
 
-const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk']);
+const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk', 'taptap']);
 const COMPANION_FAILURE_NOTICE_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord']);
 const COMPANION_FAILURE_TEXT_KEYS = {
   'model-unavailable': 'imBot.text.hook.dispatch.companionModelUnavailable',
@@ -227,7 +229,7 @@ function companionFailureNoticeText(failure: CompanionDispatchFailure, ownerLoca
   return imTextIn(locale, COMPANION_FAILURE_TEXT_KEYS[failure.reason], { name: failure.companionName });
 }
 const COMPANION_TOPIC_CHANNEL: Record<string, string> = {
-  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信', dingtalk: '钉钉',
+  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信', dingtalk: '钉钉', taptap: 'TapTap',
 };
 
 export interface HookDispatcherDeps {
@@ -2046,6 +2048,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       (task.sessionBusyDeferrals ?? 0) < MAX_SESSION_BUSY_DEFERRALS
     ) {
       turnCarrier?.close();
+      if (outcome.busyRetryInputId) task.run.busyRetryInputId = outcome.busyRetryInputId;
       waitForIdleSession(task);
       return;
     }
@@ -2797,7 +2800,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const titleText = payload.source?.userText?.trim() || legacyText;
     const context = payload.source?.teamName ||
       (payload.source?.im === 'telegram' || payload.source?.im === 'x' || payload.source?.im === 'feishu' ||
-        payload.source?.im === 'discord' || payload.source?.im === 'wecom' || payload.source?.im === 'dingtalk'
+        payload.source?.im === 'discord' || payload.source?.im === 'wecom' || payload.source?.im === 'dingtalk' ||
+        payload.source?.im === 'taptap'
         ? payload.source.channelName : null);
     const title = buildHookSessionTitle(channel, titleText, context);
     return {

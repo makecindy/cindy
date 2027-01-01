@@ -3,7 +3,10 @@ import {
   DeviceLinkError,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
+  probeSharedTaskHost,
   REMOTE_INVOKE_ALLOWLIST,
+  sharedTaskGuestPeer,
+  sharedTaskHostPeer,
   type DeviceLinkErrorCode,
 } from '@cindy/device-link';
 import {
@@ -111,6 +114,38 @@ describe('classifyDeviceSendSuccess(成功回包 → 熔断信号分类)', () =>
     expect(classifyDeviceSendSuccess('maker:list-agent-commands', true)).toBe('inconclusive');
     expect(classifyDeviceSendSuccess('local-db:messages:list', true)).toBe('inconclusive');
     expect(classifyDeviceSendSuccess('maker:list-agent-commands', false)).toBe('responded');
+  });
+});
+
+describe('共享任务的探测成功', () => {
+  const shareId = '11111111-1111-4111-8111-111111111111';
+  const host = sharedTaskHostPeer(shareId, 'host-1');
+  const served = (deviceId: string) => ({ deviceId, servedOnOpenLink: true });
+
+  it('共享任务探测实际使用的通道能证明房主已恢复', async () => {
+    const channels: string[] = [];
+    await probeSharedTaskHost(host, {
+      isCurrent: () => true,
+      get: async () => ({ sharedTaskId: shareId, sessionId: 'task', status: 'active' }),
+      openLink: async () => undefined,
+      invoke: async (channel) => { channels.push(channel); return null as never; },
+    });
+    expect(channels.map((channel) => classifyDeviceSendSuccess(channel, true, served(host)))).toEqual(['responded']);
+  });
+
+  it.each([
+    ['房主拒绝了读取，或链接已关闭', 'local-db:sessions:get', { deviceId: host, servedOnOpenLink: false }],
+    ['换成其他读取通道', 'local-db:messages:list', served(host)],
+    ['换成普通电脑的探测通道', DEVICE_RESPONSIVENESS_PROBE_CHANNEL, served(host)],
+    ['换成纯内存通道', 'maker:list-agent-commands', served(host)],
+    ['目标是普通电脑', 'local-db:sessions:get', served('host-1')],
+    ['目标是共享任务的访客', 'local-db:sessions:get', served(sharedTaskGuestPeer(shareId, 'member-1', 'phone'))],
+  ] as const)('%s时不算恢复', (_name, channel, reply) => {
+    expect(classifyDeviceSendSuccess(channel, true, reply)).toBe('inconclusive');
+  });
+
+  it('普通电脑的探测不受新增条件影响', () => {
+    expect(classifyDeviceSendSuccess(DEVICE_RESPONSIVENESS_PROBE_CHANNEL, true, { deviceId: 'host-1', servedOnOpenLink: false })).toBe('responded');
   });
 });
 

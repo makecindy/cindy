@@ -2964,6 +2964,29 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     expect((await h.service.detail(pluginId)).installedSourceId).toBe(candidateSourceId);
   });
 
+  it('prepares a custom market update while busy and applies it after the call finishes', async () => {
+    const { h, pluginId } = await installedAlphaWithUpdate({});
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => false,
+      readAsyncGlobalBusy: async () => false,
+      readPluginLastActivityAt: () => Date.now(),
+      readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+    });
+    runtime.pendingCalls = true;
+    try {
+      await h.service.snapshot();
+      expect((await h.service.detail(pluginId)).pendingUpdateVersion).toBe('2.0.0');
+      expect(runtime.install).not.toHaveBeenCalled();
+      runtime.pendingCalls = false;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).toHaveBeenCalledOnce();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+    } finally {
+      runtime.pendingCalls = false;
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('blocks a queued idle custom update when the approval receipt mismatches sourceIdBinding before drain, while still draining legacy unverified records', async () => {
     const keyId = await currentSourceKeyId();
     const { h, pluginId } = await installedAlphaWithUpdate({

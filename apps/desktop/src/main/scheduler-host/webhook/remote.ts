@@ -1,6 +1,7 @@
 import type { GithubUserGrant } from '../../git-context/githubAppAuthorization.js';
 import { followedGithubPrs, GITHUB_WATCH_SCHEDULE, matchingGithubPrs, type GithubAppStatus, type GithubPrRefresh } from './github';
 import { connectionBackoffDelayMs } from '@cindy/im/connection-retry';
+import { scheduleUnrefDeadline } from '../../utils/scheduleDeadline';
 import {
   isManagedWebhookSource,
   parseWebhookFormat,
@@ -22,6 +23,8 @@ const CLOSE_REPLACED = 4409;
 const RECONCILE_RETRY_MS = 60_000;
 const RECONCILE_RETRY_MAX_MS = 15 * 60_000;
 const SOCKET_HEALTH_MS = 70_000;
+const SOCKET_LIVENESS_CHECK_MS = 30_000;
+const SOCKET_STALE_MS = 90_000;
 const GITHUB_OVERFLOW_COOLDOWN_MS = 5 * 60_000;
 const REFRESH_FRESH_MS = 60_000;
 const LAST_KNOWN_GOOD_MS = 10 * 60_000;
@@ -178,6 +181,8 @@ export class ScheduleWebhookRemote {
   private closeGithubConnect: (() => void) | undefined;
   private githubConnectAttempt = 0;
   private lastSocketActivity = 0;
+  private socketOpenedAt = 0;
+  private livenessTimer: ReturnType<typeof setInterval> | null = null;
   private wanted = new Map<string, WantedEndpoint>();
   private readonly views = new Map<string, RemoteEndpointView>();
   private readonly problems = new Map<string, RemoteEndpointProblem>();
@@ -207,7 +212,7 @@ export class ScheduleWebhookRemote {
   private attempt = 0;
   private refreshedAfterRejection = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: (() => void) | null = null;
   private reconcileFailures = 0;
   private identities: Map<string, string>;
 
@@ -310,6 +315,24 @@ export class ScheduleWebhookRemote {
 
   isConnected(): boolean {
     return this.connected;
+  }
+
+  checkConnectionHealth(): void {
+    const socket = this.socket;
+    if (!this.running || this.replaced || !socket) return;
+    if (socket.readyState !== socket.OPEN) return;
+    const now = Date.now();
+    if (this.lastSocketActivity > now) this.lastSocketActivity = now;
+    if (this.socketOpenedAt > now) this.socketOpenedAt = now;
+    const idleMs = this.lastSocketActivity > 0 ? now - this.lastSocketActivity : 0;
+    const awaitingWelcomeMs = !this.connected && this.socketOpenedAt > 0 ? now - this.socketOpenedAt : 0;
+    if (idleMs <= SOCKET_STALE_MS && awaitingWelcomeMs <= SOCKET_STALE_MS) return;
+    this.deps.logger.warn?.('[schedule-webhook] connection stale, terminating for reconnect', {
+      connected: this.connected,
+      idleMs,
+      awaitingWelcomeMs,
+    });
+    this.terminateStaleSocket(socket);
   }
 
   githubEventsHealthy(url: string): boolean {
@@ -787,7 +810,7 @@ export class ScheduleWebhookRemote {
       } else {
         this.reconcileFailures = 0;
         if (this.retryTimer) {
-          clearTimeout(this.retryTimer);
+          this.retryTimer();
           this.retryTimer = null;
         }
       }
@@ -879,7 +902,7 @@ export class ScheduleWebhookRemote {
     const waitMs = Math.min(RECONCILE_RETRY_MAX_MS, error.retryAfterMs ?? RECONCILE_RETRY_MS);
     this.rateLimitedUntil = Math.max(this.rateLimitedUntil, Date.now() + waitMs);
     if (this.retryTimer) {
-      clearTimeout(this.retryTimer);
+      this.retryTimer();
       this.retryTimer = null;
     }
   }
@@ -889,12 +912,11 @@ export class ScheduleWebhookRemote {
     const backoffMs = this.reconcileFailures > 0
       ? connectionBackoffDelayMs(this.reconcileFailures - 1, { baseMs: RECONCILE_RETRY_MS, maxMs: RECONCILE_RETRY_MAX_MS })
       : RECONCILE_RETRY_MS;
-    const delayMs = Math.max(backoffMs, this.rateLimitedUntil - Date.now());
-    this.retryTimer = this.runInReceiverContext(() => setTimeout(() => {
+    const deadlineAt = Math.max(Date.now() + backoffMs, this.rateLimitedUntil);
+    this.retryTimer = this.runInReceiverContext(() => scheduleUnrefDeadline(() => {
       this.retryTimer = null;
       void this.enqueueReconcile().catch(() => undefined);
-    }, delayMs));
-    this.retryTimer.unref?.();
+    }, deadlineAt));
   }
 
   private backingOff(): boolean {
@@ -938,27 +960,45 @@ export class ScheduleWebhookRemote {
       ...options,
     });
     this.socket = socket;
+    this.socketOpenedAt = 0;
     this.githubVerified.clear();
     this.githubBatchFailed = false;
     this.clearGithubOverflowState();
     this.lastSocketActivity = 0;
+    this.stopLivenessWatchdog();
     let rejected = false;
     socket.on('unexpected-response', (_request, response) => {
+      if (this.socket !== socket) return;
       rejected = response.statusCode === 401;
       socket.terminate();
+    });
+    socket.on('open', () => {
+      if (this.socket !== socket) return;
+      const now = Date.now();
+      this.socketOpenedAt = now;
+      this.lastSocketActivity = now;
+      this.startLivenessWatchdog(socket);
     });
     socket.on('message', (raw) => this.onFrame(socket, String(raw)));
     socket.on('ping', () => {
       if (this.socket !== socket) return;
-      this.lastSocketActivity = Date.now();
+      this.recordSocketActivity(socket);
       this.refreshGithubHealth();
     });
+    socket.on('pong', () => {
+      if (this.socket !== socket) return;
+      this.recordSocketActivity(socket);
+    });
     socket.on('error', (error) => {
+      if (this.socket !== socket) return;
       this.deps.logger.warn?.('[schedule-webhook] connection error', { error: String(error) });
     });
     socket.on('close', (code) => {
       if (this.socket !== socket) return;
       this.socket = null;
+      this.socketOpenedAt = 0;
+      this.lastSocketActivity = 0;
+      this.stopLivenessWatchdog();
       if (code === CLOSE_REPLACED) {
         this.resetReceiver(true);
         return;
@@ -966,9 +1006,54 @@ export class ScheduleWebhookRemote {
       const wasConnected = this.connected;
       this.connected = false;
       this.githubVerified.clear();
+      this.githubBatchFailed = false;
+      this.clearGithubOverflowState();
       if (wasConnected) this.deps.onChanged?.();
       void this.onClosed(code, rejected);
     });
+  }
+
+  private recordSocketActivity(socket: WebSocket): void {
+    const now = Date.now();
+    this.lastSocketActivity = now;
+    if (this.socketOpenedAt === 0) this.socketOpenedAt = now;
+    if (!this.livenessTimer) this.startLivenessWatchdog(socket);
+  }
+
+  private startLivenessWatchdog(socket: WebSocket): void {
+    this.stopLivenessWatchdog();
+    this.livenessTimer = this.runInReceiverContext(() => setInterval(() => {
+      if (this.socket !== socket) {
+        this.stopLivenessWatchdog();
+        return;
+      }
+      this.checkConnectionHealth();
+    }, SOCKET_LIVENESS_CHECK_MS));
+    this.livenessTimer.unref?.();
+  }
+
+  private stopLivenessWatchdog(): void {
+    if (!this.livenessTimer) return;
+    clearInterval(this.livenessTimer);
+    this.livenessTimer = null;
+  }
+
+  private terminateStaleSocket(socket: WebSocket): void {
+    if (this.socket !== socket) return;
+    this.socket = null;
+    this.socketOpenedAt = 0;
+    this.lastSocketActivity = 0;
+    this.stopLivenessWatchdog();
+    const wasConnected = this.connected;
+    this.connected = false;
+    this.githubVerified.clear();
+    this.githubBatchFailed = false;
+    this.clearGithubOverflowState();
+    socket.removeAllListeners('close');
+    socket.on('error', () => undefined);
+    socket.terminate();
+    if (wasConnected) this.deps.onChanged?.();
+    this.scheduleReconnect();
   }
 
   private async onClosed(code: number, rejected: boolean): Promise<void> {
@@ -1005,7 +1090,7 @@ export class ScheduleWebhookRemote {
 
   private onFrame(socket: WebSocket, raw: string): void {
     if (this.socket !== socket) return;
-    this.lastSocketActivity = Date.now();
+    this.recordSocketActivity(socket);
     let frame: Record<string, unknown>;
     try {
       frame = JSON.parse(raw) as Record<string, unknown>;
@@ -1172,9 +1257,10 @@ export class ScheduleWebhookRemote {
 
   private clearTimers(): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer?.();
     this.reconnectTimer = null;
     this.retryTimer = null;
+    this.stopLivenessWatchdog();
     this.reconcileFailures = 0;
     this.clearGithubOverflowState();
     this.attempt = 0;
@@ -1184,10 +1270,12 @@ export class ScheduleWebhookRemote {
   private closeSocket(): void {
     const socket = this.socket;
     this.socket = null;
+    this.socketOpenedAt = 0;
     this.connected = false;
     this.githubVerified.clear();
     this.githubBatchFailed = false;
     this.clearGithubOverflowState();
+    this.stopLivenessWatchdog();
     this.lastSocketActivity = 0;
     if (!socket) return;
     socket.removeAllListeners('close');

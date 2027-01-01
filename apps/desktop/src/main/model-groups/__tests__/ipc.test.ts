@@ -23,18 +23,25 @@ const harness = vi.hoisted(() => ({
   handles: new Map<string, (event: unknown, raw: unknown) => unknown>(),
   directory: '',
   owner: { dataOwnerId: 'account-a', ownerGeneration: 1 },
+  boundaryPending: false,
+  windows: [] as { isDestroyed(): boolean; webContents: { id: number; isDestroyed(): boolean; send: ReturnType<typeof vi.fn> } }[],
+  remoteCatalogUpdatedNotifier: null as (() => void) | null,
   assertTrusted: vi.fn(),
   resolve: vi.fn(),
   readSharedRouteQuota: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
+  BrowserWindow: { getAllWindows: () => harness.windows },
   ipcMain: { handle: (channel: string, call: (event: unknown, raw: unknown) => unknown) => harness.handles.set(channel, call) },
+}));
+vi.mock('../../maker-ipc/broadcastTargets.js', () => ({
+  selectMakerBroadcastTargets: (windows: typeof harness.windows) => windows.filter((win) => !win.isDestroyed()),
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => JSON.stringify(harness.owner),
   getActiveDataOwnerPushStamp: () => harness.owner,
-  isAppSessionBoundaryPending: () => false,
+  isAppSessionBoundaryPending: () => harness.boundaryPending,
 }));
 vi.mock('../../app-settings/models.js', async () => {
   const { invalidateKimiAccountUsage } = await import('../../maker-host/provider-account-usage.js');
@@ -59,6 +66,9 @@ vi.mock('../desktopResolver.js', () => ({
     autoModelPriorities: async () => undefined,
   },
   readDesktopModelGroupTaskAccount: vi.fn(),
+  registerDesktopModelGroupRemoteCatalogUpdatedNotifier: (notifier: (() => void) | null) => {
+    harness.remoteCatalogUpdatedNotifier = notifier;
+  },
   warmDesktopAutoUsageProfile: vi.fn(),
 }));
 vi.mock('../switchOfferCore.js', () => ({ applyModelGroupSwitchOffer: vi.fn() }));
@@ -93,6 +103,9 @@ const readStoredName = () => JSON.parse(readFileSync(join(harness.directory, 'ac
 beforeEach(() => {
   harness.directory = mkdtempSync(join(tmpdir(), 'model-groups-ipc-'));
   harness.owner = { dataOwnerId: 'account-a', ownerGeneration: 1 };
+  harness.boundaryPending = false;
+  harness.windows = [];
+  harness.remoteCatalogUpdatedNotifier = null;
   harness.handles.clear();
   harness.assertTrusted.mockReset();
   notify.mockReset();
@@ -294,4 +307,21 @@ it('leaves a damaged local routing file untouched on save', async () => {
   expect(() => saveLocally(config)).toThrow('[PRECONDITION_FAILED]');
   expect(readFileSync(path, 'utf8')).toBe('{"routes": [');
   expect(notify).not.toHaveBeenCalled();
+});
+
+it('broadcasts an owner-scoped provider-changed notification to remote peers and local windows when background remote catalogs update', () => {
+  const send = vi.fn();
+  harness.windows = [{ isDestroyed: () => false, webContents: { id: 1, isDestroyed: () => false, send } }];
+  expect(harness.remoteCatalogUpdatedNotifier).toBeTypeOf('function');
+
+  harness.remoteCatalogUpdatedNotifier?.();
+  expect(notify).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', {}, harness.owner);
+  expect(send).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', {}, harness.owner);
+
+  notify.mockClear();
+  send.mockClear();
+  harness.boundaryPending = true;
+  harness.remoteCatalogUpdatedNotifier?.();
+  expect(notify).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
 });

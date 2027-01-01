@@ -814,6 +814,11 @@ test('retries a breaker-paused ordinary invitation through the Host IPC even whe
   const beforeRetry = await readProfile();
   assert.equal(JSON.parse(beforeRetry.json).invitation?.stage, 'skills');
 
+  await client.drizzle.update(botProfiles).set({ hiddenAt: Date.now() }).where(eq(botProfiles.id, botId)).run();
+  await assert.rejects(host.invoke(retry, botId), /PRECONDITION_FAILED/);
+  assert.equal(isBotInvitationPersistencePaused(botId, client), true);
+  await client.drizzle.update(botProfiles).set({ hiddenAt: null }).where(eq(botProfiles.id, botId)).run();
+
   const ready = Promise.withResolvers<void>();
   host.ports.onChanged = id => {
     if (id !== botId) return;

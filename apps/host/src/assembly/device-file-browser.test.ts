@@ -116,13 +116,13 @@ function fakeWatch(t: TestContext) {
 
 async function cloud(t: TestContext) {
   const state = { reject: false, redirect: '', servers: [] as string[], gate: Promise.resolve() as Promise<unknown>, puts: [] as { key: string; body: Buffer }[],
-    issued: [] as string[], removed: [] as string[], aborted: [] as string[], owners: [] as string[], onBytes: () => {} };
+    issued: [] as string[], removed: [] as string[], aborted: [] as string[], owners: [] as string[], onBytes: (_key: string) => {} };
   const server = http.createServer(async (request, response) => {
     const key = request.url!.slice(1);
     const chunks: Buffer[] = [];
     let aborted = false;
     try {
-      for await (const chunk of request) { chunks.push(chunk); state.onBytes(); }
+      for await (const chunk of request) { chunks.push(chunk); state.onBytes(key); }
     } catch { aborted = true; }
     if (aborted || !request.complete) {
       state.aborted.push(key);
@@ -370,6 +370,32 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
   assert.deepEqual(await names(w.root, 'team'), ['companion']);
 });
 
+test('a sensitive folder that becomes a link while Host is running stays closed at its new place', async t => {
+  const w = setup(t);
+  const { call } = routed(t, w);
+  await refused(call('readFile', { workdir: home, relPath: '.ssh/note.txt' }));
+  const notes = path.join(home, 'notes'), moved = path.join(notes, 'moved');
+  fs.mkdirSync(notes, { recursive: true });
+  fs.writeFileSync(path.join(notes, 'plan.md'), PRIVATE);
+  fs.renameSync(w.ssh, moved);
+  fs.symlinkSync(moved, w.ssh, 'junction');
+  t.after(() => {
+    fs.unlinkSync(w.ssh);
+    fs.renameSync(moved, w.ssh);
+    fs.rmSync(notes, { recursive: true });
+  });
+  for (const [workdir, relPath] of [[home, 'notes/moved/note.txt'], [notes, 'moved/note.txt'], [moved, 'note.txt']] as const) {
+    for (const op of ['readFile', 'stat', 'thumbnail', 'exportFileStart', 'deleteEntry']) await refused(call(op, { workdir, relPath }));
+    await refused(call('writeFile', { workdir, relPath, content: 'late' }));
+  }
+  await refused(call('renameEntry', { workdir: home, fromRel: 'notes', toRel: 'open' }));
+  const names = (await call('listDir', { workdir: home, relPath: 'notes', includeIgnored: true }) as { name: string }[]).map(entry => entry.name);
+  assert.deepEqual(names, ['plan.md']);
+  assert.equal(fs.readFileSync(path.join(moved, 'note.txt'), 'utf8'), PRIVATE);
+  for (const [workdir, relPath] of [[home, 'notes/plan.md'], [w.plain, 'note.txt'], [w.repo, 'note.txt']] as const)
+    assert.match(JSON.stringify(await call('readFile', { workdir, relPath })), new RegExp(PRIVATE));
+});
+
 test('a large or binary file is uploaded for the device that asked, and only that device can follow it', async t => {
   const w = setup(t);
   commitVolatileAppSession('cloud', 'A', true);
@@ -605,24 +631,25 @@ test('a small file upload stops mid-stream when encryption becomes required, hel
   const small = path.join(w.repo, 'small.bin');
   fs.writeFileSync(small, Buffer.alloc(16 << 20));
 
-  remote.onBytes = () => { state.settings = { status: 'ready', value: { agentNetEnabled: true, agentNetOnlyEncrypted: true } }; };
+  const duringUpload = (key: string, change: () => void) => (uploading: string) => { if (uploading === key) change(); };
+  remote.onBytes = duringUpload('marker-d3-key-0', () => { state.settings = { status: 'ready', value: { agentNetEnabled: true, agentNetOnlyEncrypted: true } }; });
   const encrypted = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
   await until(() => remote.removed.includes('marker-d3-key-0'));
   assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-0'), false, 'small upload finished instead of stopping mid-stream');
   await refused(call('exportFileStatus', encrypted), /unknown transfer/);
 
   state.settings = ready;
-  remote.onBytes = () => { state.held = 'handing over'; };
+  remote.onBytes = duringUpload('marker-d3-key-1', () => { state.held = 'handing over'; });
   const held = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
   await until(() => remote.removed.includes('marker-d3-key-1'));
   assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-1'), false, 'held small upload finished instead of stopping mid-stream');
   await refused(call('exportFileStatus', held), /unknown transfer/);
 
   state.held = null;
-  remote.onBytes = () => {
+  remote.onBytes = duringUpload('marker-d3-key-2', () => {
     commitVolatileAppSession('cloud', 'B', true);
     setCurrentDbClient(w.db, 'B');
-  };
+  });
   const switched = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
   await until(() => remote.aborted.includes('marker-d3-key-2'));
   assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-2'), false, 'account-switched small upload finished instead of stopping mid-stream');
@@ -969,7 +996,7 @@ test('every known Cindy profile dir is blocked across phone, writable guest and 
   }
 });
 
-test('inside a profile only the four workspace layouts for the active owner are reachable, never owners or codex-home', async t => {
+test('inside a profile only the workspace layouts for the active owner are reachable, never owners or codex-home', async t => {
   const w = setup(t);
   const { call } = routed(t, w);
   const myKey = dataOwnerStorageKey('A');
@@ -988,6 +1015,9 @@ test('inside a profile only the four workspace layouts for the active owner are 
     ['sess-im-root', path.join(w.profileDir, 'im-working-dir')],
     ['sess-chat-root', path.join(w.profileDir, 'chat-workspaces')],
     ['sess-arbitrary', path.join(w.profileDir, 'workspaces', 'arbitrary')],
+    ['sess-copy-records', path.join(w.profileDir, 'owners', myKey, 'task-copies', 'records')],
+    ['sess-copy-other-owner', path.join(w.profileDir, 'owners', otherKey, 'task-copies', 'project-one')],
+    ['sess-group-root', path.join(w.profileDir, 'owners', myKey, 'bot-groups', 'group-1')],
   ] as const;
   for (const [id, dir] of forbidden) {
     fs.mkdirSync(dir, { recursive: true });
@@ -1012,6 +1042,8 @@ test('inside a profile only the four workspace layouts for the active owner are 
     ['ok-owner-bot', path.join(w.profileDir, 'owners', myKey, 'bots', 'helper', 'workspace')],
     ['ok-owner-im', path.join(w.profileDir, 'owners', myKey, 'im-working-dir', 'slack-1')],
     ['ok-owner-chat', path.join(w.profileDir, 'owners', myKey, 'chat-workspaces', 'room-2')],
+    ['ok-owner-received', path.join(w.profileDir, 'owners', myKey, 'task-copies', 'project-one')],
+    ['ok-owner-group', path.join(w.profileDir, 'owners', myKey, 'bot-groups', 'group-2', 'files')],
   ] as const;
   for (const [id, dir] of allowed) {
     fs.mkdirSync(dir, { recursive: true });
@@ -1265,4 +1297,144 @@ test('a real phone link reads, is refused while held, receives changes and relea
   await until(() => watchers[1].closed);
   resume();
   await until(() => remote.removed.length === 1);
+});
+
+function pauseOneDrizzleMethod(
+  baseDrizzle: World['db']['drizzle'],
+  method: 'select' | 'selectDistinct',
+  shouldPause: () => boolean,
+  onEntered: () => void,
+  release: Promise<void>,
+  onSettled?: () => void,
+) {
+  const wrapQuery = <T extends object>(query: T): T => new Proxy(query, {
+    get(target, prop) {
+      if (prop === 'then') {
+        return (onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) => {
+          onEntered();
+          return release
+            .then(() => Promise.resolve(target as PromiseLike<unknown>))
+            .finally(() => onSettled?.())
+            .then(onFulfilled, onRejected);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const result = value.apply(target, args);
+        return result && typeof result === 'object' ? wrapQuery(result) : result;
+      };
+    },
+  });
+  return new Proxy(baseDrizzle, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop !== method || typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const query = value.apply(target, args);
+        return shouldPause() && query && typeof query === 'object' ? wrapQuery(query) : query;
+      };
+    },
+  });
+}
+
+test('dispose during watch startup skips post-dispose visibility scan and opens no directory handle', async t => {
+  const w = setup(t);
+  const watchers = fakeWatch(t);
+  const { files } = routed(t, w);
+  t.after(() => subscriptions.clearAll());
+  let lookupEntered = false;
+  let lookupSettled = false;
+  const releaseLookup = Promise.withResolvers<void>();
+  let pauseLookup = true;
+  let drizzleReadsAfterDispose = 0;
+  let disposed = false;
+  const gatedDrizzle = pauseOneDrizzleMethod(
+    w.db.drizzle,
+    'selectDistinct',
+    () => {
+      if (!pauseLookup) return false;
+      pauseLookup = false;
+      return true;
+    },
+    () => { lookupEntered = true; },
+    releaseLookup.promise,
+    () => { lookupSettled = true; },
+  );
+  setCurrentDbClient({
+    get drizzle() {
+      if (disposed) drizzleReadsAfterDispose += 1;
+      return gatedDrizzle;
+    },
+  } as never, 'A');
+  try {
+    subscriptions.subscribe('phone', [fsWatchTopic(w.repo)]);
+    await until(() => lookupEntered);
+    disposed = true;
+    files.dispose();
+    releaseLookup.resolve();
+    await until(() => lookupSettled);
+    for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(drizzleReadsAfterDispose, 0);
+    assert.equal(watchers.length, 0);
+    assert.equal(files.watching(), 0);
+  } finally {
+    releaseLookup.resolve();
+    setCurrentDbClient(w.db, 'A');
+  }
+});
+
+test('dispose while a watch batch awaits visibility skips queued follow-up scans and emits nothing', async t => {
+  const w = setup(t);
+  const watchers = fakeWatch(t);
+  const { files, pushes } = routed(t, w);
+  t.after(() => subscriptions.clearAll());
+  subscriptions.subscribe('phone', [fsWatchTopic(w.repo)]);
+  await until(() => watchers.length === 1);
+  let drizzleReads = 0;
+  let pauseNextQuery = false;
+  let firstScanEntered = false;
+  const releaseFirstScan = Promise.withResolvers<void>();
+  const gatedDrizzle = pauseOneDrizzleMethod(
+    w.db.drizzle,
+    'select',
+    () => {
+      if (!pauseNextQuery) return false;
+      pauseNextQuery = false;
+      return true;
+    },
+    () => { firstScanEntered = true; },
+    releaseFirstScan.promise,
+  );
+  setCurrentDbClient({
+    get drizzle() {
+      drizzleReads += 1;
+      return gatedDrizzle;
+    },
+  } as never, 'A');
+  watchers[0].change('note.txt');
+  await until(() => pushes.length === 1);
+  const readsPerBatch = drizzleReads;
+  assert.ok(readsPerBatch > 0);
+  drizzleReads = 0;
+  pushes.length = 0;
+  pauseNextQuery = true;
+
+  try {
+    watchers[0].change('note.txt');
+    await until(() => firstScanEntered);
+    watchers[0].change('second.txt');
+    // real-wait: 等待 WorkdirWatchManager 50ms 合并定时器把第二批变更推入 send 队列
+    await new Promise(resolve => setTimeout(resolve, 120));
+    files.dispose();
+    releaseFirstScan.resolve();
+    await until(() => drizzleReads >= readsPerBatch);
+    for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(watchers[0].closed, true);
+    assert.equal(drizzleReads, readsPerBatch);
+    assert.equal(pushes.length, 0);
+  } finally {
+    releaseFirstScan.resolve();
+    setCurrentDbClient(w.db, 'A');
+  }
 });

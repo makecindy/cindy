@@ -184,7 +184,9 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       const bin = path.join(dir, file);
       if (!fs.existsSync(bin)) continue;
       if (process.platform !== 'win32') {
-        try { fs.chmodSync(bin, 0o755); } catch { }
+        try {
+          if (!(fs.statSync(bin).mode & 0o100)) fs.chmodSync(bin, 0o755);
+        } catch { }
       }
       cachedBundledRipgrepDir = dir;
       return dir;

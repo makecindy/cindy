@@ -35,6 +35,7 @@ import {
   createModelRoutingTransform,
   setClaudeProxyGatewayKeyReader,
   setClaudeProxySessionIdResolver,
+  trackClaudeRequestSession,
 } from '../anthropic-compat-proxy-host';
 import {
   setCustomProviderKeyReader,
@@ -457,6 +458,44 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
       expect(retry).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
     },
   );
+
+  it('refuses a request from a closed task instead of picking a provider by model name', async () => {
+    const send = (sdkSessionId: string) => transform({ model: 'glm-5.3' }, ctxWith({ 'x-claude-code-session-id': sdkSessionId, 'x-api-key': 'sk-gw' }));
+    const refusal = async (sdkSessionId: string) => {
+      const writeHead = vi.fn();
+      const end = vi.fn();
+      await (await send(sdkSessionId))?.localHandler?.({ res: { writeHead, end } } as never);
+      return [writeHead.mock.calls[0]?.[0], end.mock.calls[0] && JSON.parse(end.mock.calls[0][0]).error.code];
+    };
+    const first = trackClaudeRequestSession('sdk-closed');
+    const second = trackClaudeRequestSession('sdk-closed');
+    first();
+    first();
+    expect(await send('sdk-closed')).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
+    second();
+    expect(await refusal('sdk-closed')).toEqual([403, 'task_closed']);
+    expect(await send('sdk-started-by-a-script')).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
+
+    const reopened = trackClaudeRequestSession('sdk-closed');
+    expect(await send('sdk-closed')).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
+    reopened();
+    setSessionProvider('sess-race', 'zhipu-plan');
+    setClaudeProxySessionIdResolver(() => 'sess-race');
+    expect(await send('sdk-closed')).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
+  });
+
+  it('keeps refusing closed tasks however many close, and forgets them once their process is long gone', async () => {
+    const start = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const refused = async (sdkSessionId: string) => Boolean((await transform({ model: 'glm-5.3' },
+      ctxWith({ 'x-claude-code-session-id': sdkSessionId, 'x-api-key': 'sk-gw' })))?.localHandler);
+    for (let i = 0; i < 3_000; i++) trackClaudeRequestSession(`sdk-many-${i}`)();
+    expect(await refused('sdk-many-0')).toBe(true);
+    now.mockReturnValue(start + 10 * 60_000);
+    trackClaudeRequestSession('sdk-later')();
+    expect(await refused('sdk-many-0')).toBe(false);
+    expect(await refused('sdk-later')).toBe(true);
+  });
 
   it('session resolver failure is not an unbound request and cannot borrow gateway credentials (#3631)', async () => {
     setClaudeProxySessionIdResolver(() => { throw new Error('session lookup unavailable'); });

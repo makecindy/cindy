@@ -1,4 +1,5 @@
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { timedLocalStallWork } from '@/debug/stallWork';
 import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
 import type { RemoteSession } from '@/session/types';
 import { isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
@@ -753,7 +754,10 @@ export async function loadLightweightSessionScheduleIndex(deviceId: string, invo
 
 type LightweightScheduleSnapshot = { runs?: unknown[]; inflightPolicies?: unknown[] };
 
-function buildLightweightSessionScheduleIndex(raw: LightweightScheduleSnapshot, authoritativeSchedules?: ReturnType<typeof normalizeScheduleList>): Map<string, RemoteSessionScheduleInfo> {
+const buildLightweightSessionScheduleIndex = timedLocalStallWork('schedule_index', function (
+  raw: LightweightScheduleSnapshot,
+  authoritativeSchedules?: ReturnType<typeof normalizeScheduleList>,
+): Map<string, RemoteSessionScheduleInfo> {
   if (!raw || !Array.isArray(raw.runs)) throw new Error('Invalid schedule index');
   const inflightSessions = new Map<string, string>();
   for (const value of raw.inflightPolicies ?? []) {
@@ -777,4 +781,4 @@ function buildLightweightSessionScheduleIndex(raw: LightweightScheduleSnapshot, 
     runs.set(schedule.id, [...(runs.get(schedule.id) ?? []), run]);
   }
   return buildSessionScheduleIndex(authoritativeSchedules ?? [...schedules.values()], runs);
-}
+});

@@ -57,6 +57,7 @@ import { createCompanionStore, readCompanionKeyVersions, readCompanionRestoreVal
 import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SESSION_CLEAR_KEY, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, parseCompanionSessionClear, type CompanionPreferenceValue } from './uploader.js';
 
 export interface CompanionCloudHost {
+  deferRetirement?: (botId: string, options: { keepLocalProject?: boolean; expectedActorId?: string }) => void;
   retireLocalCopy?: (botId: string, current: () => boolean) => Promise<void>;
   removeRetiredCompanion?: (
     botId: string,
