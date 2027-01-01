@@ -119,6 +119,37 @@ describe('canonical session activity reader', () => {
     expect(getLatestTurnEnd).toHaveBeenCalledWith('stopped', 100);
   });
 
+  it('names the real ending of a settled live snapshot without describing another turn', async () => {
+    const snapshot = (livePhase: 'completed' | 'working', lastActivityAtMs = 200) => projectSessionActivity({
+      sessionId: 'live', recordStatus: 'active', source: 'live', livePhase,
+      startedAtMs: 100, lastActivityAtMs, currentActionSummary: '运行已正常结束',
+    });
+    const interrupted = { reason: 'interrupted' as const, endedAt: 200, errorCode: 'stream_end' };
+    const read = (live: () => ReturnType<typeof snapshot>, turnEnd: () => Promise<unknown>) => createSessionActivityReader({
+      ...setup().deps, getLiveSnapshot: vi.fn(live), getLatestTurnEnd: vi.fn(turnEnd) as never,
+    })('live');
+
+    await expect(read(() => snapshot('completed'), async () => interrupted)).resolves.toMatchObject({
+      phase: 'completed', currentActionSummary: '上次运行被中断，模型连接提前断开',
+    });
+    await expect(read(() => snapshot('completed'), async () => ({ reason: 'completed', endedAt: 200 })))
+      .resolves.toMatchObject({ currentActionSummary: '运行已正常结束' });
+    await expect(read(() => snapshot('completed'), async () => { throw new Error('locked'); }))
+      .resolves.toMatchObject({ currentActionSummary: '运行已正常结束' });
+
+    const lookup = vi.fn(async () => null);
+    await createSessionActivityReader({ ...setup().deps, getLiveSnapshot: () => snapshot('working'), getLatestTurnEnd: lookup })('live');
+    expect(lookup).not.toHaveBeenCalled();
+
+    const boundary = vi.fn(async () => null);
+    await createSessionActivityReader({ ...setup().deps, getLiveSnapshot: () => snapshot('completed', 10_000), getLatestTurnEnd: boundary })('live');
+    expect(boundary).toHaveBeenCalledWith('live', 5_000);
+
+    let calls = 0;
+    const nextTurnStarted = () => (calls++ === 0 ? snapshot('completed') : snapshot('working', 300));
+    await expect(read(nextTurnStarted, async () => interrupted)).resolves.toMatchObject({ phase: 'working' });
+  });
+
   it('projects an error terminal without exposing its persisted body', async () => {
     const { deps, read } = setup({
       persisted: facts({ startedAt: 100, endedAt: 150, clearedAt: 80 }),
