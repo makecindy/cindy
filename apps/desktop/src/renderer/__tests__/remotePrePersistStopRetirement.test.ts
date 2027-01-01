@@ -278,6 +278,33 @@ describe('Stop pressed before the message is acknowledged', () => {
     expect(stops()).toEqual([expect.objectContaining(stopChoice), expect.objectContaining(stopChoice)]);
   });
 
+  it('stops a remote message that is accepted while a Resume is in flight when that Resume then fails', async () => {
+    const enqueueGate = Promise.withResolvers<void>();
+    const resumeGate = Promise.withResolvers<void>();
+    const h = setupRemoteHarness({ enqueueGate: enqueueGate.promise });
+    const base = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (deviceId, channel, args) => {
+      if (channel === 'maker:input:resume') {
+        await resumeGate.promise;
+        throw new Error('offline');
+      }
+      return base(deviceId, channel, args);
+    });
+    const stops = () => h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:stop').length;
+
+    await makerChatStore.sendMessage(h.sessionId, 'stop me', 'acp-model', 'medium', 'default', '/work');
+    await h.advance(0);
+    makerChatStore.stopSession(h.sessionId, stopChoice);
+    makerChatStore.resumeQueue(h.sessionId);
+    await h.advance(0);
+    enqueueGate.resolve();
+    await h.advance(1_000);
+    resumeGate.resolve();
+    await h.advance(1_000);
+
+    expect(stops()).toBe(2);
+  });
+
   it.each([
     ['stops a local message again once it is accepted', false, 2],
     ['drops the pending stop when the queue is resumed first', true, 1],

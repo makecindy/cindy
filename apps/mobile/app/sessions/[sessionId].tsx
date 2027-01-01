@@ -10134,7 +10134,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   };
 
   const steerQueueItem = (item: QueuedRemoteMessage) => {
-    void runOptimisticQueueAction({ ...steeringQueueRow(item.clientId), action: async () => {
+    void runOptimisticQueueAction({ ...steeringQueueRow(item.clientId), action: () => sessionStopRequests.track({ deviceId, sessionId }, async () => {
       const prepared = await prepareMobileQueuedSessionReferencesForSteer(
         item,
         invoke,
@@ -10155,7 +10155,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         showTransientNotice(t('message.queue.steerQueued'));
       }
       return accepted;
-    } });
+    }) });
   };
 
   const moveQueueItem = (clientId: string, direction: 'up' | 'down') => {

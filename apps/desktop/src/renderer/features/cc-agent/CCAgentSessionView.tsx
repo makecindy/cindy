@@ -2819,10 +2819,11 @@ function CCAgentSessionContent({
   const settledStartingSessions = useMemo(() => new Set(
     sessionId && (agentStatus.isRunning || receivedRemoteResponse || receivedTerminalStatus
       || startReturnedToQueue || effectiveQueuePaused || credentialSwitchWait
-      || pendingPermission || pendingAskUser || pendingPluginSetup || pendingPlanReview)
+      || (!decisionSending && (pendingPermission || pendingAskUser || pendingPlanReview))
+      || pendingPluginSetup)
       ? [sessionId] : [],
   ), [sessionId, agentStatus.isRunning, receivedRemoteResponse, receivedTerminalStatus,
-    startReturnedToQueue, effectiveQueuePaused, credentialSwitchWait,
+    startReturnedToQueue, effectiveQueuePaused, credentialSwitchWait, decisionSending,
     pendingPermission, pendingAskUser, pendingPluginSetup, pendingPlanReview]);
   const startingSessions = useStartingSessionIds(settledStartingSessions);
   const steerFeedback = useRef(new Map<string, () => void>());

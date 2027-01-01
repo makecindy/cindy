@@ -162,7 +162,7 @@ describe('ChatInput 的入口门控与调用路由', () => {
 
     const sendMessage = storeSource.indexOf('function sendMessage(');
     const sendMessageBegin = storeSource.indexOf('return withAgentSendDispatch(', sendMessage);
-    const sendUiTrigger = storeSource.indexOf('function sendUiTrigger(');
+    const sendUiTrigger = storeSource.indexOf('function sendUiTriggerSent(');
     const uiTriggerBegin = storeSource.indexOf('return withAgentSendDispatch(', sendUiTrigger);
     const retryLastError = storeSource.indexOf('function retryLastError(');
     const retryBegin = storeSource.indexOf(

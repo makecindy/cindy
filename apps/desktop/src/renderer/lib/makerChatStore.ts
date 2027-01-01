@@ -18984,8 +18984,12 @@ function captureStopsOnArrival(sessionId: string): () => void {
     const inFlight = localEnqueuesInFlight.get(sessionId);
     const records = remoteOptimisticSendRecords(sessionId);
     for (const { target, opts } of held) {
-      const live = inFlight?.has(target as LocalEnqueue)
-        || [...(records?.values() ?? [])].some((record) => record === target && !record.accepted);
+      const record = [...(records?.values() ?? [])].find((candidate) => candidate === target);
+      if (record?.accepted) {
+        if (isDataOwnerGenerationCurrent(record.dataOwner)) stopArrivedSend(sessionId, record.queued.clientId, opts);
+        continue;
+      }
+      const live = inFlight?.has(target as LocalEnqueue) || record !== undefined;
       if (live && target.stopOnArrival === undefined) target.stopOnArrival = opts;
     }
   };
@@ -21461,7 +21465,7 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<boolean> 
 
 function sendUiTriggerSent(sessionId: string, prompt: string): Promise<boolean> {
   if (!sessionId) return Promise.reject(new Error('sendUiTrigger: empty sessionId'));
-  return withAgentSendDispatch<boolean>(
+  return withAgentSendDispatch(
     sessionId,
     () => Promise.reject(new Error('Agent switch is still in progress')),
     () => sendUiTriggerCore(sessionId, prompt),
