@@ -185,8 +185,11 @@ function releaseStaged(files: readonly AttachedFile[]): void {
 }
 
 const submitting = new Set<string>();
-const materializeRetries = new Map<string, { revision: number | undefined; at: number }>();
+const failureRetries = new Map<string, { revision: number | undefined; at: number }>();
 const entryKey = (groupId: string, clientId: string) => `${groupId}\n${clientId}`;
+const delayAutoRetry = (groupId: string, clientId: string, revision: number) => {
+  failureRetries.set(entryKey(groupId, clientId), { revision, at: Date.now() + COORDINATOR_POLL_MS });
+};
 const durable = () => botGroupApi()?.botGroupOutbox;
 const coordinator = () => botGroupApi()?.botGroupOutboxCommand;
 let coordinatorInstance: string | undefined;
@@ -282,7 +285,7 @@ function forgetSaved(entry: BotGroupOutboxEntry): void {
 export function startBotGroupOutbox(): () => void {
   ensureOwner();
   loggedOutboxStops.clear();
-  materializeRetries.clear();
+  failureRetries.clear();
   const owner = getDataOwnerGeneration();
   let stopped = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -292,6 +295,13 @@ export function startBotGroupOutbox(): () => void {
   let authPaused = false;
   let authRecoveryEpoch = 0;
   let reconcileRetryPending = false;
+  let networkLost = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const noteOffline = () => { networkLost = true; };
+  const handleOnline = () => {
+    if (networkLost) failureRetries.clear();
+    networkLost = false;
+    tick();
+  };
   const current = () => !stopped && isDataOwnerGenerationCurrent(owner);
   const detachBackgroundPolling = () => {
     clearInterval(timer);
@@ -300,7 +310,8 @@ export function startBotGroupOutbox(): () => void {
     retryTimer = undefined;
     if (pollingActive) {
       pollingActive = false;
-      window.removeEventListener('online', tick);
+      window.removeEventListener('offline', noteOffline);
+      window.removeEventListener('online', handleOnline);
       window.removeEventListener('focus', tick);
     }
   };
@@ -308,7 +319,8 @@ export function startBotGroupOutbox(): () => void {
     if (stopped || pollingActive) return;
     pollingActive = true;
     timer = setInterval(tick, COORDINATOR_POLL_MS);
-    window.addEventListener('online', tick);
+    window.addEventListener('offline', noteOffline);
+    window.addEventListener('online', handleOnline);
     window.addEventListener('focus', tick);
   };
   const pauseForAuth = (capturedEpoch: number): 'paused' | 'recovered' | 'inactive' => {
@@ -351,7 +363,7 @@ export function startBotGroupOutbox(): () => void {
       const first = group.entries.find(waitingForSend);
       if (first && first.retryable !== false && !submitting.has(entryKey(groupId, first.input.clientId))) {
         if (first.retryAt === undefined) {
-          const delayed = materializeRetries.get(entryKey(groupId, first.input.clientId));
+          const delayed = failureRetries.get(entryKey(groupId, first.input.clientId));
           if (delayed && delayed.revision === first.entryRevision && delayed.at > Date.now()) nextRetryAt = Math.min(nextRetryAt, delayed.at);
           else if (first.status === 'failed') retryBotGroupSend(groupId, first.input.clientId);
           else schedule(groupId, first.input.clientId);
@@ -431,6 +443,7 @@ export function startBotGroupOutbox(): () => void {
     ? window.electronAPI.onAuthStateChange((state) => {
       if (!current() || !isSameOwnerAuthenticatedState(state, owner)) return;
       authRecoveryEpoch += 1;
+      if (authPaused) failureRetries.clear();
       resumeFromAuth();
     })
     : undefined;
@@ -468,7 +481,7 @@ function ensureOwner(): void {
   if (!durable()) for (const [groupId, group] of groups) releaseUnsubmitted(groupId, group.entries);
   groups.clear();
   preparing.clear();
-  materializeRetries.clear();
+  failureRetries.clear();
   editOperations.clear();
   coordinatorInstance = undefined;
   coordinatorRevision = 0;
@@ -731,7 +744,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     update(groupId, clientId, { baseline: group.latestSequence });
     stage = 'materialize';
     const prepared = await prepare(groupId, clientId);
-    materializeRetries.delete(entryKey(groupId, clientId));
+    failureRetries.delete(entryKey(groupId, clientId));
     if (!owned()) return false;
     stage = 'prepare';
     const saved = await coordinate({ action: 'prepared', owner, execution,
@@ -763,8 +776,9 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
       }
       if (isRecoverableOnAuthStateChange(result.errorCode)) {
         if (pauseAuthControls(sendAuthEpochs)) retryAfterAuthRecovery = true;
-      } else if (!CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode)) {
-        resumeAuthControls();
+      } else {
+        delayAutoRetry(groupId, clientId, execution.entryRevision);
+        if (!CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode)) resumeAuthControls();
       }
       update(groupId, clientId, { status: 'failed', baseline: undefined,
         retryable: !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode),
@@ -777,9 +791,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     if (isDataOwnerGenerationCurrent(owner)) {
       if (execution && stage === 'materialize') {
         const retryable = error instanceof BotGroupAttachmentPrepareError ? error.retryable : true;
-        if (retryable) {
-          materializeRetries.set(entryKey(groupId, clientId), { revision: execution.entryRevision, at: Date.now() + COORDINATOR_POLL_MS });
-        }
+        if (retryable) delayAutoRetry(groupId, clientId, execution.entryRevision);
         try {
           await coordinate({
             action: 'fail',
@@ -1158,7 +1170,7 @@ export function resetBotGroupOutboxForTests(): void {
   preparing.clear();
   verifying.clear();
   submitting.clear();
-  materializeRetries.clear();
+  failureRetries.clear();
   for (const timer of retryTimers) clearTimeout(timer);
   retryTimers.clear();
   unwatchGroupList?.();

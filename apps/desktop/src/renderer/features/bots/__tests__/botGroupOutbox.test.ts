@@ -2334,3 +2334,138 @@ describe('a head whose attachment cannot be prepared yet', () => {
     }
   });
 });
+
+describe('a head whose send just failed', () => {
+  const ATTEMPT_CAP = 8;
+  const clip: AttachedFile = { id: 'clip', name: 'clip.png', path: '/synthetic/clip.png', ext: '.png',
+    size: 4, category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/clip.png' };
+
+  async function settle() {
+    for (let turn = 0; turn < 200; turn += 1) await new Promise<void>(resolve => setImmediate(resolve));
+  }
+
+  async function failingHead(files: AttachedFile[] = []) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    let online = false;
+    let authRequired = false;
+    let authChanged: ((state: { isAuthenticated: boolean; dataOwnerId: string; ownerGeneration: number }) => void) | undefined;
+    const events = Object.assign(new EventTarget(), { electronAPI: {
+      onAuthStateChange: (callback: NonNullable<typeof authChanged>) => { authChanged = callback; return () => { authChanged = undefined; }; },
+    } });
+    vi.stubGlobal('window', events);
+    const listeners = new Set<(event: BotGroupOutboxChanged) => void>();
+    const bridge = coordinatedBridge(undefined, event => { for (const listener of listeners) listener(event); });
+    mocks.onOutboxChanged = listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+    const headCalls = () => mocks.send.mock.calls.filter(([input]) => input.clientId === 'head');
+    mocks.send.mockImplementation(async input => {
+      if (input.clientId === 'locked' && authRequired) return { ok: false, errorCode: 'AUTH_REQUIRED', message: '' };
+      if (input.clientId !== 'head' || online) return { ok: true, messageId: `sent-${input.clientId}` };
+      if (headCalls().length > ATTEMPT_CAP) return new Promise<never>(() => {});
+      return { ok: false, errorCode: 'SERVICE_ERROR', message: '' };
+    });
+    const stop = startBotGroupOutbox();
+    await settle();
+    await enqueueBotGroupSend(draft({ clientId: 'head' }, { files }));
+    await settle();
+    return {
+      attempts: () => headCalls().length,
+      inputs: () => headCalls().map(([input]) => input),
+      sent: () => mocks.send.mock.calls.map(([input]) => input.clientId),
+      recover: () => { online = true; },
+      emit: (type: string) => { events.dispatchEvent(new Event(type)); },
+      async expireAuth() {
+        authRequired = true;
+        await enqueueBotGroupSend(draft({ groupId: 'g3', clientId: 'locked' }));
+        await settle();
+      },
+      login() {
+        authRequired = false;
+        authChanged?.({ isAuthenticated: true, dataOwnerId: 'account-1', ownerGeneration: 0 });
+      },
+      async advance(ms: number) {
+        await vi.advanceTimersByTimeAsync(ms);
+        await settle();
+      },
+      dispose() {
+        stop();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      },
+    };
+  }
+
+  it.each([['text', []], ['attachment', [clip]]])('keeps the polling interval for a %s message through unrelated activity', async (_label, files) => {
+    const queue = await failingHead(files);
+    try {
+      await enqueueBotGroupSend(draft({ clientId: 'follower' }));
+      await enqueueBotGroupSend(draft({ groupId: 'g2', clientId: 'other' }));
+      for (let turn = 0; turn < 3; turn += 1) {
+        queue.emit('focus');
+        queue.emit('online');
+        await settle();
+      }
+      expect(queue.attempts()).toBe(1);
+      expect(queue.sent()).toEqual(['head', 'other']);
+      await queue.advance(4_999);
+      expect(queue.attempts()).toBe(1);
+      await queue.advance(1);
+      expect(queue.attempts()).toBe(2);
+      queue.recover();
+      await queue.advance(5_000);
+      expect(queue.attempts()).toBe(3);
+      expect(queue.sent().slice(-2)).toEqual(['head', 'follower']);
+      const [first, ...rest] = queue.inputs();
+      for (const input of rest) expect(input).toEqual(first);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('retries once when the network really comes back', async () => {
+    const queue = await failingHead();
+    try {
+      queue.emit('offline');
+      queue.emit('online');
+      await settle();
+      expect(queue.attempts()).toBe(2);
+      queue.emit('online');
+      await settle();
+      expect(queue.attempts()).toBe(2);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('keeps manual retry immediate', async () => {
+    const queue = await failingHead();
+    try {
+      queue.recover();
+      retryBotGroupSend('g1', 'head');
+      await settle();
+      expect(queue.attempts()).toBe(2);
+      expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent' });
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('retries at once when sign-in recovers', async () => {
+    const queue = await failingHead();
+    try {
+      await queue.expireAuth();
+      expect(queue.attempts()).toBe(1);
+      queue.recover();
+      queue.login();
+      await settle();
+      expect(queue.attempts()).toBe(2);
+      expect(queue.sent()).toEqual(['head', 'locked', 'head', 'locked']);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+});
