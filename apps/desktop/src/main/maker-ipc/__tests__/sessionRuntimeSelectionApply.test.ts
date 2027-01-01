@@ -474,6 +474,20 @@ describe('Pi model changes under the session lock', () => {
     expect(f.closeSession).not.toHaveBeenCalled();
   });
 
+  it('keeps the saved session model when inherited scheduled Pi preparation refreshes configuration', async () => {
+    const f = await scheduledPiSession('openai');
+    const { id, model, providerId } = f.row;
+    Object.assign(f.row, { model: 'saved-model' });
+    const apply = createDesktopPiSelection(f.select);
+    const result = await apply(id, model, providerId, { model, providerId }, {
+      source: 'agent',
+      refreshPiConfiguration: true,
+      routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' },
+    });
+    expect(result.status).toBe('applied');
+    expect(f.row.model).toBe('saved-model');
+  });
+
   async function scheduledPiCustomModel(targetContextWindow?: number) {
     const providerId = 'local-scheduled000000000000000001';
     const model = 'custom-local/deepseek-v4.1-flash';
