@@ -1,6 +1,7 @@
 import { scheduleUnsupportedDetail } from '@cindy/maker-shared/schedule-errors';
 
 import { i18n } from '@/i18n';
+import { replaceRawAppNotRunning } from '../../shared/remoteAppNotRunning';
 import { extractIpcError, mapIpcErrorToI18nKey } from '../utils/ipcError';
 
 import { setToastAlertTextFormatter } from './toast';
@@ -8,9 +9,10 @@ import { setToastAlertTextFormatter } from './toast';
 const ELECTRON_IPC_WRAPPER = /Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/;
 
 export function formatIpcErrorToastText(
-  message: string,
+  rawMessage: string,
   translate: (key: string) => string | null,
 ): string {
+  const message = replaceRawAppNotRunning(rawMessage, translate);
   const wrapper = ELECTRON_IPC_WRAPPER.exec(message);
   if (!wrapper) return message;
   const before = message.slice(0, wrapper.index);

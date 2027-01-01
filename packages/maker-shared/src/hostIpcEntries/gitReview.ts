@@ -214,8 +214,29 @@ const markdownPreview = object({
   error: nullableText,
 });
 
+const reviewRepos = object({
+  eligible: boolean,
+  repos: array(object({
+    relativePath: text,
+    branch: nullableText,
+    isDetached: boolean,
+    changedFiles: nullableNumber,
+  })),
+  defaultRepoPath: nullableText,
+  activeAutoRepo: nullable(object({
+    name: text,
+    branch: nullableText,
+    isDetached: boolean,
+    changedFiles: nullableNumber,
+  })),
+  truncated: boolean,
+  truncatedReason: nullableEnum('repo-limit', 'dir-limit', 'timeout'),
+});
+
 const ignoreWhitespace = optional(boolean);
+const repoPath = maybe(gitText);
 const previewParams = object({ sessionId, diff: json, commitOid: maybe(gitText), branchBaseRef: maybe(gitText) });
+const previewParamsV2 = object({ ...previewParams.properties, repoPath });
 
 const read = (entry: Pick<HostIpcEntry, 'channel' | 'params' | 'result'>): HostIpcEntry => ({
   contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', timeoutMs: 15_000, ...entry,
@@ -228,13 +249,28 @@ export const GIT_REVIEW_IPC: readonly HostIpcEntry[] = [
     result: branchDiff,
   }),
   read({
+    channel: 'git-review:branch-diff:v2',
+    params: [object({ sessionId, baseRef: maybe(gitText), ignoreWhitespace, repoPath })],
+    result: branchDiff,
+  }),
+  read({
     channel: 'git-review:commit-diff',
     params: [object({ sessionId, oid: gitText, ignoreWhitespace })],
     result: commitDiff,
   }),
   read({
+    channel: 'git-review:commit-diff:v2',
+    params: [object({ sessionId, oid: gitText, ignoreWhitespace, repoPath })],
+    result: commitDiff,
+  }),
+  read({
     channel: 'git-review:commits',
     params: [object({ sessionId, baseRef: maybe(gitText) })],
+    result: commitList,
+  }),
+  read({
+    channel: 'git-review:commits:v2',
+    params: [object({ sessionId, baseRef: maybe(gitText), repoPath })],
     result: commitList,
   }),
   read({
@@ -251,8 +287,27 @@ export const GIT_REVIEW_IPC: readonly HostIpcEntry[] = [
     result: object({ scope, diff: nullable(fileDiff) }),
   }),
   read({
+    channel: 'git-review:file-diff:v2',
+    params: [object({
+      sessionId,
+      source: enumText('staged', 'unstaged', 'commit', 'branch'),
+      path: gitText,
+      oldPath: maybe(gitText),
+      commitOid: maybe(gitText),
+      branchBaseRef: maybe(gitText),
+      ignoreWhitespace,
+      repoPath,
+    })],
+    result: object({ scope, diff: nullable(fileDiff) }),
+  }),
+  read({
     channel: 'git-review:get',
     params: [object({ sessionId, ignoreWhitespace })],
+    result: reviewData,
+  }),
+  read({
+    channel: 'git-review:get:v2',
+    params: [object({ sessionId, ignoreWhitespace, repoPath })],
     result: reviewData,
   }),
   read({
@@ -261,8 +316,18 @@ export const GIT_REVIEW_IPC: readonly HostIpcEntry[] = [
     result: imagePreview,
   }),
   read({
+    channel: 'git-review:image-preview:v2',
+    params: [previewParamsV2],
+    result: imagePreview,
+  }),
+  read({
     channel: 'git-review:markdown-preview',
     params: [previewParams],
+    result: markdownPreview,
+  }),
+  read({
+    channel: 'git-review:markdown-preview:v2',
+    params: [previewParamsV2],
     result: markdownPreview,
   }),
   read({
@@ -271,8 +336,23 @@ export const GIT_REVIEW_IPC: readonly HostIpcEntry[] = [
     result: object({ targetReal: text }),
   }),
   read({
+    channel: 'git-review:open-target:v2',
+    params: [object({ sessionId, path: gitText, repoPath })],
+    result: object({ targetReal: text }),
+  }),
+  read({
+    channel: 'git-review:repos',
+    params: [object({ sessionId })],
+    result: reviewRepos,
+  }),
+  read({
     channel: 'git-review:summary',
     params: [object({ sessionId })],
+    result: summary,
+  }),
+  read({
+    channel: 'git-review:summary:v2',
+    params: [object({ sessionId, repoPath })],
     result: summary,
   }),
 ];

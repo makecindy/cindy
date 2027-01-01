@@ -12,11 +12,20 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import {
+  SEPARATE_HOST_WORKSPACES,
+  addImplicitHostRuntimePackages,
+  buildSeparateWorkspacePackage,
+  createHostCommonBuildOptions,
+  createHostMainBuildOptions,
+  createHostNodePlugins,
+  packageRoot,
+} from '../../../../host/scripts/host-package-bundle';
 import { recordedCutoverScope, recordedFileIdentity } from '../host-cutover-launch';
 import { recoveryFailure, recoveryMessage, recoveryStage } from '../handoverFailureCore';
 import { linuxCutoverPaths } from '../linuxCutoverBinding';
-import { initLogger } from '../logger';
+import { flushMainLogSync, initLogger, sealLogsForExit } from '../logger';
 import { sendCredentialKey } from '../managedCredentialKey';
 import { describeProfileCheck, formatProfileCheck, type ProfileCheck } from '../managedProfileCheckCore';
 import * as launcher from '../profileHandoverLauncher';
@@ -29,8 +38,72 @@ const mac = it.runIf(process.platform === 'darwin');
 const owner = { dataOwnerId: 'fixture', generation: 1 };
 const key = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
 const here = (file: string) => pathToFileURL(path.resolve(import.meta.dirname, file)).href;
+const repoRoot = path.resolve(import.meta.dirname, '../../../../..');
 const execPath = process.execPath;
 let appData: string;
+let bundledHostDir: string | undefined;
+let desktopLogDir: string | undefined;
+
+async function stageRuntimePackage(rootDir: string, name: string, source: string, hostDir: string) {
+  const destination = path.join(rootDir, 'node_modules', name);
+  if (existsSync(destination)) return;
+  mkdirSync(path.dirname(destination), { recursive: true });
+  if (SEPARATE_HOST_WORKSPACES.has(name)) {
+    const manifest = JSON.parse(readFileSync(path.join(source, 'package.json'), 'utf8')) as Record<string, unknown> & {
+      name: string;
+      exports: Record<string, unknown>;
+      dependencies?: Record<string, string>;
+    };
+    const workspaceDeps = await buildSeparateWorkspacePackage({
+      repo: repoRoot,
+      host: hostDir,
+      source,
+      destination,
+      manifest,
+    });
+    const workspaceRequire = createRequire(path.join(source, 'package.json'));
+    for (const dep of Object.keys(manifest.dependencies ?? {})) {
+      if (!workspaceDeps.has(dep)) workspaceDeps.set(dep, packageRoot(dep, workspaceRequire));
+    }
+    for (const [dep, depSource] of workspaceDeps) await stageRuntimePackage(destination, dep, depSource, hostDir);
+  } else {
+    symlinkSync(source, destination, 'junction');
+  }
+}
+
+beforeAll(async () => {
+  if (process.platform === 'linux') return;
+  const hostDir = path.join(repoRoot, 'apps/host');
+  const stageDir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'managed-host-bundle-')));
+  bundledHostDir = stageDir;
+  desktopLogDir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'managed-host-logs-')));
+  const release = {
+    version: '1.2.3',
+    region: 'global',
+    platform: process.platform,
+    arch: process.arch,
+    modules: process.versions.modules,
+  };
+  const dependencies = new Map<string, string>();
+  const plugins = createHostNodePlugins(repoRoot, hostDir, dependencies);
+  const common = createHostCommonBuildOptions({ repo: repoRoot, plugins, metadata: release, region: 'global' });
+  await build(createHostMainBuildOptions(common, path.join(stageDir, 'host.mjs')));
+  addImplicitHostRuntimePackages(dependencies, repoRoot, process.platform);
+  for (const [name, source] of dependencies) await stageRuntimePackage(stageDir, name, source, hostDir);
+}, 120_000);
+
+afterAll(async () => {
+  if (desktopLogDir) {
+    flushMainLogSync({ enterSyncMode: true });
+    await sealLogsForExit();
+    await rm(desktopLogDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    desktopLogDir = undefined;
+  }
+  if (bundledHostDir) {
+    await rm(bundledHostDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    bundledHostDir = undefined;
+  }
+}, 60_000);
 
 beforeEach(() => {
   appData = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'managed-launch-')));
@@ -40,7 +113,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   launcher.postponeManagedSwitch();
-  await rm(appData, { recursive: true, force: true });
+  await rm(appData, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 function installed(host: string) {
@@ -278,8 +351,13 @@ it('after a check that did not pass this run stays on Desktop and the next start
   expect(await start()).toBe('retire');
   expect((await launcher.checkManagedRetirement())?.ok).toBe(false);
   expect(launcher.managedSwitchPostponed()).toBe(false);
-  launcher.postponeManagedSwitch();
+  expect(launcher.managedSwitchPostponedReason()).toBeUndefined();
+  launcher.postponeManagedSwitch('unsent');
   expect(launcher.managedSwitchPostponed()).toBe(true);
+  expect(launcher.managedSwitchPostponedReason()).toBe('unsent');
+  launcher.postponeManagedSwitch('busy');
+  expect(launcher.managedSwitchPostponed()).toBe(true);
+  expect(launcher.managedSwitchPostponedReason()).toBe('busy');
   expect(launcher.hasManagedRetirement()).toBe(false);
   expect(launcher.requestManagedRetirement(owner)).toBe(false);
   expect(launcher.pendingManagedRetirement(f.source, owner)).toBeUndefined();
@@ -290,6 +368,7 @@ it('after a check that did not pass this run stays on Desktop and the next start
 
   expect(await start()).toBe('retire');
   expect(launcher.managedSwitchPostponed()).toBe(false);
+  expect(launcher.managedSwitchPostponedReason()).toBeUndefined();
   expect(await launcher.checkManagedRetirement()).toEqual({ ok: true });
   expect(launcher.requestManagedRetirement(owner)).toBe(true);
 });
@@ -330,14 +409,9 @@ inPlace('the real Host refuses a profile without touching it and the desktop log
     copyFileSync(execPath, path.join(f.bin, 'node'), constants.COPYFILE_FICLONE);
     chmodSync(path.join(f.bin, 'node'), 0o755);
   }
-  const host = (file: string) => here('../../../../host/' + file);
-  const release = { version: '1.2.3', region: 'global', platform: process.platform, arch: process.arch, modules: process.versions.modules };
-  writeFileSync(path.join(f.bin, 'host.mjs'), `globalThis.__CINDY_HOST_RELEASE__ = ${JSON.stringify(release)};
-const { register } = await import(${JSON.stringify(pathToFileURL(createRequire(host('package.json')).resolve('tsx/esm/api')).href)});
-register();
-await import(${JSON.stringify(host('src/loaders/register-raw.mjs'))});
-await import(${JSON.stringify(host('src/main.ts'))});
-`);
+  if (!bundledHostDir || !desktopLogDir) throw new Error('Host bundle preparation did not run');
+  copyFileSync(path.join(bundledHostDir, 'host.mjs'), path.join(f.bin, 'host.mjs'), constants.COPYFILE_FICLONE);
+  symlinkSync(path.join(bundledHostDir, 'node_modules'), path.join(f.resources, 'cindy-host', 'node_modules'), 'junction');
   const link = path.join(f.source, 'owners', 'a', 'private-name');
   mkdirSync(path.dirname(link), { recursive: true });
   const snapshot = () => ['.', ...readdirSync(f.source, { recursive: true }) as string[]].sort().map(name => {
@@ -352,13 +426,19 @@ await import(${JSON.stringify(host('src/main.ts'))});
 
   symlinkSync(path.join(f.source, 'safe-storage'), link, 'junction');
   const before = snapshot();
-  const logs = path.join(appData, 'desktop-logs');
+  const logs = desktopLogDir;
   initLogger({ isDev: false, level: 'info', logDir: logs });
+  flushMainLogSync();
+  const logOffsets = new Map<string, number>();
+  for (const name of existsSync(logs) ? readdirSync(logs, { recursive: true }) as string[] : []) {
+    const stat = lstatSync(path.join(logs, name));
+    if (stat.isFile()) logOffsets.set(name, stat.size);
+  }
   const checked = vi.fn(() => launcher.checkManagedRetirement(120_000));
   const hint = vi.fn(() => true);
   const gate = createRoutineHandoverGate({
-    handingOver: launcher.hasManagedRetirement, working: async () => [], ownerRoot: () => path.join(f.source, 'owners', 'a'),
-    waiting: async () => [], check: checked, retire: () => { launcher.requestManagedRetirement(owner); },
+    handingOver: launcher.hasManagedRetirement, working: async () => [], unsent: async () => [], sharing: async () => 'none', selfHostedRelay: () => 'none', stayNow: () => null, ownerRoot: () => path.join(f.source, 'owners', 'a'),
+    waiting: async () => [], check: checked, retire: () => launcher.requestManagedRetirement(owner),
     postpone: launcher.postponeManagedSwitch, hint, show: () => false, notify: () => false, onShowable: () => () => {},
   });
   await gate.signedIn();
@@ -372,7 +452,9 @@ await import(${JSON.stringify(host('src/main.ts'))});
 
   function logged() {
     return (existsSync(logs) ? readdirSync(logs, { recursive: true }) as string[] : [])
-      .filter(name => lstatSync(path.join(logs, name)).isFile()).map(name => readFileSync(path.join(logs, name), 'utf8')).join('\n');
+      .filter(name => lstatSync(path.join(logs, name)).isFile())
+      .map(name => readFileSync(path.join(logs, name)).subarray(logOffsets.get(name) ?? 0).toString('utf8'))
+      .join('\n');
   }
 }, 180_000);
 

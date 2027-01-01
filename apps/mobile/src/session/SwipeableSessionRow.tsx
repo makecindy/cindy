@@ -1,7 +1,7 @@
 import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { fullSwipeDistance, useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -17,7 +17,7 @@ import { useDisclosureHold, useDisclosurePrepare } from '@/session/listDisclosur
 import { fontWeight, iconSize, iconStroke, textStyles, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 import { useWallpaper } from '@/theme/wallpaper';
-import { usePaneEdgeInset } from './SessionPaneDivider';
+import { useHomeSwipeHitSlop } from './homeDrawerEdge';
 
 const BUTTON_SIZE = 56;
 const BUTTON_GAP = spacing.md;
@@ -102,8 +102,7 @@ function SwipeableSessionRowInner({
   const holdDisclosure = useDisclosureHold();
 
   const methodsRef = useRef<ClassicSwipeableMethods | null>(null);
-  const edgeInset = usePaneEdgeInset();
-  const hitSlop = useMemo(() => ({ right: -edgeInset }), [edgeInset]);
+  const hitSlop = useHomeSwipeHitSlop();
   const translationRef = useRef<ReadableSwipeTranslation | null>(null);
   const latestTranslationRef = useRef(0);
   const armedRef = useRef(false);

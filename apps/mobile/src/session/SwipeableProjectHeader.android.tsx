@@ -6,7 +6,7 @@ import { ClassicSwipeable, type ClassicSwipeableMethods } from '@/platform/gestu
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 import { useWallpaper } from '@/theme/wallpaper';
-import { usePaneEdgeInset } from './SessionPaneDivider';
+import { useHomeSwipeHitSlop } from './homeDrawerEdge';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
 
@@ -34,7 +34,7 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   const styles = useThemedStyles(makeStyles);
   const trailingWidth = onSettings ? TWO_ACTION_TRAILING_WIDTH : TRAILING_WIDTH;
   const { fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
-  const edgeInset = usePaneEdgeInset();
+  const hitSlop = useHomeSwipeHitSlop(spacing.xl);
   const methods = useRef<ClassicSwipeableMethods | null>(null);
   const translation = useRef<ReadableTranslation | null>(null);
   const rowKey = `project:${projectKey}`;
@@ -75,7 +75,7 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   };
   return <ClassicSwipeable ref={methods} testID={`home.projectSwipe.${projectKey}`}
     containerStyle={surface} childrenContainerStyle={surface}
-    hitSlop={{ left: -spacing.xl, right: -edgeInset }} overshootLeft={false}
+    hitSlop={hitSlop} overshootLeft={false}
     useNativeAnimations={false}
     onSwipeableOpenStartDrag={() => {
       if (selected !== 'none') setSwipingKey(rowKey);

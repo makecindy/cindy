@@ -30,6 +30,9 @@ sources:
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
+  - "apps/mobile/src/session/ShareSelectionBar.tsx"
+  - "apps/mobile/src/session/conversationShareMarkdown.ts"
+  - "apps/mobile/src/session/conversationShareMarkdownFile.ts"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ImageLightbox.tsx"
@@ -143,6 +146,8 @@ Tap the share icon beside a file to save or forward it. On Android, a download i
 For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
 If the download fails, check that the computer running the task is online and the original files are still there, then tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
+
+When you select messages to share in a task, you can tap **Share text** beside **Share image** to export the selected messages as a `.md` file through the system share sheet.
 
 ## Save a group chat attachment on your phone
 

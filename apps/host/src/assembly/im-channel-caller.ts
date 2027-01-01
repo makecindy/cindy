@@ -95,6 +95,7 @@ export const SELF_ZONE_IM_CHANNEL_SOURCES: ReadonlySet<string> = new Set([
   'wecom-hook',
   'dingtalk',
   'dingtalk-hook',
+  'taptap-hook',
   'wechat',
   'imessage',
 ]);

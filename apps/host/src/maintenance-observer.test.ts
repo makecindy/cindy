@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -19,6 +19,7 @@ import type { MaintenanceTarget } from './maintenance-restart.ts';
 import { fork, spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureBackgroundHost } from './background.mjs';
+import { readDesktopProcessIdentity } from '../../desktop/src/main/desktopProcessIdentity.js';
 import { withWorkspaceMaintenanceReceipt } from '../../desktop/src/main/workspace-migration/service.js';
 import { createHostServer } from './server.mjs';
 
@@ -598,6 +599,13 @@ test('creator killed after a durable claim loses only its parked child and two r
     try { return await fs.readFile(join(profile, name), 'utf8'); }
     catch (error) { return `<${(error as NodeJS.ErrnoException).code ?? 'ERR'}>`; }
   };
+  const readPidHolder = async (pid: number) => {
+    let signal = 'alive';
+    try { process.kill(pid, 0); }
+    catch (error) { signal = (error as NodeJS.ErrnoException).code ?? 'ERR'; }
+    const identity = await readDesktopProcessIdentity(pid);
+    return { signal, startedAtMs: identity?.startedAtMs ?? null, executable: identity ? basename(identity.executablePath) : null };
+  };
   let originalPid: number | undefined;
   let creatorPid: number | undefined;
   let successorPid: number | undefined;
@@ -644,6 +652,8 @@ test('creator killed after a durable claim loses only its parked child and two r
       probeEvents: await readDiagnostic('probe-events'),
       claim: await readDiagnostic('host-maintenance-launch.json'),
       ready: await readDiagnostic('probe-ready'),
+      launchLock: await readDiagnostic('host-maintenance-launch.json.lock'),
+      creatorPidHolder: creatorPid ? await readPidHolder(creatorPid) : null,
     }));
     throw error;
   }
@@ -659,7 +669,11 @@ test('a live unrelated process reusing a dead claim pid does not block the succe
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port.toString();
-  const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' });
+  const unrelated = spawn(
+    process.execPath,
+    ['-e', 'process.stdin.resume(); process.stdin.once("end", () => process.exit(0)); setTimeout(() => process.exit(0), 60_000);'],
+    { stdio: ['pipe', 'ignore', 'ignore'] },
+  );
   const launchers: ChildProcess[] = [];
   t.after(async () => {
     if (unrelated.exitCode === null && !unrelated.signalCode) unrelated.kill('SIGKILL');

@@ -9610,6 +9610,167 @@ describe('DeviceLinkClient', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  describe('休眠期间的短暂唤醒', () => {
+    let clockOffset = 0;
+    const sleepFor = (ms: number) => { clockOffset += ms; };
+    const suspended = async (requiresSustainedWake?: () => Promise<boolean>) => {
+      vi.useFakeTimers();
+      clockOffset = 0;
+      const now = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => now() + clockOffset);
+      const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10, pingIntervalMs: 24 * 60 * 60_000 } });
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      h.client.suspendConnectionsForSystemSleep('system-suspend', undefined, requiresSustainedWake);
+      return { ...h, held: h.sockets.length };
+    };
+    const cleanup = (h: { client: DeviceLinkClient }) => {
+      h.client.stop();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    };
+
+    it.each([
+      ['没有提供判断', undefined],
+      ['网络唤醒开着', async () => false],
+      ['读取失败', async () => { throw new Error('unavailable'); }],
+      ['读取函数同步抛错', () => { throw new Error('unavailable'); }],
+    ])('%s时与固定等待的上线时间相同', async (_name, requiresSustainedWake) => {
+      const awake = await suspended(requiresSustainedWake);
+      try {
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+        expect(awake.sockets.length).toBe(awake.held);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(awake.sockets.length).toBe(awake.held + 1);
+      } finally { cleanup(awake); }
+      const slept = await suspended(requiresSustainedWake);
+      try {
+        await vi.advanceTimersByTimeAsync(55_000);
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(slept.sockets.length).toBe(slept.held + 1);
+      } finally { cleanup(slept); }
+    });
+
+    it('网络唤醒关着时短暂唤醒不上线，连续清醒满保持期才上线', async () => {
+      const read = vi.fn(async () => true);
+      const h = await suspended(read);
+      try {
+        await vi.advanceTimersByTimeAsync(30_000);
+        for (let i = 0; i < 6; i++) {
+          sleepFor(16 * 60_000);
+          await vi.advanceTimersByTimeAsync(45_000);
+          expect(read).toHaveBeenCalledTimes(i + 1);
+        }
+        expect(h.sockets.length).toBe(h.held);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 45_000 + 5_000);
+        expect(h.sockets.length).toBe(h.held + 1);
+        h.current().ack();
+        sleepFor(16 * 60_000);
+        vi.setSystemTime(Date.now() + 60 * 60_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
+        expect(h.client.getStatus()).toBe('online');
+        expect(h.sockets.length).toBe(h.held + 1);
+      } finally { cleanup(h); }
+    });
+
+    it('一直没有睡着时不受网络唤醒设置影响，修改系统时间不算睡过', async () => {
+      const read = vi.fn(async () => true);
+      const h = await suspended(read);
+      try {
+        await vi.advanceTimersByTimeAsync(30_000);
+        vi.setSystemTime(Date.now() + 60 * 60_000);
+        await vi.advanceTimersByTimeAsync(10_000);
+        vi.setSystemTime(Date.now() - 2 * 60 * 60_000);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(h.sockets.length).toBe(h.held + 1);
+        expect(read).not.toHaveBeenCalled();
+      } finally { cleanup(h); }
+    });
+
+    it('等待中接上电源后，下一次醒来重新读取并立即上线', async () => {
+      const read = vi.fn(async () => true);
+      const h = await suspended(read);
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(h.sockets.length).toBe(h.held);
+        read.mockResolvedValue(false);
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(h.sockets.length).toBe(h.held + 1);
+      } finally { cleanup(h); }
+    });
+
+    it.each([8_000, 16 * 60_000])('读取期间又睡着 %i 毫秒时丢弃旧结果并重新读取', async (sleptMs) => {
+      const answers: Array<(required: boolean) => void> = [];
+      const h = await suspended(() => new Promise<boolean>(resolve => { answers.push(resolve); }));
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(answers).toHaveLength(1);
+        sleepFor(sleptMs);
+        answers[0]!(false);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sockets.length).toBe(h.held);
+        expect(answers).toHaveLength(2);
+        answers[1]!(true);
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(h.sockets.length).toBe(h.held);
+      } finally { cleanup(h); }
+    });
+
+    it.each([1_000, 52_000, 58_000])('已连续清醒 %i 毫秒后再睡 8 秒会重新计时', async (awakeMs) => {
+      const h = await suspended(async () => true);
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000 + awakeMs);
+        sleepFor(8_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+        expect(h.sockets.length).toBe(h.held);
+        await vi.advanceTimersByTimeAsync(5_001);
+        expect(h.sockets.length).toBe(h.held + 1);
+      } finally { cleanup(h); }
+    });
+
+    it.each(['resume', 'stop', 'suspend'] as const)('读取期间收到 %s 时，晚到的结果不生效', async (event) => {
+      let answer: (required: boolean) => void = () => {};
+      const read = vi.fn(() => new Promise<boolean>(resolve => { answer = resolve; }));
+      const h = await suspended(read);
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(read).toHaveBeenCalledOnce();
+        if (event === 'resume') h.client.restartConnections('system-resume');
+        else if (event === 'stop') h.client.stop();
+        else h.client.suspendConnectionsForSystemSleep('system-suspend', undefined, read);
+        await vi.advanceTimersByTimeAsync(0);
+        const expected = h.held + (event === 'resume' ? 1 : 0);
+        expect(h.sockets.length).toBe(expected);
+        if (event === 'resume') h.current().ack();
+        answer(false);
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(h.sockets.length).toBe(expected);
+      } finally { cleanup(h); }
+    });
+
+    it('用户回到电脑前时，只有正在等待才立即重连', async () => {
+      const h = await suspended(async () => true);
+      try {
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(h.sockets.length).toBe(h.held);
+        h.client.endSystemSleepHold();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sockets.length).toBe(h.held + 1);
+        h.client.endSystemSleepHold();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sockets.length).toBe(h.held + 1);
+      } finally { cleanup(h); }
+    });
+  });
+
   it('stop 后不再重连', async () => {
     const h = makeHarness();
     h.client.start();

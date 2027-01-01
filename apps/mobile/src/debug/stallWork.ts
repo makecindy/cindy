@@ -2,12 +2,19 @@ import { mobileDebugLog } from './mobileDebugLog';
 
 const additionalWork = {
   home_restore: 0, home_build: 0, store_notify: 0, code_lex: 0, history_fit: 0, history_json: 0, history_fs: 0,
+  history_compare: 0, react_render: 0,
 };
 export const stallPhases = Object.freeze(Object.keys(additionalWork));
 export type StallWork = typeof additionalWork & { frameHandleMs: number; messageBuildMs: number; cryptoMs: number };
 
 function emptyWork(): StallWork {
   return { ...additionalWork, frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 };
+}
+
+let renderTimed = false;
+
+export function markRenderTimed(): void {
+  renderTimed = true;
 }
 
 let active: ReturnType<typeof createWindow> | undefined;
@@ -36,6 +43,7 @@ export function startStallWork(now: () => number) {
       if (window.failed) return undefined;
       const totals = window.totals;
       window.totals = emptyWork();
+      if (!renderTimed) totals.react_render = NaN;
       return totals;
     },
     stop() {

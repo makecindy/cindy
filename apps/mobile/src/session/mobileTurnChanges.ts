@@ -6,13 +6,20 @@ import {
   type MobileMessageRenderItem,
 } from '@/session/messageRenderModel';
 
+export interface MobileTurnChangeFile {
+  name: string;
+  folder?: string;
+  additions: number;
+  deletions: number;
+}
+
 export interface MobileTurnChanges {
   id: string;
   anchorClientId: string;
   fileCount: number;
   additions: number;
   deletions: number;
-  fileNames: string[];
+  files: MobileTurnChangeFile[];
   partial: boolean;
 }
 
@@ -33,13 +40,26 @@ export function parseMobileTurnChanges(value: unknown, sessionId: string): Mobil
     !count(fileCount) || fileCount === 0 || !count(additions) || !count(deletions) ||
     !Array.isArray(files)) return null;
 
-  const fileNames = files.slice(0, Math.min(fileCount, 50)).flatMap((file) => {
-    const path = record(file)?.path;
-    if (typeof path !== 'string') return [];
-    const name = path.split(/[\\/]/).at(-1);
-    return name && name !== '.' && name !== '..' ? [name] : [];
+  const listed = files.slice(0, Math.min(fileCount, 50)).flatMap((value) => {
+    const file = record(value);
+    if (typeof file?.path !== 'string') return [];
+    const segments = file.path.split(/[\\/]/).filter((part) => part !== '.');
+    const name = segments.pop();
+    if (!name || name === '..') return [];
+    const insideTask = segments.length > 0 && segments[0] !== '' && !segments[0]!.includes(':') && !segments.includes('..');
+    return [{
+      name,
+      folder: insideTask ? segments.join('/') : undefined,
+      additions: count(file.additions) ? file.additions : 0,
+      deletions: count(file.deletions) ? file.deletions : 0,
+    }];
   });
-  return { id, anchorClientId, fileCount, additions, deletions, fileNames, partial: state === 'partial' };
+  const sameName = new Map<string, number>();
+  for (const { name } of listed) sameName.set(name, (sameName.get(name) ?? 0) + 1);
+  return {
+    id, anchorClientId, fileCount, additions, deletions, partial: state === 'partial',
+    files: listed.map(({ folder, ...file }) => folder && sameName.get(file.name)! > 1 ? { ...file, folder } : file),
+  };
 }
 
 export function insertMobileTurnChanges(

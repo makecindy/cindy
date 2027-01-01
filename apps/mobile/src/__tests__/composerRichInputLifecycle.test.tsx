@@ -536,6 +536,7 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation', 'resume-save
     const draftSource = createComposerDraftSource(stashed);
     const bindings: Record<string, unknown> = {
       sessionId: 'task', deviceId: 'device', deviceIdRef: { current: 'device' }, currentSession, currentSessionRef: { current: currentSession },
+      queueEditSessionMetaRef: { current: { sessionId: 'task', deviceId: 'device', status: currentSession.status } },
       sessionRemovedKeyRef: { current: null }, composerDocumentRef, draftRef,
       queueEditDraftScope: createQueueEditDraftScope(owner, 'device', 'task'),
       queueEditingRef: { current: null }, messageEditingRef: { current: null }, voiceDictationMarks,

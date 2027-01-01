@@ -12,6 +12,7 @@ import {
   CodexAccountReadDeferred, currentCodexAccountReadRetryIdentity, codexAccountReadRetryIdentities,
   codexAccountReadRetryIdentityChanged,
 } from '../subscription-accounts/accountServiceError.js';
+import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import {
@@ -89,6 +90,7 @@ import {
 import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { isUndeliveredResumeRefusal, withUndispatchedInput } from './sharedSessionResumeRecovery.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
 import { isUndispatchedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
 import { effectiveRoutineLivePlanMode, routinePermissionSnapshot } from '../maker-host/routinePermission.js';
@@ -537,6 +539,7 @@ export interface MakerSendTransactionDeps {
     nextInputChars?: number;
     hasImages?: boolean;
     autoResume?: boolean;
+    retryClientId?: string;
     cleanSafetyRebuild?: {
       retryClientId?: string;
       refusedTurnClientId?: string;
@@ -1539,6 +1542,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ...(nextInputChars > 0 ? { nextInputChars } : {}),
             ...(hasImages ? { hasImages: true } : {}),
             ...(isAutoResume ? { autoResume: true } : {}),
+            ...(requestedSendOpts.retryUserClientId ? { retryClientId: requestedSendOpts.retryUserClientId } : {}),
             ...(cleanSafetyRebuildRequest ? { cleanSafetyRebuild: cleanSafetyRebuildRequest } : {}),
           } : undefined,
         );
@@ -1877,7 +1881,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
-      const identity = currentCodexAccountReadRetryIdentity();
+      const identity = currentCodexAccountReadRetryIdentity({ agentKind: sess.agentKind, providerId: getSessionProvider(sessionId),
+        agentDeviceId: sess.agentDeviceId, remoteHostId: sess.remoteHostId });
       let assertCodexReadRetryDispatchable: (() => void) | undefined;
       if (identity) {
         const current = sess;
@@ -2988,7 +2993,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ) };
       } catch (error) {
         const failure = sendEvidence?.failure;
-        const uncertain = failure ? failure.kind === 'unconfirmed' : awaitingSendAck &&
+        const resumeRefused = isUndeliveredResumeRefusal(error);
+        const uncertain = failure ? failure.kind === 'unconfirmed' : awaitingSendAck && !resumeRefused &&
           !(error instanceof TurnDispatchRejectedError) && !isUndispatchedRemoteInput(error);
         if (uncertain) {
           wireNotePlan?.markDeviceUncertain();
@@ -3029,6 +3035,54 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           isSubscriptionAccountUnavailableError(err) &&
           latestSession === sess &&
           !sess.isTurnRunning();
+        const resumeRetryCurrent = () => !requestedSendOpts.signal?.aborted && !reconnectInput?.signal.aborted &&
+          !reconnectInput?.schedulerRunSignal?.aborted && !reconnectInput?.wasStopped?.() &&
+          reconnectInput?.isCurrent() !== false;
+        if (resumeRefused && !recovery && !closingRetry && createOpts && !sendAccepted &&
+          isProviderShareAgentDeviceId(sess.agentDeviceId) && !sess.remoteHostId && sess.agentKind !== 'acp' &&
+          !sendEvidence?.handedToTransport && latestSession === sess && !sess.isTurnRunning() && resumeRetryCurrent()) {
+          await deps.closeSessionIfCurrent(sessionId).catch(() => undefined);
+          if (deps.getSession(sessionId) !== sess && resumeRetryCurrent()) {
+            deps.log.info('send: shared resume refused before dispatch; recovering once', { sessionId });
+            for (const clientId of userPromptPreviewClientIds) {
+              deps.rollbackUserPromptPreview?.(userPromptPreviewSessionId!, clientId, 'maker_send:failed-before-dispatch');
+            }
+            if (directPreDispatchHookStarted) deps.onUndispatchedDirectUserTurn?.(sessionId);
+            undoSchedulerRetryDispatch?.();
+            cancelCardReply?.();
+            cancelQuestionReply?.();
+            undoSchedulerRetryDispatch = cancelCardReply = cancelQuestionReply = undefined;
+            requestedSendOpts.onUndispatchedRetry?.();
+            disposeReconnect();
+            const inputClientIds = [
+              ...(persistUserMessage ? [persistUserMessage.clientId] : []),
+              ...persistedBatchRows,
+            ];
+            const rebuilt = await withUndispatchedInput(inputClientIds, () => rebuildClosingOrErrorSession(
+              sessionId,
+              createOpts,
+              requestedSendOpts.signal,
+              'shared-resume-retry',
+              rewindPersistedUserMessageAfterClearIfStale,
+              scheduledDispatch,
+            ));
+            if (rebuilt.kind === 'failure') return rebuilt.result;
+            const retried = await dispatch(
+              rebuilt.session,
+              outgoingMessage,
+              so,
+              sessionId,
+              createOpts,
+              dispatchProductTurn,
+              undefined,
+              retryHandoff,
+              true,
+              userMessagePersisted,
+            );
+            if (retried.accepted && userMessagePersisted) cleanupAfterAcceptance?.();
+            return retried;
+          }
+        }
         if (canRebuildClosedSession || canRebuildUnavailableRemoteWithoutNative) {
           deps.log.info(
             canRebuildUnavailableRemoteWithoutNative

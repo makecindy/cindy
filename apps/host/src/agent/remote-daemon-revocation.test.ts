@@ -249,9 +249,9 @@ test('same-owner upgrade preserves the edge, account changes require a receipt',
 const mainSource = ts.createSourceFile('main.ts', fs.readFileSync(new URL('../main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const extractedMainWiring = (() => {
   const variableNames = new Set([
-    'remoteDaemonBridge', 'edgeRetirement', 'daemonEpoch', 'daemonOwner', 'attachingDaemon', 'retiringDaemon', 'accountSwitcher',
+    'ensureRuntimeInFlight', 'remoteDaemonBridge', 'edgeRetirement', 'daemonEpoch', 'daemonOwner', 'attachingDaemon', 'retiringDaemon', 'accountSwitcher',
   ]);
-  const functionNames = new Set(['retireRemoteDaemon', 'syncHostRemoteDaemonEdgeConfig', 'maybeAttachHostRemoteDaemon']);
+  const functionNames = new Set(['runEnsureRuntime', 'retireRemoteDaemon', 'syncHostRemoteDaemonEdgeConfig', 'maybeAttachHostRemoteDaemon']);
   const snippets: string[] = [];
   function visit(node: ts.Node) {
     if (ts.isVariableStatement(node)) {
@@ -296,6 +296,7 @@ async function createAccountSwitchDaemonHarness(
   t: TestContext,
   options: { initialOwner: 'owner-a' | null; failEnsureOwner?: string; holdAttach?: boolean },
 ) {
+  const desktopRevocations: Array<{ owner: string | null; opened: number }> = [];
   const f = await fixture(t);
   f.bridge.dispose();
   const appDataDir = path.join(f.dir, 'appData');
@@ -454,6 +455,7 @@ async function createAccountSwitchDaemonHarness(
     logoutInFlight: false,
     loginFlow: { isCommitSealed: () => false },
     inputQueue: { hasRunningTurns: () => false, isHeldForDesktop: () => false },
+    hasSharedExecution: () => false,
     configureUserDataDir,
     readGhostSkillProjectionBoundaryState,
     server: { freezeOwnerRequests: () => {}, pauseOwnerRequests: async () => {}, resumeOwnerRequests: () => {} },
@@ -477,6 +479,7 @@ async function createAccountSwitchDaemonHarness(
     interactionBroker: { dispose: () => {} },
     pluginGateway: null,
     authRefreshFlight: null,
+    waitAuthRefreshFlightForBoundary: async () => undefined,
     deletionFlight: undefined,
     invalidation: null,
     disposeOwnerRuntime: async () => {
@@ -509,6 +512,8 @@ async function createAccountSwitchDaemonHarness(
     projectAuthState: () => ({}),
     hostBotGroupOutbox: { recoverReceipts: async () => {} },
     maintenanceLifecycle,
+    startupSettled: true,
+    hostRemoteDesktop: { revoke: async () => { desktopRevocations.push({ owner: activeOwner, opened: ensureSnapshots.length }); } },
   };
   const stateDecls = `
 let activeOwner = __state.getActiveOwner();
@@ -567,6 +572,7 @@ adoptAuthenticatedAccount = (...args) => { __origAdopt(...args); account = __sta
     wired,
     attachCalls,
     ensureSnapshots,
+    desktopRevocations,
     delegatedStates,
     syncedOwners,
     waitFor,
@@ -593,6 +599,7 @@ test('account switch via activateRuntime reattaches the daemon and reconciles pe
     h.syncedOwners.includes('owner-b'),
   );
   assert.deepEqual(h.ensureSnapshots, [{ owner: 'owner-b', intentExists: true, clears: 0 }]);
+  assert.deepEqual(h.desktopRevocations, [{ owner: 'owner-a', opened: 0 }]);
   assert.equal(h.getAppSessionBoundaryCalls(), 0);
   assert.equal(h.attachCalls.length, beforeSwitchAttachCount + 1);
   assert(h.attachCalls.every(call => call.boundaryPending === false));

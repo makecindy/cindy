@@ -1,4 +1,4 @@
-import { profileWitnessScope } from '../profileHandoverRecoveryCore';
+import { exitRebootError, profileWitnessScope } from '../profileHandoverRecoveryCore';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -19,7 +19,8 @@ import { linuxCutoverPaths, publishLinuxRecord, publishLinuxRetirement, readLinu
 import { recoveryMessage } from '../profileHandoverRecovery';
 import { readSchemaMigrationBootIdentity } from '../localDb/schemaMigrationBootIdentity';
 import {
-  acquireManagedLock, createProfileHandoverLauncher, managedBinding, managedRoute, readManagedReceipt,
+  acquireManagedLock, consumeStaleMacLoginSessionNotice, createProfileHandoverLauncher,
+  hasStaleMacLoginSessionNotice, managedBinding, managedRoute, readManagedReceipt,
   validateManagedServe, runManagedCoordinator, waitForRetiringDesktop, type ProfileHandoverPorts,
 } from '../profileHandoverLauncher';
 
@@ -654,6 +655,276 @@ posix('attaches directly to a live adopted Host without spawning a replacement',
   expect(starts).toBe(0);
 });
 
+posix('replaces an idle macOS Host from a previous login session inside runManagedCoordinator', async () => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const staleSession = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50020,
+    baseUrl: 'http://127.0.0.1:41241',
+    loginSession: 'darwin-audit:100001',
+  };
+  const oldServer = await startServer(staleSession, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(staleSession));
+
+  const fresh = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50021,
+    baseUrl: 'http://127.0.0.1:41242',
+    loginSession: 'darwin-audit:100002',
+  };
+  let stops = 0;
+  let starts = 0;
+  let stopTiming: { readonly timeoutMs: number; readonly requestTimeoutMs: number; readonly idleWaitMs: number } | undefined;
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return 'darwin-audit:100002'; },
+    async stopStaleSessionHost(endpoint, _signal, timing) {
+      stops += 1;
+      stopTiming = timing;
+      expect(endpoint.instanceId).toBe(staleSession.instanceId);
+      oldServer.server.close();
+      oldServer.server.closeAllConnections();
+      rmSync(join(f.target, 'host-endpoint.json'), { force: true });
+      return { status: 'stopped', alreadyStopped: false };
+    },
+    async start() {
+      starts += 1;
+      void startServer(fresh, 'ok').then(() => writeFile(join(f.target, 'host-endpoint.json'), JSON.stringify(fresh)));
+      return { pid: fresh.pid, exitCode: null, signalCode: null };
+    },
+  });
+  expect(result).toBe('CLIENT');
+  expect(stops).toBe(1);
+  expect(stopTiming).toEqual({ timeoutMs: 30_000, requestTimeoutMs: 6_000, idleWaitMs: 3_000 });
+  expect(starts).toBe(1);
+  expect(JSON.parse(readFileSync(join(f.target, 'host-endpoint.json'), 'utf8')).instanceId).toBe(fresh.instanceId);
+});
+
+posix('keeps a live stale macOS Host via real HTTP when a 10s request triggers bounded idleWaitMs 409', async () => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const stopBodies: Array<Record<string, unknown>> = [];
+  const slowDone = Promise.withResolvers<void>();
+  let releaseSlow: (() => void) | undefined;
+  const staleServer = createServer((req, res) => {
+    if (req.url === '/slow') {
+      const finish = () => {
+        if (!res.writableEnded) {
+          res.writeHead(200);
+          res.end('ok');
+        }
+        slowDone.resolve();
+      };
+      const slowTimeout = AbortSignal.timeout(10_000);
+      slowTimeout.addEventListener('abort', finish, { once: true });
+      releaseSlow = finish;
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/control/stop') {
+      let raw = '';
+      req.setEncoding('utf8').on('data', chunk => { raw += chunk; }).on('end', () => {
+        const body = JSON.parse(raw) as Record<string, unknown>;
+        stopBodies.push(body);
+        const waitMs = typeof body.idleWaitMs === 'number' ? body.idleWaitMs : 30_000;
+        AbortSignal.timeout(waitMs).addEventListener('abort', () => {
+          if (!res.writableEnded) {
+            res.writeHead(409, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'host_requests_active' }));
+          }
+        }, { once: true });
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => staleServer.listen(0, '127.0.0.1', resolve));
+  dispose.push(() => {
+    releaseSlow?.();
+    staleServer.closeAllConnections();
+    staleServer.close();
+  });
+  const port = (staleServer.address() as { port: number }).port;
+  const staleSession = {
+    instanceId: randomUUID(),
+    pid: process.pid,
+    baseUrl: `http://127.0.0.1:${port}`,
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(staleSession, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(staleSession));
+
+  const slowReq = fetch(`${staleSession.baseUrl}/slow`).catch(() => undefined);
+  let starts = 0;
+  const startedAt = performance.now();
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return 'darwin-audit:100002'; },
+    async start() {
+      starts += 1;
+      return { pid: process.pid + 50030, exitCode: null, signalCode: null };
+    },
+  });
+  const elapsedMs = performance.now() - startedAt;
+  expect(result).toBe('CLIENT');
+  expect(starts).toBe(0);
+  expect(stopBodies).toHaveLength(1);
+  expect(stopBodies[0]).toMatchObject({ whenIdle: true, unlessBusy: true, idleWaitMs: 3_000 });
+  expect(elapsedMs).toBeLessThan(8_000);
+  releaseSlow?.();
+  await Promise.allSettled([slowReq, slowDone.promise]);
+}, 15_000);
+
+posix.each([
+  ['timeout while endpoint still present', false, { status: 'timeout', pidAlive: true, endpointPresent: true, lockBusy: true }],
+  ['timeout after endpoint already removed mid-shutdown', true, { status: 'timeout', pidAlive: true, endpointPresent: false, lockBusy: true }],
+  ['unconfirmed endpoint missing while writer active', true, { status: 'unconfirmed', reason: 'endpoint_missing_while_writer_active' }],
+  ['unconfirmed stop transport failed after endpoint removed', true, { status: 'unconfirmed', reason: 'stop_transport_failed' }],
+  ['unconfirmed aborted while stopping', false, { status: 'unconfirmed', reason: 'aborted' }],
+  ['tasks_running refusal after endpoint vanished', true, { status: 'unconfirmed', reason: 'tasks_running' }],
+] as const)('returns BUSY without starting a replacement on stale-session %s', async (_label, deleteEndpoint, stopOutcome) => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const staleSession = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50028,
+    baseUrl: 'http://127.0.0.1:41247',
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(staleSession, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(staleSession));
+
+  let starts = 0;
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return 'darwin-audit:100002'; },
+    async stopStaleSessionHost() {
+      if (deleteEndpoint) rmSync(join(f.target, 'host-endpoint.json'), { force: true });
+      return stopOutcome;
+    },
+    async start() {
+      starts += 1;
+      return { pid: process.pid + 50029, exitCode: null, signalCode: null };
+    },
+  });
+  expect(result).toBe('BUSY');
+  expect(starts).toBe(0);
+});
+
+posix('keeps a busy macOS Host from a previous login session without spawning a replacement', async () => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const staleSession = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50022,
+    baseUrl: 'http://127.0.0.1:41243',
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(staleSession, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(staleSession));
+
+  let stops = 0;
+  let starts = 0;
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return 'darwin-audit:100002'; },
+    async stopStaleSessionHost() {
+      stops += 1;
+      return { status: 'unconfirmed', reason: 'tasks_running' };
+    },
+    async start() {
+      starts += 1;
+      return { pid: process.pid + 50023, exitCode: null, signalCode: null };
+    },
+  });
+  expect(result).toBe('CLIENT');
+  expect(stops).toBe(1);
+  expect(starts).toBe(0);
+  expect(JSON.parse(readFileSync(join(f.target, 'host-endpoint.json'), 'utf8')).instanceId).toBe(staleSession.instanceId);
+});
+
+posix.each([
+  ['matching', 'darwin-audit:100001'],
+  ['unreadable', null],
+] as const)('keeps macOS Host untouched when login session is %s', async (_label, currentSession) => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const current = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50024,
+    baseUrl: 'http://127.0.0.1:41244',
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(current, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(current));
+
+  let stops = 0;
+  let starts = 0;
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return currentSession; },
+    async stopStaleSessionHost() {
+      stops += 1;
+      return { status: 'stopped', alreadyStopped: false };
+    },
+    async start() {
+      starts += 1;
+      return { pid: process.pid + 50025, exitCode: null, signalCode: null };
+    },
+  });
+  expect(result).toBe('CLIENT');
+  expect(stops).toBe(0);
+  expect(starts).toBe(0);
+});
+
+posix('managedRoute coordinates once for a stale macOS login session and attaches with notice on CLIENT return', async () => {
+  const { f, context, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const stale = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50026,
+    baseUrl: 'http://127.0.0.1:41245',
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(stale, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(stale));
+
+  expect(await managedRoute(context, undefined, undefined, async () => 'darwin-audit:100002')).toBe('coordinate');
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
+
+  expect(await managedRoute(context, 'CLIENT', undefined, async () => 'darwin-audit:100002')).toBe('attach');
+  expect(hasStaleMacLoginSessionNotice()).toBe(true);
+  expect(consumeStaleMacLoginSessionNotice()).toBe(true);
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
+
+  expect(await managedRoute(context, undefined, undefined, async () => 'darwin-audit:100001')).toBe('attach');
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
+
+  expect(await managedRoute(context, undefined, undefined, async () => null)).toBe('attach');
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
+});
+
+posix('managedRoute attaches without probing login session when older Host has no loginSession', async () => {
+  const { f, context, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const legacy = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50027,
+    baseUrl: 'http://127.0.0.1:41246',
+  };
+  await startServer(legacy, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(legacy));
+
+  let reads = 0;
+  expect(await managedRoute(context, undefined, undefined, async () => {
+    reads += 1;
+    return 'darwin-audit:100002';
+  })).toBe('attach');
+  expect(reads).toBe(0);
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
+});
+
 posix.each(['bad-proof', 'busy-http', 'busy-lock', 'corrupt-endpoint'] as const)('fails closed without restarting when liveness check fails with non-offline error (%s)', async mode => {
   const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
   const active = { instanceId: randomUUID(), pid: process.pid + 50010, baseUrl: 'http://127.0.0.1:41240' };
@@ -763,3 +1034,128 @@ posix('Windows profile alias has one recovery scope across spellings', async () 
   const f = await windowsAlias();
   expect(profileWitnessScope(f.sourceAlias, 'win32')).toBe(profileWitnessScope(f.source, 'win32'));
 });
+
+posix.each(['darwin', 'win32'] as const)(
+  'first-start Pass-2 exit-75 after adoption with a fresh %s witness returns REBOOT instead of VERIFY',
+  async platform => {
+    const f = await fixture(platform);
+    const context = f.ports.current();
+    f.ports.waitForDesktopExit = async () => { throw new Error('exit interrupted'); };
+    expect(await f.launch()).toEqual({ stage: 'exit' });
+    const retired = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    await once(retired, 'exit');
+    f.state.singleton = false;
+    const binding = managedBinding(context);
+    const plan = { ...context, target: f.target, sourceScope: cutoverScope(f.source), argument: '--handover-to-host' as const };
+    const scope = profileWitnessScope(f.source, platform);
+    const freshFingerprint = 'b'.repeat(64);
+    let failPass2 = true;
+    const writePendingAdoption = () => {
+      const ledger = new DatabaseSync(join(f.target, 'writer-admission.sqlite'));
+      try {
+        ledger.exec('PRAGMA journal_mode=DELETE; CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)');
+        ledger.prepare("INSERT INTO handover VALUES(1, 'pending', ?)").run(f.target);
+      } finally { ledger.close(); }
+      writeFileSync(join(f.target, 'writer-admission.adopted.json'), JSON.stringify({ version: 1, profile: f.target }));
+    };
+    const writeCurrentBootWitness = (bootId: string, fingerprint: string) => {
+      const db = new DatabaseSync(f.file);
+      try {
+        if (platform === 'win32') {
+          const row = db.prepare('SELECT receipt FROM windows_reboot WHERE id=1').get() as { receipt: string };
+          db.prepare('INSERT OR REPLACE INTO windows_reboot VALUES(1,?,?,?,?,?,NULL)')
+            .run(row.receipt, scope, context.machine, bootId, fingerprint);
+        } else {
+          db.prepare('INSERT OR REPLACE INTO reboot(id,scope,machine,boot,fingerprint) VALUES(1,?,?,?,?)')
+            .run(scope, context.machine, bootId, fingerprint);
+        }
+      } finally { db.close(); }
+    };
+    const coordinate = () => runManagedCoordinator(f.ports.current(), retired.pid!, binding, {
+      async preflight(signal) {
+        const status = await f.ports.preflight(plan, signal);
+        return status.code === 'WRITER_RESTART_REQUIRED' ? 75 : 1;
+      },
+      async start() {
+        if (failPass2) {
+          failPass2 = false;
+          f.events.push('start-pass2-fail');
+          writePendingAdoption();
+          writeCurrentBootWitness(f.ports.current().boot, freshFingerprint);
+          return { pid: process.pid + 50022, exitCode: 75, signalCode: null };
+        }
+        await f.ports.start(plan, new AbortController().signal);
+        return { pid: f.endpoint.pid, exitCode: null, signalCode: null };
+      },
+    });
+
+    expect(await coordinate()).toBe('REBOOT');
+
+    f.reboot();
+    if (platform === 'win32') vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+    expect(await coordinate()).toBe('REBOOT');
+    const routeErr = await managedRoute(f.ports.current(), 'REBOOT').catch((e: unknown) => e);
+    expect(routeErr).toBeInstanceOf(AdmissionError);
+    expect(recoveryMessage(routeErr as AdmissionError, key => key)).toContain('[PH-REBOOT]');
+    expect(await coordinate()).toBe('REBOOT');
+    expect(f.events.filter(x => x === 'start-pass2-fail')).toHaveLength(1);
+
+    f.reboot();
+    if (platform === 'win32') vi.setSystemTime(Date.now() + 60_000);
+    f.ports.start = async () => {
+      f.events.push('start-boot3');
+      const token = randomUUID();
+      await writeFile(join(f.target, 'host-api-token'), token);
+      await writeFile(join(f.target, 'host-endpoint.json'), JSON.stringify(f.endpoint));
+      const srv = createServer((req, res) => {
+        const nonce = String(req.headers['x-cindy-challenge']);
+        if (!proofMatches(req.headers['x-cindy-proof'], cutoverProof(token, 'client', cutoverScope(f.target), f.endpoint, nonce))) {
+          res.writeHead(403).end();
+          return;
+        }
+        res.writeHead(204, { 'x-cindy-proof': cutoverProof(token, 'host', cutoverScope(f.target), f.endpoint, nonce) }).end();
+      });
+      srv.listen(cutoverSocket(cutoverScope(f.target), f.endpoint.instanceId));
+      await once(srv, 'listening');
+      dispose.push(async () => { srv.close(); srv.closeAllConnections(); await once(srv, 'close'); });
+      f.state.host = 'running';
+    };
+    expect(await coordinate()).toBe('CLIENT');
+  },
+);
+
+posix.each(['stale-witness', 'missing-witness', 'bad-exit-code', 'endpoint-present'] as const)(
+  'first-start Pass-2 failure after adoption fails closed to VERIFY when %s',
+  async mode => {
+    const f = await fixture('darwin');
+    await f.prepare();
+    const input = f.ports.current();
+    const scope = profileWitnessScope(f.source, 'darwin');
+    f.ports.start = async () => {
+      f.events.push('start');
+      const ledger = new DatabaseSync(join(f.target, 'writer-admission.sqlite'));
+      try {
+        ledger.exec('PRAGMA journal_mode=DELETE; CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)');
+        ledger.prepare("INSERT INTO handover VALUES(1, 'pending', ?)").run(f.target);
+      } finally { ledger.close(); }
+      writeFileSync(join(f.target, 'writer-admission.adopted.json'), JSON.stringify({ version: 1, profile: f.target }));
+      const db = new DatabaseSync(f.file);
+      try {
+        if (mode === 'missing-witness') {
+          db.exec('DELETE FROM reboot');
+        } else if (mode !== 'stale-witness') {
+          db.prepare('INSERT OR REPLACE INTO reboot(id,scope,machine,boot,fingerprint) VALUES(1,?,?,?,?)')
+            .run(scope, input.machine, input.boot, 'c'.repeat(64));
+        }
+      } finally { db.close(); }
+      if (mode === 'endpoint-present') {
+        writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(f.endpoint));
+      }
+    };
+    f.ports.waitForAdmission = async () => {
+      throw exitRebootError(mode === 'bad-exit-code' ? 76 : 75);
+    };
+
+    expect(await f.launch()).toEqual({ stage: 'startup' });
+  },
+);

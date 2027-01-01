@@ -216,7 +216,7 @@ export function ErrorMessageCard({
     explain = buildChatErrorExplain('streamInterrupted', t, { providerName: externalProviderName });
   } else if (isGatewayProxyTokenInvalid) {
     fallbackText = t('chat.errorBanner.gatewayProxyTokenInvalidNoRetry');
-  } else if (parsedRemoteKey?.startsWith('sharedTaskRecovery.') && remoteGuidance) {
+  } else if ((parsedRemoteKey?.startsWith('sharedTaskRecovery.') || parsedRemoteKey === 'ccAgent.remoteSession.agentAppNotRunning') && remoteGuidance) {
     fallbackText = remoteGuidance;
   } else if (piRetryHistoryKey) {
     fallbackText = t(piRetryHistoryKey);

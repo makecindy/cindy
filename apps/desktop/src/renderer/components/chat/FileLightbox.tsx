@@ -1,10 +1,20 @@
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { ActivePreviewCollection } from './AttachmentCollectionContext';
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { attachmentPreviewKind, hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { FileTypeTile } from '@/components/ui/file-type-tile';
@@ -19,6 +29,7 @@ import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { useFileContent, type FileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
+import { isDocxPath } from '@/features/cc-agent/workdir-browse/lib/docxExt';
 import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
@@ -63,6 +74,29 @@ import {
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 
+type PendingDocxRetry = {
+  workdir: string;
+  relPath: string;
+  size: number;
+  mtimeMs: number;
+};
+
+type PendingRefresh = {
+  content: FileContent;
+  requestId: number;
+  report: (fresh: boolean) => void;
+  retainDocx?: boolean;
+  docxRetry?: PendingDocxRetry;
+  docx?: { readSettled: boolean; key?: string };
+};
+
+type DocxRenderState = {
+  key: string;
+  relPath: string;
+  attempt: number;
+  status: 'pending' | 'rendered' | 'error';
+};
+
 export function FileLightbox({
   filePath,
   fileName,
@@ -88,11 +122,45 @@ export function FileLightbox({
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
   const ctx = useChatSessionFile();
+  const dataOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const remote = isRemoteFileOrigin(ctx.origin) ? ctx.origin : null;
-  const [local, setLocal] = useState<string | null>(remote ? null : filePath);
+  const remoteKey = remote
+    ? JSON.stringify([
+        remote.kind === 'device'
+          ? ['device', remote.deviceId, remote.ssh?.sessionId ?? null, remote.ssh?.remoteHostId ?? null]
+          : ['ssh', remote.remoteHostId],
+        ctx.workingDir,
+        filePath,
+        ctx.sessionId ?? null,
+        dataOwner.dataOwnerId,
+        dataOwner.generation,
+      ])
+    : null;
+  const remoteOriginRef = useRef(remote);
+  remoteOriginRef.current = remote;
+  const remoteKeyRef = useRef<string | null>(null);
+  const requestGeneration = useRef(0);
+  const [localCopy, setLocal] = useState<string | null>(remote ? null : filePath);
+  const local = remote && remoteKeyRef.current !== remoteKey ? null : localCopy;
+  const remoteCopyIdentity = remote
+    ? {
+        sourceId: JSON.stringify([
+          remote.kind === 'device'
+            ? ['device', remote.deviceId, remote.ssh?.sessionId ?? null, remote.ssh?.remoteHostId ?? null]
+            : ['ssh', remote.remoteHostId],
+          ctx.sessionId ?? null,
+          dataOwner.dataOwnerId,
+          dataOwner.generation,
+        ]),
+        documentId: JSON.stringify([ctx.workingDir, filePath]),
+      }
+    : null;
   const [failed, setFailed] = useState(false);
   const [copyStale, setCopyStale] = useState(false);
+  const copyStaleRef = useRef(copyStale);
+  copyStaleRef.current = copyStale;
   const [retry, setRetry] = useState(0);
+  const [docxRetryKey, setDocxRetryKey] = useState(0);
   const [progress, setProgress] = useState(initialDownloadProgress);
   const [unplayable, setUnplayable] = useState<string | null>(null);
   const overlay = useRef<HTMLDivElement>(null);
@@ -124,59 +192,162 @@ export function FileLightbox({
   const canOpen = !downloadOnly && !(remote && [filePath, local ?? ''].some(isRemoteFileOpenBlocked));
   const revealPath = local === filePath && isChatFileRevealCandidate(ctx.origin, { name, path: filePath })
     ? filePath : null;
-  const rereadLocal = useRef<(() => void) | null>(null);
+  const rereadLocal = useRef<((options?: { preserveEditor?: boolean }) => void) | null>(null);
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
-  const pendingRefresh = useRef<FileContent | null>(null);
+  const pendingRefresh = useRef<PendingRefresh | null>(null);
   const contentRef = useRef<FileContent | null>(null);
-  const reportRefresh = useCallback((fresh: boolean) => {
-    if (refreshToken > 0) onRefreshedRef.current?.(fresh);
-  }, [refreshToken]);
+  const displayedDocxRef = useRef<{
+    content: FileContent;
+    workdir: string;
+    relPath: string;
+  } | null>(null);
+  const isPreviewFailedRef = useRef<
+    ((content: FileContent, targetRelPath: string) => boolean) | null
+  >(null);
+  const docxRenderRef = useRef<DocxRenderState | null>(null);
+  const settlePendingDocxRefresh = useCallback(() => {
+    const pending = pendingRefresh.current;
+    if (!pending?.docx || !pending.docx.readSettled || !pending.docx.key) return;
+    if (pending.requestId !== requestGeneration.current) {
+      pendingRefresh.current = null;
+      return;
+    }
+    const renderState = docxRenderRef.current;
+    if (!renderState || renderState.key !== pending.docx.key) return;
+    if (renderState.status === 'pending') return;
+    pendingRefresh.current = null;
+    pending.report(renderState.status === 'rendered' && !copyStaleRef.current);
+  }, []);
+  useLayoutEffect(
+    () => () => {
+      requestGeneration.current += 1;
+    },
+    [
+      remoteKey,
+      ctx.workingDir,
+      ctx.sessionId,
+      filePath,
+      playUrl,
+      retry,
+      refreshToken,
+      dataOwner.dataOwnerId,
+      dataOwner.generation,
+    ],
+  );
   useEffect(() => {
-    if (!remote) {
+    const requestRemote = remoteOriginRef.current;
+    if (!requestRemote) {
+      remoteKeyRef.current = null;
       setLocal(filePath);
       return;
     }
     if (playUrl) return;
+    const requestId = ++requestGeneration.current;
+    const requestRefreshToken = refreshToken;
+    const notifyRefresh = onRefreshedRef.current;
+    const targetChanged = remoteKeyRef.current !== remoteKey;
+    remoteKeyRef.current = remoteKey;
     let cancelled = false;
     let settled = false;
+    const isCurrentRequest = () =>
+      !cancelled && requestGeneration.current === requestId;
+    const reportRequestRefresh = (fresh: boolean) => {
+      if (requestRefreshToken > 0) notifyRefresh?.(fresh);
+    };
     setFailed(false);
     setProgress(initialDownloadProgress());
-    if (refreshToken === 0) setLocal(null);
+    if (requestRefreshToken === 0 || targetChanged) {
+      setLocal(null);
+      pendingRefresh.current = null;
+      displayedDocxRef.current = null;
+    }
     const track = createDownloadProgressTracker();
-    const transfer = observeFileTransferProgress((event) => setProgress(track(event)));
-    void fetchChatFileToCache(remote, ctx.workingDir, filePath, transfer.requestId)
+    const transfer = observeFileTransferProgress((event) => {
+      if (!isCurrentRequest()) return;
+      setProgress(track(event));
+    });
+    void fetchChatFileToCache(requestRemote, ctx.workingDir, filePath, transfer.requestId)
       .finally(() => {
         settled = true;
         transfer.dispose();
       })
       .then((result) => {
-        if (cancelled) return;
+        if (!isCurrentRequest()) return;
         if (!result.ok) {
+          if (result.code === 'FORBIDDEN' && isDocxPath(filePath)) {
+            pendingRefresh.current = null;
+            displayedDocxRef.current = null;
+            setLocal(null);
+          } else if (isDocxPath(filePath)) {
+            pendingRefresh.current = null;
+          }
           setFailed(true);
           setCopyStale(true);
-          reportRefresh(false);
+          reportRequestRefresh(false);
           return;
         }
         setCopyStale(result.stale);
         setLocal(result.cachePath);
-        if (refreshToken > 0) {
-          pendingRefresh.current = contentRef.current;
-          rereadLocal.current?.();
+        if (requestRefreshToken > 0) {
+          const previous = contentRef.current;
+          const previousDocx = previous?.kind === 'loading'
+            ? displayedDocxRef.current?.content
+            : previous;
+          const previousDocxTarget = previousDocx?.kind === 'binary'
+            && isDocxPath(previousDocx.stat.relPath)
+            ? previousDocx
+            : null;
+          const pendingContent = previousDocxTarget ?? previous;
+          const failedDocx = previousDocxTarget
+            ? Boolean(
+                isPreviewFailedRef.current?.(
+                  previousDocxTarget,
+                  previousDocxTarget.stat.relPath,
+                ),
+              )
+            : false;
+          const previousDocxLocation = previousDocxTarget
+            && displayedDocxRef.current?.content === previousDocxTarget
+            ? displayedDocxRef.current
+            : null;
+          const docxRetry = failedDocx && previousDocxLocation && previousDocxTarget
+            ? {
+                workdir: previousDocxLocation.workdir,
+                relPath: previousDocxLocation.relPath,
+                size: previousDocxTarget.stat.size,
+                mtimeMs: previousDocxTarget.stat.mtimeMs,
+              }
+            : undefined;
+          pendingRefresh.current = pendingContent ? {
+            content: pendingContent,
+            requestId,
+            report: reportRequestRefresh,
+            ...(previousDocxTarget ? { retainDocx: !failedDocx } : {}),
+            ...(docxRetry ? { docxRetry } : {}),
+            ...(isDocxPath(filePath) ? { docx: { readSettled: false } } : {}),
+          } : null;
+          if (previousDocxTarget) {
+            rereadLocal.current?.({ preserveEditor: true });
+          } else {
+            rereadLocal.current?.();
+          }
         }
       })
       .catch(() => {
-        if (cancelled) return;
+        if (!isCurrentRequest()) return;
+        if (isDocxPath(filePath)) pendingRefresh.current = null;
         setFailed(true);
         setCopyStale(true);
-        reportRefresh(false);
+        reportRequestRefresh(false);
       });
     return () => {
       cancelled = true;
+      requestGeneration.current += 1;
       transfer.dispose();
       if (!settled) void window.electronAPI.fileBrowser.chatCancel(transfer.requestId).catch(() => {});
     };
-  }, [remote, ctx.workingDir, filePath, playUrl, retry, refreshToken, reportRefresh]);
+  }, [remoteKey, ctx.workingDir, filePath, playUrl, retry, refreshToken]);
   const close = useCallback(() => {
     onClose();
     triggerRef?.current?.focus({ preventScroll: true });
@@ -204,28 +375,176 @@ export function FileLightbox({
   }, [close, kind, local, playUrl]);
   const fileLocation =
     local && !['image', 'video', 'audio', 'model'].includes(kind) ? splitLocalPath(local) : null;
-  const { content, refresh } = useFileContent(fileLocation?.workdir ?? '', fileLocation?.relPath ?? '');
+  const { content, refresh, setPreviewFailed, isPreviewFailed } = useFileContent(
+    fileLocation?.workdir ?? '',
+    fileLocation?.relPath ?? '',
+  );
+  isPreviewFailedRef.current = isPreviewFailed;
   contentRef.current = content;
+  const displayedDocxLocation =
+    remote && content.kind === 'binary' && isDocxPath(content.stat.relPath) ? fileLocation : null;
+  if (displayedDocxLocation) {
+    displayedDocxRef.current = {
+      content,
+      workdir: displayedDocxLocation.workdir,
+      relPath: displayedDocxLocation.relPath,
+    };
+  }
+  const pendingRefreshContent = pendingRefresh.current?.content ?? null;
+  const retainedRemoteDocx =
+    remote &&
+    content.kind === 'loading' &&
+    pendingRefresh.current?.retainDocx !== false &&
+    pendingRefreshContent?.kind === 'binary' &&
+    isDocxPath(pendingRefreshContent.stat.relPath) &&
+    displayedDocxRef.current?.content === pendingRefreshContent
+      ? displayedDocxRef.current
+      : null;
+  const bodyContent = retainedRemoteDocx?.content ?? content;
+  const bodyLocation = retainedRemoteDocx
+    ? { workdir: retainedRemoteDocx.workdir, relPath: retainedRemoteDocx.relPath }
+    : fileLocation;
+  const displayedDocx =
+    bodyLocation !== null &&
+    bodyContent.kind === 'binary' &&
+    bodyContent.stat.relPath === bodyLocation.relPath &&
+    isDocxPath(bodyContent.stat.relPath);
+  const docxRenderKey =
+    displayedDocx && bodyLocation && bodyContent.kind === 'binary'
+      ? JSON.stringify([
+          remoteCopyIdentity?.sourceId ?? null,
+          remoteCopyIdentity?.documentId ?? null,
+          bodyLocation.workdir,
+          bodyLocation.relPath,
+          bodyContent.stat.size,
+          bodyContent.stat.mtimeMs,
+        ])
+      : null;
+  useLayoutEffect(() => {
+    if (docxRenderKey && bodyLocation) {
+      const current = docxRenderRef.current;
+      if (
+        !current ||
+        current.key !== docxRenderKey ||
+        current.relPath !== bodyLocation.relPath ||
+        current.attempt !== docxRetryKey
+      ) {
+        docxRenderRef.current = {
+          key: docxRenderKey,
+          relPath: bodyLocation.relPath,
+          attempt: docxRetryKey,
+          status: 'pending',
+        };
+      }
+    } else {
+      docxRenderRef.current = null;
+    }
+  }, [docxRenderKey, bodyLocation?.relPath, docxRetryKey]);
+  const handlePreviewRenderStateChange = useCallback(
+    (failed: boolean, target: { relPath: string; cachePath?: string }) => {
+      const renderState = docxRenderRef.current;
+      if (
+        !docxRenderKey ||
+        !renderState ||
+        renderState.key !== docxRenderKey ||
+        renderState.relPath !== target.relPath ||
+        renderState.attempt !== docxRetryKey
+      ) {
+        return;
+      }
+      setPreviewFailed(failed, target);
+      renderState.status = failed ? 'error' : 'rendered';
+      settlePendingDocxRefresh();
+    },
+    [docxRenderKey, docxRetryKey, setPreviewFailed, settlePendingDocxRefresh],
+  );
+  if (pendingRefresh.current?.docxRetry && bodyContent.kind === 'loading') {
+    pendingRefresh.current.docxRetry = undefined;
+  }
   useEffect(() => {
     rereadLocal.current = refresh;
   }, [refresh]);
   useEffect(() => {
     if (refreshToken === 0 || remote) return;
-    pendingRefresh.current = contentRef.current;
-    refresh();
-  }, [refreshToken, refresh, remote]);
+    const requestId = ++requestGeneration.current;
+    const notifyRefresh = onRefreshedRef.current;
+    const pendingContent = contentRef.current ?? { kind: 'empty' as const };
+    const location = local ? splitLocalPath(local) : null;
+    const failedDocx = pendingContent.kind === 'binary'
+      && isDocxPath(pendingContent.stat.relPath)
+      && Boolean(isPreviewFailedRef.current?.(pendingContent, pendingContent.stat.relPath));
+    const docxRetry = failedDocx && location && pendingContent.kind === 'binary'
+      ? {
+          workdir: location.workdir,
+          relPath: location.relPath,
+          size: pendingContent.stat.size,
+          mtimeMs: pendingContent.stat.mtimeMs,
+        }
+      : undefined;
+    pendingRefresh.current = {
+      content: pendingContent,
+      requestId,
+      report: (fresh: boolean) => {
+        if (refreshToken > 0) notifyRefresh?.(fresh);
+      },
+      ...(docxRetry ? { docxRetry } : {}),
+      ...(local && isDocxPath(local) ? { docx: { readSettled: false } } : {}),
+    };
+    if (pendingContent.kind === 'binary' && isDocxPath(pendingContent.stat.relPath)) {
+      refresh({ preserveEditor: true });
+    } else {
+      refresh();
+    }
+  }, [refreshToken, refresh, remote, local]);
   useEffect(() => {
     const before = pendingRefresh.current;
-    if (!before || content === before) return;
-    if (content.kind === 'loading') return;
+    if (!before || content === before.content) return;
+    if (content.kind === 'loading') {
+      if (before.docx) before.docx.readSettled = false;
+      return;
+    }
+    const retry = before.docxRetry;
+    if (
+      retry &&
+      content.kind === 'binary' &&
+      isDocxPath(content.stat.relPath) &&
+      content.stat.relPath === retry.relPath &&
+      content.stat.size === retry.size &&
+      content.stat.mtimeMs === retry.mtimeMs &&
+      bodyLocation?.workdir === retry.workdir &&
+      bodyLocation.relPath === retry.relPath
+    ) {
+      before.docxRetry = undefined;
+      if (before.docx && docxRenderRef.current) {
+        docxRenderRef.current.status = 'pending';
+      }
+      setDocxRetryKey((value) => value + 1);
+    }
+    if (before.docx && content.kind === 'binary' && isDocxPath(content.stat.relPath)) {
+      before.content = content;
+      before.docx.readSettled = true;
+      before.docx.key = docxRenderKey ?? undefined;
+      settlePendingDocxRefresh();
+      return;
+    }
     pendingRefresh.current = null;
-    reportRefresh(content.kind !== 'error' && !copyStale);
-  }, [content, copyStale, reportRefresh]);
+    if (before.requestId === requestGeneration.current) {
+      before.report(content.kind !== 'error' && !copyStale);
+    }
+  }, [
+    content,
+    copyStale,
+    bodyLocation?.workdir,
+    bodyLocation?.relPath,
+    docxRenderKey,
+    settlePendingDocxRefresh,
+  ]);
   const unrenderable =
     content.kind === 'binary' &&
     !isImagePath(content.stat.relPath) &&
     !isPdfPath(content.stat.relPath) &&
-    !isXlsxPath(content.stat.relPath);
+    !isXlsxPath(content.stat.relPath) &&
+    !isDocxPath(content.stat.relPath);
   const autoFileTarget =
     local &&
     !['image', 'video', 'audio', 'model'].includes(kind) &&
@@ -327,14 +646,17 @@ export function FileLightbox({
                 <OpenInSystemActions key={filePath} absPath={local} fileName={filePath} primaryOnly onOpened={close} />
               )}
             </div>
-          ) : fileLocation ? (
+          ) : bodyLocation ? (
             <DisableAutoSidebarPreviewProvider>
               <FileBodyView
-                workdir={fileLocation.workdir}
-                relPath={fileLocation.relPath}
-                content={content}
+                key={docxRetryKey}
+                workdir={bodyLocation.workdir}
+                relPath={bodyLocation.relPath}
+                content={bodyContent}
                 sessionId={ctx.sessionId}
                 allowEdit={false}
+                remoteCopyIdentity={remoteCopyIdentity}
+                onPdfRenderStateChange={displayedDocx ? handlePreviewRenderStateChange : undefined}
               />
             </DisableAutoSidebarPreviewProvider>
           ) : failed ? (

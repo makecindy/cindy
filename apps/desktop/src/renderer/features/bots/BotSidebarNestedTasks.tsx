@@ -1,7 +1,7 @@
 import { memo, useCallback, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, PanelRight, Users } from 'lucide-react';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, type NavigateFunction } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -54,6 +54,24 @@ export type BotNestedTaskAction = (
 ) => void;
 
 export type CompletePartnerTask = (session: BotWorkspaceTaskItem['session']) => void | Promise<unknown>;
+
+async function openNestedTaskInMain(
+  item: BotWorkspaceTaskItem,
+  navigate: NavigateFunction,
+  newWindow: boolean,
+): Promise<void> {
+  const task = item.session;
+  if (task.deviceLinkDeviceId) {
+    const origin = remoteProjectsStore.getSessionDeviceId(task.id);
+    if (origin && origin !== task.deviceLinkDeviceId) return;
+    remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
+  }
+  if (newWindow) {
+    void openTargetInNewWindow(task.id, task.deviceLinkDeviceId);
+    return;
+  }
+  navigate(await resolveSessionRoute(task.id, task));
+}
 
 function NestedTaskRowActions({
   item,
@@ -449,20 +467,8 @@ export function BotSidebarNestedTasks({
     }
   };
 
-  const openTaskInMain = async (item: BotWorkspaceTaskItem, newWindow = false) => {
-    const task = item.session;
-    if (task.deviceLinkDeviceId) {
-      const origin = remoteProjectsStore.getSessionDeviceId(task.id);
-      if (origin && origin !== task.deviceLinkDeviceId) return;
-      remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
-    }
-    const route = await resolveSessionRoute(task.id, task);
-    if (newWindow) {
-      void openTargetInNewWindow(route);
-      return;
-    }
-    navigate(route);
-  };
+  const openTaskInMain = (item: BotWorkspaceTaskItem, newWindow = false) =>
+    openNestedTaskInMain(item, navigate, newWindow);
 
   const canOpenTaskPanel = Boolean(bot && partnerSessionId && partnerRoute && !rightSidebarHost?.isDetached?.());
   const openTaskInPanel = (item: BotWorkspaceTaskItem) => {
@@ -628,20 +634,8 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
   const hasMoreEntries = entries.length > MAX_NESTED_VISIBLE;
   const inlineHiddenCount = entries.length - MAX_NESTED_VISIBLE;
 
-  const openTaskInMain = async (item: BotWorkspaceTaskItem, newWindow = false) => {
-    const task = item.session;
-    if (task.deviceLinkDeviceId) {
-      const origin = remoteProjectsStore.getSessionDeviceId(task.id);
-      if (origin && origin !== task.deviceLinkDeviceId) return;
-      remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
-    }
-    const route = await resolveSessionRoute(task.id, task);
-    if (newWindow) {
-      void openTargetInNewWindow(route);
-      return;
-    }
-    navigate(route);
-  };
+  const openTaskInMain = (item: BotWorkspaceTaskItem, newWindow = false) =>
+    openNestedTaskInMain(item, navigate, newWindow);
 
   const openEntryInPanel = (entry: IconStripPartnerTaskEntry) => {
     const partnerSessionId = entry.bot?.sessionId ?? null;

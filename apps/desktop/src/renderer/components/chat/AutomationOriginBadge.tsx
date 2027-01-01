@@ -311,8 +311,8 @@ export function AutomationRequestPill({
       <span className="automation-label min-w-0 truncate" data-has-name={scheduleName ? '' : undefined}>{label}</span>
       {scheduleName && <span className="automation-name hidden min-w-0 truncate">{scheduleName}</span>}
       {expanded
-        ? <ChevronDown size={11} aria-hidden className="shrink-0 opacity-70" />
-        : <ChevronRight size={11} aria-hidden className="shrink-0 opacity-70" />}
+        ? <ChevronDown size={11} aria-hidden className="automation-chevron shrink-0 opacity-70" />
+        : <ChevronRight size={11} aria-hidden className="automation-chevron shrink-0 opacity-70" />}
     </button>
   );
 }

@@ -5924,7 +5924,7 @@ describe('composerDraftSyncBridge', () => {
         mediaUrl: remoteBlob,
         ...(attInput.annotationStrokes ? { annotationStrokes: attInput.annotationStrokes as ComposerDraftAttachment['annotationStrokes'] } : {}),
         ...(attInput.annotationImageSize ? { annotationImageSize: attInput.annotationImageSize as ComposerDraftAttachment['annotationImageSize'] } : {}),
-        addedAt: 1000 + rev,
+        addedAt: mutation.updatedAt as number,
       };
       const draft: ComposerDraftRecord = {
         sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
@@ -5991,7 +5991,7 @@ describe('composerDraftSyncBridge', () => {
               mediaUrl: remoteBlob,
               annotationStrokes: cropStrokes,
               annotationImageSize: { width: 800, height: 600 },
-              addedAt: 2000,
+              addedAt: mutateCalls[1]!.updatedAt as number,
             },
           ],
           revision: 2,
@@ -6295,5 +6295,234 @@ describe('composerDraftSyncBridge', () => {
     });
     expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(peerStrokes);
     resetComposerDraftSyncForTest();
+  });
+
+  describe('isDraftSaved empty-text and rich-node guards', () => {
+    const blobUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    const sampleAttachment: AttachedFile = {
+      id: 'att-1',
+      name: 'shot.png',
+      path: 'clipboard://att-1',
+      ext: '.png',
+      size: 128,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+    };
+    const emptyParagraphDoc: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
+    const richEmptyPlainDoc: JSONContent = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'mentionChip', attrs: {} }] }],
+    };
+
+    it('blocks local handover while cleared text on an attachment draft is still pending, in flight, or failed', async () => {
+      const bridge = createBridge();
+      const key = 'sess-local-clear';
+      const initialDoc = plainTextToComposerDocument('hello');
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment') {
+          return {
+            applied: true,
+            revision: 1,
+            draft: {
+              sessionKey: key,
+              text: '',
+              attachments: [{
+                id: sampleAttachment.id,
+                name: sampleAttachment.name,
+                mimeType: sampleAttachment.mimeType,
+                size: sampleAttachment.size,
+                ext: sampleAttachment.ext,
+                category: 'image',
+                mediaUrl: blobUrl,
+                addedAt: 1000,
+              }],
+              revision: 1,
+              updatedAt: 1000,
+            },
+          };
+        }
+        return {
+          applied: true,
+          revision: 2,
+          draft: {
+            sessionKey: key,
+            text: mutation.op === 'setText' ? mutation.text : '',
+            richDoc: mutation.op === 'setText' ? (mutation.richDoc ?? undefined) : undefined,
+            richDocText: mutation.op === 'setText' && mutation.richDoc ? mutation.text : undefined,
+            attachments: [{
+              id: sampleAttachment.id,
+              name: sampleAttachment.name,
+              mimeType: sampleAttachment.mimeType,
+              size: sampleAttachment.size,
+              ext: sampleAttachment.ext,
+              category: 'image',
+              mediaUrl: blobUrl,
+              addedAt: 1000,
+            }],
+            revision: 2,
+            updatedAt: 2000,
+          },
+        };
+      });
+
+      activeAttachments.set(key, [sampleAttachment]);
+      activeText.set(key, initialDoc);
+      await bridge.syncAttachmentDiff(key, [sampleAttachment]);
+      await bridge.pushText(key, initialDoc);
+      expect(bridge.isDraftSaved(key)).toBe(true);
+
+      activeText.set(key, emptyParagraphDoc);
+      pendingLocalTimerKeys.add(key);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      pendingLocalTimerKeys.delete(key);
+      let resolveClear!: (result: ComposerDraftMutateResult) => void;
+      localMutate.mockImplementationOnce(() => new Promise<ComposerDraftMutateResult>((resolve) => {
+        resolveClear = resolve;
+      }));
+      const clearing = bridge.pushText(key, emptyParagraphDoc);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      resolveClear({
+        applied: true,
+        revision: 3,
+        draft: {
+          sessionKey: key,
+          text: '',
+          richDoc: emptyParagraphDoc,
+          richDocText: '',
+          attachments: [{
+            id: sampleAttachment.id,
+            name: sampleAttachment.name,
+            mimeType: sampleAttachment.mimeType,
+            size: sampleAttachment.size,
+            ext: sampleAttachment.ext,
+            category: 'image',
+            mediaUrl: blobUrl,
+            addedAt: 1000,
+          }],
+          revision: 3,
+          updatedAt: 3000,
+        },
+      });
+      await clearing;
+      expect(bridge.isDraftSaved(key)).toBe(true);
+    });
+
+    it('blocks local handover for rich nodes whose plain text is empty until confirmed', async () => {
+      const bridge = createBridge();
+      const key = 'sess-local-rich-empty';
+      activeText.set(key, richEmptyPlainDoc);
+      activeAttachments.set(key, []);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+    });
+
+    it('allows a never-typed empty local draft', () => {
+      const bridge = createBridge();
+      const key = 'sess-local-never-typed';
+      activeText.set(key, emptyParagraphDoc);
+      activeAttachments.set(key, []);
+      expect(bridge.isDraftSaved(key)).toBe(true);
+    });
+
+    it('blocks remote handover while cleared text on an attachment draft is still pending or in flight, and allows never-typed empty drafts', async () => {
+      const bridge = createBridge();
+      const key = 'remote-sess-clear';
+      const initialDoc = plainTextToComposerDocument('remote hello');
+      remoteInvoke.mockImplementation(async (_deviceId: string, _channel: string, [mutation]: [ComposerDraftMutation]) => {
+        if (mutation.op === 'addAttachment') {
+          return {
+            applied: true,
+            revision: 1,
+            attachment: {
+              id: sampleAttachment.id,
+              name: sampleAttachment.name,
+              mimeType: sampleAttachment.mimeType,
+              size: sampleAttachment.size,
+              ext: sampleAttachment.ext,
+              category: 'image',
+              mediaUrl: blobUrl,
+              addedAt: 1000,
+            },
+          };
+        }
+        return {
+          applied: true,
+          revision: 2,
+          draft: {
+            sessionKey: key,
+            text: mutation.op === 'setText' ? mutation.text : '',
+            richDoc: mutation.op === 'setText' ? (mutation.richDoc ?? undefined) : undefined,
+            richDocText: mutation.op === 'setText' && mutation.richDoc ? mutation.text : undefined,
+            attachments: [{
+              id: sampleAttachment.id,
+              name: sampleAttachment.name,
+              mimeType: sampleAttachment.mimeType,
+              size: sampleAttachment.size,
+              ext: sampleAttachment.ext,
+              category: 'image',
+              mediaUrl: blobUrl,
+              addedAt: 1000,
+            }],
+            revision: 2,
+            updatedAt: 2000,
+          },
+        };
+      });
+
+      const neverTypedKey = 'remote-sess-never-typed';
+      activeText.set(neverTypedKey, emptyParagraphDoc);
+      activeAttachments.set(neverTypedKey, []);
+      expect(bridge.isDraftSaved(neverTypedKey)).toBe(true);
+
+      activeText.set(key, richEmptyPlainDoc);
+      activeAttachments.set(key, []);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      activeAttachments.set(key, [sampleAttachment]);
+      activeText.set(key, initialDoc);
+      await bridge.syncAttachmentDiff(key, [sampleAttachment]);
+      await vi.waitFor(() => expect(bridge.isDraftSaved(key)).toBe(false));
+      await bridge.pushText(key, initialDoc);
+      expect(bridge.isDraftSaved(key)).toBe(true);
+
+      activeText.set(key, emptyParagraphDoc);
+      pendingLocalTimerKeys.add(key);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      pendingLocalTimerKeys.delete(key);
+      let resolveClear!: (result: ComposerDraftMutateResult) => void;
+      remoteInvoke.mockImplementationOnce(() => new Promise<ComposerDraftMutateResult>((resolve) => {
+        resolveClear = resolve;
+      }));
+      const clearing = bridge.pushText(key, emptyParagraphDoc);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      resolveClear({
+        applied: true,
+        revision: 3,
+        draft: {
+          sessionKey: key,
+          text: '',
+          richDoc: emptyParagraphDoc,
+          richDocText: '',
+          attachments: [{
+            id: sampleAttachment.id,
+            name: sampleAttachment.name,
+            mimeType: sampleAttachment.mimeType,
+            size: sampleAttachment.size,
+            ext: sampleAttachment.ext,
+            category: 'image',
+            mediaUrl: blobUrl,
+            addedAt: 1000,
+          }],
+          revision: 3,
+          updatedAt: 3000,
+        },
+      });
+      await clearing;
+      expect(bridge.isDraftSaved(key)).toBe(true);
+    });
   });
 });

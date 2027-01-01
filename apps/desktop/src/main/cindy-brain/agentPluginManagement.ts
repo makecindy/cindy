@@ -30,6 +30,12 @@ export function isAgentWrite(request: AgentPluginOperation): boolean {
     (request.kind === 'settings' && request.operation.action === 'update');
 }
 
+function settingFailure(errorCode: string, detail?: { message?: unknown; reason?: unknown }): Record<string, unknown> {
+  const message = typeof detail?.message === 'string' ? detail.message.trim().slice(0, 500) : '';
+  const reason = typeof detail?.reason === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(detail.reason) ? detail.reason : '';
+  return { ok: false, errorCode, ...(reason ? { reason } : {}), ...(message ? { message } : {}) };
+}
+
 export async function executePluginSettings(
   ghost: InstalledGhost,
   operation: Extract<AgentPluginOperation, { kind: 'settings' }>['operation'],
@@ -76,10 +82,11 @@ export async function executePluginSettings(
       ghostId: installedGhostStoragePart(ghost), tool: setting.updateTool,
       args: { key: setting.key, value: operation.value, revision: operation.revision }, isCurrent: current,
     });
-    if (!updated.ok) return { ok: false, errorCode: updated.errorCode };
-    if (typeof updated.result === 'object' && updated.result !== null &&
-        'errorCode' in updated.result && updated.result.errorCode === 'SETTING_REVISION_CHANGED') {
-      return { ok: false, errorCode: 'SETTING_REVISION_CHANGED' };
+    if (!updated.ok) return settingFailure(updated.errorCode, { message: updated.message });
+    if (typeof updated.result === 'object' && updated.result !== null) {
+      const { ok, errorCode, message } = updated.result as { ok?: unknown; errorCode?: unknown; message?: unknown };
+      if (errorCode === 'SETTING_REVISION_CHANGED') return settingFailure(errorCode, { message });
+      if (ok === false) return settingFailure('SETTING_UPDATE_REJECTED', { reason: errorCode, message });
     }
     if (typeof updated.result !== 'object' || updated.result === null ||
         !('ok' in updated.result) || updated.result.ok !== true) {
