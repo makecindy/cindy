@@ -290,6 +290,21 @@ describe('sidebar display settings menu', () => {
     expect(screen.getAllByRole('menu')).toHaveLength(2);
   });
 
+  it('keeps task sorting and project order as two named groups with one current choice each', async () => {
+    const filter = makeFilter({ sortBy: 'created', projectOrder: 'custom' });
+    const { rerender } = render(<Preview filter={filter} />);
+    const submenu = await openSubmenu(/^排序/);
+    const groups = () => within(submenu).getAllByRole('group').map((group) => [
+      group.getAttribute('aria-label'),
+      checkedStates(group).filter(([, checked]) => checked === 'true').map(([label]) => label),
+    ]);
+    expect(groups()).toEqual([['任务排序', ['创建时间']], ['项目排序', ['手动']]]);
+    expect(within(submenu).getAllByRole('group').flatMap((group) => within(group).getAllByRole('menuitemradio')))
+      .toEqual(within(submenu).getAllByRole('menuitemradio'));
+    rerender(<Preview filter={{ ...filter, groupBy: 'flat' }} />);
+    expect(groups()).toEqual([['任务排序', ['创建时间']]]);
+  });
+
   it('toggles the plugin-page grouping in the group submenu while leaving the other checks in place', async () => {
     const setGroupPlugin = vi.fn();
     const filter = makeFilter({ groupAutomation: true, groupPlugin: true, setGroupPlugin });
