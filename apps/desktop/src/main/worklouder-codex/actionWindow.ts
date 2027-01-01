@@ -17,7 +17,7 @@ const FOCUSED_WINDOW_COMMANDS = new Set(['approval.approve', 'approval.decline']
 export function workLouderCodexActionWindowTarget(
   action: WorkLouderCodexRendererAction,
 ): WorkLouderCodexActionWindowTarget {
-  if (action.type === 'command' && TASK_SWITCH_COMMANDS.has(action.commandId)) {
+  if (action.type === 'bot' || (action.type === 'command' && TASK_SWITCH_COMMANDS.has(action.commandId))) {
     return 'task-switch';
   }
   if (action.type === 'command' && FOCUSED_WINDOW_COMMANDS.has(action.commandId)) {

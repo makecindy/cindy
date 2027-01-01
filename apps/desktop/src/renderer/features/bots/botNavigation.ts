@@ -1,6 +1,8 @@
 import { extractIpcError } from '@/utils/ipcError';
+import type { CompanionCloudSnapshot } from '../../../shared/companionCloud';
 import type { BotProfile } from './botStore';
 import { canonicalBotSession } from './botSessionOwners';
+import { localCompanionNeedsRecovery, withoutShadowedBots } from './companionCloudPresentation';
 
 export const BOT_DIRECT_ENTRY_STATE = { botDirectEntry: true } as const;
 
@@ -38,6 +40,63 @@ export function shouldDeferCanonicalBotSessionNavigation(input: {
   addRequested: boolean;
 }): boolean {
   return input.settingsOpen || input.addRequested;
+}
+
+export function canBindBotConversation(bot: BotProfile): boolean {
+  return bot.enabled
+    && (bot.status === undefined || bot.status === 'active')
+    && (!bot.invitation || bot.invitation.stage === 'ready' || !!bot.canonicalSessionId);
+}
+
+export function canOpenHardwareBotConversation(bot: BotProfile): boolean {
+  return bot.status !== 'archived'
+    && bot.status !== 'deleting'
+    && (!bot.invitation || bot.invitation.stage === 'ready' || !!bot.canonicalSessionId);
+}
+
+export function resolveHardwareBotNavigationTarget(
+  action: { botId: string; deviceId?: string },
+  input: {
+    localBots: readonly BotProfile[];
+    cloud: CompanionCloudSnapshot;
+    revokedDeviceIds: ReadonlySet<string>;
+  },
+): { to: string; state?: typeof BOT_DIRECT_ENTRY_STATE } | null {
+  const { cloud, localBots, revokedDeviceIds } = input;
+  const cloudActor = cloud.enabled
+    ? cloud.actors.find((actor) => actor.externalId === action.botId)
+    : undefined;
+  const cloudHomeDeviceId = cloudActor?.homeDeviceId ?? null;
+  const isLocalRecovery = localCompanionNeedsRecovery(cloud, action.botId);
+
+  if (action.deviceId && action.deviceId !== cloud.selfDeviceId) {
+    if (cloudHomeDeviceId && cloudHomeDeviceId === cloud.selfDeviceId && !isLocalRecovery) {
+      const local = withoutShadowedBots(localBots, cloud).find(
+        (profile) => profile.id === action.botId && canOpenHardwareBotConversation(profile),
+      );
+      if (local) return botOpenRoute(local);
+    }
+    const targetDeviceId =
+      cloudHomeDeviceId && (cloudHomeDeviceId !== cloud.selfDeviceId || isLocalRecovery)
+        ? cloudHomeDeviceId
+        : action.deviceId;
+    if (revokedDeviceIds.has(targetDeviceId)) return null;
+    return {
+      to: `/bots/remote/${encodeURIComponent(targetDeviceId)}/${encodeURIComponent(action.botId)}`,
+    };
+  }
+
+  if (cloudHomeDeviceId && (cloudHomeDeviceId !== cloud.selfDeviceId || isLocalRecovery)) {
+    if (revokedDeviceIds.has(cloudHomeDeviceId)) return null;
+    return {
+      to: `/bots/remote/${encodeURIComponent(cloudHomeDeviceId)}/${encodeURIComponent(action.botId)}`,
+    };
+  }
+
+  const local = withoutShadowedBots(localBots, cloud).find(
+    (profile) => profile.id === action.botId && canOpenHardwareBotConversation(profile),
+  );
+  return local ? botOpenRoute(local) : null;
 }
 
 const DEFAULT_CANONICAL_CREATE_RETRY_DELAYS_MS = [150, 400, 900] as const;
