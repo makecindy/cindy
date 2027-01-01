@@ -3500,7 +3500,12 @@ describe('plugin engine account pool', () => {
     };
     expect(await preparePluginEngineAccountForSend('t1', deps)).toBe(true);
     const next = await acquirePluginEngineAccount(S, undefined, ['task:t1'], { resuming: false });
-    expect(next).toMatchObject({ accountId: B, pinned: true });
+    expect(next).toMatchObject({ accountId: B, pinned: false });
+    await next!.bind(['task:t1', 'native:native-2']);
+    next!.release();
+    const confirmed = await acquirePluginEngineAccount(S, undefined, ['task:t1'], { resuming: false });
+    expect(confirmed).toMatchObject({ accountId: B, pinned: true });
+    confirmed!.release();
   });
 
   it('lets the other directory of a login added twice take tasks when one is paused, and counts their load once', async () => {
@@ -3631,7 +3636,7 @@ describe('plugin engine account pool', () => {
     }));
     h.status.set(A, { state: 'signed-in', models: ['helium', 'neon'] });
     const row = { status: 'active', providerId, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'moved' };
-    const deps = { isRunning: () => false, rebuild: vi.fn(async () => {}) };
+    const deps = { isRunning: () => false, rebuild: vi.fn(async () => {}), assertSelectionCurrent: () => {} };
     for (const model of ['helium', 'neon']) expect(await preparePluginEngineModelSwitch('moved', row, model, deps)).toBe(false);
     await expect(preparePluginEngineModelSwitch('moved', row, 'missing', deps)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
     expect(deps.rebuild).not.toHaveBeenCalled();
@@ -3642,7 +3647,7 @@ describe('plugin engine account pool', () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === 'default') }));
     h.status.delete('default');
     const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'original' };
-    const deps = { isRunning: () => false, rebuild: vi.fn(async () => {}) };
+    const deps = { isRunning: () => false, rebuild: vi.fn(async () => {}), assertSelectionCurrent: () => {} };
     expect(await preparePluginEngineModelSwitch('original', row, 'helium', deps)).toBe(false);
     await expect(preparePluginEngineModelSwitch('original', row, 'neon', deps)).rejects.toThrow('No subscription account is available');
     h.status.set('default', { state: 'signed-out' });
@@ -3663,7 +3668,7 @@ describe('plugin engine account pool', () => {
     vi.useFakeTimers();
     try {
       await vi.advanceTimersByTimeAsync(61_000);
-      expect(await preparePluginEngineModelSwitch('expired', row, 'neon', { isRunning: () => false, rebuild })).toBe(false);
+      expect(await preparePluginEngineModelSwitch('expired', row, 'neon', { isRunning: () => false, rebuild, assertSelectionCurrent: () => {} })).toBe(false);
       expect(read).toHaveBeenCalledOnce();
       expect(rebuild).not.toHaveBeenCalled();
       expect(readPluginEngineBinding(ENGINE, 'task:expired')?.accountId).toBe(A);
@@ -3678,7 +3683,7 @@ describe('plugin engine account pool', () => {
     h.status.set(B, { state: 'signed-in', models: ['neon'] });
     await writePluginEngineBindings(ENGINE, ['task:group-choice'], A, PROVIDER);
     const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'old' };
-    const deps = { isRunning: () => false, rebuild: vi.fn(async () => {}) };
+    const deps = { isRunning: () => false, rebuild: vi.fn(async () => {}), assertSelectionCurrent: () => {} };
     expect(bindModelGroupSession('group-choice', { type: 'route', id: 'group' }, modelGroupCandidateKey({
       agentKind: 'acp', providerId: PROVIDER, model: row.model, accountId: A,
     }))).toBe(true);
@@ -3706,7 +3711,7 @@ describe('plugin engine account pool', () => {
       h.status.delete(B);
       await readPluginEnginePoolView(PROVIDER, undefined, true);
     });
-    await expect(preparePluginEngineModelSwitch('disconnect', row, 'neon', { isRunning: () => false, rebuild }))
+    await expect(preparePluginEngineModelSwitch('disconnect', row, 'neon', { isRunning: () => false, rebuild, assertSelectionCurrent: () => {} }))
       .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
     expect(rebuild).toHaveBeenCalledOnce();
     expect(readPluginEngineBinding(ENGINE, 'task:disconnect')?.accountId).toBe(A);
@@ -3747,7 +3752,7 @@ describe('plugin engine account pool', () => {
     await writePluginEngineBindings(ENGINE, sdkSessionId ? [`task:${taskId}`, `native:${sdkSessionId}`] : [`task:${taskId}`], A, PROVIDER);
     const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId };
     const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
-    expect(await preparePluginEngineModelSwitch(taskId, row, 'hydrogen', { isRunning: () => false, rebuild })).toBe(true);
+    expect(await preparePluginEngineModelSwitch(taskId, row, 'hydrogen', { isRunning: () => false, rebuild, assertSelectionCurrent: () => {} })).toBe(true);
     expect(readPluginEngineBinding(ENGINE, `task:${taskId}`)).toEqual({ accountId: B, via: PROVIDER, provisional: true });
 
     const offered: Record<string, string[]> = { [B]: ['base'], [C]: ['base'] };
@@ -3791,6 +3796,69 @@ describe('plugin engine account pool', () => {
     await handle.close();
   });
 
+  it.each(['disabled', 'blocked'] as const)('keeps a %s failover replacement provisional until native validation succeeds', async (reason) => {
+    const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+    await updatePluginEnginePool(ENGINE, () => ({
+      strategy: 'order',
+      accounts: [
+        { id: A, paused: reason === 'disabled', limit: 4, weight: 1 },
+        { id: B, paused: false, limit: 1, limitSet: true as const, weight: 1 },
+        { id: C, paused: false, limit: 4, weight: 1 },
+      ],
+    }));
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: reason === 'blocked' ? ['hydrogen'] : ['neon'] });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['neon'] });
+    h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' }, models: ['neon'] });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    const taskId = `failover-provisional-${reason}`;
+    await writePluginEngineBindings(ENGINE, [`task:${taskId}`, `native:old-${reason}`], A, PROVIDER);
+    const readSession = async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: `old-${reason}` });
+    const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
+    expect(await preparePluginEngineAccountForSend(taskId, { readSession, isRunning: () => false, rebuild })).toBe(true);
+    expect(readPluginEngineBinding(ENGINE, `task:${taskId}`)).toEqual({ accountId: B, via: PROVIDER, provisional: true });
+
+    const offered: Record<string, string[]> = { [B]: ['hydrogen'], [C]: ['hydrogen'] };
+    const attempted: string[] = [];
+    const closed: string[] = [];
+    const agent = {
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        const id = path.basename(options[NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir);
+        attempted.push(id);
+        const models = offered[id]!;
+        return {
+          id: `native-${id}`,
+          model: models.includes(options.model ?? '') ? options.model : models[0],
+          negotiatedCapabilities: { availableModels: models.map(model => ({ id: model, displayName: model })) },
+          events: async function* () {},
+          close: async () => { closed.push(id); },
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent;
+    const start = () => withPluginEngineAccounts(agent)
+      .startSession({ providerId: PROVIDER, sessionId: taskId, model: 'neon', workingDir: '/w' } as StartSessionOptions);
+
+    await expect(start()).rejects.toMatchObject({
+      name: 'AgentStartupStoppedError', code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE',
+    });
+    expect(attempted).toEqual([B, C]);
+    expect(closed).toEqual([B, C]);
+    expect(readPluginEngineBinding(ENGINE, `task:${taskId}`)).toEqual({ accountId: B, via: PROVIDER, provisional: true });
+
+    attempted.length = 0;
+    closed.length = 0;
+    offered[C] = ['hydrogen', 'neon'];
+    const handle = await start();
+    expect(handle.id).toBe(`native-${C}`);
+    expect(handle.model).toBe('neon');
+    expect(attempted).toEqual([B, C]);
+    expect(closed).toEqual([B]);
+    expect(readPluginEngineBinding(ENGINE, `task:${taskId}`)).toEqual({ accountId: C, via: PROVIDER });
+    expect(readPluginEngineBinding(ENGINE, `native:native-${C}`)).toEqual({ accountId: C, via: PROVIDER });
+    await handle.close();
+  });
+
   it('rebuilds a bound task once on the account reporting the extra model and retains the old native binding', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
     h.status.set('default', { state: 'signed-in' });
@@ -3802,7 +3870,7 @@ describe('plugin engine account pool', () => {
     first!.release();
     const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'old' };
     const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
-    const deps = { isRunning: () => false, rebuild };
+    const deps = { isRunning: () => false, rebuild, assertSelectionCurrent: () => {} };
     await expect(preparePluginEngineModelSwitch('switch', row, 'neon', { ...deps, isRunning: () => true })).rejects.toThrow();
     expect(rebuild).not.toHaveBeenCalled();
     expect(await preparePluginEngineModelSwitch('switch', row, 'neon', deps)).toBe(true);
@@ -5581,7 +5649,7 @@ describe('plugin model reserve on this computer', () => {
     await writePluginEngineBindings(ENGINE, ['task:held-model'], A, PROVIDER);
     const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen' };
     const rebuild = vi.fn(async () => {});
-    await expect(preparePluginEngineModelSwitch('held-model', row, 'neon', { isRunning: () => false, rebuild }))
+    await expect(preparePluginEngineModelSwitch('held-model', row, 'neon', { isRunning: () => false, rebuild, assertSelectionCurrent: () => {} }))
       .rejects.toThrow(/belowReserve/);
     expect(rebuild).not.toHaveBeenCalled();
     expect(readPluginEngineBinding(ENGINE, 'task:held-model')?.accountId).toBe(A);

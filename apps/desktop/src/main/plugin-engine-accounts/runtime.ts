@@ -1778,7 +1778,8 @@ export async function acquirePluginEngineAccount(
     }
     const strategy = providerStrategy(latest, selectionSuffix);
     const preferred = provisionalTarget && !exclude?.has(provisionalTarget)
-      ? members.find(entry => entry.id === provisionalTarget && entry.usable && !entry.paused && entry.running < entry.limit)
+      ? members.find(entry => entry.id === provisionalTarget && entry.usable && !entry.paused
+        && entry.running - (reserved?.accountId === entry.id ? 1 : 0) < entry.limit)
       : undefined;
     const picked = effectivePinnedTarget === undefined && !preferred ? pickRouteMember(members, strategy, {
       exclude, lastPicked: state.lastPicked.get(selectionProvider),
