@@ -367,10 +367,10 @@ it.each(['join', 'create'] as const)('keeps a new device share when a directory 
   const refreshed = listAgentNetDeviceShares(received);
   await new Promise(resolve => setImmediate(resolve));
   before.resolve(Response.json({ shares: [row('existing')] }));
-  expect((await early).map(share => share.shareId)).toEqual(['existing']);
-  expect((await refreshed).map(share => share.shareId)).toEqual(['existing', 'added']);
+  expect(await early).toEqual({ shares: [row('existing')] });
+  expect(await refreshed).toEqual({ shares: [row('existing'), row('added')] });
   expect(agentNetSharingRoute('device-share', 'added')?.retired).toBeFalsy();
-  expect((await listAgentNetDeviceShares(received)).map(share => share.shareId)).toEqual(['existing', 'added']);
+  expect(await listAgentNetDeviceShares(received)).toEqual({ shares: [row('existing'), row('added')] });
   expect(reads).toHaveBeenCalledTimes(3);
 });
 
