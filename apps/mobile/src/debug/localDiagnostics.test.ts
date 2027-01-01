@@ -137,23 +137,66 @@ describe("local journal persistence", () => {
       timedStallWork("home_build", advanceWork)(200);
       monotonic += 50;
       await vi.advanceTimersByTimeAsync(250);
-      timedStallWork("store_notify", advanceWork)(4_000);
+      timedStallWork("store_notify", advanceWork)(3_900);
+      timedStallWork("messageBuildMs", advanceWork)(75);
+      timedStallWork("cryptoMs", advanceWork)(25);
       monotonic += 250;
       await vi.advanceTimersByTimeAsync(250);
       await log.flushDiagnostics();
       const stalls = recordedLoopStalls();
       expect(stalls.map(row => row.args[1])).toEqual(recording
-        ? [expect.objectContaining({ lagMs: 4_000, phase: "store_notify", phaseMs: 4_000 })]
+        ? [expect.objectContaining({ lagMs: 4_000, phase: "store_notify", phaseMs: 3_900 })]
         : []);
       automaticNow += 1_800;
       await log.setDiagnosticsEnabled(false);
       automaticTick();
       expect(report).toHaveBeenCalledTimes(1);
-      expect(report).toHaveBeenCalledWith(5_000, expect.objectContaining({ home_build: 200, store_notify: 4_000 }));
+      expect(report).toHaveBeenCalledWith(5_000, expect.objectContaining({
+        home_build: 200, store_notify: 3_900, messageBuildMs: 75, cryptoMs: 25,
+      }));
     } finally {
       stopAutomatic();
       stopLocal();
       clock.mockRestore();
+    }
+  });
+
+  it.each([
+    { name: "message versus home", home: 20, frame: 0, message: 4_000, other: 0, phase: "message_build", ms: 4_000 },
+    { name: "message only", home: 0, frame: 0, message: 4_000, other: 0, phase: "message_build", ms: 4_000 },
+    { name: "synthetic crypto counter only", home: 0, frame: 0, message: 0, other: 4_000, phase: "crypto", ms: 4_000 },
+    { name: "existing phase wins ties", home: 500, frame: 500, message: 500, other: 500, phase: "home_build", ms: 500 },
+    { name: "frame wins ties with newly eligible keys", home: 0, frame: 500, message: 500, other: 500, phase: "frame_handle", ms: 500 },
+    { name: "compare before rounding", home: 500.1, frame: 0, message: 500.4, other: 0, phase: "message_build", ms: 500 },
+  ])("selects the longest local stall phase for $name", async ({ home, frame, message, other, phase, ms }) => {
+    const { startLocalStallWork, timedStallWork } = await import("./stallWork");
+    let now = 0;
+    const advance = (elapsed: number) => { now += elapsed; };
+    const local = startLocalStallWork(() => now);
+    try {
+      timedStallWork("home_build", advance)(home);
+      timedStallWork("frameHandleMs", advance)(frame);
+      timedStallWork("messageBuildMs", advance)(message);
+      timedStallWork("cryptoMs", advance)(other);
+      expect(local.takePhase(true)).toEqual({ phase, phaseMs: ms });
+      expect(local.takePhase(true)).toBeUndefined();
+    } finally {
+      local.stop();
+    }
+  });
+
+  it("selects exclusive message work inside a local frame", async () => {
+    const { startLocalStallWork, timedStallWork } = await import("./stallWork");
+    let now = 0;
+    const local = startLocalStallWork(() => now);
+    try {
+      timedStallWork("frameHandleMs", () => {
+        now += 200;
+        timedStallWork("messageBuildMs", () => { now += 4_000; })();
+      })();
+      expect(local.takePhase(true)).toEqual({ phase: "message_build", phaseMs: 4_000 });
+    } finally {
+      local.stop();
     }
   });
 

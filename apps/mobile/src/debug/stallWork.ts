@@ -9,7 +9,16 @@ export type StallWork = typeof additionalWork & { frameHandleMs: number; message
 
 const localOnlyWork = { home_snapshot: 0, schedule_index: 0, direct_parse: 0 };
 type LocalOnlyPhase = keyof typeof localOnlyWork;
-const localPhases = [...stallPhases, ...Object.keys(localOnlyWork) as LocalOnlyPhase[]];
+const localPhases = [
+  ...stallPhases, ...(Object.keys(localOnlyWork) as LocalOnlyPhase[]),
+  'frameHandleMs', 'messageBuildMs', 'cryptoMs',
+] as const;
+type LocalPhase = (typeof localPhases)[number];
+const localPhaseLabels: Partial<Record<LocalPhase, string>> = {
+  frameHandleMs: 'frame_handle',
+  messageBuildMs: 'message_build',
+  cryptoMs: 'crypto',
+};
 
 function emptyWork(): StallWork {
   return { ...additionalWork, frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 };
@@ -71,7 +80,7 @@ export function startLocalStallWork(now: () => number) {
       const totals = window.totals;
       window.totals = emptyLocalWork();
       if (!stalled || window.failed) return undefined;
-      let phase: string | undefined;
+      let phase: LocalPhase | undefined;
       let phaseMs = 0;
       for (const key of localPhases) {
         const ms = totals[key];
@@ -80,12 +89,8 @@ export function startLocalStallWork(now: () => number) {
           phaseMs = ms;
         }
       }
-      if (Number.isFinite(totals.frameHandleMs) && totals.frameHandleMs > phaseMs) {
-        phase = 'frame_handle';
-        phaseMs = totals.frameHandleMs;
-      }
       const roundedMs = Math.round(phaseMs);
-      return phase && roundedMs > 0 ? { phase, phaseMs: roundedMs } : undefined;
+      return phase && roundedMs > 0 ? { phase: localPhaseLabels[phase] ?? phase, phaseMs: roundedMs } : undefined;
     },
     stop() {
       if (local === window) local = undefined;
