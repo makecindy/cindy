@@ -9275,6 +9275,7 @@
       "thisDevice": "Perangkat ini",
       "status": {
         "online": "Online",
+        "appNotRunning": "Aplikasi tidak berjalan",
         "busy": "Sibuk"
       },
       "lastSeen": "Terakhir online {{time}}",

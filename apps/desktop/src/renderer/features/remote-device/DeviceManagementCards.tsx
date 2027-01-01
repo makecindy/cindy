@@ -91,6 +91,7 @@ import {
 } from '@/features/device-link/DeviceUpdateDialog';
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { useAppNotRunningDevices } from '@/features/device-link/appNotRunningDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import {
@@ -391,6 +392,7 @@ export function DeviceManagementCards({
     revokedDevicesStore.getSnapshot,
     revokedDevicesStore.getSnapshot,
   );
+  const appNotRunning = useAppNotRunningDevices();
   const unresponsive = useSyncExternalStore(
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
@@ -957,6 +959,9 @@ export function DeviceManagementCards({
       stateTextClass = 'text-[var(--text-tertiary)]';
       StateIcon = MonitorOff;
       stateLabel = t('remoteDevice.statusModal.card.remoteControlOff');
+    } else if (effectiveOnline && appNotRunning.has(d.deviceId) && !isLocalViewerOpen && activeSessionCount === 0) {
+      stateTextClass = 'text-[var(--text-secondary)]';
+      stateLabel = t('settings.devices.status.appNotRunning');
     } else if (d.busy) {
       stateDotColor = 'var(--status-bar-accent)';
       stateTextClass = 'text-[var(--warning-accent)]';

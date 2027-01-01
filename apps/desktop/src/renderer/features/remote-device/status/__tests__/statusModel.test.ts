@@ -57,6 +57,13 @@ describe('what the list says about a device', () => {
       group: 'attention', line: 'statusDevices.device.line.identity', pip: 'bad',
     }],
     ['it stopped answering', { problem: 'unresponsive' }, { group: 'attention', pip: 'bad' }],
+    ['its app is not running', { appNotRunning: true }, {
+      group: 'online', hint: { text: 'settings.devices.status.appNotRunning' }, pip: 'ok',
+      status: 'settings.devices.status.onlinestatusDevices.factSeparatorsettings.devices.status.appNotRunning',
+    }],
+    ['its app is not running while its screen is in use', { appNotRunning: true, here: 'viewing' }, {
+      group: 'active', line: 'statusDevices.device.here.viewing', hint: { text: 'settings.devices.status.appNotRunning' },
+    }],
     ['it is new', { fresh: true }, { hint: { text: 'remoteDevice.statusModal.card.newBadge' } }],
     ['it does not allow remote control', { peerAllows: false }, { hint: { text: 'statusDevices.device.hint.peerOff' } }],
     ['it took access back', { peerRevoked: true }, { hint: { text: 'statusDevices.device.hint.peerRevoked' } }],
@@ -178,6 +185,7 @@ describe('what can be done with a device', () => {
   it.each([
     ['it is online and allowed', {}, { ready: true, desktop: true, terminal: true }],
     ['remote desktop is off there', { desktopReady: false }, { ready: true, desktop: false, terminal: true }],
+    ['its app is not running', { appNotRunning: true }, { ready: true, desktop: true, terminal: true }],
     ['it is offline', { online: false }, { ready: false, desktop: false, terminal: false }],
     ['it does not answer', { problem: 'unresponsive' }, { ready: false, desktop: false, terminal: false }],
     ['it does not allow control', { peerAllows: false }, { ready: false, desktop: false, terminal: true }],

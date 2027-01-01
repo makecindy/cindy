@@ -52,6 +52,7 @@ import { isDesktopDevicePlatform } from '@/device-link/machineStatusPresentation
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { useAppNotRunningDevices } from '@/device-link/appNotRunningDevicesStore';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { useSlowDeviceIds } from '@/device-link/useSlowDeviceIds';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
@@ -120,6 +121,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const connectionSlow = useSlowDeviceIds(shownIds, isDeviceConnectionSlow).has(deviceId);
   const revoked = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
+  const appNotRunning = useAppNotRunningDevices().has(deviceId);
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -304,7 +306,8 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
   const idleLabel = liveStatus ? formatIdleStatus(liveStatus.idleSeconds, t) : null;
   const powerLabel = liveStatus ? formatPowerStatus(liveStatus.onBattery, t) : null;
-  const statusText = device?.online
+  const statusText = device?.online && canOpen && appNotRunning ? t('devices.presentation.deviceList.status.appNotRunning')
+    : device?.online
     ? idleLabel ?? presentation?.statusLabel ?? t('devices.management.currentlyOnline')
     : presentation?.state === 'offline' && connectionSlow ? t('deviceLink.slow.title')
     : presentation?.state === 'offline'

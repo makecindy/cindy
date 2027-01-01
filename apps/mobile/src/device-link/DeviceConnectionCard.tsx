@@ -47,13 +47,15 @@ export function deviceConnectionCardInfo(
   t: TFunction,
   row: DeviceManagementListProps['rows'][number],
   name: string,
-  { connections, liveStatuses, remoteDesktopSessions, peerUpdates, peerUpdateSubmittingDeviceId }: Pick<DeviceManagementListProps,
-    'connections' | 'liveStatuses' | 'remoteDesktopSessions' | 'peerUpdates' | 'peerUpdateSubmittingDeviceId'>,
+  { connections, appNotRunningDeviceIds, liveStatuses, remoteDesktopSessions, peerUpdates, peerUpdateSubmittingDeviceId }: Pick<DeviceManagementListProps,
+    'connections' | 'appNotRunningDeviceIds' | 'liveStatuses' | 'remoteDesktopSessions' | 'peerUpdates' | 'peerUpdateSubmittingDeviceId'>,
 ) {
   const { device } = row;
   const id = device.deviceId;
   const reading = device.online ? connections?.get(id) : undefined;
-  const entry = device.online && row.canOpen ? liveStatuses?.get(id) : undefined;
+  const appNotRunningLabel = device.online && row.canOpen && appNotRunningDeviceIds?.has(id)
+    ? t('devices.presentation.deviceList.status.appNotRunning') : null;
+  const entry = device.online && row.canOpen && !appNotRunningLabel ? liveStatuses?.get(id) : undefined;
   const live = entry?.kind === 'ready' ? entry.status : null;
   const sessionEntry = device.online && row.canOpen ? remoteDesktopSessions?.get(id) : undefined;
   const activeSessionCount = sessionEntry?.kind === 'ready' ? sessionEntry.sessions.length : 0;
@@ -75,11 +77,11 @@ export function deviceConnectionCardInfo(
   const path: ConnectionPath = row.device.online ? reading?.path ?? 'pending' : 'offline';
   const platform = devicePlatform(row.device.deviceId, row.device.platform);
   const platformLabel = t('devices.management.platform.' + platform);
-  const status = (live && formatDeviceListLiveHeadline(live, t)) ?? deviceManagementStatusText(row);
+  const status = appNotRunningLabel ?? (live && formatDeviceListLiveHeadline(live, t)) ?? deviceManagementStatusText(row);
   const runningTasksLabel = live ? formatRunningTasksLabel(live.runningTasks, t) : null;
   const compactStatus = controlledLabel
-    ? [controlledLabel, runningTasksLabel].filter(Boolean).join(' · ')
-    : (live && (runningTasksLabel ?? formatIdleStatus(live.idleSeconds, t)))
+    ? [controlledLabel, appNotRunningLabel ?? runningTasksLabel].filter(Boolean).join(' · ')
+    : appNotRunningLabel ?? (live && (runningTasksLabel ?? formatIdleStatus(live.idleSeconds, t)))
       ?? deviceManagementStatusText(row);
   const compactSummary = `${platformLabel} · ${compactStatus}`;
   const pathLabel = t('devices.management.connection.' + path);

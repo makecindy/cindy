@@ -35,6 +35,7 @@ import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { recordSyncFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 import { observedHostModelGroupDeviceIds } from '@/session/hostModelGroups';
 import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
+import { appNotRunningDevicesStore, unwrapAppReply } from '@/device-link/appNotRunningDevicesStore';
 import { notifySessionsSubscriptionOutcome } from '@/device-link/sessionsSubscriptionOutcome';
 import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAcknowledgements } from './subscriptionAcknowledgements';
 import { SubscriptionWaits, type SubscriptionRound, type SubscriptionWait } from './subscriptionWait';
@@ -2508,6 +2509,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (explicitControlOff) {
           clearDeviceResponsivenessTrackingFor(snap.deviceId);
         }
+        appNotRunningDevicesStore.clear(snap.deviceId);
         remoteSubscribedTopicsRef.current.delete(snap.deviceId);
         remoteSessionStore.setOrcaWorkerActivityHost(snap.deviceId, false);
         if (explicitControlOff) {
@@ -4437,7 +4439,7 @@ async function sendInvoke<T>(
   if (isInvokeResultReachabilityEvidence(result)) {
     markRemoteResponseEvidence(deviceId);
   }
-  return unwrapInvoke<T>(result, channel);
+  return unwrapAppReply(deviceId, channel, () => unwrapInvoke<T>(result, channel));
 }
 
 async function sendSubscribeWithAccessHandling(
@@ -4515,7 +4517,7 @@ async function sendSubscribe(
     if (isInvokeResultReachabilityEvidence(result)) {
       markRemoteResponseEvidence(deviceId);
     }
-    unwrapInvoke(result);
+    unwrapAppReply(deviceId, DL_SUBSCRIBE_CHANNEL, () => unwrapInvoke(result));
     return true;
   };
   try {

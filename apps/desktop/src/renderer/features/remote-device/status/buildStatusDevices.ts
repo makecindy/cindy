@@ -27,6 +27,7 @@ export interface StatusDeviceSources {
   routes: readonly DeviceLinkAgentNetPeerRouteView[];
   controlledBy: readonly ActiveController[];
   unresponsive: ReadonlySet<string>;
+  appNotRunning: ReadonlySet<string>;
   untrusted: ReadonlySet<string>;
   revokedByPeer: ReadonlySet<string>;
   newIds: ReadonlySet<string>;
@@ -75,6 +76,7 @@ function standaloneDevice(card: MyDevicesStandaloneCloudCard): StatusDevice {
     version: null,
     fresh: false,
     problem: null,
+    appNotRunning: false,
     peerRevoked: false,
     peerAllows: true,
     iControl: true,
@@ -150,6 +152,7 @@ export function buildStatusDevices(sources: StatusDeviceSources, t: Translate): 
       problem: node.attention === 'identity-untrusted'
         ? 'identity'
         : node.attention === 'unresponsive' ? 'unresponsive' : null,
+      appNotRunning: online && sources.appNotRunning.has(id),
       peerRevoked: sources.revokedByPeer.has(id),
       peerAllows: device.remoteControlEnabled,
       iControl: device.controlEnabled,

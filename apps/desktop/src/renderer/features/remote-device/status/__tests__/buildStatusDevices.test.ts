@@ -37,6 +37,7 @@ function build(overrides: Partial<StatusDeviceSources>): Record<string, StatusDe
     routes: [],
     controlledBy: [],
     unresponsive: new Set(),
+    appNotRunning: new Set(),
     untrusted: new Set(),
     revokedByPeer: new Set(),
     newIds: new Set(),
@@ -65,6 +66,16 @@ describe('devices for the status dialog', () => {
     expect(devices.mini).not.toHaveProperty('suffix');
     expect(devices['studio-release-1234']).toMatchObject({ title: 'Studio', actionName: `Studio · v${LATEST}` });
     expect(devices['dev-studio-5678']).toMatchObject({ development: true, actionName: 'Studio · v0.0.0 · DEV' });
+  });
+
+  it('marks a listed computer whose app is not running, but never an offline one', () => {
+    const devices = build({
+      devices: [view('mini'), view('studio'), view('away', { online: false })],
+      appNotRunning: new Set(['mini', 'away']),
+    });
+    expect(devices.mini).toMatchObject({ online: true, problem: null, appNotRunning: true, desktopReady: true });
+    expect(devices.studio).toMatchObject({ appNotRunning: false });
+    expect(devices.away).toMatchObject({ online: false, appNotRunning: false });
   });
 
   it('joins what is known about one device from every source', () => {

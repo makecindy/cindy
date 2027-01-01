@@ -378,6 +378,7 @@
         "ready": "Contrôlable",
         "busy": "En cours",
         "offline": "Hors ligne",
+        "appNotRunning": "App non ouverte",
         "remoteDisabled": "Contrôle à distance désactivé",
         "accessRevoked": "Accès révoqué",
         "self": "Cet appareil"

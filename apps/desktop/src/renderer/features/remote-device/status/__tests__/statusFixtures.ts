@@ -51,6 +51,7 @@ export function statusDevice(overrides: Partial<StatusDevice> = {}): StatusDevic
     version: LATEST,
     fresh: false,
     problem: null,
+    appNotRunning: false,
     peerRevoked: false,
     peerAllows: true,
     iControl: true,

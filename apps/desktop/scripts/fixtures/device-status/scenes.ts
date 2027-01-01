@@ -128,6 +128,11 @@ export function buildScene(name: string, zh: boolean): Scene {
       return { fleet: fleet(attention), cloudAccount: true, presence: [{ id: 'iphone', online: true }] };
     case 'device':
       return { fleet: fleet(attention), cloudAccount: true, page: { tab: 'devices', focusDeviceId: 'studio' }, viewing: ['studio'] };
+    case 'app-closed':
+      return {
+        fleet: fleet([{ ...mini, appClosed: true }, win, phone, office]),
+        page: { tab: 'devices', focusDeviceId: 'macmini' },
+      };
     case 'in-use':
       return {
         fleet: fleet([

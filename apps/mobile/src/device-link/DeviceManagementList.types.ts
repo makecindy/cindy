@@ -9,6 +9,7 @@ import type { MobileWolTargetInfo } from './wolStore';
 export interface DeviceManagementListProps {
   rows: DeviceListItem<DeviceView>[];
   connections?: DeviceConnectionReadings;
+  appNotRunningDeviceIds?: ReadonlySet<string>;
   busy: boolean;
   onOpen(device: DeviceView): void;
   onRename(device: DeviceView): void;

@@ -50,6 +50,17 @@ it('replaces the offline wording with the slow wording only while the computer i
   expect(header(false, true)).not.toContain('deviceLink.slow.title');
 });
 
+it('says the app is not running only for a computer that is online and reachable', () => {
+  const header = (online: boolean, slow: boolean) => {
+    act(() => root.render(<DeviceSectionContextHeader appNotRunning deviceId="studio" deviceName="Studio" online={online} slow={slow} />));
+    return host.textContent;
+  };
+  expect(header(true, false)).toContain('status.appNotRunning');
+  expect(header(true, false)).not.toContain('devices.glance.online');
+  expect(header(true, true)).not.toContain('status.appNotRunning');
+  expect(header(false, false)).not.toContain('status.appNotRunning');
+});
+
 it('updates the list of slow computers as connection attempts change, without new results for unrelated changes', () => {
   const slow = new Set<string>();
   const isSlow = (id: string) => slow.has(id);

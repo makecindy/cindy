@@ -1015,6 +1015,31 @@ describe("Android device management follows iOS interactions", () => {
   );
 
   it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
+    '%s labels a computer whose app is not running and keeps it in the online list',
+    (platform, List) => {
+      const label = 'devices.presentation.deviceList.status.appNotRunning';
+      const mac = { ...device('mac', true), name: 'Mac' };
+      const away = { ...device('away', false), name: 'Away' };
+      const onOpen = vi.fn();
+      const draw = (controlled: boolean) => renderToStaticMarkup(createElement(List, {
+        busy: false, rows: [row(mac, 'Online', 'just now'), row(away, 'Offline', '2h ago')],
+        appNotRunningDeviceIds: new Set(['mac', 'away']),
+        remoteDesktopSessions: controlled ? new Map([['mac', { kind: 'ready', sessions: [{}] }]]) as never : undefined,
+        onOpen, onRename: vi.fn(), onDelete: vi.fn(), onRefresh: vi.fn(async () => undefined),
+      }));
+      const html = draw(false);
+      expect(html.split(label)).toHaveLength(2);
+      expect(html).not.toContain('Online · just now');
+      expect(html).toContain('2h ago');
+      const item = (platform === 'android' ? captured.pressables : captured.listItems)
+        .find((props) => props.testID === 'deviceManagement.open.mac');
+      (item?.onPress as () => void)();
+      expect(onOpen).toHaveBeenLastCalledWith(mac);
+      expect(draw(true)).toContain(`devices.management.control.beingControlledShort · ${label}`);
+    },
+  );
+
+  it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
     '%s disambiguates unnamed rows and their screen-reader labels using the complete list',
     (platform, List) => {
       const first = { ...device('a', true), name: 'a' };

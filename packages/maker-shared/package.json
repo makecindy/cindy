@@ -44,6 +44,7 @@
     "./composer-palette": "./src/composerPalette.ts",
     "./confetti-palette": "./src/confettiPalette.ts",
     "./conversation-search": "./src/conversationSearch.ts",
+    "./app-not-running-devices": "./src/appNotRunningDevices.ts",
     "./device-list": "./src/deviceList.ts",
     "./device-icons": "./src/deviceIcons.ts",
     "./device-link-contract": "./src/deviceLinkContract.ts",

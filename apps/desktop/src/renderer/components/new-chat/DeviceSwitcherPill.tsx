@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
+import { useAppNotRunningDevices } from '@/features/device-link/appNotRunningDevicesStore';
 import { deviceInstanceSuffixes, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
 import { sortDevicesByOnlineAndRecency } from '@/features/device-link/deviceSort';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -52,6 +53,7 @@ export function DeviceSwitcherPill({
 }: Props) {
   const { t } = useTranslation();
   const directory = useDeviceLinkDeviceList();
+  const appNotRunning = useAppNotRunningDevices();
   const identities = useMemo(() => {
     const known = new Map((directory ?? []).map((device) => [device.deviceId, device] as const));
     const suffixes = deviceInstanceSuffixes([
@@ -173,9 +175,11 @@ export function DeviceSwitcherPill({
               name={device.name}
               {...identityOf(device)}
               hint={
-                device.online
-                  ? t('newChat.deviceSwitcher.onlineHint')
-                  : t('newChat.deviceSwitcher.offlineHint')
+                !device.online
+                  ? t('newChat.deviceSwitcher.offlineHint')
+                  : appNotRunning.has(device.deviceId)
+                    ? t('settings.devices.status.appNotRunning')
+                    : t('newChat.deviceSwitcher.onlineHint')
               }
               online={device.online}
               disabled={!device.online}

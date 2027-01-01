@@ -9290,6 +9290,7 @@
       "thisDevice": "This device",
       "status": {
         "online": "Online",
+        "appNotRunning": "App not running",
         "busy": "Busy"
       },
       "lastSeen": "Last seen {{time}}",

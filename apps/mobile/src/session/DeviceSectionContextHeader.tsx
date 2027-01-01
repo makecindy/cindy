@@ -13,6 +13,7 @@ export interface DeviceSectionContextHeaderProps {
   device?: DeviceView | null;
   online: boolean;
   slow?: boolean;
+  appNotRunning?: boolean;
   connection?: DeviceConnectionReading;
   compact?: boolean;
 }
@@ -23,6 +24,7 @@ export function DeviceSectionContextHeader({
   device,
   online,
   slow = false,
+  appNotRunning = false,
   connection,
   compact = false,
 }: DeviceSectionContextHeaderProps) {
@@ -38,7 +40,8 @@ export function DeviceSectionContextHeader({
 
   const statusText = !online
     ? t('devices.presentation.deviceList.status.offline')
-    : slow ? t('deviceLink.slow.title') : t('devices.glance.online');
+    : slow ? t('deviceLink.slow.title')
+      : appNotRunning ? t('devices.presentation.deviceList.status.appNotRunning') : t('devices.glance.online');
   const pathKey = online ? (connection?.path ?? 'pending') : 'offline';
   const pathLabel = online && !slow ? t(`devices.management.connection.${pathKey}`) : null;
   let transportLabel = online && connection?.transport

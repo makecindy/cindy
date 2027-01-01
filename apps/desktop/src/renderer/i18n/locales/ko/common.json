@@ -9228,6 +9228,7 @@
       "thisDevice": "이 기기",
       "status": {
         "online": "온라인",
+        "appNotRunning": "앱이 실행되지 않음",
         "busy": "작업 중"
       },
       "lastSeen": "마지막 접속 {{time}}",

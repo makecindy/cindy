@@ -1,4 +1,5 @@
 import { PEER_NOT_REACHED_MESSAGE, isScopedPeer } from '@cindy/device-link';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -6,6 +7,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
+import { appNotRunningDevicesStore } from './appNotRunningDevicesStore';
 import { remoteProjectsStore } from './remoteProjectsStore';
 
 const UNSUPPORTED_CHANNEL_BACKOFF_MS = 10 * 60_000;
@@ -115,6 +117,8 @@ export function recordPeerUpstreamDisconnected(
     lifecycleEpoch: fence.lifecycleEpoch,
     generation: fence.generation,
   });
+  if (isPeerAppNotRunningError(error)) appNotRunningDevicesStore.noteNotRunning(deviceId);
+  else appNotRunningDevicesStore.clear(deviceId);
   return true;
 }
 
@@ -140,6 +144,7 @@ export function subscribePeerUpstreamCleared(listener: (deviceId: string) => voi
 }
 
 export function clearPeerUpstreamDisconnected(deviceId: string): void {
+  appNotRunningDevicesStore.clear(deviceId);
   const wasDisconnected = peerUpstreamDisconnectedByDevice.delete(deviceId);
   peerUpstreamGenerations.set(deviceId, ++peerUpstreamGenerationSeq);
   if (wasDisconnected) {
@@ -148,6 +153,7 @@ export function clearPeerUpstreamDisconnected(deviceId: string): void {
 }
 
 export function clearAllPeerUpstreamDisconnected(): void {
+  appNotRunningDevicesStore.clearAll();
   peerUpstreamDisconnectedByDevice.clear();
   peerUpstreamGenerations.clear();
   peerUpstreamFloor = ++peerUpstreamGenerationSeq;

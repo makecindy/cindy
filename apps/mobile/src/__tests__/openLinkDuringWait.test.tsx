@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, RELAY_AUTH_CHANNEL, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer, type DeviceLinkFrameAuth, type Envelope, type LinkAcceptPayload } from '@cindy/device-link';
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, RELAY_AUTH_CHANNEL, REMOTE_DESKTOP_CHANNEL, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer, type DeviceLinkFrameAuth, type Envelope, type LinkAcceptPayload } from '@cindy/device-link';
 
 const net = vi.hoisted(() => ({
   dials: [] as Array<(connected: boolean) => void>,
@@ -108,6 +108,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getItemAsync } from 'expo-secure-store';
 import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import * as responsiveness from '../device-link/unresponsiveDevicesStore';
+import { appNotRunningDevicesStore } from '../device-link/appNotRunningDevicesStore';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
 import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
@@ -1167,6 +1168,28 @@ describe('a sessions subscription on a computer whose Cindy is closed', () => {
     await finishDial('relay');
   });
   afterEach(() => off());
+
+  it('marks the computer in device lists until its app answers, whatever its remote desktop answers', async () => {
+    const marked = () => [...appNotRunningDevicesStore.getSnapshot()];
+    failure = 'CINDY_UPSTREAM_DISCONNECTED';
+    await subscribe('home', 'sessions');
+    expect(marked()).toEqual([]);
+    await waitUntil(() => marked().length > 0);
+    expect(marked()).toEqual(['host']);
+
+    const answerRead = wire.answerInvoke!;
+    wire.answerInvoke = env => channelOf(env) === REMOTE_DESKTOP_CHANNEL
+      ? { v: 1, kind: 'invoke-result', id: env.id, src: env.dst, dst: 'mobile', payload: { ok: true, result: { sessions: [] } } }
+      : answerRead(env);
+    const desktop = await start(() => context.invoke('host', REMOTE_DESKTOP_CHANNEL, [{ op: 'sessions' }]));
+    await waitUntil(() => desktop.result() !== undefined);
+    expect(desktop.result()).toMatchObject({ value: { sessions: [] } });
+    expect(marked()).toEqual(['host']);
+
+    failure = null;
+    await waitUntil(() => outcomes.mock.lastCall?.[1] === 'acknowledged');
+    expect(marked()).toEqual([]);
+  });
 
   it('reports it as running again once the computer confirms, even if the task content then times out', async () => {
     failure = 'CINDY_UPSTREAM_DISCONNECTED';

@@ -14,6 +14,8 @@ import {
   isTransientRemoteError,
 } from '@/features/device-link/refreshRemoteSessions';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
+import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import {
   applyRemoteSessionActivity,
@@ -1772,6 +1774,36 @@ describe('steady peer upstream disconnect stops inner burst retries', () => {
       expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(expectedChannels);
     },
   );
+
+  it('marks the computer after its app stays closed for a few seconds and clears it with the next answer', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      const marked = () => appNotRunningDevicesStore.getSnapshot().has(device);
+      const read = async (marker?: string) => {
+        if (marker) invoke.mockRejectedValue(new Error(`Error invoking remote method 'device-link:invoke': Error: [IPC_ERROR] ${marker}`));
+        else invoke.mockResolvedValue([]);
+        await refreshRemoteDeviceSessions(device, 'Mac B', { maxAttempts: 1, sleep: noSleep });
+        return marked();
+      };
+      expect(await read('CINDY_UPSTREAM_DISCONNECTED')).toBe(false);
+      vi.advanceTimersByTime(APP_NOT_RUNNING_CONFIRM_MS);
+      expect(await read('CINDY_UPSTREAM_DISCONNECTED')).toBe(true);
+      expect(await read()).toBe(false);
+      for (const marker of ['CINDY_APP_UPGRADING', 'REMOTE_DAEMON_STOPPED']) {
+        await read(marker);
+        vi.advanceTimersByTime(APP_NOT_RUNNING_CONFIRM_MS);
+        expect(await read(marker)).toBe(false);
+      }
+      await read('CINDY_UPSTREAM_DISCONNECTED');
+      vi.advanceTimersByTime(APP_NOT_RUNNING_CONFIRM_MS);
+      expect(await read('CINDY_UPSTREAM_DISCONNECTED')).toBe(true);
+      expect(await read('CINDY_APP_UPGRADING')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      appNotRunningDevicesStore.clearAll();
+    }
+  });
 
   it('fails fast on CINDY_UPSTREAM_DISCONNECTED in readAndSyncRemoteScheduleIndex while keeping CINDY_APP_UPGRADING retry', async () => {
     vi.useFakeTimers();

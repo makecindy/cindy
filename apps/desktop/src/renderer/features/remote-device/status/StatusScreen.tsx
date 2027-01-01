@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { lastInputWasPointer } from '@/components/ui/tooltip';
 import { deviceInstanceSuffixes, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { useAppNotRunningDevices } from '@/features/device-link/appNotRunningDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { useUpdateAll } from '@/features/remote-connection-v2/updateAll/useUpdateAll';
@@ -121,6 +122,7 @@ export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ..
   const revokedByPeer = useIdStore(revokedDevicesStore);
   const unresponsive = useIdStore(unresponsiveDevicesStore);
   const untrusted = useIdStore(untrustedTransportDevicesStore);
+  const appNotRunning = useAppNotRunningDevices();
 
   const { offlineTargetOf, wakePhaseById, wakeFailedIds } = wol;
   const base = useMemo(
@@ -131,6 +133,7 @@ export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ..
         routes: peerLinks.agentNetRoutes ?? [],
         controlledBy: s.controlledBy,
         unresponsive,
+        appNotRunning,
         untrusted,
         revokedByPeer,
         newIds: freshIds,
@@ -143,6 +146,7 @@ export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ..
       t,
     ),
     [
+      appNotRunning,
       cloud,
       control.activeLocalViewerIds,
       control.activityById,

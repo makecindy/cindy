@@ -38,6 +38,7 @@ export interface Peer {
   peerRevoked?: boolean;
   noDesktop?: boolean;
   problem?: 'identity' | 'unresponsive';
+  appClosed?: boolean;
   fresh?: boolean;
   wake?: 'ready' | 'outdated' | 'none';
   power?: 'all' | 'off';
@@ -65,6 +66,7 @@ export interface Fleet {
   fresh: string[];
   untrusted: string[];
   unresponsive: string[];
+  appClosed: string[];
   peerRevoked: string[];
 }
 
@@ -129,7 +131,7 @@ export function makeFleet(peers: readonly Peer[], zh: boolean, self: Partial<Dev
     }],
     links: [], routes: [], visitors: [], updates: new Map(), sessions: new Map(), tasks: new Map(), idleSeconds: new Map(),
     wol: { offlineTargets: {}, remotePowerEnabledDeviceIds: [], remotePowerDisabledDeviceIds: [], remotePowerActionsByDeviceId: {}, outdatedProxyDeviceIds: [] },
-    ssh: [], machines: [], cloudUpdates: new Map(), fresh: [], untrusted: [], unresponsive: [], peerRevoked: [],
+    ssh: [], machines: [], cloudUpdates: new Map(), fresh: [], untrusted: [], unresponsive: [], appClosed: [], peerRevoked: [],
   };
   const selfVersion = fleet.devices[0]!.appVersion ?? LATEST;
   fleet.updates.set(SELF_ID, { ...updateStatus({ id: SELF_ID, zh: '', en: '' }, selfVersion), ...selfStatus });
@@ -190,6 +192,7 @@ export function makeFleet(peers: readonly Peer[], zh: boolean, self: Partial<Dev
     if (peer.fresh) fleet.fresh.push(peer.id);
     if (peer.problem === 'identity') fleet.untrusted.push(peer.id);
     if (peer.problem === 'unresponsive') fleet.unresponsive.push(peer.id);
+    if (peer.appClosed) fleet.appClosed.push(peer.id);
     if (peer.peerRevoked) fleet.peerRevoked.push(peer.id);
     if (peer.cloud) {
       const { zone, zoneZh, ...machine } = peer.cloud;

@@ -9381,6 +9381,7 @@
       "thisDevice": "Este dispositivo",
       "status": {
         "online": "Online",
+        "appNotRunning": "App fechado",
         "busy": "Ocupado"
       },
       "lastSeen": "Visto por último {{time}}",

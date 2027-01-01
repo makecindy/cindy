@@ -377,6 +377,7 @@
         "ready": "Steuerbar",
         "busy": "Wird ausgeführt",
         "offline": "Offline",
+        "appNotRunning": "App läuft nicht",
         "remoteDisabled": "Fernsteuerung aus",
         "accessRevoked": "Zugriff widerrufen",
         "self": "Dieses Gerät"

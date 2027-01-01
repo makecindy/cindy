@@ -377,6 +377,7 @@
         "ready": "可控制",
         "busy": "运行中",
         "offline": "离线",
+        "appNotRunning": "应用未运行",
         "remoteDisabled": "未开启远程控制",
         "accessRevoked": "已撤销访问权限",
         "self": "本机"

@@ -377,6 +377,7 @@
         "ready": "Controllable",
         "busy": "Running",
         "offline": "Offline",
+        "appNotRunning": "App not running",
         "remoteDisabled": "Remote control off",
         "accessRevoked": "Access revoked",
         "self": "This device"

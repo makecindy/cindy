@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { DeviceLinkError, isAwaitingPeerAckError, parseSharedTaskPeer, type DeviceLinkErrorCode } from '@cindy/device-link';
 import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
+import { appNotRunningDevicesStore } from '@/device-link/appNotRunningDevicesStore';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import {
@@ -205,6 +206,7 @@ export function settleDeviceSend(
 
 export function clearDeviceResponsivenessTrackingFor(deviceId: string): void {
   breaker.clear(deviceId);
+  appNotRunningDevicesStore.clear(deviceId);
 }
 
 export function classifyDeviceSendFailure(error: unknown): BreakerSettleOutcome {
@@ -251,5 +253,6 @@ export function classifyLinkOpenFailure(error: unknown): BreakerSettleOutcome {
 
 export function resetDeviceResponsivenessTracking(): void {
   breaker.resetAll();
+  appNotRunningDevicesStore.clearAll();
   unresponsiveDevicesStore.clearAll();
 }

@@ -377,6 +377,7 @@
         "ready": "Bisa dikendalikan",
         "busy": "Berjalan",
         "offline": "Offline",
+        "appNotRunning": "Aplikasi tidak berjalan",
         "remoteDisabled": "Kontrol jarak jauh nonaktif",
         "accessRevoked": "Akses dicabut",
         "self": "Perangkat ini"

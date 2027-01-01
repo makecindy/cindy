@@ -294,6 +294,7 @@ import { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnecti
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { revokedDevicesStore, useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { useAppNotRunningDevices } from '@/device-link/appNotRunningDevicesStore';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import {
   applyRemoteScheduleTimingsToIndex,
@@ -1163,6 +1164,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     (next) => saveHomeCollapse({ expandedAutomationGroups: next }));
   const [rawDeviceConnectionStates, setDeviceConnectionStates] = useState<Record<string, HomeDeviceConnectionState>>({});
   const unresponsiveDevices = useUnresponsiveDevices();
+  const appNotRunningDevices = useAppNotRunningDevices();
   unresponsiveDevicesRef.current = unresponsiveDevices;
   const deviceConnectionStates = useMemo<Record<string, HomeDeviceConnectionState>>(() => {
     if (unresponsiveDevices.size === 0) return rawDeviceConnectionStates;
@@ -5481,6 +5483,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         collections={scopeCollections}
         disconnectedDeviceIds={disconnectedDeviceIds}
         slowDeviceIds={slowDeviceIds}
+        appNotRunningDeviceIds={appNotRunningDevices}
         filters={home.deviceFilters}
         onClose={() => setDeviceMenuOpen(false)}
         onClosed={handleDeviceMenuClosed}
@@ -5757,6 +5760,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 device={targetDeviceView}
                 online={targetOnline}
                 slow={slowDeviceIds.has(target.deviceId)}
+                appNotRunning={appNotRunningDevices.has(target.deviceId)}
                 connection={targetConnection}
                 compact={Platform.OS === 'ios'}
               />
@@ -5816,6 +5820,7 @@ function DeviceMenuModal({
   collections,
   disconnectedDeviceIds,
   slowDeviceIds,
+  appNotRunningDeviceIds,
   filters,
   onClose,
   onClosed,
@@ -5828,6 +5833,7 @@ function DeviceMenuModal({
   collections: readonly RemoteHomeCollection[];
   disconnectedDeviceIds: ReadonlySet<string>;
   slowDeviceIds: ReadonlySet<string>;
+  appNotRunningDeviceIds: ReadonlySet<string>;
   filters: readonly MobileHomeDeviceFilterItem[];
   onClose(): void;
   onClosed?(): void;
@@ -5901,7 +5907,8 @@ function DeviceMenuModal({
                   onPress={() => onSelect(item)}
                   selected={item.selected}
                   subtitle={offline ? t('devices.presentation.deviceList.status.offline')
-                    : item.deviceId && slowDeviceIds.has(item.deviceId) ? t('deviceLink.slow.title') : undefined}
+                    : item.deviceId && slowDeviceIds.has(item.deviceId) ? t('deviceLink.slow.title')
+                      : item.deviceId && appNotRunningDeviceIds.has(item.deviceId) ? t('devices.presentation.deviceList.status.appNotRunning') : undefined}
                   testID={item.deviceId ? `home.deviceChip.${sanitizeDeviceChipTestId(item.deviceId)}` : undefined}
                 />
               );

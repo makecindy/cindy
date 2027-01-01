@@ -9228,6 +9228,7 @@
       "thisDevice": "このデバイス",
       "status": {
         "online": "オンライン",
+        "appNotRunning": "アプリ未起動",
         "busy": "作業中"
       },
       "lastSeen": "最終オンライン {{time}}",

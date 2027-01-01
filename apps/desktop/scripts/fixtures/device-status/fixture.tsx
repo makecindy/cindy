@@ -1,8 +1,10 @@
 import { useTranslation } from 'react-i18next';
+import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import type { PeerAppUpdateRequest, PeerAppUpdateStatus } from '@cindy/device-link';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { revokedDevicesStore } from '../../../src/renderer/features/device-link/revokedDevicesStore';
+import { appNotRunningDevicesStore } from '../../../src/renderer/features/device-link/appNotRunningDevicesStore';
 import { unresponsiveDevicesStore } from '../../../src/renderer/features/device-link/unresponsiveDevicesStore';
 import { untrustedTransportDevicesStore } from '../../../src/renderer/features/device-link/untrustedTransportDevicesStore';
 import { UpdateQueueMount } from '../../../src/renderer/features/remote-connection-v2/updateAll/UpdateQueueMount';
@@ -41,6 +43,10 @@ if (scene.queue) changeUpdateQueue(() => scene.queue!);
 for (const id of fleet.untrusted) untrustedTransportDevicesStore.apply(id, true);
 for (const id of fleet.peerRevoked) revokedDevicesStore.markRevoked(id);
 unresponsiveDevicesStore.replaceAll(fleet.unresponsive);
+for (const id of fleet.appClosed) {
+  appNotRunningDevicesStore.noteNotRunning(id);
+  setTimeout(() => appNotRunningDevicesStore.noteNotRunning(id), APP_NOT_RUNNING_CONFIRM_MS);
+}
 
 function patchDevice(deviceId: string, patch: Partial<Device>): void {
   fleet.devices = fleet.devices.map((device) => (device.deviceId === deviceId ? { ...device, ...patch } : device));

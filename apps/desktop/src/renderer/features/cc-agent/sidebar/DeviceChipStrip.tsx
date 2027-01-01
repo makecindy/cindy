@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
 import { MACHINE_LOCAL, isMachineSelected } from '@/features/device-link/selectedMachineStore';
+import { useAppNotRunningDevices } from '@/features/device-link/appNotRunningDevicesStore';
 import { useMachineSwitcher } from '@/features/device-link/useMachineSwitcher';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -25,6 +26,7 @@ interface DeviceChip {
   name: string;
   offline: boolean;
   rejected: boolean;
+  statusLabel?: string;
 }
 
 const CHIP_CLASS = cn(
@@ -84,13 +86,11 @@ function DeviceTip({
 function OverflowDeviceItem({
   chip,
   lamp,
-  offlineLabel,
   onDismiss,
   onPick,
 }: {
   chip: DeviceChip;
   lamp: DeviceLamp | null;
-  offlineLabel: string;
   onDismiss: () => void;
   onPick: (additive: boolean) => void;
 }): ReactNode {
@@ -119,8 +119,8 @@ function OverflowDeviceItem({
         {chip.rejected && <Ban size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
         <span className="min-w-0 flex-1 truncate">{chip.name}</span>
         {lamp?.dot}
-        {chip.offline && !chip.rejected && (
-          <span className="shrink-0 text-xs text-[var(--text-tertiary)]">{offlineLabel}</span>
+        {chip.statusLabel && (
+          <span className="shrink-0 text-xs text-[var(--text-tertiary)]">{chip.statusLabel}</span>
         )}
       </DropdownMenuItem>
     </DeviceTip>
@@ -131,6 +131,7 @@ export function DeviceChipStrip(): ReactNode {
   const { t } = useTranslation();
   const { devices, selectedDeviceId, select, toggle } = useMachineSwitcher();
   const lamps = useContext(DeviceLampsContext);
+  const appNotRunning = useAppNotRunningDevices();
   const ensureConversationListVisible = useEnsureConversationListVisible();
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
 
@@ -141,18 +142,23 @@ export function DeviceChipStrip(): ReactNode {
       offline: false,
       rejected: false,
     },
-    ...devices.map((device) => ({
-      id: device.deviceId,
-      name: device.name,
-      offline: !device.online,
-      rejected: device.status === 'rejected',
-    })),
+    ...devices.map((device) => {
+      const rejected = device.status === 'rejected';
+      return {
+        id: device.deviceId,
+        name: device.name,
+        offline: !device.online,
+        rejected,
+        statusLabel: rejected ? undefined
+          : !device.online ? t('ccAgent.sidebar.deviceGroup.offline')
+            : appNotRunning.has(device.deviceId) ? t('settings.devices.status.appNotRunning') : undefined,
+      };
+    }),
   ];
   const { inline, overflow } = splitDeviceChips(chips, selectedDeviceId);
   useEffect(() => {
     if (overflow.length === 0) setOverflowMenuOpen(false);
   }, [overflow.length]);
-  const offlineLabel = t('ccAgent.sidebar.deviceGroup.offline');
   const lampLabels = {
     done: t('agentIsland.native.summaryUnread'),
     awaiting: t('ccAgent.sidebar.status.needsAttention'),
@@ -196,7 +202,7 @@ export function DeviceChipStrip(): ReactNode {
         const selected = isMachineSelected(selectedDeviceId, chip.id);
         const muted = chip.offline || chip.rejected;
         const lamp = lampFor(chip);
-        const hint = chip.offline && !chip.rejected ? offlineLabel : lamp?.hint;
+        const hint = chip.statusLabel ?? lamp?.hint;
         return (
           <DeviceTip
             key={chip.id}
@@ -228,7 +234,6 @@ export function DeviceChipStrip(): ReactNode {
           onOpenChange={setOverflowMenuOpen}
           overflow={overflow}
           lampFor={lampFor}
-          offlineLabel={offlineLabel}
           onPick={pick}
         />
       )}
@@ -241,14 +246,12 @@ function OverflowDeviceMenu({
   onOpenChange,
   overflow,
   lampFor,
-  offlineLabel,
   onPick,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   overflow: DeviceChip[];
   lampFor: (chip: DeviceChip) => DeviceLamp | null;
-  offlineLabel: string;
   onPick: (chip: DeviceChip, additive: boolean) => void;
 }): ReactNode {
   const { t } = useTranslation();
@@ -280,7 +283,6 @@ function OverflowDeviceMenu({
             key={chip.id}
             chip={chip}
             lamp={lampFor(chip)}
-            offlineLabel={offlineLabel}
             onDismiss={() => onOpenChange(false)}
             onPick={(additive) => onPick(chip, additive)}
           />

@@ -215,6 +215,7 @@ export default {
     default: { about: 'Four devices, nothing to do: opens on this computer' },
     attention: { about: 'Nineteen devices; opens on the first one that needs attention' },
     device: { about: 'A computer two devices are connected to, with running tasks' },
+    'app-closed': { about: 'An online computer whose app is closed; remote desktop still works' },
     'in-use': { about: 'Three devices use this computer' },
     wake: { about: 'An offline computer that another one can wake' },
     cloud: { about: 'Cloud computers in every state' },
@@ -247,6 +248,12 @@ export default {
     if (ui.case === 'self-windows-persistent' || ui.case === 'self-windows-session') {
       const hint = ui.case === 'self-windows-persistent' ? 'remoteDesktop.windowsPersistentReady' : 'statusDevices.self.lock.ready';
       await detail(page, 'this-device').getByText(await ui.t(hint), { exact: true }).waitFor();
+    }
+    if (ui.case === 'app-closed') {
+      const label = await ui.t('settings.devices.status.appNotRunning');
+      await row(page, 'macmini').getByText(label, { exact: true }).waitFor();
+      await detail(page, 'devices').getByText(label).waitFor();
+      assert.equal(await (await button(detail(page, 'devices'), ui, 'remoteDesktop.title')).isEnabled(), true);
     }
     await ui.capture('open');
     await STEPS[ui.case]?.(page, ui);

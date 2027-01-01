@@ -377,6 +377,7 @@
         "ready": "操作可能",
         "busy": "実行中",
         "offline": "オフライン",
+        "appNotRunning": "アプリ未起動",
         "remoteDisabled": "リモートコントロールがオフ",
         "accessRevoked": "アクセス権が取り消されました",
         "self": "このデバイス"

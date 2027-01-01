@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { appLabel, platformLabel, relativeTime } from '@/components/settings/deviceLabels';
 import { Tooltip } from '@/components/ui/tooltip';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { useAppNotRunningDevices } from '@/features/device-link/appNotRunningDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { DeviceCardHeading } from '@/features/remote-connection-v2/DeviceCardHeading';
@@ -86,6 +87,7 @@ function DeviceInfoCard({
   const devices = useDeviceLinkDeviceList();
   const device = devices?.find((peer) => peer.deviceId === deviceId);
   const snapshot = usePeerLinks(true);
+  const appNotRunning = useAppNotRunningDevices().has(deviceId);
   const unresponsive = useSyncExternalStore(
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
@@ -116,7 +118,7 @@ function DeviceInfoCard({
   const live = node?.status === 'direct' || node?.status === 'relay';
   const status = node
     ? live
-      ? t('settings.devices.status.online')
+      ? t(`settings.devices.status.${appNotRunning ? 'appNotRunning' : 'online'}`)
       : pathLabel(node, '', t)
     : connectionStatus && t(sessionStatusLabels[connectionStatus]);
   const rows: [string, string | false | null | undefined][] = [

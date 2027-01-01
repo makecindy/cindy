@@ -9228,6 +9228,7 @@
       "thisDevice": "此機",
       "status": {
         "online": "在線",
+        "appNotRunning": "應用未啟",
         "busy": "方忙"
       },
       "lastSeen": "末見於 {{time}}",

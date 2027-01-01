@@ -9,12 +9,16 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => directory.devices,
 }));
 
+import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
+import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
 import { DeviceSwitcherPill } from '../DeviceSwitcherPill';
 import type { SelectableDevice } from '@/hooks/useControllableDevices';
 
 afterEach(() => {
   cleanup();
   directory.devices = [];
+  appNotRunningDevicesStore.clearAll();
+  vi.useRealTimers();
 });
 
 const PEERS: SelectableDevice[] = [
@@ -43,6 +47,21 @@ describe('DeviceSwitcherPill', () => {
     fireEvent.click(screen.getByRole('button', { name: /Shared Mac/ }));
     expect(onSelectShare).toHaveBeenCalledWith(share);
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('labels a computer whose app is not running without disabling it', () => {
+    vi.useFakeTimers();
+    for (const id of ['peer-1', 'peer-4']) {
+      appNotRunningDevicesStore.noteNotRunning(id);
+      vi.advanceTimersByTime(APP_NOT_RUNNING_CONFIRM_MS);
+      appNotRunningDevicesStore.noteNotRunning(id);
+    }
+    const onChange = vi.fn();
+    render(<DeviceSwitcherPill devices={PEERS} value={null} onChange={onChange} open onOpenChange={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Mac mini.*settings\.devices\.status\.appNotRunning/ }));
+    expect(onChange).toHaveBeenCalledWith('peer-4', 'Mac mini');
+    expect(screen.getByRole('button', { name: /cindy-dash-us-desktop.*offlineHint/ })).toBeTruthy();
   });
 
   it('shows the selected development instance and sends its original ID and name', () => {

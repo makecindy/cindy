@@ -54,6 +54,7 @@ export interface StatusDevice {
   version: string | null;
   fresh: boolean;
   problem: StatusProblem | null;
+  appNotRunning: boolean;
   peerRevoked: boolean;
   peerAllows: boolean;
   iControl: boolean;
@@ -206,6 +207,7 @@ function quietHint(device: StatusDevice, t: Translate): StatusHint | null {
   const say = (key: string) => t(`statusDevices.device.hint.${key}`);
   if (device.update && device.update !== 'failed' && device.update !== 'lost') return { text: say('updating'), moving: true };
   if (device.update) return { text: say('updateFailed'), bad: true };
+  if (device.appNotRunning) return { text: t('settings.devices.status.appNotRunning') };
   if (device.fresh) return { text: t('remoteDevice.statusModal.card.newBadge') };
   if (device.legacyCloud?.progress) return { text: device.legacyCloud.label, moving: true };
   if (device.controllable) {
@@ -309,14 +311,17 @@ export function describeDevice(device: StatusDevice, t: Translate): DeviceState 
       pip: 'bad',
     };
   }
-  const online = t('settings.devices.status.online');
+  const online = [
+    t('settings.devices.status.online'),
+    device.appNotRunning ? t('settings.devices.status.appNotRunning') : null,
+  ].filter(Boolean).join(t('statusDevices.factSeparator'));
   const facts = activityFacts(device, t);
   if (facts.length > 0) {
     return {
       ...base,
       group: 'active',
       line: facts.join(t('statusDevices.factSeparator')),
-      hint: device.update ? quietHint(device, t) : null,
+      hint: device.update || device.appNotRunning ? quietHint(device, t) : null,
       status: online,
       pip: 'ok',
       action: device.here ? 'disconnect' : null,

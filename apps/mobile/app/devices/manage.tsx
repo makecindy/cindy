@@ -18,6 +18,7 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { toDeviceListItems } from '@/device-link/devices';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import type { DeviceView } from '@cindy/device-link';
+import { useAppNotRunningDevices } from '@/device-link/appNotRunningDevicesStore';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
@@ -105,6 +106,7 @@ function DeviceManagementContent() {
   const manager = useDeviceManagement(apiFetch, focused, 'management');
   const { getDeviceConnections, getPresenceAvailability, isDeviceConnectionSlow } = useDeviceLinkActions();
   const revoked = useRevokedDevices();
+  const appNotRunningDeviceIds = useAppNotRunningDevices();
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -292,6 +294,7 @@ function DeviceManagementContent() {
       <DeviceManagementList
         rows={rows}
         connections={connections}
+        appNotRunningDeviceIds={appNotRunningDeviceIds}
         busy={manager.loading || manager.renameSaving || manager.deleteSaving}
         liveStatuses={monitoring.statuses}
         remoteDesktopSessions={monitoring.remoteDesktopSessions}
