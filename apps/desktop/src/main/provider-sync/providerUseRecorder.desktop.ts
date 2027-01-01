@@ -43,7 +43,7 @@ import type {
   ProviderUseView,
 } from '../../shared/providerUseView.js';
 import { onLocalProvidersChanged } from './localProviderChanges.js';
-import { createLocalProviderReader, type LocalProviderSources } from './localProviderFacts.js';
+import { createLocalProviderReader, pluginEngineCanServeRemotely, type LocalProviderSources } from './localProviderFacts.js';
 import { applyProviderUseLocally } from './localProviderUseApply.js';
 import { createLocalProvidersLoaded } from './localProvidersLoaded.js';
 import { setProviderListingGate, setProviderUseDecisionGate } from './providerListingGate.js';
@@ -147,6 +147,10 @@ const desktopProviderUseRecorder = createProviderUseRecorder({
       return delegatedProviderShareLeases().some((item) => item.lease.access.providerId === fact.localId);
     },
     async set(fact, enabled) {
+      if (enabled && fact.kind === 'plugin-engine' && !pluginEngineCanServeRemotely(listPluginEngineViews(), fact.localId)) {
+        log.info('remote access not opened: the plugin engine cannot be used from other computers');
+        return;
+      }
       await setRemoteProviderInvocationEnabled(fact.localId, enabled);
       log.info('remote access followed the table', { kind: fact.kind, enabled });
       viewChanged();

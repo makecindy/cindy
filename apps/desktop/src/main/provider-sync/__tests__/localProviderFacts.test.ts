@@ -8,6 +8,7 @@ import {
   createBoundProviderReader,
   createLocalProviderReader,
   localProviderEntryKeys,
+  pluginEngineCanServeRemotely,
   providerIdDigest,
   providerNameWithoutEmail,
   providerPlaceFingerprint,
@@ -199,6 +200,16 @@ describe('what this computer has', () => {
     expect(local('cindy-local-ollama', { connected: false })).toMatchObject({ kind: 'local-model', status: 'unreachable' });
     expect(local('vllm', { routing: { codex: { upstream: 'http://localhost:8000/v1' } } } as Partial<ProviderView>)).toMatchObject({ kind: 'local-model' });
     expect(local('relay', { routing: { codex: { upstream: 'https://relay.example/v1' } } } as Partial<ProviderView>)).toMatchObject({ kind: 'api' });
+  });
+
+  it('serves a plugin engine to other computers only when the engine supports remote use', () => {
+    const engines = [
+      engine('remote', { remoteUse: { supported: true, enabled: false } } as Partial<PluginEngineView>),
+      engine('local-only', { remoteUse: { supported: false, enabled: false } } as Partial<PluginEngineView>),
+      engine('unknown'),
+    ];
+    expect(engines.map((item) => pluginEngineCanServeRemotely(engines, item.providerId))).toEqual([true, false, false]);
+    expect(pluginEngineCanServeRemotely(engines, 'acp-plugin:missing')).toBe(false);
   });
 
   it('lists the plugin engines the settings page lists', () => {

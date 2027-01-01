@@ -181,6 +181,10 @@ function pluginEngineFact(engine: PluginEngineView, input: LocalProviderInventor
   };
 }
 
+export function pluginEngineCanServeRemotely(engines: readonly PluginEngineView[], localId: string): boolean {
+  return engines.find((engine) => engine.providerId === localId)?.remoteUse?.supported === true;
+}
+
 export function buildLocalProviderFacts(input: LocalProviderInventory): LocalProviderFact[] {
   const configs = new Map(input.customConfigs.map((config) => [config.id, config]));
   const facts: LocalProviderFact[] = [];
