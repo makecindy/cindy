@@ -16,7 +16,7 @@ export function readTaskActionInput(sessionId: string,
   const ownerInput = !sharedGuest && (coordinator?.isActiveInputOwnerAuthored(sessionId) ?? false);
   const accountScoped = !sharedGuest && (coordinator?.isActiveInputAccountScoped(sessionId) ?? false);
   return {
-    key: JSON.stringify({ ...input, direct: direct?.clientId }),
+    key: JSON.stringify({ ...input, direct: direct ? [direct.clientId, direct.generation] : undefined }),
     permission: resolveGhostFsSessionSnapshot(getSession, sessionId, session?.instanceId),
     ownerInput,
     accountScoped,

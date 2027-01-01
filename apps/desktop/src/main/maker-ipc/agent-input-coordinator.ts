@@ -1608,13 +1608,14 @@ export class AgentInputCoordinator {
     };
   }
 
-  getActiveDirectTurn(sessionId: string): TrackedDirectTurn | null {
+  getActiveDirectTurn(sessionId: string): TrackedDirectTurn & { generation: number } | null {
     if (this.states.get(sessionId)?.activeTurn) return null;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     const turn = runtime ? this.directTurns.get(runtime) : undefined;
     if (!turn || turn.signal.aborted || turn.generation !== this.deps.getTurnGeneration?.(sessionId)) return null;
     const terminal = this.readObservedCurrentTurnTerminal(sessionId);
-    return terminal && terminal.kind !== 'none' && terminal.generation === turn.generation ? null : turn.input;
+    return terminal && terminal.kind !== 'none' && terminal.generation === turn.generation
+      ? null : { ...turn.input, generation: turn.generation };
   }
 
   rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {

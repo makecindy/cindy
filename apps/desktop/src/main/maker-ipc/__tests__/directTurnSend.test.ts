@@ -148,13 +148,13 @@ describe('direct turn input', () => {
     expect(h.scoped()).toBe(false);
   });
 
-  it('gives each direct turn its own action boundary', async () => {
+  it.each(['second', 'first'])('gives each direct turn its own action boundary (next message id: %s)', async clientId => {
     const h = setup();
     await h.send({ clientId: 'first' });
     const first = h.key();
     expect(h.key()).toBe(first);
     h.end('done');
-    await h.send({ clientId: 'second' });
+    await h.send({ clientId });
     expect(h.key()).not.toBe(first);
   });
 });
