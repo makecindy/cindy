@@ -1507,6 +1507,58 @@ it('opens a background window when retrying a failed chat message right after ba
   }
 });
 
+it('aborts an in-flight background send when a longer shared background lease expires after the per-row window', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  let postSignal: AbortSignal | undefined;
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      postSignal = (options as any).signal;
+      return new Promise(() => undefined);
+    }
+    return original(path, options);
+  });
+  const originalBgBegin = h.bgWorkBegin.getMockImplementation()!;
+  const budgets = [5_000, 15_000];
+  h.bgWorkBegin.mockImplementation(async (maxMs: number) => {
+    const budgetMs = budgets.shift() ?? maxMs;
+    return { budgetMs: Math.min(maxMs, budgetMs), end: h.bgWorkEnd };
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await render(Bridge);
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId: 'bg-lease-outlasts-row-grant', text: 'stalled post', mentions: { all: false, botIds: [] },
+      }, 0);
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(postSignal).toBeDefined();
+    expect(postSignal?.aborted).toBe(false);
+    const row = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'bg-lease-outlasts-row-grant')!;
+    expect(hasOutboxBackgroundSend(row)).toBe(true);
+
+    h.appState = 'background';
+    await act(async () => {
+      h.foreground.forEach(fn => fn('background'));
+      await vi.advanceTimersByTimeAsync(4_500);
+    });
+    expect(hasOutboxBackgroundSend(row)).toBe(false);
+    expect(postSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(postSignal?.aborted).toBe(true);
+  } finally {
+    h.bgWorkBegin.mockImplementation(originalBgBegin);
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+    vi.useRealTimers();
+  }
+});
+
 it('keeps the account owner label when quoting from a direct phone entry', async () => {
   const botId = '00000000-0000-4000-8000-000000000003';
   const owner = { id: self, kind: 'human', state: 'joined', name: 'Nickname A', ownerActorId: self, ownerName: '', role: 'member', avatar: null };
@@ -4453,7 +4505,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
 
       h.appState = 'background';
       await act(async () => { h.foreground.forEach(fn => fn('background')); });
-      expect(heldSignal?.aborted).toBe(false);
+      expect(heldSignal?.aborted).toBe(true);
       expect(h.bgWorkBegin).toHaveBeenCalled();
       expect(h.bgWorkEnd).toHaveBeenCalled();
 

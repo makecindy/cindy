@@ -80,7 +80,6 @@ export function useChatOutboxDelivery(accountId: string) {
           clearTimeout(lease.timer);
           lease.grant?.end();
           if (abortIfBackground && !foreground && !hasPendingNativeUploads()
-            && !hasPendingChatWork()
             && !hasActiveChatBackgroundSend()) {
             clearRetry();
             delivery.controller.abort();
