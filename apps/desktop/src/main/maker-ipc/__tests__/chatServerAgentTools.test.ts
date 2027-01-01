@@ -3034,4 +3034,123 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('does not cache partial uploads when a failed attachment never produced a content fingerprint', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-agent-incomplete-fp-'));
+    const workDir = path.join(tmpDir, 'work');
+    await fs.mkdir(workDir, { recursive: true });
+    try {
+      const doc1Path = path.join(workDir, 'doc-1.pdf');
+      const doc2Path = path.join(workDir, 'doc-2.pdf');
+      const doc3Path = path.join(workDir, 'doc-3.pdf');
+      await fs.writeFile(doc1Path, Buffer.from('%PDF-1.7\nalpha-1'));
+      await fs.writeFile(doc2Path, Buffer.from('%PDF-1.7\nbeta--1'));
+      await fs.writeFile(doc3Path, Buffer.from('%PDF-1.7\ngamma-1'));
+      const sqlQuote = (v: string) => `'${v.replaceAll("'", "''")}'`;
+      await db.exec(
+        `UPDATE sessions SET working_dir = ${sqlQuote(workDir)}, status = 'active', remote_host_id = NULL, cleared_at = NULL WHERE id = 'bot-private'`,
+      );
+      const blobStore = {
+        parseBlobUrl: () => null,
+        resolveSafe: () => { throw new Error('unexpected blob'); },
+        readFile: async () => { throw new Error('unexpected blob'); },
+      };
+      const prepareReplyImages = createChatReplyImagePreparer({
+        blobStore,
+        db: () => db,
+        materializeTaskImageTextResult: async (_sid, text) => ({ text, replacements: new Map(), failures: [] }),
+      });
+
+      const uploadedNames: string[] = [];
+      const uploadAttempts = new Map<string, number>();
+      let failDoc2ReadOnce = true;
+      const mediaCore = createChatMediaCore(
+        {
+          fetch: vi.fn(async () => new Response('', { status: 200 })),
+          readMedia: async () => { throw new Error('unexpected readMedia'); },
+          supportedMime: () => true,
+          cacheGeneration: () => 0,
+          captureCacheValidity: () => () => {},
+          isTransientGetTransportReset: () => false,
+          persistentImageCache: () => null,
+        },
+        async (route, _method, data) => {
+          if (route.endsWith('/media')) {
+            const body = data as { name: string };
+            uploadedNames.push(body.name);
+            const attempt = (uploadAttempts.get(body.name) ?? 0) + 1;
+            uploadAttempts.set(body.name, attempt);
+            const id = `fp-${body.name}-${attempt}`;
+            return { id, uploadUrl: `https://upload.example.test/${id}` } as never;
+          }
+          if (route.endsWith('/complete')) return {} as never;
+          throw new Error(`unexpected ${route}`);
+        },
+        () => true,
+        'https://chat.example.test',
+      );
+      const h = createHarness({
+        uploadMedia: (roomId, source, attachments, actorId, assertCurrent, onFileOmitted, onUploaded, uploadOptions) => {
+          const instrumented = attachments.map(item => (
+            item.name === 'doc-2.pdf' && item.readBytes
+              ? {
+                ...item,
+                readBytes: async () => {
+                  if (failDoc2ReadOnce) {
+                    failDoc2ReadOnce = false;
+                    throw Object.assign(new Error('EIO'), { code: 'EIO' });
+                  }
+                  return item.readBytes!();
+                },
+              }
+              : item
+          ));
+          return mediaCore.upload(
+            roomId,
+            source,
+            instrumented,
+            actorId,
+            assertCurrent,
+            onFileOmitted,
+            onUploaded,
+            uploadOptions,
+          );
+        },
+        attachments: { blobStore, prepareReplyImages },
+      });
+
+      const first = await h.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '缺指纹不复用',
+        attachments: ['doc-1.pdf', 'doc-2.pdf', 'doc-3.pdf'],
+        asTeammate: true,
+        idempotencyKey: 'idem-incomplete-fp-1',
+      });
+      expect(first.ok).toBe(false);
+      expect(uploadedNames).toHaveLength(2);
+
+      await fs.writeFile(doc2Path, Buffer.from('%PDF-1.7\nbeta--2'));
+      uploadedNames.length = 0;
+      const retry = await h.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '缺指纹不复用',
+        attachments: ['doc-1.pdf', 'doc-2.pdf', 'doc-3.pdf'],
+        asTeammate: true,
+        idempotencyKey: 'idem-incomplete-fp-1',
+      });
+      expect(uploadedNames).toHaveLength(3);
+      expect(retry).toMatchObject({
+        ok: true,
+        attachments: [
+          { media_id: 'fp-doc-1.pdf-2', name: 'doc-1.pdf' },
+          { media_id: 'fp-doc-2.pdf-1', name: 'doc-2.pdf' },
+          { media_id: 'fp-doc-3.pdf-2', name: 'doc-3.pdf' },
+        ],
+      });
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

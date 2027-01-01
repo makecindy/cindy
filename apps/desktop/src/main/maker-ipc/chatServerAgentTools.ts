@@ -530,6 +530,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       rememberPartialAttachmentUpload(key, existing);
       return;
     }
+    if (fingerprints.size !== attachmentMetas.length) return;
     rememberPartialAttachmentUpload(key, {
       signature,
       attachmentMetas,
@@ -663,10 +664,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       ...(reusedBlocks.size ? { reusedBlocks } : {}),
       onContentHash: (index, attachment, contentSha256) => {
         const currentFingerprint = attachmentFingerprint(attachment, contentSha256);
-        const expectedFingerprint = partial?.fingerprints.get(index);
-        if (expectedFingerprint && expectedFingerprint !== currentFingerprint) {
-          contentConflictError ??= new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
-          throw contentConflictError;
+        if (partial) {
+          const expectedFingerprint = partial.fingerprints.get(index);
+          if (!expectedFingerprint || expectedFingerprint !== currentFingerprint) {
+            contentConflictError ??= new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+            throw contentConflictError;
+          }
         }
         observedFingerprints.set(index, currentFingerprint);
       },
