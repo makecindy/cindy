@@ -61,6 +61,8 @@
   "computerKeyboard": "机之键盘",
   "switchInputSource": "切远端输入法",
   "showMouseButtons": "示鼠标按键",
+  "standaloneTouchpad": "独立触控板",
+  "standaloneTouchpadHint": "单指滑以移光标、轻点左击；双指轻点右击，双指滑以卷动。",
   "leftClick": "左键",
   "middleClick": "中键",
   "mouseWheel": "中键；长按拖之以卷",

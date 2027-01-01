@@ -362,6 +362,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     wheel = find("mouse-wheel"),
     wheelGrip = find("mouse-wheel-grip");
   let nativeMouseControls = false;
+  let nativeTouchpadEnabled = false;
+  const heldTouchpadButtons = new Map();
   const mouseControlHandlers = new Map();
   function listenMouse(el, type, handler) {
     listen(el, type, handler);
@@ -1518,6 +1520,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       flush();
     }
     heldMouse.clear();
+    heldTouchpadButtons.clear();
     clearFileDrag();
     wheelRestX = wheelRestY = 0;
     resetWheel();
@@ -1540,6 +1543,31 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         String(heldMouse.has(button)),
       );
   }
+  function consumeActiveScreenGesture() {
+    clearTimeout(hold);
+    if (start) start.usedMouseButton = true;
+  }
+  function pressControlButton(button) {
+    consumeActiveScreenGesture();
+    if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
+    const pressPoint = { x: cx, y: cy };
+    queue({ kind: "button", button, down: true, x: cx, y: cy });
+    flush();
+    return pressPoint;
+  }
+  function releaseControlButton(button, pressPoint, isTapRelease) {
+    const up = { kind: "button", button, down: false, x: cx, y: cy };
+    if (
+      !config.desktop &&
+      button === 0 &&
+      isTapRelease &&
+      pressPoint?.x === cx &&
+      pressPoint?.y === cy
+    )
+      rememberTap(up);
+    queue(up);
+    flush();
+  }
   for (const [name, button] of [
     ["left", 0],
     ["right", 2],
@@ -1548,27 +1576,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     let pressPoint = null;
     listenMouse(el, "pointerdown", (e) => {
       e.preventDefault();
-      if (!control || !showMouseButtons || heldMouse.has(button)) return;
-      clearTimeout(hold);
-      if (start) start.usedMouseButton = true;
-      if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
+      if (!control || !showMouseButtons || heldMouse.has(button) || heldTouchpadButtons.has(button)) return;
       if (!e.nativeInput) el.setPointerCapture(e.pointerId);
       heldMouse.set(button, e.pointerId);
-      pressPoint = { x: cx, y: cy };
-      queue({ kind: "button", button, down: true, x: cx, y: cy });
-      flush();
+      pressPoint = pressControlButton(button);
       updateMouseButtons();
     });
     const up = (e) => {
       e.preventDefault();
       if (heldMouse.get(button) !== e.pointerId) return;
       heldMouse.delete(button);
-      const up = { kind: "button", button, down: false, x: cx, y: cy };
-      if (!config.desktop && button === 0 && e.type === "pointerup" &&
-          pressPoint?.x === cx && pressPoint?.y === cy) rememberTap(up);
+      releaseControlButton(button, pressPoint, e.type === "pointerup");
       pressPoint = null;
-      queue(up);
-      flush();
       updateMouseButtons();
     };
     listenMouse(el, "pointerup", up);
@@ -1576,6 +1595,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     listenMouse(el, "lostpointercapture", up);
     listenMouse(el, "click", (e) => {
       if (e.detail === 0 && control && showMouseButtons) {
+        consumeActiveScreenGesture();
+        if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
         click(button);
         flush();
       }
@@ -1618,6 +1639,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   listenMouse(wheel, "lostpointercapture", cancelWheel);
   listenMouse(wheel, "click", (e) => {
     if (e.detail === 0 && control && showMouseButtons) {
+      consumeActiveScreenGesture();
+      if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
       click(1);
       flush();
     }
@@ -1967,7 +1990,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const SECOND_FINGER_GRACE_MS = 50;
   function beginMobileDrag() {
-    if (!start || start.usedMouseButton || drag || !control || mode === "pan" || pointers.size !== 1 || heldMouse.size)
+    if (!start || start.usedMouseButton || drag || !control || mode === "pan" || pointers.size !== 1 || heldMouse.size || heldTouchpadButtons.size)
       return false;
     if (mode === "touch") {
       if (!insideDesktop(start)) return false;
@@ -2018,10 +2041,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     stage.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
+      if (mode === "touch" && nativeTouchpad && !nativeTouchpad.down)
+        nativeTouchpad = null;
       cursorNeedsEntry = true;
       start = {
         x: e.clientX, y: e.clientY, time: performance.now(),
-        usedMouseButton: heldMouse.size > 0,
+        usedMouseButton: heldMouse.size > 0 || heldTouchpadButtons.size > 0,
       };
       last = start;
       panned = false;
@@ -2103,7 +2128,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!moved && Math.hypot(now.x - start.x, now.y - start.y) > 6) {
       moved = true;
       clearTimeout(hold);
-      if (control && touchAtFit() && !drag && !heldMouse.size && insideDesktop(start)) {
+      if (control && touchAtFit() && !drag && !heldMouse.size && !heldTouchpadButtons.size && insideDesktop(start)) {
         const wait = SECOND_FINGER_GRACE_MS - (performance.now() - start.time);
         if (wait > 0) {
           start.pendingDrag = true;
@@ -2114,7 +2139,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (
       !control ||
       mode === "pan" ||
-      (mode === "touch" && !drag && !heldMouse.size)
+      (mode === "touch" && !drag && !heldMouse.size && !heldTouchpadButtons.size)
     ) {
       pan(dx, dy);
       return;
@@ -2183,6 +2208,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       control &&
       mode !== "pan" &&
       !heldMouse.size &&
+      !heldTouchpadButtons.size &&
       e.type === "pointerup" &&
       (mode !== "touch" || insideDesktop({ x: e.clientX, y: e.clientY }))
     ) {
@@ -3661,9 +3687,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "nativeTouchpad": {
-        if (!nativeMouseControls || !control) break;
+        if ((!nativeMouseControls && !nativeTouchpadEnabled) || !control) break;
         if (message.phase === "start") {
-          nativeTouchpad = { down: true, usedMouseButton: heldMouse.size > 0 };
+          nativeTouchpad = {
+            down: true,
+            usedMouseButton: heldMouse.size > 0 || heldTouchpadButtons.size > 0,
+          };
           break;
         }
         if (message.phase === "end") {
@@ -3673,14 +3702,70 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           }
           break;
         }
+        if (
+          (message.button === 0 || message.button === 2) &&
+          typeof message.down === "boolean"
+        ) {
+          if (message.down) {
+            if (
+              heldTouchpadButtons.has(message.button) ||
+              heldMouse.has(message.button) ||
+              (message.button === 0 && drag)
+            )
+              break;
+            heldTouchpadButtons.set(
+              message.button,
+              pressControlButton(message.button),
+            );
+          } else {
+            if (!heldTouchpadButtons.has(message.button)) break;
+            const pressPoint = heldTouchpadButtons.get(message.button);
+            heldTouchpadButtons.delete(message.button);
+            releaseControlButton(
+              message.button,
+              pressPoint,
+              message.cancel !== true,
+            );
+          }
+          break;
+        }
         if (message.tap === true) {
-          if (!heldMouse.size && !(nativeTouchpad?.down && nativeTouchpad.usedMouseButton)) {
-            click();
+          const button = message.button === 2 ? 2 : 0;
+          if (
+            !drag &&
+            !heldMouse.size &&
+            !heldTouchpadButtons.size &&
+            !(nativeTouchpad?.down && nativeTouchpad.usedMouseButton)
+          ) {
+            consumeActiveScreenGesture();
+            click(button);
+            flush();
+          }
+          break;
+        }
+        if (
+          Number.isFinite(message.scrollDx) &&
+          Number.isFinite(message.scrollDy)
+        ) {
+          const dx = Math.max(
+            -2000,
+            Math.min(2000, Math.trunc(message.scrollDx)),
+          );
+          const dy = Math.max(
+            -2000,
+            Math.min(2000, Math.trunc(message.scrollDy)),
+          );
+          if (dx || dy) {
+            consumeActiveScreenGesture();
+            lastTap = null;
+            nativeTouchpad ??= { down: false };
+            queue({ kind: "scroll", dx, dy });
             flush();
           }
           break;
         }
         if (!Number.isFinite(message.dx) || !Number.isFinite(message.dy)) break;
+        if (message.dx || message.dy) consumeActiveScreenGesture();
         nativeTouchpad ??= { down: false };
         moveTouchpad(message.dx, message.dy);
         queue({ kind: "move", x: cx, y: cy });
@@ -3725,6 +3810,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       case "mouseButtons": {
         nativeMouseControls = message.native === true;
+        nativeTouchpadEnabled = message.touchpad === true;
         const before = layout(),
           previousTopInset = viewportTopInset,
           previousBottomInset = viewportBottomInset,
@@ -3791,6 +3877,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             queue({ kind: "button", button, down: false, x: cx, y: cy });
           heldMouse.clear();
           resetWheel();
+          flush();
+        }
+        if (!nativeMouseControls && !nativeTouchpadEnabled && heldTouchpadButtons.size) {
+          for (const button of heldTouchpadButtons.keys())
+            queue({ kind: "button", button, down: false, x: cx, y: cy });
+          heldTouchpadButtons.clear();
           flush();
         }
         for (const [edge, value] of [

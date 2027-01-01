@@ -61,6 +61,8 @@
   "computerKeyboard": "Teclado de la computadora",
   "switchInputSource": "Cambiar el método de entrada remoto",
   "showMouseButtons": "Mostrar botones del mouse",
+  "standaloneTouchpad": "Panel táctil independiente",
+  "standaloneTouchpadHint": "Desliza con un dedo para mover y toca para clic izquierdo. Toca con dos dedos para clic derecho o desliza con dos dedos para desplazarte.",
   "leftClick": "Clic izquierdo",
   "middleClick": "Clic central",
   "mouseWheel": "Clic central; mantén presionado y arrastra para desplazarte",

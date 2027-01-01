@@ -3249,4 +3249,453 @@ describe("remote desktop three-segment backdrop", () => {
     expectDest(drawsOf(v)[1], side, 0, centerW, 400);
     expect(side + centerW + side).toBeCloseTo(800, 2);
   });
+
+  it("handles Android standalone touchpad move, tap, right-click, scroll, buttons, and release without hiding web mouse buttons", () => {
+    const v = viewer();
+    v.elements.stage.clientWidth = 390;
+    v.elements.stage.clientHeight = 844;
+    v.send({ type: "init", epoch: "pad", width: 1600, height: 900 });
+    v.send({ type: "control", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      native: false,
+      touchpad: true,
+      enabled: true,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+    });
+    expect(v.elements["mouse-buttons"].style.display).toBe("block");
+
+    v.send({ type: "nativeTouchpad", phase: "start" });
+    v.send({ type: "nativeTouchpad", dx: 39, dy: 0 });
+    v.flush();
+    v.ack();
+    expect(v.messages.flatMap((m) => m.events ?? [])).toContainEqual({
+      kind: "move",
+      x: 0.6,
+      y: 0.5,
+    });
+
+    const beforeRightTap = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "nativeTouchpad", tap: true, button: 2 });
+    v.flush();
+    v.ack();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(beforeRightTap),
+    ).toEqual([
+      { kind: "button", button: 2, down: true, x: 0.6, y: 0.5 },
+      { kind: "button", button: 2, down: false, x: 0.6, y: 0.5 },
+    ]);
+
+    const beforeScroll = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "nativeTouchpad", scrollDx: 0, scrollDy: 40 });
+    v.flush();
+    v.ack();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(beforeScroll),
+    ).toEqual([{ kind: "scroll", dx: 0, dy: 40 }]);
+
+    const beforeHold = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", tap: true });
+    v.flush();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(beforeHold),
+    ).toEqual([{ kind: "button", button: 0, down: true, x: 0.6, y: 0.5 }]);
+
+    const beforeDisable = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "mouseButtons", native: false, touchpad: false, enabled: false });
+    v.ack();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(beforeDisable),
+    ).toEqual([{ kind: "button", button: 0, down: false, x: 0.6, y: 0.5 }]);
+
+    const afterDisable = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "nativeTouchpad", dx: 20, dy: 10 });
+    v.flush();
+    expect(v.messages.flatMap((m) => m.events ?? [])).toHaveLength(afterDisable);
+  });
+
+  it("keeps screen touch and standalone touchpad gestures independent when used together", () => {
+    const v = viewer();
+    v.elements.stage.clientWidth = 390;
+    v.elements.stage.clientHeight = 844;
+    v.send({ type: "init", epoch: "mix", width: 1600, height: 900 });
+    v.send({ type: "mode", mode: "touch" });
+    v.send({ type: "control", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      native: false,
+      touchpad: true,
+      enabled: false,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+    });
+
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    const afterPadDown = v.messages.flatMap((m) => m.events ?? []).length;
+    v.pointer("pointerdown", 1, 195, 250);
+    v.pointer("pointerup", 1, 195, 250);
+    v.flush();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(afterPadDown),
+    ).toEqual([]);
+
+    v.send({ type: "nativeTouchpad", button: 0, down: false });
+    v.ack();
+    const afterPadUp = v.messages.flatMap((m) => m.events ?? []).length;
+    v.pointer("pointerdown", 2, 195, 250);
+    v.pointer("pointerup", 2, 195, 250);
+    v.flush();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(afterPadUp),
+    ).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.5, y: expect.any(Number) },
+      { kind: "button", button: 0, down: false, x: 0.5, y: expect.any(Number) },
+    ]);
+  });
+
+  it.each([0, 2] as const)(
+    "consumes an active screen touch when pressing and releasing touchpad button %i so lifting the screen finger adds no extra click",
+    (button) => {
+      const v = viewer();
+      v.elements.stage.clientWidth = 390;
+      v.elements.stage.clientHeight = 844;
+      v.send({ type: "init", epoch: "consume", width: 1600, height: 900 });
+      v.send({ type: "mode", mode: "touch" });
+      v.send({ type: "control", enabled: true });
+      v.send({
+        type: "mouseButtons",
+        native: false,
+        touchpad: true,
+        enabled: false,
+        fitToInsets: true,
+        topInset: 119,
+        bottomInset: 366,
+      });
+
+      const before = v.messages.flatMap((m) => m.events ?? []).length;
+      v.pointer("pointerdown", 1, 195, 250);
+      v.send({ type: "nativeTouchpad", button, down: true });
+      v.ack();
+      v.send({ type: "nativeTouchpad", button, down: false });
+      v.ack();
+      v.pointer("pointerup", 1, 195, 250);
+      v.flush();
+
+      expect(
+        v.messages.flatMap((m) => m.events ?? []).slice(before),
+      ).toEqual([
+        { kind: "button", button, down: true, x: 0.5, y: 0.5 },
+        { kind: "button", button, down: false, x: 0.5, y: 0.5 },
+      ]);
+    },
+  );
+
+  it("marks fieldTap only for stationary left touchpad button clicks and omits it for drags, cancellations, and right clicks", () => {
+    const v = viewer();
+    v.elements.stage.clientWidth = 390;
+    v.elements.stage.clientHeight = 844;
+    v.send({ type: "init", epoch: "field", width: 1600, height: 900 });
+    v.send({ type: "control", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      native: false,
+      touchpad: true,
+      enabled: false,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+    });
+
+    const inputMessages = () => v.messages.filter((m) => m.type === "input");
+
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", button: 0, down: false });
+    v.ack();
+    expect(inputMessages().at(-1)?.fieldTap).toBe(true);
+
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", dx: 39, dy: 0 });
+    v.flush();
+    v.ack();
+    v.send({ type: "nativeTouchpad", button: 0, down: false });
+    v.ack();
+    expect(inputMessages().at(-1)?.fieldTap).toBeUndefined();
+
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", button: 0, down: false, cancel: true });
+    v.ack();
+    expect(inputMessages().at(-1)?.fieldTap).toBeUndefined();
+
+    v.send({ type: "nativeTouchpad", button: 2, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", button: 2, down: false });
+    v.ack();
+    expect(inputMessages().at(-1)?.fieldTap).toBeUndefined();
+  });
+
+  it("keeps the desktop view stable when opening and closing the portrait keyboard from standalone touchpad layout", () => {
+    const v = viewer();
+    v.elements.stage.clientWidth = 390;
+    v.elements.stage.clientHeight = 844;
+    v.send({ type: "init", epoch: "kb", width: 1600, height: 900 });
+    v.send({ type: "control", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      native: true,
+      touchpad: true,
+      enabled: false,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+      keyboardActive: false,
+    });
+    const beforeTop = parseFloat(v.elements.image.style.top);
+    const beforeHeight = parseFloat(v.elements.image.style.height);
+
+    v.send({
+      type: "mouseButtons",
+      native: true,
+      touchpad: false,
+      enabled: false,
+      fitToInsets: false,
+      topInset: 119,
+      bottomInset: 16,
+      portraitKeyboardTopInset: 111,
+      keyboardActive: true,
+      keyboardMotionMs: 0,
+    });
+    expect(parseFloat(v.elements.image.style.top)).toBeCloseTo(beforeTop, 1);
+
+    v.elements.stage.clientHeight = 520;
+    v.resize();
+    const duringTop = parseFloat(v.elements.image.style.top);
+    expect(duringTop + beforeHeight).toBeLessThanOrEqual(520 - 16 + 1);
+
+    v.elements.stage.clientHeight = 844;
+    v.resize();
+    v.send({
+      type: "mouseButtons",
+      native: true,
+      touchpad: true,
+      enabled: false,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+      portraitKeyboardTopInset: 0,
+      keyboardActive: false,
+      keyboardMotionMs: 0,
+    });
+    expect(parseFloat(v.elements.image.style.top)).toBeCloseTo(beforeTop, 1);
+  });
+
+  function standaloneTouchpadTimerViewer() {
+    const v = viewer(false, true, false, true);
+    v.elements.stage.clientWidth = 390;
+    v.elements.stage.clientHeight = 844;
+    v.send({ type: "init", epoch: "pad-overlap", width: 1600, height: 900 });
+    v.send({ type: "mode", mode: "touch" });
+    v.send({ type: "control", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      native: false,
+      touchpad: true,
+      enabled: false,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+    });
+    return v;
+  }
+
+  it.each([
+    ["two-finger", { type: "nativeTouchpad", tap: true, button: 2 }, 2],
+    ["single-finger", { type: "nativeTouchpad", tap: true }, 0],
+  ] as const)(
+    "consumes an active screen touch when %s touchpad tap fires so neither hold nor release emits an extra click",
+    (_label, tapMessage, button) => {
+      vi.useFakeTimers();
+      try {
+        const v = standaloneTouchpadTimerViewer();
+        for (const waitForHold of [false, true]) {
+          const before = v.messages.flatMap((m) => m.events ?? []).length;
+          v.pointer("pointerdown", 1, 195, 250);
+          v.send(tapMessage);
+          v.ack();
+          if (waitForHold) {
+            vi.advanceTimersByTime(401);
+            v.flush();
+            v.ack();
+          }
+          v.pointer("pointerup", 1, 195, 250);
+          v.flush();
+          v.ack();
+          expect(
+            v.messages.flatMap((m) => m.events ?? []).slice(before),
+          ).toEqual([
+            { kind: "button", button, down: true, x: 0.5, y: 0.5 },
+            { kind: "button", button, down: false, x: 0.5, y: 0.5 },
+          ]);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("leaves an active screen gesture intact when a touchpad tap is blocked", () => {
+    vi.useFakeTimers();
+    try {
+      const v = standaloneTouchpadTimerViewer();
+      v.send({ type: "nativeTouchpad", phase: "start" });
+      v.send({ type: "nativeTouchpad", button: 2, down: true });
+      v.ack();
+      v.send({ type: "nativeTouchpad", button: 2, down: false });
+      v.ack();
+
+      const beforeTap = v.messages.flatMap((m) => m.events ?? []).length;
+      v.pointer("pointerdown", 1, 195, 250);
+      v.send({ type: "nativeTouchpad", tap: true, button: 2 });
+      v.flush();
+      v.pointer("pointerup", 1, 195, 250);
+      v.flush();
+      v.ack();
+      expect(
+        v.messages.flatMap((m) => m.events ?? []).slice(beforeTap),
+      ).toEqual([
+        { kind: "button", button: 0, down: true, x: 0.5, y: expect.any(Number) },
+        { kind: "button", button: 0, down: false, x: 0.5, y: expect.any(Number) },
+      ]);
+
+      const beforeHold = v.messages.flatMap((m) => m.events ?? []).length;
+      v.pointer("pointerdown", 2, 195, 250);
+      v.send({ type: "nativeTouchpad", tap: true });
+      v.flush();
+      vi.advanceTimersByTime(401);
+      v.flush();
+      v.ack();
+      v.pointer("pointerup", 2, 195, 250);
+      v.flush();
+      v.ack();
+      expect(
+        v.messages.flatMap((m) => m.events ?? []).slice(beforeHold),
+      ).toEqual([
+        { kind: "button", button: 0, down: true, x: 0.5, y: expect.any(Number) },
+        { kind: "button", button: 0, down: false, x: 0.5, y: expect.any(Number) },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("consumes an active screen touch during touchpad movement and scroll without triggering long press or extra click", () => {
+    vi.useFakeTimers();
+    try {
+      const v = standaloneTouchpadTimerViewer();
+      let pointerId = 1;
+
+      for (const waitForHold of [false, true]) {
+        const beforeMove = v.messages.flatMap((m) => m.events ?? []).length;
+        v.pointer("pointerdown", pointerId, 195, 250);
+        v.send({ type: "nativeTouchpad", dx: 39, dy: 0 });
+        v.flush();
+        v.ack();
+        if (waitForHold) {
+          vi.advanceTimersByTime(401);
+          v.flush();
+          v.ack();
+        }
+        v.pointer("pointerup", pointerId++, 195, 250);
+        v.flush();
+        v.ack();
+        expect(
+          v.messages.flatMap((m) => m.events ?? []).slice(beforeMove),
+        ).toEqual([
+          { kind: "move", x: expect.any(Number), y: 0.5 },
+        ]);
+
+        const beforeScroll = v.messages.flatMap((m) => m.events ?? []).length;
+        v.pointer("pointerdown", pointerId, 195, 250);
+        v.send({ type: "nativeTouchpad", scrollDx: 0, scrollDy: 40 });
+        v.ack();
+        if (waitForHold) {
+          vi.advanceTimersByTime(401);
+          v.flush();
+          v.ack();
+        }
+        v.pointer("pointerup", pointerId++, 195, 250);
+        v.flush();
+        v.ack();
+        expect(
+          v.messages.flatMap((m) => m.events ?? []).slice(beforeScroll),
+        ).toEqual([{ kind: "scroll", dx: 0, dy: 40 }]);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["left", 0],
+    ["right", 2],
+    ["wheel", 1],
+  ] as const)(
+    "consumes an active screen touch when a detail-zero %s mouse control click fires",
+    (control, button) => {
+      vi.useFakeTimers();
+      try {
+        const v = viewer(false, true, false, true);
+        v.send({ type: "init", epoch: "detail0", width: 1920, height: 1080 });
+        v.send({ type: "mode", mode: "touch" });
+        v.send({ type: "control", enabled: true });
+        v.send({ type: "mouseButtons", native: true, enabled: true });
+
+        let pointerId = 1;
+        for (const waitForHold of [false, true]) {
+          const before = v.messages.flatMap((m) => m.events ?? []).length;
+          v.pointer("pointerdown", pointerId, 200, 300);
+          v.send({ type: "nativeMouse", control, event: "click", id: 0, y: 90 });
+          v.ack();
+          if (waitForHold) {
+            vi.advanceTimersByTime(401);
+            v.flush();
+            v.ack();
+          }
+          v.pointer("pointerup", pointerId++, 200, 300);
+          v.flush();
+          v.ack();
+          expect(
+            v.messages.flatMap((m) => m.events ?? []).slice(before),
+          ).toEqual([
+            { kind: "button", button, down: true, x: 0.5, y: 0.5 },
+            { kind: "button", button, down: false, x: 0.5, y: 0.5 },
+          ]);
+        }
+
+        v.send({ type: "mouseButtons", native: true, enabled: false });
+        const beforeBlocked = v.messages.flatMap((m) => m.events ?? []).length;
+        v.pointer("pointerdown", pointerId, 200, 300);
+        v.send({ type: "nativeMouse", control, event: "click", id: 0, y: 90 });
+        v.pointer("pointerup", pointerId, 200, 300);
+        v.flush();
+        v.ack();
+        expect(
+          v.messages.flatMap((m) => m.events ?? []).slice(beforeBlocked),
+        ).toEqual([
+          { kind: "button", button: 0, down: true, x: 0.5, y: 0.5 },
+          { kind: "button", button: 0, down: false, x: 0.5, y: 0.5 },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });

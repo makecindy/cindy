@@ -61,6 +61,8 @@
   "computerKeyboard": "电脑键盘",
   "switchInputSource": "切换远端输入法",
   "showMouseButtons": "显示鼠标按键",
+  "standaloneTouchpad": "独立触控板",
+  "standaloneTouchpadHint": "单指滑动移动指针、轻点左键；双指轻点右键，双指滑动滚动。",
   "leftClick": "左键",
   "middleClick": "中键",
   "mouseWheel": "中键；长按拖动滚动",

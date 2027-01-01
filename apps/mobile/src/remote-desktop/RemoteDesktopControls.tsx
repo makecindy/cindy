@@ -61,6 +61,8 @@ export function RemoteDesktopControls({
   onInputMode,
   showMouseButtons,
   onShowMouseButtons,
+  standaloneTouchpad = false,
+  onStandaloneTouchpad,
   onDisplay,
   windowActions,
   presentation,
@@ -86,6 +88,8 @@ export function RemoteDesktopControls({
   onInputMode(mode: "touch" | "pointer"): void;
   showMouseButtons: boolean;
   onShowMouseButtons(value: boolean): void;
+  standaloneTouchpad?: boolean;
+  onStandaloneTouchpad?(value: boolean): void;
   onDisplay(id: string): void;
   windowActions?: {
     follow: boolean;
@@ -463,6 +467,29 @@ export function RemoteDesktopControls({
               />
             </View>
           </View>
+          {onStandaloneTouchpad && (
+            <View style={styles.row}>
+              <Text style={[styles.rowTitle, styles.expand]}>
+                {t("remoteDesktop.standaloneTouchpad")}
+              </Text>
+              <View
+                style={{
+                  width: 56,
+                  minHeight: 44,
+                  alignItems: "flex-end",
+                  justifyContent: "center",
+                }}
+              >
+                <NativeSwitch
+                  seedColor={colors.inputCaret}
+                  accessibilityLabel={t("remoteDesktop.standaloneTouchpad")}
+                  testID="remoteDesktop.standaloneTouchpad"
+                  value={standaloneTouchpad}
+                  onValueChange={onStandaloneTouchpad}
+                />
+              </View>
+            </View>
+          )}
         </View>
       )}
       {!displaySettings && (

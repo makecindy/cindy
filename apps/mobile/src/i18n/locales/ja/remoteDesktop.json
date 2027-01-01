@@ -61,6 +61,8 @@
   "computerKeyboard": "PCキーボード",
   "switchInputSource": "リモートの入力ソースを切り替え",
   "showMouseButtons": "マウスボタンを表示",
+  "standaloneTouchpad": "独立トラックパッド",
+  "standaloneTouchpadHint": "1本指でスライドしてポインター移動、タップで左クリック。2本指でタップして右クリック、スライドでスクロール。",
   "leftClick": "左クリック",
   "middleClick": "中クリック",
   "mouseWheel": "中クリック。長押ししてドラッグでスクロール",

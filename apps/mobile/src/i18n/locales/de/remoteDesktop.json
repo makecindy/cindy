@@ -61,6 +61,8 @@
   "computerKeyboard": "Computertastatur",
   "switchInputSource": "Entfernte Eingabemethode wechseln",
   "showMouseButtons": "Maustasten anzeigen",
+  "standaloneTouchpad": "Separates Trackpad",
+  "standaloneTouchpadHint": "Mit einem Finger streichen zum Bewegen und tippen für Linksklick. Mit zwei Fingern tippen für Rechtsklick oder streichen zum Scrollen.",
   "leftClick": "Linksklick",
   "middleClick": "Mittelklick",
   "mouseWheel": "Mittelklick; zum Scrollen gedrückt halten und ziehen",

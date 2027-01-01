@@ -61,6 +61,8 @@
   "computerKeyboard": "Keyboard komputer",
   "switchInputSource": "Ganti metode input jarak jauh",
   "showMouseButtons": "Tampilkan tombol mouse",
+  "standaloneTouchpad": "Trackpad terpisah",
+  "standaloneTouchpadHint": "Geser dengan satu jari untuk menggerakkan penunjuk dan ketuk untuk klik kiri. Ketuk dengan dua jari untuk klik kanan, atau geser dengan dua jari untuk menggulir.",
   "leftClick": "Klik kiri",
   "middleClick": "Klik tengah",
   "mouseWheel": "Klik tengah; tahan dan seret untuk menggulir",

@@ -22,6 +22,9 @@ import {
   WorkspaceRightIcon,
 } from "./RemoteDesktopIcons";
 import { FoldTouchpad } from "./FoldTouchpad";
+import { PortraitTouchpad } from "./PortraitTouchpad";
+import { portraitTouchpadLayout } from "./portraitTouchpadLayout";
+import { useStandaloneTouchpadPreference } from "./useStandaloneTouchpadPreference";
 import {
   FoldDesktopBezel,
   FoldDesktopDeck,
@@ -617,6 +620,7 @@ export function RemoteDesktopSession({
   const [canPip, setCanPip] = useState(false);
   const presentation = useRef(false);
   const actualPresentation = useRef(false);
+  const [pipActive, setPipActive] = useState(false);
   const [pipEnabled, setPipEnabled] = usePictureInPicturePreference(
     screenPlugin ? "liveScreen" : "desktop",
   );
@@ -632,6 +636,8 @@ export function RemoteDesktopSession({
   const presentationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const presentationReturnedToActive = useRef(false);
   const [showMouseButtons, setShowMouseButtons] = useMouseButtonsPreference();
+  const [standaloneTouchpad, setStandaloneTouchpad] =
+    useStandaloneTouchpadPreference();
   const [keyboard, setKeyboard] = useState(false);
   const [fullKeys, setFullKeys] = useState(false);
   const [compositionText, setCompositionText] = useState("");
@@ -681,6 +687,30 @@ export function RemoteDesktopSession({
     keyboardPanelHeight,
     keyboard,
   );
+  const portraitTopInset =
+    Math.max(
+      edgePadding.paddingTop,
+      (sharedStatusRow
+        ? sharedBackTop
+        : edgePadding.paddingTop + spacing.xs) + backControlHeight,
+    ) + spacing.lg;
+  const portraitToolbarReserve = Math.max(
+    toolbarSize.height,
+    navigationChrome.target + Math.max(spacing.sm, insets.bottom),
+  );
+  const portraitTouchpad = portraitTouchpadLayout({
+    geometry,
+    enabled: standaloneTouchpad,
+    frameReady,
+    canControl: canInput && focused && appState === "active",
+    landscape,
+    keyboardOpen: keyboard,
+    pipActive,
+    liveScreen: Boolean(screenPlugin || lease?.screen),
+    sharedWindow: Boolean(handoff || lease?.window),
+    topInset: portraitTopInset,
+    toolbarHeight: portraitToolbarReserve,
+  });
   const [foldSkin, setFoldSkin] = useFoldSkinPreference();
   const foldSkinAvailable = Boolean(foldLayout);
   const retroDesktop =
@@ -1241,6 +1271,7 @@ export function RemoteDesktopSession({
       unlockFrame.current = null;
       presentation.current = false;
       actualPresentation.current = false;
+      setPipActive(false);
       pipPrepared.current = false;
       foregroundRestorePending.current = false;
       sceneInputPaused.current = false;
@@ -2293,21 +2324,22 @@ export function RemoteDesktopSession({
       keyboardMotionMs: reduceMotion !== false ? 0
         : panelKeys ? motionDuration.fast : keyboardDuration.current,
       native: Platform.OS === "ios",
-      fitToInsets: fullScreenFoldBackground || Boolean(fittedDisplay),
+      touchpad: Boolean(portraitTouchpad),
+      fitToInsets:
+        fullScreenFoldBackground ||
+        Boolean(portraitTouchpad) ||
+        Boolean(fittedDisplay),
       topInset: retroDesktop || (systemSideRail && !screenPlugin)
         ? 0
         : fullScreenFoldBackground
           ? foldLayout!.media.y
           : tableRegion
             ? 0
-            : landscape
-              ? edgePadding.paddingTop
-              : Math.max(
-                  edgePadding.paddingTop,
-                  (sharedStatusRow
-                    ? sharedBackTop
-                    : edgePadding.paddingTop + spacing.xs) + backControlHeight,
-                ) + spacing.lg,
+            : portraitTouchpad
+              ? portraitTouchpad.media.y
+              : landscape
+                ? edgePadding.paddingTop
+                : portraitTopInset,
       bottomInset: retroDesktop
         ? 0
         : fullScreenFoldBackground
@@ -2317,17 +2349,13 @@ export function RemoteDesktopSession({
             )
           : tableRegion
             ? 0
-            : keyboard && landscapeKeyboardOverlay
-              ? keyboardPanelHeight + keyboardBottom
-              : !landscape && !screenPlugin
-                ? (keyboard
-                    ? 0
-                    : Math.max(
-                        toolbarSize.height,
-                        navigationChrome.target +
-                          Math.max(spacing.sm, insets.bottom),
-                      )) + spacing.lg
-                : 0,
+            : portraitTouchpad
+              ? portraitTouchpad.bottomInset
+              : keyboard && landscapeKeyboardOverlay
+                ? keyboardPanelHeight + keyboardBottom
+                : !landscape && !screenPlugin
+                  ? (keyboard ? 0 : portraitToolbarReserve) + spacing.lg
+                  : 0,
       keyboardOpen: keyboard && landscapeKeyboardOverlay,
       portraitKeyboardTopInset:
         keyboard && !landscape && !tableRegion
@@ -2356,6 +2384,8 @@ export function RemoteDesktopSession({
     tableRegion?.first.height,
     tableRegion?.first.width,
     fullScreenFoldBackground,
+    portraitTouchpad?.media.y,
+    portraitTouchpad?.bottomInset,
     fittedDisplay,
     systemSideRail,
     screenPlugin,
@@ -2366,11 +2396,9 @@ export function RemoteDesktopSession({
     viewerReadyRevision,
     showMouseButtons,
     edgePadding.paddingTop,
-    sharedStatusRow,
-    sharedBackTop,
-    insets.bottom,
+    portraitTopInset,
+    portraitToolbarReserve,
     backControlHeight,
-    toolbarSize,
     keyboardPanelHeight,
     landscapeKeyboardOverlay,
     keyboardBottom,
@@ -2670,6 +2698,7 @@ export function RemoteDesktopSession({
         }
         presentation.current = message.active === true;
         actualPresentation.current = presentation.current;
+        setPipActive(presentation.current);
         if (presentation.current && !focusedRef.current)
           navigation.current.onVisibility?.(false);
         if (
@@ -2743,6 +2772,7 @@ export function RemoteDesktopSession({
         );
         presentation.current = false;
         actualPresentation.current = false;
+        setPipActive(false);
         restoreInlinePresentationRef.current();
         pipPrepared.current = false;
         pendingPresentation.current?.(false);
@@ -2991,6 +3021,7 @@ export function RemoteDesktopSession({
       send({ type: "pipPolicy", enabled: false });
       if (presentation.current) {
         presentation.current = false;
+        setPipActive(false);
         send({ type: "presentation", enabled: false });
       }
       if (pendingHostControl.current === false) {
@@ -3045,6 +3076,7 @@ export function RemoteDesktopSession({
         if (presentationTimer.current) clearTimeout(presentationTimer.current);
         presentationTimer.current = null;
         presentation.current = false;
+        setPipActive(false);
         send({ type: "presentation", enabled: false });
         await request({
           op: "presentation",
@@ -4643,7 +4675,11 @@ export function RemoteDesktopSession({
             canInput && (
               <RemoteDesktopMouseControls
                 send={send}
-                bottom={landscape ? 0 : toolbarSize.height}
+                bottom={
+                  landscape
+                    ? 0
+                    : (portraitTouchpad?.bottomInset ?? toolbarSize.height)
+                }
                 right={
                   landscape
                     ? !toolbarOnLeft
@@ -4830,7 +4866,11 @@ export function RemoteDesktopSession({
                 position: "absolute",
                 alignSelf: "center",
                 maxWidth: "90%",
-                bottom: spacing.sm + (!keyboard && !landscape ? toolbarSize.height : 0),
+                bottom:
+                  spacing.sm +
+                  (!keyboard && !landscape
+                    ? (portraitTouchpad?.bottomInset ?? toolbarSize.height)
+                    : 0),
                 minHeight: 44,
                 justifyContent: "center",
                 backgroundColor: colors.surfaceElevated,
@@ -5075,6 +5115,11 @@ export function RemoteDesktopSession({
                     }}
                     showMouseButtons={showMouseButtons}
                     onShowMouseButtons={setShowMouseButtons}
+                    standaloneTouchpad={standaloneTouchpad}
+                    onStandaloneTouchpad={(value) => {
+                      if (!value) send({ type: "releaseInput" });
+                      setStandaloneTouchpad(value);
+                    }}
                     onDisplay={selectDisplay}
                     windowActions={
                       caps?.windowDisplay && canInput
@@ -5156,6 +5201,29 @@ export function RemoteDesktopSession({
                 }}
               />
             ) : null}
+          </View>
+        ) : null}
+        {portraitTouchpad && !operations && !windowsOpen ? (
+          <View
+            testID="remoteDesktop.portraitTouchpadContainer"
+            style={{
+              position: "absolute",
+              left: portraitTouchpad.touchpad.x,
+              top: portraitTouchpad.touchpad.y,
+              width: portraitTouchpad.touchpad.width,
+              height: portraitTouchpad.touchpad.height,
+            }}
+          >
+            <PortraitTouchpad
+              send={send}
+              enabled={
+                canInput &&
+                focused &&
+                appState === "active" &&
+                !operations &&
+                !windowsOpen
+              }
+            />
           </View>
         ) : null}
         {!keyboard && !keyboardDeck && !screenPlugin && (

@@ -61,6 +61,8 @@
   "computerKeyboard": "컴퓨터 키보드",
   "switchInputSource": "원격 입력기 전환",
   "showMouseButtons": "마우스 버튼 표시",
+  "standaloneTouchpad": "독립 트랙패드",
+  "standaloneTouchpadHint": "한 손가락으로 밀어 포인터를 이동하고 탭해 왼쪽 클릭하세요. 두 손가락으로 탭해 오른쪽 클릭하거나 밀어 스크롤하세요.",
   "leftClick": "왼쪽 클릭",
   "middleClick": "가운데 클릭",
   "mouseWheel": "가운데 클릭. 길게 누른 채 드래그하여 스크롤",
