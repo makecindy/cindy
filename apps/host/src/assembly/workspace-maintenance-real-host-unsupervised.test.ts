@@ -15,6 +15,7 @@ import {
   LOCAL_OWNER,
   slowFsLoader,
   maintenanceLoader,
+  CH_WS_STATUS,
   CH_WS_CHOOSE,
   CH_WS_SCHEDULE,
   CH_WS_RESTART,
@@ -67,6 +68,11 @@ test('unsupervised real apps/host/src/main.ts serves pickers over WS, refuses sc
     owner: { dataOwnerId: LOCAL_OWNER, ownerGeneration: 0 },
     pickDialog: async () => ({ canceled: false, filePaths: [targetParent] }),
   });
+
+  const wsStatus = await client.invoke<{ phase: string; canSchedule: boolean }>(CH_WS_STATUS, [botId]);
+  assert.equal(wsStatus.status, 200, JSON.stringify(wsStatus.body));
+  assert.equal(wsStatus.body.result?.phase, 'none');
+  assert.equal(wsStatus.body.result?.canSchedule, false);
 
   const pickedTarget = await client.invoke<{ selected: boolean; preview?: { grantId: string; target: string } }>(
     CH_WS_CHOOSE,
