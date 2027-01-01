@@ -37,7 +37,7 @@ import {
   resetRoutedCatalogAvailability,
   retainRoutedCatalogConsumer,
 } from '@/lib/routedCatalogAvailability';
-import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
+import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
@@ -67,6 +67,7 @@ const EMPTY_PAYLOAD: DeviceProvidersPayload = { providers: [] };
 const cache = new Map<string, DeviceProvidersPayload>();
 const lastCheckedAt = new WeakMap<DeviceProvidersPayload, number>();
 const confirmedReadStartedAt = new WeakMap<DeviceProvidersPayload, number>();
+const shareReads = new WeakMap<DeviceProvidersPayload, { owner: ReturnType<typeof getDataOwnerGeneration>; startedAt: number }>();
 const displayCache = new Map<string, DeviceProvidersPayload>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const subscriptionFetchedAt = new Map<string, number>();
@@ -229,6 +230,7 @@ function recheckWhenRecovered(deviceId: string): void {
 
 function keepCachedAfterFailedCheck(deviceId: string, cached: DeviceProvidersPayload): DeviceProvidersPayload {
   confirmedReadStartedAt.delete(cached);
+  shareReads.delete(cached);
   if (lastCheckedAt.has(cached)) lastCheckedAt.set(cached, Date.now());
   else recheckWhenRecovered(deviceId);
   return cached;
@@ -384,6 +386,9 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           && (cached ? !lastCheckedAt.has(cached) : parseModelCatalogKey(deviceId) !== null);
         if (!stillUnchecked) lastCheckedAt.set(payload, Date.now());
         if (payload.providerContinuity?.stale === false) confirmedReadStartedAt.set(payload, requestedAt.mono);
+        if (deviceId.startsWith('share:') && !payload.providerContinuity?.stale) {
+          shareReads.set(payload, { owner: startOwner, startedAt: requestedAt.mono });
+        }
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);
         if (deviceId.startsWith('share:') && payload.providers.some(provider => !!provider.subscriptionFastPolicy))
@@ -405,6 +410,9 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           cache.delete(deviceId);
           displayCache.delete(deviceId);
           if (isProviderAccessDeniedError(e)) expiry.forget(deviceId);
+        } else if (isCatalogAuthorizationPending(message)) {
+          cache.delete(deviceId);
+          expiry.retain(deviceId);
         } else if (cached && getCachedDeviceProviders(deviceId) === cached) {
           return keepCachedAfterFailedCheck(deviceId, cached);
         }
@@ -420,9 +428,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
   return p;
 }
 
-export interface UseDeviceProvidersResult {
-  providers: ProviderView[];
-  modelVisibilityOverrides?: Record<string, boolean>;
+export interface UseDeviceProvidersResult extends Pick<DeviceProvidersPayload, 'providers' | 'providerContinuity' | 'modelVisibilityOverrides'> {
   loading: boolean;
   error: string | null;
   unsupported: boolean;
@@ -481,6 +487,7 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
       setOwnerDeviceId(deviceId);
       setPayload({
         providers: event.providers,
+        ...(event.providerContinuity ? { providerContinuity: event.providerContinuity } : {}),
         ...(event.modelVisibilityOverrides !== undefined
           ? { modelVisibilityOverrides: event.modelVisibilityOverrides }
           : {}),
@@ -542,6 +549,7 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
 
   return {
     providers: selectedPayload.providers,
+    ...(selectedPayload.providerContinuity ? { providerContinuity: selectedPayload.providerContinuity } : {}),
     ...(selectedPayload.modelVisibilityOverrides !== undefined
       ? { modelVisibilityOverrides: selectedPayload.modelVisibilityOverrides }
       : {}),
@@ -592,6 +600,12 @@ export function getCachedDeviceProviders(
 ): DeviceProvidersPayload | null {
   if (!expiry.valid(deviceId)) return null;
   return cache.get(deviceId) ?? (options?.allowRetainedDisplay ? displayCache.get(deviceId) ?? null : null);
+}
+
+export function isCurrentShareCatalog(deviceId: string, payload: DeviceProvidersPayload, since: number): boolean {
+  const read = shareReads.get(payload);
+  return !!read && isDataOwnerGenerationCurrent(read.owner) && read.startedAt > since
+    && lastCheckedAt.has(payload) && getCachedDeviceProviders(deviceId) === payload;
 }
 
 export function hasDeviceProvidersInterest(deviceId: string): boolean {

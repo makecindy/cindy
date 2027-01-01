@@ -98,6 +98,12 @@ description: Does useful things
     expect(result.ok && result.metadata.version).toBe('0.1.0');
   });
 
+  it('parses the header as plain data only', () => {
+    const raw = '---js\n{ "name": "demo", "description": "x" }\n---\n';
+    expect(extractSkillMetadataFromMd(raw)).toMatchObject({ ok: false, errorCode: 'INVALID_FRONTMATTER' });
+    expect(extractSkillMetadataFromMd(raw)).toMatchObject({ ok: false, errorCode: 'INVALID_FRONTMATTER' });
+  });
+
   it('rejects missing name/description and invalid name', () => {
     expect(
       extractSkillMetadataFromMd(`---

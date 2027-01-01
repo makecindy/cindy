@@ -13,6 +13,7 @@ import {
 } from 'react';
 
 import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
+import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import {
   makerChatStore,
   EMPTY_LIGHT_STATE,
@@ -121,6 +122,7 @@ interface UseCCAgentChatReturn {
       beforeEnqueue?: () => Promise<boolean>;
       onInputCreated?: (clientId: string) => void;
       onRemoteAccepted?: () => void;
+      onRemoteCleared?: (delivered: boolean) => void;
       onLocalInputRejected?: () => void;
       onRemoteInputRejected?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -181,6 +183,7 @@ interface UseCCAgentChatReturn {
   outputLimit: OutputLimitDetails | null;
   errorIsRecoverable: boolean;
   errorRetryText: string | null;
+  activeTurnRecovery: boolean;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
   blockedQueueHeadClientId: string | null;
@@ -190,6 +193,7 @@ interface UseCCAgentChatReturn {
   errorInstanceId?: string;
   errorPersistId: string | null;
   liveErrorPersistedRow: ChatMessage | null;
+  liveErrorPersistedRowPending: boolean;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait: { resumeAt: number } | null;
@@ -227,6 +231,7 @@ interface UseCCAgentChatReturn {
     optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
   ) => void;
   pendingPlanReview: PendingPlanReview | null;
+  setPlanReviewAnnotations: (requestId: string, annotations: PlanAnnotation[]) => void;
   respondToPlanReview: (requestId: string, approved: boolean, feedback?: string) => void;
   cancelPlanReview: (requestId: string) => void;
   pendingIssueConfirm: PendingIssueConfirm | null;
@@ -470,6 +475,7 @@ export function useCCAgentChat(
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
         onRemoteAccepted?: () => void;
+        onRemoteCleared?: (delivered: boolean) => void;
         onLocalInputRejected?: () => void;
         onRemoteInputRejected?: () => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -717,6 +723,13 @@ export function useCCAgentChat(
     [sessionId],
   );
 
+  const setPlanReviewAnnotations = useCallback(
+    (requestId: string, annotations: PlanAnnotation[]) => {
+      if (sessionId) makerChatStore.setPlanReviewAnnotations(sessionId, requestId, annotations);
+    },
+    [sessionId],
+  );
+
   const setPlanViewerState = useCallback(
     (next: PlanViewerState) => {
       if (!sessionId) return;
@@ -824,7 +837,8 @@ export function useCCAgentChat(
     hasPendingSteer ||
     (lightState.pendingTaskWake > 0 && sessionId && !isRemoteSessionSticky(sessionId) && !makerChatStore.getSnapshot(sessionId)?.remoteHostId) ||
     (sessionId != null && makerChatStore.hasBackgroundAgentWork(sessionId)) ||
-    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState));
+    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState)
+      && lightState.blockedQueueHeadClientId === null);
 
   const setQueueExpanded = useCallback(
     (expanded: boolean) => {
@@ -948,6 +962,7 @@ export function useCCAgentChat(
     outputLimit: lightState.error ? (lightState.outputLimit ?? null) : null,
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
+    activeTurnRecovery: lightState.activeTurnRecovery,
     queueHeadRetry: lightState.queueHeadRetry,
     inputNotDispatched: lightState.inputNotDispatched,
     blockedQueueHeadClientId: lightState.blockedQueueHeadClientId,
@@ -957,6 +972,7 @@ export function useCCAgentChat(
     errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
     liveErrorPersistedRow: lightState.liveErrorPersistedRow,
+    liveErrorPersistedRowPending: lightState.liveErrorPersistedRowPending === true,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,
@@ -985,6 +1001,7 @@ export function useCCAgentChat(
     setAskUserDraft,
     answerUserQuestion,
     pendingPlanReview: lightState.pendingPlanReview,
+    setPlanReviewAnnotations,
     respondToPlanReview,
     cancelPlanReview,
     pendingIssueConfirm: lightState.pendingIssueConfirm,

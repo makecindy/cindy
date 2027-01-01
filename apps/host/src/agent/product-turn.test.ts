@@ -90,4 +90,14 @@ test('createHostProductTurn classifies unsuccessful done events as error Worker 
   assert.equal(settled.length, 3);
   assert.equal(settled[2]?.status, 'error');
   assert.equal(settled[2]?.diagnostic, 'MCP_APPROVAL_AUTO_BLOCKED');
+
+  const limitedOwner = productTurn.capture(session, {
+    type: 'done',
+    data: { type: 'acp/prompt_end', status: 'completed', stopReason: 'max_turn_requests', result: 'partial' },
+  });
+  productTurn.finish(limitedOwner);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled[3]?.status, 'error');
+  assert.equal(settled[3]?.diagnostic, 'Turn ended with status: max_turn_requests');
+  assert.equal(settled[3]?.finalText, 'partial');
 });

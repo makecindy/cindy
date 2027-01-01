@@ -6,21 +6,47 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import java.util.ArrayDeque
+
+internal class LanResolveQueue<T : Any> {
+  private val peers = linkedMapOf<String, T>()
+  private val pending = linkedSetOf<String>()
+
+  fun found(name: String, peer: T) {
+    if (peers.size >= 128 && name !in peers) return
+    peers[name] = peer
+    pending.add(name)
+  }
+  fun lost(name: String) {
+    peers.remove(name)
+    pending.remove(name)
+  }
+  fun refresh() {
+    for (name in peers.keys.take(4)) {
+      val peer = peers.remove(name) ?: continue
+      peers[name] = peer
+      pending.add(name)
+    }
+  }
+  fun next(): Pair<String, T>? {
+    val name = pending.firstOrNull() ?: return null
+    pending.remove(name)
+    return name to peers.getValue(name)
+  }
+  fun current(name: String, peer: T) = peers[name] === peer
+  fun clear() { pending.clear(); peers.clear() }
+}
 
 class AgentNetLan(context: Context, private val id: String, private val port: Int,
   txt: Map<String, String>, private val emit: (Map<String, Any>) -> Unit) {
   private val manager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
   private val main = Handler(Looper.getMainLooper())
   private var closed = false
-  private var desired = txt
+  private var desired: Map<String, String>? = txt
   private var advertised = txt
   private var registration: NsdManager.RegistrationListener? = null
   private var registered = false
   private var unregistering = false
-  private val peers = mutableMapOf<String, NsdServiceInfo>()
-  private val pending = ArrayDeque<String>()
-  private val queued = mutableSetOf<String>()
+  private val peers = LanResolveQueue<NsdServiceInfo>()
   private var resolving = false
   private val discovery = object : NsdManager.DiscoveryListener {
     override fun onDiscoveryStarted(type: String) {}
@@ -28,32 +54,31 @@ class AgentNetLan(context: Context, private val id: String, private val port: In
     override fun onStartDiscoveryFailed(type: String, code: Int) {}
     override fun onStopDiscoveryFailed(type: String, code: Int) {}
     override fun onServiceFound(info: NsdServiceInfo) { main.post {
-      if (!closed && info.serviceName.startsWith("cindy-") && info.serviceName.length <= 128 && peers.size < 128) {
-        peers[info.serviceName] = info; enqueue(info.serviceName)
+      if (!closed && info.serviceName.startsWith("cindy-") && info.serviceName.length <= 128 && info.serviceName != "cindy-$id") {
+        peers.found(info.serviceName, info); resolveNext()
       }
     } }
-    override fun onServiceLost(info: NsdServiceInfo) { main.post { peers.remove(info.serviceName) } }
-  }
-  private val refresh = object : Runnable {
-    override fun run() {
-      if (closed) return
-      peers.keys.toList().forEach { enqueue(it) }
-      main.postDelayed(this, 5000)
-    }
+    override fun onServiceLost(info: NsdServiceInfo) { main.post { peers.lost(info.serviceName) } }
   }
   init {
     register()
-    try { manager.discoverServices("_cindy-agentnet._udp.", NsdManager.PROTOCOL_DNS_SD, discovery); main.post(refresh) }
+    try { manager.discoverServices("_cindy-agentnet._udp.", NsdManager.PROTOCOL_DNS_SD, discovery) }
     catch (_: Exception) { close() }
   }
   fun update(txt: Map<String, String>) {
     if (closed) return
     desired = txt
-    if (registered && advertised != desired) unregister()
+    if (registered && advertised != desired) unregister() else register()
+    peers.refresh()
+    resolveNext()
+  }
+  fun withdraw() {
+    desired = null
+    unregister()
   }
   private fun register() {
     if (closed || registration != null) return
-    advertised = desired
+    advertised = desired ?: return
     val info = NsdServiceInfo().apply {
       serviceName = "cindy-$id"; serviceType = "_cindy-agentnet._udp."; setPort(this@AgentNetLan.port)
       advertised.forEach { (key, value) -> setAttribute(key, value) }
@@ -63,7 +88,7 @@ class AgentNetLan(context: Context, private val id: String, private val port: In
         if (registration === this) { registered = true; if (closed || advertised != desired) unregister() }
       } }
       override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) { main.post {
-        if (registration === this) { registration = null; registered = false; if (!closed) main.postDelayed({ register() }, 1000) }
+        if (registration === this) { registration = null; registered = false; if (!closed && desired != null) main.postDelayed({ register() }, 1000) }
       } }
       override fun onServiceUnregistered(info: NsdServiceInfo) { main.post {
         if (registration === this) { registration = null; registered = false; unregistering = false; register() }
@@ -80,21 +105,15 @@ class AgentNetLan(context: Context, private val id: String, private val port: In
     unregistering = true
     try { manager.unregisterService(listener) } catch (_: Exception) { unregistering = false }
   }
-  private fun enqueue(name: String) {
-    if (closed || queued.contains(name) || pending.size >= 128) return
-    queued.add(name); pending.add(name); resolveNext()
-  }
   @Suppress("DEPRECATION")
   private fun resolveNext() {
-    if (closed || resolving || pending.isEmpty()) return
-    val name = pending.removeFirst(); queued.remove(name)
-    val info = peers[name]
-    if (info == null) { resolveNext(); return }
+    if (closed || resolving) return
+    val (name, info) = peers.next() ?: return
     resolving = true
     val listener = object : NsdManager.ResolveListener {
       override fun onResolveFailed(service: NsdServiceInfo, code: Int) { main.post { resolving = false; resolveNext() } }
       override fun onServiceResolved(service: NsdServiceInfo) { main.post {
-        if (!closed) deliver(service)
+        if (!closed && peers.current(name, info)) deliver(service)
         resolving = false; resolveNext()
       } }
     }
@@ -111,7 +130,7 @@ class AgentNetLan(context: Context, private val id: String, private val port: In
   }
   fun close() {
     if (closed) return
-    closed = true; main.removeCallbacksAndMessages(null); peers.clear(); pending.clear(); queued.clear()
+    closed = true; desired = null; peers.clear()
     try { manager.stopServiceDiscovery(discovery) } catch (_: Exception) {}
     unregister()
   }

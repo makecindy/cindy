@@ -9,7 +9,7 @@ const STYLE = '[data-xdt-busy-spinner]{display:inline-block;box-sizing:border-bo
   '@keyframes xdt-busy-spin{to{transform:rotate(360deg)}}' +
   '@media (prefers-reduced-motion:reduce){[data-xdt-busy-spinner]{animation:none}}';
 
-function ensureStyle(doc: Document): void {
+export function ensureGhostCardBusyStyle(doc: Document): void {
   if (doc.head.querySelector(`style[data-xdt-host-style="${STYLE_ID}"]`)) return;
   const style = doc.createElement('style');
   style.dataset.xdtHostStyle = STYLE_ID;
@@ -20,7 +20,7 @@ function ensureStyle(doc: Document): void {
 
 export function applyGhostCardBusyVisual(doc: Document, busy: GhostCardBusyState): void {
   if (!doc.head || !doc.body) return;
-  ensureStyle(doc);
+  ensureGhostCardBusyStyle(doc);
   for (const el of doc.querySelectorAll<HTMLElement>('[data-ghost-action]')) {
     el.setAttribute('aria-disabled', 'true');
     el.style.pointerEvents = 'none';

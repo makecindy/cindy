@@ -203,7 +203,7 @@ export function modelGroupsConfigForRemote(
   if (!options?.includeSourceRoutes) return { routes };
   const sourceRoutes = (config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
-    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder')) as ModelGroupSourceRoute)
+    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder' && key !== 'note')) as ModelGroupSourceRoute)
     .map((route) => legacyStrategyRoute({ ...route, sources: route.sources.map(withoutCreditsSetting) }));
   const expandedRoutes = config.routes
     .filter((route) => !route.hidden && !!route.parent)
@@ -242,6 +242,7 @@ const LEGACY_WHY: Partial<Record<ModelGroupTraceWhy, ModelGroupTraceWhy>> = {
   tierReserve: 'standby',
   creditsFallback: 'soonest',
   belowReserve: 'limited',
+  cooldown: 'unavailable',
 };
 
 type WithPickWhy<T> = T & { pickWhy?: ModelGroupTraceWhy };
@@ -260,8 +261,10 @@ function realWhy<T extends { why: ModelGroupTraceWhy }>(entry: WithPickWhy<T>): 
 export function modelGroupResolveResultForRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
   const trace = result.trace.map(legacyWhy);
   if (result.outcome === 'routed') return { ...legacyWhy(result), trace };
-  const { creditsExcludedSources: _creditsExcludedSources, ...remoteResult } = result;
-  return { ...remoteResult, trace };
+  const { creditsExcludedSources, ...remoteResult } = result;
+  const blockedFallbackProviderIds = [...new Set(creditsExcludedSources
+    ?.filter(source => source.soleAccount).map(source => source.providerId))];
+  return { ...remoteResult, trace, ...(blockedFallbackProviderIds.length ? { blockedFallbackProviderIds } : {}) };
 }
 
 export function modelGroupResolveResultFromRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
@@ -355,6 +358,7 @@ export function isMergedRouteSource(source: Pick<ModelGroupSource, 'off' | 'same
 export interface ModelGroupSourceRoute {
   id: string;
   name: string;
+  note?: string;
   strategy: ModelGroupStrategy;
   sources: ModelGroupSource[];
   accountSettings?: ModelGroupAccountSettings[];
@@ -376,6 +380,7 @@ export function replaceModelGroupSources(route: ModelGroupSourceRoute, sources: 
 }
 
 export interface ModelGroupsConfig {
+  localRevision?: string | null;
   routes: ModelGroupRoute[];
   sourceRoutes?: ModelGroupSourceRoute[];
   hiddenAuto?: string[];
@@ -480,7 +485,7 @@ export type ModelGroupTraceWhy =
   | 'drain' | 'drainNext' | 'headroom' | 'weighted'
   | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback' | 'creditsFallback'
   | 'standby' | 'secondaryReserve' | 'paygReserve' | 'tierReserve'
-  | 'off' | 'unavailable' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
+  | 'off' | 'unavailable' | 'cooldown' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
 
 export interface ModelGroupTraceQuota {
   usedPercent: number;
@@ -500,6 +505,10 @@ export interface ModelGroupTraceEntry {
   why: ModelGroupTraceWhy;
   quota: ModelGroupTraceQuota | null;
   limitedUntilMs?: number | null;
+  coolingUntilMs?: number;
+  cooldownRemainingSeconds?: number;
+  cooldownKind?: 'connection' | 'billing' | 'model' | 'device';
+  cooldownScope?: 'device' | 'provider' | 'account' | 'model';
   reservePercent?: number;
 }
 
@@ -516,6 +525,11 @@ export interface ModelGroupResolvedRoute {
 export interface ModelGroupAppliedException {
   type: 'image' | 'imageFallback' | 'hours';
   viaRouteName?: string;
+}
+
+interface ModelGroupFallbackExclusions {
+  blockedFallbackProviderIds?: string[];
+  creditsExcludedSources?: { providerId: string; accountId?: string; soleAccount?: true }[];
 }
 
 export type ModelGroupResolveResult = {
@@ -538,14 +552,15 @@ export type ModelGroupResolveResult = {
       outcome: 'missing' | 'unavailable';
       groupName: string;
       trace: ModelGroupTraceEntry[];
-      creditsExcludedSources?: { providerId: string; accountId?: string; soleAccount?: true }[];
-    });
+    } & ModelGroupFallbackExclusions);
 
 export function isCreditsExcludedFallback(
-  result: ModelGroupResolveResult | null | undefined,
+  result: ModelGroupResolveResult | ({ outcome?: string } & ModelGroupFallbackExclusions) | null | undefined,
   fallback: { providerId: string | null; accountId?: string },
 ): boolean {
-  return result?.outcome === 'unavailable' && result.creditsExcludedSources?.some(source =>
+  if (result?.outcome !== 'unavailable') return false;
+  if (fallback.accountId === undefined && fallback.providerId && result.blockedFallbackProviderIds?.includes(fallback.providerId)) return true;
+  return result.creditsExcludedSources?.some(source =>
     source.providerId === fallback.providerId && (fallback.accountId !== undefined
       ? source.accountId === fallback.accountId || (source.accountId === undefined && source.soleAccount === true)
       : source.soleAccount === true)) === true;
@@ -970,10 +985,11 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
   const reservePercent = sanitizeModelGroupReservePercent(value.reservePercent);
   const auto = isAutoModelGroupId(id);
+  const note = !auto ? sanitizeModelGroupNote(value.note) : undefined;
   const exceptions = normalizeExceptions(value.exceptions);
   const modelShown = normalizeModelShown(value.modelShown);
   return {
-    id, name, strategy, sources,
+    id, name, ...(note ? { note } : {}), strategy, sources,
     ...(accountSettings.length ? { accountSettings } : {}),
     ...(sourceOrder.length ? { sourceOrder } : {}),
     ...(effort ? { effort } : {}),
@@ -1192,6 +1208,16 @@ export function sanitizeLocalCustomModelGroupSelection(
     isExpandedModelGroupId(selection.id) ||
     isAutoModelGroupId(selection.id)
   ) {
+    return null;
+  }
+  return { type: 'route', id: selection.id };
+}
+
+export function sanitizeLocalDraftModelGroupSelection(
+  raw: unknown,
+): { type: 'route'; id: string } | null {
+  const selection = sanitizeModelGroupSelection(raw);
+  if (!selection || selection.deviceId || isAutoModelGroupId(selection.id)) {
     return null;
   }
   return { type: 'route', id: selection.id };

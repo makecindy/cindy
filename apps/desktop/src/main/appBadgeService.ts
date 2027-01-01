@@ -37,7 +37,10 @@ export {
 let getWindow: (() => BrowserWindow | null) | null = null;
 let onSessionAttentionMarked: ((sessionId: string) => void) | null = null;
 let onSessionManualUnreadMarked:
-  ((sessionId: string) => Promise<MarkSessionUnreadResult> | MarkSessionUnreadResult) | null = null;
+  ((
+    sessionId: string,
+    onMarked?: (result: MarkSessionUnreadResult) => void,
+  ) => Promise<MarkSessionUnreadResult> | MarkSessionUnreadResult) | null = null;
 let onListManualUnread: (() => string[]) | null = null;
 type SessionAttentionClearCallbackResult =
   | boolean
@@ -53,10 +56,12 @@ let onSessionAttentionCleared:
   ) => SessionAttentionClearCallbackResult) | null = null;
 
 export interface AppBadgeServiceDeps {
+  dismissReadCompletions?: (sessionId: string) => void;
   getWindow: () => BrowserWindow | null;
   onSessionAttentionMarked?: (sessionId: string) => void;
   onSessionManualUnreadMarked?: (
     sessionId: string,
+    onMarked?: (result: MarkSessionUnreadResult) => void,
   ) => Promise<MarkSessionUnreadResult> | MarkSessionUnreadResult;
   onListManualUnread?: () => string[];
   onSessionAttentionCleared?: (
@@ -165,10 +170,11 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
   ipcMain.handle(
     'notification:clear-session-attention',
     async (
-      _event,
+      event,
       sessionId: unknown,
       intent: unknown,
       expectedCompletionToken?: unknown,
+      options?: unknown,
     ): Promise<void> => {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return;
       const token =
@@ -178,12 +184,27 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
           ? expectedCompletionToken
           : undefined;
       const fromRemote = isDeviceLinkInvoke();
-      clearSessionAttention(
+      const localWindowsInvoke = !fromRemote && process.platform === 'win32';
+      if (localWindowsInvoke) assertTrustedAppRendererEvent(event);
+      const dismissCompletions =
+        localWindowsInvoke &&
+        typeof options === 'object' &&
+        options !== null &&
+        (options as { dismissReadCompletions?: unknown }).dismissReadCompletions === true;
+      const confirmed = clearSessionAttention(
         sessionId,
         intent === 'explicit' ? 'explicit' : 'passive',
         token,
         fromRemote ? { fromRemote: true } : undefined,
       );
+      if (
+        dismissCompletions &&
+        confirmed &&
+        getActiveAppSession().dataOwnerId !== null &&
+        event.sender.isFocused()
+      ) {
+        deps.dismissReadCompletions?.(sessionId);
+      }
     },
   );
   applyBadge();
@@ -199,18 +220,31 @@ export function markSessionNeedsAttention(sessionId: string): void {
   }
 }
 
-export async function markSessionManualUnread(sessionId: string): Promise<MarkSessionUnreadResult> {
-  if (!sessionId || getActiveAppSession().dataOwnerId === null) return { marked: false };
-  const result = onSessionManualUnreadMarked
-    ? await onSessionManualUnreadMarked(sessionId)
-    : { marked: true };
-  if (!result.marked) return { marked: false };
+function applyManualUnreadBadgeAndBroadcast(
+  sessionId: string,
+  result: MarkSessionUnreadResult,
+): void {
   const before = attentionSessionIds.size;
   attentionSessionIds.add(sessionId);
   if (attentionSessionIds.size !== before) {
     if (projectedAttentionCount === null || !projectedSessionIds.has(sessionId)) applyBadge();
   }
   broadcastSessionAttentionMarked(sessionId, result.completionToken);
+}
+
+export async function markSessionManualUnread(sessionId: string): Promise<MarkSessionUnreadResult> {
+  if (!sessionId || getActiveAppSession().dataOwnerId === null) return { marked: false };
+  let notified = false;
+  const notifyMarked = (markedResult: MarkSessionUnreadResult) => {
+    if (notified || !markedResult.marked) return;
+    notified = true;
+    applyManualUnreadBadgeAndBroadcast(sessionId, markedResult);
+  };
+  const result = onSessionManualUnreadMarked
+    ? await onSessionManualUnreadMarked(sessionId, notifyMarked)
+    : { marked: true };
+  if (!result.marked) return { marked: false };
+  notifyMarked(result);
   return result;
 }
 
@@ -219,8 +253,8 @@ export function clearSessionAttention(
   intent: SessionAttentionClearIntent = 'passive',
   expectedCompletionToken?: string,
   options?: { fromRemote?: boolean },
-): void {
-  if (!sessionId) return;
+): boolean {
+  if (!sessionId) return false;
   const fromRemote = options?.fromRemote === true;
   const clearResult = fromRemote
     ? onSessionAttentionCleared?.(sessionId, intent, expectedCompletionToken, { fromRemote: true })
@@ -230,7 +264,7 @@ export function clearSessionAttention(
   const rejected =
     clearResult === false ||
     (typeof clearResult === 'object' && clearResult !== null && clearResult.cleared === false);
-  if (rejected) return;
+  if (rejected) return false;
   const confirmedCompletionToken =
     typeof clearResult === 'object' && clearResult !== null
       ? clearResult.completionToken
@@ -252,6 +286,7 @@ export function clearSessionAttention(
     ...(broadcastCompletionToken ? { completionToken: broadcastCompletionToken } : {}),
     ...(fromRemote ? { fromRemote: true } : {}),
   });
+  return clearResult === true || (typeof clearResult === 'object' && clearResult?.cleared === true);
 }
 
 function broadcastSessionAttentionMarked(sessionId: string, completionToken?: string): void {

@@ -208,3 +208,20 @@ it('keeps deduplication for 30 days from retirement of an old notice', () => {
   expired.update(activity([original]), allowed);
   expect(send).toHaveBeenCalledTimes(2);
 });
+
+it('never notifies for tasks that are only waiting for a startup question answer', () => {
+  const { send, make } = harness();
+  const notice = make();
+  notice.online();
+  notice.update({ ...activity([]), awaitingAnswer: [task('asked', 'asked:1')] }, allowed);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('keeps the interruption notice unchanged when a startup question is also waiting', () => {
+  const { send, make } = harness();
+  const notice = make();
+  const broken = task('broken', 'broken:1');
+  notice.online();
+  notice.update({ ...activity([broken]), awaitingAnswer: [task('asked', 'asked:1')] }, allowed);
+  expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(String), [broken]);
+});

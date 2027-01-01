@@ -87,7 +87,7 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT,
       content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER);
     CREATE INDEX idx_messages_rewind_at ON messages(rewind_at) WHERE rewind_at IS NOT NULL;
-    CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content);
+    CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, session_id UNINDEXED, role UNINDEXED, content);
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, hidden_at INTEGER, status TEXT, display_name TEXT DEFAULT 'Companion');
     CREATE TABLE bot_session_links (session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT DEFAULT 'canonical', route_key TEXT);
     CREATE TABLE embedding_jobs (source_id TEXT);
@@ -113,7 +113,7 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       db.prepare(
         "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, ?)",
       ).run(id, id, id, JSON.stringify('needle'), i + 1);
-      db.prepare('INSERT INTO messages_fts VALUES (?, ?)').run(id, 'needle');
+      db.prepare("INSERT INTO messages_fts VALUES (?, ?, 'user', ?)").run(id, id, 'needle');
       db.prepare('INSERT INTO embedding_jobs VALUES (?)').run(id);
       db.prepare('INSERT INTO chat_messages_vec_v1 VALUES (?)').run(i + 1);
     }
@@ -482,7 +482,7 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     for (const id of ids) {
       db.prepare("INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, 'ordinary', 'user', ?, 1000)")
         .run(id, JSON.stringify(text));
-      db.prepare('INSERT INTO messages_fts VALUES (?, ?)').run(id, 'budgetneedle');
+      db.prepare("INSERT INTO messages_fts VALUES (?, 'ordinary', 'user', ?)").run(id, 'budgetneedle');
     }
     const found: string[] = [];
     const registry = new XdtHelperToolRegistry();

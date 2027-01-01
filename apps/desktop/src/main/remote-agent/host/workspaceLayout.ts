@@ -20,6 +20,7 @@ function isNativeId(id: string | undefined): id is string {
 export interface WorkspaceLayoutStore {
   read(scopeDir: string, nativeId: string): Promise<WorkspaceSegments>;
   record(scopeDir: string, nativeIds: ReadonlyArray<string | undefined>, segments: WorkspaceSegments): Promise<void>;
+  expand(scopeDir: string, nativeId: string): Promise<void>;
   forget(scopeDir: string): string;
   flush(): Promise<void>;
 }
@@ -30,7 +31,7 @@ export function createWorkspaceLayoutStore(
 ): WorkspaceLayoutStore {
   const known = new Map<string, Map<string, WorkspaceSegments>>();
   const saved = new Set<string>();
-  const writes = new Set<Promise<void>>();
+  const writes = new Map<string, Promise<void>>();
   const fileFor = (scopeDir: string, nativeId: string) =>
     path.join(root, scopeDir, `${createHash('sha256').update(nativeId).digest('hex').slice(0, 32)}.json`);
 
@@ -62,10 +63,24 @@ export function createWorkspaceLayoutStore(
         const write = writeAtomicJsonFile(file, JSON.stringify({ segments })).catch((error) => {
           saved.delete(file);
           warn('remote agent workspace layout could not be saved', { error: String(error) });
-        }).finally(() => { writes.delete(write); });
-        writes.add(write);
+        }).finally(() => { writes.delete(file); });
+        writes.set(file, write);
         return write;
       }));
+    },
+    async expand(scopeDir, nativeId) {
+      const file = fileFor(scopeDir, nativeId);
+      await writes.get(file);
+      saved.delete(file);
+      try {
+        await fsp.rm(file, { force: true });
+        known.get(scopeDir)?.delete(nativeId);
+      } catch (error) {
+        const scope = known.get(scopeDir) ?? new Map<string, WorkspaceSegments>();
+        known.set(scopeDir, scope);
+        scope.set(nativeId, LEGACY_WORKSPACE_SEGMENTS);
+        warn('remote agent workspace layout could not be removed', { code: (error as NodeJS.ErrnoException).code });
+      }
     },
     forget(scopeDir) {
       known.delete(scopeDir);
@@ -74,7 +89,12 @@ export function createWorkspaceLayoutStore(
       return dir;
     },
     async flush() {
-      await Promise.all(writes);
+      await Promise.all(writes.values());
+      for (const [scopeDir, scope] of known) {
+        for (const [nativeId, segments] of scope) {
+          if (segments === LEGACY_WORKSPACE_SEGMENTS) await this.expand(scopeDir, nativeId);
+        }
+      }
     },
   };
 }

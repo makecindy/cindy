@@ -17,7 +17,7 @@ import {
   mergeAutomationItems,
   withMergedAutomationPriority,
 } from '@/session/homeSections';
-import type { MobileHomePresentation, MobileHomeProjectGroup } from '@/session/mobileHome';
+import { pinnedMobileProjects, mobileHomeSessionProjectKey, type MobileHomePresentation, type MobileHomeProjectGroup } from '@/session/mobileHome';
 import type { RemoteSessionListItem } from '@/session/sessionList';
 import { collectHomePriorityContext, collectInboxHomePriorityContext } from '@/session/homeListPriority';
 import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
@@ -44,6 +44,16 @@ function presentation(over: Partial<MobileHomePresentation>): MobileHomePresenta
 }
 
 describe('buildHomeSections', () => {
+  it('keeps a pinned folder when its last child is pinned separately', () => {
+    const item = listItem('s1', '2026-06-02T00:00:00Z');
+    Object.assign(item.session, { workingDir: '/repo', deviceLinkDeviceId: 'a', pinnedAt: 1 });
+    const key = mobileHomeSessionProjectKey(item.session);
+    expect(key).toBeTruthy();
+    const home = presentation({ pinned: [item] });
+    const projects = pinnedMobileProjects(home, new Set([key!]), { sessions: [item.session] });
+    expect(projects).toMatchObject([{ key, sessions: [], sessionCount: 0 }]);
+  });
+
   it('orders projects by the newest creation time including grouped runs, breaking ties by key', () => {
     const task = (id: string, createdAt: string) => {
       const item = listItem(id, '2026-06-01T00:00:00Z');
@@ -910,6 +920,10 @@ it('keeps muted-project tasks out of Mobile Inbox Pending unless waiting or erro
   });
   const quietRunning = makeProjectTask('quiet-running', '/repos/quiet');
   const quietWaiting = makeProjectTask('quiet-waiting', '/repos/quiet', { pendingInteractionCount: 1 });
+  const quietQuestion = makeProjectTask('quiet-question', '/repos/quiet');
+  Object.assign(quietQuestion.session, {
+    activeTurnStartedAt: 2000, interruptedTurnStartedAt: 2000, interruptedAwaitingAnswerAt: 2000,
+  });
   const quietError = makeProjectTask('quiet-error', '/repos/quiet', {
     liveActivity: { phase: 'error', attention: true } as RemoteSessionListItem['liveActivity'],
   });
@@ -919,7 +933,7 @@ it('keeps muted-project tasks out of Mobile Inbox Pending unless waiting or erro
 
   const home = presentation({
     projects: [
-      projectGroup('quiet', '2026-12-04T08:00:00Z', [quietDone, quietRunning, quietWaiting, quietError]),
+      projectGroup('quiet', '2026-12-04T08:00:00Z', [quietDone, quietRunning, quietWaiting, quietError, quietQuestion]),
       projectGroup('normal', '2026-12-04T08:00:00Z', [normalTask]),
     ],
   });
@@ -936,7 +950,7 @@ it('keeps muted-project tasks out of Mobile Inbox Pending unless waiting or erro
   const ids = (key: string) =>
     sections.find((s) => s.key === key)!.data.flatMap((row) => (row.kind === 'session' ? [row.item.session.id] : []));
 
-  expect(ids('inbox-inbox')).toEqual(['normal-task', 'quiet-error', 'quiet-waiting']);
+  expect(ids('inbox-inbox')).toEqual(['normal-task', 'quiet-error', 'quiet-question', 'quiet-waiting']);
   expect(ids('inbox-working')).toEqual(['quiet-running']);
 });
 
@@ -1015,7 +1029,7 @@ it('keeps a result in Working while its next automatic run is due within ten min
   expect(ids('inbox-inbox', delivered + 6 * minute)).toEqual(['asking', 'failed', 'failed-read', 'soon', 'tomorrow']);
 });
 
-it('keeps an unhandled result in Pending at the same place while an automatic follow-up runs', () => {
+it('moves an unhandled result to Working while an automatic follow-up runs and back to the same place after it', () => {
   const minute = 60_000;
   const now = Date.parse('2026-12-24T12:00:00Z');
   const ago = (minutes: number) => new Date(now - minutes * minute).toISOString();
@@ -1025,22 +1039,26 @@ it('keeps an unhandled result in Pending at the same place while an automatic fo
     ...extra,
   }) as unknown as RemoteSessionListItem;
   const following = { unreadCount: 0, hasActiveFollowUp: true };
-  const sections = (second: object, waiting = new Set<string>()) => {
+  const sections = (second: object) => {
     const running = Object.keys(second).length > 0 ? ['second'] : [];
     const result = buildInboxHomeSections(presentation({
       chats: [
         row('silent', { createdAt: ago(300), userSendAt: null, lastActivityAt: null }),
         row('second', { lastActivityAt: ago(60) }, { scheduleInfo: following, ...second }),
         row('first', { lastActivityAt: ago(30) }),
+        row('watched', { lastActivityAt: ago(45), inboxHandledAt: ago(40) }, { scheduleInfo: following }),
+        row('quiet', { lastActivityAt: ago(90), inboxHandledAt: ago(80) }, { scheduleInfo: following }),
       ],
-    }), new Set(), { runningSessionIds: new Set(running), waitingSessionIds: waiting, unreadSessionIds: new Set() }, now);
+    }), new Set(), { runningSessionIds: new Set(running), waitingSessionIds: new Set(), unreadSessionIds: new Set() }, now);
     const rows = (key: string) => result.find(section => section.key === key)!.data
       .flatMap(item => item.kind === 'session' ? [[item.item.session.id, item.item.lastActivityAt]] : []);
     return { inbox: rows('inbox-inbox'), working: rows('inbox-working').map(([id]) => id) };
   };
-  const settled = { inbox: [['first', ago(30)], ['second', ago(60)], ['silent', ago(300)]], working: [] };
+  const settled = { inbox: [['first', ago(30)], ['second', ago(60)], ['silent', ago(300)]], working: ['watched', 'quiet'] };
+  const running = { inbox: [['first', ago(30)], ['silent', ago(300)]], working: ['watched', 'second', 'quiet'] };
   expect(sections({})).toEqual(settled);
-  expect(sections({ liveActivity: { phase: 'running', autoRunStartedAtMs: now } })).toEqual(settled);
-  expect(sections({ scheduleInfo: { ...following, running: true, latestRunAt: now } })).toEqual(settled);
-  expect(sections({ liveActivity: { phase: 'running' } }).working).toEqual(['second']);
+  expect(sections({ liveActivity: { phase: 'running' } })).toEqual(running);
+  expect(sections({ scheduleInfo: { ...following, running: true, latestRunAt: now } })).toEqual(running);
+  expect(sections({ liveActivity: { phase: 'running' }, pendingInteractionCount: 1 })).toEqual(settled);
+  expect(sections({})).toEqual(settled);
 });

@@ -2,7 +2,7 @@ import { app, ipcMain } from 'electron';
 import { registerRtcTraffic } from './linkTraffic.desktop';
 import { DesktopCaptureWindow } from '../remote-desktop/captureWindow';
 import { loadDesktopIceServers } from '../remote-desktop/iceConfig';
-import { resolveAuthorizedMedia } from './mediaFetch';
+import { resolveAuthorizedMedia } from './mediaFetch.desktop';
 import { readDeviceLinkSettings } from './settings-store.desktop';
 import { handlePeerAttachment } from './peerAttachmentStore';
 import { remoteFileVersionCache } from './remoteFileVersionCache';
@@ -35,6 +35,7 @@ export const {
   copyReceivedFile,
   tryPeerFileRange,
   tryUploadPeerAttachment,
+  releaseUploadedPeerAttachment,
   taskCopyPeerPartLimit,
   tryPeerInvoke,
   __filePeerTesting

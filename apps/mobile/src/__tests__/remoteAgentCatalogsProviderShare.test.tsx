@@ -141,6 +141,17 @@ afterEach(async () => {
 });
 
 describe('remote Agent catalogs with provider shares', () => {
+  it('keeps a stale supplier stamp with the verified model displayed in the picker', async () => {
+    const providerContinuity = { stale: true, remainingMs: 120000 };
+    const source = provider('anthropic', 'Anthropic');
+    link.invoke.mockResolvedValueOnce({ providerContinuity, providers: [{ ...source, models: { 'claude-code': [
+      { id: 'claude-opus-5-6', name: 'Opus', contextWindow: 400000, contextWindowVerified: true, efforts: ['high'] },
+    ] } }] });
+    await render({ enabled: true, controlledDeviceId: 'controlled', keepOnly: true, keepDeviceIds: ['studio'] });
+    expect(latest[0]).toMatchObject({ deviceId: 'studio', status: 'ready', providerContinuity,
+      providers: [{ models: { 'claude-code': [{ id: 'claude-opus-5-6', contextWindowVerified: true }] } }] });
+  });
+
   it('resumes the retained model on the execution computer while the controlled computer is recovering', async () => {
     const route = { agent: 'claude-code' as const, providerId: 'off', modelId: 'off-model' };
     const props = { enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['studio'], keepOnly: true,

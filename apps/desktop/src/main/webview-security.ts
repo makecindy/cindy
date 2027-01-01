@@ -292,6 +292,7 @@ export type RsbBrowserCommand =
   | 'close-tab'
   | 'right-tab-prev'
   | 'right-tab-next'
+  | 'reopen-closed-tab'
   | 'app-shortcut';
 
 export type RsbGuestShortcutAction =
@@ -342,6 +343,7 @@ const GUEST_SHORTCUT_ACTIONS: ReadonlyArray<{
   { id: 'close-tab-or-window', action: { kind: 'command', command: 'close-tab' } },
   { id: 'right-tab-prev', action: { kind: 'command', command: 'right-tab-prev' } },
   { id: 'right-tab-next', action: { kind: 'command', command: 'right-tab-next' } },
+  { id: 'reopen-closed-tab', action: { kind: 'command', command: 'reopen-closed-tab' } },
   { id: 'browser-focus-url', action: { kind: 'focus-url-bar' } },
   { id: 'browser-back', action: { kind: 'command', command: 'go-back' } },
   { id: 'browser-forward', action: { kind: 'command', command: 'go-forward' } },
@@ -844,6 +846,7 @@ export function installWebviewHardener(): void {
     return browserSession;
   };
   app.on('web-contents-created', (_event, contents) => {
+    const browserGuests = new WeakSet<WebContents>();
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
     let pendingGhostScope: string | undefined;
     let pendingGhostSlotToken: string | undefined;
@@ -957,7 +960,9 @@ export function installWebviewHardener(): void {
         );
         return;
       }
+      if (browserGuests.has(guestContents)) return;
       installBrowserGuestHandlers(contents, guestContents);
+      browserGuests.add(guestContents);
     });
   });
 }

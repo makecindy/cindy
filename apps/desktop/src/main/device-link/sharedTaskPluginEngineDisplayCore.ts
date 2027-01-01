@@ -42,7 +42,7 @@ export interface SharedTaskPluginEngineSessionFields {
 }
 
 export interface SharedTaskPluginEngineDisplayDeps {
-  listLocalPluginEngines(providerId: string): Promise<readonly PluginEngineView[]> | readonly PluginEngineView[];
+  listLocalPluginEngines(providerId: string, model: string): Promise<readonly PluginEngineView[]> | readonly PluginEngineView[];
   listRemotePluginEngines?(deviceId: string): Promise<readonly PluginEngineView[]>;
   listRemoteProviders?(deviceId: string): Promise<readonly ProviderView[]>;
   findHostProvider?(providerId: string): Provider | undefined;
@@ -176,7 +176,7 @@ export async function resolveSharedTaskPluginEngineDisplay(
     }
   } else {
     try {
-      engines = await deps.listLocalPluginEngines(providerId);
+      engines = await deps.listLocalPluginEngines(providerId, modelId);
     } catch {
       engines = [];
     }

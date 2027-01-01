@@ -3,6 +3,7 @@ import {
   hostOwnedPinnedOrderOnly,
   isHostOwnedPinnedEntry,
   mergeMultiHostPinnedOrders,
+  persistedPinnedOrderBase,
   parseSyncedPinnedOrderSnapshot,
   pinnedEntryFromProjectKey,
   pinnedProjectKeyFromEntry,
@@ -13,6 +14,22 @@ import {
 } from '../pinnedOrderSync.js';
 
 describe('pinnedOrderSync', () => {
+  it('keeps legacy pins out of the persisted reorder baseline', () => {
+    const project = 'project:local:/p';
+    expect(persistedPinnedOrderBase([project, 'S'], [project, 'hidden'])).toEqual([project]);
+  });
+
+  it('preserves legacy device pins when only one selected host supports sync', () => {
+    const legacy = 'project:device:b:/old';
+    expect(mergeMultiHostPinnedOrders({
+      localOrder: ['project:local:/local', legacy],
+      remoteOrdersByDevice: new Map([['a', ['S']]]),
+      selectedRemoteDeviceIds: ['a', 'b'],
+      reachableRemoteDeviceIds: ['a'],
+      includeLocalEntries: false,
+    })).toEqual(expect.arrayContaining([legacy, 'S']));
+  });
+
   it('filters host-owned pinned entries and strips foreign project keys', () => {
     expect(isHostOwnedPinnedEntry('session-1')).toBe(true);
     expect(isHostOwnedPinnedEntry('project:local:/repo/a')).toBe(true);

@@ -221,15 +221,21 @@ function isProjectEntryForDevice(entryId: string, deviceId: string): boolean {
   return projectKey !== null && projectKey.startsWith(deviceProjectKeyPrefix(deviceId));
 }
 
+export function persistedPinnedOrderBase(visible: readonly string[], persisted: readonly string[]): string[] {
+  const keys = new Set(persisted.map(foldPinnedOrderEntry));
+  return visible.filter(entry => keys.has(foldPinnedOrderEntry(entry)));
+}
+
 export function mergeMultiHostPinnedOrders(input: {
   localOrder: readonly string[];
   remoteOrdersByDevice: ReadonlyMap<string, readonly string[]>;
   reachableRemoteDeviceIds: readonly string[];
   includeLocalEntries?: boolean;
+  selectedRemoteDeviceIds?: readonly string[];
 }): string[] {
   const includeLocalEntries = input.includeLocalEntries ?? true;
   const reachable = [...new Set(input.reachableRemoteDeviceIds)];
-  if (!includeLocalEntries && reachable.length === 1) {
+  if (!includeLocalEntries && reachable.length === 1 && (input.selectedRemoteDeviceIds ?? reachable).length === 1) {
     return Array.from(input.remoteOrdersByDevice.get(reachable[0]!) ?? []);
   }
 

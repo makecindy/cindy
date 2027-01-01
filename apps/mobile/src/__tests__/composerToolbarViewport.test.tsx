@@ -3,6 +3,7 @@ import React, { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { MobileComposerInputRow } from '@/session/MobileComposerInputRow';
+import type { ComposerVoiceShortcutEvent } from '@/session/composerKeyboardVoice';
 import type { SharedValue } from 'react-native-reanimated';
 import { darkColors } from '@/theme/tokens';
 
@@ -14,14 +15,25 @@ const keyboardScope = vi.hoisted(() => ({ available: false, submit: null as (() 
 vi.mock('@/session/ComposerKeyboardScope', () => {
   function Scope({ children, onHardwareSubmit }: { children: ReactNode; onHardwareSubmit(): void }) {
     keyboardScope.submit = onHardwareSubmit;
-    return children;
+    return <div data-keyboard-scope="">{children}</div>;
   }
   return { get ComposerKeyboardScope() { return keyboardScope.available ? Scope : null; } };
 });
 const glass = vi.hoisted(() => ({ available: false }));
 const keyboardListeners = vi.hoisted(() => new Map<string, Set<(event?: unknown) => void>>());
 const attachTextInputHandle = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
+const keyboardVoice = vi.hoisted(() => ({ shortcut: null as ((event: { nativeEvent: ComposerVoiceShortcutEvent }) => void) | null }));
+vi.mock('expo', () => ({
+  requireOptionalNativeModule: (name: string) => name === 'CindyComposerKeyboard' ? {} : null,
+  requireNativeView: () => function VoiceShortcuts({ children, shortcutEnabled, onVoiceShortcut }: {
+    children: ReactNode;
+    shortcutEnabled: boolean;
+    onVoiceShortcut: NonNullable<typeof keyboardVoice.shortcut>;
+  }) {
+    keyboardVoice.shortcut = onVoiceShortcut;
+    return <div data-voice-enabled={shortcutEnabled}>{children}</div>;
+  },
+}));
 vi.mock('@/session/ComposerFrame', async () => {
   const actual = await vi.importActual<typeof import('@/session/ComposerFrame')>('@/session/ComposerFrame');
   return { ...actual, get nativeComposerFrameAvailable() { return glass.available; } };
@@ -429,32 +441,51 @@ it('routes programmatic inputRef.current.focus() through iOS keyboard focus reco
   }
 });
 
-it.each([false, true])('routes hardware Return using the latest send state without remounting the editor (rich=%s)', rich => {
+it.each([
+  { rich: false, voice: false }, { rich: true, voice: false },
+  { rich: false, voice: true }, { rich: true, voice: true },
+])('routes hardware Return without remounting the editor (rich=$rich, voice=$voice)', ({ rich, voice }) => {
   const container = document.createElement('div');
   const root = createRoot(container);
   const submit = vi.fn();
+  const onVoice = vi.fn();
   keyboardScope.available = true;
-  const render = (editable: boolean, enabled: boolean) => act(() => root.render(<MobileComposerInputRow
+  const render = (editable: boolean, enabled: boolean, voiceEnabled = true) => act(() => root.render(<MobileComposerInputRow
     accessibilityLabel="Message" inputTestID="input" placeholder="Message" placeholderTextColor="inherit"
     editable={editable} value="Hello" onChangeText={() => {}} onHardwareSubmit={enabled ? submit : undefined}
+    onKeyboardVoice={voice ? onVoice : undefined} keyboardVoiceEnabled={voiceEnabled}
     inputElement={rich ? <textarea /> : undefined}
   />));
   try {
     render(true, false);
     const input = container.querySelector(rich ? 'textarea' : '[data-native-input]');
-    expect(input).not.toBeNull();
+    expect(input?.closest('[data-keyboard-scope]')).toBeTruthy();
+    if (voice) {
+      expect(input?.closest('[data-voice-enabled="true"]')).toBeTruthy();
+      keyboardVoice.shortcut!({ nativeEvent: { phase: 'down' } });
+      expect(onVoice).toHaveBeenCalledExactlyOnceWith({ phase: 'down' });
+    }
     keyboardScope.submit!();
     render(false, true);
+    if (voice) expect(input?.closest('[data-voice-enabled="false"]')).toBeTruthy();
     keyboardScope.submit!();
     expect(submit).not.toHaveBeenCalled();
     render(true, true);
     keyboardScope.submit!();
     expect(submit).toHaveBeenCalledOnce();
+    render(true, true, false);
+    if (voice) expect(input?.closest('[data-voice-enabled="false"]')).toBeTruthy();
+    keyboardScope.submit!();
+    expect(submit).toHaveBeenCalledTimes(2);
+    render(true, false);
+    keyboardScope.submit!();
+    expect(submit).toHaveBeenCalledTimes(2);
     expect(container.contains(input)).toBe(true);
   } finally {
     act(() => root.unmount());
     keyboardScope.available = false;
     keyboardScope.submit = null;
+    keyboardVoice.shortcut = null;
   }
 });
 

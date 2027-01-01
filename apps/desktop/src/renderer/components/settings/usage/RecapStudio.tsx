@@ -309,7 +309,7 @@ export default function RecapStudio({
     const draw = (ms: number) => {
       try {
         if (seekTimes) setPositionIndex(cursorPosition(seekTimes, ms));
-        movie.draw(scene, page, ms, source);
+        movie.draw(scene, page, ms, source, scenes.length);
       } catch {
         setTheme('mountains');
         setPage(0);
@@ -389,7 +389,7 @@ export default function RecapStudio({
     if (to === page && movie) {
       showTime(time.current);
       if (seekTimes) setPositionIndex(cursorPosition(seekTimes, time.current));
-      movie.draw(scene, page, time.current, source);
+      movie.draw(scene, page, time.current, source, scenes.length);
     }
     setPage(to);
     setPaused(!play);
@@ -403,7 +403,7 @@ export default function RecapStudio({
     setPaused(true);
     setPositionIndex(i);
     try {
-      movie?.draw(scene, page, elapsed, source);
+      movie?.draw(scene, page, elapsed, source, scenes.length);
     } catch {
       setTheme('mountains');
     }
@@ -467,7 +467,7 @@ export default function RecapStudio({
     try {
       const png = createRecapMovie(image, data, narrow, theme).then((poster) => {
         try {
-          poster.draw(final, scenes.length - 1, sceneDuration(final) / 2, source);
+          poster.draw(final, scenes.length - 1, sceneDuration(final) / 2, source, scenes.length);
           return new Promise<Blob>((resolve, reject) =>
             image.toBlob((blob) => (blob ? resolve(blob) : reject(new Error())), 'image/png'),
           );

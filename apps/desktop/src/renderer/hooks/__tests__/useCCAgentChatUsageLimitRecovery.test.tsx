@@ -341,6 +341,22 @@ describe('useCCAgentChat recoverable limit notice across mounts and projections'
       expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
     });
 
+    it('shows the active retry despite a compatibility quota type and clears it when the turn succeeds', () => {
+      const { result, unmount } = start();
+      fire('error', {
+        message: '{"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}',
+        sdkError: 'rate_limit', errorStatus: 429, isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 10,
+      });
+      act(() => push(settled()));
+      render(banner(result.current));
+      expect(screen.getByText('chat.errorBanner.rateLimitRetrying')).toBeTruthy();
+      expect(translateMock).toHaveBeenCalledWith('chat.errorBanner.rateLimitRetrying', { attempt: 2, maxAttempts: 10 });
+      expect(screen.queryByText('providerError.QUOTA_EXCEEDED')).toBeNull();
+      fire('text', { text: 'answer', isFinal: true });
+      expect(result.current.errorIsRecoverable).toBe(false);
+      unmount();
+    });
+
     it('exposes the trusted retry reset time and keeps it through queue snapshots', () => {
       const { result } = start();
       fire('error', {

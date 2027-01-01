@@ -11,6 +11,7 @@ import { toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMet
 import { useLocalHtmlAutoReload } from '../web-browser/useLocalHtmlAutoReload';
 import { useHiddenPageAudioMute } from '../web-browser/useHiddenPageAudioMute';
 import { closeTab } from '../../store';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { createLogger } from '@/lib/logger';
 import { callWebviewSafely } from '@/lib/webviewCall';
 
@@ -70,7 +71,7 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
     return window.electronAPI.onRsbBrowserCommand(({ command }) => {
       if (document.activeElement !== webview) return;
       if (command === 'close-tab') {
-        void closeTab(sessionId, tabId).catch(error => log.warn('Could not close file preview tab', error));
+        void closeTab(sessionId, tabId, { recordClosed: !isSidebarTabWindow() }).catch(error => log.warn('Could not close file preview tab', error));
       } else if (command === 'reload') {
         reloadGuest.current?.();
       } else {
@@ -173,7 +174,7 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
   }, [absPath, localUrl, origin, relPath, sessionId, tabId, webview, workdir]);
   const shown = httpFailed ? 'failed' : status;
   return <div className="relative min-h-0 flex-1" data-swipe-nav-ignore="">
-    <div ref={host} className="absolute inset-0" />
+    <div ref={host} className="absolute inset-0" data-browser-tab-slot={tabId} />
     <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
     {!browser.crash && shown !== 'ready' && <div role="status" className="absolute inset-0 z-raised grid place-items-center bg-content-area p-3 text-sm text-muted-foreground">
       {t(shown === 'failed' ? 'ccAgent.common.openFailed' : 'ccAgent.workdirBrowse.treeLoading')}

@@ -16,6 +16,12 @@ import {
 
 import { isPeerTargetId, PEER_OUTBOUND_CHANNEL, type PeerOutboundPort } from '../peer-inbox/peerInboxOutboundCore.js';
 
+export const IM_OUTBOUND_CAPABILITY = {
+  title: 'IM Messaging',
+  description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat) and Cindy messages to other people\'s Cindy: list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
+  source: 'builtin',
+} as const;
+
 export const IM_OUTBOUND_CHANNELS = [
   'telegram',
   'feishu',
@@ -384,6 +390,7 @@ export interface ImOutboundCallerFacts {
   } | null;
   sharedGuestTurnActive?: boolean;
   accountScopedInput?: boolean;
+  groupInput?: boolean;
 }
 
 const SELF_ZONE_IM_OUTBOUND_SOURCES = new Set([
@@ -404,6 +411,7 @@ const SELF_ZONE_IM_OUTBOUND_SOURCES = new Set([
   'wecom-hook',
   'dingtalk',
   'dingtalk-hook',
+  'taptap-hook',
   'wechat',
   'imessage',
 ]);
@@ -440,6 +448,7 @@ export function evaluateImOutboundCallerPolicy(
     sharedTaskGuest: sharedGuestTurnActive || sessionRow.source === 'shared',
     channelNonOwner: channelScope !== null && !channelScope.requesterIsOwner,
     channelGuest: sessionRow.source === 'x',
+    fallbackExternalSurface: facts.groupInput ? 'cloud-group' : undefined,
   });
   const decision = evaluateCapabilityPolicy(subject, 'outboundIm', {
     sessionStatus: sessionRow.status,
@@ -459,8 +468,7 @@ export interface ImOutboundCallerAuthorizerDeps<TDb = unknown> {
   getActiveAccountScopeKey(): string;
   isAppSessionBoundaryPending(): boolean;
   getSessionInstanceId(sessionId: string): string | undefined;
-  getInputBoundary(sessionId: string): string;
-  getInputKey(sessionId: string): string;
+  getInputState(sessionId: string): { boundary: string; key: string; groupInput: boolean };
   readChannelScope(context: LiziMcpSessionContext): {
     companion: boolean;
     chatKind: 'direct' | 'group';
@@ -494,18 +502,18 @@ export function createImOutboundCallerAuthorizer<TDb>(
     if (!db || !sessionId || !context.sessionInstanceId) {
       throw new ImOutboundError('CALLER_UNAVAILABLE', 'Active task session is unavailable.');
     }
-    const inputBoundary = deps.getInputBoundary(sessionId);
-    const initialInputKey = deps.getInputKey(sessionId);
+    const initialInput = deps.getInputState(sessionId);
     const initialScope = deps.readChannelScope(context);
     const assertBoundary = () => {
+      const input = deps.getInputState(sessionId);
       if (
         deps.isAppSessionBoundaryPending() ||
         deps.getActiveAccountScopeKey() !== accountScope ||
         deps.getDb() !== db ||
         deps.getSessionInstanceId(sessionId) !== context.sessionInstanceId ||
-        deps.getInputBoundary(sessionId) !== inputBoundary ||
+        input.boundary !== initialInput.boundary ||
         deps.readChannelScope(context) !== initialScope ||
-        deps.getInputKey(sessionId) !== initialInputKey
+        input.key !== initialInput.key
       ) {
         throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
       }
@@ -544,6 +552,7 @@ export function createImOutboundCallerAuthorizer<TDb>(
         : null,
       sharedGuestTurnActive: deps.isSharedGuestTurnActive(sessionId),
       accountScopedInput: deps.isActiveInputAccountScoped(sessionId),
+      groupInput: initialInput.groupInput,
     });
     if (!decision.allowed) {
       throw new ImOutboundError(decision.code, decision.message);

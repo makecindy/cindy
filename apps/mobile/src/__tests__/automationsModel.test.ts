@@ -130,6 +130,24 @@ describe('automationsModel', () => {
     }
   });
 
+  it.each([90_000, 84_000])(
+    'preserves a sub-minute interval when editing other fields on mobile: %sms',
+    (intervalMs) => {
+      const schedule = makeSchedule({ id: `sub-minute-${intervalMs}`, intervalMs });
+      const initial = createInitialAutomationFormState(schedule);
+      const built = buildValidatedAutomationWriteInput({
+        draft: { ...initial.draft, name: 'Renamed on mobile' },
+        cadence: initial.cadence,
+        cadenceTouched: false,
+        invalidClockMessage: 'Invalid time',
+      });
+      expect(built.ok).toBe(true);
+      if (!built.ok) return;
+      expect(built.payload.name).toBe('Renamed on mobile');
+      expect(built.payload.intervalMs).toBe(intervalMs);
+    },
+  );
+
   it('validates daily/weekdays clock format and builds clean payloads for interval and manual modes', () => {
     const initial = createInitialAutomationFormState(null);
     const badClock = buildValidatedAutomationWriteInput({
@@ -379,5 +397,48 @@ describe('automationsModel', () => {
     if (!edited.ok) return;
     expect(applyScheduleDesktopNotificationCapability(edited.payload, false).notify?.desktop).toBe(false);
     expect(applyScheduleDesktopNotificationCapability(edited.payload, true).notify?.desktop).toBe(true);
+  });
+
+  const kept = { targetSessionId: 'persist-1' };
+  it.each([
+    { name: 'turning reuse off unbinds the task', toggles: [false], expected: {
+      targetSessionId: null, persistentSession: false, agentKind: 'codex', modelAgentKind: 'codex',
+      model: 'gpt-5.5', providerId: 'openai', effort: 'high', workingDir: '/repo/example' } },
+    { name: 'turning reuse off while clearing the model', toggles: [false],
+      patch: { model: '', providerId: '', modelAgentKind: undefined, effort: '' },
+      expected: { targetSessionId: null, model: null, providerId: null, modelAgentKind: null, effort: null } },
+    { name: 'off then on again', toggles: [false, true], expected: { ...kept, persistentSession: true } },
+    { name: 'renaming only', patch: { name: 'Renamed' }, expected: { ...kept, persistentSession: true } },
+    { name: 'an existing-task binding', stored: { persistentSession: false }, expected: kept },
+    { name: 'a script task', stored: { persistentSession: false, executionMode: 'script' as const }, expected: kept },
+    { name: 'turning reuse off for a script', stored: { executionMode: 'script' as const }, toggles: [false], expected: kept },
+    { name: 'reuse with no task yet', stored: { targetSessionId: undefined }, toggles: [false],
+      expected: { persistentSession: false, targetSessionId: null }, unbound: true },
+  ])('saves the reuse binding: $name', ({ stored, toggles = [], patch, expected, unbound }) => {
+    const schedule = makeSchedule({
+      id: 'reuse', workspaceKind: 'project', workingDir: '/repo/example', persistentSession: true,
+      targetSessionId: 'persist-1', modelAgentKind: 'codex', model: 'gpt-5.5', providerId: 'openai',
+      effort: 'high', ...stored,
+    });
+    const initial = createInitialAutomationFormState(schedule);
+    const result = buildValidatedAutomationWriteInput({
+      draft: toggles.reduce((draft, persistentSession) => ({ ...draft, persistentSession }),
+        { ...initial.draft, ...patch }),
+      cadence: initial.cadence, cadenceTouched: false, invalidClockMessage: 'clock', initialSchedule: schedule,
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(result.payload).toMatchObject(expected);
+    if (unbound) expect(result.payload.targetSessionId ?? null).toBeNull();
+    if (!toggles.includes(false) || toggles.at(-1) || stored?.executionMode === 'script') expect(result.payload.targetSessionId).not.toBeNull();
+  });
+
+  it('does not clear a binding when creating a task', () => {
+    const initial = createInitialAutomationFormState(null);
+    const result = buildValidatedAutomationWriteInput({
+      draft: { ...initial.draft, name: 'New', prompt: 'Run', targetSessionId: 'existing', persistentSession: false },
+      cadence: initial.cadence, cadenceTouched: false, invalidClockMessage: 'clock',
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(result.payload.targetSessionId).toBe('existing');
   });
 });

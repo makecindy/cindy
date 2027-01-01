@@ -5,7 +5,7 @@ import type {
 } from '@/lib/fileTypes';
 import type { FileRef, ImageRef, PersistedImageRef } from '@/lib/imageRef';
 import { persistAnnotationMarks } from '@cindy/maker-shared/image-annotation-marks';
-import { getAgentInputAttachmentBlockType } from '../../shared/agentInputQueue';
+import { getAgentInputAttachmentBlockType, LOCAL_IMAGE_EXTENSIONS } from '../../shared/agentInputQueue';
 
 export type InlineImageAttachment = {
   base64: string;
@@ -79,6 +79,28 @@ export function isRemoteMaterializationValid(
   return true;
 }
 
+function fallsBackToLocalImagePath(file: SerializedAttachedFile): boolean {
+  return getAgentInputAttachmentBlockType(file.category, file.ext) === 'image' &&
+    !/^(?:xdt-image|cindy-media):\/\//.test(file.url ?? '') &&
+    LOCAL_IMAGE_EXTENSIONS.has(/\.[^./\\]+$/.exec(file.path)?.[0].toLowerCase() ?? '');
+}
+
+export function countPathsFromOtherDevice(
+  sent: readonly SerializedAttachedFile[] | undefined,
+  sources: readonly AttachedFile[] | undefined,
+  target: 'device' | 'local' | 'ssh',
+): number {
+  if (!sent || !sources || target === 'ssh') return 0;
+  return sent.filter((file, index) => {
+    const source = sources[index];
+    return Boolean(source?.remoteTargetDeviceId && file.path) &&
+      file.path === source?.remoteStagedPath &&
+      !file.remoteMaterializedOnTarget &&
+      !readLegacyInlineFields(file).base64 &&
+      (!file.url || (target === 'local' && fallsBackToLocalImagePath(file)));
+  }).length;
+}
+
 function remoteInlineImageKey(file: AttachedFile, targetRemoteDeviceId?: string | null): string | undefined {
   if (targetRemoteDeviceId && file.category === 'image' && !file.url && file.base64) {
     return `clipboard://${file.id}`;
@@ -110,6 +132,8 @@ export function serializeAttachedFiles(
       originalName: file.originalName ?? file.name,
       ...(effectiveUrl ? { url: effectiveUrl } : {}),
       ...(materializedOnTarget ? { remoteMaterializedOnTarget: true } : {}),
+      ...(file.cacheUrlShared && effectiveUrl === file.url ? { cacheUrlShared: true } : {}),
+      ...(file.stagedPathShared && effectivePath === file.path ? { stagedPathShared: true } : {}),
       ...(file.annotated || file.baseAnnotated ? { annotated: true } : {}),
       ...(file.annotated && file.annotationRegions?.length
         ? { annotationRegions: file.annotationRegions }

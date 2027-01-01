@@ -5,22 +5,19 @@ import type { CreateSessionOptions } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
+import { acquireSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
 import { checkReservation } from './checkoutReservationCore.js';
 import { createWorktree, restoreReservation } from './WorktreeManager.js';
-import { sanitizeWorktreeErrorSummary } from './errorClassifier.js';
+import { formatWorktreeError } from './errorClassifier.js';
 import type { WorktreeError } from './types.js';
 
 const INCOMPLETE_CHECKOUT_NOTICE = '隔离工作区未完整检出，请勿在该目录继续修改代码。';
 
 function formatIncompleteCheckoutError(error: WorktreeError): string {
-  const message = sanitizeWorktreeErrorSummary(error.message ?? '') || '操作失败';
-  const detail = error.rawStderr ? sanitizeWorktreeErrorSummary(error.rawStderr) : '';
-  const hint = error.hint ? sanitizeWorktreeErrorSummary(error.hint) : '';
-  const headline = detail && detail !== message ? `${message}（${detail}）` : message;
-  return `${INCOMPLETE_CHECKOUT_NOTICE}${hint && hint !== detail ? `${headline}；${hint}` : headline}`;
+  return `${INCOMPLETE_CHECKOUT_NOTICE}${formatWorktreeError(error)}`;
 }
 
 export async function prepareProjectCheckout(
@@ -77,6 +74,7 @@ export async function prepareProjectCheckout(
     requested: false, invoke: invokeProjectQuery,
     snapshot: {
       commit, activate,
+      acquireCheckoutLock: signal => acquireSendToSessionLock(id, undefined, () => 'project-checkout', signal),
       isOwnerTurn() {
         guard();
         return !isSharedGuestTurnActive(id);

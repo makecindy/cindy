@@ -6,6 +6,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { buildManualPinnedReorder } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
+vi.mock('../localDb/localPinnedSessions.js', () => ({
+  listLocalPinnedSessionIds: async (ids: string[]) => new Set(ids.filter(id => id !== 'foreign-session')),
+}));
+
 type TestMode = 'signed-out' | 'local' | 'cloud';
 
 const harness = vi.hoisted(() => ({
@@ -1918,6 +1922,7 @@ describe('sidebarSettingsStore', () => {
               'project:local:D:/Work/Alpha',
               'project:device:dev-other:/repo/foreign',
               'session-1',
+              'foreign-session',
             ],
           },
         }),
@@ -1927,7 +1932,7 @@ describe('sidebarSettingsStore', () => {
 
       const getPinned = harness.handlers.get('sidebar-settings:get-pinned-order');
       expect(getPinned).toBeDefined();
-      expect(getPinned?.({})).toEqual({
+      expect(await getPinned?.({})).toEqual({
         authoritative: true,
         available: true,
         pinnedOrder: ['project:local:D:/Work/Alpha', 'session-1'],

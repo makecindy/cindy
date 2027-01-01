@@ -7,7 +7,11 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { createSessionListTranslator, localizeRemoteSessionListItem } from '@/session/sessionList';
 import {
   buildMobileHomePresentation as buildMobileHomePresentationShared,
+  buildProjectGroups,
+  mobileHomeSessionProjectKey,
   buildMobileHomeFilterIndex as buildSharedFilterIndex,
+  MOBILE_HOME_ALL_DEVICES,
+  type MobileHomeDeviceLike,
   type MobileHomeFilterOptions,
   sessionMatchesProjectDir,
   type MobileHomeSessionLike,
@@ -143,6 +147,32 @@ function formatDeviceNames(names: readonly string[]): string {
   }
 }
 
+export function resolveMobileHomePrimaryDevice(
+  devices: readonly MobileHomeDeviceLike[],
+  sessions: readonly MobileHomeSessionLike[],
+  selectedDeviceId: string | null | undefined,
+): { deviceId: string; label: string } | null {
+  const ownDevices = devices.filter((device) => !isSharedTaskPeer(device.deviceId));
+  const targetId = selectedDeviceId && selectedDeviceId !== MOBILE_HOME_ALL_DEVICES && !isSharedTaskPeer(selectedDeviceId)
+    ? selectedDeviceId
+    : null;
+  const pick = (device: MobileHomeDeviceLike) => ({
+    deviceId: device.deviceId,
+    label: deviceDisplayName(device.deviceId, device.name, ownDevices),
+  });
+  if (targetId) {
+    const selected = ownDevices.find((device) => device.deviceId === targetId);
+    if (selected) return selected.canOpen !== false ? pick(selected) : null;
+    if (sessions.some((session) =>
+      session.status !== 'deleted' && (session.canonicalDeviceId ?? session.deviceLinkDeviceId) === targetId,
+    )) {
+      return null;
+    }
+  }
+  const first = ownDevices.find((device) => device.canOpen !== false);
+  return first ? pick(first) : null;
+}
+
 export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'orcaRemoteLead'>>(
   sessions: readonly T[],
   visibleWorkers?: ReadonlySet<string>,
@@ -161,4 +191,31 @@ export function selectVisibleDeviceSessions<
   return excludeOrcaWorkerSessions(sessions, visibleWorkers).filter((session) =>
     (session.canonicalDeviceId ?? session.deviceLinkDeviceId) === deviceId
     && (!projectWorkingDir || sessionMatchesProjectDir(session, projectWorkingDir)));
+}
+
+export function pinnedMobileProjects(
+  home: MobileHomePresentation,
+  keys: ReadonlySet<string>,
+  options: MobileHomeOptions,
+): MobileHomePresentation['projects'] {
+  if (keys.size === 0) return [];
+  const projects = home.projects.filter(project => project.kind !== 'cindy-make' && keys.has(project.key));
+  const present = new Set(projects.map(project => project.key));
+  const missing = home.pinned.filter(item => {
+    const key = mobileHomeSessionProjectKey(item.session);
+    return key !== null && keys.has(key) && !present.has(key);
+  });
+  if (!missing.length) return projects;
+  const nameDevice = createProjectDeviceNamer();
+  for (const project of buildProjectGroups(missing, options.devices ?? [], options.sessions, options.projectAliases)) {
+    if (project.kind === 'cindy-make') continue;
+    projects.push({
+      ...project,
+      ...localizedProjectLabels(project, options, nameDevice),
+      sessions: [],
+      pendingInteractionCount: 0,
+      sessionCount: 0,
+    });
+  }
+  return projects;
 }

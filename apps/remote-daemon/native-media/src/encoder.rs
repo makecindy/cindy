@@ -6,6 +6,10 @@ use openh264::encoder::{
 use openh264::formats::{RgbSliceU8, YUVBuffer, YUVSource};
 use openh264::OpenH264API;
 
+fn rgb_to_yuv(rgb: &[u8], dimensions: (usize, usize)) -> YUVBuffer {
+    YUVBuffer::from_rgb8_source(RgbSliceU8::new(rgb, dimensions))
+}
+
 pub struct H264Encoder {
     encoder: Option<Encoder>,
     width: usize,
@@ -107,7 +111,7 @@ impl H264Encoder {
             &cropped
         };
 
-        let yuv = YUVBuffer::from_rgb_source(RgbSliceU8::new(slice_data, (even_w, even_h)));
+        let yuv = rgb_to_yuv(slice_data, (even_w, even_h));
         self.encode_yuv(&yuv)
     }
 
@@ -346,6 +350,58 @@ mod tests {
             .encode_rgb(gen.next_rgb(), w, h)
             .expect("forced IDR encodes");
         assert!(third.len() > 20);
+    }
+
+    #[test]
+    fn fast_color_conversion_stays_within_one_level_of_the_per_pixel_reference() {
+        let primaries: Vec<u8> = (0..64u8)
+            .flat_map(|i| [i & 3, (i >> 2) & 3, i >> 4].map(|level| level * 85))
+            .collect();
+        let mut state = 0x2545_f491u32;
+        let mut noise = |len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    (state >> 24) as u8
+                })
+                .collect()
+        };
+
+        for (width, height) in [
+            (2, 2),
+            (30, 18),
+            (32, 2),
+            (34, 6),
+            (66, 34),
+            (160, 90),
+            (322, 182),
+        ] {
+            let len = width * height * 3;
+            let palette = primaries.iter().copied().cycle().take(len).collect();
+            for rgb in [palette, noise(len), vec![0; len], vec![255; len]] {
+                let actual = rgb_to_yuv(&rgb, (width, height));
+                let expected = YUVBuffer::from_rgb_source(RgbSliceU8::new(&rgb, (width, height)));
+                assert_eq!(actual.dimensions(), (width, height));
+                assert_eq!(actual.y(), expected.y(), "luma at {width}x{height}");
+                for (plane, actual, expected) in [
+                    ("u", actual.u(), expected.u()),
+                    ("v", actual.v(), expected.v()),
+                ] {
+                    assert_eq!(actual.len(), expected.len());
+                    let worst = actual
+                        .iter()
+                        .zip(expected)
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max();
+                    assert!(
+                        worst <= Some(1),
+                        "{plane} differs by {worst:?} at {width}x{height}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -2,8 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   isValidPluginResourceId,
   legacyPluginInstallSource,
-  PLUGIN_USAGE_BATCH_MAX_BYTES,
-  PLUGIN_USAGE_BATCH_MAX_ITEMS,
+  PLUGIN_USAGE_BATCH_FORMAT,
+  type PluginUsageBatch,
+  type PluginUsageBatchAck,
+  type PluginUsageBatchOperation,
   PLUGIN_USAGE_OPERATIONS_FORMAT,
   type PluginInstallSource,
   type PluginUsageOperationFact,
@@ -12,24 +14,36 @@ import {
 } from '@cindy/plugin-protocol';
 import type { PluginUsageIdentity, PluginUsageReportTarget } from '../../shared/pluginUsage.js';
 import type { EnabledPluginUsageSample } from './identity.js';
+import {
+  FrozenUsagePacket, PluginUsageSendScheduler, receiptBackoff, receiptError, receiptGuard, receiptTime,
+  remainingReceiptMs, takeReceiptBatch, type ReceiptRow, type ReceiptTime, type UsageGuard,
+} from './sendScheduler.js';
 
 const MAX_PENDING = 4096;
-const MAX_BACKOFF_MS = 600_000;
 const DAY_MS = 86_400_000;
-const ENVELOPE_BYTES = Buffer.byteLength(JSON.stringify({ format: PLUGIN_USAGE_OPERATIONS_FORMAT, events: [] }));
+
 
 function utcDay(at: number): string {
   return new Date(at).toISOString().slice(0, 10);
 }
 
-interface QueuedEvent {
-  event: PluginUsageOperationInput;
-  target: PluginUsageReportTarget;
+interface QueuedEvent extends ReceiptRow<PluginUsageOperationInput> {
   enabledKey?: string;
-  expiresAt: number;
-  attempted: boolean;
   legacySource?: PluginInstallSource;
 }
+
+interface OperationGroup {
+  target: PluginUsageReportTarget;
+  install: boolean;
+  open: Map<string, QueuedEvent>;
+  probe?: AbortController;
+  retryAt: number;
+  failures: number;
+  expiryJob: object;
+}
+
+type OperationEncoding = false | 'legacy' | 'attributed' | { batch: true; attribution: boolean };
+type WireEvent = PluginUsageOperationInput | PluginUsageBatchOperation;
 
 export type PluginInstallationPermission = 'legacy' | 'attributed';
 
@@ -38,10 +52,12 @@ export interface PluginEnabledDayMarks {
   remember(day: string, keys: readonly string[], guard: () => void): Promise<void>;
 }
 
-type RequestContext = [target: PluginUsageReportTarget, signal: AbortSignal, guard: () => void];
+type RequestContext = [target: PluginUsageReportTarget, signal: AbortSignal, guard: UsageGuard];
 
 export class PluginUsageOperations {
-  private readonly pending = new Map<string, QueuedEvent>();
+  private readonly groups = new Map<string, OperationGroup>();
+  private readonly packets = new Set<FrozenUsagePacket<WireEvent>>();
+  private readonly scheduler: PluginUsageSendScheduler;
   private readonly pendingEnabled = new Set<string>();
   private readonly acknowledgedEnabled = new Set<string>();
   private day: string | undefined;
@@ -49,10 +65,6 @@ export class PluginUsageOperations {
   private organizationId: string | null = null;
   private generation = 0;
   private installationGeneration = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private flight: AbortController | undefined;
-  private failures = 0;
-  private nextSendAt = 0;
   private enabledSampleRevision = 0;
   private enabledSample?: { day: number; revision: number };
 
@@ -61,11 +73,13 @@ export class PluginUsageOperations {
     allowed(): boolean;
     target(identity: PluginUsageIdentity): PluginUsageReportTarget | null;
     now(): number;
+    scheduler?: PluginUsageSendScheduler;
     dayMarks?: PluginEnabledDayMarks;
     installationPermission(): PluginInstallationPermission | null;
-    supports(...context: RequestContext): Promise<false | 'legacy' | 'attributed'>;
-    send(target: PluginUsageReportTarget, events: PluginUsageOperationInput[], signal: AbortSignal, guard: () => void): Promise<PluginUsageOperationsAck>;
-  }) {}
+    supports(...context: RequestContext): Promise<OperationEncoding>;
+    send(target: PluginUsageReportTarget, events: PluginUsageOperationInput[], signal: AbortSignal, guard: UsageGuard): Promise<PluginUsageOperationsAck>;
+    sendBatch?(target: PluginUsageReportTarget, batch: PluginUsageBatch, signal: AbortSignal, guard: UsageGuard): Promise<PluginUsageBatchAck>;
+  }) { this.scheduler = deps.scheduler ?? new PluginUsageSendScheduler(); }
 
   private syncScope(): boolean {
     const scope = this.deps.scope();
@@ -107,6 +121,7 @@ export class PluginUsageOperations {
     const admission = this.admit();
     if (admission === null) return false;
     const at = this.deps.now();
+    const time = receiptTime(at, at);
     if (!this.needsEnabledSample(at)) return true;
     const revision = this.enabledSampleRevision;
     const sample = { day: Math.floor(at / DAY_MS), revision };
@@ -114,7 +129,10 @@ export class PluginUsageOperations {
     const current = () => this.enabledSample === sample && this.enabledSampleRevision === revision && this.admit() === admission;
     void Promise.resolve().then(() => current() ? readEnabled(current) : undefined).then(result => {
       if (!result || !current()) return;
-      for (const identity of result.identities) this.record(admission, identity, { kind: 'enabled' }, at);
+      for (const identity of result.identities) {
+        const target = identity.releaseId ? this.deps.target(identity) : null;
+        if (target) this.add(admission, target, identity.releaseId!, at, { kind: 'enabled' }, undefined, time);
+      }
       if (!result.complete && this.enabledSample === sample) this.enabledSample = undefined;
     }).catch(() => {
       if (this.enabledSample === sample) this.enabledSample = undefined;
@@ -123,13 +141,11 @@ export class PluginUsageOperations {
   }
 
   add(admission: number, target: PluginUsageReportTarget, releaseId: string, at: number,
-    fact: PluginUsageOperationFact, legacySource?: QueuedEvent['legacySource']): void {
-    if ((fact.kind === 'install' ? this.admitInstallation() : this.admit()) !== admission ||
-      !isValidPluginResourceId(target.pluginId) || !releaseId || releaseId.length > 128) return;
+    fact: PluginUsageOperationFact, legacySource?: QueuedEvent['legacySource'], time = receiptTime(at, this.deps.now())): void {
+    const install = fact.kind === 'install';
+    if ((install ? this.admitInstallation() : this.admit()) !== admission || remainingReceiptMs(time, this.deps.now()) < 0 ||
+        !isValidPluginResourceId(target.pluginId) || !releaseId || releaseId.length > 128) return;
     const day = utcDay(at);
-    const expiresAt = Date.parse(day) + 2 * DAY_MS;
-    if (expiresAt <= this.deps.now() || this.pending.size >= MAX_PENDING) return;
-
     let enabledKey: string | undefined;
     if (fact.kind === 'enabled') {
       this.loadDayMarks();
@@ -137,11 +153,23 @@ export class PluginUsageOperations {
         day, this.scope, target.scope, target.organizationId, target.pluginId,
       ])).digest('hex');
       if (this.acknowledgedEnabled.has(enabledKey) || this.pendingEnabled.has(enabledKey)) return;
-      this.pendingEnabled.add(enabledKey);
     }
-    const event = { eventId: randomUUID(), pluginId: target.pluginId, releaseId, day, ...fact };
-    this.pending.set(event.eventId, { event, target, expiresAt, enabledKey, attempted: false, legacySource });
-    this.schedule();
+    const item = { eventId: randomUUID(), pluginId: target.pluginId, releaseId, day, ...fact };
+    const release = this.scheduler.reserve(Buffer.byteLength(JSON.stringify(item)) + 32);
+    if (!release) return;
+    if (enabledKey) this.pendingEnabled.add(enabledKey);
+    const key = JSON.stringify([target.ownerId, target.serverRoot, target.scope, target.organizationId, install]);
+    let group = this.groups.get(key);
+    if (!group) {
+      group = { target, install, open: new Map(), retryAt: 0, failures: 0, expiryJob: {} };
+      this.groups.set(key, group);
+    }
+    group.open.set(item.eventId, { item, time, enabledKey, legacySource, release: () => {
+      if (enabledKey) this.pendingEnabled.delete(enabledKey);
+      release();
+    } });
+    this.scheduleExpiry(group, time);
+    this.schedule(group);
   }
 
   invalidate(): void {
@@ -151,14 +179,17 @@ export class PluginUsageOperations {
 
   revokePermission(): void {
     this.generation++;
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    this.flight?.abort();
-    this.pending.clear();
+    for (const group of this.groups.values()) {
+      this.scheduler.cancel(group);
+      this.scheduler.cancel(group.expiryJob);
+      group.probe?.abort();
+      for (const row of group.open.values()) row.release();
+      group.open.clear();
+    }
+    this.groups.clear();
+    for (const packet of this.packets) packet.clear(() => true);
     this.pendingEnabled.clear();
     this.enabledSample = undefined;
-    this.failures = 0;
-    this.nextSendAt = 0;
   }
 
   private loadDayMarks(): void {
@@ -171,128 +202,125 @@ export class PluginUsageOperations {
     } catch { }
   }
 
-  private expire(now: number): void {
-    for (const row of this.pending.values()) {
-      if (row.expiresAt <= now) this.drop(row.event.eventId);
-    }
-  }
-
-  private drop(eventId: string): void {
-    const key = this.pending.get(eventId)?.enabledKey;
-    if (key) this.pendingEnabled.delete(key);
-    this.pending.delete(eventId);
-  }
-
-  private schedule(): void {
-    if (this.timer || this.flight || !this.pending.size) return;
-    let expiresAt = Infinity;
-    for (const row of this.pending.values()) expiresAt = Math.min(expiresAt, row.expiresAt);
-    const delay = Math.min(this.nextSendAt - performance.now(), expiresAt - this.deps.now(), 2_147_483_647);
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      void this.drain();
-    }, Math.max(0, delay));
-    this.timer.unref?.();
-  }
-
-  private async drain(): Promise<void> {
-    if (!this.syncScope()) return;
-    const admission = this.generation;
-    this.expire(this.deps.now());
-    if (performance.now() < this.nextSendAt) {
-      this.schedule();
-      return;
-    }
-    const first = this.pending.values().next().value;
-    if (!first) return;
-    const installation = first.event.kind === 'install';
-    const rich = Boolean(first.event.installAttribution);
-    let requiresAttribution = first.attempted && rich;
-    const { target } = first;
-    const controller = new AbortController();
-    this.flight = controller;
-    const guard = () => {
-      if (!this.syncScope() || this.generation !== admission) throw new Error('Plugin usage reporting scope changed');
-      controller.signal.throwIfAborted();
-      const permission = installation ? this.deps.installationPermission() : null;
-      if (installation ? permission && (!requiresAttribution || permission === 'attributed') : this.deps.allowed()) return permission;
-      for (const row of this.pending.values()) {
-        if ((row.event.kind === 'install') !== installation) continue;
-        if (permission === 'legacy' && (!row.attempted || !row.event.installAttribution)) continue;
-        this.drop(row.event.eventId);
+  private expire(group: OperationGroup): void {
+    for (const [id, row] of group.open) {
+      if (remainingReceiptMs(row.time, this.deps.now()) < 0) {
+        row.release();
+        group.open.delete(id);
       }
-      controller.abort();
-      throw new Error('Plugin usage reporting permission unavailable');
-    };
-    const rows: QueuedEvent[] = [];
-    let bytes = ENVELOPE_BYTES;
-    for (const row of this.pending.values()) {
-      if (row.target.scope !== target.scope || row.target.organizationId !== target.organizationId ||
-          row.attempted !== first.attempted || (row.event.kind === 'install') !== installation ||
-          Boolean(row.event.installAttribution) !== rich) continue;
-      bytes += Buffer.byteLength(JSON.stringify(row.event)) + (rows.length ? 1 : 0);
-      if (rows.length === PLUGIN_USAGE_BATCH_MAX_ITEMS || bytes > PLUGIN_USAGE_BATCH_MAX_BYTES) break;
-      rows.push(row);
     }
-    let retry = false;
-    let retryAt = 0;
+  }
+
+  private scheduleExpiry(group: OperationGroup, time: ReceiptTime): void {
+    this.scheduler.scheduleExpiry(group.expiryJob, time, () => {
+      this.expire(group);
+      for (const row of group.open.values()) this.scheduleExpiry(group, row.time);
+    });
+  }
+
+  private schedule(group: OperationGroup): void {
+    if (!group.open.size || group.probe) return;
+    this.scheduler.schedule(group, { root: group.target.serverRoot, mode: group.install ? 'install' : 'operation',
+      at: Math.max(group.retryAt, performance.now()), run: () => this.drain(group) });
+  }
+
+  private async drain(group: OperationGroup): Promise<void> {
+    if (!this.syncScope()) return;
+    const generation = this.generation;
+    this.expire(group);
+    const first = group.open.values().next().value;
+    if (!first) return;
+    const { target, install } = group;
+    const controller = new AbortController();
+    group.probe = controller;
+    const permission = () => {
+      if (!this.syncScope() || this.generation !== generation) throw new Error('Plugin usage reporting scope changed');
+      const value = install ? this.deps.installationPermission() : this.deps.allowed() ? 'attributed' : null;
+      if (!value) throw new Error('Plugin usage reporting permission unavailable');
+      return value;
+    };
+    const discard = () => {
+      for (const row of group.open.values()) row.release();
+      group.open.clear();
+      this.scheduler.cancel(group.expiryJob);
+    };
+    const guard = receiptGuard(() => { controller.signal.throwIfAborted(); permission(); },
+      () => remainingReceiptMs(first.time, this.deps.now()));
+    let supported: OperationEncoding;
+    let currentPermission: PluginInstallationPermission;
+    try { currentPermission = permission(); }
+    catch { group.probe = undefined; discard(); return; }
     try {
-      guard();
-      if (!first.attempted) {
-        const supported = await this.deps.supports(target, controller.signal, guard);
-        const permission = guard();
-        if (!supported) {
-          for (const { event } of rows) this.drop(event.eventId);
-          return;
+      supported = await this.deps.supports(target, controller.signal, guard);
+      if (controller.signal.aborted) return;
+      try { currentPermission = permission(); }
+      catch { discard(); return; }
+      group.retryAt = 0;
+      group.failures = 0;
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      try { permission(); } catch { discard(); return; }
+      const { permanent, retryAt } = receiptError(error);
+      if (permanent) discard();
+      else {
+        const delay = receiptBackoff(group.failures++);
+        group.retryAt = performance.now() + delay;
+        if (retryAt !== undefined || (error as { statusCode?: number } | null)?.statusCode === 429) {
+          this.scheduler.pause(target.serverRoot, delay, retryAt);
         }
-        if (rich && (supported === 'legacy' || permission === 'legacy')) {
-          for (const row of rows) {
-            const { installAttribution, ...event } = row.event;
-            if (event.kind === 'install' && installAttribution) {
-              row.event = { ...event, installSource: row.legacySource ?? legacyPluginInstallSource(installAttribution) };
+      }
+      return;
+    } finally {
+      group.probe = undefined;
+      if (group.retryAt) this.schedule(group);
+    }
+    if (!supported) { discard(); return; }
+    this.expire(group);
+    const batch = typeof supported === 'object' && currentPermission === 'attributed' && !!this.deps.sendBatch;
+    const rich = currentPermission === 'attributed' &&
+      (supported === 'attributed' || typeof supported === 'object' && supported.attribution);
+    const project = ({ item, time, legacySource }: QueuedEvent): WireEvent => {
+      let event = item;
+      if (item.kind === 'install' && item.installAttribution && !rich) {
+        const { installAttribution, ...rest } = item;
+        event = { ...rest, installSource: legacySource ?? legacyPluginInstallSource(installAttribution) };
+      }
+      if (!batch) return event;
+      const { day: _day, ...fact } = event;
+      return { ...fact, occurredAt: new Date(time.wall).toISOString() };
+    };
+    const selected = takeReceiptBatch(group.open.values(), project, batch
+      ? { format: PLUGIN_USAGE_BATCH_FORMAT, family: 'operation', items: [] }
+      : { format: PLUGIN_USAGE_OPERATIONS_FORMAT, events: [] });
+    const rows = selected.map(old => ({ ...old, item: project(old) }));
+    const enabled = new Map(selected.map(row => [row.item.eventId, { key: row.enabledKey, day: row.item.day }]));
+    for (const { item } of selected) group.open.delete(item.eventId);
+    if (!group.open.size) this.scheduler.cancel(group.expiryJob);
+    const requiresAttribution = batch || rows.some(row => row.item.kind === 'install' && row.item.installAttribution);
+    if (rows.length) {
+      const packet = new FrozenUsagePacket(rows, this.scheduler, target.serverRoot, install ? 'install' : 'operation',
+        () => {
+          if (permission() === 'legacy' && requiresAttribution) throw new Error('Plugin usage reporting permission changed');
+        }, async (items, signal, check) => {
+          const ack = batch
+            ? await this.deps.sendBatch!(target, { format: PLUGIN_USAGE_BATCH_FORMAT, family: 'operation', items: items as PluginUsageBatchOperation[] }, signal, check)
+            : await this.deps.send(target, items as PluginUsageOperationInput[], signal, check);
+          check();
+          this.loadDayMarks();
+          const keys: string[] = [];
+          for (const id of [...ack.accepted, ...ack.duplicate]) {
+            const mark = enabled.get(id);
+            if (mark?.key && mark.day === this.day && this.acknowledgedEnabled.size < MAX_PENDING) {
+              this.acknowledgedEnabled.add(mark.key);
+              keys.push(mark.key);
             }
           }
-        }
-      }
-      this.expire(this.deps.now());
-      const live = rows.filter(row => this.pending.has(row.event.eventId));
-      if (!live.length) return;
-      requiresAttribution = Boolean(live[0].event.installAttribution);
-      guard();
-      for (const row of live) row.attempted = true;
-      const ack = await this.deps.send(target, live.map(row => row.event), controller.signal, guard);
-      guard();
-      const keys: string[] = [];
-      for (const eventId of [...ack.accepted, ...ack.duplicate]) {
-        const row = this.pending.get(eventId);
-        if (row?.enabledKey) this.loadDayMarks();
-        if (row?.enabledKey && row.event.day === this.day && this.acknowledgedEnabled.size < MAX_PENDING) {
-          this.acknowledgedEnabled.add(row.enabledKey);
-          keys.push(row.enabledKey);
-        }
-        this.drop(eventId);
-      }
-      for (const { eventId } of ack.rejected) this.drop(eventId);
-      if (keys.length && this.day) void this.deps.dayMarks?.remember(this.day, keys, guard).catch(() => {});
-      retry = live.some(row => this.pending.has(row.event.eventId));
-    } catch (error) {
-      try { guard(); } catch { return; }
-      const { statusCode, retryAt: deadline } = (error ?? {}) as { statusCode?: number; retryAt?: number };
-      if (statusCode === 400 || statusCode === 401 || statusCode === 403 || statusCode === 413) {
-        for (const { event } of rows) this.drop(event.eventId);
-      } else {
-        retry = true;
-        if (Number.isFinite(deadline)) retryAt = deadline!;
-      }
-    } finally {
-      this.flight = undefined;
-      if (!controller.signal.aborted && this.generation === admission) {
-        this.failures = retry ? Math.min(this.failures + 1, 5) : 0;
-        const delay = retry ? Math.min(30_000 * 2 ** this.failures, MAX_BACKOFF_MS) : 1000;
-        this.nextSendAt = performance.now() + Math.max(delay, retryAt - Date.now());
-      }
-      this.schedule();
+          if (keys.length && this.day) void this.deps.dayMarks?.remember(this.day, keys, check).catch(() => {});
+          return new Set([...ack.accepted, ...ack.duplicate, ...ack.rejected.map(row => row.eventId)]);
+        }, () => { this.packets.delete(packet); });
+      this.packets.add(packet);
+      packet.start();
     }
+    this.schedule(group);
   }
-
 }

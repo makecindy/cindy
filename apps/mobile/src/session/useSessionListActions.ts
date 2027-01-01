@@ -79,6 +79,7 @@ export function canMarkSessionUnread(
     liveActivity: ReturnType<typeof remoteSessionStore.getSessionLiveActivity>;
     runStatus?: ReturnType<typeof remoteSessionStore.getSessionRunStatus>;
     hasUnreadScheduleRuns?: boolean;
+    hasPendingInteraction?: boolean;
   },
 ): boolean {
   if (!session || session.status !== 'active' || session.source === 'plugin-page') return false;
@@ -88,7 +89,7 @@ export function canMarkSessionUnread(
     && (session._count !== undefined
       ? session._count.messages === 0
       : !session.lastTurnEndedAt && !session.userSendAt);
-  if (emptyDraft || state.isOffline || state.hasUnreadScheduleRuns) return false;
+  if (emptyDraft || state.isOffline || state.hasUnreadScheduleRuns || state.hasPendingInteraction) return false;
   if (state.runStatus?.isRunning || state.runStatus?.sideTaskRunning) return false;
   if (
     state.liveActivity
@@ -165,6 +166,7 @@ export function useSessionListActions(options?: {
   const [actionSheetContext, setActionSheetContext] = useState<SessionOptionsContext | undefined>(undefined);
   const [renameSessionTarget, setRenameSessionTarget] = useHomePopupState<RemoteSession | null>(null);
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
+  const renameSessionGeneration = useRef(0);
   const [generatingFor, setGeneratingFor] = useState<string | null>(null);
   const pendingGeneration = useRef<{ sessionId: string; draftOnly: boolean } | null>(null);
   const unsupportedHosts = useRef(new Map<string, string>());
@@ -202,7 +204,10 @@ export function useSessionListActions(options?: {
   }, []);
   const popupsDismissed = useContext(HomePopupsDismissedContext);
   useEffect(() => {
-    if (popupsDismissed) discardRenameDraft();
+    if (popupsDismissed) {
+      renameSessionGeneration.current += 1;
+      discardRenameDraft();
+    }
   }, [discardRenameDraft, popupsDismissed]);
   const [snoozeSessionTarget, setSnoozeSessionTarget] = useHomePopupState<RemoteSession | null>(null);
   const pendingSnoozeActionRef = useRef<(() => void) | null>(null);
@@ -525,6 +530,17 @@ export function useSessionListActions(options?: {
       }
       return;
     }
+    const captureInboxChoice = () => {
+      const write = sessionMetaWriteGuard.begin(session.id, [], ['status', 'snoozedUntil']);
+      const readIntent = () => {
+        const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+        const intent = getMobileOfflineInboxIntent(devices?.rpcDeviceId, session.id);
+        return JSON.stringify([intent?.kind, intent?.createdAt, intent?.snoozedUntil]);
+      };
+      const intentAtCapture = readIntent();
+      return () => write.isLatest() && readIntent() === intentAtCapture;
+    };
+    let isInboxChoiceUnchanged = captureInboxChoice();
     void patchSession(
       session,
       swipeActionPatch(action),
@@ -540,6 +556,7 @@ export function useSessionListActions(options?: {
         return isLatest() && confirmArchiveWithSchedules(t, names);
       } : undefined,
       () => {
+        isInboxChoiceUnchanged = captureInboxChoice();
         haptic.resetFreshness();
         options.onApplied?.();
       },
@@ -552,6 +569,10 @@ export function useSessionListActions(options?: {
           (options.inboxComplete || isInboxModeRef.current()) &&
           isOfflineInboxTransientError(err)
         ) {
+          if (!isInboxChoiceUnchanged()) {
+            settleAndAdvance(false);
+            return;
+          }
           const queued = applyOfflineInboxAction(session, 'complete');
           if (queued) {
             void queued.then((succeeded) => {
@@ -715,6 +736,7 @@ export function useSessionListActions(options?: {
       return;
     }
     if (action === 'rename') {
+      renameSessionGeneration.current += 1;
       discardRenameDraft(session.id);
       setRenameSessionDraft(projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')));
       setRenameSessionTarget(session);
@@ -759,13 +781,16 @@ export function useSessionListActions(options?: {
   }, []);
 
   const closeRenameSession = useCallback(() => {
+    renameSessionGeneration.current += 1;
     discardRenameDraft();
     setRenameSessionTarget(null);
   }, [discardRenameDraft]);
 
-  const confirmRenameSession = useCallback(() => {
+  const renameGeneration = renameSessionGeneration.current;
+  const confirmRenameSession = useCallback((titleOverride?: string) => {
+    if (renameSessionGeneration.current !== renameGeneration) return;
     const target = renameSessionTarget;
-    const title = renameSessionDraft.trim();
+    const title = (titleOverride ?? renameSessionDraft).trim();
     if (!target || !title) return;
     closeRenameSession();
     if (title === (target.title ?? '')) return;
@@ -773,7 +798,7 @@ export function useSessionListActions(options?: {
     void patchSession(target, { title }).catch((err: unknown) => {
       Alert.alert(t('devices.list.alert.renameFailed'), humanizeRemoteError(err));
     });
-  }, [closeRenameSession, patchSession, renameSessionDraft, renameSessionTarget, t]);
+  }, [closeRenameSession, patchSession, renameGeneration, renameSessionDraft, renameSessionTarget, t]);
 
   const toggleSessionPinned = useCallback((session: RemoteSession) => {
     runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin', { hapticOnSuccess: 'selection' });
@@ -1275,6 +1300,12 @@ export function useSessionListActions(options?: {
       runStatus: actionSheetSession ? remoteSessionStore.getSessionRunStatus(actionSheetSession.id) : undefined,
       hasUnreadScheduleRuns: actionSheetSession
         ? (getCachedUnreadRunIdsRef.current?.(actionSheetSession.id)?.length ?? 0) > 0
+        : false,
+      hasPendingInteraction: actionSheetSession
+        ? remoteSessionStore.getPendingInteractions(
+            actionSheetSession.id,
+            actionSheetSession.deviceLinkDeviceId ?? actionSheetSession.canonicalDeviceId,
+          ).length > 0
         : false,
     }),
     markSessionUnread,

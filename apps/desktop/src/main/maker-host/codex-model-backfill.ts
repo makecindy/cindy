@@ -1,8 +1,10 @@
+import type { LocalModelRefreshPhaseSource } from '@cindy/maker-core';
+
 export interface CodexBackfillDeps {
   hasCodexLogin(): Promise<boolean>;
   hasCodexModels(): boolean;
   isModelListStale?(): Promise<boolean>;
-  refreshLive(): Promise<boolean>;
+  refreshLive(observePhases?: LocalModelRefreshPhaseSource): Promise<boolean>;
   onApplied(): void;
   log: { info(msg: string): void; warn(msg: string, meta?: Record<string, unknown>): void };
 }
@@ -38,7 +40,10 @@ export async function maybeBackfillCodexModels(deps: CodexBackfillDeps): Promise
 export const CODEX_MODEL_BACKFILL_MAX_LIVE_ATTEMPTS = 3;
 
 export interface CodexModelBackfillCoordinator {
-  request(options?: { liveModelsApplied?: boolean }): Promise<CodexBackfillOutcome>;
+  request(options?: {
+    liveModelsApplied?: boolean;
+    observePhases?: LocalModelRefreshPhaseSource;
+  }): Promise<CodexBackfillOutcome>;
   reset(): void;
 }
 
@@ -52,7 +57,7 @@ export function createCodexModelBackfillCoordinator(
   let liveAppliedInGeneration = false;
 
   return {
-    request({ liveModelsApplied = false } = {}): Promise<CodexBackfillOutcome> {
+    request({ liveModelsApplied = false, observePhases } = {}): Promise<CodexBackfillOutcome> {
       if (liveModelsApplied) liveAppliedInGeneration = true;
       if (liveAttempts >= maxLiveAttempts) return Promise.resolve('skipped-exhausted');
       if (inflight) return inflight;
@@ -60,6 +65,7 @@ export function createCodexModelBackfillCoordinator(
       const isModelListStale = deps.isModelListStale;
       const flight = maybeBackfillCodexModels({
         ...deps,
+        ...(observePhases ? { refreshLive: () => deps.refreshLive(observePhases) } : {}),
         ...(isModelListStale
           ? {
               isModelListStale: async () => {
