@@ -41,6 +41,7 @@ const SKIPPED_ENTRY_PATTERNS = [
   /\.migrating-\d+-\d+$/,
   /^\.cindy-merge-/,
 ];
+const BOT_TASK_RESPONSIBILITY_LOCK_ENTRY = /^task-responsibility\.v1\.json\.lock(?:\.reclaim(?:\.d)?|\.(?:release|stale|reclaim-stale)-\d+-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/;
 const HARD_LINK_UNSUPPORTED = ['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'];
 
 export interface GuestAdoptionFileSelection {
@@ -465,6 +466,7 @@ async function copyDirectoryIfPresent(
     }
   }
   const atGitRoot = inGitMetadata && path.basename(source) === '.git';
+  const atBuddyRoot = source === workspace?.sourceRoot;
   for (const entry of entries ?? directoryEntries(source)) {
     const from = path.join(source, entry.name);
     if (workspace && atGitRoot && (entry.name === 'worktrees' || entry.name === 'commondir')) {
@@ -478,6 +480,7 @@ async function copyDirectoryIfPresent(
     }
     if ((workspace && entry.name === '.git' && !entry.isDirectory() && pointer === undefined) ||
         (inGitMetadata && !entry.isDirectory() && entry.name.endsWith('.lock')) ||
+        (atBuddyRoot && BOT_TASK_RESPONSIBILITY_LOCK_ENTRY.test(entry.name)) ||
         isSkippedEntry(entry.name, workspace !== undefined)) {
       workspace?.excluded.push(from);
       continue;

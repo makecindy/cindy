@@ -8,6 +8,7 @@ import { memoryScopeDirName, sanitizeWorkdir } from '@cindy/maker-core';
 import { assertLocalScopeDirectory, localScopeDirectory } from '@cindy/maker-core/memory-scope-directory';
 
 import { ownerScopedPath } from '../dataOwnerPath.js';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { legacyTeammateProjectMemoryDir, readTeammateMemories, teammateMemoryDirs } from '../maker-ipc/botProjectMemory.js';
 import { guestAdoptionPathMapper } from '../guestAdoptionPaths.js';
 import {
@@ -383,6 +384,47 @@ describe('guest adoption files', () => {
       expect(JSON.parse(fs.readFileSync(path.join(guestScope, 'meta.json'), 'utf8'))).toEqual({ absPath: from });
     },
   );
+
+  it('leaves task responsibility runtime locks in the guest buddy root', async () => {
+    const userData = root();
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot');
+    const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot');
+    const name = 'task-responsibility.v1.json.lock';
+    const guestLock = path.join(guest, name);
+    const ownerLock = path.join(owner, name);
+    const records = '{"version":1,"tasks":{}}';
+    const companions = [
+      name + '.reclaim',
+      name + '.reclaim.d/fixture',
+      name + '.release-999-12345678-1234-1234-1234-123456789abc',
+      name + '.stale-999-12345678-1234-1234-1234-123456789abc',
+      name + '.reclaim-stale-999-12345678-1234-1234-1234-123456789abc',
+    ];
+    const retained = ['task-responsibility.v1.json', 'yarn.lock', name + '.notes', 'workspace/' + name,
+      'workspace/packages/nested/' + name + '.reclaim'];
+    for (const file of retained) write(path.join(guest, file), records);
+    const lockOptions = { label: 'task responsibility fixture', waitMs: 0 };
+    await withCrossProcessLock(guestLock, lockOptions, async (lock) => {
+      expect(lock.held).toBe(true);
+      const rawLock = fs.readFileSync(guestLock, 'utf8');
+      for (const file of companions) write(path.join(guest, file), 'runtime');
+      try {
+        await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: false, partners: true });
+        expect(fs.readFileSync(guestLock, 'utf8')).toBe(rawLock);
+        for (const file of companions) expect(fs.readFileSync(path.join(guest, file), 'utf8')).toBe('runtime');
+      } finally {
+        for (const file of companions) fs.unlinkSync(path.join(guest, file));
+        fs.rmdirSync(path.join(guest, name + '.reclaim.d'));
+      }
+    });
+    expect(fs.existsSync(guestLock)).toBe(false);
+    const acquire = (file: string) => withCrossProcessLock(file, lockOptions, async (lock) => lock);
+    expect(await acquire(guestLock)).toEqual({ held: true });
+    expect(await acquire(ownerLock)).toEqual({ held: true });
+    expect(fs.existsSync(ownerLock)).toBe(false);
+    for (const file of companions) expect(fs.existsSync(path.join(owner, file))).toBe(false);
+    for (const file of retained) expect(fs.readFileSync(path.join(owner, file), 'utf8')).toBe(records);
+  });
 
   it('counts memories without the generated index', () => {
     const userData = root();

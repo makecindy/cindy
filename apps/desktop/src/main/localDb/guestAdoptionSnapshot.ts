@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { guestAdoptionPathMapper, guestAdoptionPathMatcher, UnmigratedGuestCheckoutError, type GuestAdoptionWorkspace } from '../guestAdoptionPaths.js';
@@ -592,7 +592,7 @@ function workspaceScheduleCommandRebinder(
   const inGuestProfile = guestAdoptionPathMatcher(guestProfile ? [guestProfile, realLocalPath(guestProfile) ?? guestProfile] : []);
   const leftInPlace = guestAdoptionPathMatcher(workspaces.flatMap(({ uncopiedFiles }) => uncopiedFiles ?? []));
   return (command: string, cwd: string | null, allowDirectExecutable = false) =>
-    rebindPreRunHookScript(command, (script, canRewrite) => {
+    rebindPreRunHookScript(command, (script, canRewrite, requiresExecutable) => {
       const absolute = path.isAbsolute(script);
       if (!absolute && (!cwd || !path.isAbsolute(cwd))) return script;
       const source = absolute ? script : cwd! + path.sep + script;
@@ -615,6 +615,10 @@ function workspaceScheduleCommandRebinder(
           physicalSource !== realLocalPath(path.resolve(source))) throw unavailableScheduleBinding();
       try {
         if (!lstatSync(target, { bigint: true }).isFile()) throw unavailableScheduleBinding();
+        if (requiresExecutable) {
+          accessSync(physicalSource, constants.X_OK);
+          accessSync(target, constants.X_OK);
+        }
       } catch {
         throw unavailableScheduleBinding();
       }

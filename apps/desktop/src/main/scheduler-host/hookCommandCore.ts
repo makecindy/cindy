@@ -311,12 +311,12 @@ export function shellQuotePath(p: string): string {
 
 export function rebindPreRunHookScript(
   command: string,
-  rebind: (scriptPath: string, canRewrite: boolean) => string,
+  rebind: (scriptPath: string, canRewrite: boolean, requiresExecutable: boolean) => string,
   allowDirectExecutable = false,
 ): string {
   const managed = parseCindyNodeScriptPath(command);
   if (managed) {
-    const binding = rebind(managed, true);
+    const binding = rebind(managed, true, false);
     if (binding === managed) return command;
     const start = command.indexOf('"') + 1;
     return command.slice(0, start) + binding + command.slice(start + managed.length);
@@ -330,12 +330,15 @@ export function rebindPreRunHookScript(
     if (!shape || (index && !/\s$/.test(prefix))) continue;
     const scriptPath = shellTokenPath(token[1], token[2], token[3]);
     const extension = path.extname(scriptPath).toLowerCase();
-    const directExecutable = allowDirectExecutable && index === 0 && !extension && !shape.prefix &&
-      (path.isAbsolute(scriptPath) || (process.platform !== 'win32' && scriptPath.includes('/')));
+    const direct = allowDirectExecutable && index === 0 && !shape.prefix;
+    const posixDirect = direct && process.platform !== 'win32' && scriptPath.includes('/');
+    const directExecutable = posixDirect || (direct && !extension && path.isAbsolute(scriptPath));
     if (!directExecutable && (!extension || (!shape.prefix && !scriptPath.includes('/') && !scriptPath.includes('\\')))) continue;
     const supported = directExecutable || shape.extensions.has(extension) ||
       (process.platform !== 'win32' && !shape.prefix && extension === '.mjs');
-    const binding = rebind(scriptPath, supported && tokenizeSimpleHookCommand(command)?.[index] === scriptPath);
+    const canRewrite = supported && (!posixDirect || POSIX_LITERAL_COMMAND.test(token[0])) &&
+      tokenizeSimpleHookCommand(command)?.[index] === scriptPath;
+    const binding = rebind(scriptPath, canRewrite, posixDirect);
     if (binding === scriptPath) return command;
     return prefix + shellQuotePath(binding) + command.slice(token.index + token[0].length);
   }

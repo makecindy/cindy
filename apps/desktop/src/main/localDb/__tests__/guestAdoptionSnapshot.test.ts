@@ -320,16 +320,22 @@ describe('guest adoption snapshot', () => {
     }
   });
 
-  it.runIf(process.platform !== 'win32').each(['copied', 'nested', 'parent', 'external', 'collision', 'symlink'])(
-    'validates relative extensionless script bindings before publishing (%s)', async (scenario) => {
-      const userData = path.join(dir, 'relative-direct-' + scenario);
+  it.runIf(process.platform !== 'win32').each([
+    ['copied', ''], ['nested', ''], ['parent', ''], ['external', ''], ['collision', ''], ['symlink', ''],
+    ['copied', '.sh'], ['nested', '.fixture'], ['absolute', '.sh'], ['external', '.sh'],
+    ['directory', '.sh'], ['collision', '.sh'], ['symlink', '.sh'], ['non-executable', '.sh'], ['interpreter', '.cjs'],
+  ])(
+    'validates direct and interpreted script bindings before publishing (%s%s)', async (scenario, extension) => {
+      const userData = path.join(dir, 'script-binding-' + scenario + extension);
       const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
       const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
-      const external = path.join(userData, 'external', 'job');
-      const operand = scenario === 'nested' ? 'bin/job fixture' : scenario === 'parent' ? '../job' :
-        scenario === 'external' ? path.relative(guest, external) : './job';
+      const external = path.join(userData, 'external', 'job' + extension);
+      const operand = scenario === 'nested' ? 'bin/job fixture' + extension : scenario === 'parent' ? '../job' :
+        scenario === 'external' ? path.relative(guest, external) : scenario === 'absolute' ? path.join(guest, 'job' + extension) :
+          './job' + extension;
       const script = path.resolve(guest, operand);
-      const adoptedScript = path.resolve(owner, operand);
+      const adoptedScript = path.join(owner, path.relative(guest, script));
+      const mode = scenario === 'non-executable' || scenario === 'interpreter' ? 0o600 : 0o700;
       const fixture = (label: string) => `#!${process.execPath}\nconsole.log(JSON.stringify({protocol:'cindy-script/1',type:'complete',resultText:${JSON.stringify(label)}+':'+process.argv[2]}))\n`;
       mkdirSync(guest, { recursive: true });
       mkdirSync(path.dirname(script), { recursive: true });
@@ -338,13 +344,15 @@ describe('guest adoption snapshot', () => {
         writeFileSync(external, fixture('external'), { mode: 0o700 });
         symlinkSync(external, script);
       } else {
-        writeFileSync(script, fixture('source'), { mode: 0o700 });
+        writeFileSync(script, fixture('source'), { mode });
       }
       if (scenario === 'collision') {
         mkdirSync(owner, { recursive: true });
         writeFileSync(adoptedScript, fixture('collision'), { mode: 0o700 });
       }
-      const command = shellQuotePath(operand) + ' "literal arg"';
+      if (scenario === 'directory') mkdirSync(adoptedScript, { recursive: true });
+      const suffix = ' "literal arg"';
+      const command = (scenario === 'interpreter' ? 'node ' : '') + shellQuotePath(operand) + suffix;
       const target = freshDb();
       const db = createBetterSqliteDatabase(target);
       try {
@@ -361,23 +369,26 @@ describe('guest adoption snapshot', () => {
           projects: false, memory: false, partners: true,
         });
         const prune = () => pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
-        if (scenario === 'collision' || scenario === 'symlink') {
+        if (['collision', 'symlink', 'directory', 'non-executable'].includes(scenario)) {
           await expect(prune()).rejects.toThrow(/cannot publish/i);
           expect(drizzle(db).select().from(schedules).get()?.workingDir).toBe(guest);
           if (scenario === 'collision') expect(readFileSync(adoptedScript, 'utf8')).toBe(fixture('collision'));
-          else expect(existsSync(adoptedScript)).toBe(false);
+          else if (scenario === 'symlink') expect(existsSync(adoptedScript)).toBe(false);
+          else if (scenario === 'directory') expect(lstatSync(adoptedScript).isDirectory()).toBe(true);
+          else expect(lstatSync(adoptedScript).mode & 0o111).toBe(0);
           return;
         }
         await prune();
         if (scenario !== 'external') writeFileSync(adoptedScript, fixture('adopted'));
         const schedule = scheduleToCamel(drizzle(db).select().from(schedules).get()!);
         expect(schedule.workingDir).toBe(owner);
-        expect(schedule.scriptConfig?.command).toBe(command);
+        expect(schedule.scriptConfig?.command).toBe(scenario === 'absolute' ? shellQuotePath(adoptedScript) + suffix : command);
         const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
         expect(await runner.fire(schedule, {
           runId: 'fixture-relative', firedAt: 1, signal: new AbortController().signal,
         })).toMatchObject({ resultText: `${scenario === 'external' ? 'source' : 'adopted'}:literal arg` });
         expect(readFileSync(script, 'utf8')).toBe(fixture('source'));
+        expect(lstatSync(adoptedScript).mode & 0o777).toBe(mode);
       } finally {
         db.close();
       }

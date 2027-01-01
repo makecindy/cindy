@@ -52,14 +52,24 @@ describe('schedule script binding', () => {
     expect(rebind).not.toHaveBeenCalled();
 
     expect(rebindPreRunHookScript(interpreter, rebind)).toBe(interpreter);
-    expect(rebind).toHaveBeenLastCalledWith('../check.sh', true);
+    expect(rebind).toHaveBeenLastCalledWith('../check.sh', true, false);
     expect(rebindPreRunHookScript(direct, rebind, true)).toBe(direct);
-    expect(rebind).toHaveBeenLastCalledWith('./job', true);
+    expect(rebind).toHaveBeenLastCalledWith('./job', true, true);
+
+    const withSuffix = './job.sh "original arg"';
+    expect(rebindPreRunHookScript(withSuffix, rebind)).toBe(withSuffix);
+    expect(rebind).toHaveBeenLastCalledWith('./job.sh', false, false);
+    expect(rebindPreRunHookScript(withSuffix, rebind, true)).toBe(withSuffix);
+    expect(rebind).toHaveBeenLastCalledWith('./job.sh', true, true);
+
+    const glob = './job*.sh "original arg"';
+    expect(rebindPreRunHookScript(glob, rebind, true)).toBe(glob);
+    expect(rebind).toHaveBeenLastCalledWith('./job*.sh', false, true);
 
     const compound = './job && ./check';
     expect(rebindPreRunHookScript(compound, rebind, true)).toBe(compound);
-    expect(rebind).toHaveBeenLastCalledWith('./job', false);
-    expect(rebind).toHaveBeenCalledTimes(3);
+    expect(rebind).toHaveBeenLastCalledWith('./job', false, true);
+    expect(rebind).toHaveBeenCalledTimes(6);
   });
 });
 
