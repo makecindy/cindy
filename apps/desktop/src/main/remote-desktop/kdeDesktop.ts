@@ -39,6 +39,12 @@ function reportHelperFailure(
   lastFailure.set(stage, code);
   log.warn('KDE remote control helper failed', { stage, code });
 }
+const lastApprovalFailure = new Map<string, unknown>();
+function reportApprovalFailure(stage: 'read' | 'parse' | 'write', code: unknown): void {
+  if (lastApprovalFailure.get(stage) === code) return;
+  lastApprovalFailure.set(stage, code);
+  log.warn('KDE approval could not be loaded or saved', { stage, code });
+}
 
 export interface KdeMonitor {
   id: string;
@@ -143,27 +149,29 @@ let approval: string | null | undefined;
 let unsaved = false;
 function approvedToken(): string | null {
   if (approval !== undefined) return approval;
-  approval = null;
   let text: string;
   try {
     text = fs.readFileSync(approvalFile(), 'utf8');
   } catch (error) {
     const code = errorCode(error);
-    if (code !== 'ENOENT') log.warn('KDE approval could not be loaded', { stage: 'read', code });
-    return approval;
+    if (code === 'ENOENT') approval = null;
+    else reportApprovalFailure('read', code);
+    return null;
   }
+  lastApprovalFailure.delete('read');
+  approval = null;
   try {
     const saved: unknown = JSON.parse(text);
     const { app: appId, token } = (saved ?? {}) as { app?: unknown; token?: unknown };
     approval =
       appId === resolveLinuxPortalAppId() && typeof token === 'string' && token ? token : null;
   } catch {
-    log.warn('KDE approval could not be loaded', { stage: 'parse', code: 'INVALID_JSON' });
+    reportApprovalFailure('parse', 'INVALID_JSON');
   }
   return approval;
 }
 function saveToken(token: string | null): void {
-  if (token === approvedToken() && !unsaved) return;
+  if (token === approval && !unsaved) return;
   approval = token;
   unsaved = true;
   try {
@@ -171,8 +179,9 @@ function saveToken(token: string | null): void {
     const saved = JSON.stringify({ app: resolveLinuxPortalAppId(), token });
     renameSyncWithRetry(stageExclusiveFileSync(approvalFile(), saved, 0o600), approvalFile());
     unsaved = false;
+    lastApprovalFailure.delete('write');
   } catch (error) {
-    log.warn('KDE approval could not be saved', { stage: 'write', code: errorCode(error) });
+    reportApprovalFailure('write', errorCode(error));
   }
 }
 export function kdeDesktopAuthorized(): boolean {

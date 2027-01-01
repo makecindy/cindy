@@ -200,6 +200,38 @@ describe('KDE remote control approval', () => {
     expect(fs.existsSync(approvalFile())).toBe(true);
   });
 
+  it('picks an approval up again once a failing disk recovers, and logs each cause once', async () => {
+    const warned = () => h.warn.mock.calls.map(([, detail]) => detail);
+    fs.mkdirSync(approvalFile(), { recursive: true });
+    const kde = await startCindy();
+    expect([kde.kdeDesktopAuthorized(), kde.kdeDesktopAuthorized()]).toEqual([false, false]);
+    expect(warned()).toEqual([{ stage: 'read', code: 'EISDIR' }]);
+    fs.rmSync(approvalFile(), { recursive: true });
+    approve();
+    expect(kde.kdeDesktopAuthorized()).toBe(true);
+
+    h.warn.mockReset();
+    h.spawn.mockImplementation(() => approving('token-2'));
+    const folder = path.dirname(approvalFile());
+    const breakDisk = () => {
+      fs.rmSync(folder, { recursive: true });
+      fs.writeFileSync(folder, '');
+    };
+    breakDisk();
+    (await kde.openKdeStream('kde:DP-1')).release();
+    for (let i = 0; i < 3; i++) expect(await kde.authorizeKdeDesktop()).toBe(true);
+    expect(warned()).toEqual([{ stage: 'write', code: 'EEXIST' }]);
+    fs.rmSync(folder);
+    expect(await kde.authorizeKdeDesktop()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(approvalFile(), 'utf8')).token).toBe('token-2');
+
+    breakDisk();
+    kde.resetKdeSession();
+    h.spawn.mockImplementation(() => approving('token-3'));
+    (await kde.openKdeStream('kde:DP-1')).release();
+    expect(warned()).toHaveLength(2);
+  });
+
   it('never opens a dialog for a remote viewer without an approval', async () => {
     const kde = await startCindy();
     await expect(kde.openKdeStream('kde:DP-1')).rejects.toThrow(
