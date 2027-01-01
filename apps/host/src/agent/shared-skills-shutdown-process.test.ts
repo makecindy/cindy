@@ -47,9 +47,9 @@ function hostLogs(profile: string): string {
 
 function readHostLogs(dir: string, names: string[]): string {
   return names
-    .filter(name => !/^\.current\.log\.\d+\.tmp$/.test(name))
+    .filter(name => !/^\.current\.log\.\d+\.tmp$/.test(name) && !name.startsWith('.main-log-reserve-'))
     .map(file => path.join(dir, file))
-    .filter(file => !fs.lstatSync(file).isSymbolicLink())
+    .filter(file => fs.lstatSync(file).isFile())
     .map(file => fs.readFileSync(file, 'utf8')).join('\n');
 }
 
@@ -373,10 +373,16 @@ test('a Host without a built-in Skill projection shuts down cleanly and its succ
   assert.match(taskLog, /"running"/);
   assert.doesNotMatch(taskLog, /process exited/, 'the task log is final before the closing check');
   assert.match(written(logs, /^agent-/), /process exited/);
+  const reserves = () => fs.readdirSync(logs).filter(name => name.startsWith('.main-log-reserve-'));
+  assert.deepEqual(reserves(), []);
+  const leftByForceQuitWindow = '.main-log-reserve-999999999-0-left';
+  await writeFile(path.join(logs, leftByForceQuitWindow), '{"2027-01-02":4096}');
   assert.equal(builtInLinks(env.profile).size, 0);
   const h2 = await spawnHost(context, env, 'none-h2');
   await waitFor(context, h2, env.profile, 'successor companion check', () => companionSettled(env.profile));
+  assert.equal(reserves().includes(leftByForceQuitWindow), false);
   const stop2 = await h2.stopClean('none-h2');
+  assert.deepEqual(reserves(), []);
   assertIsolated(env, [h1.pid, h2.pid]);
   context.diagnostic(JSON.stringify({ h1: { pid: h1.pid, ...stop1 }, h2: { pid: h2.pid, ...stop2 } }));
 });

@@ -1098,6 +1098,7 @@ function sessionAgentSlot(sessionId: string): DailySlot | null {
 }
 
 export async function sealLogsForExit(): Promise<void> {
+  publishMainLogReservation({});
   logsSealed = true;
   sessionSlots.clear();
   await Promise.all([sessionCleanup, ...dailyCleanups, ...[...sessionStreams].map(stream => new Promise<void>(resolve => {
@@ -1204,7 +1205,7 @@ function roundMainLogReserveBytes(bytes: number): number {
 }
 
 function publishMainLogReservation(source?: Record<string, number>): boolean {
-  if (!mainSlot.dir || !mainLogReserveFileName) return true;
+  if (logsSealed || !mainSlot.dir || !mainLogReserveFileName) return true;
   const incoming = source ?? mainLogReservedMapByDate();
   const ordered: Record<string, number> = {};
   for (const key of Object.keys(incoming).sort()) {
@@ -1469,7 +1470,7 @@ function readPeerMainLogReservedBytes(dateKey: string): number | null {
     const filePath = path.join(mainSlot.dir, name);
     const owner = parseMainLogReserveOwner(name);
     if (!owner || !reservationOwnerAlive(owner.pid, owner.instance)) {
-      try { fs.unlinkSync(filePath); } catch { }
+      if (!logsSealed) try { fs.unlinkSync(filePath); } catch { }
       continue;
     }
     let raw: string;
