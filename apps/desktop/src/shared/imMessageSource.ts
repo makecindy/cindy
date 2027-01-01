@@ -38,6 +38,7 @@ const IM_CHANNEL_DISPLAY_NAMES: Record<string, string> = {
   imessage: 'iMessage',
   slack: 'Slack',
   x: 'X',
+  taptap: 'TapTap',
 };
 
 export function imChannelDisplayName(im: unknown): string | null {

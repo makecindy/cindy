@@ -37,7 +37,7 @@ export function DisclosureTurn({ expanded, startsClosed, children }: { expanded:
 }
 
 export function DisclosureReveal({ fresh, style, onLayout, children }: {
-  fresh: boolean; style: StyleProp<ViewStyle>; onLayout: (event: LayoutChangeEvent) => void; children: ReactNode;
+  fresh: boolean; style: StyleProp<ViewStyle>; onLayout?: (event: LayoutChangeEvent) => void; children: ReactNode;
 }) {
   const opacity = useAccent(1, fresh ? LEGIBLE_FROM_THE_FIRST_FRAME : 1);
   return <Animated.View style={[style, { opacity }]} onLayout={onLayout}>{children}</Animated.View>;

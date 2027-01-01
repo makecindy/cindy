@@ -17,6 +17,8 @@ const bridge = vi.hoisted(() => ({
   realtimeAudioAvailable: true,
   panHandlers: null as Record<string, (...args: any[]) => any> | null,
   overlayActionListeners: new Set<(event: { sessionId?: string; kind?: string }) => void>(),
+  backListeners: new Set<() => boolean>(),
+  appStateListeners: new Set<(state: string) => void>(),
   module: {
     supported: true,
     availability: vi.fn(async (_locale: string) => 'ready'),
@@ -76,8 +78,18 @@ vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'zh-Hans-CN' }],
 }));
 vi.mock('react-native', () => ({
-  AppState: { addEventListener: () => ({ remove: vi.fn() }) },
-  BackHandler: { addEventListener: () => ({ remove: vi.fn() }) },
+  AppState: {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      bridge.appStateListeners.add(listener);
+      return { remove: () => { bridge.appStateListeners.delete(listener); } };
+    },
+  },
+  BackHandler: {
+    addEventListener: (_event: string, listener: () => boolean) => {
+      bridge.backListeners.add(listener);
+      return { remove: () => { bridge.backListeners.delete(listener); } };
+    },
+  },
   Keyboard: { dismiss: vi.fn() },
   Platform: { get OS() { return bridge.platform; } },
   PanResponder: {
@@ -139,6 +151,8 @@ beforeEach(async () => {
   bridge.realtimeAudioAvailable = true;
   bridge.panHandlers = null;
   bridge.overlayActionListeners.clear();
+  bridge.backListeners.clear();
+  bridge.appStateListeners.clear();
   bridge.props = null;
   bridge.callActive = false;
   bridge.module = { supported: true, availability: vi.fn(async () => 'ready') };
@@ -1222,4 +1236,176 @@ it.each(['native', 'fallback'] as const)('traces inline edit across keyboard dis
   run.onAction.mock.calls[0]![1].mark('refocusRequested');
   expect(mark.mock.calls).toEqual(['beforeTap', 'afterKeyboardDismiss', 'inlineDismissRequest',
     'inlineDismissCommit', 'refocusRequested'].map(stage => [round, stage]));
+});
+
+it.each(['android', 'ios'] as const)(
+  'interrupts minimized voice recording and unbinds BackHandler immediately when the screen blurs (%s)',
+  async (platform) => {
+    bridge.platform = platform;
+    if (platform === 'ios') {
+      bridge.module = {
+        supported: false,
+        externalOverlaySupported: true,
+        tapOverlaySupported: true,
+        tapOverlayMinimizeSupported: true,
+        availability: vi.fn(async () => 'unsupported'),
+        presentExternalTapOverlay: vi.fn(async () => true),
+        updateExternalOverlay: vi.fn(),
+        dismissExternalOverlay: vi.fn(),
+        addListener: vi.fn((eventName: string, listener: (event: { sessionId?: string; kind?: string }) => void) => {
+          if (eventName === 'onOverlayAction') bridge.overlayActionListeners.add(listener);
+          return { remove: () => bridge.overlayActionListeners.delete(listener) };
+        }),
+      };
+      // reset-modules: native tap overlay flags are read once at module load
+      vi.resetModules();
+    }
+    const mod = platform === 'ios'
+      ? await import('@/session/useComposerHoldToTalk.ios')
+      : await import('@/session/useComposerHoldToTalk');
+    const overlayStore = await import('@/session/mobileVoiceOverlayStore');
+    let resolveFinish!: (outcome: { kind: 'interrupted'; text: string }) => void;
+    const finish = vi.fn(() => new Promise<{ kind: 'interrupted'; text: string }>((resolve) => {
+      resolveFinish = resolve;
+    }));
+    const driver: HoldToTalkHybridDriver = {
+      start: vi.fn(async () => null),
+      finish,
+      cancel: vi.fn(),
+    };
+    const onAction = vi.fn();
+    const state: { current: ComposerHoldToTalk | null } = { current: null };
+    function FocusProbe({ focused }: { focused: boolean }) {
+      state.current = mod.useComposerHoldToTalk({
+        enabled: true,
+        focused,
+        onAction,
+        hybridDriver: driver,
+      });
+      return state.current.element as never;
+    }
+    const root = createRoot(document.createElement('div'));
+    await act(async () => { root.render(createElement(FocusProbe, { focused: true })); });
+    cleanups.push(() => act(() => root.unmount()));
+
+    await act(async () => {
+      expect(state.current?.openTapOverlay()).toBe(true);
+    });
+    if (platform === 'ios') {
+      const sessionId = (vi.mocked(bridge.module!.presentExternalTapOverlay!).mock.calls[0] as unknown[])[0] as string;
+      await act(async () => {
+        bridge.overlayActionListeners.forEach((listener) => listener({ sessionId, kind: 'minimize' }));
+      });
+    } else {
+      const snapshot = overlayStore.getMobileVoiceOverlaySnapshot();
+      expect(snapshot).not.toBeNull();
+      await act(async () => {
+        overlayStore.chooseMobileVoiceOverlayAction(snapshot!.sessionId, 'minimize');
+      });
+    }
+    expect(state.current?.minimized).not.toBeNull();
+    expect(bridge.backListeners.size).toBe(1);
+
+    await act(async () => { root.render(createElement(FocusProbe, { focused: false })); });
+    expect(finish).toHaveBeenCalledWith('interrupted');
+    expect(state.current?.minimized).toBeNull();
+    expect(bridge.backListeners.size).toBe(0);
+    expect(state.current?.openTapOverlay()).toBe(false);
+
+    await act(async () => { resolveFinish({ kind: 'interrupted', text: '离开页面前说的内容' }); });
+    expect(onAction).toHaveBeenCalledWith({ type: 'restore', text: '离开页面前说的内容' });
+    expect(state.current?.keepCardOpen).toBe(true);
+  },
+);
+
+it('interrupts fullscreen Android overlay and delayed iOS native tap overlay on screen blur, and does not double-dismiss an interrupted iOS hold on unmount', async () => {
+  bridge.platform = 'android';
+  const androidMod = await import('@/session/useComposerHoldToTalk');
+  const overlayStore = await import('@/session/mobileVoiceOverlayStore');
+  const androidFinish = vi.fn(async () => ({ kind: 'interrupted' as const, text: '安卓全屏打断' }));
+  const androidDriver: HoldToTalkHybridDriver = {
+    start: vi.fn(async () => null),
+    finish: androidFinish,
+    cancel: vi.fn(),
+  };
+  const androidAction = vi.fn();
+  const androidState: { current: ComposerHoldToTalk | null } = { current: null };
+  function AndroidProbe({ focused }: { focused: boolean }) {
+    androidState.current = androidMod.useComposerHoldToTalk({
+      enabled: true,
+      focused,
+      onAction: androidAction,
+      hybridDriver: androidDriver,
+    });
+    return androidState.current.element as never;
+  }
+  const androidRoot = createRoot(document.createElement('div'));
+  await act(async () => { androidRoot.render(createElement(AndroidProbe, { focused: true })); });
+  cleanups.push(() => act(() => androidRoot.unmount()));
+  await act(async () => { expect(androidState.current?.openTapOverlay()).toBe(true); });
+  expect(overlayStore.getMobileVoiceOverlaySnapshot()).not.toBeNull();
+  await act(async () => { androidRoot.render(createElement(AndroidProbe, { focused: false })); });
+  expect(androidFinish).toHaveBeenCalledWith('interrupted');
+  expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
+  expect(androidAction).toHaveBeenCalledWith({ type: 'restore', text: '安卓全屏打断' });
+
+  bridge.platform = 'ios';
+  let resolvePresent!: (value: boolean) => void;
+  const dismissExternalOverlay = vi.fn();
+  bridge.module = {
+    supported: false,
+    externalOverlaySupported: true,
+    tapOverlaySupported: true,
+    tapOverlayMinimizeSupported: true,
+    availability: vi.fn(async () => 'unsupported'),
+    presentExternalTapOverlay: vi.fn(() => new Promise<boolean>((resolve) => { resolvePresent = resolve; })),
+    updateExternalOverlay: vi.fn(),
+    dismissExternalOverlay,
+    addListener: vi.fn((eventName: string, listener: (event: { sessionId?: string; kind?: string }) => void) => {
+      if (eventName === 'onOverlayAction') bridge.overlayActionListeners.add(listener);
+      return { remove: () => bridge.overlayActionListeners.delete(listener) };
+    }),
+  };
+  // reset-modules: native tap overlay flags are read once at module load
+  vi.resetModules();
+  const iosMod = await import('@/session/useComposerHoldToTalk.ios');
+  let resolveHoldFinish!: (outcome: { kind: 'interrupted'; text: string }) => void;
+  const iosFinish = vi.fn(() => new Promise<{ kind: 'interrupted'; text: string }>((resolve) => {
+    resolveHoldFinish = resolve;
+  }));
+  const iosDriver: HoldToTalkHybridDriver = {
+    start: vi.fn(async () => null),
+    finish: iosFinish,
+    cancel: vi.fn(),
+  };
+  const iosState: { current: ComposerHoldToTalk | null } = { current: null };
+  function IosProbe({ focused }: { focused: boolean }) {
+    iosState.current = iosMod.useComposerHoldToTalk({
+      enabled: true,
+      focused,
+      onAction: vi.fn(),
+      hybridDriver: iosDriver,
+    });
+    return iosState.current.element as never;
+  }
+  const iosRoot = createRoot(document.createElement('div'));
+  await act(async () => { iosRoot.render(createElement(IosProbe, { focused: true })); });
+  await act(async () => { expect(iosState.current?.openTapOverlay()).toBe(true); });
+  const pendingTapId = (vi.mocked(bridge.module.presentExternalTapOverlay!).mock.calls[0] as unknown[])[0] as string;
+  await act(async () => { iosRoot.render(createElement(IosProbe, { focused: false })); });
+  await act(async () => { resolvePresent(true); });
+  expect(dismissExternalOverlay).toHaveBeenCalledWith(pendingTapId);
+  await act(async () => { resolveHoldFinish({ kind: 'interrupted', text: '' }); });
+
+  dismissExternalOverlay.mockClear();
+  await act(async () => { iosRoot.render(createElement(IosProbe, { focused: true })); });
+  await act(async () => { bridge.props?.onHoldStart({ nativeEvent: { sessionId: 'hold-blur-1' } }); });
+  await act(async () => { iosRoot.render(createElement(IosProbe, { focused: false })); });
+  expect(dismissExternalOverlay).toHaveBeenCalledExactlyOnceWith('hold-blur-1');
+  const startCallsBeforeLateHold = vi.mocked(iosDriver.start).mock.calls.length;
+  await act(async () => { bridge.props?.onHoldStart({ nativeEvent: { sessionId: 'hold-late-after-blur' } }); });
+  expect(vi.mocked(iosDriver.start).mock.calls.length).toBe(startCallsBeforeLateHold);
+  expect(dismissExternalOverlay).toHaveBeenCalledWith('hold-late-after-blur');
+  await act(async () => { iosRoot.unmount(); });
+  expect(dismissExternalOverlay).toHaveBeenCalledTimes(2);
 });

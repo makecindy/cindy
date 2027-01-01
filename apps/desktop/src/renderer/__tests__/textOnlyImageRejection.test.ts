@@ -6,8 +6,9 @@ const mocks = vi.hoisted(() => ({
   getProjection: vi.fn(),
   autoTitle: vi.fn(async () => ({ applied: true, done: true })),
   toastError: vi.fn(),
+  toastInfo: vi.fn(),
 }));
-vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError } }));
+vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError, info: mocks.toastInfo } }));
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => ({ items: [], hasMore: false, oldestId: null })),
   create: vi.fn(async () => ({})),
@@ -135,6 +136,17 @@ describe('sending an image to a text-only local Codex task', () => {
       inputRecovery: { kind: 'queue-head', clientId: item.clientId },
     });
     expect(makerChatStore.isLocalSentUserMessage(sid, item.clientId)).toBe(false);
+  });
+
+  it('tells the user that a refused queued steer is still waiting', async () => {
+    const sid = `refused-steer-${Math.random()}`;
+    const item = queuedImageItem('refused-steer');
+    makerChatStore.__applyInputProjectionForTest(projection(sid, item));
+    mocks.toastInfo.mockClear();
+    mocks.steer.mockResolvedValueOnce(false);
+    await expect(makerChatStore.steerQueuedMessage(sid, item.clientId)).resolves.toBe(false);
+    expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(i18n.t('newChat.pendingQueue.steerQueued'));
+    expect(makerChatStore.getSnapshot(sid).pendingQueue.map(row => row.clientId)).toEqual([item.clientId]);
   });
 
   it('keeps the error banner for other failures', async () => {

@@ -26,6 +26,8 @@ You can use a local model. When the shared device supports project context, you 
 
 Read-only mode blocks writes and commands. When confirmation is required, the guest confirms the action. On Windows and macOS both execution modes can affect files outside the folder. Grant them only to people you fully trust.
 
+Shared commands follow the resource usage settings of the provider's computer. When its limit is reached, a command is not started and the result says so. Run it again later.
+
 ## Recover after a disconnect or account change
 
 If the provider switches accounts, wait for the original account to come back online. Check the workspace and the last action before retrying a submission or release. The action may have completed. Another computer cannot resume a session while the computer holding it is offline.

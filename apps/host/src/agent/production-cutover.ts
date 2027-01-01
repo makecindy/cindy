@@ -31,6 +31,8 @@ import { buildPlatformServiceSpec } from '../../../remote-daemon/src/service/pla
 import { hostPackagedReleaseIdentity } from '../runtime-layout.mjs';
 import { knownHostLeaseFileState, type HostRuntimeLease } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
+import { profileLoss, type ProfileLossPlace } from './profile-loss.js';
+import { keepWatching, type WatchRecovery } from './lasting-watch.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 
 async function acquireClientBarrier(profile: string): Promise<StartupBarrier | undefined> {
@@ -52,48 +54,54 @@ function registrationStamp(profile: string) {
   }).join('|');
 }
 
-export function monitorOriginalRegistration(profile: string) {
+export function monitorOriginalRegistration(profile: string, recovery?: WatchRecovery) {
   const names = registrationNames;
   const scope = cutoverScope(profile);
   const lifetime = new AbortController();
-  const lose = () => lifetime.abort(new AdmissionError('WRITER_STILL_RUNNING'));
-  const watcher = watch(profile, { persistent: false }, (_, name) => {
-    if (name == null || names.includes(name.split(/[\\/]/, 1)[0])) lose();
-  });
-  watcher.on('error', lose);
-  const watches = [watcher];
+  const lose = (place: ProfileLossPlace, detail?: unknown) => lifetime.abort(profileLoss('WRITER_STILL_RUNNING', place, detail));
   const stamp = () => registrationStamp(profile);
-  try {
-    const initial = stamp();
-    for (const name of names) {
-      const file = join(profile, name);
-      if (lstatSync(file, { bigint: true, throwIfNoEntry: false })) {
-        const tracked = watch(file, { persistent: false }, lose);
-        tracked.on('error', lose);
-        watches.push(tracked);
+  const initial = stamp();
+  const intact = () => {
+    try { if (scope !== cutoverScope(profile) || initial !== stamp()) lose('registration-stamp'); }
+    catch (error) { lose('registration-stamp', error); }
+    return !lifetime.signal.aborted;
+  };
+  const watches = keepWatching({
+    open(track) {
+      track(watch(profile, { persistent: false }, (_, name) => {
+        if (name == null && watches.recovering()) intact();
+        else if (name == null || names.includes(name.split(/[\\/]/, 1)[0])) lose('registration-change', name ?? 'unnamed');
+      }));
+      for (const name of names) {
+        const file = join(profile, name);
+        if (lstatSync(file, { bigint: true, throwIfNoEntry: false }))
+          track(watch(file, { persistent: false }, () => lose('registration-change', name)));
       }
-    }
+    },
+    intact,
+    giveUp: error => lose('registration-watch', error),
+  }, recovery);
+  try {
     if (initial !== stamp()) throw new AdmissionError('WRITER_STILL_RUNNING');
     return {
       signal: lifetime.signal,
       initial,
       assertCurrent() {
-        try { if (scope !== cutoverScope(profile) || initial !== stamp()) lose(); }
-        catch { lose(); }
+        intact();
         lifetime.signal.throwIfAborted();
       },
-      close() { for (const tracked of watches) tracked.close(); },
+      close: watches.close,
     };
-  } catch (error) { for (const tracked of watches) tracked.close(); throw error; }
+  } catch (error) { watches.close(); throw error; }
 }
 
 export async function listenForCutoverClient(lease: AdmissionLease, endpoint: CutoverEndpoint, token: string,
-  acquireBarrier = acquireClientBarrier, onLost?: () => void) {
+  acquireBarrier = acquireClientBarrier, onLost?: (reason: unknown) => void) {
   return listenForProfileClient(lease, endpoint, token, acquireBarrier, onLost);
 }
 
 export function listenForServiceClient(profile: string, service: HostRuntimeLease, endpoint: CutoverEndpoint,
-  token: string, onLost: () => void) {
+  token: string, onLost: (reason: unknown) => void) {
   if (!parseCutoverReleaseIdentity(endpoint)?.region || service.lockPath !== join(profile, 'cindy-host-service.lock.db'))
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   const assertCurrent = () => {
@@ -104,7 +112,7 @@ export function listenForServiceClient(profile: string, service: HostRuntimeLeas
 }
 
 async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'assertCurrent'>,
-  endpoint: CutoverEndpoint, token: string, acquireBarrier: typeof acquireClientBarrier, onLost?: () => void) {
+  endpoint: CutoverEndpoint, token: string, acquireBarrier: typeof acquireClientBarrier, onLost?: (reason: unknown) => void) {
   lease.assertCurrent();
   const scope = cutoverScope(lease.profile);
   const socket = cutoverSocket(scope, endpoint.instanceId);
@@ -168,7 +176,7 @@ async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'a
   };
   const lost = () => {
     void release().catch(() => {});
-    onLost?.();
+    onLost?.(signal?.reason);
   };
   signal?.addEventListener('abort', lost, { once: true });
   try {
@@ -443,13 +451,13 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       const deadline = performance.now() + 5000;
       while (unexpected(await sample({ known: withTrustedRemote(known) }), known)) {
         check();
-        if (performance.now() >= deadline) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+        if (performance.now() >= deadline) throw new AdmissionError('WRITER_RESTART_REQUIRED', 'await-quiet-timeout');
         await delay(100, undefined, { signal: abort });
       }
       check();
     };
     const awaitQuietSinceStartup = async (known = snapshot.before) => {
-      if (snapshot.registered !== guard.initial) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+      if (snapshot.registered !== guard.initial) throw new AdmissionError('WRITER_RESTART_REQUIRED', 'registration-changed');
       await awaitQuiet(known);
     };
     const verifyReceipt = () => {
@@ -498,7 +506,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         async assertRebootWindowCovered() {
           verifyReceipt();
           if (!snapshot.quietSinceBoot || snapshot.retired.boot === snapshot.boot.boot)
-            throw new AdmissionError('WRITER_RESTART_REQUIRED');
+            throw new AdmissionError('WRITER_RESTART_REQUIRED', 'quiet-since-boot');
           await awaitQuietSinceStartup();
         },
         async transports() {
@@ -524,12 +532,21 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         const writer = new Database(retiredWriterPath(profile, owner), { timeout: 0, fileMustExist: true });
         try { writer.exec('BEGIN EXCLUSIVE'); } finally { writer.close(); }
       }),
-      cutover: { ...proof, sealRetirement() {
-        verifyReceipt();
-        db.exec('DELETE FROM clean_exit');
-        proof.sealRetirement?.();
-        admitted = true;
-      } }, signal,
+      cutover: {
+        ...proof,
+        async rememberRestartWitness(hostOwned?: boolean) {
+          verifyReceipt();
+          await proof.rememberRestartWitness?.(hostOwned);
+          verifyReceipt();
+          db.exec('DELETE FROM clean_exit');
+        },
+        sealRetirement() {
+          verifyReceipt();
+          db.exec('DELETE FROM clean_exit');
+          proof.sealRetirement?.();
+          admitted = true;
+        },
+      }, signal,
       clientBarrier: { ...barrier, async release() {} },
       async checkpoint(assertCanPublish?: () => void) {
         verifyReceipt();
@@ -618,7 +635,7 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
     bindSharedTaskRetirement: bind && lease ? (current: Parameters<typeof bind>[1]) => bind(lease, current) : undefined,
     signal: cutover?.signal,
     clientRegistry(directory: string) { return occupancy.admission || serviceClient ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
-    listen(endpoint: CutoverEndpoint, token: string, lost: () => void) {
+    listen(endpoint: CutoverEndpoint, token: string, lost: (reason: unknown) => void) {
       const packaged = endpoint.version === undefined && endpoint.commit === undefined
         ? hostPackagedReleaseIdentity() : null;
       const boundEndpoint: CutoverEndpoint = packaged ? { ...endpoint, ...packaged } : endpoint;

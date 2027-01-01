@@ -521,6 +521,7 @@ import {
   isFastRestorable,
   isSelectedSourceDisconnected,
   resolveRowSelection,
+  unavailableSelectionMessageKey,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
@@ -1782,7 +1783,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       loading: deviceProviders.loading,
       error: deviceProviders.error,
     })) {
-      return t('models.unified.draftSourceUnavailable');
+      return t(unavailableSelectionMessageKey({
+        providers: deviceProviders.providers,
+        providerId: draft.providerId,
+        modelId: draft.model,
+        agentKind: draft.agentKind,
+        visibility: deviceProviders.modelVisibilityOverrides,
+      }));
     }
     if (modelNeedsReselection(
       deviceProviders.modelVisibilityOverrides,
@@ -8451,6 +8458,7 @@ function NewSessionComposerInput({
       voiceStartPending,
       sending: creating,
     }),
+    focused: isShareTargetFocused,
     tapEnabled: !creating && !creationPending && !voiceIsBusy && !voiceStartPending,
     inputFocused: firstMessageInputFocused,
     onHoldStart: () => {

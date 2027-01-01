@@ -371,7 +371,8 @@ export function createHostSubscriptionAccountFacts(
       if (accountId === 'default' && !readers.defaultBound(provider)) return withSigningIn(provider, accountId, { authenticated: false });
       const key = keyOf(provider, accountId);
       const cached = cache.get(key);
-      return cached && current(key, cached.stamp) ? withSigningIn(provider, accountId, cached.facts) : null;
+      if (cached && current(key, cached.stamp)) return withSigningIn(provider, accountId, cached.facts);
+      return readers.signingIn(provider, accountId) ? { authenticated: false, signingIn: true } : null;
     },
     credentialOf(provider, accountId) {
       const key = keyOf(provider, accountId);

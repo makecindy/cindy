@@ -79,7 +79,7 @@ export interface HookTurnScope {
   feishuPlacementRequestId?: string;
   feishuPlacementChatId?: string;
   channel: 'hook';
-  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord' | 'wecom' | 'dingtalk';
+  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'taptap';
   botId: string;
   laneUserId: string;
   chatId: string;

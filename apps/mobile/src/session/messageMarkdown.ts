@@ -1366,11 +1366,11 @@ function findNextInlineToken(
     matchRegex(input, from, /\*\*([^*\n]+)\*\*/g, (match) => ({ type: 'strong' as const, text: match[1] }), undefined, context.search.exec),
     matchRegex(input, from, /__([^_\n]+)__/g, (match) => ({ type: 'strong' as const, text: match[1] }), undefined, context.search.exec),
     matchRegex(input, from, /~~([^~\n]+)~~/g, (match) => ({ type: 'strikethrough' as const, text: match[1] }), undefined, context.search.exec),
-    matchRegex(input, from, /(^|[^\w*])\*([^*\n]+)\*/g, (match) => ({
+    matchRegex(input, from, /(^|[^\w*])\*([^*\n\s](?:[^*\n]*[^*\n\s])?)\*/g, (match) => ({
       type: 'emphasis' as const,
       text: match[2],
     }), 1, context.search.exec),
-    matchRegex(input, from, /(^|[^\w_])_([^_\n]+)_/g, (match) => ({
+    matchRegex(input, from, /(^|[^\w_])_([^_\n\s](?:[^_\n]*[^_\n\s])?)_(?!\w)/g, (match) => ({
       type: 'emphasis' as const,
       text: match[2],
     }), 1, context.search.exec),

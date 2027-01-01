@@ -1,4 +1,5 @@
 import type { StartupDiagnostic } from './profileStartupDiagnostics.js';
+import type { HostSwitchPostponeReason } from '../shared/windowSlashCommands.js';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -470,6 +471,37 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
                 return { stage: rollback === 'reboot' ? 'awaiting_system_reboot' : 'endpoint' };
               }
               stage = 'startup';
+              if (error.kind === 'exit-reboot' && platform !== 'linux') {
+                const snap = ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+                const expectedBinding = binding();
+                const decision = evaluateAdoptedReboot({
+                  platform,
+                  adopted: isHostProfileAdopted(target),
+                  hostState: ports.hostState(plan),
+                  ledgerStage: recoveryStage(unavailableHost(target)),
+                  exitCode: error.exitCode ?? null,
+                  signalCode: null,
+                  currentBoot: boot,
+                  machine,
+                  expectedScope: profileWitnessScope(source, platform),
+                  expectedBinding,
+                  transport: snap.transport,
+                  witness: snap.reboot,
+                  existingCheckpoint: checkpoint,
+                });
+                if (decision.allow) {
+                  verify(false);
+                  const next = Object.freeze({ ...checkpoint, started: true, recovery: decision.recovery });
+                  await publish(next);
+                  verify(false);
+                  const rechecked = ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+                  requireMatch(rechecked.reboot && rechecked.reboot.boot === decision.recovery.boot &&
+                    rechecked.reboot.fingerprint === decision.recovery.fingerprint &&
+                    (platform !== 'win32' || rechecked.reboot.clean === null) &&
+                    ports.hostState(plan) === 'absent' && !present(endpointFile) && isHostProfileAdopted(target));
+                  return { stage: 'awaiting_system_reboot' };
+                }
+              }
             }
             throw error;
           }
@@ -707,18 +739,21 @@ let retirement: {
   input: Installation; resources: string; scope: string; owner?: Owner; check: () => void;
   credential?: DesktopCredentialKey; key?: Buffer; keyRefused?: boolean; checking?: Promise<ProfileCheck>;
 } | undefined;
-let postponed = false;
+let postponed: HostSwitchPostponeReason | false = false;
 let staleMacLoginSession = false;
 export function hasManagedRetirement() { return !!retirement; }
-export function managedSwitchPostponed() { return postponed; }
+export function managedSwitchPostponed() { return postponed !== false; }
+export function managedSwitchPostponedReason(): HostSwitchPostponeReason | undefined {
+  return postponed === false ? undefined : postponed;
+}
 export function hasStaleMacLoginSessionNotice() { return staleMacLoginSession; }
 export function consumeStaleMacLoginSessionNotice() {
   const pending = staleMacLoginSession;
   staleMacLoginSession = false;
   return pending;
 }
-export function postponeManagedSwitch() {
-  postponed = true;
+export function postponeManagedSwitch(reason: HostSwitchPostponeReason = 'check') {
+  postponed = reason;
   retirement = undefined;
 }
 export async function checkManagedRetirement(limitMs = SWITCH_CHECK_LIMIT_MS): Promise<ProfileCheck | undefined> {

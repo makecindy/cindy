@@ -20,6 +20,7 @@ const PUBLIC_SUBSCRIPTION_USAGE_ERRORS: Readonly<Record<string, string>> = {
   REMOTE_DISABLED: '目标电脑未允许本机远程控制，无法查询订阅用量。',
   REMOTE_ACCESS_REVOKED: '目标电脑已撤销远程控制授权，无法查询订阅用量。',
   REMOTE_UNAVAILABLE: '暂时无法连接目标电脑，请稍后重试。',
+  SUBSCRIPTION_PROVIDER_NOT_FOUND: '没有找到这个供应商编号，可能已被删除或填写有误。省略 providerId 可查看全部订阅账号。',
   PERMISSION_DENIED: '当前调用无权读取目标电脑的订阅用量。',
 };
 
@@ -38,7 +39,7 @@ export function projectSubscriptionUsageError(error?: unknown): { code: string; 
 export function registerSubscriptionUsageTools(registry: XdtHelperToolRegistry, callbacks: SubscriptionUsageCallbacks,
   current: () => LiziMcpSessionContext): void {
   registry.register({ name: 'get_subscription_usage', category: 'usage',
-    description: '只读查询本机或同账号已授权电脑上当前 Cindy 账号已连接的 Claude/Codex 订阅用量。返回每个账号的本地标识、供应商、套餐、额度窗口、更新时间和数据状态；省略 providerId 读取全部订阅账号，省略 device 或传 local 查询本机，传其他电脑的 deviceId（来自 host_devices / list_machines / list_history_devices）查询那台电脑的已脱敏订阅投影。与界面共用缓存，不强制刷新。没有数据不是零用量；不含邮箱、凭证、目录、内部身份指纹或他人分享供应商的账号。插件需声明 agent.hostTools:["usage"]。',
+    description: '只读查询本机或同账号已授权电脑上当前 Cindy 账号已连接的 Claude/Codex 订阅用量。返回每个账号的本地标识、供应商、套餐、额度窗口、更新时间和数据状态；省略 providerId 读取全部订阅账号，已并入账号组的旧供应商编号仍返回对应账号，编号不存在时报错；省略 device 或传 local 查询本机，传其他电脑的 deviceId（来自 host_devices / list_machines / list_history_devices）查询那台电脑的已脱敏订阅投影。与界面共用缓存，不强制刷新。没有数据不是零用量；不含邮箱、凭证、目录、内部身份指纹或他人分享供应商的账号。插件需声明 agent.hostTools:["usage"]。',
     inputShape: subscriptionUsageInputSchema.shape,
     handler: async ({ providerId, device }) => {
       const context = current();

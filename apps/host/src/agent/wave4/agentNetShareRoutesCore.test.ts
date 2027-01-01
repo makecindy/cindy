@@ -10,7 +10,7 @@ import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import { addProviderShareAlias, createProviderShareAliasApi } from '../../../../desktop/src/main/device-link/providerShareAliasApiCore.js';
 import { createHostSharedTaskApi } from '../../shared-tasks.js';
-import { createHostAgentNetShareRoutes, type HostAgentNetShareRoutesInput } from './agentNetShareRoutesCore.js';
+import { afterVaultChange, createHostAgentNetShareRoutes, type HostAgentNetShareRoutesInput } from './agentNetShareRoutesCore.js';
 
 const codec = {
   encrypt: (plain: string) => Buffer.from(plain).toString('base64'),
@@ -93,6 +93,30 @@ test('a vault written by another instance is never overwritten', t => {
   first.remember(base);
   assert.throws(() => second.remember({ ...base, resourceId: 'share-2' }), /AGENT_NET_SHARING_VAULT_CHANGED/);
   assert.deepEqual(f.open().routes('provider-share').map(route => route.resourceId), ['share-1']);
+});
+
+test('a write retried after another instance saved reads the saved vault again', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  f.open().rememberGuest(base, 'member-1');
+  const first = f.open(), second = f.open();
+  const stale = second.route('provider-share', 'share-1');
+  assert.equal(stale?.retired, false);
+  first.retireGuest('provider-share', 'share-1');
+  const saved = fs.readFileSync(f.file(2), 'utf8');
+  afterVaultChange(() => second.retireGuest('provider-share', 'share-1'));
+  assert.equal(second.route('provider-share', 'share-1')?.retired, true);
+  assert.equal(fs.readFileSync(f.file(2), 'utf8'), saved);
+  first.rememberGuest(base, 'member-1');
+  const seen: (string | undefined)[] = [];
+  const third = f.open();
+  third.route('provider-share', 'share-1');
+  first.rememberGuest({ ...base, aliases: { invitations: ['inv-1'] } }, 'member-1');
+  afterVaultChange(() => {
+    seen.push(third.route('provider-share', 'share-1')?.aliases?.invitations?.[0]);
+    third.retireGuest('provider-share', 'share-1');
+  });
+  assert.deepEqual(seen, [undefined, 'inv-1']);
 });
 
 test('a revoked scope writes nothing', t => {

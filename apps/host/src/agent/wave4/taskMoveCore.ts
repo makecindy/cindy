@@ -41,6 +41,36 @@ export function sameBindingMark(found: TaskBindings, record: OutgoingCopy) {
   return mark.peerBindings === record.peerBindings && isDeepStrictEqual(mark.bindingBasis, record.bindingBasis);
 }
 
+interface MoveSessionRevisionRow {
+  id: string;
+  title: string | null;
+  workingDir: string | null;
+  projectDir: string | null;
+  workspaceKind: string | null;
+  model: string | null;
+  effort: string | null;
+  permissionMode: string | null;
+  providerId: string | null;
+  status: string | null;
+  source: string | null;
+  sdkSessionId: string | null;
+  totalTokenUsage: number | null;
+  totalCostUsd: number | null;
+  contextTokens: number | null;
+  contextWindow: number | null;
+  fastMode: number | null;
+  planModeEnabled: number | null;
+  agentKind: string | null;
+  orcaRole: string | null;
+  orcaRemoteLead: string | null;
+  remoteHostId: string | null;
+  agentDeviceId: string | null;
+  codexHistoryHasProductPrompt: number | null;
+  clearedAt: number | null;
+  userSendAt: number | null;
+  createdAt: number | null;
+}
+
 export async function moveRevision(
   db: DbClient, profile: string, member: SourceSession, check: () => void, id: string,
   git?: { capture(proof: RepositoryProof): void } | { sent: RepositoryProof },
@@ -55,18 +85,66 @@ export async function moveRevision(
     stamp = git.sent.stamp;
   } else if (git && stamp) git.capture(captureTaskRepository(db, member.workingDir, stamp));
   opened.verify();
-  const size = await db.queryOne<{ bytes: number }>(
-    'SELECT sum(length(CAST(content AS blob)) + coalesce(length(CAST(agent_meta AS blob)), 0)) AS bytes FROM messages WHERE session_id = ?',
+  const session = await db.queryOne<MoveSessionRevisionRow>(
+    `SELECT
+       id, title,
+       working_dir AS workingDir,
+       project_dir AS projectDir,
+       workspace_kind AS workspaceKind,
+       model, effort,
+       permission_mode AS permissionMode,
+       provider_id AS providerId,
+       status, source,
+       sdk_session_id AS sdkSessionId,
+       total_token_usage AS totalTokenUsage,
+       total_cost_usd AS totalCostUsd,
+       context_tokens AS contextTokens,
+       context_window AS contextWindow,
+       fast_mode AS fastMode,
+       plan_mode_enabled AS planModeEnabled,
+       agent_kind AS agentKind,
+       orca_role AS orcaRole,
+       orca_remote_lead AS orcaRemoteLead,
+       remote_host_id AS remoteHostId,
+       agent_device_id AS agentDeviceId,
+       codex_history_has_product_prompt AS codexHistoryHasProductPrompt,
+       cleared_at AS clearedAt,
+       user_send_at AS userSendAt,
+       created_at AS createdAt
+     FROM sessions WHERE id = ? LIMIT 1`,
     [member.id],
   );
   check();
+  if (!session || session.workingDir !== member.workingDir) changed();
+  const clearCond = session.clearedAt != null ? 'AND created_at > ?' : '';
+  const messageParams = session.clearedAt != null
+    ? [member.id, 'task-move:' + id + ':out', session.clearedAt]
+    : [member.id, 'task-move:' + id + ':out'];
+  const size = await db.queryOne<{ bytes: number }>(
+    `SELECT coalesce(sum(length(CAST(content AS blob)) + coalesce(length(CAST(agent_meta AS blob)), 0)), 0) AS bytes
+     FROM messages WHERE session_id = ? AND client_id IS NOT ? ${clearCond}`,
+    messageParams,
+  );
+  check();
   if (!size || size.bytes > 32 * 1024 ** 2) changed();
-  const messages = await db.query('SELECT * FROM messages WHERE session_id = ? AND client_id IS NOT ? ORDER BY id',
-    [member.id, 'task-move:' + id + ':out']);
+  const messages = await db.query(
+    `SELECT
+       id,
+       client_id AS clientId,
+       role, content,
+       tool_use_id AS toolUseId,
+       agent_meta AS agentMeta,
+       agent_kind AS agentKind,
+       created_at AS createdAt,
+       rewind_at AS rewindAt
+     FROM messages WHERE session_id = ? AND client_id IS NOT ? ${clearCond}
+     ORDER BY created_at ASC, id ASC`,
+    messageParams,
+  );
   check();
   if (!messages.length) changed();
   return createHash('sha256').update(JSON.stringify([
-    { ...member, updatedAt: undefined }, Array.from(entries).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), messages,
+    session, Array.from(entries).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), messages,
     ...(stamp ? [stamp] : []),
   ], (_, value) => typeof value === 'bigint' ? value.toString() : value)).digest('hex');
 }
