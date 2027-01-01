@@ -5002,7 +5002,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
 const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources(hostWiringServices));
 const hostExitWrites = createHostExitWrites({
   closeLocalAgent: () => hostAssemblyContext.localAgent.closeForExit(),
-  warn: unfinished => hostLog.warn('profile writers left open at exit', { unfinished }),
+  warn: (unfinished, reason) => hostLog.warn('profile writers left open at exit', { unfinished, reason }),
 });
 const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
   { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),

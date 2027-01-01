@@ -552,8 +552,8 @@ for (const [close, code] of [['fail', 'LOCAL_AGENT_CLOSE_FAILED'], ['stuck', 'HO
     host.child.kill('SIGTERM');
     assert.deepEqual(await host.exited, [1, null], host.output());
     context.diagnostic(JSON.stringify({ exitMs: Math.round(performance.now() - asked) }));
-    assert.match(host.output(), new RegExp(`cindy-host shutdown failed: .*${code}|${code}`));
-    assert.match(hostLogs(env.profile), /profile writers left open at exit.*local-agent/);
+    assert.match(hostLogs(env.profile), new RegExp(`profile writers left open at exit.*local-agent.*${code}`));
+    assert.match(hostLogs(env.profile), /cindy-host shutdown failed/);
     assert.equal(readHostEndpoint(env.profile), null);
     assert.equal(normalExitRecorded(env.profile), false);
     const next = await spawnRefusedHost(env, `local-agent-${close}-next`);

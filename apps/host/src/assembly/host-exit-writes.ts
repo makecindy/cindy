@@ -10,7 +10,7 @@ export const HOST_EXIT_WRITES_NOTES = Object.freeze([
 const LAST_MOMENT_MS = 250;
 const LEFT_OPEN_EXIT_MS = 500;
 
-export function createHostExitWrites(ports: { closeLocalAgent(): Promise<void>; warn(unfinished: string[]): void }) {
+export function createHostExitWrites(ports: { closeLocalAgent(): Promise<void>; warn(unfinished: string[], reason: string): void }) {
   const held = new Set<Promise<unknown>>();
   let leftOpen = false;
   return {
@@ -39,7 +39,7 @@ export function createHostExitWrites(ports: { closeLocalAgent(): Promise<void>; 
           ])]);
         } catch (error) {
           leftOpen = true;
-          ports.warn([...unfinished]);
+          ports.warn([...unfinished], error instanceof Error ? error.message : 'unknown');
           throw error;
         } finally {
           clearTimeout(limit);
