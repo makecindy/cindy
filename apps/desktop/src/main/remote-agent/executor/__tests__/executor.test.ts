@@ -14,7 +14,14 @@ import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions }
 import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction, type ExecutorGateMode } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
-import { cleanupWindowsMsysGroup, findWindowsGitBash, runOnce, ShellSession, truncateOutput } from '../shell';
+import {
+  cleanupWindowsMsysGroup,
+  collapseCarriageReturnProgress,
+  findWindowsGitBash,
+  runOnce,
+  ShellSession,
+  truncateOutput,
+} from '../shell';
 import type { GuardedFetch } from '../webFetch';
 import { ExecutorWorkspace } from '../workspace';
 
@@ -36,6 +43,7 @@ function makeExecutor(
     webFetch?: GuardedFetch;
     confirm?: RemoteExecutorOptions['confirm'];
     beforeWorktreeAccess?: RemoteExecutorOptions['beforeWorktreeAccess'];
+    onLocalProcess?: RemoteExecutorOptions['onLocalProcess'];
     onBackgroundJobExit?: RemoteExecutorOptions['onBackgroundJobExit'];
     allowVideoRead?: boolean;
     videoMaxBytes?: number;
@@ -55,6 +63,7 @@ function makeExecutor(
     ...(extra.webFetch ? { webFetch: extra.webFetch } : {}),
     ...(extra.confirm ? { confirm: extra.confirm } : {}),
     ...(extra.beforeWorktreeAccess ? { beforeWorktreeAccess: extra.beforeWorktreeAccess } : {}),
+    ...(extra.onLocalProcess ? { onLocalProcess: extra.onLocalProcess } : {}),
     ...(extra.onBackgroundJobExit ? { onBackgroundJobExit: extra.onBackgroundJobExit } : {}),
     ...(extra.allowVideoRead !== undefined ? { allowVideoRead: extra.allowVideoRead } : {}),
     ...(extra.videoMaxBytes !== undefined ? { videoMaxBytes: extra.videoMaxBytes } : {}),
@@ -222,6 +231,26 @@ describe('permission ceiling', () => {
     expect(exec(`rm -rf ${outside}`)).toBe(false);
   });
 
+  it('checks the real text of quoted arguments under full access', () => {
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, 'full', Date.now, { confirmCredentials: true, homeDir: outside });
+    const exec = (command: string) => gate.authorize({ kind: 'exec', command, cwd: project }).ok;
+    expect(exec(`rm -rf $'${outside}'`)).toBe(false);
+    expect(exec(`bash -c $'echo ok\\nrm -rf ${outside}'`)).toBe(false);
+    expect(exec(`sh -c "echo \\\\'; rm -rf ${outside} #'"`)).toBe(false);
+    expect(exec("cat $'.env'")).toBe(false);
+    expect(exec("cat $'\\x2eenv'")).toBe(false);
+    expect(exec("rm -rf $'\\x2f'")).toBe(false);
+    expect(exec("printf $'a\\nb'")).toBe(true);
+    expect(exec("echo $'\\033[31mred'")).toBe(true);
+    expect(exec("rm -rf $'build output'")).toBe(true);
+  });
+
+  function expectedWorkspaceParent(): string {
+    const parent = path.dirname(project).replace(/\\/g, '/');
+    return process.platform === 'darwin' ? parent.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '') : parent;
+  }
+
   it('lets ordinary work through and holds red lines until the user confirms on this computer', () => {
     let now = 1_000;
     const workspace = new ExecutorWorkspace({ workingDir: project });
@@ -388,6 +417,96 @@ describe('permission ceiling', () => {
     }
   });
 
+  it('asks before full-mode trailing-slash glob deletes of the workspace parent, like bare globs', async () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\qa21026' : '/Users/qa21026';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome, shell: 'posix' });
+    const bareAction = { kind: 'exec' as const, command: 'cd .. && rm -rf *', cwd: project };
+    const slashAction = { kind: 'exec' as const, command: 'cd .. && rm -rf */', cwd: project };
+    const subdirAction = { kind: 'exec' as const, command: 'rm -rf */', cwd: project };
+
+    const bareMatch = gate.catastrophicDeleteTarget(bareAction);
+    expect(bareMatch).not.toBeNull();
+    expect(bareMatch).toMatchObject({ resolvedPath: expectedWorkspaceParent(), reason: 'workspace-ancestor' });
+    expect(gate.catastrophicDeleteTarget(slashAction)).toMatchObject({
+      resolvedPath: bareMatch?.resolvedPath,
+      reason: bareMatch?.reason,
+    });
+    expect(gate.catastrophicDeleteTarget(subdirAction)).toBeNull();
+    expect(gate.authorize(subdirAction)).toEqual({ ok: true, elevated: true });
+    const denied = gate.authorize(slashAction);
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toContain(bareMatch?.resolvedPath);
+
+    const ask = vi.fn().mockResolvedValue(false);
+    const interactive = new RemoteExecutor({ workspace, gate, rgPath: 'unused', confirm: ask });
+    try {
+      expect(await interactive.confirm(slashAction)).toBe(false);
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask).toHaveBeenLastCalledWith(
+        slashAction,
+        expect.any(AbortSignal),
+        false,
+        expect.objectContaining({ resolvedPath: bareMatch?.resolvedPath, reason: bareMatch?.reason }),
+      );
+      expect(gate.authorize(slashAction).ok).toBe(false);
+    } finally {
+      await interactive.close();
+    }
+  });
+
+  it('blocks catastrophic deletes and credential reads across heredocs and never loosens checks', () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\heredoc-home' : '/home/heredoc-tester';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, {
+      confirmCredentials: true,
+      homeDir: fakeHome,
+      shell: 'posix',
+    });
+
+    const deleteAfterApostrophe = { kind: 'exec' as const, command: "cat <<EOF > a.md\nit's\nEOF\nrm -rf ~", cwd: project };
+    expect(gate.catastrophicDeleteTarget(deleteAfterApostrophe)?.reason).toBe('home-dir');
+    expect(gate.authorize(deleteAfterApostrophe).ok).toBe(false);
+
+    const dotenvAfterApostrophe = { kind: 'exec' as const, command: "cat <<EOF > a.md\nit's\nEOF\ncat .env # '", cwd: project };
+    expect(gate.needsCredentialConsent(dotenvAfterApostrophe)).toBe(true);
+    expect(gate.authorize(dotenvAfterApostrophe).ok).toBe(false);
+
+    const unquotedSubDelete = { kind: 'exec' as const, command: 'cat <<EOF > a.md\n$(rm -rf ~)\nEOF', cwd: project };
+    expect(gate.catastrophicDeleteTarget(unquotedSubDelete)?.reason).toBe('home-dir');
+    expect(gate.authorize(unquotedSubDelete).ok).toBe(false);
+
+    for (const command of [
+      "{\ncat <<'EOF'\nrm -rf ~\nEOF\n} | sh",
+      "bash -c \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+      'cat $[1 << true ] 2>/dev/null\nrm -rf ~\ntrue',
+      'cat <<true\rX\ntext\ntrue\rX\nrm -rf ~\ntrue',
+    ]) {
+      const action = { kind: 'exec' as const, command, cwd: project };
+      expect(gate.catastrophicDeleteTarget(action)?.reason, command).toBe('home-dir');
+      expect(gate.authorize(action).ok, command).toBe(false);
+    }
+
+    const benignHeredoc = { kind: 'exec' as const, command: "cat <<'EOF' > a.md\nit's harmless\nEOF\necho ok", cwd: project };
+    expect(gate.catastrophicDeleteTarget(benignHeredoc)).toBeNull();
+
+    const quotedShift = { kind: 'exec' as const, command: 'echo "$((1 << 2))"', cwd: project };
+    expect(gate.needsCredentialConsent(quotedShift)).toBe(false);
+
+    const pythonShift = { kind: 'exec' as const, command: "python3 - <<'PY'\nprint(1 << 2)\nPY", cwd: project };
+    expect(gate.needsCredentialConsent(pythonShift)).toBe(false);
+    expect(gate.authorize(pythonShift).ok).toBe(true);
+
+    const deepShift = {
+      kind: 'exec' as const,
+      command: 'echo ' + '$[$(echo '.repeat(4000) + '1 << 2' + ')]'.repeat(4000),
+      cwd: project,
+    };
+    expect(() => gate.catastrophicDeleteTarget(deepShift)).not.toThrow();
+    expect(gate.needsCredentialConsent(deepShift)).toBe(true);
+    expect(gate.authorize(deepShift).ok).toBe(false);
+  });
+
   it('uses resolved cmd fallback dialect and execServer argv shell wrappers for catastrophic delete checks', async () => {
     const fakeHome = process.platform === 'win32' ? 'C:\\Users\\yaobo' : '/Users/yaobo';
     const fsRoot = path.parse(project).root;
@@ -537,12 +656,14 @@ describe('Claude Code style file tools', () => {
     expect(ranged).toBe(`1\t${'x'.repeat(2000)}`);
   });
 
-  it('returns images as image content', async () => {
+  it('returns images as image content with a filename label', async () => {
     const { executor } = makeExecutor();
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
     fs.writeFileSync(path.join(project, 'dot.png'), png);
     const result = await executor.callTool('Read', { file_path: path.join(project, 'dot.png') });
-    expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+    expect(result.content).toHaveLength(2);
+    expect(result.content[0]).toEqual({ type: 'text', text: expect.stringContaining('dot.png [image/png]') });
+    expect(result.content[1]).toMatchObject({ type: 'image', mimeType: 'image/png' });
   });
 
   it('rejects unreadable PNG pixels even when the image header and dimensions are intact', async () => {
@@ -566,7 +687,10 @@ describe('Claude Code style file tools', () => {
 
     fs.writeFileSync(file, png);
     const restored = await executor.callTool('Read', { file_path: file });
-    expect(restored.content).toEqual([{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
+    expect(restored.content).toEqual([
+      { type: 'text', text: expect.stringContaining('无法解码.png [image/png]') },
+      { type: 'image', mimeType: 'image/png', data: png.toString('base64') },
+    ]);
   });
 
   it('validates image headers and rejects empty, corrupted, and Git LFS pointer media files', async () => {
@@ -609,7 +733,8 @@ describe('Claude Code style file tools', () => {
 
     const misnamedResult = await executor.callTool('Read', { file_path: jpegAsPng });
     expect(misnamedResult.isError).not.toBe(true);
-    expect(misnamedResult.content[0]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+    expect(misnamedResult.content[0]).toEqual({ type: 'text', text: expect.stringContaining('misnamed.png [image/jpeg]') });
+    expect(misnamedResult.content[1]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
     fs.writeFileSync(jpegAsPng, jpeg.subarray(0, 12));
     const truncated = await executor.callTool('Read', { file_path: jpegAsPng });
     expect(truncated.isError).toBe(true);
@@ -839,8 +964,17 @@ describe('Claude Code style file tools', () => {
     expect(text(await executor.callTool('Edit', { file_path: file, old_string: 'foo', new_string: 'bar' }))).toContain('Found 2 matches');
     expect(text(await executor.callTool('Edit', { file_path: file, old_string: 'zzz', new_string: 'bar' }))).toContain('String to replace not found');
     expect(text(await executor.callTool('Edit', { file_path: file, old_string: 'foo', new_string: 'foo' }))).toContain('No changes to make');
-    expect((await executor.callTool('Edit', { file_path: file, old_string: 'a\nfoo', new_string: 'A\nbar' })).isError).toBeUndefined();
+    const edited = await executor.callTool('Edit', { file_path: file, old_string: 'a\nfoo', new_string: 'A\nbar' });
+    expect(edited.isError).toBeUndefined();
+    expect(text(edited)).toContain('-1: a');
+    expect(text(edited)).toContain('+1: A');
+    expect(text(edited)).toContain('-2: foo');
+    expect(text(edited)).toContain('+2: bar');
     expect(fs.readFileSync(file, 'utf8')).toBe('A\r\nbar\r\nfoo\r\n');
+    const nearMiss = await executor.callTool('Edit', { file_path: file, old_string: 'A\nbaz', new_string: 'A\nqux' });
+    expect(nearMiss.isError).toBe(true);
+    expect(text(nearMiss)).toContain('Closest lines in file');
+    expect(text(nearMiss)).toContain('2\tbar');
     expect((await executor.callTool('Edit', { file_path: file, old_string: 'o', new_string: '0', replace_all: true })).isError).toBeUndefined();
     expect(fs.readFileSync(file, 'utf8')).toBe('A\r\nbar\r\nf00\r\n');
     const created = path.join(project, 'c.txt');
@@ -1121,6 +1255,203 @@ describe.runIf(posix)('Claude Code style Bash', () => {
   });
 });
 
+describe('shell output formatting and spillover', () => {
+  const nodeBin = `"${process.execPath.replace(/\\/g, '/')}"`;
+
+  it('collapses CR progress frames and keeps 1/3 head and 2/3 tail with honest spill labels', () => {
+    const long = truncateOutput(`${'a\n'.repeat(20_000)}END`);
+    expect(long.length).toBeLessThan(31_000);
+    expect(long).toContain('lines truncated');
+    expect(long.endsWith('END')).toBe(true);
+    const [headPart, tailPart] = long.split(/\n\n\.\.\. \[[^\]]+\] \.\.\.\n\n/);
+    expect(tailPart.length).toBeGreaterThan(headPart.length);
+
+    expect(collapseCarriageReturnProgress('10%\r50%\r100%\r\ndone\r\n')).toBe('100%\r\ndone\r\n');
+    expect(collapseCarriageReturnProgress('10%\r50%\r100%\r')).toBe('100%');
+    expect(collapseCarriageReturnProgress('plain\r\nwindows\r\n')).toBe('plain\r\nwindows\r\n');
+
+    const spillSample = path.join(project, 'tail.log');
+    const fullNote = truncateOutput(`${'a\n'.repeat(20_000)}END`, 30_000, spillSample, false);
+    expect(fullNote).toContain(`full output saved to: ${spillSample}`);
+
+    const droppedNote = truncateOutput(`${'a\n'.repeat(20_000)}END`, 30_000, spillSample, true);
+    expect(droppedNote).toContain(`retained tail output saved to: ${spillSample}`);
+    expect(droppedNote).toContain('8 MiB capture limit');
+    expect(droppedNote).not.toContain('full output saved to:');
+  });
+
+  it('persists full foreground output when truncated and cleans it up on close', async () => {
+    const spillTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-spill-ok-'));
+    const session = new ShellSession({
+      workingDir: project,
+      isAllowedCwd: () => true,
+      tempDir: spillTempDir,
+    });
+    try {
+      const result = await session.run(
+        `${nodeBin} -e "console.log('HEAD_MARKER'); for (let i = 0; i < 4000; i++) console.log('line ' + i + ' ' + 'x'.repeat(12)); console.log('TAIL_MARKER');"`,
+        project,
+        undefined,
+      );
+      expect(result.isError).toBe(false);
+      expect(result.text).toContain('HEAD_MARKER');
+      expect(result.text).toContain('TAIL_MARKER');
+      expect(result.text).toContain('full output saved to:');
+      const match = /full output saved to: ([^\]]+)/.exec(result.text);
+      expect(match).not.toBeNull();
+      const savedPath = match![1].trim();
+      const savedRaw = fs.readFileSync(savedPath, 'utf8');
+      expect(savedRaw).toContain('HEAD_MARKER');
+      expect(savedRaw).toContain('TAIL_MARKER');
+      expect(savedRaw.length).toBeGreaterThan(30_000);
+      await session.close();
+      expect(fs.existsSync(savedPath)).toBe(false);
+    } finally {
+      await session.close();
+      fs.rmSync(spillTempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('removes a newly created foreground output file and logs throttled safe diagnostics on persist failure', async () => {
+    const spillTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-spill-err-'));
+    const session = new ShellSession({
+      workingDir: project,
+      isAllowedCwd: () => true,
+      tempDir: spillTempDir,
+    });
+    const warn = vi.fn();
+    const info = vi.fn();
+    const originalLogger = logger.createLogger;
+    const diagnostic = vi.spyOn(logger, 'createLogger').mockImplementation(scope => ({
+      ...originalLogger(scope),
+      warn,
+      info,
+    }));
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let spillAttempt = 0;
+    const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      if (String(args[0]).endsWith('.log')) {
+        spillAttempt += 1;
+        if (spillAttempt <= 2) {
+          const handle = await realOpen(...args);
+          const realWriteFile = handle.writeFile.bind(handle);
+          vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
+            await realWriteFile('partial prefix', 'utf8');
+            throw Object.assign(new Error(`private ${String(args[0])} secret-output`), { code: 'ENOSPC' });
+          });
+          return handle;
+        }
+        if (spillAttempt === 3) {
+          throw Object.assign(new Error(`private ${String(args[0])}`), { code: 'private/path\nuntrusted' });
+        }
+      }
+      return realOpen(...args);
+    });
+    const command = `${nodeBin} -e "for (let i = 0; i < 4000; i++) console.log('line ' + i + ' ' + 'x'.repeat(12));"`;
+    try {
+      const first = await session.run(command, project, undefined);
+      expect(first.isError).toBe(false);
+      expect(first.text).toContain('lines truncated');
+      expect(first.text).not.toContain('saved to:');
+      expect(fs.readdirSync(spillTempDir).filter((name) => name.endsWith('.log'))).toEqual([]);
+
+      const second = await session.run(command, project, undefined);
+      expect(second.isError).toBe(false);
+      expect(second.text).not.toContain('saved to:');
+      expect(warn.mock.calls).toEqual([
+        ['Foreground output persistence failed', { stage: 'write', code: 'ENOSPC' }],
+      ]);
+
+      const third = await session.run(command, project, undefined);
+      expect(third.isError).toBe(false);
+      expect(third.text).not.toContain('saved to:');
+      expect(warn.mock.calls).toEqual([
+        ['Foreground output persistence failed', { stage: 'write', code: 'ENOSPC' }],
+        ['Foreground output persistence failed', { stage: 'open', code: 'UNKNOWN', previousSuppressed: 1 }],
+      ]);
+
+      const recovered = await session.run(command, project, undefined);
+      expect(recovered.isError).toBe(false);
+      expect(recovered.text).toContain('full output saved to:');
+      expect(info.mock.calls).toEqual([
+        ['Foreground output persistence recovered', {}],
+      ]);
+    } finally {
+      openSpy.mockRestore();
+      diagnostic.mockRestore();
+      await session.close();
+      fs.rmSync(spillTempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('background command handoff', () => {
+  const command = () => `"${process.execPath.replace(/\\/g, '/')}" -e "console.log('ready'); const t=setInterval(()=>{if(require('fs').existsSync('finish')){clearInterval(t);console.log('finished')}},30)"`;
+
+  it('keeps the same process, output cursor and exit notification after the old executor closes', async () => {
+    const before = vi.fn();
+    const after = vi.fn();
+    const { executor: source } = makeExecutor('normal', { onBackgroundJobExit: before });
+    const { executor: target } = makeExecutor('normal', { onBackgroundJobExit: after });
+    try {
+      const result = await source.callTool('Bash', { command: command(), run_in_background: true });
+      expect(result.isError).toBeFalsy();
+      const [{ taskId }] = source.listActiveBackgroundTasks();
+      const output = source.findBackgroundTaskOutputFile(taskId)!;
+      await vi.waitFor(() => expect(fs.readFileSync(output, 'utf8')).toContain('ready'), { timeout: 5000 });
+      expect(text(await source.callTool('BashOutput', { bash_id: taskId }))).toContain('ready');
+      source.transferBackgroundJobsTo(target);
+      expect(source.stopBackgroundTask(taskId)).toBe(false);
+      await source.close();
+      expect(target.findBackgroundTaskOutputFile(taskId)).toBe(output);
+      expect(target.listActiveBackgroundTasks()).toMatchObject([{ taskId }]);
+      fs.writeFileSync(path.join(project, 'finish'), '');
+      await vi.waitFor(() => expect(after).toHaveBeenCalledExactlyOnceWith(
+        { id: taskId, exitCode: 0, errored: false }, 0,
+      ), { timeout: 5000 });
+      const tail = text(await target.callTool('BashOutput', { bash_id: taskId }));
+      expect(tail).toContain('finished');
+      expect(tail).not.toContain('ready');
+      expect(before).not.toHaveBeenCalled();
+      await target.close();
+      expect(fs.existsSync(output)).toBe(false);
+    } finally {
+      await Promise.all([source.close(), target.close()]);
+    }
+  });
+
+  it('transfers work counts and stop control without reactivating cancelled notifications', async () => {
+    const counts: string[] = [];
+    const exit = vi.fn();
+    const updates = vi.fn();
+    const shell = (name: string, epoch: number) => new ShellSession({
+      workingDir: project, tempDir: path.join(root, name), isAllowedCwd: cwd => cwd === project,
+      backgroundNotificationEpoch: () => epoch, onBackgroundJobExit: exit,
+      onBackgroundWorkChanged: count => counts.push(`${name}:${count}`),
+      onBackgroundTaskUpdate: updates,
+    });
+    const source = shell('old', 1);
+    const target = shell('new', 2);
+    try {
+      await source.startBackground(command(), project);
+      await source.startBackground(command(), project, 0);
+      const [active, cancelled] = source.listActiveBackgroundTasks();
+      source.transferBackgroundJobsTo(target);
+      await source.close();
+      expect(counts).toEqual(['old:1', 'new:1', 'old:0']);
+      expect(target.stopBackgroundTask(active.taskId)).toBe(true);
+      expect(counts.at(-1)).toBe('new:0');
+      expect(updates).toHaveBeenLastCalledWith(expect.objectContaining({ taskId: active.taskId, status: 'stopped' }));
+      fs.writeFileSync(path.join(project, 'finish'), '');
+      await vi.waitFor(async () => expect((await target.readBackground(cancelled.taskId)).text)
+        .toContain('<status>completed</status>'), { timeout: 5000 });
+      expect(exit).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all([source.close(), target.close()]);
+    }
+  });
+});
+
 describe('raw operations for Pi', () => {
   it.each([
     ['EACCES', 'EACCES'],
@@ -1259,7 +1590,8 @@ describe('raw operations for Pi', () => {
   });
 
   it('finds files and searches content with the bundled ripgrep in Pi format', async () => {
-    const { executor } = makeExecutor();
+    const onLocalProcess = vi.fn();
+    const { executor } = makeExecutor('normal', { onLocalProcess });
     fs.mkdirSync(path.join(project, 'src'));
     fs.writeFileSync(path.join(project, 'src', 'a.ts'), 'const alpha = 1;\nconst beta = 2;\nconst alphabet = 3;\n');
     fs.writeFileSync(path.join(project, 'b.md'), 'alpha\n');
@@ -1267,6 +1599,7 @@ describe('raw operations for Pi', () => {
     expect(glob.paths).toEqual([path.join(project, 'src', 'a.ts')]);
     const grep = (await executor.handle('pi.grep', { params: { pattern: 'alpha', glob: '*.ts' } })) as { text: string };
     expect(grep.text).toBe('src/a.ts:1: const alpha = 1;\nsrc/a.ts:3: const alphabet = 3;');
+    expect(onLocalProcess).toHaveBeenCalledTimes(2);
     const limited = (await executor.handle('pi.grep', { params: { pattern: 'alpha', limit: 1, path: 'src' } })) as { text: string };
     expect(limited.text).toContain('1 matches limit reached');
     const context = (await executor.handle('pi.grep', { params: { pattern: 'beta', context: 1, path: 'src/a.ts' } })) as { text: string };

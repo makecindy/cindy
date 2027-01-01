@@ -303,6 +303,13 @@ describe('GhostPluginCard', () => {
     expect(screen.queryByText(text)).toBeNull();
   });
 
+  it('shows where a remote account may need to be reconnected', () => {
+    const { rerender } = render(<GhostPluginCard item={commandPlugin} accountNotice="Reconnect on Study Mac" onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.getByText('Reconnect on Study Mac')).toBeTruthy();
+    rerender(<GhostPluginCard item={commandPlugin} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.queryByText('Reconnect on Study Mac')).toBeNull();
+  });
+
   it('keeps the expired OAuth status and unread dot on the same row with a reconnect entry', () => {
     const onManage = vi.fn();
     const onPrimary = vi.fn();

@@ -88,10 +88,12 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
       const last = active.at(-1);
       return { location, active, last };
     };
-    const model = (name: string) => {
+    const model = (name: string, onPolicy?: (delegable: boolean) => void) => {
       current();
       requireAccess(scope.access.modelAllowed?.(controller, providerId, name), 'model');
-      requireAccess(ports.delegated(controller, providerId, name), 'policy');
+      const delegable = ports.delegated(controller, providerId, name);
+      onPolicy?.(delegable);
+      requireAccess(delegable, 'policy');
     };
     check();
     return { key, task, guard, auth, providerId, joinedAt, read, model };
@@ -240,10 +242,21 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
 
   const acceptRelay: DirectGuest['acceptRelay'] = async (controller, sessionId, hasNativeHistory) => {
     const ctx = pin(controller, sessionId);
+    let releaseLocation: (() => void) | null = null;
     await queue.task(ctx.task, async () => {
-      const location = await transaction(ctx.auth, async store => ctx.read(store).location);
-      if (!location) return;
-      requireAccess(!hasNativeHistory && await retire(ctx, location.generation, true), 'history');
+      try {
+        const location = await transaction(ctx.auth, async store => {
+          const { location } = ctx.read(store);
+          if (!location) return null;
+          requireAccess(!hasNativeHistory, 'history');
+          releaseLocation = await store.reserveDirectTaskLocation(location);
+          requireAccess(releaseLocation, 'history');
+          return location;
+        });
+        if (location) requireAccess(await retire(ctx, location.generation, true), 'history');
+      } finally {
+        releaseLocation?.();
+      }
     });
     ctx.auth.current();
   };
@@ -263,7 +276,7 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
     entry.at = Date.now();
   };
 
-  const allocate: DirectGuest['allocate'] = async (controller, input) => {
+  const allocate: DirectGuest['allocate'] = async (controller, input, onPolicy) => {
     const request = structuredClone(input);
     const preparing = request.op === 'standby-prepare';
     const requested = request.op === 'allocate' ? request.preferredExecutorDeviceId : undefined;
@@ -277,8 +290,9 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
       const ctx = pin(controller, request.sessionId);
       const { auth, task, key, providerId, joinedAt, guard } = ctx;
       const model = () => ctx.model(request.model);
+      let releaseLocation: (() => void) | null = null;
       const run = async () => {
-        model();
+        ctx.model(request.model, onPolicy);
         expire();
         const start = await transaction(auth, async store => {
           const { location, last } = ctx.read(store);
@@ -289,6 +303,10 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
           if (preparing && (waiting.length >= limit('standby') ||
               [...reserved.values()].filter(row => row.standby).length >= limit('preparations'))) return null;
           reserved.set(key, { standby: preparing });
+          if (location) {
+            releaseLocation = await store.reserveDirectTaskLocation(location);
+            requireAccess(releaseLocation, 'history');
+          }
           return { location, last, full };
         });
         if (!start) return null;
@@ -460,7 +478,10 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
       };
       const result = await queue.task(task, async () => {
         try { return await run(); }
-        finally { reserved.delete(key); }
+        finally {
+          releaseLocation?.();
+          reserved.delete(key);
+        }
       });
       auth.current();
       model();

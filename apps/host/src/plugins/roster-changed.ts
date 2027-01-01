@@ -14,6 +14,8 @@ export function provideGhostReconnectLookup(lookup: ReconnectLookup): () => void
   return () => { if (reconnectLookup === lookup) reconnectLookup = null; };
 }
 
+export const ghostReconnectSuggestion: ReconnectLookup = ghost => reconnectLookup?.(ghost);
+
 export function projectGhostRoster(ghosts: InstalledGhost[]): InstalledGhost[] {
   if (!ghosts.length) return ghosts;
   const activity = readGhostActivityTimestampsById(ghosts);

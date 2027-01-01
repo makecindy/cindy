@@ -10,6 +10,7 @@ import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLin
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
 import {
   addHostedTabId,
+  getHostedTabIds,
   setHostedTabIds,
   useHostedTabIds,
 } from '@/features/right-sidebar/lib/tabHosting';
@@ -41,6 +42,10 @@ import { useCloseShortcutShellOwner } from '@/hooks/useCloseWindowShortcut';
 import { useLocale } from '@/hooks/useLocale';
 import { createLogger } from '@/lib/logger';
 import { makerChatStore } from '@/lib/makerChatStore';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { GhostMediaLightboxHost } from '@/cindy-brain/GhostMediaLightboxHost';
 import { ensureGhostPanelsRegistered, useGhostPanelsSync } from '@/cindy-brain/ghostPanels';
 import type {
@@ -79,11 +84,35 @@ export function SidebarTabWindowLayout() {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [teardownSeq, setTeardownSeq] = useState(0);
   const tearingDown = teardownSeq > 0;
+  const needsActiveTurnSyncOnShowRef = useRef(false);
+  const lastActiveTurnSyncOwnerRef = useRef(getDataOwnerGeneration());
   const tearingDownRef = useRef(false);
+
+  useEffect(() => {
+    return subscribeDataOwnerGeneration(() => {
+      if (
+        tearingDownRef.current ||
+        tabAssignmentsRef.current === null ||
+        needsActiveTurnSyncOnShowRef.current
+      ) return;
+      const nextOwner = getDataOwnerGeneration();
+      if (
+        nextOwner.dataOwnerId !== null &&
+        (nextOwner.dataOwnerId !== lastActiveTurnSyncOwnerRef.current.dataOwnerId ||
+          nextOwner.generation !== lastActiveTurnSyncOwnerRef.current.generation)
+      ) {
+        lastActiveTurnSyncOwnerRef.current = nextOwner;
+        makerChatStore.syncActiveTurnsFromMain();
+      }
+    });
+  }, []);
 
   const pendingSelection = useRef<SidebarTabWindowAssignmentPayload | null>(null);
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
     if (tearingDownRef.current) return;
+    needsActiveTurnSyncOnShowRef.current = false;
+    lastActiveTurnSyncOwnerRef.current = getDataOwnerGeneration();
+    makerChatStore.syncActiveTurnsFromMain();
     const previous = tabAssignmentsRef.current;
     const assignedAt = Date.now();
     const current = new Map<string, HostedTabAssignment>(next.tabs.map(({ tabId }) => [
@@ -92,7 +121,9 @@ export function SidebarTabWindowLayout() {
     const addedIds = new Set([...current.keys()].filter((id) => !previous?.has(id)));
     tabAssignmentsRef.current = current;
     if (next.handoff) {
-      importTabSnapshot(next.handoff, previous === null ? {} : { onlyTabIds: addedIds });
+      const hosted = getHostedTabIds();
+      const incoming = new Set([...addedIds].filter(id => !hosted.has(id)));
+      importTabSnapshot(next.handoff, previous === null ? {} : { onlyTabIds: incoming });
     }
     setHostedTabIds([...current.keys()]);
     const stillAssigned = (id: string) => !tearingDownRef.current &&
@@ -196,7 +227,14 @@ export function SidebarTabWindowLayout() {
       api?.onVisibilityChanged?.((payload) => {
         setWindowVisible(payload.visible);
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-        if (!payload.visible) setWindowChromeRevision((revision) => revision + 1);
+        if (!payload.visible) {
+          needsActiveTurnSyncOnShowRef.current = true;
+          setWindowChromeRevision((revision) => revision + 1);
+        } else if (needsActiveTurnSyncOnShowRef.current && tabAssignmentsRef.current !== null) {
+          needsActiveTurnSyncOnShowRef.current = false;
+          lastActiveTurnSyncOwnerRef.current = getDataOwnerGeneration();
+          makerChatStore.syncActiveTurnsFromMain();
+        }
       }) ?? undefined
     );
   }, [api]);

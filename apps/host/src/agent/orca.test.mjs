@@ -437,7 +437,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       pendingSwitches,
       async setOrcaWorkerRuntime({ targetSessionId, patch }, assertCurrent) {
         assertCurrent();
-        const effectiveProfile = { agentKind: 'codex', model: model.id, providerId: provider.id, effort: 'medium', fastMode: false };
+        const row = await read(targetSessionId);
+        const effectiveProfile = { agentKind: row.agentKind, model: row.model, providerId: row.providerId, effort: 'medium', fastMode: false };
         const previous = pendingSwitches.get(targetSessionId);
         const profile = { ...effectiveProfile, model: patch.model,
           agentKind: patch.harness ?? previous?.agentKind ?? effectiveProfile.agentKind };
@@ -1823,7 +1824,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
 
   await runtime.input.closeRuntime(second.workerSessionId);
-  await t.test('set_worker_runtime rejects ACP Workers before staging a switch or resolving a model group', async () => {
+  await t.test('only stages an explicit local built-in engine and model for an ACP Worker', async () => {
     const before = sql.prepare('SELECT agent_kind, model, provider_id FROM sessions WHERE id = ?').get(second.workerSessionId);
     const updateRoute = sql.prepare('UPDATE sessions SET agent_kind = ?, model = ?, provider_id = ? WHERE id = ?');
     updateRoute.run('acp', 'fixture-acp-model', 'acp-plugin:fixture:engine', second.workerSessionId);
@@ -1834,13 +1835,26 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       return { outcome: 'routed', route: { agentKind: 'codex', model: model.id, providerId: provider.id } };
     } });
     try {
-      for (const patch of [{ agent: 'codex', model: model.id }, { model_group: 'local-group' }]) {
+      for (const patch of [
+        { model: model.id },
+        { model_group: 'local-group' },
+        { agent: 'codex', model: model.id, provider_device_id: 'another-computer' },
+      ]) {
         const result = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', { worker_id: second.workerId, ...patch });
         assert.equal(result.ok, false, JSON.stringify(result));
         assert.equal(result.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(result));
       }
       assert.equal(runtime.pendingRuntime(second.workerSessionId), undefined);
       assert.equal(resolves, 0);
+      const staged = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', {
+        worker_id: second.workerId, agent: 'codex', model: model.id, provider_id: provider.id,
+      });
+      assert.equal(staged.ok, true, JSON.stringify(staged));
+      assert.equal(staged.worker_id, second.workerId);
+      assert.equal(staged.session_id, second.workerSessionId);
+      assert.equal(staged.effective_boundary, 'next_send');
+      assert.equal(staged.effective.agent, 'acp');
+      assert.equal(staged.pending.profile.agent, 'codex');
     } finally {
       registerModelGroupStartBridge(previousBridge);
       updateRoute.run(before.agent_kind, before.model, before.provider_id, second.workerSessionId);
@@ -2693,9 +2707,10 @@ test('Worker storage uses the original operation lease at startup, upsert and ro
 });
 
 test('a failed Worker ready turn rolls back only under the original operation lease', async t => {
-  for (const outcome of ['lease held', 'lease lost', 'session taken over']) {
+  for (const outcome of ['lease held', 'lease lost', 'session taken over', 'first enable', 'first enable close failed']) {
     await t.test(outcome, async t => {
-      const leaseLost = outcome !== 'lease held';
+      const firstEnable = outcome.startsWith('first enable');
+      const leaseLost = !firstEnable && outcome !== 'lease held';
       const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-rollback-lease-'));
       configureAppDataDir(profile);
       configureUserDataDir(profile);
@@ -2720,7 +2735,7 @@ test('a failed Worker ready turn rolls back only under the original operation le
       const storage = new OwnerSessionStorage({ db: () => db });
       await storage.create({ id: 'lead', title: 'lead', workDir: profile, workspaceKind: 'project',
         agentKind: 'codex', model: model.id, providerId: provider.id, permissionMode: 'auto' });
-      await db.drizzle.insert(orcaTeams).values({ id: 'team', leadSessionId: 'lead', status: 'active',
+      if (!firstEnable) await db.drizzle.insert(orcaTeams).values({ id: 'team', leadSessionId: 'lead', status: 'active',
         createdAt: 1, updatedAt: 1 });
       const maker = new Maker({
         agents: { codex: { capabilities: { availableModels: [model] }, async startSession() {
@@ -2734,7 +2749,11 @@ test('a failed Worker ready turn rolls back only under the original operation le
         profileDir: profile, ownerDir: profile, current: () => true, getMaker: () => maker,
         input: { profileHoldGeneration: () => 0, assertOrcaDispatchAllowed() {}, isHeldForDesktop: () => false,
           profileRouteStartupSignal: () => undefined, startPorts: () => ({ buildCreateOptsWithStderr: opts => opts, bindSession() {} }),
-          closeRuntime: id => { closedById.push(id); return maker.closeSession(id); },
+          closeRuntime: async id => {
+            closedById.push(id);
+            await maker.closeSession(id);
+            if (outcome === 'first enable close failed') throw new Error('Close unconfirmed');
+          },
           send: async id => {
             revoked = leaseLost;
             if (outcome === 'session taken over') {
@@ -2742,13 +2761,22 @@ test('a failed Worker ready turn rolls back only under the original operation le
             }
             return { kind: 'session-dispatch', dispatched: false };
           } },
-        selection: { admitLocalRoute: async () => {} }, modelGroups: {}, readProviderViews: async () => [provider],
+        selection: { admitLocalRoute: async () => {}, assertReviewSettingsUnlocked: async () => {} }, modelGroups: {}, readProviderViews: async () => [provider],
         assertProviderExecutionSupported() {}, selfDeviceId: () => 'local', readClaudeApiKey: () => null, publish() {},
       });
-      const created = orca.createWorker({ leadSessionId: 'lead', role: 'developer', label: 'worker',
-        agent: 'codex', providerId: provider.id, model: model.id }, check);
-      if (leaseLost) await assert.rejects(created, /operation lease expired/);
-      else assert.match((await created).message, /Worker ready turn was not accepted/);
+      if (firstEnable) {
+        await assert.rejects(orca.memberPorts.enableOrca('lead', {
+          workerAgent: 'codex', providerId: provider.id, model: model.id, label: 'worker',
+        }, check), { code: outcome === 'first enable' ? 'ORCA_ENABLE_ROLLED_BACK' : 'INTERNAL' });
+        assert.equal(sql.prepare('SELECT status FROM orca_teams').pluck().get(), 'failed');
+        assert.equal(sql.prepare("SELECT orca_role FROM sessions WHERE id = 'lead'").pluck().get(), null);
+        assert.equal(sql.prepare("SELECT status FROM sessions WHERE id <> 'lead'").pluck().get(), 'archived');
+      } else {
+        const created = orca.createWorker({ leadSessionId: 'lead', role: 'developer', label: 'worker',
+          agent: 'codex', providerId: provider.id, model: model.id }, check);
+        if (leaseLost) await assert.rejects(created, /operation lease expired/);
+        else assert.match((await created).message, /Worker ready turn was not accepted/);
+      }
       const workerSessionId = sql.prepare("SELECT id FROM sessions WHERE id <> 'lead'").pluck().get();
       const takenOver = outcome === 'session taken over';
       assert.equal(closes, takenOver ? 0 : 1);

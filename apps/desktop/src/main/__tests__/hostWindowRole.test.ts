@@ -21,7 +21,7 @@ import { CLOUD_LOGIN_WINDOW, type CloudLoginWindowState } from '../../shared/clo
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { createHostCloudLoginWindowCoordinator, type HostCloudLoginDocument } from '../host-window-adapters/hostCloudLoginWindowCore.js';
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
-import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
+import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxyDeps } from '../host-ipc-proxy.js';
 import { createRelayAttachLoop, createSelfHostedRelayHostRoute, type RelayHostHandoverReply } from '../device-link/selfHostedRelayHostRouteCore.js';
@@ -64,7 +64,9 @@ const relayCalls = [
 entries.push(findHostIpcEntry(card)!, ...relayCalls.map(([channel]) => findHostIpcEntry(channel)!));
 const progress = { kind: 'image', wallpaperId: 'cindy-neon', loaded: 33, total: 100 };
 
-async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url'), extra: Partial<HostIpcProxyDeps> = {}) {
+async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url'), extra: Partial<HostIpcProxyDeps> = {},
+  observationHandler?: (message: { operation: string; epoch?: string; seq?: number }, call: { documentId: string; index: number }) => Response | Promise<Response | undefined> | undefined,
+  manifestEntries: readonly HostIpcEntry[] = entries) {
   const owner = { dataOwnerId: 'account', ownerGeneration: 7 };
   const original = { ...owner };
   const packagedRendererFile = path.resolve('fixture/index.html');
@@ -126,7 +128,7 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
     ...extra,
     async fetch(url, init) {
       if (String(url).endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
-        entries: entries.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })) });
+        entries: manifestEntries.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })) });
       const documentId = new Headers(init?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER)!;
       const call: Call = { ...JSON.parse(String(init?.body)), documentId };
       calls.push(call);
@@ -145,6 +147,8 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       if (call.args && login) return Response.json({ ok: true, result: login[1] });
       if (call.args && decodeURIComponent(String(url)).endsWith(deviceLinkSettingsObservation.channel)) {
         const message = call.args[0] as { operation: string; epoch?: string; seq?: number };
+        const override = await observationHandler?.(message, { documentId: call.documentId, index: calls.length });
+        if (override) return override;
         if (message.operation === 'open') return Response.json({ ok: true, result: { epoch: 'epoch-' + call.documentId + '-' + calls.length, seq: message.seq } });
         if (message.operation === 'close') return Response.json({ ok: true, result: { epoch: message.epoch, closed: true } });
         return Response.json({ ok: true, result: { epoch: message.epoch, seq: message.seq } });
@@ -821,4 +825,294 @@ it('a stream reconnect ends the previous settings observation without sending it
   await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'attest', 'open', 'attest', 'commit']));
   expect(observed().slice(2).every(item => item.operation === 'open' || item.epoch === second)).toBe(true);
   expect(observed().filter(item => item.epoch === first).map(item => item.operation)).toEqual(['attest']);
+});
+
+it('retries settings observation on an existing main lease after initial unavailability or transient attest failure with backoff and no close self-recursion', async () => {
+  let nowMs = Date.now();
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+  onTestFinished(() => nowSpy.mockRestore());
+
+  const listeners = new Set<(commit: ControlCommit | null) => void>();
+  let commitsReady = false;
+  let attestReady = false;
+  const latest: ControlCommit = { observer: 'observer-1', seq: 1, version: 'v1', counts: {} };
+  const commits = {
+    latest: () => latest,
+    attest: async () => (attestReady ? { ...latest, digest: 'a'.repeat(64) } : undefined),
+    subscribe(listener: (commit: ControlCommit | null) => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+  const f = await fixture(true, undefined, { settingsObservation: { commits: () => (commitsReady ? commits : null) } });
+  const target = f.page('main');
+  const observed = () => f.calls.filter(item => (item.args?.[0] as { operation?: string } | undefined)?.operation)
+    .map(item => item.args![0] as { operation: string; epoch?: string; seq?: number });
+
+  await target.invoke();
+  const documentId = f.calls[0]!.documentId;
+  await vi.waitFor(() => expect(f.proxy.nativeSettingsObservation!(documentId)).resolves.toBeUndefined());
+  expect(observed()).toEqual([]);
+
+  commitsReady = true;
+  await target.invoke();
+  expect(observed()).toEqual([]);
+
+  nowMs += 1_001;
+  await target.invoke();
+  await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'close']));
+  expect(await f.proxy.nativeSettingsObservation!(documentId)).toBeUndefined();
+  expect(listeners.size).toBe(0);
+
+  await target.invoke();
+  expect(observed().map(item => item.operation)).toEqual(['open', 'close']);
+
+  attestReady = true;
+  nowMs += 2_001;
+  await target.invoke();
+  await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'close', 'open', 'attest']));
+  const active = await f.proxy.nativeSettingsObservation!(documentId);
+  expect(active?.epoch).toEqual(expect.any(String));
+  expect(f.calls.filter(item => item.operation === 'open')).toHaveLength(1);
+});
+
+it('invalidates cached observation on commit failure or writer retirement, drains in-flight close before reopening, and stops probing unsupported hosts', async () => {
+  const listeners = new Set<(commit: ControlCommit | null) => void>();
+  let observerSeq = 1;
+  let observerId = 'observer-1';
+  let latest: ControlCommit | undefined = { observer: observerId, seq: 1, version: 'v1', counts: {} };
+  const makeCommits = () => ({
+    latest: () => latest,
+    attest: async () => (latest ? { ...latest, digest: 'b'.repeat(64) } : undefined),
+    subscribe(listener: (commit: ControlCommit | null) => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  });
+  let failCommit = true;
+  const closeGate = Promise.withResolvers<void>();
+  let holdNextClose = false;
+  const events: string[] = [];
+  const f = await fixture(true, undefined, { settingsObservation: { commits: () => makeCommits() } }, async message => {
+    events.push(message.operation + ':' + (message.epoch ?? 'new'));
+    if (message.operation === 'commit' && failCommit) {
+      failCommit = false;
+      return Response.json({ ok: false, error: { code: 'PRECONDITION_FAILED', message: 'stale' } }, { status: 409 });
+    }
+    if (message.operation === 'close' && holdNextClose) {
+      holdNextClose = false;
+      await closeGate.promise;
+      events.push('close-done:' + message.epoch);
+      return Response.json({ ok: true, result: { epoch: message.epoch, closed: true } });
+    }
+    return undefined;
+  });
+  const target = f.page('main');
+  await target.invoke();
+  const documentId = f.calls[0]!.documentId;
+  await vi.waitFor(async () => expect((await f.proxy.nativeSettingsObservation!(documentId))?.epoch).toEqual(expect.any(String)));
+  const firstEpoch = (await f.proxy.nativeSettingsObservation!(documentId))!.epoch;
+
+  holdNextClose = true;
+  latest = { observer: observerId, seq: 2, version: 'v2', counts: {} };
+  for (const listener of [...listeners]) listener(latest);
+  await vi.waitFor(() => expect(listeners.size).toBe(0));
+  expect(await f.proxy.nativeSettingsObservation!(documentId)).toBeUndefined();
+
+  await target.invoke();
+  await Promise.resolve();
+  expect(events.filter(item => item.startsWith('open:'))).toHaveLength(1);
+  closeGate.resolve();
+  await vi.waitFor(async () => expect((await f.proxy.nativeSettingsObservation!(documentId))?.epoch).toEqual(expect.any(String)));
+  const secondEpoch = (await f.proxy.nativeSettingsObservation!(documentId))!.epoch;
+  expect(secondEpoch).not.toBe(firstEpoch);
+  expect(events.indexOf('close-done:' + firstEpoch)).toBeLessThan(events.lastIndexOf('open:new'));
+
+  observerSeq += 1;
+  observerId = 'observer-' + observerSeq;
+  latest = undefined;
+  for (const listener of [...listeners]) listener(null);
+  await vi.waitFor(() => expect(listeners.size).toBe(0));
+  expect(await f.proxy.nativeSettingsObservation!(documentId)).toBeUndefined();
+
+  latest = { observer: observerId, seq: 0, version: 'v3', counts: {} };
+  await target.invoke();
+  await vi.waitFor(async () => {
+    const epoch = (await f.proxy.nativeSettingsObservation!(documentId))?.epoch;
+    expect(epoch && epoch !== secondEpoch).toBe(true);
+  });
+
+  const unsupportedEntries = entries.filter(item => item.channel !== deviceLinkSettingsObservation.channel);
+  let commitsCalled = 0;
+  const u = await fixture(true, undefined, {
+    settingsObservation: { commits: () => { commitsCalled += 1; return makeCommits(); } },
+  }, undefined, unsupportedEntries);
+  const uPage = u.page('main');
+  await uPage.invoke();
+  await uPage.invoke();
+  await uPage.invoke();
+  expect(commitsCalled).toBe(0);
+  expect(u.calls.filter(item => (item.args?.[0] as { operation?: string } | undefined)?.operation)).toEqual([]);
+});
+
+function createConnectedLeaseProxyHarness(initialNow = 1_700_000_000_000) {
+  vi.useFakeTimers({ now: initialNow });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const owner = { dataOwnerId: 'account', ownerGeneration: 1 };
+  const boundEntry: HostIpcEntry = {
+    channel: 'maker:input:update-text',
+    contractVersion: 1,
+    access: 'write',
+    documentScope: 'connection',
+    nativeOnly: true,
+    audience: ['local'],
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: { type: 'boolean' },
+  };
+  let streamSeq = 0;
+  let ticketSeq = 0;
+  let reconnects = 0;
+  let forceRenew403 = false;
+  const active = new Map<string, { streamId: string; ticket: string; expiresAt: number }>();
+  const explicitlyRetired = new Set<string>();
+  const expiredOnStream = new Map<string, string>();
+  let stream!: ModelPageConnection & { abort: AbortController };
+  const connect = () => {
+    const previous = stream;
+    if (previous) {
+      for (const [docId, entry] of active) {
+        if (entry.streamId === previous.id) {
+          active.delete(docId);
+          expiredOnStream.set(docId, previous.id);
+        }
+      }
+      previous.abort.abort();
+    }
+    const abort = new AbortController();
+    const generation = ++streamSeq;
+    stream = {
+      id: `stream-${generation}`,
+      instance: 'host',
+      owner: { ...owner },
+      abort,
+      signal: abort.signal,
+    };
+  };
+  connect();
+  const proxy = createHostIpcProxy({
+    instanceId: 'host',
+    token: 'fixture',
+    baseUrl: 'http://127.0.0.1',
+    modelConnection: () => stream,
+    reconnectModelStream: () => {
+      reconnects += 1;
+      connect();
+    },
+    documentPolicy: createHostIpcDocumentPolicy([boundEntry]),
+    readOwner: () => ({ ...owner, canEnterApp: true }),
+    applyAuthState() {},
+    async fetch(url, init) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      if (pathname.endsWith('ipc-manifest')) {
+        return Response.json({
+          protocol: 1,
+          instanceId: 'host',
+          entries: [{ channel: boundEntry.channel, fingerprint: hostIpcFingerprint(boundEntry) }],
+        });
+      }
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      const documentId = new Headers(init?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER)!;
+      const deny = (message = 'Denied') =>
+        Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message } }, { status: 403 });
+      const live = active.get(documentId);
+      if (live && live.expiresAt <= Date.now()) {
+        active.delete(documentId);
+        expiredOnStream.set(documentId, live.streamId);
+      }
+      const current = active.get(documentId);
+      if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) {
+        if (body.operation === 'retire' || body.operation === 'release') {
+          if (!current || current.streamId !== stream.id || current.ticket !== body.ticket) return deny();
+          active.delete(documentId);
+          expiredOnStream.delete(documentId);
+          explicitlyRetired.add(documentId);
+          return Response.json({ ok: true, result: true });
+        }
+        if (body.operation === 'renew') {
+          if (forceRenew403 || !current || current.streamId !== stream.id || current.ticket !== body.ticket) return deny('Expired');
+          current.expiresAt = Math.max(current.expiresAt, Number(body.sent) + DOCUMENT_LIFETIME_MS);
+          return Response.json({ ok: true, result: true });
+        }
+        if (body.operation === 'open') {
+          if (explicitlyRetired.has(documentId) || current || expiredOnStream.get(documentId) === stream.id) return deny();
+          expiredOnStream.delete(documentId);
+          const ticket = `ticket-${++ticketSeq}`;
+          active.set(documentId, { streamId: stream.id, ticket, expiresAt: Number(body.born) + DOCUMENT_LIFETIME_MS });
+          return Response.json({ ok: true, result: ticket });
+        }
+        return deny();
+      }
+      if (!current || current.streamId !== stream.id || current.ticket !== body.documentTicket) return deny();
+      return Response.json({ ok: true, result: true });
+    },
+  });
+  const newUuidV7 = () => {
+    const time = Date.now().toString(16).padStart(12, '0');
+    return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${String(streamSeq).padStart(12, '0')}`;
+  };
+  return {
+    owner,
+    boundEntry,
+    proxy,
+    connect,
+    newUuidV7,
+    reconnectCount: () => reconnects,
+    streamId: () => stream.id,
+    setForceRenew403(next: boolean) { forceRenew403 = next; },
+  };
+}
+
+it('reconnects and recovers a connected window lease after clock jump past DOCUMENT_LIFETIME_MS, while explicit retire stays blocked', async () => {
+  const h = createConnectedLeaseProxyHarness();
+  const doc = { id: h.newUuidV7(), signal: new AbortController().signal };
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).resolves.toBe(true);
+  const beforeStream = h.streamId();
+
+  vi.setSystemTime(Date.now() + 10 * 60_000);
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).rejects.toMatchObject({ code: 'CONNECTION_CANCELLED' });
+  expect(h.reconnectCount()).toBe(1);
+  expect(h.streamId()).not.toBe(beforeStream);
+
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).resolves.toBe(true);
+
+  h.proxy.retireDocument!(doc.id);
+  await Promise.resolve();
+  h.connect();
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+});
+
+it('proactively reconnects when renewal wakes up after sleep expiry or receives a 403 rejection', async () => {
+  const sleepHarness = createConnectedLeaseProxyHarness();
+  const sleepDoc = { id: sleepHarness.newUuidV7(), signal: new AbortController().signal };
+  await expect(sleepHarness.proxy.invoke(sleepHarness.boundEntry, [], sleepDoc)).resolves.toBe(true);
+  const firstStream = sleepHarness.streamId();
+
+  vi.setSystemTime(Date.now() + 10 * 60_000);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(sleepHarness.reconnectCount()).toBe(1);
+  expect(sleepHarness.streamId()).not.toBe(firstStream);
+  await expect(sleepHarness.proxy.invoke(sleepHarness.boundEntry, [], sleepDoc)).resolves.toBe(true);
+
+  const rejectHarness = createConnectedLeaseProxyHarness(1_700_100_000_000);
+  const rejectDoc = { id: rejectHarness.newUuidV7(), signal: new AbortController().signal };
+  await expect(rejectHarness.proxy.invoke(rejectHarness.boundEntry, [], rejectDoc)).resolves.toBe(true);
+  const initialStream = rejectHarness.streamId();
+
+  rejectHarness.setForceRenew403(true);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(rejectHarness.reconnectCount()).toBe(1);
+  expect(rejectHarness.streamId()).not.toBe(initialStream);
+  rejectHarness.setForceRenew403(false);
+  await expect(rejectHarness.proxy.invoke(rejectHarness.boundEntry, [], rejectDoc)).resolves.toBe(true);
 });

@@ -5,7 +5,7 @@ import { pickRouteMember } from '../scheduler';
 import {
   createProviderGroupUsageReader, providerGroupUsageSnapshot, providerGroupUsageState,
   providerGroupCodexUsageSnapshot, providerGroupMemberUsageState,
-  providerGroupCodexUsageFromReads, providerGroupRebalanceTarget,
+  providerGroupCodexUsageCurrent, providerGroupCodexUsageFromReads, providerGroupCodexUsageReadable, providerGroupRebalanceTarget,
   PROVIDER_GROUP_USAGE_MAX_AGE_MS, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
   providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot,
   quotaWindowsScheduleState,
@@ -27,6 +27,30 @@ describe('OpenAI group quota snapshots', () => {
   });
   const state = (raw: unknown, model = 'gpt-5.3-codex', agentKind = 'codex') =>
     providerGroupMemberUsageState({ codexUsage: providerGroupCodexUsageSnapshot(raw) }, model, NOW, agentKind);
+
+  it('separates a current reading, a successful empty reading and data that cannot be used', () => {
+    const readable = (raw: unknown, now = NOW) =>
+      providerGroupCodexUsageReadable(raw as Parameters<typeof providerGroupCodexUsageReadable>[0], 'gpt-5.3-codex', now);
+    const current = providerGroupCodexUsageSnapshot({ appServerBuckets: { codex: bucket(20) } });
+    expect(readable(current)).toBe(true);
+    expect(readable(current, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS + 1)).toBe(false);
+    expect(readable(null)).toBe(true);
+    expect(readable(undefined)).toBe(false);
+    expect(readable({ primary: { usedPercent: 20 }, secondary: null })).toBe(false);
+  });
+
+  it('judges a model with its own limit by that limit and asks for a new reading when any limit is old', () => {
+    const old = NOW - PROVIDER_GROUP_USAGE_MAX_AGE_MS + 60_000;
+    const later = NOW + 120_000;
+    const usage = providerGroupCodexUsageSnapshot({ appServerBuckets: {
+      codex: { ...bucket(20, 300, (NOW + DAY) / 1000), updatedAt: NOW + 60_000 },
+      spark: { ...bucket(20, 300, (NOW + DAY) / 1000), limitName: 'GPT-5.3-Codex-Spark', updatedAt: old },
+    } });
+    expect(providerGroupCodexUsageReadable(usage, 'gpt-5.3-codex-spark', later)).toBe(false);
+    expect(providerGroupCodexUsageReadable(usage, 'gpt-5.4', later)).toBe(true);
+    expect(providerGroupCodexUsageCurrent(usage, later)).toBe(false);
+    expect(providerGroupCodexUsageCurrent(usage, NOW)).toBe(true);
+  });
 
   it('uses only the selected model bucket, and only WHAM for bridge/Pi', () => {
     const raw = { appServerBuckets: {
@@ -377,6 +401,28 @@ describe('provider group usage reads', () => {
     expect(readRemote).not.toHaveBeenCalled();
     expect(await shares.read(member('share', 'share:s1'))).toMatchObject({ windows: [{ usedPercent: 30 }] });
     expect(readRemote).toHaveBeenCalledExactlyOnceWith('share:s1', 'anthropic');
+  });
+
+  it.each(['expiry', 'access change'])('never extends a rejected refresh past the original %s', async reason => {
+    let now = NOW;
+    let epoch = 1;
+    const shared = member('share', 'share:s1');
+    const reader = createProviderGroupUsageReader({
+      readShares: true, readLocal: vi.fn(), readRemote: vi.fn().mockResolvedValueOnce({
+        updatedAt: NOW, windows: [{ usedPercent: 100, resetAtMs: NOW + DAY, windowMs: 7 * DAY }],
+      }).mockResolvedValue(null),
+      parseSnapshot: providerGroupShareQuotaSnapshot, now: () => now, isCurrent: () => true,
+      captureCurrent: () => { const captured = epoch; return () => epoch === captured; },
+    });
+    const original = await reader.read(shared);
+    expect(original?.windows[0].usedPercent).toBe(100);
+    now += 14_000;
+    reader.invalidate({ preservePending: true });
+    expect(await reader.read(shared, () => false)).toEqual(original);
+    if (reason === 'expiry') now += 1_001;
+    else epoch++;
+    expect(reader.peek(shared)).toBeNull();
+    expect(await reader.read(shared)).toBeNull();
   });
 
   it('falls back on unsupported peers or failed reads without caching an invented zero', async () => {

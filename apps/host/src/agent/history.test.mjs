@@ -40,3 +40,29 @@ test('Host history replaces an abandoned older read when the client retries it',
   assert.deepEqual(ids(stale), ['0']);
   assert.deepEqual(ids(await readHostHistoryView(reader, 'task', '2', { lazyDetails: true })), ['1']);
 });
+
+test('Host history pages through a single turn that outgrows the scan budget', async () => {
+  const source = [row(0)];
+  while (source.length < 13000) source.push(row(source.length, source.length % 30 === 0 ? 'assistant' : 'thinking'));
+  const list = async (_sid, { before, limit }) => {
+    const end = before ? Number(before) : source.length;
+    return source.slice(Math.max(0, end - limit), end).reverse();
+  };
+  const reader = createHistoryViewReader({
+    list, outline: list,
+    hydrate: async (_sid, wanted) => wanted.map((id) => source[Number(id)]),
+    anchor: async (_sid, id) => source[Number(id)],
+    running: () => true,
+  });
+  const covered = [];
+  let before;
+  do {
+    const page = await readHostHistoryView(reader, 'task', before, { lazyDetails: true });
+    covered.unshift(...historyViewLeaves(page.items).flatMap((item) => item.type === 'messages'
+      ? item.messages.map((entry) => Number(entry.id))
+      : source.slice(Number(item.summary.firstMessageId), Number(item.summary.lastMessageId) + 1).map((entry) => Number(entry.id))));
+    assert.ok(page.nextCursor === null || Number(page.nextCursor) < Number(before ?? source.length));
+    before = page.nextCursor ?? undefined;
+  } while (before);
+  assert.deepEqual(covered, source.map((entry) => Number(entry.id)));
+});

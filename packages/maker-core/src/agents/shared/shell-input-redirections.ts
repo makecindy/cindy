@@ -59,11 +59,36 @@ export function normalizeDollarQuotes(command: string, opts?: ShellQuoteOptions)
   return rewriteDollarQuotes(command, 'bash', opts);
 }
 
+export function undecodedShellText(): string {
+  return '$CINDY_UNDECODED_TEXT';
+}
+
+export function decodeShellQuotes(command: string, newline = '\n'): string {
+  const escapes = new Map([
+    ['n', newline], ['t', '\t'], ['r', '\r'], ['a', '\x07'], ['b', '\b'], ['e', '\x1b'], ['E', '\x1b'], ['f', '\f'],
+    ['v', '\v'], ['\\', '\\'], ["'", "'"], ['x27', "'"], ['"', '"'], ['?', '?'],
+  ]);
+  const wrap = (text: string, quote: string): string => quote + text + quote;
+  const spans = /\\[\s\S]|\$\$|'[^']*'?|\$?"(?:[^"\\]|\\[\s\S])*"?|\$'((?:[^'\\]|\\[\s\S])*)'?|(?<=(?:^|(?<!\\)(?:\\\\)*[ \t\n;&|(])(?:\\\n)*)#[^\n]*/g;
+  return command.replace(spans, (span, ansi?: string) => {
+    if (ansi === undefined) return span.startsWith('$"') ? span.slice(1) : span;
+    let readable = true;
+    const text = ansi.replace(/\\(x27|[\s\S])/g, (_escape, name: string) => {
+      const value = escapes.get(name);
+      readable &&= value !== undefined;
+      return value ?? '';
+    });
+    if (!readable) return wrap(undecodedShellText(), '"');
+    return text.split("'").map((part) => wrap(part, "'")).join(wrap("'", '"'));
+  });
+}
+
 export function alternateDollarQuoteReadings(command: string, opts?: ShellQuoteOptions): string[] {
   const primary = normalizeDollarQuotes(command, opts);
   const readings = new Set([
     rewriteDollarQuotes(command, 'zsh', opts),
     rewriteDollarQuotes(command, 'literal', opts),
+    decodeShellQuotes(command),
   ]);
   readings.delete(primary);
   readings.delete(command);
@@ -243,6 +268,8 @@ export function shellInputRedirectionParserSource(): string {
     dollarQuoteEnd,
     rewriteDollarQuotes,
     normalizeDollarQuotes,
+    undecodedShellText,
+    decodeShellQuotes,
     alternateDollarQuoteReadings,
   };
   const entries = Object.entries(embedded);

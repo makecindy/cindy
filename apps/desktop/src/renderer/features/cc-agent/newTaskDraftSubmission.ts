@@ -1,8 +1,10 @@
 import {
   areAttachedFileSnapshotsEqual,
+  captureComposerSuggestionRecovery,
   flushDraft,
   getDraft,
   hasPendingDraftAttachments,
+  holdDraftInlineImages,
   subscribeDraftContent,
   tiptapDocHasContent,
   withRecordedImageMigration,
@@ -61,6 +63,8 @@ export function captureNewTaskDraftSubmission(
 ) {
   flushDraft(key);
   const draft = getDraft(key);
+  const suggestionRecovery = captureComposerSuggestionRecovery(key);
+  const releaseInlineImages = holdDraftInlineImages(key);
   let changed = false;
   const onSelectionEdit = (editedKey: string, target: DraftSelectionTarget) => {
     if (key === editedKey && selection?.generation === target.generation &&
@@ -78,11 +82,13 @@ export function captureNewTaskDraftSubmission(
     }
   });
   function dispose() {
+    releaseInlineImages();
     pendingDraftSelections.delete(onSelectionEdit);
     unsubscribe();
   }
   return {
     draft,
+    suggestionRecovery,
     clearIfUnchanged() {
       if (changed || !isCurrentOwner()) return;
       flushDraft(key);

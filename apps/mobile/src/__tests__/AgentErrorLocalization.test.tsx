@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
 import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -80,6 +81,58 @@ it('preserves explicit Codex model access denial in live and saved errors', asyn
     .toBe(i18n.t('session.remoteError.MODEL_SELECTION_UNAVAILABLE'));
 });
 
+describe.each(SUPPORTED_LOCALES)('an ended remote run in %s', locale => {
+  const ended = '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.';
+  const manual = '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.';
+  const expected = (key: string) => {
+    expect(i18n.exists(`session.tail.${key}`, { lngs: [locale], fallbackLng: false })).toBe(true);
+    return i18n.t(`session.tail.${key}`);
+  };
+  const showLive = (projection: Record<string, unknown>) => act(async () => root.render(<InlineQueueSection
+    projection={normalizeInputProjection({ sessionId: 's', error: ended, ...projection })}
+    readOnlyReason={null} onResume={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} onCancelUsageLimitWait={vi.fn()} />));
+
+  it('promises automatic recovery only while the host is waiting for the computer', async () => {
+    await i18n.changeLanguage(locale);
+    await showLive({ errorReason: REMOTE_RUN_ENDED_REASON, networkRecoveryWait: { expiresAt: Date.now() + 60_000, reason: 'remote-device' } });
+    expect(host.textContent).toContain(expected('remoteRunWaiting'));
+    await showLive({ errorReason: REMOTE_RUN_ENDED_REASON });
+    expect(host.textContent).toContain(expected('remoteRunEnded'));
+    await showLive({ error: manual, errorReason: REMOTE_RUN_MANUAL_RECOVERY_REASON });
+    expect(host.textContent).toContain(expected('remoteRunManual'));
+    expect(host.textContent).not.toContain(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
+    await showLive({ errorReason: 'remote_agent_closed' });
+    expect(host.textContent).toContain(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
+  });
+
+  it('keeps the original notice when the reason comes without the run-ended code', async () => {
+    await i18n.changeLanguage(locale);
+    for (const [error, networkRecoveryWait] of [
+      ['Waiting for the remote device to reconnect', { expiresAt: Date.now() + 60_000, reason: 'remote-device' }],
+      ['The original remote run was cancelled.', null],
+    ] as const) {
+      await showLive({ error, errorReason: REMOTE_RUN_ENDED_REASON, networkRecoveryWait });
+      const shown = host.textContent;
+      expect(shown).not.toContain(expected('remoteRunWaiting'));
+      expect(shown).not.toContain(expected('remoteRunEnded'));
+      await showLive({ error, networkRecoveryWait });
+      expect(shown).toBe(host.textContent);
+      const saved = (reason?: string) => normalizeRemoteMessages([{ ...row(error), content: JSON.stringify({ message: error, reason }) }])[0]?.body;
+      expect(saved(REMOTE_RUN_ENDED_REASON)).toBe(saved());
+    }
+  });
+
+  it('keeps the reason in history and the restored banner', async () => {
+    await i18n.changeLanguage(locale);
+    const saved = { ...row(ended), content: JSON.stringify({ message: ended, reason: REMOTE_RUN_ENDED_REASON }) };
+    expect(normalizeRemoteMessages([saved])[0]?.body).toBe(expected('remoteRunEnded'));
+    const state = resolveSessionTailBanner({ messages: [saved], session: null, projection: { error: null, credentialSwitchWait: null },
+      isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true, interruptAcked: false, hiddenErrorClientIds: new Set() });
+    await act(async () => root.render(<SessionTailBanner state={state!} onContinue={vi.fn()} onDismiss={vi.fn()} />));
+    expect(host.textContent).toContain(expected('remoteRunEnded'));
+  });
+});
+
 const row = (text: string): RemoteMessage => ({ id: 'error', clientId: 'error', sessionId: 's', role: 'error', content: JSON.stringify({ message: text }), toolUseId: null, agentMeta: null, createdAt: '2026-09-23T04:13:00Z' });
 const clickText = (text: string) => {
   const button = [...host.querySelectorAll('button')].find(b => b.textContent === text);
@@ -144,6 +197,25 @@ it('recognizes wrapped and exhausted third-party quota errors and keeps the Gemi
   expect(host.textContent).toContain('Third-party model limit reached');
   await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.waitDetails"]')!.click());
   expect(host.textContent).toContain(i18n.t('session.tail.geminiSwitchSuggestion'));
+});
+
+it.each([
+  ['history', 'zh-CN', '引擎无法读取对话中的文件或媒体。请新建任务。'],
+  ['live', 'zh-CN', '引擎无法读取对话中的文件或媒体。请新建任务。'],
+  ['history', 'en', 'The engine couldn’t read a file or media in this conversation. Start a new session.'],
+  ['live', 'en', 'The engine couldn’t read a file or media in this conversation. Start a new session.'],
+])('explains unreadable ACP media recovery in the %s view in %s', async (kind, locale, summary) => {
+  await i18n.changeLanguage(locale);
+  const message = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+  if (kind === 'history') {
+    const [historical] = normalizeRemoteMessages([row(message)]);
+    expect(historical.body).toBe(summary);
+  } else {
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error: message, errorReason: 'acp-request-failed', errorRetryText: 'original' } as InputProjection}
+      onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+    expect(host.textContent).toContain(summary);
+  }
 });
 
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
@@ -577,10 +649,12 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(normalized.body).toBe(i18n.t(key));
     expect(normalized.body).not.toContain('technical fallback');
   });
-  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('recognizes wrapped %s errors from the remote computer', async reason => {
+  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT', 'MEMBER_RELAY_RATE'])('recognizes wrapped %s errors from the remote computer', async reason => {
     await i18n.changeLanguage(locale);
     const message = `LAZY_CREATE_FAILED: [REMOTE_AGENT_BUSY] [${reason}] upstream diagnostic`;
     const key = `session.remoteError.REMOTE_AGENT_${reason}`;
+    expect(i18n.exists(key)).toBe(true);
+    if (reason === 'MEMBER_RELAY_RATE') expect(remoteActionErrorI18nKey(message)).toBe(key);
     expect(unclassifiedAgentErrorI18nKey(message)).toBe(key);
     const [normalized] = normalizeRemoteMessages([row(message)]);
     expect(normalized.body).toBe(i18n.t(key));

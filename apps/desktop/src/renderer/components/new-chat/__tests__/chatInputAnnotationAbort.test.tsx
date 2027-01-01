@@ -2436,3 +2436,180 @@ it('treats dropped labels, files and task links from outside Cindy as plain text
     expect(editor.getText()).toBe('Shown name');
   }
 });
+
+it('keeps team details above the bottom draft so they do not shift the input on send', () => {
+  const view = renderComposer({
+    visualVariant: 'create-agent',
+    bottomDraft: true,
+    draftTeam: {
+      label: 'Team', membersLabel: 'Team members', notice: 'Review team', sendLabel: 'Send', onEdit: vi.fn(),
+    },
+  });
+  const input = view.container.querySelector('[data-split-group-composer-drop-target]')!;
+  for (const label of ['Team members', 'Review team']) {
+    expect(screen.getByText(label).compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+});
+
+it('does not leak previous task draft or overwrite target draft on undo after switching sessions', async () => {
+  supplyRangeGeometry();
+  const taskA = 'undo-isolation-task-a';
+  const taskBEmpty = 'undo-isolation-task-b-empty';
+  const taskBExisting = 'undo-isolation-task-b-existing';
+  const taskADoc = {
+    type: 'doc',
+    content: [{
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'Private to task A ' },
+        { type: 'mentionChip', attrs: { kind: 'file', label: 'contract.docx', path: 'docs/contract.docx' } },
+      ],
+    }],
+  };
+  const taskBDoc = plainTextToTiptapDoc('Existing draft for task B');
+  clearDraft(taskA);
+  clearDraft(taskBEmpty);
+  clearDraft(taskBExisting);
+  saveDraft(taskBExisting, { text: taskBDoc, attachments: [] }, { silent: true });
+  try {
+    const view = renderComposer({ draftKey: undefined, sessionId: taskA });
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await act(async () => {
+      h.editor!.commands.insertContent(taskADoc.content);
+    });
+    expect(h.editor!.getText()).toContain('Private to task A');
+
+    view.rerender(<ChatInput {...view.props} draftKey={undefined} sessionId={taskBEmpty} />);
+    await waitFor(() => expect(h.editor!.getText()).toBe(''));
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('');
+    expect(JSON.stringify(h.editor!.getJSON())).not.toContain('contract.docx');
+    expect(getDraft(taskBEmpty)?.text ?? null).toBeNull();
+
+    view.rerender(<ChatInput {...view.props} draftKey={undefined} sessionId={taskA} />);
+    await waitFor(() => expect(h.editor!.getText()).toContain('Private to task A'));
+    await act(async () => {
+      h.editor!.commands.insertContent(' extra');
+    });
+
+    view.rerender(<ChatInput {...view.props} draftKey={undefined} sessionId={taskBExisting} />);
+    await waitFor(() => expect(h.editor!.getText()).toBe('Existing draft for task B'));
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+    expect(JSON.stringify(getDraft(taskBExisting)?.text)).toContain('Existing draft for task B');
+    expect(JSON.stringify(getDraft(taskBExisting)?.text)).not.toContain('Private to task A');
+
+    await act(async () => {
+      h.editor!.commands.focus('end');
+      h.editor!.commands.insertContent(' more');
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B more');
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(true);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+
+    view.unmount();
+    renderComposer({ draftKey: undefined, sessionId: taskBExisting });
+    await waitFor(() => expect(h.editor?.getText()).toBe('Existing draft for task B'));
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+  } finally {
+    clearDraft(taskA);
+    clearDraft(taskBEmpty);
+    clearDraft(taskBExisting);
+  }
+});
+
+it.each([
+  { mode: 'submitting-esc', trigger: 'send', waitState: 'submitting', spokenText: '', pressEsc: true, expectSend: false, expectedText: '把测试目录整理一下。' },
+  { mode: 'refining-esc', trigger: 'send', waitState: 'refining', spokenText: '先别删任何文件', pressEsc: true, expectSend: false, expectedText: '把测试目录整理一下。先别删任何文件' },
+  { mode: 'complete-send', trigger: 'send', waitState: 'refining', spokenText: '先别删任何文件', pressEsc: false, expectSend: true, expectedText: '把测试目录整理一下。先别删任何文件' },
+  { mode: 'plain-stop-esc', trigger: 'stop', waitState: 'submitting', spokenText: '', pressEsc: true, expectSend: false, expectedText: '把测试目录整理一下。' },
+] as const)(
+  'aborts voice stop-and-send when cancelled with Escape ($mode)',
+  async ({ trigger, waitState, spokenText, pressEsc, expectSend, expectedText }) => {
+    supplyRangeGeometry();
+    const onSend = vi.fn().mockResolvedValue(true);
+    h.voiceState = 'listening';
+    const view = renderComposer({ onSend });
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    try {
+      await act(async () => {
+        h.editor!.commands.setContent('<p>把测试目录整理一下。</p>');
+        h.editor!.view.dom.focus();
+      });
+
+      let resolveStop!: () => void;
+      const stopPromise = new Promise<void>((resolve) => {
+        resolveStop = resolve;
+      });
+      h.stop.mockImplementationOnce(() => {
+        if (spokenText) {
+          h.editor!.commands.setContent(`<p>把测试目录整理一下。${spokenText}</p>`);
+        }
+        h.voiceState = waitState;
+        view.rerender(<ChatInput {...view.props} />);
+        return stopPromise;
+      });
+      h.cancel.mockImplementationOnce(async () => {
+        h.voiceState = 'done';
+        resolveStop();
+        view.rerender(<ChatInput {...view.props} />);
+      });
+
+      const buttonName = trigger === 'send' ? 'newChat.sendButton.send' : 'newChat.chatInput.voiceInput.stop';
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: buttonName }));
+      });
+      await waitFor(() => expect(h.stop).toHaveBeenCalledTimes(1));
+
+      if (pressEsc) {
+        await act(async () => {
+          fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+        });
+        await waitFor(() => expect(h.cancel).toHaveBeenCalledTimes(1));
+      } else {
+        await act(async () => {
+          h.voiceState = 'done';
+          resolveStop();
+          view.rerender(<ChatInput {...view.props} />);
+        });
+      }
+
+      await act(async () => {
+        await stopPromise;
+      });
+
+      if (expectSend) {
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+        expect(onSend.mock.calls[0]?.[0]).toBe(expectedText);
+      } else {
+        expect(onSend).not.toHaveBeenCalled();
+        expect(h.editor!.getText()).toBe(expectedText);
+      }
+
+      if (trigger === 'send' && pressEsc) {
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+        });
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+        expect(onSend.mock.calls[0]?.[0]).toBe(expectedText);
+      }
+    } finally {
+      h.stop.mockReset().mockResolvedValue(undefined);
+      h.cancel.mockReset().mockResolvedValue(undefined);
+      h.voiceState = null;
+    }
+  },
+);

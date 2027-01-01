@@ -595,7 +595,10 @@ describe('feishu outbound lane routing', () => {
       const sent = [...larkMocks.create.mock.calls, ...larkMocks.reply.mock.calls].map(messageOf);
       expect(sent.map((m) => m.receive_id)).toEqual(['ou_owner', undefined]);
       const complete = JSON.parse(sent[0]!.content) as { elements: Array<{ tag: string; text?: { content: string } }> };
-      expect(complete.elements.some((el) => el.text?.content.includes(full))).toBe(true);
+      expect(complete.elements).toContainEqual({ tag: 'div', text: { tag: 'plain_text', content: full } });
+      expect(JSON.parse(sent[1]!.content).elements).toContainEqual({
+        tag: 'div', text: { tag: 'plain_text', content: cardSpec(full).verbatim.text },
+      });
       expect(complete.elements.some((el) => el.tag === 'action')).toBe(false);
       expect(sent[1]!.content).toContain('"action"');
       expect(larkMocks.reply.mock.calls[0]![0].path).toEqual({ message_id: 'om_created' });
@@ -727,6 +730,24 @@ describe('feishu outbound lane routing', () => {
         data: expect.objectContaining({ receive_id: 'ou_dm_user' }),
       }),
     );
+  });
+
+  it('refuses owner-DM delivery without a bound owner instead of falling back to the source group', async () => {
+    const { firstAllowed } = await import('../ownerGuard.js');
+    const owner = vi.mocked(firstAllowed);
+    owner.mockReturnValue(null);
+    outbound.pushReplyAnchor('g/oc_g', 'om_t');
+    try {
+      await expect(outbound.sendInteractive(
+        'g/oc_g',
+        { body: '要执行危险操作', buttons: [] },
+        { deliverToOwnerDm: true },
+      )).rejects.toThrow(/owner/);
+      expect(larkMocks.create).not.toHaveBeenCalled();
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+    } finally {
+      owner.mockReturnValue('ou_owner');
+    }
   });
 
   it.each(['media', 'file'])('resolves %s video only from the exact parent and topic', async (msg_type) => {

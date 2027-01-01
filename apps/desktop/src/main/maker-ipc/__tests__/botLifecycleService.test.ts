@@ -4,8 +4,16 @@ import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
+
+const userDataDir = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-bot-lifecycle-test-'));
+});
+
+afterAll(() => fs.rm(userDataDir, { recursive: true, force: true }));
 
 const h = vi.hoisted(() => ({
   broadcastRemoteResourceChanged: vi.fn(),
@@ -14,7 +22,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp/cindy-bot-lifecycle-test' },
+  app: { getPath: () => userDataDir },
   BrowserWindow: { getAllWindows: () => [] },
   ipcMain: { handle: vi.fn() },
 }));
@@ -321,6 +329,32 @@ describe('Bot lifecycle coordinator', () => {
     const result = await service({ onDeleted }).run({ botId: 'bot-1', action: 'delete', confirmName: 'Helper' });
     expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
     expect(result).toMatchObject({ status: 'deleted', warnings: ['IMPORTED_ENVIRONMENT_CLEANUP_PENDING'] });
+  });
+
+  it('includes skipped imported automation restore warnings on completed deletion', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-lifecycle-import-warnings-'));
+    onTestFinished(() => fs.rm(tempRoot, { recursive: true, force: true }));
+    vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(tempRoot);
+    const onBeforeDelete = vi.fn(async () => {
+      const dir = path.join(tempRoot, 'companion-imports');
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, 'skipped-restore-request-12345.json'),
+        JSON.stringify({
+          result: { botId: 'bot-1', requestId: 'skipped-restore-request-12345', status: 'needs-attention', checks: [] },
+          routines: {
+            'task-1': {
+              id: 'routine-1',
+              phase: 'complete',
+              sourceRestoreSkipped: { code: 'SOURCE_AUTOMATION_CHANGED', name: 'Daily Digest' },
+            },
+          },
+        }),
+      );
+    });
+    const result = await service({ onBeforeDelete }).run({ botId: 'bot-1', action: 'delete', confirmName: 'Helper' });
+    expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
+    expect(result).toMatchObject({ status: 'deleted', warnings: ['IMPORTED_AUTOMATION_RESTORE_SKIPPED:Daily Digest'] });
   });
 
   it('uses the canonical registry even when the compatibility mirror disagrees', async () => {

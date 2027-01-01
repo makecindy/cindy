@@ -30,6 +30,7 @@ import {
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
+import { nonTerminalBoundaryMessageSql } from '../localDb/sessionTerminal.js';
 import type { ControlSteerOutcome } from './agent-input-coordinator.desktop.js';
 import type { PersistedSessionActivityFacts } from './sessionActivityProjection.js';
 import type { SessionQueueInspectionEntry } from './sessionQueueInspection.js';
@@ -86,12 +87,13 @@ LEFT JOIN messages tail ON tail.rowid = (
   SELECT m.rowid FROM messages m
   WHERE m.session_id = s.id AND m.rewind_at IS NULL
     AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+    AND ${nonTerminalBoundaryMessageSql('m')}
   ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1
 )
 WHERE s.status = 'active'
   AND s.hidden_at IS NULL
   AND ${remoteVisibleSessionSql('s')}
-  AND s.source IN ('desktop', 'feishu', 'slack', 'telegram', 'x', 'discord', 'discord-hook', 'wechat', 'dingtalk', 'wecom', 'wecom-hook', 'dingtalk-hook', 'imessage', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
+  AND s.source IN ('desktop', 'feishu', 'slack', 'telegram', 'x', 'discord', 'discord-hook', 'wechat', 'dingtalk', 'wecom', 'wecom-hook', 'dingtalk-hook', 'taptap-hook', 'imessage', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
   AND (s.orca_role IS NULL OR s.orca_role != 'worker')`;
 
 export const VOICE_OPEN_TASK_SQL = `SELECT id, title FROM sessions

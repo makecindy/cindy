@@ -116,6 +116,8 @@ const compiled = ts.transpileModule(
   `
 let authStateEpoch = 0;
 let loginFlowEpoch = 0;
+let loginLeave;
+let loginPreviewRevision = 0;
 let accessToken = null;
 let currentUser = null;
 let activeAuthRealm = 'global';
@@ -127,6 +129,7 @@ let foreignDeviceLocalSignOut = false;
 let coldStartAuthInFlight = null;
 let localSessionBlock, coldStartRecoveryActive = false;
 let coldStartGateTimedOut = false;
+let coldStartRefreshAccepted = false;
 let coldStartRecoveryStopped = false;
 let coldStartRetryState = null;
 let coldStartRetryWait = null;

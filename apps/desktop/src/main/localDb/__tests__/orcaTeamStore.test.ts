@@ -189,7 +189,8 @@ describe('orcaTeamStore', () => {
           id TEXT PRIMARY KEY,
           session_id TEXT NOT NULL,
           role TEXT NOT NULL,
-          content TEXT NOT NULL
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE message_updates (n INTEGER PRIMARY KEY AUTOINCREMENT);
         CREATE TRIGGER count_message_updates AFTER UPDATE ON messages BEGIN
@@ -954,6 +955,41 @@ describe('orcaTeamStore', () => {
     ]);
   });
 
+  it('requires failed-team cleanup even when the active roster hides surviving workers', async () => {
+    const store = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    const lead = 'lead-session-1';
+    await store.markTeamEnded('team-1', 'failed');
+    await store.setSessionOrcaRole(lead, null);
+    await expect(store.listWorkersByLead(lead)).resolves.toEqual([]);
+    const confirmed = async () => (await store.getLocalTeamByLeadSession(lead))?.localWorkerCleanupConfirmed;
+    expect(await confirmed()).toBeUndefined();
+    await store.removeWorker('worker-1');
+    await store.archiveSingleWorkerSession('worker-session-2');
+    expect(await confirmed()).toBeUndefined();
+    await store.removeWorker('worker-2');
+    expect(await confirmed()).toBe(true);
+    await expect(store.getTeamByLeadSession(lead)).resolves.not.toHaveProperty('localWorkerCleanupConfirmed');
+
+    const now = Date.now();
+    await client.exec(
+      'INSERT INTO orca_worker_creation_reservations (id, team_id, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+      ['pending', 'team-1', 'tester', now, now + 60_000],
+    );
+    expect(await confirmed()).toBeUndefined();
+    await client.exec('UPDATE orca_worker_creation_reservations SET expires_at = ?', [now - 1]);
+    expect(await confirmed()).toBe(true);
+    await client.exec(
+      "INSERT INTO sessions (id, orca_role, created_at, updated_at) SELECT 'unlinked', 'worker', created_at, updated_at FROM orca_teams WHERE id = ?",
+      ['team-1'],
+    );
+    expect(await confirmed()).toBeUndefined();
+    await store.archiveSingleWorkerSession('unlinked');
+    expect(await confirmed()).toBe(true);
+  });
+
   it('isOrphanedTeamInit:零 worker 且无存活 reservation 判孤儿;活租约或任意 worker 行则不判 (#3555)', async () => {
     const { isOrphanedTeamInit } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -1271,6 +1307,9 @@ describe('orcaTeamStore', () => {
         status TEXT NOT NULL DEFAULT 'active',
         worker_permission_mode TEXT,
         completed_at INTEGER,
+        board_change_seq INTEGER NOT NULL DEFAULT 0,
+        board_epoch INTEGER NOT NULL DEFAULT 1,
+        peer_collab_disable_epoch INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );

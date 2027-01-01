@@ -3,8 +3,8 @@ import {
   formatRemoteError,
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
-  withTransientRemoteRetry,
 } from '@cindy/maker-shared/device-link-contract';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { normalizeMobileAgentCapabilities, type MobileAgentCapabilities } from '@/session/agentCapabilities';
@@ -91,12 +91,12 @@ export async function loadMobileAgentCapabilities(options: {
     if (!isReadCurrent()) throw new Error('Capabilities read superseded');
     return result;
   } catch (error) {
+    if (!isReadCurrent()) throw new Error('Capabilities read superseded');
     if (
       allowRetainedOnError
       && !isAgentCapabilitiesSupersededError(error)
       && cacheKey
       && isRetryableAgentCapabilitiesError(error)
-      && isReadCurrent()
     ) {
       const retained = getCachedAgentCapabilities(cacheKey);
       if (retained) return retained;
