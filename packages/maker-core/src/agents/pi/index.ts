@@ -483,6 +483,7 @@ function assertRemotePiContextProfileAvailable(
 const PI_IMAGE_INPUT_UNSUPPORTED_CODE = 'PI_IMAGE_INPUT_UNSUPPORTED';
 const PI_COMPACT_TIMEOUT_MS = 600_000;
 const PI_RESUME_TIMEOUT_MS = 60_000;
+const PI_STARTUP_READY_TIMEOUT_MS = 120_000;
 const PI_PROMPT_ACCEPTANCE_TIMEOUT_MS = PI_COMPACT_TIMEOUT_MS;
 const PI_PROMPT_ACCEPTANCE_PROGRESS_EVENTS = new Set([
   'compaction_start',
@@ -6840,7 +6841,7 @@ export class PiAgent extends BaseAgent {
           const switched = await proc.request({
             type: 'switch_session',
             sessionPath: opts.resumeSessionId,
-          }, { timeoutMs: PI_RESUME_TIMEOUT_MS });
+          }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
           if (!switched.success) {
             if (opts.vendorOptions?._cindyRequireNativeResume === true) {
               throw new Error(`Native Pi history could not be restored: ${switched.error ?? 'switch_session failed'}`);
@@ -6864,7 +6865,7 @@ export class PiAgent extends BaseAgent {
       }
 
       if (runtimeCaptureStage === 'switch_session') {
-        const restored = await proc.request({ type: 'get_state' });
+        const restored = await proc.request({ type: 'get_state' }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
         const restoredModel = restored.success
           ? (restored.data as { model?: { provider?: unknown; id?: unknown } | null } | undefined)?.model
           : undefined;
@@ -6877,7 +6878,7 @@ export class PiAgent extends BaseAgent {
             type: 'set_model',
             provider: initialProvider,
             modelId: initialWireModel,
-          });
+          }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
           if (!reapplied.success) {
             throw new Error(
               `pi failed to reapply the requested model after resume: ${reapplied.error ?? 'unknown'}`,
@@ -6892,7 +6893,7 @@ export class PiAgent extends BaseAgent {
         const resp = await proc.request({
           type: 'set_thinking_level',
           level: 'off',
-        });
+        }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
         if (!resp.success) {
           this.deps.logger.warn('pi set_thinking_level rejected', { effort: 'off', error: resp.error });
         }
@@ -6900,7 +6901,7 @@ export class PiAgent extends BaseAgent {
         const resp = await proc.request({
           type: 'set_thinking_level',
           level: effortToPiThinkingLevel(initialEffort),
-        });
+        }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
         if (!resp.success) {
           this.deps.logger.warn('pi set_thinking_level rejected', {
             effort: initialEffort,
@@ -6912,7 +6913,7 @@ export class PiAgent extends BaseAgent {
       }
 
       {
-        const resp = await proc.request({ type: 'set_auto_compaction', enabled: true });
+        const resp = await proc.request({ type: 'set_auto_compaction', enabled: true }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
         if (!resp.success) {
           throw new Error(
             `pi set_auto_compaction failed: ${resp.error ?? 'unknown'} — refusing to start without native auto-compaction`,
@@ -6920,7 +6921,7 @@ export class PiAgent extends BaseAgent {
         }
       }
 
-      const state = await proc.request({ type: 'get_state' });
+      const state = await proc.request({ type: 'get_state' }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
       if (typeof state.success !== 'boolean' || !state.success) {
         throw new Error(
           `pi get_state failed (success=${String(state.success)} error=${String(state.error)}) — refusing to start with unknown session state`,

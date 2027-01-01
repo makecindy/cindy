@@ -426,6 +426,29 @@ describe('refreshCustomMcpProviders', () => {
   });
 });
 
+it('rebuilds a cached stdio provider when its stdio configuration changes while an unreadable entry delays readiness', async () => {
+  const arr: McpProvider[] = [builtin('cindy_browser')];
+  registerCustomMcpArrays(arr);
+  const unreadable = { ...config('stuck_one'), headersUnreadable: true };
+  const local = (args: string[]) => ({
+    ...config('local_stdio'), transport: 'stdio' as const, url: '', headers: {},
+    stdio: { command: 'node', args, env: {} },
+  });
+  storeMock.listCustomMcpServers
+    .mockResolvedValueOnce([local(['old.js']), unreadable])
+    .mockResolvedValueOnce([local(['old.js']), unreadable])
+    .mockResolvedValueOnce([local(['new.js']), unreadable]);
+  await ensureCustomMcpProvidersReady();
+  const initial = arr.find((provider) => provider.name === 'local_stdio');
+  expect(initial).toBeDefined();
+  await ensureCustomMcpProvidersReady();
+  expect(arr.find((provider) => provider.name === 'local_stdio')).toBe(initial);
+  await ensureCustomMcpProvidersReady();
+  const updated = arr.find((provider) => provider.name === 'local_stdio');
+  expect(updated).toBeDefined();
+  expect(updated).not.toBe(initial);
+});
+
 describe('getBuiltinMcpServerNames', () => {
   it('reports builtin names only, so reserved ids track provider changes automatically', async () => {
     const arr: McpProvider[] = [builtin('cindy_browser'), builtin('cindy_ssh')];

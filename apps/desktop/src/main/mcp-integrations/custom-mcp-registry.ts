@@ -12,7 +12,10 @@ import { CustomMcpProvider } from './custom-mcp-provider.js';
 
 function providerConfigKey(config: CustomMcpConfig): string {
   const sortedHeaders = Object.entries(config.headers ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify([config.id, config.name, config.transport, config.url, sortedHeaders]);
+  const stdio = config.stdio
+    ? [config.stdio.command, config.stdio.args, Object.entries(config.stdio.env).sort(([a], [b]) => a.localeCompare(b))]
+    : null;
+  return JSON.stringify([config.id, config.name, config.transport, config.url, sortedHeaders, stdio]);
 }
 
 export function createCustomMcpRegistry(ports: {

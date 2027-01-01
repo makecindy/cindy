@@ -175,7 +175,7 @@ vi.mock('../rpc-client.js', async (importOriginal) => ({
       knobs.requestOptions.push({ commandType: cmd.type, timeoutMs: options?.timeoutMs });
       if (cmd.type === knobs.timeoutCommand) {
         const { PiRpcRequestTimeoutError } = await importOriginal<typeof import('../rpc-client.js')>();
-        throw new PiRpcRequestTimeoutError(cmd.type, 30_000);
+        throw new PiRpcRequestTimeoutError(cmd.type, options?.timeoutMs ?? 30_000);
       }
       if (cmd.type === 'switch_session') {
         const gate = knobs.switchSessionGate;
@@ -885,9 +885,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
         expect(failure.message).not.toContain('AGENTS.md');
         expect(stat).not.toHaveBeenCalled();
       } else {
-        expect(failure.message).toContain('pi rpc timeout after 30000ms: set_auto_compaction');
+        expect(failure.message).toContain('pi rpc timeout after 120000ms: set_auto_compaction');
         if (mode === 'localization-failed') {
-          expect(failure.message).toBe('pi rpc timeout after 30000ms: set_auto_compaction');
+          expect(failure.message).toBe('pi rpc timeout after 120000ms: set_auto_compaction');
         } else {
           expect(failure.message).toMatch(/^\[PI_STARTUP_CLOUD_CONTEXT_FILE\] /);
           expect(failure.message).toContain('AGENTS.md');
@@ -3452,7 +3452,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     await vi.waitFor(() => expect(knobs.requestOptions).toContainEqual({
       commandType: 'switch_session',
-      timeoutMs: 60_000,
+      timeoutMs: 120_000,
     }));
     expect(startupSettled).toBe(false);
 
