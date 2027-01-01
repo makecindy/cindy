@@ -1225,9 +1225,6 @@ export async function performSessionAgentSwitch(
   if (!row || row.status === 'deleted') {
     throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
   }
-  if (params.runtimeSource === 'agent' && row.status === 'archived') {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'archived task cannot change harness');
-  }
   if (row.source === 'review') {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
   }
