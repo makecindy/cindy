@@ -7424,7 +7424,7 @@
         "custom": "Combinaison personnalisée. Ajustez directement les champs ci-dessous."
       },
       "maxConcurrent": "Limite de commandes simultanées",
-      "maxConcurrentHint": "Partagé par toutes les tâches de cet ordinateur. Les commandes lourdes, comme les tests et les builds, y compris en arrière-plan, attendent dans une file une fois la limite atteinte. 0 signifie illimité. Pi et les moteurs de plugins ne passent pas par la file ; les limites de priorité et de threads s'y appliquent.",
+      "maxConcurrentHint": "Partagé par toutes les tâches de cet ordinateur. Les commandes lourdes, comme les tests et les builds, y compris en arrière-plan, attendent dans une file une fois la limite atteinte. Hors du mode « Automatique », y compris avec des réglages personnalisés, les petites commandes que Claude exécute au premier plan, comme l'affichage de fichiers, comptent aussi dans la limite et attendent. 0 signifie illimité. Sur cet ordinateur, Pi et les moteurs de plugins ne passent pas par la file ; les limites de priorité et de threads s'y appliquent. Si une tâche utilise Pi ou un moteur de plugins d'un autre ordinateur, ses commandes exécutées en local suivent les règles de file ci-dessus.",
       "priority": "Priorité des processus",
       "priorityHint": "Réduisez-la pour que les Agents et leurs commandes cèdent la place aux applications au premier plan. Les commandes en cours s'ajustent en 15 secondes environ. Sur Mac, Basse n'agit que lorsque l'ordinateur ralentit et la vitesse revient aussitôt ; sur les autres systèmes, certains Agents ne récupèrent entièrement qu'après un redémarrage.",
       "priorityOptions": {

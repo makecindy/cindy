@@ -7344,7 +7344,7 @@
         "custom": "Custom combination. Adjust the fields below directly."
       },
       "maxConcurrent": "Concurrent Command Limit",
-      "maxConcurrentHint": "Shared by all Sessions on this computer. Heavy commands such as tests and builds, including those in the background, wait in a queue once the limit is reached. 0 means unlimited. Pi and plugin engines don't queue and are covered by the priority and thread limits.",
+      "maxConcurrentHint": "Shared by all Sessions on this computer. Heavy commands such as tests and builds, including those in the background, wait in a queue once the limit is reached. Outside Auto, including custom settings, small commands that Claude runs in the foreground, such as viewing files, also count toward the limit and queue. 0 means unlimited. Pi and plugin engines on this computer don't queue and are covered by the priority and thread limits. When a Session uses Pi or a plugin engine on another computer, the commands it runs on this computer queue by the same rules as above.",
       "priority": "Process Priority",
       "priorityHint": "Lower it so Agents and the commands they start give way to foreground apps. Running commands adjust within about 15 seconds. On a Mac, Low only applies while the computer is sluggish, and speed recovers right away; on other systems, some running Agents only fully recover after they restart.",
       "priorityOptions": {

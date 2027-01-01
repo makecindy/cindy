@@ -7345,7 +7345,7 @@
         "custom": "Benutzerdefinierte Kombination. Passe die Felder unten direkt an."
       },
       "maxConcurrent": "Limit für gleichzeitige Befehle",
-      "maxConcurrentHint": "Gilt gemeinsam für alle Aufgaben auf diesem Computer. Aufwendige Befehle wie Tests und Builds, auch im Hintergrund, warten in einer Warteschlange, sobald das Limit erreicht ist. 0 bedeutet unbegrenzt. Pi und Plugin-Engines warten nicht, für sie gelten die Prioritäts- und Thread-Limits.",
+      "maxConcurrentHint": "Gilt gemeinsam für alle Aufgaben auf diesem Computer. Aufwendige Befehle wie Tests und Builds, auch im Hintergrund, warten in einer Warteschlange, sobald das Limit erreicht ist. Außerhalb von „Automatisch“, auch bei eigenen Einstellungen, zählen auch kleine Befehle, die Claude im Vordergrund ausführt, etwa das Anzeigen von Dateien, zum Limit und warten. 0 bedeutet unbegrenzt. Pi und Plugin-Engines auf diesem Computer warten nicht, für sie gelten die Prioritäts- und Thread-Limits. Nutzt eine Aufgabe Pi oder eine Plugin-Engine auf einem anderen Computer, warten die Befehle, die sie auf diesem Computer ausführt, nach denselben Regeln wie oben.",
       "priority": "Prozesspriorität",
       "priorityHint": "Senke die Priorität, damit Agents und ihre Befehle Apps im Vordergrund den Vortritt lassen. Laufende Befehle passen sich innerhalb von etwa 15 Sekunden an. Auf dem Mac greift „Niedrig“ nur, wenn der Computer träge ist, und die Geschwindigkeit kehrt sofort zurück. Auf anderen Systemen erholen sich manche Agents erst nach einem Neustart vollständig.",
       "priorityOptions": {

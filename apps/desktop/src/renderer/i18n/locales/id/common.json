@@ -7330,7 +7330,7 @@
         "custom": "Kombinasi kustom; kamu bisa langsung menyesuaikan item di bawah."
       },
       "maxConcurrent": "Batas perintah bersamaan",
-      "maxConcurrentHint": "Dipakai bersama oleh semua tugas di komputer ini. Perintah berat seperti pengujian dan build, termasuk yang di latar belakang, menunggu dalam antrean setelah batas tercapai. 0 berarti tanpa batas. Pi dan engine plugin tidak mengantre dan dicakup oleh batas prioritas serta batas inti.",
+      "maxConcurrentHint": "Dipakai bersama oleh semua tugas di komputer ini. Perintah berat seperti pengujian dan build, termasuk yang di latar belakang, menunggu dalam antrean setelah batas tercapai. Di luar “Otomatis”, termasuk pengaturan kustom, perintah kecil yang dijalankan Claude di latar depan, seperti melihat file, juga dihitung dalam batas dan ikut mengantre. 0 berarti tanpa batas. Pi dan engine plugin di komputer ini tidak mengantre dan dicakup oleh batas prioritas serta batas inti. Jika tugas memakai Pi atau engine plugin di komputer lain, perintah yang dijalankan di komputer ini mengantre menurut aturan di atas.",
       "priority": "Prioritas proses",
       "priorityHint": "Turunkan agar Agent dan perintah yang dijalankannya mengalah pada aplikasi foreground. Perintah yang sedang berjalan menyesuaikan dalam sekitar 15 detik. Di Mac, Rendah hanya berlaku saat komputer melambat dan kecepatan langsung pulih; di sistem lain, sebagian Agent baru pulih sepenuhnya setelah dimulai ulang.",
       "priorityOptions": {
