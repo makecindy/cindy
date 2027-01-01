@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createEventLoopLagMonitor,
   createPerformanceGcSource,
+  MAX_PENDING_GC_PAUSES,
   markMainLoopOperation,
   measureProcessQuery,
   readRecentMainLoopOperations,
@@ -566,6 +567,159 @@ describe('eventLoopLagMonitorCore', () => {
       } finally {
         monitor.stop();
       }
+    });
+
+    it('replaces a shorter stall inside the cooldown without mixing their garbage collection', () => {
+      let pending: GcPause[] = [];
+      const { logger, monitor, tick } = startMonitor({
+        createGcSource: () => ({ drain: () => pending.splice(0), stop: vi.fn() }),
+      });
+      try {
+        tick(3_000);
+        tick(4_000);
+        pending = [{ startTime: 14_000, duration: 1_000, major: true }];
+        tick(8_000);
+        pending = [{ startTime: 18_000, duration: 5_000, major: true }];
+        for (let i = 0; i < 60; i += 1) tick(500);
+        expect(logger.warn).toHaveBeenCalledTimes(2);
+        expect(logger.warn.mock.calls[1]![1]).toMatchObject({
+          sampleEndAtMs: 25_000, lagMs: 7_500, gcMs: 5_000, maxGcMs: 5_000,
+        });
+        expect(logger.info).toHaveBeenCalledTimes(1);
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('treats an overflowing garbage collection batch as unknown instead of reporting part of it', () => {
+      let records: unknown[] = [];
+      class FakeObserver {
+        observe() {}
+        disconnect() {}
+        takeRecords() { return records; }
+      }
+      const source = createPerformanceGcSource(FakeObserver as unknown as typeof PerformanceObserver);
+      const entry = { startTime: 1, duration: 2, detail: { kind: 1 } };
+      records = new Array(MAX_PENDING_GC_PAUSES).fill(entry);
+      expect(source.drain()).toHaveLength(MAX_PENDING_GC_PAUSES);
+      records = new Array(MAX_PENDING_GC_PAUSES + 1).fill(entry);
+      expect(source.drain()).toBeUndefined();
+      records = [entry];
+      expect(source.drain()).toHaveLength(1);
+    });
+
+    it.each(['win32', 'linux'] as const)('omits process query time on %s without calling it a failure', (platform) => {
+      const { clock, logger, monitor, tick } = startMonitor({ platform });
+      try {
+        measureProcessQuery(() => { clock.now += 3_000; }, () => clock.now);
+        tick(0);
+        const meta = logger.warn.mock.calls[0]![1];
+        expect(meta).not.toHaveProperty('processQueryMs');
+        expect(meta).not.toHaveProperty('failedDiagnostics');
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('marks a failing main-thread CPU counter and omits an unsupported one', () => {
+      const cpu = vi.spyOn(process, 'threadCpuUsage').mockImplementation(() => { throw new Error('unavailable'); });
+      const failing = startMonitor();
+      const unsupported = startMonitor({ platform: 'win32' });
+      try {
+        failing.tick(3_000);
+        unsupported.tick(3_000);
+        const failedMeta = failing.logger.warn.mock.calls[0]![1];
+        expect(failedMeta).toMatchObject({ lagMs: 2_500, failedDiagnostics: ['mainThreadCpu'] });
+        expect(failedMeta).not.toHaveProperty('mainThreadCpuMs');
+        const unsupportedMeta = unsupported.logger.warn.mock.calls[0]![1];
+        expect(unsupportedMeta).not.toHaveProperty('mainThreadCpuMs');
+        expect(unsupportedMeta).not.toHaveProperty('failedDiagnostics');
+      } finally {
+        failing.monitor.stop();
+        unsupported.monitor.stop();
+        cpu.mockRestore();
+      }
+    });
+
+    it('omits spawn time without calling it a failure when the runtime never traces spawns', () => {
+      const { logger, monitor, tick } = startMonitor();
+      try {
+        tick(3_000);
+        const meta = logger.warn.mock.calls[0]![1];
+        expect(meta).not.toHaveProperty('spawnMs');
+        expect(meta).not.toHaveProperty('failedDiagnostics');
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('keeps spawn timing separate between two monitors', () => {
+      const broken = startMonitor({ monotonicNow: () => { throw new Error('clock'); } });
+      const healthy = startMonitor();
+      try {
+        channel('tracing:child_process.spawn:start').publish({});
+        healthy.clock.now += 2_500;
+        channel('tracing:child_process.spawn:end').publish({});
+        const late = startMonitor();
+        try {
+          broken.clock.now += 3_000;
+          late.clock.now += 3_000;
+          healthy.tick(0);
+          expect(healthy.logger.warn.mock.calls[0]![1]).toMatchObject({ spawnMs: 2_500 });
+          expect(healthy.logger.warn.mock.calls[0]![1]).not.toHaveProperty('failedDiagnostics');
+          expect(broken.logger.warn.mock.calls[0]![1]).not.toHaveProperty('spawnMs');
+          expect(broken.logger.warn.mock.calls[0]![1].failedDiagnostics).toContain('spawn');
+          expect(late.logger.warn.mock.calls[0]![1]).not.toHaveProperty('spawnMs');
+        } finally {
+          late.monitor.stop();
+        }
+      } finally {
+        healthy.monitor.stop();
+        broken.monitor.stop();
+      }
+    });
+
+    describe('spawn trace subscriptions', () => {
+      const start = channel('tracing:child_process.spawn:start');
+      const end = channel('tracing:child_process.spawn:end');
+      const error = channel('tracing:child_process.spawn:error');
+
+      afterEach(() => {
+        Reflect.deleteProperty(end, 'subscribe');
+        Reflect.deleteProperty(start, 'unsubscribe');
+      });
+
+      it('still warns, omits spawn time and leaves nothing subscribed when subscribing fails', () => {
+        Object.defineProperty(end, 'subscribe', {
+          configurable: true,
+          value: () => { throw new Error('subscribe'); },
+        });
+        const { logger, monitor, tick } = startMonitor();
+        try {
+          expect([start, end, error].map((item) => item.hasSubscribers)).toEqual([false, false, false]);
+          tick(3_000);
+          const meta = logger.warn.mock.calls[0]![1];
+          expect(meta).toMatchObject({ lagMs: 2_500, failedDiagnostics: ['spawn'] });
+          expect(meta).not.toHaveProperty('spawnMs');
+        } finally {
+          monitor.stop();
+        }
+      });
+
+      it('finishes stopping when one unsubscribe fails', () => {
+        const { monitor } = startMonitor();
+        const unsubscribe = start.unsubscribe.bind(start);
+        Object.defineProperty(start, 'unsubscribe', {
+          configurable: true,
+          value: (listener: Parameters<typeof unsubscribe>[0]) => {
+            unsubscribe(listener);
+            throw new Error('unsubscribe');
+          },
+        });
+        expect(() => monitor.stop()).not.toThrow();
+        expect([start, end, error].map((item) => item.hasSubscribers)).toEqual([false, false, false]);
+        expect(vi.getTimerCount()).toBe(0);
+      });
     });
 
     it('starts a fresh report window when writing a warning fails', () => {
