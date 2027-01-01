@@ -12,6 +12,7 @@ import { sharedCommandGate } from '../../maker-host/shared-command-gate.js';
 import { listTaskExecutorProcesses } from '../../process-monitor/codex-process-registry.js';
 import { resourceGovernor } from '../../resource-governor/index.js';
 import { resolveInstalledPowerShell } from '../../remote-agent/windowsPowerShell.js';
+import * as atomicFile from '../../utils/atomicWriteFile.js';
 import type { DeviceSharePolicy } from '../../../shared/deviceShare.js';
 
 const roots: string[] = [];
@@ -29,11 +30,11 @@ const mutations: DeviceShareAction[] = [
   { kind: 'edit', path: 'file', oldText: 'old', newText: 'new', replaceAll: true },
 ];
 
-function setup() {
+function setup(canExecute = () => true) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'device-share-')));
   roots.push(root);
   const workspace: DeviceShareWorkspace = { open: vi.fn(async (cwd: string) => ({ cwd })), run: vi.fn(async () => ({ text: 'output' })) };
-  const host = new DeviceShareHost(root, workspace, () => true);
+  const host = new DeviceShareHost(root, workspace, () => true, canExecute);
   host.update('share', policy);
   const call = (raw: unknown) => host.handle(guest, raw);
   const allocate = async (overrides = {}) => {
@@ -51,8 +52,8 @@ function execute(workspaceId: string, action: DeviceShareAction = read) {
 const heavy: DeviceShareAction = { kind: 'shell', command: 'pnpm test' };
 const light: DeviceShareAction = { kind: 'shell', command: 'pwd' };
 
-function limited(limits: { total: number; heavy: number }, giveUpAfterMs = 0) {
-  const shared = setup();
+function limited(limits: { total: number; heavy: number }, giveUpAfterMs = 0, canExecute = () => true) {
+  const shared = setup(canExecute);
   const clock = { now: 0 };
   const gate = createCommandConcurrencyGate({
     readMaxConcurrent: () => limits, log: { info() {}, warn() {} }, repumpIntervalMs: 20, now: () => clock.now,
@@ -132,12 +133,34 @@ describe('shared commands follow the resource limits of the computer that runs t
   });
 
   it('does not mark the worktree as used by a command that was not started', async () => {
-    const { workspace, allocate, approve, occupy, call } = limited({ total: 0, heavy: 1 });
+    const { workspace, host, allocate, approve, occupy, call } = limited({ total: 0, heavy: 1 });
     workspace.release = vi.fn(async () => undefined);
     const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
     await occupy();
-    expect(await approve(workspaceId, heavy)).toMatchObject({ exitCode: 75 });
+    const pending = approve(workspaceId, heavy);
+    expect(host.hasSharedExecution()).toBe(false);
+    expect(await pending).toMatchObject({ exitCode: 75 });
+    expect(host.hasSharedExecution()).toBe(false);
     await expect(call({ op: 'release', workspaceId })).resolves.toEqual({ released: true });
+  });
+
+  it('denies execution and releases the slot when leaving begins while waiting for admission', async () => {
+    let allowed = true;
+    const shared = limited({ total: 0, heavy: 1 }, 0, () => allowed);
+    const { workspace, host, allocate, approve, gate } = shared;
+    const workspaceId = await allocate();
+    const admit = shared.workspace.admit!;
+    shared.workspace.admit = async (...args) => {
+      expect(host.hasSharedExecution()).toBe(false);
+      const permit = await admit(...args);
+      expect(gate.snapshot().running).toBe(1);
+      allowed = false;
+      return permit;
+    };
+    await expect(approve(workspaceId, heavy)).rejects.toThrow('DEVICE_SHARE_DENIED');
+    expect(workspace.run).not.toHaveBeenCalled();
+    expect(host.hasSharedExecution()).toBe(false);
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
   });
 
   it.each(['cancel', 'revoke', 'downgrade', 'account change', 'membership change'])(
@@ -240,6 +263,235 @@ describe('shared commands follow the resource limits of the computer that runs t
 });
 
 describe('device sharing host', () => {
+  it('blocks incoming execution during a reversible leave without reserving the request', async () => {
+    let held = true;
+    const { allocate, workspace, host, call } = setup(() => !held);
+    const request = execute(await allocate());
+    await expect(call(request)).rejects.toThrow();
+    expect(workspace.run).not.toHaveBeenCalled();
+    expect(host.hasSharedExecution()).toBe(false);
+    held = false;
+    await call(request);
+    expect(workspace.run).toHaveBeenCalledOnce();
+  });
+
+  it('reports only executing actions until the last one settles', async () => {
+    const { allocate, workspace, host, call } = setup();
+    const notice = () => host.hasSharedExecution();
+    expect(notice()).toBe(false);
+    const preparing = allocate({ projectRoot: 'project' });
+    expect(notice()).toBe(false);
+    const workspaceId = await preparing;
+    const context = call({ op: 'context', workspaceId }).catch(() => undefined);
+    expect(notice()).toBe(false);
+    await context;
+    const a = call(execute(workspaceId));
+    const b = call(execute(workspaceId));
+    expect(notice()).toBe(true);
+    await Promise.all([a, b]);
+    expect(notice()).toBe(false);
+    vi.mocked(workspace.run).mockRejectedValueOnce(new Error('interrupted'));
+    await expect(call(execute(workspaceId))).rejects.toThrow('interrupted');
+    expect(notice()).toBe(false);
+    const release = call({ op: 'release', workspaceId });
+    expect(notice()).toBe(false);
+    await release;
+  });
+
+  it.each(['revoked', 'closed', 'unconfirmed'])('rechecks %s worktrees after the last command from a previous owner settles', async state => {
+    const { root, workspace, call, host, allocate } = setup();
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    workspace.release = vi.fn(async () => undefined);
+    const first = Promise.withResolvers<{ text: string }>();
+    const last = Promise.withResolvers<{ text: string }>();
+    vi.mocked(workspace.run).mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
+    const a = call(execute(workspaceId));
+    const b = call(execute(workspaceId));
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    restored.update('share', null);
+    const cleanup = restored.cleanupRevoked('share');
+    first.resolve({ text: 'late' });
+    await expect(a).rejects.toThrow();
+    expect(workspace.release).not.toHaveBeenCalled();
+    if (state === 'closed') restored.close();
+    if (state === 'unconfirmed') last.reject(new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED'));
+    else last.resolve({ text: 'late' });
+    await expect(b).rejects.toThrow();
+    await cleanup;
+    expect(workspace.release).toHaveBeenCalledTimes(state === 'revoked' ? 1 : 0);
+  });
+
+  it.each(['clean', 'reauthorized', 'quarantined', 'closed-again'])('resumes only confirmed revocation after return with %s work', async state => {
+    const { root, workspace, call, host, allocate } = setup();
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    workspace.release = vi.fn(async () => undefined);
+    const action = Promise.withResolvers<{ text: string }>();
+    vi.mocked(workspace.run).mockReturnValueOnce(action.promise);
+    const pending = call(execute(workspaceId));
+    host.update('share', null);
+    await host.cleanupRevoked('share');
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    const cleanup = restored.resumeRevokedCleanup();
+    if (state === 'reauthorized') restored.update('share', policy);
+    if (state === 'closed-again') restored.close();
+    expect(workspace.release).not.toHaveBeenCalled();
+    if (state === 'quarantined') action.reject(new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED'));
+    else action.resolve({ text: 'late' });
+    await expect(pending).rejects.toThrow();
+    await cleanup;
+    await new DeviceShareHost(root, workspace, () => true).resumeRevokedCleanup();
+    expect(workspace.release).toHaveBeenCalledTimes(['clean', 'closed-again'].includes(state) ? 1 : 0);
+  });
+
+  it.each([false, true])('waits for interrupted automatic cleanup before reuse (reauthorized=%s)', async reauthorized => {
+    const { root, workspace, call, host, allocate } = setup();
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    workspace.release = vi.fn(async () => undefined).mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+    });
+    const pending = call(execute(workspaceId));
+    host.update('share', null);
+    await host.cleanupRevoked('share');
+    await expect(pending).rejects.toThrow();
+    await started.promise;
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    const cleanup = restored.resumeRevokedCleanup();
+    if (reauthorized) {
+      restored.update('share', policy);
+      await expect(restored.handle(guest, execute(workspaceId))).rejects.toThrow();
+    }
+    expect(workspace.release).toHaveBeenCalledTimes(1);
+    release.reject(new Error('aborted'));
+    await cleanup;
+    expect(workspace.release).toHaveBeenCalledTimes(reauthorized ? 1 : 2);
+    if (reauthorized) await expect(restored.handle(guest, execute(workspaceId))).resolves.toEqual({ text: 'output' });
+  });
+
+  it('finishes metadata cleanup only once after a successful worktree removal crosses a switch', async () => {
+    const { root, workspace, host, allocate } = setup();
+    const id = await allocate({ useWorktree: true, projectRoot: 'project' });
+    const removed = Promise.withResolvers<void>();
+    workspace.release = vi.fn(() => removed.promise);
+    host.update('share', null);
+    const pending = host.cleanupRevoked('share');
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    const resumed = restored.resumeRevokedCleanup();
+    removed.resolve();
+    await Promise.all([pending, resumed]);
+    expect(workspace.release).toHaveBeenCalledTimes(1);
+    expect(readdirSync(root, { recursive: true }).some(name => name.toString().endsWith(id + '.json'))).toBe(false);
+  });
+
+  it('keeps deferred revocation cleanup when owner validity ends before close', async () => {
+    const { root, workspace } = setup();
+    let active = true;
+    const host = new DeviceShareHost(root, workspace, () => active);
+    host.update('share', policy);
+    const { workspaceId } = await host.handle(guest, { ...prepare, useWorktree: true, projectRoot: 'project' }) as { workspaceId: string };
+    const started = Promise.withResolvers<void>();
+    workspace.release = vi.fn<NonNullable<DeviceShareWorkspace['release']>>(async () => undefined).mockImplementationOnce((_root, _id, signal) => new Promise<void>((_resolve, reject) => {
+      started.resolve();
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }));
+    host.update('share', null);
+    const pending = host.cleanupRevoked('share');
+    await started.promise;
+    active = false;
+    await pending;
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    await restored.resumeRevokedCleanup();
+    expect(workspace.release).toHaveBeenCalledTimes(2);
+    expect(readdirSync(root, { recursive: true }).some(name => name.toString().endsWith(workspaceId + '.json'))).toBe(false);
+  });
+
+  it('counts in-flight requests against the owner replay limit before dispatch', async () => {
+    const { call, workspace, allocate } = setup();
+    const workspaceId = await allocate();
+    for (let i = 0; i < 8191; i++) await call(execute(workspaceId));
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => call(execute(workspaceId))));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(workspace.run).toHaveBeenCalledTimes(8192);
+  });
+
+  it('keeps an unconfirmed allocation isolated across owners when recording quarantine fails', async () => {
+    const { root, workspace, call, host, allocate } = setup();
+    const workspaceId = await allocate({ projectRoot: 'project' });
+    vi.mocked(workspace.run).mockRejectedValueOnce(new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED'));
+    const write = vi.spyOn(atomicFile, 'atomicWriteFileSync').mockImplementationOnce(() => { throw new Error('ENOSPC'); });
+    try {
+      const pending = call(execute(workspaceId));
+      host.close();
+      await expect(pending).rejects.toThrow('ENOSPC');
+    } finally {
+      write.mockRestore();
+    }
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    await expect(restored.handle(guest, execute(workspaceId))).rejects.toThrow('DEVICE_SHARE_DENIED');
+    await expect(restored.handle(guest, { op: 'release', workspaceId })).rejects.toThrow('DEVICE_SHARE_DENIED');
+    expect(workspace.run).toHaveBeenCalledOnce();
+  });
+
+  it('blocks a returning owner until the old command settles and rejects redelivery of its unknown result', async () => {
+    const { root, workspace, host, allocate, call } = setup();
+    const workspaceId = await allocate({ projectRoot: 'project' });
+    const other = await allocate({ clientId: randomUUID() });
+    const request = { ...execute(workspaceId, mutations[0]), approved: true };
+    let finish!: (value: { text: string }) => void;
+    vi.mocked(workspace.run).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = call(request);
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    await expect(restored.handle(guest, execute(other))).resolves.toMatchObject({ text: 'output' });
+    await expect(restored.handle(guest, execute(workspaceId))).rejects.toThrow('DEVICE_SHARE_DENIED');
+    await expect(restored.handle(guest, { op: 'release', workspaceId })).rejects.toThrow('DEVICE_SHARE_DENIED');
+    finish({ text: 'late' });
+    await expect(pending).rejects.toThrow();
+    await expect(restored.handle(guest, request)).rejects.toThrow('DEVICE_SHARE_DENIED');
+    await expect(restored.handle(guest, execute(workspaceId))).resolves.toMatchObject({ text: 'output' });
+    expect(workspace.run).toHaveBeenCalledTimes(3);
+  });
+
+  it('aborts sibling commands when a process tree cannot be confirmed stopped', async () => {
+    const { workspace, call, allocate } = setup();
+    const workspaceId = await allocate();
+    let finish!: (value: { text: string }) => void;
+    vi.mocked(workspace.run).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED'));
+    const pending = call(execute(workspaceId));
+    await expect(call({ ...execute(workspaceId, mutations[0]), approved: true })).rejects.toThrow('TERMINATION_UNCONFIRMED');
+    finish({ text: 'late' });
+    await expect(pending).rejects.toThrow();
+    expect(vi.mocked(workspace.run).mock.calls[0][3].aborted).toBe(true);
+  });
+
+  it('rejects redelivery after a long command outlives the request cache and loses its reply', async () => {
+    const { root, host, workspace, call, allocate } = setup();
+    const workspaceId = await allocate();
+    const request = { ...execute(workspaceId, mutations[0]), approved: true };
+    vi.useFakeTimers();
+    try {
+      vi.mocked(workspace.run).mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(11 * 60_000);
+        host.close();
+        return { text: 'late' };
+      });
+      await expect(call(request)).rejects.toThrow('DEVICE_SHARE_DENIED');
+      const restored = new DeviceShareHost(root, workspace, () => true);
+      await expect(restored.handle(guest, request)).rejects.toThrow('DEVICE_SHARE_DENIED');
+      expect(workspace.run).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps an unconfirmed process tree quarantined through revoke and restart', async () => {
     const { host, call, allocate, workspace, root } = setup();
     const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });

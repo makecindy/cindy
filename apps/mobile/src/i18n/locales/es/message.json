@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Un mensaje de Cindy",
     "turnChanges": {
       "title": "Se modificaron {{count}} archivos",
+      "single": "Se modificó {{name}}",
       "partial": "Solo se muestran los cambios registrados con exactitud"
     },
     "sourceLocalApp": "Enviado por la aplicación local “{{name}}”",

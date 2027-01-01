@@ -66,6 +66,7 @@
       "ssh": "Ainda indisponível no modo de serviço em segundo plano: projetos remotos SSH"
     },
     "shareOut": "Ainda indisponível no modo de serviço em segundo plano: compartilhar modelos com outras pessoas. Os compartilhamentos existentes ficam pausados até que uma versão futura ofereça suporte.",
+    "selfHostedRelay": "Ainda indisponível no modo de serviço em segundo plano: retransmissor próprio. Aguarde uma versão futura.",
     "providerGroup": "Ainda indisponível no modo de serviço em segundo plano: grupos de computadores"
   },
   "profileHandover": {
@@ -87,6 +88,7 @@
     "SWITCH_POSTPONED_UNSENT": "Há conteúdo não enviado, então o Cindy não mudou para o serviço em segundo plano desta vez. Abra o Cindy novamente quando terminar para tentar de novo.",
     "SWITCH_POSTPONED_BUSY": "Há tarefas em andamento, então o Cindy não mudou para o serviço em segundo plano desta vez. Abra o Cindy novamente quando terminarem para tentar de novo.",
     "SWITCH_POSTPONED_SHARING": "Este computador está compartilhando modelos com outras pessoas, e o serviço em segundo plano ainda não consegue assumir o compartilhamento. Por isso, a mudança não foi feita desta vez. Revogue os compartilhamentos e abra o Cindy novamente ou aguarde uma versão futura.",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Depois da mudança para o serviço em segundo plano, retransmissores próprios ainda não têm suporte. Por isso, a mudança não será feita por enquanto.",
     "ENTRY_REFUSED": "O Cindy não reconhece este arquivo na pasta de dados. Para proteger seus dados, ele não foi aberto desta vez:",
     "ENTRY_REFUSED_HELP": "Feche os programas que possam estar usando o arquivo, mova-o para outro lugar sem excluí-lo e abra o Cindy novamente. Se ele ainda não abrir, reinicie o computador e tente de novo.",
     "ENTRY_LINKED": "Este arquivo na pasta de dados do Cindy está vinculado a um arquivo em outro lugar. Para proteger seus dados, ele não foi aberto desta vez:",
@@ -15684,6 +15686,7 @@
       "syncing": "Verificando status do login…",
       "syncFailed": "Não foi possível atualizar o status de algumas contas",
       "switchFailed": "Não foi possível trocar de conta. Entre nessa conta novamente",
+      "sharedExecution": "Este computador está executando tarefas para outras pessoas pelo compartilhamento de dispositivos. Se continuar, essas tarefas serão interrompidas.",
       "runningTaskTitle": "Parar as tarefas em execução e trocar de conta?",
       "runningTaskDescription": "Há tarefas em execução. A troca de conta vai interrompê-las primeiro, e o trabalho não concluído não continuará.",
       "runningTaskConfirm": "Parar tarefas e trocar",
@@ -27258,6 +27261,7 @@
     },
     "confirm": {
       "logoutTitle": "Sair",
+      "logoutLocalInterruption": "Ao sair, as tarefas em andamento neste dispositivo serão interrompidas.",
       "logoutDescription": "Sair da conta atual?",
       "logoutScheduleDescription_one": "{{count}} tarefa agendada será pausada e continuará quando você entrar de novo.",
       "logoutScheduleDescription_other": "{{count}} tarefas agendadas serão pausadas e continuarão quando você entrar de novo.",

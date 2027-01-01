@@ -13,7 +13,7 @@ import { stallPhases } from './stallWork';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
-import { isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
+import { classifySyncErrorCode as classifyMobileSyncError, isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
 import {
   JS_ERROR_NAMES,
@@ -329,6 +329,7 @@ export function buildProjectCatalogReadFailureDiagnostic(
     meta: compactMeta({
       source: 'new-session',
       phase: 'project-catalog',
+      reason: classifyMobileSyncError(error),
       durationMs: boundedCount(input.durationMs),
       retryCount: boundedCount(input.consecutiveFailures),
     }),

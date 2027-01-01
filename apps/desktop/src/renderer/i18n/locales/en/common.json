@@ -66,6 +66,7 @@
       "ssh": "Not available yet in background service mode: SSH remote projects"
     },
     "shareOut": "Not available yet in background service mode: sharing models with other people. Existing shares are paused until a later version supports this.",
+    "selfHostedRelay": "Not available yet in background service mode: self-hosted relay. Wait for a later version.",
     "providerGroup": "Not available yet in background service mode: computer groups"
   },
   "profileHandover": {
@@ -87,6 +88,7 @@
     "SWITCH_POSTPONED_UNSENT": "There is unsent content, so Cindy didn’t switch to the background service this time. Reopen Cindy once you’re done to try again.",
     "SWITCH_POSTPONED_BUSY": "Sessions are currently running, so Cindy didn’t switch to the background service this time. Reopen Cindy once they finish to try again.",
     "SWITCH_POSTPONED_SHARING": "This computer is sharing models with other people, and the background service can’t take over sharing yet, so Cindy didn’t switch this time. To switch now, revoke the shares and reopen Cindy, or wait for a later version.",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Self-hosted relays aren’t supported yet after switching to the background service, so Cindy isn’t switching for now.",
     "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
     "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
@@ -15527,6 +15529,7 @@
       "syncing": "Checking sign-in status…",
       "syncFailed": "Some account statuses could not be updated",
       "switchFailed": "Could not switch accounts. Sign in to that account again",
+      "sharedExecution": "Other users are running commands on this shared computer. Continuing will interrupt those commands.",
       "runningTaskTitle": "Stop running sessions and switch accounts?",
       "runningTaskDescription": "Sessions are currently running. Switching accounts will stop them first, and unfinished work will not continue.",
       "runningTaskConfirm": "Stop Sessions and Switch",
@@ -26926,6 +26929,7 @@
     },
     "confirm": {
       "logoutTitle": "Sign out",
+      "logoutLocalInterruption": "Signing out will interrupt running sessions on this device.",
       "logoutDescription": "Sign out of the current account?",
       "logoutScheduleDescription_one": "{{count}} schedule will pause and resume when you sign in again.",
       "logoutScheduleDescription_other": "{{count}} schedules will pause and resume when you sign in again.",
