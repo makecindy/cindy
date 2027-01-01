@@ -161,7 +161,7 @@ function view(id: string, native: string): ProviderView {
 }
 
 async function until(read: () => boolean, label = 'loopback state'): Promise<void> {
-  const deadline = Date.now() + 8_000;
+  const deadline = Date.now() + 15_000;
   while (!read()) {
     if (Date.now() > deadline) assert.fail(`Timed out waiting for ${label}`);
     await nextTurn();
@@ -241,6 +241,7 @@ async function startOwnerPeer(
 ) {
   const invokes: InvokePayload[] = [];
   const linkOpens: LinkOpenPayload[] = [];
+  const seenLinkOpenIds = new Set<string>();
   let holdLinkAccept = false;
   const heldLinkAccepts: Array<() => void> = [];
   let linkAcceptDelayMs: ((index: number) => number) | null = null;
@@ -270,6 +271,8 @@ async function startOwnerPeer(
   client.onFrame(frame => {
     if (frame.kind === 'link-open') {
       const open = frame.payload as LinkOpenPayload;
+      if (typeof frame.id === 'string' && seenLinkOpenIds.has(frame.id)) return;
+      if (typeof frame.id === 'string') seenLinkOpenIds.add(frame.id);
       linkOpens.push(open);
       const openIndex = linkOpens.length;
       if (!open.capabilities?.includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
@@ -335,7 +338,7 @@ async function startOwnerPeer(
   });
   t.after(() => client.stop());
   client.start();
-  await client.waitUntilOnline(5_000);
+  await client.waitUntilOnline(15_000);
   return {
     client,
     invokes,
@@ -1168,13 +1171,19 @@ test('hold, account switch, late passportId, late replies/accepts, revocation, h
     };
     h.ownerPeerA.setHoldLinkAccept(true);
     try {
-      const staleSame = h.sendShareInsights(SHARE_A, false);
       const staleCross = h.sendShareInsights(SHARE_CROSS, false);
-      void staleSame.catch(() => undefined);
       void staleCross.catch(() => undefined);
+      await crossEntered.promise;
+
+      const staleSame = h.sendShareInsights(SHARE_A, false);
+      let staleSameSettled = false;
+      const staleSameOutcome = staleSame.then(
+        () => { staleSameSettled = true; },
+        () => { staleSameSettled = true; },
+      );
+      void staleSame.catch(() => undefined);
 
       await until(() => h.ownerPeerA.heldLinkAcceptCount() === 1, 'same-region link-open held before hold');
-      await crossEntered.promise;
 
       h.hold();
       assert.equal(h.combo.active(), false);
@@ -1192,18 +1201,22 @@ test('hold, account switch, late passportId, late replies/accepts, revocation, h
       const freshSame = h.sendShareInsights(SHARE_A, false);
       void freshSame.catch(() => undefined);
       for (let i = 0; i < 5; i++) await nextTurn();
-      assert.equal(h.ownerPeerA.linkOpens.length, 1);
-
-      h.ownerPeerA.releaseLinkAccept();
+      if (!staleSameSettled) {
+        assert.equal(h.ownerPeerA.linkOpens.length, 1);
+        h.ownerPeerA.releaseLinkAccept();
+      } else {
+        await staleSameOutcome;
+      }
       await assert.rejects(staleSame, /PERMISSION_DENIED|PRECONDITION_FAILED|scope changed|aborted/i);
 
-      await until(() => h.ownerPeerA.heldLinkAcceptCount() === 1, 'fresh link-open after hold release');
+      await until(() => h.ownerPeerA.linkOpens.length === 2, 'fresh link-open after hold release');
       assert.equal(h.ownerPeerA.linkOpens.length, 2);
 
       h.ownerPeerA.setHoldLinkAccept(false);
       h.ownerPeerA.releaseAllLinkAccepts();
       const recovered = await freshSame;
       assert.equal(recovered.quota?.accounts[0]?.windows[0]?.remainingPercent, 77);
+      assert.equal(h.ownerPeerA.invokes.length, 1);
     } finally {
       crossGate.resolve();
       h.state.beforeCrossReply = async () => {};

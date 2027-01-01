@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { CodexRateLimitAccountIdentity, CodexRateLimitResetServiceDeps } from './codexRateLimitReset.js';
 import { codexAuthPathsShareIdentity } from '../maker-host/codex-auth-link.js';
+import { readCodexUsageLogin } from '../maker-host/codexLoginRenewalCore.js';
 import { getCodexHome } from '../maker-host/codex-home-path.js';
 import { isNativeProviderAuthBoundToSharedSystemCredential } from '../maker-host/nativeProviderAuthBinding.js';
 import { accountDirectory, readPool } from '../subscription-accounts/store.js';
@@ -75,6 +76,17 @@ export async function readCodexWebUsageCredentials(
     return credentials;
   }
   throw new Error('Default Codex usage credentials changed during refresh');
+}
+
+export async function readCodexWebUsageLogin(
+  providerId: string | undefined,
+  accessToken: string,
+  accountHome: (providerId: string) => string,
+) {
+  const home = providerId && providerId !== 'openai'
+    ? accountHome(providerId)
+    : await detachedDefaultCodexHome() ?? getCodexHome();
+  return readCodexUsageLogin(path.join(home, 'auth.json'), accessToken);
 }
 
 export async function readDefaultCodexHomeIdentity(

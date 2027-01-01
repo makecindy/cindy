@@ -48,13 +48,16 @@ export function codexProfileEnv(directory: string): Record<string, string> {
   return env;
 }
 
+type LoginProxyEnv = (directory: string) => Promise<Record<string, string>>;
+
 export async function runCodexProfileLogin(binary: string, directory: string, signal: AbortSignal,
-  codexFailure: (reason: string) => Error): Promise<void> {
+  codexFailure: (reason: string) => Error, loginProxyEnv?: LoginProxyEnv): Promise<void> {
+  const proxyEnv = await loginProxyEnv?.(directory);
   if (signal.aborted) throw new Error('login_cancelled');
   await new Promise<void>((resolve, reject) => {
     const child = spawn(binary, ['login'], {
       cwd: homedir(),
-      env: codexProfileEnv(directory),
+      env: { ...codexProfileEnv(directory), ...proxyEnv },
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     });
@@ -102,7 +105,7 @@ async function readLoginSettings(directory: string, codexFailure: (reason: strin
 export const CODEX_PROFILE_LOGIN_NOTES = '换到临时目录登录时，要带上 codex login（0.180.0）会从账号目录读、缺了可能登录不上的内容：.env 里的代理和证书；config.toml 里的登录方式、工作区限制和系统代理开关；Windows 上还有同目录的 managed_config.toml，它盖过 config.toml。其余设置不影响登录，不带。';
 
 export async function replaceCodexProfileLogin(binary: string, directory: string, signal: AbortSignal,
-  codexFailure: (reason: string) => Error, confirm: (staging: string) => Promise<void>): Promise<void> {
+  codexFailure: (reason: string) => Error, confirm: (staging: string) => Promise<void>, loginProxyEnv?: LoginProxyEnv): Promise<void> {
   const settings = await readLoginSettings(directory, codexFailure);
   if (settings.cli_auth_credentials_store !== 'file') throw new Error('not_a_subscription');
   const environment = await readProfileFile(directory, '.env', codexFailure);
@@ -111,7 +114,7 @@ export async function replaceCodexProfileLogin(binary: string, directory: string
     await mkdir(staging, { recursive: true, mode: 0o700 });
     await writeFile(path.join(staging, 'config.toml'), stringify(settings), { mode: 0o600 });
     if (environment) await writeFile(path.join(staging, '.env'), environment, { mode: 0o600 });
-    await runCodexProfileLogin(binary, staging, signal, codexFailure);
+    await runCodexProfileLogin(binary, staging, signal, codexFailure, loginProxyEnv);
     await confirm(staging);
     renameSync(path.join(staging, 'auth.json'), path.join(directory, 'auth.json'));
   } finally {
