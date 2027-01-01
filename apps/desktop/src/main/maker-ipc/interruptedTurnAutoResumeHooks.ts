@@ -353,6 +353,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: true,
                   ...(fallback.modelGroupRecoveryStop ? { modelGroupRecoveryStop: fallback.modelGroupRecoveryStop } : {}),
+                  ...(fallback.outcome === 'exhausted' ? { groupFailureSignals: rawSignals } : {}),
                 });
                 if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
                   resumeQuotaWait?.(sessionId, item, signals);

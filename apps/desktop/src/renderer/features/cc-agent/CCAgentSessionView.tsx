@@ -2912,26 +2912,26 @@ function CCAgentSessionContent({
   );
   const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
     && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
-  const liveRecoveryStop = error && errorPersistId
-    ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg.modelGroupRecoveryStop
-      : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.modelGroupRecoveryStop : undefined
+  const boundFailure = error && errorPersistId
+    ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg
+      : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow : undefined
     : undefined;
   const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
-  const livePersistedErrorProviderId = error && errorPersistId
-    ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg.errorProviderId
-      : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.errorProviderId
-      : undefined
-    : undefined;
   const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
     ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null
-    : livePersistedErrorProviderId ?? legacyLiveErrorSourceProviderId;
+    : boundFailure?.errorProviderId ?? legacyLiveErrorSourceProviderId;
   const liveErrorSourceProviderPending = Boolean(error && errorPersistId
     && errorTailMsg?.clientId !== errorPersistId
     && liveErrorPersistedRow?.clientId !== errorPersistId
     && liveErrorPersistedRowPending);
   const boundAcpResetAt = boundAcpQuota?.errorUsageResetAt;
+  const boundPiResetAt = boundFailure?.persistedAgentKind === 'pi' &&
+    boundFailure.modelGroupRecoveryStop?.stop === 'candidates-exhausted' &&
+    (boundFailure.errorUsageResetAt ?? 0) > Date.now()
+    ? boundFailure.errorUsageResetAt : undefined;
   const liveUsageLimitRecovery = boundAcpResetAt !== undefined && usageLimitRecovery?.resetAtMs !== boundAcpResetAt
-    ? { ...usageLimitRecovery, isAccountUsageLimit: true, resetAtMs: boundAcpResetAt } : usageLimitRecovery;
+    ? { ...usageLimitRecovery, isAccountUsageLimit: true, resetAtMs: boundAcpResetAt }
+    : boundPiResetAt !== undefined ? { ...usageLimitRecovery, resetAtMs: boundPiResetAt } : usageLimitRecovery;
   const dismissedErrorTailMsg = useMemo(
     () => findDismissedErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
@@ -7342,7 +7342,7 @@ function CCAgentSessionContent({
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}
-                modelGroupRecoveryStop={liveRecoveryStop}
+                modelGroupRecoveryStop={boundFailure?.modelGroupRecoveryStop}
                 toolLoop={toolLoop}
                 outputLimit={outputLimit}
                 actionRequired={actionRequired}

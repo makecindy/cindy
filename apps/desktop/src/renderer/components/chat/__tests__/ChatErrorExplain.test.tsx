@@ -146,6 +146,30 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
     expect(screen.queryByTestId('notice-explain-trigger')).toBeNull();
   });
 
+  it('shows the saved Pi model-group retry time in the reopened tail and historical card', async () => {
+    const i18n = await createZhI18n();
+    const resetAtMs = Date.UTC(2030, 5, 1, 10, 30);
+    const message = '429: ' + JSON.stringify({ error: { type: 'rate_limit_error',
+      message: `all accounts are cooling down (rate limited: not asked again before ${new Date(resetAtMs).toISOString()})`,
+    } });
+    const resetAt = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(resetAtMs);
+    const saved = mapServerMessages([{
+      id: 'pi-failure', clientId: 'pi-failure', sessionId: 'pi-session', role: 'error', agentKind: 'pi',
+      createdAt: '2030-06-01T10:00:00Z', content: {
+        message, usageResetAt: resetAtMs, modelGroupRecoveryStop: { stop: 'candidates-exhausted', candidates: [] },
+      },
+    } as Message])[0];
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorTailErrorBanner errorText={saved.content} errorCreatedAt={saved.createdAt}
+          agentKind="pi" usageResetAt={saved.errorUsageResetAt} modelGroupRecoveryStop={saved.modelGroupRecoveryStop}
+          onContinue={vi.fn()} onDismiss={vi.fn()} />
+        <ErrorMessageCard message={saved.content} usageResetAt={saved.errorUsageResetAt} />
+      </I18nextProvider>,
+    );
+    expect(screen.queryAllByText(`请求受限 · 可在 ${resetAt} 后重试。`)).toHaveLength(2);
+  });
+
   it('names external provider and opens explain popover for safety refusal, overload, stream interrupt, 5xx, access denied, quota, usage limit, and encrypted content', async () => {
     const i18n = await createZhI18n();
     providersMock.mockReturnValue([

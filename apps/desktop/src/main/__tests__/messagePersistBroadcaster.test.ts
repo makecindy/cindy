@@ -4762,6 +4762,82 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     };
   }
 
+  it.each([
+    ['reported deadline', undefined, true],
+    ['structured time', 90_000, true],
+    ['no time', undefined, false],
+    ['expired', -1, false],
+    ['billing', 90_000, false],
+    ['superseded candidate', 90_000, false],
+    ['replacement fails', 90_000, true],
+    ['replacement succeeds', 90_000, false],
+    ['cancelled', 90_000, false],
+    ['other session', 90_000, false],
+  ] as const)('keeps only the final Pi model-group retry hint for %s', async (scenario, delay, expected) => {
+    const now = Date.UTC(2030, 5, 1, 10);
+    const retryAt = now + (delay ?? 90_000);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const message = '429: ' + JSON.stringify({ error: {
+        type: 'rate_limit_error',
+        ...(scenario === 'billing' ? { code: 'insufficient_balance_error' } : {}),
+        message: scenario === 'reported deadline'
+          ? `all accounts are cooling down (rate limited: not asked again before ${new Date(retryAt).toISOString()})`
+          : 'Too many requests',
+      } });
+      const data = { message, errorStatus: 429, isTerminal: true,
+        ...(delay === undefined ? {} : { usageResetAt: retryAt }) };
+      const event = { type: 'error' as const, source: 'pi' as const, data };
+      let { signals } = readTerminalTurnErrorSignals(event, event, {
+        sessionId: scenario === 'other session' ? 'other' : SESSION,
+      });
+      const book = new AutoResumeBookkeeping({
+        persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+        rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+      });
+      noteSessionAgentKind(SESSION, 'pi');
+      book.beginAttempt(SESSION, 2);
+      book.stashSuppressedError(SESSION, data, 2);
+      if (scenario === 'replacement succeeds' || scenario === 'cancelled') {
+        if (scenario === 'replacement succeeds') {
+          book.bindSuppressedErrorToClient(SESSION, 2, 'replacement');
+          expect(book.markReplacementDispatching(SESSION, 'replacement')).toBe(true);
+          expect(book.discardReplacementProvenByProviderEvent(SESSION)).toBe(true);
+        } else {
+          expect(book.discardSuppressedError(SESSION, 2)).toBe(true);
+        }
+        await flushWrites();
+        expect(createMessage).not.toHaveBeenCalled();
+        return;
+      }
+      const replacementRetryAt = now + 180_000;
+      if (scenario === 'superseded candidate' || scenario === 'replacement fails') {
+        book.bindSuppressedErrorToClient(SESSION, 2, 'replacement');
+        expect(book.markReplacementDispatching(SESSION, 'replacement')).toBe(true);
+        const finalEvent = { ...event, data: { ...data, usageResetAt: replacementRetryAt } };
+        const replacement = readTerminalTurnErrorSignals(finalEvent, finalEvent, { sessionId: SESSION });
+        if (scenario === 'replacement fails') signals = replacement.signals;
+        book.stashSuppressedError(SESSION, finalEvent.data, 2);
+      }
+      const stop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Pi', reason: 'limited' }] } as const;
+      clock.mockReturnValue(now + 10_000);
+      expect(book.finalizeSuppressedError(SESSION, 2, {
+        surfaceBanner: true, modelGroupRecoveryStop: stop, groupFailureSignals: signals,
+      })).toBe(true);
+      await flushWrites();
+      expect(createMessage).toHaveBeenCalledOnce();
+      const [, row] = vi.mocked(createMessage).mock.calls[0];
+      const persisted = { ...historyError(row), agentKind: 'pi' as const };
+      const finalRetryAt = scenario === 'replacement fails' ? replacementRetryAt : retryAt;
+      expect((row.content as { usageResetAt?: number }).usageResetAt).toBe(expected ? finalRetryAt : undefined);
+      expect(mapServerMessages([persisted])[0].errorUsageResetAt).toBe(expected ? finalRetryAt : undefined);
+      clock.mockReturnValue(finalRetryAt + 1);
+      expect(mapServerMessages([persisted])[0].errorUsageResetAt).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each([false, true])('persists a recovery budget stop on the original ACP error (deferred %s)', async deferred => {
     const data = { message: 'ACP session/prompt failed (-32603): Internal error', reason: 'acp-request-failed' };
     const event = { type: 'error' as const, data };

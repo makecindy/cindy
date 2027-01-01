@@ -439,7 +439,12 @@ export class AutoResumeBookkeeping {
     attemptOrOptions:
       | number
       | { surfaceError?: boolean; surfaceBanner?: boolean; restoredRecovery?: boolean },
-    maybeOptions?: { surfaceBanner: boolean; restoredRecovery?: boolean; modelGroupRecoveryStop?: ModelGroupRecoveryStop },
+    maybeOptions?: {
+      surfaceBanner: boolean;
+      restoredRecovery?: boolean;
+      modelGroupRecoveryStop?: ModelGroupRecoveryStop;
+      groupFailureSignals?: object;
+    },
   ): boolean {
     const token = typeof attemptOrOptions === 'number' ? attemptOrOptions : undefined;
     const surfaceError =
@@ -465,7 +470,9 @@ export class AutoResumeBookkeeping {
       this.suppressedErrors.delete(sessionId);
       this.suppressedErrorClients.delete(sessionId);
       if (detail) {
-        if (maybeOptions?.modelGroupRecoveryStop) recordRecoveryStop(detail, maybeOptions.modelGroupRecoveryStop);
+        if (maybeOptions?.modelGroupRecoveryStop) {
+          recordRecoveryStop(detail, maybeOptions.modelGroupRecoveryStop, maybeOptions.groupFailureSignals);
+        }
         const persisted = this.deps.persistSuppressedError(sessionId, detail);
         if (typeof persisted === 'string' && persisted) persistedErrorId = persisted;
         if (surfaceError) this.deps.surfaceSuppressedError?.(sessionId, detail);

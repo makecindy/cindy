@@ -497,6 +497,7 @@ export function prepareSessionEvent(
     }
     const { errData, message: terminalErrorMessage, signals: terminalErrorSignals } =
       readTerminalTurnErrorSignals(attributedEvent, broadcastEvent, {
+        sessionId: session.id,
         providerId: getSessionProvider(session.id),
         hasRecoverableSessionContext:
           session.resumedFromNativeSession === true ||

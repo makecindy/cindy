@@ -70,7 +70,7 @@ import {
 } from './mcp-integrations/hostMcpPresentationStore.js';
 import { capToolResultTextForPersist } from '../shared/toolResultPersistCap.js';
 import { readModelGroupRecoveryStop } from '../shared/modelGroupRecoveryStop.js';
-import { recoveryStopForError } from './maker-ipc/terminalTurnErrorSignals.js';
+import { modelGroupRetryAtForError, recoveryStopForError } from './maker-ipc/terminalTurnErrorSignals.js';
 import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from './turnStallDiagnostics.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { redactToolInputForUntrustedBoundary } from './toolInputRedaction.js';
@@ -3529,6 +3529,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (data?.reason === 'acp-usage-limit') {
       return { ...content, ...readAcpUsageLimitAttribution(data) };
     }
+    const retryAt = data ? modelGroupRetryAtForError(data, sessionId) : undefined;
+    if (retryAt !== undefined) content.usageResetAt = retryAt;
     const providerIdAtError = getSessionProvider(sessionId);
     if (providerIdAtError) content.providerId = providerIdAtError;
     return content;

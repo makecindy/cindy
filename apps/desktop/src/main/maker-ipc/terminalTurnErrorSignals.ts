@@ -3,28 +3,45 @@ import type { AgentEvent } from '@cindy/maker-core';
 import { parseOutputLimitDetails } from '@cindy/maker-shared';
 import { parseAgentInputToolLoopDetails, type ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { ModelGroupRecoveryStop } from '../../shared/modelGroupRecoveryStop.js';
+import { extractUsageLimitRecoveryHint } from '../../shared/usageLimitRecovery.js';
 
-const recoveryStops = new WeakMap<object, { stop?: ModelGroupRecoveryStop }>();
+const recoveryStops = new WeakMap<object, {
+  stop?: ModelGroupRecoveryStop;
+  piRetry?: { sessionId: string; at: number };
+  retryAtMatched?: boolean;
+}>();
 
 export function retainRecoveryStop(data: object, deferred: object): void {
   const recovery = recoveryStops.get(data);
   if (recovery) recoveryStops.set(deferred, recovery);
 }
 
-export function recordRecoveryStop(data: object, stop: ModelGroupRecoveryStop): void {
+export function recordRecoveryStop(data: object, stop: ModelGroupRecoveryStop, terminal?: object): void {
   const recovery = recoveryStops.get(data);
-  if (recovery) recovery.stop = stop;
-  else recoveryStops.set(data, { stop });
+  if (recovery) {
+    recovery.stop = stop;
+    recovery.retryAtMatched = terminal !== undefined && recoveryStops.get(terminal) === recovery;
+  } else {
+    recoveryStops.set(data, { stop });
+  }
 }
 
 export function recoveryStopForError(data: object): ModelGroupRecoveryStop | undefined {
   return recoveryStops.get(data)?.stop;
 }
 
+export function modelGroupRetryAtForError(data: object, sessionId: string): number | undefined {
+  const recovery = recoveryStops.get(data);
+  if (recovery?.stop?.stop !== 'candidates-exhausted' || !recovery.retryAtMatched) return;
+  const retry = recovery.piRetry;
+  if (retry?.sessionId === sessionId && retry.at > Date.now()) return retry.at;
+}
+
 export function readTerminalTurnErrorSignals(
   attributedEvent: AgentEvent,
   broadcastEvent: AgentEvent,
   context?: {
+    sessionId?: string;
     providerId?: string | null;
     hasRecoverableSessionContext?: boolean;
   },
@@ -99,7 +116,16 @@ export function readTerminalTurnErrorSignals(
       },
   };
   if (errData && typeof errData === 'object') {
-    if (!recoveryStops.has(errData)) recoveryStops.set(errData, {});
+    if (!recoveryStops.has(errData)) {
+      const now = Date.now();
+      const hint = attributedEvent.source === 'pi' && errData.errorStatus === 429
+        ? extractUsageLimitRecoveryHint(errData, now) : null;
+      const retryAt = hint ? errData.usageResetAt ?? hint.resetAtMs : undefined;
+      recoveryStops.set(errData, {
+        ...(context?.sessionId && typeof retryAt === 'number' && Number.isSafeInteger(retryAt) && retryAt > now
+          ? { piRetry: { sessionId: context.sessionId, at: retryAt } } : {}),
+      });
+    }
     retainRecoveryStop(errData, result.signals);
   }
   return result;

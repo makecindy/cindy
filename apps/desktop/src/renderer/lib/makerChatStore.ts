@@ -332,6 +332,7 @@ import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
 import { parseReconnectAttemptMessage } from '@/utils/networkError';
 import { isOverloadErrorMessage, matchesOverloadRetryError, parseOverloadRetryProgress } from '@/utils/overloadError';
 import { parseTerminalRateLimitRetryProgress, TERMINAL_RATE_LIMIT_RETRY_REASON } from '@/utils/rateLimitRetry';
+import { providerLimitFromMessage } from '@/utils/quotaError';
 import {
   collectInlineMessageReferenceKeys,
   modelRetryCounts,
@@ -22562,6 +22563,11 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       const toolLoop = parseToolLoopErrorDetails(c.toolLoop);
       const outputLimit = parseOutputLimitDetails(c.outputLimit);
       const acpQuota = readAcpUsageLimitAttribution(c);
+      const piGroupRetryAt = m.agentKind === 'pi' && modelGroupRecoveryStop?.stop === 'candidates-exhausted'
+        && typeof c.usageResetAt === 'number' && Number.isSafeInteger(c.usageResetAt) && c.usageResetAt > Date.now()
+        && providerLimitFromMessage(message) === 'RATE_LIMITED'
+        ? c.usageResetAt : undefined;
+      const errorUsageResetAt = acpQuota.usageResetAt ?? piGroupRetryAt;
       const errorProviderId = reason === 'acp-usage-limit' ? acpQuota.providerId
         : typeof c.providerId === 'string' && c.providerId ? c.providerId : undefined;
       return {
@@ -22576,7 +22582,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
-        ...(acpQuota.usageResetAt !== undefined ? { errorUsageResetAt: acpQuota.usageResetAt } : {}),
+        ...(errorUsageResetAt !== undefined ? { errorUsageResetAt } : {}),
         ...(reason === ACP_ACTION_REQUIRED_REASON ? { actionRequired: readAcpActionRequiredDetails(c.actionRequired) } : {}),
         ...(c.diagnosticOnly === true ? { diagnosticOnly: true } : {}),
         ...(c.dismissed === true ? { errorDismissed: true } : {}),

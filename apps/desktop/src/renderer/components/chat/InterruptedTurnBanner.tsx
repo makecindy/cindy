@@ -162,6 +162,8 @@ export function ErrorTailErrorBanner({
   style?: React.CSSProperties;
 }) {
   const errorKey = errorReasonI18nKey(errorReason, errorText);
+  const piGroupRetryAt = agentKind === 'pi' && modelGroupRecoveryStop?.stop === 'candidates-exhausted'
+    && typeof usageResetAt === 'number' && usageResetAt > Date.now() ? usageResetAt : undefined;
   const usageLimitRecovery = useMemo(() => {
     const parsedCreatedAt =
       typeof errorCreatedAt === 'number'
@@ -207,7 +209,7 @@ export function ErrorTailErrorBanner({
       onCancel={onDismiss}
       dismissOnEscape={dismissOnEscape}
       onSilentStopContinue={onSilentStopContinue}
-      usageLimitRecovery={usageLimitRecovery}
+      usageLimitRecovery={piGroupRetryAt === undefined ? usageLimitRecovery : { resetAtMs: piGroupRetryAt }}
       agentKind={agentKind}
       agentDeviceId={agentDeviceId}
       remoteHostId={remoteHostId}
