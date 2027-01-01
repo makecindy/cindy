@@ -87,6 +87,7 @@ export interface HostUsageRecordingOptions {
   codexProxyAuthInjection(): CodexProxyAuthInjection;
   isProfileHeld(): boolean;
   getOwner?: () => CurrentDbClientSnapshot | null;
+  recordPartyUsage?: (session: Session, event: AgentEvent) => void;
   onUsagePush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
 }
 
@@ -243,14 +244,14 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     unpricedSubscriptionValueMarker,
   };
 
-  function retryPending(): Promise<void> {
-    if (!accepting) return Promise.resolve();
+  function retryPending(signal?: AbortSignal): Promise<void> {
+    if (!accepting || signal?.aborted) return Promise.resolve();
     if (options.isProfileHeld()) {
       retryDeferred = true;
       return Promise.resolve();
     }
     retryDeferred = false;
-    return retryPendingPiUsageReceipts();
+    return retryPendingPiUsageReceipts(signal);
   }
   const stopPricingRecovery = onUsagePricingChanged(() => { void retryPending(); });
 
@@ -322,6 +323,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         recordSessionPiTurnUsage(recorderDeps, session, event, persistId);
         recordSessionAcpTurnUsage(session, event, persistId);
       });
+      options.recordPartyUsage?.(session, event);
     },
 
     clear(sessionId: string): void {

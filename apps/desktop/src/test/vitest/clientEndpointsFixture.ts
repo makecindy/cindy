@@ -21,6 +21,7 @@ export const TEST_CLIENT_ENDPOINTS: ClientEndpointMap = {
   discordHookWsUrl: 'wss://discord-hook.test.invalid',
   wecomHookWsUrl: 'wss://wecom-hook.test.invalid',
   dingtalkHookWsUrl: 'wss://dingtalk-hook.test.invalid',
+  taptapHookWsUrl: 'wss://taptap-hook.test.invalid',
   websiteUrl: 'https://website.test.invalid',
   modelAccessApiBaseUrl: 'https://model-access.test.invalid',
   voiceApiBaseUrl: 'https://voice.test.invalid',

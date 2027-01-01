@@ -2103,6 +2103,40 @@ describe('createComputerMcpServer', () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
+  it('blocks printable shortcuts before dispatch in direct calls, batches and replay while allowing commands', async () => {
+    const callTool = vi.fn(async () => ({ effect: 'confirmed' }));
+    const isSecureTarget = vi.fn(async () => true);
+    const root = await makeWorkingDir();
+    const target = { pid: 7, window_id: 9 };
+    const args = { ...target, keys: ['shift', '8'] };
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget }, {
+      getSessionContext: () => ({ agentKind: 'claude-code', workingDir: root }),
+    });
+    const call = async (name: string, args: Record<string, unknown>) =>
+      textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name, args } }));
+    try {
+      for (const keys of [args.keys, ['Option', 'x'], ['Control+Alt', 'q'], ['shift', ' '], ['opt', '+']]) {
+        expect(await call('hotkey', { ...target, keys })).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      }
+      expect(await call('run_steps', { ...target, steps: [{ hotkey: { keys: args.keys } }] }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD', data: { stopped_at_step: 0 } });
+      const dir = await writeTrajectory(root, [{ tool: 'hotkey', arguments: args }]);
+      expect(await call('replay_trajectory', { dir, delay_ms: 0 })).toMatchObject({
+        data: { failed: 1, first_failure: { error: expect.stringContaining('SECURE_FIELD') } },
+      });
+      expect(callTool).not.toHaveBeenCalled();
+      expect(isSecureTarget).toHaveBeenCalledTimes(7);
+      for (const keys of [['cmd', 'c'], ['ctrl', 'a'], ['shift', 'ArrowUp']]) {
+        expect(await call('hotkey', { ...target, keys })).toMatchObject({ ok: true });
+      }
+      expect(isSecureTarget).toHaveBeenCalledTimes(7);
+      expect(callTool).toHaveBeenCalledTimes(3);
+    } finally {
+      await h.cleanup();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('rejects nested trajectory replay before any action is dispatched', async () => {
     const deps: ComputerMcpDeps = {
       getStatus: vi.fn(),
@@ -2652,6 +2686,42 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
         arguments: { name: 'run_steps', args: { pid: 7, window_id: 9, steps: [{ tool: 'press_key', args: { key: 'a' } }, { tool: 'press_key', args: { key: 'b' } }] } },
       }));
       expect(JSON.stringify(batch)).not.toContain('{click:{role,name}}');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('replaces one-shot session advice without losing the failure or replaying a completed step', async () => {
+    const code = 'screenshot_context_missing';
+    const message = `No screenshot of this window. Snapshots belong to the session that read them, and an unnamed one-shot CLI call's session ends with that call, so pass the same "session" label to get_window_state and to this call.`;
+    const callTool = vi.fn(async (name: string) => {
+      if (name === 'press_key') return { effect: 'confirmed' };
+      if (name === 'drag') throw Object.assign(new Error(message), { code, outcomeUnknown: true });
+      return { ok: false, code, message, effect: 'refused', hint: 'Check the target.' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'stale-image' });
+    const target = { pid: 7, window_id: 9 };
+    const call = async (name: string, args: Record<string, unknown>) =>
+      textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name, args: { ...target, ...args } } }));
+    try {
+      const click = { x: 12, y: 34 };
+      const batch = await call('run_steps', { steps: [{ press_key: { key: 'tab' } }, { click }, { click }] });
+      expect(batch).toMatchObject({ errorCode: code, data: { stopped_at_step: 1, succeeded: 1, attempted: 2 } });
+      const direct = await call('click', click);
+      expect(direct).toMatchObject({ errorCode: code, data: { message: 'No screenshot of this window.', hint: expect.stringContaining('Check the target.') } });
+      const drag = await call('drag', { from_x: 1, from_y: 2, to_x: 3, to_y: 4 });
+      expect(drag).toMatchObject({ errorCode: code, data: { outcome_unknown: true } });
+      for (const result of [direct, drag, batch]) {
+        expect(JSON.stringify(result)).not.toContain('one-shot CLI');
+        expect(JSON.stringify(result)).toContain('include_screenshot:true');
+      }
+      expect(callTool.mock.calls.map(([name]) => name)).toEqual(['press_key', 'click', 'click', 'drag', 'get_window_state']);
+      for (const invalid of [{ delay_ms: 2001, steps: [{ click }] }, { steps: [{ tool: 'click', args: click, delay_ms: 5 }] }]) {
+        const failure = await call('run_steps', invalid);
+        expect(failure).toMatchObject({ errorCode: 'INVALID_ARGS' });
+        expect(JSON.stringify(failure)).toMatch(/delay_ms.{0,90}2000/);
+      }
+      expect(callTool).toHaveBeenCalledTimes(5);
     } finally {
       await h.cleanup();
     }

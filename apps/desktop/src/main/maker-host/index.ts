@@ -39,6 +39,7 @@ import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval
 import { setPluginModelPickerAgentProvider, setPluginRouteAgentStatusProvider } from '../cindy-brain/ghostModelPicker.js';
 import { isCodexAccountProvider, setCodexAccountRetirement } from './codex-account-auth.desktop.js';
 import { withSubscriptionAccounts } from '../subscription-accounts/agent.js';
+import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { onSubscriptionPoolCodexModelsChanged, onSubscriptionPoolClaudeModelsChanged } from '../subscription-accounts/runtime.js';
@@ -264,9 +265,7 @@ import {
 import { createReadImageHook } from './claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardEvaluator } from './claude-hooks/desktop-input-shell-guard-hook.js';
 import { createMacosHeadlessChromeShellGuardEvaluator } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
-import { readAgentResourceSettings } from './agent-resource-settings-store.js';
-import { heavyCommandLimit } from './cpu-pressure.js';
-import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
+import { sharedCodexCommandGate, sharedCommandGate } from './shared-command-gate.js';
 import {
   deriveAvailableModels,
   refreshCatalogDerivedModels,
@@ -321,6 +320,7 @@ import { disposeLocalAgentHost, installLocalAgentHost } from '../local-agent/ser
 import {
   getClaudeEndpoint,
   resolveClaudeAgentEndpoint,
+  trackClaudeRequestSession,
   setClaudeProxyGatewayKeyReader,
 } from './anthropic-compat-proxy-host.js';
 import { resolveRemoteClaudeRoute } from './remote-claude-route.js';
@@ -1372,13 +1372,7 @@ export function getMaker(): Maker {
       cindyMakeProvider,
     ];
     _mcpProviders['claude-code'] = claudeMcpProviders;
-    const commandConcurrencyGate = createCommandConcurrencyGate({
-      readMaxConcurrent: () => {
-        const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
-        return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
-      },
-      log: desktopMakerLogger.child('command-gate'),
-    });
+    const commandConcurrencyGate = sharedCommandGate();
     const claudeCommandGate: ClaudeCommandGateAdapter = {
       bindQuery: (queryScope) => ({
         hooks: mergeClaudeHooks(
@@ -1403,6 +1397,10 @@ export function getMaker(): Maker {
         ),
         releaseTool: (toolUseId, reason) =>
           commandConcurrencyGate.release(toolUseId, reason, queryScope.scopeId),
+        releaseLaunchedTool: (toolUseId, reason) =>
+          commandConcurrencyGate.releaseForeground(toolUseId, reason, queryScope.scopeId),
+        moveToolToBackground: (toolUseId, reason) =>
+          commandConcurrencyGate.moveToBackground(toolUseId, reason, queryScope.scopeId),
         releaseScope: (reason, options) =>
           commandConcurrencyGate.releaseSession(queryScope.scopeId, reason, options),
       }),
@@ -1433,6 +1431,7 @@ export function getMaker(): Maker {
       },
       registerLocalAgentProcess: ({ pid, kind, role, sessionId }) =>
         registerAgentProcess(pid, kind, role, sessionId),
+      trackClaudeRequestSession,
       reviewAutoPermissionAction,
       toolLoopReviewer: reviewToolLoop,
       resolveCcDebugFile: resolveSessionCcDebugFile,
@@ -1643,6 +1642,7 @@ export function getMaker(): Maker {
       get binaryPath() { return codexPath(); },
       logger: desktopMakerLogger,
       disableCodexPluginRuntime: true,
+      codexCommandGate: sharedCodexCommandGate(),
       registerLocalCodexAppServerProcess: ({ pid, role, child, sessionId }) =>
         registerCodexProcessRole(pid, role, child, sessionId ?? null),
       mcpProviders: codexMcpProviders,
@@ -2677,6 +2677,7 @@ export function getMaker(): Maker {
           getDesktopProviderModelAccessCatalog(), kind, providerId, model, budget, undefined,
           settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
         ),
+      refreshModelCatalog: () => refreshAutoModelGroupRoutes(),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     });

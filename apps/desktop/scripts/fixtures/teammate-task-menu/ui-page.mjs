@@ -52,7 +52,7 @@ export default {
       assert.equal(await section.getByTestId('bot-icons-active-toggle').count(), 0);
       await ui.capture('list-collapsed-avatars');
       await openViewMenu();
-      await page.getByRole('menuitem', { name: await ui.t('bots.list.viewIcons') }).click();
+      await page.getByRole('menuitemradio', { name: await ui.t('bots.list.viewIcons') }).click();
       assert.equal(await section.getByTestId('bot-icons-active-toggle').count(), 0);
       await header.click();
       await section.getByTestId('bot-icons-active-toggle').click();
@@ -71,7 +71,7 @@ export default {
       if (mode === 'icons') {
         await section.getByRole('button', { name: await ui.t('bots.title'), exact: true }).hover();
         await section.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
-        await page.getByRole('menuitem', { name: await ui.t('bots.list.viewIcons') }).click();
+        await page.getByRole('menuitemradio', { name: await ui.t('bots.list.viewIcons') }).click();
       }
       await page.getByTestId(mode === 'list' ? 'bot-nested-toggle' : 'bot-icons-active-toggle').click();
       const rows = page.getByTestId(mode === 'list' ? 'bot-nested-task-row' : 'bot-icons-task-row');

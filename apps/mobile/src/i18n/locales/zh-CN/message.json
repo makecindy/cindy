@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "一条 Cindy 消息",
     "turnChanges": {
       "title": "已更改 {{count}} 个文件",
+      "single": "已更改 {{name}}",
       "partial": "仅显示已精确记录的变更"
     },
     "sourceLocalApp": "由本机应用「{{name}}」发送",
@@ -198,6 +199,7 @@
       "wechat": "微信",
       "wecom": "企业微信",
       "dingtalk": "钉钉",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "复制中",
