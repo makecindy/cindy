@@ -827,6 +827,24 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     }
   });
 
+  it.each([
+    ['below an original message', 'original message', { position: 'absolute', width: '100%', minHeight: '100%' }],
+    ['in an ordinary chat', undefined, { position: undefined, width: undefined, minHeight: 0 }],
+  ])('measures the unclipped Android list by its own height %s', async (_name, conversationHeader, measured) => {
+    const onRender = vi.spyOn(listHarness, 'onRender');
+    const view = await mountRenderer(MessageRenderer, { items: makeItems(0, 6), scrollResetKey: 'session-1', conversationHeader });
+    try {
+      const props = onRender.mock.calls.at(-1)?.[0] as any;
+      const merge = (value: any): any => Array.isArray(value) ? Object.assign({}, ...value.map(merge)) : value || {};
+      const { position, width, minHeight } = merge(props.contentContainerStyle);
+      expect(merge(props.style).overflow).toBe('visible');
+      expect({ position, width, minHeight }).toEqual(measured);
+    } finally {
+      view.unmount();
+      onRender.mockRestore();
+    }
+  });
+
   it.each(['gesture', 'session', 'tail', 'expired', 'already-adjusted', 'short'])('does not override %s during sidebar reflow', async mode => {
     const items = makeItems(0, 6, '阅读位置'.repeat(400));
     const key = items[1].key;
@@ -1766,6 +1784,78 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
       expect(listHarness.scrollToOffsetCalls.length).toBe(callsBefore);
     } finally {
       onRender.mockRestore();
+      view.unmount();
+    }
+  });
+});
+
+describe('older pages that only grow the folded work', () => {
+  beforeEach(() => {
+    listHarness.reset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const time = (index: number) => new Date(1_700_000_000_000 + index * 1000).toISOString();
+  const message = (index: number, role: RemoteMessage['role'], content: unknown, toolUseId: string | null = null): RemoteMessage => ({
+    id: `m${index}`, clientId: `m${index}`, sessionId: 's1', role, content, toolUseId, agentMeta: null, createdAt: time(index) });
+  const steps = (from: number) => Array.from({ length: 160 - from }, (_, offset) => {
+    const index = (from + offset) * 3 + 100;
+    return [message(index, 'assistant', `Progress ${from + offset}`),
+      message(index + 1, 'tool_use', { toolName: 'Bash', toolUseId: `t${index}`, input: { command: 'ls' } }, `t${index}`),
+      message(index + 2, 'tool_result', 'ok', `t${index}`)];
+  }).flat();
+  const loadedFrom = (from: number) => buildMobileMessageRenderItems([message(0, 'user', 'Long task'), ...steps(from)],
+    { isSessionStreaming: true });
+
+  it.each(['ios', 'android'] as const)('reads one page per swipe on %s and keeps going once a page shows new rows', async (os) => {
+    vi.useRealTimers();
+    // reset-modules: MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR caches Platform.OS at module load
+    vi.resetModules();
+    platformState.os = os;
+    const { MessageRenderer: PlatformMessageRenderer } = await import('@/session/MessageRenderer');
+    vi.useFakeTimers();
+    listHarness.setTimerScheduler((fn, ms) => setTimeout(fn, ms));
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 16));
+    vi.stubGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+
+    let from = 150;
+    let settle: (() => void) | undefined;
+    const onLoadEarlier = vi.fn(() => new Promise<void>((resolve) => { settle = resolve; }));
+    const items = loadedFrom(from);
+    expect(items.map((item) => item.type)).toEqual(['message', 'work_group']);
+    listHarness.sizes.set(items[0].key, 1200);
+    const view = await mountRenderer(PlatformMessageRenderer, {
+      items, canLoadEarlier: true, loadingEarlier: false, loadEarlierProgressKey: `cursor-${from}`,
+      onLoadEarlier, scrollResetKey: 'session-1',
+    });
+    const answer = async (next: MobileMessageRenderItem[]) => {
+      from -= 10;
+      view.render({ items: next, loadEarlierProgressKey: `cursor-${from}` });
+      await act(async () => { settle?.(); settle = undefined; });
+      act(() => { vi.advanceTimersByTime(4000); });
+      act(() => { vi.advanceTimersByTime(100); });
+    };
+    const swipe = () => act(() => {
+      listHarness.scrollTo(100, true);
+      vi.advanceTimersByTime(100);
+    });
+    try {
+      onLoadEarlier.mockClear();
+      swipe();
+      expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+      await answer(loadedFrom(from - 10));
+      expect(listHarness.data).toHaveLength(2);
+      expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+
+      swipe();
+      expect(onLoadEarlier).toHaveBeenCalledTimes(2);
+      await answer([...makeItems(-20, 4), ...loadedFrom(from - 10)]);
+      expect(onLoadEarlier).toHaveBeenCalledTimes(3);
+    } finally {
       view.unmount();
     }
   });

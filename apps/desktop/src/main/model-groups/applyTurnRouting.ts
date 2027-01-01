@@ -20,12 +20,14 @@ import {
   type ModelGroupRouteNote,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
+import { modelGroupWhyText } from '../../shared/modelGroupRouteNoteText.js';
 import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { ScheduledModelSelectionBusyError } from '../maker-ipc/modelSelectionBusyError.js';
 import { createLogger } from '../logger.js';
 import { readModelGroupsConfigForSelected } from './store.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
 import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, clearModelGroupRecoveryTarget, isModelGroupSessionDetachedForDispatch, markModelGroupRecoveryTarget, readModelGroupBindingForDispatch, readModelGroupSessionBinding, targetMatchesPickedKey } from './sessionBindings.js';
+import { currentCodexAccountReadRetryIdentity, type IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
@@ -87,6 +89,7 @@ export interface RunModelGroupBeforeSendPorts {
   readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   clearPreparedTaskAccount?(sessionId: string, providerId: string): Promise<boolean>;
   providerAccountSlot?(providerId: string): string | null;
+  isAwaitingCodexAccount?: IsAwaitingCodexAccount;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -189,6 +192,13 @@ export function describeModelGroupTurnSwitchCause(
       .replace(/\{\{(from|to)\}\}/g, (_, which) => which === 'from' ? source : destination);
   }
   if (cause === 'alignment') return DEFAULT_CAUSE_LABELS.alignment;
+  if (cause === 'preflight-unavailable' && detail?.cooldown) {
+    return modelGroupWhyText(
+      { ...detail.cooldown, why: 'cooldown', quota: null },
+      (key, values) => translate(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
+      'en',
+    );
+  }
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
   if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
@@ -198,7 +208,7 @@ export function describeModelGroupTurnSwitchCause(
   return translate(key).replaceAll('{{source}}', detail?.source ?? '');
 }
 
-type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits' | 'disabledModel'> & {
+type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits' | 'disabledModel' | 'cooldown'> & {
   target: Pick<ModelGroupTurnDecisionSwitch['target'], 'effort'>;
 };
 
@@ -211,6 +221,10 @@ function describeSwitchReason(
       source: decision.fromSource ?? decision.fromLabel,
       destination: decision.toSource ?? decision.toLabel,
     });
+  }
+  if (decision.cooldown && ports.describeCause) {
+    const { modelName } = decision.cooldown;
+    return `${modelName} → ${ports.describeCause(decision.cause, { source: modelName, cooldown: decision.cooldown })}`;
   }
   if (decision.cause === 'source-disabled' && ports.describeCause) {
     return ports.describeCause(decision.cause, {
@@ -1172,6 +1186,15 @@ export async function runModelGroupBeforeSend(
       if (currentDecision.currentBelowReserve) {
         mustBlockOnSwitchFailure = true;
         blockGroupName = currentDecision.groupName;
+      }
+      const staysOnAccount = !recoveringScheduledBaseline && !currentDecision.crossEngine && !currentDecision.crossLocation
+        && !currentDecision.crossAccount && currentDecision.target.providerId === row.providerId;
+      if (!staysOnAccount && ports.isAwaitingCodexAccount?.(sessionId, row)) {
+        if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+        if (currentDecision.cause === 'source-disabled' && currentCodexAccountReadRetryIdentity(row)) {
+          throwReserveBlocked(currentDecision.groupName, ['off']);
+        }
+        return { switched: false };
       }
       if (currentDecision.alignment) {
         const alignment = currentDecision.alignment;

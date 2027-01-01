@@ -373,7 +373,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         });
       })().catch((error: unknown) => log.warn('model group start note failed', { sessionId, error: String(error) }));
     },
-    t: (key, values) => i18n.t(key as never, values as never) as string,
+    t: (key, values) => i18n.t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
     locale,
     locationName: () => i18n.t('bots.cloud.unknownDevice' as never) as string,
     now: () => Date.now(),

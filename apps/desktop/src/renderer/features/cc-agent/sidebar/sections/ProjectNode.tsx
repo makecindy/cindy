@@ -550,7 +550,7 @@ const ProjectHeader = memo(function ProjectHeader({
               )}
             />
           ) : (
-            <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
+            <span title={project.displayName} data-native-title="truncated-text" className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
           )}
           {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
             <RemoteProjectIcon

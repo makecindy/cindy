@@ -30,6 +30,7 @@ import { registerHostProviderGroupOwner } from './provider-group/provider-group.
 import { wireProviderGroup } from './wiring/provider-group.ts';
 import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.js';
 import { createHostProviderGroupHost, hostProviderGroupOwnerSources, type HostProviderGroupHostServices } from './provider-group/provider-group-host.ts';
+import { quietFastPolicies } from '../test-support/quiet-fast-policies.ts';
 
 function owner(calls: string[]) {
   const command = { command: async () => null };
@@ -95,7 +96,7 @@ function wiredOwner(timers: ReturnType<typeof manualTimers>['timers'], sessionSw
   const store = createHostProviderGroupStore(timers);
   const services = ownerServices(profileDir);
   const owner = wireHostProviderGroupOwner(services, store, {
-    codexRuntime: () => null, nativeHistoryLink: () => null, deviceLink: () => null, isProfileHeld: () => false,
+    codexRuntime: () => null, fastPolicies: () => quietFastPolicies, nativeHistoryLink: () => null, deviceLink: () => null, isProfileHeld: () => false,
     isMakerTurnRunning: () => false, isRemoteProviderInvocationAllowed: () => false, hostUsageService: () => null,
     withAvailabilityPolicyMutation: async (_providerId, work) => work(),
     executionGate: OPEN_EXECUTION_GATE,
@@ -344,6 +345,7 @@ test('owner close collects failures from accounts, relocator, and bounded share 
     };
     const owner = wireHostProviderGroupOwner(services, store, {
       codexRuntime: () => null,
+      fastPolicies: () => quietFastPolicies,
       nativeHistoryLink: () => null,
       deviceLink: () => null,
       isProfileHeld: () => false,
@@ -538,6 +540,7 @@ test('owner startup rollback closes pool before accounts and absorbs async rejec
   assert.throws(
     () => wireHostProviderGroupOwner(services, store, {
       codexRuntime: () => null,
+      fastPolicies: () => quietFastPolicies,
       nativeHistoryLink: () => null,
       deviceLink: () => null,
       isProfileHeld: () => false,
@@ -615,6 +618,7 @@ test('the provider group host composes the owner without an execution gate and r
   const sources = hostProviderGroupOwnerSources(services, {
     deviceLink: () => { reads.push('deviceLink'); return link as never; },
     codexRuntime: () => { reads.push('codexRuntime'); return null; },
+    fastPolicies: () => { reads.push('fastPolicies'); return quietFastPolicies; },
     remoteProviderAccess: () => { reads.push('remoteProviderAccess'); return { isRemoteProviderInvocationAllowed: (id: string) => id === 'allowed' } as never; },
     remoteModelAccess: () => { reads.push('remoteModelAccess'); return null; },
     hostUsageService: () => { reads.push('hostUsageService'); return null; },
@@ -641,6 +645,7 @@ test('the provider group host composes the owner without an execution gate and r
   assert.equal(await sources.withAvailabilityPolicyMutation(undefined, async () => 'done'), 'done');
   assert.deepEqual(mutations, [undefined], 'an unspecified provider reaches the main.ts policy mutation as it is');
   assert.equal(sources.codexRuntime(), null);
+  assert.equal(sources.fastPolicies(), quietFastPolicies);
   assert.equal(sources.hostUsageService(), null);
   assert.equal(reads.includes('runtimeSelection'), false, 'the runtime selection belongs to the session switch only');
 });
@@ -653,7 +658,7 @@ test('the provider group host wires the owner once, and the generic Host close t
   const order: string[] = [], handed: unknown[] = [];
   const host = createHostProviderGroupHost();
   const deps = {
-    deviceLink: () => null, codexRuntime: () => null, remoteProviderAccess: () => null, remoteModelAccess: () => null,
+    deviceLink: () => null, codexRuntime: () => null, fastPolicies: () => quietFastPolicies, remoteProviderAccess: () => null, remoteModelAccess: () => null,
     hostUsageService: () => null, runtimeSelection: () => ({ providerGroupSessionSwitch: async () => assert.fail('nothing moves') }),
     withAvailabilityPolicyMutation: async <T>(_providerId: string | undefined, work: () => Promise<T>) => await work(),
     createAccountPorts: (given: HostProviderGroupHostServices) => {
@@ -740,6 +745,7 @@ test('the provider group host admission reads production storage and clears bind
   const built = host.wire(services, {
     deviceLink: () => null,
     codexRuntime: () => null,
+    fastPolicies: () => quietFastPolicies,
     remoteProviderAccess: () => null,
     remoteModelAccess: () => null,
     hostUsageService: () => null,
@@ -861,6 +867,7 @@ test('owner.close drains in-flight execution concurrently with wired.close inste
   });
   const owner = wireHostProviderGroupOwner(services, store, {
     codexRuntime: () => null,
+    fastPolicies: () => quietFastPolicies,
     nativeHistoryLink: () => null,
     deviceLink: () => null,
     isProfileHeld: () => false,

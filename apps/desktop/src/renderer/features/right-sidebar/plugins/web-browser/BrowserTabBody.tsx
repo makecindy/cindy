@@ -10,6 +10,7 @@ import { SwipeNavigationIndicator } from '@/components/layout/SwipeNavigationInd
 import { normalizePersistableFavicon } from '../../../../../shared/faviconPersistence';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { createLogger } from '@/lib/logger';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -313,7 +314,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       } else if (command === 'go-forward') {
         if (canGoForwardRef.current) goForwardRef.current();
       } else if (command === 'close-tab') {
-        void closeTab(sessionId, tabId).catch((err) => {
+        void closeTab(sessionId, tabId, { recordClosed: !isSidebarTabWindow() }).catch((err) => {
           log.warn('close tab via guest shortcut failed', err);
         });
       } else if (command === 'reload') {

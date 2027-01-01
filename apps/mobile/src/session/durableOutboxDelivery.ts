@@ -1,4 +1,4 @@
-import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
+import { DeviceLinkError, projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
@@ -253,6 +253,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     if (!inspectOnly) attempted.add(initial);
     const creationStatusCurrent = !inspectOnly && record.creation ? deps.observeCreationStatus?.(record) : undefined;
     let resending = false;
+    let firstSendBlocked = false;
     const retryDeadline = directRetryUntil.get(initial);
     let retryWithDurableDelivery = false;
     let phase = 'preflight';
@@ -1196,6 +1197,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           ? await deps.enqueue(record, preSend, () => { requestWritten = true; })
           : await deps.enqueue(record);
       } catch (error) {
+        firstSendBlocked = hadNeverEnqueued && !record.creation?.atomicEnqueueStarted && !resending && !requestWritten
+          && error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED' && error.inFlight === false;
         if (blockedByStatus && current(record)) {
           if (requestWritten || !hadNeverEnqueued) return await holdForHistoryConfirmation();
           await update({ state: 'failed', enqueueStarted: false, error: undefined });
@@ -1280,7 +1283,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         : cancellingCreation && !isRetryable
           ? 'failed'
           : record.state === "sending"
-          ? "confirming"
+          ? firstSendBlocked ? "queued" : "confirming"
           : isRetryable
             ? record.state
             : "failed";
@@ -1303,6 +1306,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         ...preparation,
         ...(nextCreation ? { creation: nextCreation } : {}),
         state: nextState,
+        ...(firstSendBlocked ? { enqueueStarted: false } : {}),
         error: deps.describe(error),
         failedUploadSlot: !isRetryable ? uploadingSlot : undefined,
         ...(!isDurableOutboxSettled(record) && deps.mediaFailed?.(error) && record.uploads.length
