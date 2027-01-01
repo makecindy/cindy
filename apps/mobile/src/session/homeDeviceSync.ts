@@ -1,3 +1,5 @@
+import type { SessionsSubscriptionOutcome } from '@/device-link/sessionsSubscriptionOutcome';
+
 export const HOME_DEVICE_SYNC_CONCURRENCY = 6;
 
 export interface HomeDeviceSyncCandidate {
@@ -60,11 +62,14 @@ export function isHomeDeviceSyncFailed(state: HomeDeviceConnectionState | undefi
   return state === 'failed' || state === 'appNotRunning';
 }
 
-export function withdrawHomeAppNotRunning(
+export function applySessionsSubscriptionOutcome(
   states: Record<string, HomeDeviceConnectionState>,
   deviceId: string,
+  outcome: SessionsSubscriptionOutcome,
 ): Record<string, HomeDeviceConnectionState> {
-  return states[deviceId] === 'appNotRunning' ? { ...states, [deviceId]: 'failed' } : states;
+  const state = states[deviceId];
+  if (outcome === 'acknowledged') return state === 'appNotRunning' ? { ...states, [deviceId]: 'failed' } : states;
+  return state === 'idle' || state === 'failed' ? { ...states, [deviceId]: 'appNotRunning' } : states;
 }
 
 export function resolveHomeDeviceSyncIds(

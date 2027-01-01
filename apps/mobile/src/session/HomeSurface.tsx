@@ -416,10 +416,10 @@ import {
   readHomeSessionList,
   resolveHomeDeviceSyncIds,
   runHomeDeviceSyncBatch,
-  withdrawHomeAppNotRunning,
+  applySessionsSubscriptionOutcome,
   type HomeDeviceConnectionState,
 } from '@/session/homeDeviceSync';
-import { onSessionsSubscriptionAcknowledged } from '@/device-link/sessionsSubscriptionAcks';
+import { onSessionsSubscriptionOutcome } from '@/device-link/sessionsSubscriptionOutcome';
 import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
 import { releaseYieldingHome, useYieldToOpeningBody } from '@/session/homeYield';
 import { createHomeListFreshness, planHomeListFocusReturn } from '@/session/homeListFreshness';
@@ -1239,8 +1239,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setDeviceConnectionStates((current) => updateHomeDeviceConnectionState(current, deviceId, state));
   }, []);
 
-  useEffect(() => onSessionsSubscriptionAcknowledged((deviceId) => {
-    setDeviceConnectionStates((current) => withdrawHomeAppNotRunning(current, deviceId));
+  useEffect(() => onSessionsSubscriptionOutcome((deviceId, outcome) => {
+    setDeviceConnectionStates((current) => applySessionsSubscriptionOutcome(current, deviceId, outcome));
   }), []);
 
   const isCurrentHomeSyncTarget = useCallback((deviceId: string, generation?: number) => {
@@ -5220,6 +5220,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             <MainWindowEmptyState
               centered
               copy={emptyStateCopy}
+              copyNumberOfLines={emptyStateCopy === appNotRunningCopy ? 2 : undefined}
               style={{
                 marginTop: spacing.xxl,
                 minHeight: windowLayout.emptyMinHeight,
