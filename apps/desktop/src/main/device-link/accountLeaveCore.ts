@@ -73,7 +73,7 @@ export function createAccountLeaveGuard(scope: () => string, running: () => bool
   function start(action: Action, raw: unknown, source?: AbortSignal, accountKey?: unknown) {
     const owner = current();
     const target = targetFor(action, accountKey);
-    const options = (raw ?? {}) as Record<string, unknown>;
+    const options = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
     const supplied = Object.hasOwn(options, 'sharedExecutionConfirmed') || Object.hasOwn(options, 'sharedExecutionReceipt');
     if (supplied) {
       const ticket = pending.get(action);

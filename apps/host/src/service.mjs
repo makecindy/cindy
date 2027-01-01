@@ -86,11 +86,12 @@ function createServiceInvoke(deps) {
           return { status: 200, body: await deps.authAccounts.sync() };
         }
         if (pathname === '/api/auth/accounts/switch') {
+          const hasSharedField = (key) => Boolean(body && typeof body === 'object' && Object.hasOwn(body, key));
           return { status: 200, body: await deps.authAccounts.switchAccount({
             accountKey: body?.accountKey,
             interruptConfirmed: body?.interruptConfirmed === true,
-            ...(Object.hasOwn(body, 'sharedExecutionConfirmed') && { sharedExecutionConfirmed: body.sharedExecutionConfirmed }),
-            ...(Object.hasOwn(body, 'sharedExecutionReceipt') && { sharedExecutionReceipt: body.sharedExecutionReceipt }),
+            ...(hasSharedField('sharedExecutionConfirmed') && { sharedExecutionConfirmed: body.sharedExecutionConfirmed }),
+            ...(hasSharedField('sharedExecutionReceipt') && { sharedExecutionReceipt: body.sharedExecutionReceipt }),
           }, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/begin') {

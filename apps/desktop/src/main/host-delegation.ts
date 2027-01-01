@@ -540,7 +540,8 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
       const loginVersion = loginVersions.get(sender);
       const preview = entry.channel === 'auth:accounts:list' && args[0] !== undefined;
       const leave = ['auth:accounts:switch', 'auth:logout', 'auth:accounts:begin-add'].includes(entry.channel);
-      const options = args[entry.channel === 'auth:accounts:switch' ? 1 : 0] ?? {};
+      const rawOptions = args[entry.channel === 'auth:accounts:switch' ? 1 : 0];
+      const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
       if (login || preview || (leave && (Object.hasOwn(options, 'sharedExecutionConfirmed') || Object.hasOwn(options, 'sharedExecutionReceipt')))) {
         const owner = deps.readOwnerStamp?.();
         if (login && (!owner?.dataOwnerId || !deps.openAccountWindow)) return requestHostDelegatedEntry(deps, entry, args);

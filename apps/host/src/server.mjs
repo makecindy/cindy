@@ -443,7 +443,9 @@ export function createHostServer(input) {
   };
   const logout = (body, source, response) => {
     try {
-      if (logoutFlight && !Object.hasOwn(body, 'sharedExecutionConfirmed') && !Object.hasOwn(body, 'sharedExecutionReceipt')) return logoutFlight;
+      const hasSharedField = Boolean(body && typeof body === 'object'
+        && (Object.hasOwn(body, 'sharedExecutionConfirmed') || Object.hasOwn(body, 'sharedExecutionReceipt')));
+      if (logoutFlight && !hasSharedField) return logoutFlight;
       deps.authorizeLogout?.(body, source);
     } catch (error) {
       const code = error?.code === 'RUNNING_TURNS_CONFIRMATION_REQUIRED' ? error.code : 'AUTH_FLOW_SUPERSEDED';
