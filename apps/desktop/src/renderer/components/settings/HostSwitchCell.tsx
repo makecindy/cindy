@@ -6,7 +6,7 @@ import { SettingsRow } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
-import type { HostSwitchState } from '../../../shared/windowSlashCommands';
+import { HOST_SWITCH_POSTPONED_TEXT, type HostSwitchState } from '../../../shared/windowSlashCommands';
 
 import { additionalSettings } from './AdditionalSettings.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
@@ -61,7 +61,7 @@ export function HostSwitchCell() {
       {...setting.anchorProps}
       title={setting.title}
       hint={state?.postponed
-        ? t(state.postponedReason === 'unsent' ? 'profileHandover.SWITCH_POSTPONED_UNSENT' : 'profileHandover.SWITCH_POSTPONED')
+        ? t(HOST_SWITCH_POSTPONED_TEXT[state.postponedReason ?? 'check'])
         : state?.failed ? t('settings.hostSwitch.notStarted') : setting.description}
       trailing={
         <Switch

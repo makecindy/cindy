@@ -598,6 +598,12 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - 代输入单窗口画面复用既有 `editableClick` 能力位与 `{ op: "editableClick" }` 请求，字段、返回结构与通道不变：`handoffWindowCapabilities` 透传该能力，被控端在代输入会话中放行该 op，坐标只按被交出的窗口换算，点不属于该窗口、窗口已换进程或屏幕已锁定时一律返回非输入框。设备画面（`liveScreen`）仍不声明也不放行。
 - 新控制端连接旧被控端时，旧端在代输入会话中拒绝该 op，控制端忽略这次失败，仍可用工具栏键盘按钮；旧控制端不会在代输入画面里发送该 op，行为不变。
 
+## 代输入实时画面的正常结束
+
+- 代输入已完成（用户点完成或自动识别到完成）或由用户取消后，被控端对该画面原租约的 `heartbeat` 与 `stop` 返回既有错误码 `DESKTOP_HANDOFF_ENDED`。超时、失败、断线、租约已过期，以及任务停止、用户发新消息或新请求替换造成的关闭，仍返回 `DESKTOP_LEASE_EXPIRED`；其他租约请求的错误码不变。不新增字段、能力位、通道或中转帧。
+- `start` 返回的 `DESKTOP_HANDOFF_ENDED` 也包含找不到窗口等情况，单独出现时不能当作正常结束。控制端只有在同一画面的 `heartbeat` 或 `stop` 先收到该码后，才把它记为正常结束。
+- 旧控制端的心跳收到该码时沿用“代输入已经结束”的提示，不再先重连一次；旧被控端仍返回 `DESKTOP_LEASE_EXPIRED`，新控制端照旧按错误记录。
+
 ## 记忆整理运行记录与改动撤销（`maker:memory:tidy-status:v2`、`maker:memory:tidy-status:v3`、`maker:memory:tidy-run-detail`、`maker:memory:tidy-run-undo`）
 
 本机 Host 通道按合同指纹精确匹配，`maker:memory:tidy-status` 与 `maker:memory:tidy-set-cadence` 的 v1 返回结构不变，`maker:memory:tidy-status:v2` 返回结构不变。v2 只追加可选 `recentRuns`，最多 20 条，每条只含触发方式、起止时间、结果和固定的原因分类。v3 追加可选 `undoing` 并在 `recentRuns` 每条上追加可选的 `id`、`changeStatus`、`changedFileCount`、`undoableFileCount` 与 `undoneAt`，配合只传 `runId` 的 `maker:memory:tidy-run-detail` 与 `maker:memory:tidy-run-undo` 查看改动差异和撤销。Desktop 仅在 Host 声明的 v3 指纹一致时改用 v3；若 Host 只支持 v2 则回退 v2（照常显示运行记录但不显示查看改动和撤销按钮）；若只支持 v1 则回到 v1（不显示运行记录）。旧 Desktop 继续读取 v1 或 v2，Host 在 v2 返回前去掉 v3 字段，在 v1 返回前去掉 `recentRuns` 与 `undoing`。
@@ -623,6 +629,11 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - 仅当提供方能确认生图请求没有发出时才带 `notSent: true`，使用方据此显示明确失败。缺少该字段时一律按结果未知处理，不自动重试。组内转发沿用执行电脑给出的结论，不自行补上。
 - `sharedImageFailure.ts` 的 `REFUSED_BEFORE_DISPATCH` 只能列出仅在发请求之前出现的原因。以后若在请求发出之后再做授权或额度检查，必须改为明确记录请求是否已发出，不能继续按原因推断。
 - 旧提供方只返回 `state`，新使用方保持“未能确认结果”；旧使用方忽略新字段，行为不变。
+
+## TapTap 账号关联确认
+
+- TapTap 没有私信，关联码只能公开发在论坛里，所以由电脑确认账号。服务端推送 `awaiting_confirmation`，带发码用户的 `principalId`、`principalName`，`actions` 含新值 `confirm`；桌面端用新增的 `provider.bind.confirm`（`{requestId, provider, attemptId, principalId}`）确认，服务端回 `confirmed` 或 `expired`。其他渠道的关联流程不变。
+- 双方都声明 `provider:taptap` 才使用；`actions` 不含 `confirm` 时桌面端不发送。旧桌面端没有入口，也不会连接。服务端没有开启时 `/taptap` 返回 404，桌面端只显示连接失败。
 
 ## 审查面板多仓库选择（`git-review:repos` 与 `:v2` / `:v3` 通道）
 

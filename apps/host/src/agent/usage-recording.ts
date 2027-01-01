@@ -87,6 +87,7 @@ export interface HostUsageRecordingOptions {
   codexProxyAuthInjection(): CodexProxyAuthInjection;
   isProfileHeld(): boolean;
   getOwner?: () => CurrentDbClientSnapshot | null;
+  recordPartyUsage?: (session: Session, event: AgentEvent) => void;
   onUsagePush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
 }
 
@@ -322,6 +323,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         recordSessionPiTurnUsage(recorderDeps, session, event, persistId);
         recordSessionAcpTurnUsage(session, event, persistId);
       });
+      options.recordPartyUsage?.(session, event);
     },
 
     clear(sessionId: string): void {

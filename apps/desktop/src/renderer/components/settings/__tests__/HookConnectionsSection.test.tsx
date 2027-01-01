@@ -17,6 +17,7 @@ const ipc = vi.hoisted(() => ({
   setProviderEnabled: vi.fn(),
   providerBindCancel: vi.fn(),
   providerBindRevoke: vi.fn(),
+  providerBindConfirm: vi.fn(),
   providerBindSelect: vi.fn(),
   addBinding: vi.fn(),
   rebindTeam: vi.fn(),
@@ -145,6 +146,7 @@ const FEISHU_CARD = /settings\.tina\.prefs\.providerFeishu/;
 const DISCORD_CARD = /settings\.tina\.prefs\.providerDiscord/;
 const WECOM_CARD = /settings\.tina\.prefs\.providerWecom/;
 const DINGTALK_CARD = /settings\.tina\.prefs\.providerDingtalk/;
+const TAPTAP_CARD = /settings\.tina\.prefs\.providerTaptap/;
 
 const BASE_HOOK: SlackHookView = {
   enabled: false,
@@ -217,6 +219,16 @@ const BASE_HOOK: SlackHookView = {
     defaultWorkspace: null,
     binding: null,
   },
+  taptap: {
+    enabled: false,
+    url: '',
+    status: 'disabled',
+    lastError: null,
+    available: false,
+    capabilityPending: false,
+    defaultWorkspace: null,
+    binding: null,
+  },
 };
 
 describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () => {
@@ -268,13 +280,14 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     );
   });
 
-  it.each(['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'])('binds the %s switch to its provider search target', async (provider) => {
+  it.each(['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'])('binds the %s switch to its provider search target', async (provider) => {
     ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK,
       x: { ...BASE_HOOK.x, url: 'wss://x.example.test' },
       feishu: { ...BASE_HOOK.feishu, url: 'wss://feishu.example.test' },
       discord: { ...BASE_HOOK.discord, url: 'wss://telegram-hook.example.test/discord' },
       wecom: { ...BASE_HOOK.wecom, url: 'wss://feishu-hook.example.test/wecom' },
       dingtalk: { ...BASE_HOOK.dingtalk, url: 'wss://feishu-hook.example.test/dingtalk' },
+      taptap: { ...BASE_HOOK.taptap, url: 'wss://feishu-hook.example.test/taptap' },
     } });
     render(<HookConnectionsSection />);
     const toggle = await screen.findByRole('switch', { name: `settings.remoteControl.hook.${provider}.toggleAria` });
@@ -312,6 +325,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
         setProviderEnabled: ipc.setProviderEnabled,
         providerBindCancel: ipc.providerBindCancel,
         providerBindRevoke: ipc.providerBindRevoke,
+        providerBindConfirm: ipc.providerBindConfirm,
         providerBindSelect: ipc.providerBindSelect,
         addBinding: ipc.addBinding,
         rebindTeam: ipc.rebindTeam,
@@ -1305,6 +1319,190 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
       render(<HookConnectionsSection />);
       await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
       expect(document.getElementById('cindy-im-dingtalk')).toBeNull();
+    });
+  });
+
+  describe('TapTap', () => {
+    const KEY = 'settings.remoteControl.hook.taptap';
+    const unlinked = {
+      ...BASE_HOOK.taptap,
+      url: 'wss://feishu-hook.example.test/taptap',
+      enabled: true,
+      status: 'connected' as const,
+      available: true,
+      capabilityPending: false,
+      binding: null,
+    };
+    const pendingBinding = {
+      provider: 'taptap' as const, state: 'pending' as const, attemptId: 'attempt-t1', bindingId: null,
+      principalId: null, principalName: null, scopeId: '9001', scopeName: null, connectUrl: null,
+      bindCode: 'H3KD-7QXA', expiresAt: Date.now() + 600_000, reason: null, remediationUrl: null,
+      actions: ['copy_bind_code', 'cancel'],
+    };
+    const awaitingBinding = {
+      ...pendingBinding, state: 'awaiting_confirmation' as const, principalId: '20001', principalName: '示例玩家',
+      bindCode: null, actions: ['confirm', 'cancel'],
+    };
+    const confirmedBinding = {
+      ...awaitingBinding, state: 'confirmed' as const, attemptId: null, bindingId: 'binding-t1', expiresAt: null,
+      actions: ['revoke'],
+    };
+    type TaptapBinding = NonNullable<SlackHookView['taptap']['binding']>;
+    const withBinding = (binding: TaptapBinding | null): SlackHookView => ({ ...BASE_HOOK, taptap: { ...unlinked, binding } });
+    let writeText: ReturnType<typeof vi.fn>;
+    let pushStatus: (view: SlackHookView) => void;
+
+    beforeEach(() => {
+      writeText = vi.fn(async () => {});
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      ipc.onStatusChanged.mockImplementation((listener) => { pushStatus = listener; return () => {}; });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    async function openCard(binding: TaptapBinding | null) {
+      ipc.get.mockResolvedValue({ hook: withBinding(binding) });
+      render(<HookConnectionsSection />);
+      await expandChannelCard(TAPTAP_CARD);
+      return within(document.getElementById('cindy-im-taptap')!);
+    }
+
+    it('端点下发前不显示; 未关联时点按钮开始; 等待发码时只给关联码和取消', async () => {
+      ipc.get.mockResolvedValue({ hook: BASE_HOOK });
+      ipc.providerBindStart.mockResolvedValue({ hook: withBinding(pendingBinding) });
+      ipc.providerBindCancel.mockResolvedValue({ hook: withBinding(null) });
+      render(<HookConnectionsSection />);
+      await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
+      expect(document.getElementById('cindy-im-taptap')).toBeNull();
+
+      await act(async () => pushStatus(withBinding(null)));
+      await expandChannelCard(TAPTAP_CARD);
+      const card = within(document.getElementById('cindy-im-taptap')!);
+      expect(card.queryByText(`${KEY}.linkedHint`)).toBeNull();
+      fireEvent.click(await card.findByRole('button', { name: `${KEY}.connect` }));
+      await waitFor(() => expect(ipc.providerBindStart).toHaveBeenCalledExactlyOnceWith('taptap'));
+
+      expect(await card.findByText('H3KD-7QXA')).toBeTruthy();
+      expect(card.getByText(`${KEY}.bindCode.hint`)).toBeTruthy();
+      expect(card.queryByRole('button', { name: `${KEY}.connect` })).toBeNull();
+      expect(card.queryByRole('button', { name: `${KEY}.account.confirm` })).toBeNull();
+      expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.binding.copyLink' })).toBeNull();
+      fireEvent.click(card.getByRole('button', { name: `${KEY}.bindCode.copy` }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith('H3KD-7QXA'));
+      expect(toast.success).toHaveBeenCalledWith(`${KEY}.bindCode.copied`);
+
+      fireEvent.click(card.getByRole('button', { name: `${KEY}.cancel` }));
+      await waitFor(() => expect(ipc.providerBindCancel).toHaveBeenCalledExactlyOnceWith('taptap'));
+      expect(await card.findByRole('button', { name: `${KEY}.connect` })).toBeTruthy();
+      expect(card.queryByText('H3KD-7QXA')).toBeNull();
+    });
+
+    it('有账号发出关联码后显示昵称和 ID, 点确认只提交屏幕上的那个账号, 关联后只能解绑', async () => {
+      ipc.providerBindConfirm.mockResolvedValue({ hook: withBinding(awaitingBinding) });
+      const card = await openCard(awaitingBinding);
+      expect(await card.findByText('示例玩家')).toBeTruthy();
+      expect(card.getByText('20001')).toBeTruthy();
+      expect(card.getByText(`${KEY}.account.hint`)).toBeTruthy();
+      expect(card.queryByText(`${KEY}.linkedHint`)).toBeNull();
+      expect(card.queryByRole('button', { name: `${KEY}.unlink` })).toBeNull();
+      expect(ipc.providerBindConfirm).not.toHaveBeenCalled();
+
+      const confirm = await card.findByRole('button', { name: `${KEY}.account.confirm` }) as HTMLButtonElement;
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await waitFor(() => expect(confirm.disabled).toBe(true));
+      expect(ipc.providerBindConfirm).toHaveBeenCalledExactlyOnceWith('taptap', 'attempt-t1', '20001');
+
+      await act(async () => pushStatus(withBinding(confirmedBinding)));
+      expect(card.queryByRole('button', { name: `${KEY}.account.confirm` })).toBeNull();
+      expect(card.queryByText(`${KEY}.account.hint`)).toBeNull();
+      expect(card.getByText(`${KEY}.linkedHint`)).toBeTruthy();
+      expect(tCalls).toContainEqual({ key: `${KEY}.status.confirmed`, vars: { user: '示例玩家', bot: '' } });
+      fireEvent.click(card.getByRole('button', { name: `${KEY}.unlink` }));
+      await waitFor(() => expect(ipc.providerBindRevoke).toHaveBeenCalledExactlyOnceWith('taptap'));
+      expect(dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({
+        title: `${KEY}.unlinkConfirmTitle`, description: `${KEY}.unlinkConfirmDescription`,
+      }));
+      expect(ipc.openProviderAction).not.toHaveBeenCalled();
+    });
+
+    it('没有昵称时只显示 TapTap ID, 仍可确认', async () => {
+      ipc.providerBindConfirm.mockResolvedValue({ hook: withBinding(confirmedBinding) });
+      const card = await openCard({ ...awaitingBinding, principalName: null });
+      expect((await card.findByText('20001')).className).toContain('font-mono');
+      fireEvent.click(await card.findByRole('button', { name: `${KEY}.account.confirm` }));
+      await waitFor(() => expect(ipc.providerBindConfirm).toHaveBeenCalledExactlyOnceWith('taptap', 'attempt-t1', '20001'));
+    });
+
+    it('确认后一直没有结果: 等待时间过后按钮恢复, 可以再点', async () => {
+      ipc.providerBindConfirm.mockResolvedValue({ hook: withBinding(awaitingBinding) });
+      const card = await openCard(awaitingBinding);
+      const confirm = await card.findByRole('button', { name: `${KEY}.account.confirm` }) as HTMLButtonElement;
+      vi.useFakeTimers();
+      fireEvent.click(confirm);
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_900); });
+      expect(confirm.disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(confirm.disabled).toBe(false);
+      await act(async () => { fireEvent.click(confirm); });
+      expect(ipc.providerBindConfirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('确认没有提交成功: 提示原因, 按钮马上可以再点', async () => {
+      ipc.providerBindConfirm.mockRejectedValue(new Error('offline'));
+      const card = await openCard(awaitingBinding);
+      const confirm = await card.findByRole('button', { name: `${KEY}.account.confirm` }) as HTMLButtonElement;
+      fireEvent.click(confirm);
+      await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+      expect(confirm.disabled).toBe(false);
+      expect(card.getByText('示例玩家')).toBeTruthy();
+    });
+
+    it('不是自己的账号: 取消关联, 不会发出确认', async () => {
+      ipc.providerBindCancel.mockResolvedValue({ hook: withBinding(null) });
+      const card = await openCard(awaitingBinding);
+      fireEvent.click(await card.findByRole('button', { name: `${KEY}.cancel` }));
+      await waitFor(() => expect(ipc.providerBindCancel).toHaveBeenCalledExactlyOnceWith('taptap'));
+      await waitFor(() => expect(card.queryByText('示例玩家')).toBeNull());
+      expect(ipc.providerBindConfirm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['taptap_bind_code_contested', 'status.codeContested'],
+      ['taptap_other_reason', 'status.failed'],
+    ])('关联失败 (%s) 时说明原因并可重新关联', async (reason, statusKey) => {
+      ipc.providerBindStart.mockResolvedValue({ hook: withBinding(pendingBinding) });
+      const card = await openCard({ ...pendingBinding, state: 'failed', bindCode: null, expiresAt: null, reason, actions: ['retry'] });
+      const retry = await card.findByRole('button', { name: `${KEY}.retry` });
+      expect(card.getAllByText(`${KEY}.${statusKey}`)).toHaveLength(2);
+      fireEvent.click(retry);
+      await waitFor(() => expect(ipc.providerBindStart).toHaveBeenCalledExactlyOnceWith('taptap'));
+    });
+
+    it.each([
+      ['没有「确认」动作', { ...awaitingBinding, actions: ['cancel'] }],
+      ['缺少关联序号', { ...awaitingBinding, attemptId: null }],
+      ['缺少账号 ID', { ...awaitingBinding, principalId: null }],
+    ])('%s时不给确认按钮, 只能取消', async (_label, binding) => {
+      const card = await openCard(binding);
+      expect(await card.findByRole('button', { name: `${KEY}.cancel` })).toBeTruthy();
+      expect(card.queryByRole('button', { name: `${KEY}.account.confirm` })).toBeNull();
+    });
+
+    it('远程电脑的旧版本没有确认接口时不给确认按钮', async () => {
+      delete (window.electronAPI.hookControl as Partial<typeof window.electronAPI.hookControl>).providerBindConfirm;
+      const card = await openCard(awaitingBinding);
+      expect(await card.findByRole('button', { name: `${KEY}.cancel` })).toBeTruthy();
+      expect(card.getByText('示例玩家')).toBeTruthy();
+      expect(card.queryByRole('button', { name: `${KEY}.account.confirm` })).toBeNull();
+    });
+
+    it('旧版 Host 的快照没有 taptap 字段时不渲染 TapTap 卡片, 其余渠道照常', async () => {
+      const legacy: Partial<SlackHookView> = { ...BASE_HOOK };
+      delete legacy.taptap;
+      ipc.get.mockResolvedValue({ hook: legacy as SlackHookView });
+      render(<HookConnectionsSection />);
+      await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
+      expect(document.getElementById('cindy-im-taptap')).toBeNull();
     });
   });
 

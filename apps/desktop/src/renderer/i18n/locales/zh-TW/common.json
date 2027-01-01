@@ -65,6 +65,7 @@
       "shareCrossRegion": "背景服務模式下暫不支援使用跨區共享模型",
       "ssh": "背景服務模式下暫不支援 SSH 遠端專案"
     },
+    "shareOut": "背景服務模式下暫不支援把模型分享給別人，之前的分享也暫時無法使用。請等之後的版本支援。",
     "providerGroup": "背景服務模式下暫不支援使用電腦群組"
   },
   "profileHandover": {
@@ -84,6 +85,8 @@
     "ROUTINES_WAITING": "部分夥伴的舊版例行任務尚未轉成自動化，Cindy 暫未切換到背景服務，任務與資料都保留在原處。請重新開啟 Cindy 再試一次。若仍看到這則提示，請將下方的夥伴名單傳給支援團隊。",
     "SWITCH_POSTPONED": "這次沒能切換到背景服務，Cindy 會照常使用。下次開啟時會再試。",
     "SWITCH_POSTPONED_UNSENT": "目前有尚未送出的內容，這次沒有切換到背景服務。處理完後重新開啟 Cindy 會再試。",
+    "SWITCH_POSTPONED_BUSY": "目前有任務正在執行，這次沒有切換到背景服務。等任務結束後重新開啟 Cindy 會再試。",
+    "SWITCH_POSTPONED_SHARING": "這台電腦正在把模型分享給別人，背景服務目前還不能接手分享，所以這次沒有切換。可以先撤銷分享，再重新開啟 Cindy；也可以等之後的版本支援。",
     "ENTRY_REFUSED": "Cindy 不認識資料目錄裡的這個檔案，為了保護你的資料，這次先沒有開啟：",
     "ENTRY_REFUSED_HELP": "請結束可能正在使用它的程式，把它移到別處，不要刪除，再重新開啟 Cindy。如果還是打不開，請重新啟動電腦後再試。",
     "ENTRY_LINKED": "資料目錄裡的這個檔案和別處的檔案連在一起，為了保護你的資料，這次先沒有開啟：",
@@ -8633,6 +8636,45 @@
             "copied": "關聯碼已複製",
             "hint": "在釘釘裡把關聯碼私訊傳給組織的 {{appName}} 機器人，或傳送 /bind 加關聯碼。"
           }
+        },
+        "taptap": {
+          "description": "關聯 TapTap 帳號，在 TapTap 論壇裡 @Cindy，任務就在你的電腦上執行。",
+          "disabledHint": "開啟開關後點「關聯 TapTap」：用你的 TapTap 帳號在論壇裡 @Cindy 發出關聯碼，再回到這裡確認帳號。",
+          "toggleAria": "切換 TapTap 連線",
+          "connect": "關聯 TapTap",
+          "cancel": "取消關聯",
+          "retry": "重新關聯",
+          "unlink": "解綁 TapTap",
+          "unlinkConfirmTitle": "解綁 TapTap？",
+          "unlinkConfirmDescription": "解綁後 TapTap 將不能再向這臺裝置派發任務；本地專案和其他渠道不受影響。",
+          "linkedHint": "在論壇裡 @Cindy 並寫上要做的事，任務就在這臺電腦上執行。論壇只會回一句提示，結果和需要你回答的問題都在 Cindy 裡看。",
+          "status": {
+            "checking": "正在檢查伺服器支援…",
+            "unavailable": "當前伺服器尚未開放",
+            "disabled": "已停用",
+            "none": "未關聯",
+            "pending": "在 TapTap 論壇裡 @Cindy 並發出關聯碼",
+            "awaiting_confirmation": "已收到關聯碼，請核對是不是你的帳號",
+            "confirmed": "已關聯 {{user}}",
+            "denied": "已拒絕關聯",
+            "expired": "關聯碼已過期",
+            "failed": "關聯失敗",
+            "revoked": "已解除關聯",
+            "superseded": "已關聯到另一臺裝置",
+            "codeContested": "不止一個 TapTap 帳號發了這個關聯碼，已作廢，請重新關聯"
+          },
+          "bindCode": {
+            "label": "關聯碼",
+            "copy": "複製關聯碼",
+            "copied": "關聯碼已複製",
+            "hint": "在 TapTap 的貼文或留言裡 @Cindy 並附上這個關聯碼，再回到這裡確認帳號。關聯碼是公開的，只有在這臺電腦上確認後才生效；不要替別人發關聯碼。"
+          },
+          "account": {
+            "label": "發出關聯碼的 TapTap 帳號",
+            "id": "TapTap ID",
+            "hint": "確認後，這個帳號在論壇裡 @Cindy，任務就在這臺電腦上執行；它之前關聯的電腦會斷開。不是你的帳號，就點「取消關聯」。",
+            "confirm": "確認關聯"
+          }
         }
       },
       "summary": {
@@ -9137,6 +9179,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "企業微信（組織）",
         "providerDingtalk": "釘釘（組織）",
+        "providerTaptap": "TapTap",
         "requireConnected": "連線 {{provider}} 後可編輯（先在上方開啟對應開關並等待連線成功）。",
         "offlineLocal": "{{provider}} 暫時連不上，變更會保存在本機；連上後同步到對話裡的模型卡。",
         "requireBinding": "先完成 {{provider}} 帳號關聯後可編輯。",
@@ -9487,6 +9530,7 @@
           "both": "官方機器人，或你自己建立的機器人",
           "slack": "用 Cindy 官方機器人，登入 Slack 就能用",
           "x": "用 Cindy 官方帳號，授權後在 X 上回覆你",
+          "taptap": "用 Cindy 官方機器人，在 TapTap 論壇 @Cindy 就能派任務",
           "wechat": "掃碼連線你的個人微信",
           "personal": "用你自己建立的機器人"
         },
@@ -9501,7 +9545,8 @@
         "wechat": "微信",
         "feishu": "飛書 / Lark",
         "wecom": "企業微信",
-        "dingtalk": "釘釘"
+        "dingtalk": "釘釘",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Cindy 官方機器人",

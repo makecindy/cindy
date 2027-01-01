@@ -10,6 +10,7 @@ import Notifications from '@/notifications/nativeNotifications';
 import { readIosPushEnvironment } from '@/notifications/nativePushEnvironment';
 import { buildPushTokenRegistrationBody } from '@/notifications/pushRegistrationModel';
 import { AUTH_REGION } from '@/config/env';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { Platform } from 'react-native';
 import type { PreparedMobileAgentNetIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
@@ -26,6 +27,7 @@ interface Active {
   revision: number;
   trustSnapshot: string;
   persisted?: { peers: string; preview: boolean; onlyEncrypted: boolean; at: number };
+  settingsFailure?: string;
   registered?: string;
   authFailure?: { certificateSignature: string; error: unknown };
 }
@@ -148,6 +150,7 @@ export function updateMobileAgentNetNotificationTrust(
   const value = active;
   void (async () => {
     const {
+      extractAllowedPushFailureCode,
       hasConfirmedPushRegistration,
       isPushRegistrationInFlight,
       isPushTokenRefused,
@@ -157,7 +160,19 @@ export function updateMobileAgentNetNotificationTrust(
     } = await import('@/notifications/pushNotifications');
     if (!await readPushEnabled()) return;
     assertCurrent(value);
-    await persist(value);
+    const epoch = deliveryEpoch, revision = value.revision;
+    try {
+      await persist(value);
+      value.settingsFailure = undefined;
+    } catch (error) {
+      assertCurrent(value);
+      const code = extractAllowedPushFailureCode(error);
+      if (epoch === deliveryEpoch && revision === value.revision && value.settingsFailure !== (code ?? 'unknown')) {
+        value.settingsFailure = code ?? 'unknown';
+        mobileDebugLog('warn', 'network', 'push registration', { stage: 'failed', failedAt: 'notification-settings', ...(code ? { code } : {}) });
+      }
+      throw error;
+    }
     assertCurrent(value);
     if (hasMobileAgentNetPushReconciler()) {
       if (directoryRefresh && (isPushRegistrationInFlight() || !hasConfirmedPushRegistration())

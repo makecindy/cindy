@@ -20,7 +20,7 @@ export interface CodexAccountReadRetryIdentity {
   owner: string;
   providerId: string;
   accountId: string;
-  nativeKey: string;
+  nativeKey?: string;
   accountKey: string;
 }
 
