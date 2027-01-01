@@ -11194,20 +11194,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.SCAN_AT_RESOURCES,
     (event, kind: unknown, params: unknown, source?: unknown) => {
       const remote = isDeviceLinkInvoke();
+      const remoteContext = remote ? getDeviceLinkInvokeContext() : null;
       if (!remote) assertTrustedAppRendererEvent(event);
       const owner = captureDataOwnerBroadcastScope();
       const check = () => {
         if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('OWNER_CHANGED', 'Account changed');
       };
       const ownerId = owner.ownerStamp?.dataOwnerId;
-      const database = remote ? null : getCurrentDbClientSnapshot();
+      const allowManagedWorktree = !remote || (
+        !!remoteContext && !remoteContext.sharedTask && !isScopedPeer(remoteContext.controllerDeviceId)
+      );
+      const database = allowManagedWorktree ? getCurrentDbClientSnapshot() : null;
       const registeredRoots = ownerId && database?.userId === ownerId
         ? withManagedWorktreeAtResourceRoots(listAtResourceProjectRoots, {
           profileDir: app.getPath('userData'),
           ownerId,
           check: () => {
             check();
-            assertTrustedAppRendererEvent(event);
+            if (!remote) assertTrustedAppRendererEvent(event);
             if (getCurrentDbClientSnapshot() !== database) throwIpcError('OWNER_CHANGED', 'Account database changed');
           },
           readSession: async (id) => {
