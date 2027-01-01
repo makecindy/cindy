@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PinnedSection, type PinnedSectionProps, type PinnedSidebarEntry } from '../sections/PinnedSection';
 
@@ -38,12 +38,19 @@ it('reports the current sorting and row style of the pinned display menu', async
     await screen.findByRole('menu');
   };
   await openMenu();
-  expect(screen.getAllByRole('menuitemradio').map((row) => [row.textContent, row.getAttribute('aria-checked')])).toEqual([
-    ['ccAgent.sidebar.filterSortBy.manual', 'false'],
-    ['ccAgent.sidebar.filterSortBy.activity', 'true'],
-    ['ccAgent.sidebar.viewStyleList', 'false'],
-    ['ccAgent.sidebar.viewStyleCard', 'false'],
-    ['ccAgent.sidebar.viewStyleListWide', 'true'],
+  expect(screen.getAllByRole('group').map((group) => [
+    group.getAttribute('aria-label'),
+    within(group).getAllByRole('menuitemradio').map((row) => [row.textContent, row.getAttribute('aria-checked')]),
+  ])).toEqual([
+    ['ccAgent.sidebar.filterSortByHeading', [
+      ['ccAgent.sidebar.filterSortBy.manual', 'false'],
+      ['ccAgent.sidebar.filterSortBy.activity', 'true'],
+    ]],
+    ['ccAgent.sidebar.displayHeading', [
+      ['ccAgent.sidebar.viewStyleList', 'false'],
+      ['ccAgent.sidebar.viewStyleCard', 'false'],
+      ['ccAgent.sidebar.viewStyleListWide', 'true'],
+    ]],
   ]);
   fireEvent.click(screen.getByRole('menuitemradio', { name: 'ccAgent.sidebar.filterSortBy.manual' }));
   expect(props.onSortByChange).toHaveBeenCalledWith('manual');
