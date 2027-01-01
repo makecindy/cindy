@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { accountVaultKey } from '@cindy/auth-client';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { watchCompletedUploadScopes } from '@/session/sessionUploadDraft';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   invalidateMobileAuthOwnerForSwitch,
@@ -63,6 +64,7 @@ describe('synced draft presence after a cold load', () => {
   });
 
   it.each(['revoked', 'archived', 'deleted'] as const)('releases only matching local attachment sources when %s', kind => {
+    watchCompletedUploadScopes();
     const release = vi.fn();
     const otherRelease = vi.fn();
     const add = (deviceId: string, sessionKey: string, releaseSource: () => void) => {

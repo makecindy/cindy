@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { retainComposerAttachmentFile } from './durableOutboxFiles';
-import { createSessionUploadDraftStore, isUploadScopeCurrent, type SessionUploadScope } from './sessionUploadDraft';
+import { createSessionUploadDraftStore, isUploadScopeCurrent, watchCompletedUploadScopes, type SessionUploadScope } from './sessionUploadDraft';
 import * as ImagePicker from 'expo-image-picker';
 import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
@@ -738,6 +738,7 @@ export function useMobileLocalAttachments(
       return source && stagingUris.has(source.uri) ? source : undefined;
     },
     takeUploadedSource: (id) => {
+      watchCompletedUploadScopes();
       const candidate = uploadedSources.get(id);
       if (!candidate || !stagingUris.delete(candidate.uri)) return undefined;
       let references = 1;

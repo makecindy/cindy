@@ -6,7 +6,6 @@ import {
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
-import { remoteSessionStore } from './remoteSessionStore';
 import type { MobileLocalAttachmentUploadCandidate } from './mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from './types';
 
@@ -392,11 +391,11 @@ subscribeMobileAuthOwnerSafe(() => {
   clearInMemoryState();
 });
 
-function discardLocalAttachments(matches: (entry: SyncedComposerDraftCacheEntry) => boolean): void {
+export function discardLocalComposerDraftAttachments(matches: (deviceId: string, sessionKey: string) => boolean): void {
   const accountKey = currentAccountKey();
   if (!accountKey) return;
   for (const [key, entry] of memoryCache) {
-    if (!entry.localAttachments?.length || !matches(entry)) continue;
+    if (!entry.localAttachments?.length || !matches(entry.deviceId, entry.sessionKey)) continue;
     for (const item of entry.localAttachments) item.source?.release();
     const next = { ...entry, localAttachments: undefined, localAttachmentHostState: undefined };
     const retained = hasRetainedEntryState(next) ? next : undefined;
@@ -404,30 +403,6 @@ function discardLocalAttachments(matches: (entry: SyncedComposerDraftCacheEntry)
     else memoryCache.delete(key);
     updatePresenceIndex(accountKey, entry.deviceId, entry.sessionKey, retained);
   }
-}
-
-function matchesDraftDevice(deviceId: string, targetId: string): boolean {
-  return deviceId === targetId || (
-    (remoteSessionStore.resolveCanonicalDeviceId?.(deviceId) ?? deviceId) ===
-    (remoteSessionStore.resolveCanonicalDeviceId?.(targetId) ?? targetId)
-  );
-}
-
-let watchingLocalAttachmentScopes = false;
-
-function watchLocalAttachmentScopes(): void {
-  if (watchingLocalAttachmentScopes) return;
-  watchingLocalAttachmentScopes = true;
-  revokedDevicesStore.subscribe(() => {
-    const revoked = [...revokedDevicesStore.getSnapshot()];
-    if (revoked.length) discardLocalAttachments(entry => revoked.some(id => matchesDraftDevice(entry.deviceId, id)));
-  });
-  remoteSessionStore.onSessionRemoved((deviceId, sessionKey) => {
-    discardLocalAttachments(entry => entry.sessionKey === sessionKey && (!deviceId || matchesDraftDevice(entry.deviceId, deviceId)));
-  });
-  remoteSessionStore.onDeviceRemoved(deviceId => {
-    discardLocalAttachments(entry => matchesDraftDevice(entry.deviceId, deviceId));
-  });
 }
 
 export function readSyncedComposerDraftSync(
@@ -592,7 +567,6 @@ export function updateLocalComposerDraftAttachments(
     hostState.revision !== previousHostState?.revision || hostState.clearedAt !== previousHostState?.clearedAt
   );
   if ((!previous.length && !next.length) || (next === previous && !hostStateChanged)) return;
-  watchLocalAttachmentScopes();
   writeSyncedComposerDraft(deviceId, sessionKey, {
     deviceId, sessionKey, text: '', attachments: [], revision: 0, updatedAt: 0,
     ...cached,
