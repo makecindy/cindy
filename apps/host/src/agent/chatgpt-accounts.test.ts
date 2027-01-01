@@ -134,26 +134,33 @@ const args = process.argv.slice(2);
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 if (args.includes('status')) { send({ loggedIn: false }); process.exit(0); }
 if (!args.includes('stream-json')) process.exit(0);
-const model = args.find(arg => arg.startsWith('--model='))?.slice('--model='.length) ?? args[args.indexOf('--model') + 1];
-const sessionId = '11111111-2222-4333-8444-' + String(process.pid).padStart(12, '0');
+const option = name => args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1) ?? (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const model = option('--model');
+const sessionId = option('--session-id') ?? option('--resume');
 const headers = Object.fromEntries((process.env.ANTHROPIC_CUSTOM_HEADERS ?? '').split('\\n').filter(Boolean).map(line => [line.slice(0, line.indexOf(':')).trim(), line.slice(line.indexOf(':') + 1).trim()]));
+let working = false;
+const ask = () => fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01',
+  ...(process.env.ANTHROPIC_AUTH_TOKEN ? { authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN } : {}), ...(process.env.ANTHROPIC_API_KEY ? { 'x-api-key': process.env.ANTHROPIC_API_KEY } : {}), 'x-claude-code-session-id': sessionId, ...headers },
+  body: JSON.stringify({ model, max_tokens: 16, stream: true, messages: [{ role: 'user', content: 'hello' }], metadata: { user_id: JSON.stringify({ session_id: sessionId }) } }) });
 require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
   const message = JSON.parse(line);
   if (message.type === 'control_request') {
     send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id,
       response: { commands: [], models: [], agents: [], output_style: 'default', available_output_styles: [] } } });
   } else if (message.type === 'user') {
+    working = JSON.stringify(message).includes('keep working');
     const base = { session_id: sessionId, uuid: '11111111-2222-4333-8444-555555555555' };
     send({ type: 'system', subtype: 'init', ...base, cwd: process.cwd(), tools: [], mcp_servers: [], model, permissionMode: 'default', slash_commands: [], apiKeySource: 'none', output_style: 'default', skills: [], plugins: [], claude_code_version: '2.0.0' });
-    const reply = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01',
-      ...(process.env.ANTHROPIC_AUTH_TOKEN ? { authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN } : {}), ...(process.env.ANTHROPIC_API_KEY ? { 'x-api-key': process.env.ANTHROPIC_API_KEY } : {}), 'x-claude-code-session-id': sessionId, ...headers },
-      body: JSON.stringify({ model, max_tokens: 16, stream: true, messages: [{ role: 'user', content: 'hello' }], metadata: { user_id: JSON.stringify({ session_id: sessionId }) } }) });
+    const reply = await ask();
     const text = await reply.text();
     const failed = !reply.ok;
     send({ type: 'assistant', ...base, parent_tool_use_id: null, message: { id: 'msg', type: 'message', role: 'assistant', model, content: [{ type: 'text', text: failed ? text : 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
     send({ type: 'result', subtype: 'success', ...base, is_error: failed, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: failed ? text : 'ok', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
   }
-}).on('close', () => process.exit(0));
+}).on('close', async () => {
+  if (working) require('node:fs').writeFileSync(process.env.HOME + '/late-reply', String((await ask()).status));
+  process.exit(0);
+});
 `;
 
 const fakePi = `#!${process.execPath}
@@ -408,6 +415,25 @@ for (const [name, agentKind, model] of [['Claude Code', 'claude-code', `chatgpt/
     });
   }
 }
+
+test('a Claude Code request sent after its task closed is refused, not moved to the main ChatGPT account', unix, async t => {
+  const f = await fixture(t);
+  const providerId = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
+  const session = await f.runTask('task', providerId, { agentKind: 'claude-code', model: `chatgpt/${MODEL}` });
+  const finished = new Promise<void>(resolve => { session.onEvent((event: { type: string }) => { if (event.type === 'done') resolve(); }); });
+  await session.send('keep working');
+  await finished;
+
+  const lateReply = async () => {
+    const status = () => fs.existsSync(path.join(f.home, 'late-reply')) ? fs.readFileSync(path.join(f.home, 'late-reply'), 'utf8') : '';
+    for await (const _ of watch(f.home, { signal: t.signal })) if (status()) return status();
+    throw new Error('no request was sent after the task closed');
+  };
+  const refused = lateReply();
+  await session.close();
+
+  assert.deepEqual([await refused, f.sentAs()], ['403', [SECOND, SECOND]]);
+});
 
 test('an expired token is renewed from the task account\'s own login and saved there', unix, async t => {
   const f = await fixture(t, { [SECOND]: { expired: true } });

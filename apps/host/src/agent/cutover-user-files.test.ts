@@ -9,16 +9,20 @@ import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
+import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { recordedCutoverScope, retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { stopRequestPath } from '../../../remote-daemon/src/credentials/recovery.js';
 import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
 import { computeDirectorySha256, VersionedDaemonStore } from '../../../remote-daemon/src/upgrade/versionedStore.js';
+import { assembleHostRemoteDesktop } from '../assembly/remote-desktop.js';
 import { admitHostProfile } from './handover-admission.js';
 import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
 import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 
 type Meanwhile = (moment: 'before the databases are locked' | 'after the databases are locked') => void;
-type Computer = { profile: string; openCindy(meanwhile?: Meanwhile): Promise<void>; restart(): void };
+type Computer = { profile: string; openCindy(meanwhile?: Meanwhile, beforeQuit?: () => Promise<void>): Promise<void>; restart(): void };
 type Cutover = NonNullable<Awaited<ReturnType<typeof openProductionCutover>>>;
 
 const RESTART = { code: 'WRITER_RESTART_REQUIRED' };
@@ -68,7 +72,7 @@ function writeAt(file: string, text: string) {
 function newProfile(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'cutover-files-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const profile = join(root, 'profile');
+  const profile = join(root, BRAND_IDENTITY.userDataDirNameByRegion.global);
   const drizzle = join(root, 'drizzle');
   writeAt(join(drizzle, '0000_fixture.sql'), 'SELECT 1');
   for (const folder of USER_FOLDERS) writeAt(join(profile, folder, 'notes.md'), 'draft');
@@ -93,7 +97,7 @@ function whenRead(t: TestContext, file: string, then: () => void) {
   return () => { mock.mock.restore(); syncBuiltinESMExports(); };
 }
 
-async function startAndQuit(profile: string, drizzle: string, live: Cutover, meanwhile: Meanwhile = () => {}) {
+async function startAndQuit(profile: string, drizzle: string, live: Cutover, meanwhile: Meanwhile = () => {}, beforeQuit = async () => {}) {
   let checks = 0;
   try {
     const occupancy = await admitHostProfile(profile, drizzle, { ...live.cutover, async verifyRetirement(...args) {
@@ -103,6 +107,7 @@ async function startAndQuit(profile: string, drizzle: string, live: Cutover, mea
       return evidence;
     } });
     try {
+      await beforeQuit();
       await live.checkpoint();
       await live.finishClean(() => occupancy.release());
     } finally { occupancy.release(); }
@@ -116,7 +121,7 @@ async function mac(t: TestContext): Promise<Computer> {
   return {
     profile,
     restart() { boot = 'darwin:' + randomUUID(); },
-    async openCindy(meanwhile) {
+    async openCindy(meanwhile, beforeQuit) {
       const startup = await captureCutoverStartup(profile, true);
       assert.ok(startup && !('linux' in startup));
       await startAndQuit(profile, drizzle, (await openProductionCutover(profile, {
@@ -124,7 +129,7 @@ async function mac(t: TestContext): Promise<Computer> {
       }, async () => {
         const lock = new AbortController();
         return { signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
-      }, async () => new Map()))!, meanwhile);
+      }, async () => new Map()))!, meanwhile, beforeQuit);
     },
   };
 }
@@ -157,9 +162,9 @@ async function windows(t: TestContext): Promise<Computer> {
       boot.boot = 'win32:' + randomUUID();
       started = Date.now() - 1000;
     },
-    async openCindy(meanwhile) {
+    async openCindy(meanwhile, beforeQuit) {
       const startup = await captureCutoverStartup(profile, true, { enabled: true, ports });
-      await startAndQuit(profile, drizzle, (await openProductionCutover(profile, startup))!, meanwhile);
+      await startAndQuit(profile, drizzle, (await openProductionCutover(profile, startup))!, meanwhile, beforeQuit);
     },
   };
 }
@@ -346,6 +351,41 @@ for (const [name, start, skip] of [
         assert.deepEqual([...readsBefore, reads], [1, 1, 3]);
       }
     } finally { stop(); }
+  });
+
+  test(`${name}: after takeover, quitting while a stop chosen in the remote desktop menu is being saved needs no restart`, { skip }, async t => {
+    const computer = await takenOver(await start(t));
+    const { profile } = computer;
+    const settings = join(profile, 'device-link-settings.json');
+    const store = createDeviceLinkSettingsStore({
+      getUserDataDir: () => profile, preserveUnreadable: true, getRemoteControlAccount: () => null,
+      withAvailabilityPolicyMutation: async (_scope, run) => run(),
+    });
+    await computer.openCindy(undefined, async () => {
+      writeAt(settings, JSON.stringify({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }));
+      writeAt(stopRequestPath(join(profile, 'remote-desktop-service')), 'stopped');
+      const desktop = assembleHostRemoteDesktop({
+        instanceId: randomUUID(), profileDir: profile, appDataDir: dirname(profile), region: 'global', adopted: true, unattended: false,
+        held: false, settled: true, signedIn: null, leaving: null,
+        release: { packaged: true, version: '1.0.0', root: join(dirname(profile), 'app', 'resources', 'host') },
+        request: async () => assert.fail(), fetch: async () => assert.fail(), activityChanged() {}, permissionsNeeded() {},
+      })!;
+      const saving = Promise.withResolvers<void>();
+      desktop.bind({
+        settings: () => store.readDeviceLinkSettings(), identityRefused: () => false, edgeConfig: async () => null,
+        agentNetClient: () => null, connect() {},
+        async turnOff() {
+          saving.resolve();
+          await fs.promises.readdir(profile);
+          await store.writeDeviceLinkSetting('remoteDesktopEnabled', false);
+        },
+      });
+      await saving.promise;
+      await desktop.close(5_000);
+      assert.equal(store.readDeviceLinkSettings().remoteDesktopEnabled, false);
+    });
+    await computer.openCindy();
+    assert.equal(store.readDeviceLinkSettings().remoteDesktopEnabled, false);
   });
 
   test(`${name}: after takeover, an unknown entry elsewhere blocks the start until it is removed`, { skip }, async t => {

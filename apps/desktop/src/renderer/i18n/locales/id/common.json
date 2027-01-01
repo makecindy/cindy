@@ -65,6 +65,7 @@
       "shareCrossRegion": "Belum tersedia dalam mode layanan latar belakang: model bersama dari wilayah lain",
       "ssh": "Belum tersedia dalam mode layanan latar belakang: proyek jarak jauh SSH"
     },
+    "shareOut": "Belum tersedia dalam mode layanan latar belakang: membagikan model kepada orang lain. Pembagian yang ada dijeda sampai versi berikutnya mendukungnya.",
     "providerGroup": "Belum tersedia dalam mode layanan latar belakang: grup komputer"
   },
   "profileHandover": {
@@ -83,6 +84,9 @@
     "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual.",
     "ROUTINES_WAITING": "Beberapa Rekan masih memiliki Rutinitas lama yang belum diubah menjadi Otomasi, sehingga Cindy belum beralih ke layanan latar belakang. Rutinitas dan data Anda tidak berubah. Buka kembali Cindy untuk mencoba lagi. Jika pesan ini muncul lagi, kirim nama Rekan di bawah ini ke tim dukungan.",
     "SWITCH_POSTPONED": "Kali ini Cindy belum berhasil beralih ke layanan latar belakang. Anda tetap dapat memakai Cindy seperti biasa. Cindy akan mencoba lagi saat dibuka berikutnya.",
+    "SWITCH_POSTPONED_UNSENT": "Ada konten yang belum dikirim, jadi kali ini Cindy belum beralih ke layanan latar belakang. Buka kembali Cindy setelah selesai untuk mencoba lagi.",
+    "SWITCH_POSTPONED_BUSY": "Ada tugas yang sedang berjalan, jadi kali ini Cindy belum beralih ke layanan latar belakang. Buka kembali Cindy setelah selesai untuk mencoba lagi.",
+    "SWITCH_POSTPONED_SHARING": "Komputer ini sedang membagikan model kepada orang lain, dan layanan latar belakang belum dapat mengambil alih pembagian, jadi kali ini Cindy tidak beralih. Cabut pembagian lalu buka kembali Cindy, atau tunggu versi berikutnya.",
     "ENTRY_REFUSED": "Cindy tidak mengenali berkas ini di folder datanya. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
     "ENTRY_REFUSED_HELP": "Tutup program yang mungkin sedang memakainya, pindahkan berkas itu ke tempat lain tanpa menghapusnya, lalu buka Cindy lagi. Jika Cindy masih tidak terbuka, mulai ulang komputer dan coba lagi.",
     "ENTRY_LINKED": "Berkas di folder data Cindy ini tertaut dengan berkas di tempat lain. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
@@ -19861,6 +19865,7 @@
       "attachmentMissingNamed": "Berkas lampiran “{{name}}” tidak ditemukan. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
       "attachmentMissingList": "Berkas lampiran berikut tidak ditemukan: {{names}}. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
       "attachmentMissingUnnamed": "Berkas lampiran tidak ditemukan. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
+      "attachmentMissingMayHaveArrived": "Komputer mungkin sudah menerima pesan ini. Saat dicoba lagi, hal itu diperiksa lebih dulu.",
       "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
       "maintenanceRetry": "Layanan latar belakang Cindy sedang bersiap untuk pemeliharaan. Draf Anda tetap tersimpan. Coba lagi nanti.",
       "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
@@ -24090,6 +24095,12 @@
           "truncatedNotice": "Menampilkan {{shownRows}} baris pertama dan {{shownCols}} kolom pertama dari {{totalRows}} baris dan {{totalCols}} kolom",
           "truncatedRowsNotice": "Menampilkan {{shownRows}} pertama dari {{totalRows}} baris",
           "truncatedColsNotice": "Menampilkan {{shownCols}} pertama dari {{totalCols}} kolom"
+        },
+        "docx": {
+          "loading": "Memuat pratinjau dokumen…",
+          "empty": "Dokumen ini kosong",
+          "truncatedNotice": "Dokumen ini besar; pratinjau ditampilkan sebagian — buka di aplikasi sistem untuk melihat isi lengkap",
+          "numberingIncompleteNotice": "Sebagian nomor daftar tidak dapat dipulihkan secara akurat dan tidak dinomori ulang secara otomatis"
         },
         "outline": {
           "title": "Kerangka",
