@@ -46,7 +46,7 @@ import {
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
   PR_STATUS_CHANGED_CHANNEL,
-  DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, parseProviderSharePeer,
+  DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, PROVIDER_SHARE_RELAY_CAPABILITY, parseProviderSharePeer,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkConnectionIssue, type DeviceLinkPeerRouteStateChanged, type DeviceView, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkClosePayload, type LinkOpenPayload, type MachineStatus, type PresenceSnapshot,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
   SHARED_TASK_CAPABILITY, SHARED_TASK_HOST_CHANNEL,
@@ -2897,7 +2897,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     getHello: () => ({ platform: process.platform, deviceName: normalizeAgentNetReportedName(deviceName()),
       appVersion: deps.version, remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled,
       remoteDesktopEnabled: announceDesktop(),
-      busy: pending.size > 0, capabilities: sharedTaskCapabilityActive ? [SHARED_TASK_CAPABILITY] : [], deviceInfo }),
+      busy: pending.size > 0, deviceInfo,
+      capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, ...(sharedTaskCapabilityActive ? [SHARED_TASK_CAPABILITY] : [])] }),
     transferCodec: desktopTransferCodec,
     peerResetReadRetry: true,
     timing: { pingIntervalMs: 15_000 },
@@ -4142,6 +4143,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       client.sendPush(peer, PLUGIN_SYNC_CHANNEL, frame);
     },
   });
+  function onShareLinkLost(listener: (wirePeer: string | null) => void): () => void {
+    const routed = routedClient;
+    let carrier = routed?.crossAccountConnection();
+    const offStatus = routed ? routed.onScopedConnectionStatus((connection, status) => {
+      const previous = carrier;
+      carrier = routed.crossAccountConnection();
+      if (carrier !== previous || (connection === carrier && status !== 'online')) listener(null);
+    }) : client.onStatusChange(status => { if (status !== 'online') listener(null); });
+    const offRoute = client.onPeerRouteStateChanged(change => { if (change.state === 'offline') listener(change.deviceId); });
+    return () => { offStatus(); offRoute(); };
+  }
   const sharePeerOpens = directory?.shareSession ? createSharePeerOpenFlights({
     current,
     canRegister: () => deps.canRegister(),
@@ -4175,11 +4187,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       sharePeerCloseListeners.add(listener);
       return () => { sharePeerCloseListeners.delete(listener); };
     },
-    onLinkLost: listener => {
-      const offStatus = client.onStatusChange(status => { if (status !== 'online') listener(null); });
-      const offRoute = client.onPeerRouteStateChanged(change => { if (change.state === 'offline') listener(change.deviceId); });
-      return () => { offStatus(); offRoute(); };
-    },
+    onLinkLost: onShareLinkLost,
   }) : null;
   function shareLinkPorts(): ShareGuestOutboundLinkPorts {
     return {
@@ -4221,11 +4229,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         sharePeerCloseListeners.add(listener);
         return () => { sharePeerCloseListeners.delete(listener); };
       },
-      onLinkLost: listener => {
-        const offStatus = client.onStatusChange(status => { if (status !== 'online') listener(null); });
-        const offRoute = client.onPeerRouteStateChanged(change => { if (change.state === 'offline') listener(change.deviceId); });
-        return () => { offStatus(); offRoute(); };
-      },
+      onLinkLost: onShareLinkLost,
       registerStop: listener => {
         shareOutboundStops.add(listener);
         return () => { shareOutboundStops.delete(listener); };
