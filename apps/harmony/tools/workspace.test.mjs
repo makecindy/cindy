@@ -5331,6 +5331,18 @@ test('a follow-up that is not sent leaves the waiting Stop visible', async t => 
   await Promise.all([sending, stopped]);
 });
 
+test('Stop stays offered while a Resume is still travelling after the earlier turn ends', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  runningEvent(ws, false);
+  assert.equal(ws.state.stoppable, true);
+  resume.release();
+  await resuming;
+});
+
 test('a Resume that is not accepted does not send Stop again', async t => {
   const { ws, hold, count } = await respondingWorkspace(t);
   const resume = hold('maker:input:resume');

@@ -165,6 +165,7 @@ export class TaskStop {
     if (!message) return;
     if (this.resuming === message) this.resuming = undefined;
     message.settle(delivered);
+    this.ws.show({});
   }
   reset() {
     this.request.end();
@@ -179,7 +180,7 @@ export class TaskStop {
     const { state } = this.ws;
     if (patch.running !== undefined || patch.paused || patch.linked === false ||
         (patch.taskError && patch.taskError.rawError !== previous?.rawError)) this.clearStart();
-    const active = !!state.running || !!this.starting || !!this.outgoing;
+    const active = !!state.running || !!this.starting || !!this.outgoing || !!this.resuming;
     if (!active) this.request.settle();
     state.sending = !!this.outgoing;
     state.stopping = !!state.linked && this.request.visible;

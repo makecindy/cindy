@@ -17196,8 +17196,8 @@ function setQueueExpanded(sessionId: string, expanded: boolean): void {
 function resumeQueue(sessionId: string): void {
   if (!sessionId) return;
   const restoreStopsOnArrival = captureStopsOnArrival(sessionId);
+  const resumeDataOwner = getDataOwnerGeneration();
   setTimeoutRecoveryState(sessionId, 'ready');
-  forgetStopsOnArrival(sessionId);
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
     preResumeState && isQueueEffectivelyPaused(preResumeState)
@@ -17220,8 +17220,13 @@ function resumeQueue(sessionId: string): void {
   resumed
     .finally(() => settleLocalEnqueue(sessionId, pendingResume))
     .then(({ projection }) => {
-      if (pendingResume.stopOnArrival && !isQueueEffectivelyPaused(projection)) {
+      if (
+        pendingResume.stopOnArrival && !isQueueEffectivelyPaused(projection) &&
+        isDataOwnerGenerationCurrent(resumeDataOwner)
+      ) {
         requestSessionStop(sessionId, pendingResume.stopOnArrival);
+      } else {
+        forgetStopsOnArrival(sessionId);
       }
       if (isQueueEffectivelyPaused(projection)) endStarting();
       if (
@@ -18946,17 +18951,20 @@ function stopSendsOnArrival(sessionId: string, opts: StopSessionOpts): void {
 
 const recoveryWindows = new Map<string, { count: number; stopped: boolean }>();
 
-function beginRecoveryWindow(sessionId: string): () => void {
+function beginRecoveryWindow(sessionId: string): { end: () => void; stopped: () => boolean } {
   const entry = recoveryWindows.get(sessionId) ?? { count: 0, stopped: false };
   if (entry.count === 0) entry.stopped = false;
   entry.count += 1;
   recoveryWindows.set(sessionId, entry);
   let ended = false;
-  return () => {
-    if (ended) return;
-    ended = true;
-    entry.count -= 1;
-    if (entry.count <= 0 && recoveryWindows.get(sessionId) === entry) recoveryWindows.delete(sessionId);
+  return {
+    end: () => {
+      if (ended) return;
+      ended = true;
+      entry.count -= 1;
+      if (entry.count <= 0 && recoveryWindows.get(sessionId) === entry) recoveryWindows.delete(sessionId);
+    },
+    stopped: () => entry.stopped,
   };
 }
 
@@ -19446,7 +19454,8 @@ function retryLastError(
       pendingLocalRetryIntents.delete(sessionId);
       if (!sessions.has(sessionId)) return;
       const retryTookEffect = projection.error === null && projection.recovery === null;
-      const stoppedAfterRetry = retryTookEffect && pendingRetry.stopOnArrival !== undefined;
+      const stoppedAfterRetry = retryTookEffect && pendingRetry.stopOnArrival !== undefined &&
+        isDataOwnerGenerationCurrent(dataOwner);
       if (stoppedAfterRetry) requestSessionStop(sessionId, pendingRetry.stopOnArrival);
       if (retryTookEffect) {
         const nextInput = queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage);

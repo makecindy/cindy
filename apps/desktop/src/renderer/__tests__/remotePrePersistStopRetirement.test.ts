@@ -325,6 +325,31 @@ describe('Stop pressed before the message is acknowledged', () => {
     makerChatStore.purgeSession(localSessionId);
   });
 
+  it('still stops a message that is accepted while a Resume is in flight and then fails', async () => {
+    const h = setupRemoteHarness();
+    const localSessionId = `local-stop-accepted-during-resume-${++serial}`;
+    const sendGate = Promise.withResolvers<void>();
+    const resumeGate = Promise.withResolvers<void>();
+    const enqueue = h.localEnqueue.getMockImplementation()!;
+    h.localEnqueue.mockImplementationOnce(async (...args) => { await sendGate.promise; return enqueue(...args); });
+    const input = (globalThis as unknown as { electronAPI: { maker: { input: Record<string, unknown> } } }).electronAPI.maker.input;
+    input.resume = vi.fn(async () => { await resumeGate.promise; throw new Error('offline'); });
+
+    const sending = makerChatStore.sendMessage(localSessionId, 'stop me', 'acp-model', 'medium', 'default', '/work');
+    await h.advance(0);
+    makerChatStore.stopSession(localSessionId, stopChoice);
+    makerChatStore.resumeQueue(localSessionId);
+    await h.advance(0);
+    sendGate.resolve();
+    await sending;
+    await h.advance(0);
+    expect(h.localStop).toHaveBeenCalledTimes(2);
+
+    resumeGate.resolve();
+    await h.advance(0);
+    makerChatStore.purgeSession(localSessionId);
+  });
+
   describe('Continue and Retry', () => {
     const continuing = () => vi.mocked(sessionService.get).mockResolvedValue({
       agentKind: 'acp', remoteHostId: null, sdkSessionId: null, workingDir: '/work',
@@ -409,14 +434,14 @@ describe('Stop pressed before the message is acknowledged', () => {
       const h = setupRemoteHarness();
       const localSessionId = `continue-cancelled-${++serial}`;
       continuing();
-      const endRecovery = makerChatStore.beginRecoveryWindow(localSessionId);
+      const recovery = makerChatStore.beginRecoveryWindow(localSessionId);
       makerChatStore.stopSession(localSessionId, stopChoice);
 
       await makerChatStore.continueAfterSilentStop(localSessionId);
       await h.advance(0);
 
       expect(h.localEnqueue).not.toHaveBeenCalled();
-      endRecovery();
+      recovery.end();
       makerChatStore.purgeSession(localSessionId);
     });
 
@@ -439,7 +464,7 @@ describe('Stop pressed before the message is acknowledged', () => {
       const h = setupRemoteHarness();
       const localSessionId = `continue-stop-while-preparing-${++serial}`;
       continuing();
-      const endRecovery = makerChatStore.beginRecoveryWindow(localSessionId);
+      const recovery = makerChatStore.beginRecoveryWindow(localSessionId);
 
       makerChatStore.stopSession(localSessionId, stopChoice);
       await makerChatStore.sendUiTrigger(localSessionId, 'continue please');
@@ -447,7 +472,8 @@ describe('Stop pressed before the message is acknowledged', () => {
       await h.advance(0);
       expect(h.localEnqueue).not.toHaveBeenCalled();
 
-      endRecovery();
+      expect(recovery.stopped()).toBe(true);
+      recovery.end();
       await makerChatStore.sendUiTrigger(localSessionId, 'continue again');
       await h.advance(0);
       expect(h.localEnqueue).toHaveBeenCalledTimes(1);

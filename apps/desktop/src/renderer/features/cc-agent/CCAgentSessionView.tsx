@@ -2855,14 +2855,15 @@ function CCAgentSessionContent({
   }, [sendQueuedSteer, sessionId, viewVisible, t]);
   const [recoveringSessionId, setRecoveringSessionId] = useState<string | null>(null);
   const recoveryRequested = Boolean(sessionId) && recoveringSessionId === sessionId && !agentStatus.isRunning;
-  const requestRecovery = useCallback(async (run: () => Promise<unknown>) => {
-    if (!sessionId) return;
+  const requestRecovery = useCallback(async (run: () => Promise<unknown>): Promise<boolean> => {
+    if (!sessionId) return false;
     setRecoveringSessionId(sessionId);
-    const endRecoveryWindow = makerChatStore.beginRecoveryWindow(sessionId);
+    const recoveryWindow = makerChatStore.beginRecoveryWindow(sessionId);
     try {
       await run();
+      return !recoveryWindow.stopped();
     } finally {
-      endRecoveryWindow();
+      recoveryWindow.end();
       setRecoveringSessionId((current) => current === sessionId ? null : current);
     }
   }, [sessionId]);
@@ -3519,7 +3520,7 @@ function CCAgentSessionContent({
     invalidateHistoryRecoveryNavigation();
     setErrorTailBannerHiddenFor(row.clientId);
     try {
-      await requestRecovery(async () => {
+      const continued = await requestRecovery(async () => {
         await rebuildClaudeSubscriptionSessionBeforeRetry(rowKind === 'error' ? row.errorReason : null);
         await makerChatStore.sendUiTrigger(
           sessionId,
@@ -3528,6 +3529,10 @@ function CCAgentSessionContent({
             : CONTINUE_AFTER_ERROR_PROMPT,
         );
       });
+      if (!continued) {
+        setErrorTailBannerHiddenFor(null);
+        return;
+      }
       if (!remoteDeviceId) ackErrorAlertHandled(sessionId);
       await markCurrentUnreadFailedScheduleRun();
     } catch (err) {
@@ -3620,7 +3625,11 @@ function CCAgentSessionContent({
     if (!sessionId) return;
     setSessionInterruptAcked(true);
     try {
-      await requestRecovery(() => makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_APP_EXIT_PROMPT));
+      const continued = await requestRecovery(() => makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_APP_EXIT_PROMPT));
+      if (!continued) {
+        setSessionInterruptAcked(false);
+        return;
+      }
       if (!remoteDeviceId) ackErrorAlertHandled(sessionId);
       await markCurrentUnreadFailedScheduleRun();
     } catch (err) {
