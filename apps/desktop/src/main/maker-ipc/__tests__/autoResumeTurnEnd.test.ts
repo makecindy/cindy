@@ -1,11 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { markSessionTurnEndedIfStarted } from '../../localDb/sessionActiveTurn.js';
 import { createAutoResumeTurnEnd } from '../autoResumeTurnEnd.js';
+
+vi.mock('../../localDb/sessionActiveTurn.js', () => ({
+  forgetSilentContinuationProjection: vi.fn(),
+  markSessionTurnEndedIfStarted: vi.fn(),
+}));
 
 const identity = { sessionInstanceId: 'instance', sessionTurnGeneration: 2 };
 
 function setup() {
   const marked = vi.fn();
+  const recordedClose = vi.fn();
   const holds = createAutoResumeTurnEnd({
     getCoordinator: () => ({
       isExecutionPaused: () => false,
@@ -17,8 +24,9 @@ function setup() {
     }),
     hasPendingProviderGroupContinuation: () => false,
     markTurnEndedAfterPersistDrain: marked,
+    recordClosedTurnEnd: recordedClose,
   });
-  return { holds, marked };
+  return { holds, marked, recordedClose };
 }
 
 describe('held auto-resume turn ending', () => {
@@ -59,5 +67,26 @@ describe('held auto-resume turn ending', () => {
     expect(marked).toHaveBeenCalledWith('task', expect.objectContaining({
       sessionTurnGeneration: 3, type: 'done', data: { silentStop: true },
     }));
+  });
+});
+
+describe('closing a session with an unended turn', () => {
+  const closing = (generation: number, terminal: 'none' | 'done') => ({
+    id: 'task', instanceId: 'instance', getTurnGeneration: () => generation,
+    getObservedCurrentTurnTerminal: () => ({ kind: terminal }),
+  });
+
+  it('records the unconfirmed ending with the closing turn identity before marking it ended', () => {
+    const { holds, recordedClose } = setup();
+    holds.finalizeClosedTurnEnd(closing(2, 'none') as never, false);
+    expect(recordedClose).toHaveBeenCalledWith('task', identity);
+    expect(markSessionTurnEndedIfStarted).toHaveBeenCalledWith('task', identity);
+  });
+
+  it('records nothing for an idle session or a turn that already ended', () => {
+    const { holds, recordedClose } = setup();
+    holds.finalizeClosedTurnEnd(closing(0, 'none') as never, false);
+    holds.finalizeClosedTurnEnd(closing(2, 'done') as never, false);
+    expect(recordedClose).not.toHaveBeenCalled();
   });
 });

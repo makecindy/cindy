@@ -7498,6 +7498,7 @@ describe('auto-resume turn-ended marker hold', () => {
         getCoordinator: () => coordinator,
         hasPendingProviderGroupContinuation: () => false,
         markTurnEndedAfterPersistDrain: endAfterDrain,
+        recordClosedTurnEnd: vi.fn(),
       });
       const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
         closeSessionForRebuild: async () => {},

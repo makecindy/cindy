@@ -4691,6 +4691,7 @@ const {
   getCoordinator: () => agentInputCoordinatorHolder,
   hasPendingProviderGroupContinuation: (sessionId) => hasPendingProviderGroupContinuation(sessionId),
   markTurnEndedAfterPersistDrain,
+  recordClosedTurnEnd: (sessionId, identity) => turnEndRecorder.recordEnd(sessionId, identity, drainPersistQueue()),
 });
 
 function settleDeferredProductTurnFailure(sessionId: string): void {

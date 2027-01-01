@@ -18,26 +18,10 @@ export interface SessionActivityReaderDeps {
   isTurnRunning?(sessionId: string): Promise<boolean> | boolean;
 }
 
-const SETTLED_SNAPSHOT_END_RECORD_TOLERANCE_MS = 5_000;
-
-function isSettledLiveSnapshot(snapshot: SessionActivitySnapshot): boolean {
-  return snapshot.phase === 'completed' && snapshot.currentTurnActive !== true && snapshot.lastActivityAtMs !== null;
-}
-
 export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
   return async (sessionId: string): Promise<SessionActivitySnapshot> => {
     const live = deps.getLiveSnapshot(sessionId);
-    if (live) {
-      if (!isSettledLiveSnapshot(live)) return live;
-      const settledAtMs = live.lastActivityAtMs as number;
-      const turnEnd = await deps.getLatestTurnEnd?.(sessionId, settledAtMs - SETTLED_SNAPSHOT_END_RECORD_TOLERANCE_MS)
-        .catch(() => null);
-      const latest = deps.getLiveSnapshot(sessionId);
-      if (!latest || !isSettledLiveSnapshot(latest) || latest.lastActivityAtMs !== settledAtMs) return latest ?? live;
-      return turnEnd && turnEnd.reason !== 'completed'
-        ? { ...latest, currentActionSummary: summarizeTurnEnd(turnEnd) }
-        : latest;
-    }
+    if (live) return live;
 
     const provisioning = deps.getProvisioningSnapshot?.(sessionId) ?? null;
     if (provisioning) {
