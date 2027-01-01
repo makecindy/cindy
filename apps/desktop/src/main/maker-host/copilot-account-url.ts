@@ -66,23 +66,38 @@ export function copilotAutoCandidates(value: unknown): Record<string, unknown>[]
     (model.auto === true || typeof model.billing?.auto_discount === 'number'));
 }
 
+function positiveTokenLimit(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+export function copilotAutoModelLimits(candidate: Record<string, unknown>, model?: DiscoveredModel) {
+  const capabilities = candidate.capabilities as { limits?: Record<string, unknown> } | undefined;
+  const limits = capabilities?.limits;
+  const window = positiveTokenLimit(limits?.max_context_window_tokens) ?? model?.contextWindow;
+  const prompt = positiveTokenLimit(limits?.max_prompt_tokens);
+  return {
+    contextWindow: window === undefined ? prompt : Math.min(window, prompt ?? window),
+    maxOutput: positiveTokenLimit(limits?.max_output_tokens) ?? model?.discoveredMetadata?.maxOutputTokens,
+  };
+}
+
 export function withCopilotAutoModel(models: DiscoveredModel[], payload: unknown): DiscoveredModel[] {
   const candidates = copilotAutoCandidates(payload);
   const fixed = models.filter(model => model.id !== 'auto');
   if (!candidates.length) return fixed;
-  const pool = fixed.filter(model => candidates.some(candidate => candidate.id === model.id));
-  const windows = pool.map(model => model.contextWindow).filter((value): value is number => value !== undefined);
-  const outputs = pool.map(model => model.discoveredMetadata?.maxOutputTokens)
-    .filter((value): value is number => value !== undefined);
+  const pool = candidates.map(candidate => copilotAutoModelLimits(candidate, fixed.find(model => model.id === candidate.id)));
+  const windows = pool.flatMap(({ contextWindow }) => contextWindow === undefined ? [] : [contextWindow]);
+  const outputs = pool.flatMap(({ maxOutput }) => maxOutput === undefined ? [] : [maxOutput]);
+  const contextWindow = windows.length ? Math.min(...windows) : undefined;
   return [...fixed, {
     id: 'auto',
     name: 'Auto',
-    ...(windows.length === candidates.length ? { contextWindow: Math.min(...windows) } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
     discoveredMetadata: {
       mode: 'chat',
       nativeApi: 'openai-responses',
-      ...(windows.length === candidates.length ? { contextWindow: Math.min(...windows) } : {}),
-      ...(outputs.length === candidates.length ? { maxOutputTokens: Math.min(...outputs) } : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(outputs.length ? { maxOutputTokens: Math.min(...outputs) } : {}),
     },
   }];
 }

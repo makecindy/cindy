@@ -34,6 +34,7 @@ async function runDecision(fetchImpl: OutboundFetch, options: {
   assertOwnerCurrent?: () => void;
   headers?: Record<string, string>;
   stream?: boolean;
+  input?: unknown;
 } = {}) {
   const res = Object.assign(new EventEmitter(), {
     destroyed: false, headersSent: false, writeHead: vi.fn(), end: vi.fn(),
@@ -44,7 +45,7 @@ async function runDecision(fetchImpl: OutboundFetch, options: {
   }, fetchImpl, options.assertOwnerCurrent);
   await decision.localHandler!({
     rawBody: Buffer.alloc(0),
-    parsedBody: { model: 'auto', stream: options.stream, input: [{ role: 'user', content: [
+    parsedBody: { model: 'auto', stream: options.stream, input: options.input ?? [{ role: 'user', content: [
       { type: 'input_text', text: 'route this' },
     ] }] },
     ctx: {} as RequestTransformCtx,
@@ -58,9 +59,45 @@ describe('Copilot Auto', () => {
     const discovered = parseModelsListResponse(models, `${origin}/models`)!;
     expect(withCopilotAutoModel(discovered, models)).toEqual([
       ...discovered,
-      expect.objectContaining({ id: 'auto', discoveredMetadata: expect.objectContaining({ nativeApi: 'openai-responses' }) }),
+      { id: 'auto', name: 'Auto', contextWindow: 32_000,
+        discoveredMetadata: { mode: 'chat', nativeApi: 'openai-responses', contextWindow: 32_000, maxOutputTokens: 4096 } },
     ]);
     expect(withCopilotAutoModel(discovered, { data: models.data.slice(1) })).toEqual(discovered);
+  });
+
+  it('uses the lowest valid candidate budgets even when some candidates omit limits', () => {
+    const catalog = { data: [
+      ...models.data,
+      { id: 'fixture-limited', auto: true, capabilities: { type: 'chat', limits: {
+        max_context_window_tokens: 64_000, max_prompt_tokens: 24_000, max_output_tokens: 2048,
+      } } },
+      { id: 'fixture-unknown', auto: true, capabilities: { type: 'chat', limits: {
+        max_context_window_tokens: '1024', max_prompt_tokens: 0, max_output_tokens: 1.5,
+      } } },
+    ] };
+    const discovered = parseModelsListResponse(catalog, `${origin}/models`)!;
+    expect(withCopilotAutoModel(discovered, catalog).at(-1)).toMatchObject({
+      id: 'auto', contextWindow: 24_000,
+      discoveredMetadata: { contextWindow: 24_000, maxOutputTokens: 2048 },
+    });
+  });
+
+  it('routes for images in earlier input while sending only the latest user text to Auto', async () => {
+    const input = [
+      { role: 'user', content: [{ type: 'input_image',
+        image_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB' }] },
+      { role: 'user', content: 'what does that image show?' },
+    ];
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(models))
+      .mockResolvedValueOnce(Response.json(pick()))
+      .mockResolvedValueOnce(new Response(stream, { headers: { 'content-type': 'text/event-stream' } }));
+    const res = await runDecision(fetchImpl, { input });
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body))).toEqual({
+      prompt: 'what does that image show?', has_image: true,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(res.writeHead.mock.calls[0]?.[0]).toBe(200);
   });
 
   it('inserts the session token only at the selected model endpoint', async () => {

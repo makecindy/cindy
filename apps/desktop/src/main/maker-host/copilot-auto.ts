@@ -1,7 +1,7 @@
 import { copilotModelsUrl, parseModelsListResponse, providerModelRecord } from '@cindy/model-providers';
 import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
 import type { ResponsesRequest } from '@cindy/responses-chat-bridge';
-import { copilotAutoCandidates, copilotModelsRequest } from './copilot-account-url.js';
+import { copilotAutoCandidates, copilotAutoModelLimits, copilotModelsRequest } from './copilot-account-url.js';
 import { createPiProviderFetch, handlePiProviderRequest, readBoundedResponseText } from './pi-provider-transport.js';
 import { createMakerLogger } from './logger-adapter.js';
 import { isOwnerBoundaryPendingError } from './owner-boundary-error.js';
@@ -46,13 +46,16 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function routerInput(input: unknown): { prompt: string; has_image?: true } {
   if (typeof input === 'string') return { prompt: input };
-  const message = Array.isArray(input) ? input.map(asRecord).findLast(item => item?.role === 'user') : undefined;
+  const items = Array.isArray(input) ? input.map(asRecord) : [];
+  const message = items.findLast(item => item?.role === 'user');
   const content = message?.content;
-  if (typeof content === 'string') return { prompt: content };
   const parts = Array.isArray(content) ? content.map(asRecord) : [];
+  const hasImage = items.some(item => [item?.content, item?.output].some(value =>
+    Array.isArray(value) && value.some(part => asRecord(part)?.type === 'input_image')));
   return {
-    prompt: parts.flatMap(part => part?.type === 'input_text' && typeof part.text === 'string' ? [part.text] : []).join('\n'),
-    ...(parts.some(part => part?.type === 'input_image') ? { has_image: true } : {}),
+    prompt: typeof content === 'string' ? content
+      : parts.flatMap(part => part?.type === 'input_text' && typeof part.text === 'string' ? [part.text] : []).join('\n'),
+    ...(hasImage ? { has_image: true } : {}),
   };
 }
 
@@ -134,8 +137,8 @@ export function copilotAutoDecision(
         if (!selected || !api) throw new Error();
         const inferencePath = INFERENCE_PATHS[api];
         const row = providerModelRecord(id, origin, api) ?? {
-          id, name: selected.name, upstream: origin, contextWindow: selected.contextWindow,
-          maxOutput: selected.discoveredMetadata?.maxOutputTokens, execution: { pi: { api } },
+          id, name: selected.name, upstream: origin, ...copilotAutoModelLimits(candidate, selected),
+          execution: { pi: { api } },
         };
         stage = 'inference';
         const fetch = createPiProviderFetch({

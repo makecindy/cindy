@@ -110,7 +110,8 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     const session = 'fixture-copilot-auto';
     const upstream = 'https://api.business.githubcopilot.com';
     const catalog = { data: [{ id: 'fixture-copilot-fixed', auto: true,
-      capabilities: { type: 'chat' }, supported_endpoints: ['/responses'] }] };
+      capabilities: { type: 'chat', limits: { max_context_window_tokens: 32_000, max_output_tokens: 4096 } },
+      supported_endpoints: ['/responses'] }] };
     const models = withCopilotAutoModel(parseModelsListResponse(catalog, upstream + '/models')!, catalog);
     const config: CustomProviderConfig = {
       id: session, name: 'Copilot', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
@@ -131,7 +132,9 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
       const loopback = 'http://127.0.0.1:12345';
       const { providers } = buildPiNativeProvidersFromConfigs([config], () => null, undefined, undefined,
         { ...BUNDLED_CATALOG, providers: [provider] }, loopback);
-      expect(providers[0].models.find(model => model.id === 'auto')).toMatchObject({ api: 'openai-responses', baseUrl: loopback });
+      expect(providers[0].models.find(model => model.id === 'auto')).toMatchObject({
+        api: 'openai-responses', baseUrl: loopback, contextWindow: 32_000, maxTokens: 4096,
+      });
       const ctx = ctxWith({ 'x-cindy-pi-session-id': session, 'x-cindy-pi-session-token': 'fixture-secret',
         'x-cindy-pi-provider-id': provider.id }, '/responses');
       const decision = await transform({ model: 'auto', input: 'hello' }, ctx);
