@@ -1160,6 +1160,7 @@ describe('Windows refresh failure diagnostics', () => {
   function simulateWindows(gitDirectory?: string) {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     vi.stubEnv('PATH', gitDirectory ?? '');
+    vi.spyOn(os, 'homedir').mockReturnValue(path.join(path.parse(os.tmpdir()).root, 'cindy-unrelated-home'));
   }
 
   afterEach(() => {
@@ -1235,7 +1236,7 @@ describe('Windows refresh failure diagnostics', () => {
       targetGitDirState: 'present',
     });
     expect(JSON.stringify(logged)).not.toMatch(/SECRET|alice|secret-|example\.test|private-plugins|too big/);
-    expect(JSON.stringify(logged)).not.toContain(root);
+    expect(JSON.stringify(logged)).not.toContain(JSON.stringify(root).slice(1, -1));
     expect(fs.existsSync(target)).toBe(false);
     expect((await manager.listSources())[0]).toMatchObject({ status: 'ok', pluginCount: 1 });
   });
