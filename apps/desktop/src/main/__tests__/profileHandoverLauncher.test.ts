@@ -1089,24 +1089,19 @@ posix.each(['darwin', 'win32'] as const)(
       },
     });
 
-    // Boot 1: preflight records witness and asks for reboot.
     expect(await coordinate()).toBe('REBOOT');
 
-    // Boot 2: first start reaches Pass 2 after pending+adopted.json, records boot_2 witness and exits 75.
     f.reboot();
     if (platform === 'win32') vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
     expect(await coordinate()).toBe('REBOOT');
     const routeErr = await managedRoute(f.ports.current(), 'REBOOT').catch((e: unknown) => e);
     expect(routeErr).toBeInstanceOf(AdmissionError);
     expect(recoveryMessage(routeErr as AdmissionError, key => key)).toContain('[PH-REBOOT]');
-    // Reopening on the same boot before rebooting still asks for REBOOT without starting Host.
     expect(await coordinate()).toBe('REBOOT');
     expect(f.events.filter(x => x === 'start-pass2-fail')).toHaveLength(1);
 
-    // Boot 3: after reboot, Host starts cleanly and returns CLIENT.
     f.reboot();
     if (platform === 'win32') vi.setSystemTime(Date.now() + 60_000);
-    // Point witness fingerprint to real profile for boot 3 admission in fixture.
     f.ports.start = async () => {
       f.events.push('start-boot3');
       const token = randomUUID();
