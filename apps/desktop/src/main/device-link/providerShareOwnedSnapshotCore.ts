@@ -35,6 +35,7 @@ export interface OwnedShareSnapshotState {
   retryAfterMs?: number;
   fetchedAt: number;
   complete: boolean;
+  completeFrom?: number;
   reconciled: boolean;
   blockedMembers: Set<string>;
   authorityRevokedMembers: Set<string>;
@@ -236,6 +237,7 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       const complete = !shares.authorityIncomplete && unavailable.size === 0;
       const completenessChanged = rt.complete !== complete;
       rt.complete = complete;
+      rt.completeFrom = requestedMono;
       before = next;
       ports.apply(rt, next, prepared, completenessChanged);
       if (complete) { rt.blockedMembers.clear(); rt.authorityRevokedMembers.clear(); }

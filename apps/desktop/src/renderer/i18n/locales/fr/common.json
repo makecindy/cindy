@@ -65,6 +65,7 @@
       "shareCrossRegion": "Pas encore disponible en mode service d’arrière-plan : modèles partagés d’une autre région",
       "ssh": "Pas encore disponible en mode service d’arrière-plan : projets distants SSH"
     },
+    "shareOut": "Pas encore disponible en mode service d’arrière-plan : le partage de modèles avec d’autres personnes. Les partages existants sont suspendus jusqu’à ce qu’une version ultérieure le permette.",
     "providerGroup": "Pas encore disponible en mode service d’arrière-plan : groupes d’ordinateurs"
   },
   "profileHandover": {
@@ -85,6 +86,7 @@
     "SWITCH_POSTPONED": "Le passage au service en arrière-plan n’a pas abouti cette fois-ci. Vous pouvez continuer à utiliser Cindy normalement. Une nouvelle tentative aura lieu à la prochaine ouverture.",
     "SWITCH_POSTPONED_UNSENT": "Du contenu n’a pas encore été envoyé, le passage au service en arrière-plan n’a donc pas eu lieu cette fois-ci. Rouvrez Cindy une fois terminé pour réessayer.",
     "SWITCH_POSTPONED_BUSY": "Des tâches sont en cours, le passage au service en arrière-plan n’a donc pas eu lieu cette fois-ci. Rouvrez Cindy une fois qu’elles sont terminées pour réessayer.",
+    "SWITCH_POSTPONED_SHARING": "Cet ordinateur partage des modèles avec d’autres personnes et le service en arrière-plan ne peut pas encore prendre le relais. Le passage n’a donc pas eu lieu cette fois-ci. Révoquez les partages puis rouvrez Cindy, ou attendez une version ultérieure.",
     "ENTRY_REFUSED": "Cindy ne reconnaît pas ce fichier dans son dossier de données. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
     "ENTRY_REFUSED_HELP": "Quittez les programmes susceptibles de l’utiliser, déplacez le fichier ailleurs sans le supprimer, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
     "ENTRY_LINKED": "Ce fichier du dossier de données de Cindy est lié à un fichier situé ailleurs. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
