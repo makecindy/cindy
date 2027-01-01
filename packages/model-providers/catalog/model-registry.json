@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2027-01-01T18:43:40.246Z",
+  "updatedAt": "2027-01-01T22:26:45.631Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -4986,7 +4986,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "siliconflow-cn/Pro/Qwen/Qwen2.5-7B-Instruct",
@@ -6905,7 +6906,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "aliyun-model-studio-cn/gui-plus-2026-02-26",
@@ -6934,7 +6936,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "aliyun-model-studio-cn/kimi-k2.5",
@@ -7339,7 +7342,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/qwen-flash-character-2026-02-26",
@@ -7369,7 +7373,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/qwen-long",
@@ -7459,7 +7464,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "aliyun-model-studio-cn/qwen-mt-lite",
@@ -7488,7 +7494,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "aliyun-model-studio-cn/qwen-mt-plus",
@@ -7639,7 +7646,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/qwen-vl-ocr",
@@ -7668,7 +7676,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 38192
     },
     {
       "id": "aliyun-model-studio-cn/qwen-vl-ocr-2024-10-28",
@@ -7726,7 +7735,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 38192
     },
     {
       "id": "aliyun-model-studio-cn/qwen3-omni-flash",
@@ -7785,7 +7795,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 65536
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.5-omni-flash",
@@ -8467,7 +8478,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/tongyi-xiaomi-analysis-pro",
@@ -8497,7 +8509,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/unisound/unisound-u2",
@@ -8526,7 +8539,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-ocr",
@@ -8555,7 +8569,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 8192
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-r1",
@@ -8585,7 +8600,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v3",
@@ -8615,7 +8631,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v3.1-terminus",
@@ -8645,7 +8662,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v3.2-think",
@@ -8675,7 +8693,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v4-pro",
@@ -11709,7 +11728,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 38192
     },
     {
       "id": "aliyun-model-studio-global/qwen-vl-ocr-2025-11-20",
@@ -11738,7 +11758,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 38192
     },
     {
       "id": "aliyun-model-studio-global/qwen3-coder-flash",
@@ -12680,7 +12701,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-global/mindlab/macaron-v1.1-venti",
@@ -12709,7 +12731,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/mindlab/macaron-v1.1-coding-venti",
@@ -12738,7 +12761,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/mindlab/macaron-v1.1-venti-pro",
@@ -12767,7 +12791,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/spark-x2.6-4b",
@@ -23538,14 +23563,16 @@
       "id": "qwen/qwen3.5-4b",
       "aliases": [],
       "defaults": {
-        "name": "Qwen3.5 4B"
+        "name": "Qwen3.5 4B",
+        "contextWindow": 262144
       }
     },
     {
       "id": "qwen/qwen3.5-9b",
       "aliases": [],
       "defaults": {
-        "name": "Qwen3.5 9B"
+        "name": "Qwen3.5 9B",
+        "contextWindow": 262144
       }
     },
     {
@@ -23566,7 +23593,8 @@
       "id": "nvidia/nemotron-3.5-lightning",
       "aliases": [],
       "defaults": {
-        "name": "Nemotron 3.5 Lightning 30B"
+        "name": "Nemotron 3.5 Lightning 30B",
+        "contextWindow": 262144
       }
     },
     {
