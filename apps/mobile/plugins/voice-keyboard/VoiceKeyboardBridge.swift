@@ -212,7 +212,7 @@ final class VoiceKeyboardBridge: ObservableObject {
       startAckTimer = nil
       activeCommandId = nil
       isRecording = false
-      tapMode = false
+      self.tapMode = false
       onExpansionChanged?(false)
       UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
