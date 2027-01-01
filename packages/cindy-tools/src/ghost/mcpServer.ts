@@ -1904,7 +1904,7 @@ export function createCindyGhostsMcpServer(
   if (deps.pluginSettings) registerGhostTool(
     "ghost_plugin_settings",
     {
-      description: "List, read or update a setting explicitly declared by the selected installed plugin. List first for keys, scopes and write schema. Read the key and pass its revision before updating. A successful write returns the value and revision from that commit. On REMOTE_RESULT_UNKNOWN, query ghost_plugin_operation before retrying. Omit device for this computer or use the exact ID from list_machines.",
+      description: "List, read or update a setting explicitly declared by the selected installed plugin. List first for keys, scopes and write schema. Read the key and pass its revision before updating. A successful write returns the value and revision from that commit. SETTING_UPDATE_REJECTED means the plugin changed nothing; follow its reason and message. On REMOTE_RESULT_UNKNOWN, query ghost_plugin_operation before retrying. Omit device for this computer or use the exact ID from list_machines.",
       inputSchema: GHOST_PLUGIN_SETTINGS_INPUT_SCHEMA,
     },
     async ({ ghost_id, namespace, device, operation }, extra) => {

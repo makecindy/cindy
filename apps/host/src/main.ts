@@ -69,6 +69,7 @@ import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-i
 import { configureProvisionalSessions, deleteUnsentSessionRow, isProvisionalSession, forgetProvisionalSession, removeEmptyDialogueDir, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
 import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
+import { createAccountLeaveGuard } from '../../desktop/src/main/device-link/accountLeaveCore.js';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { getRemoteControlAccountForSession } from '../../desktop/src/main/device-link/settings-store.js';
 import { workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
@@ -359,6 +360,7 @@ import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ip
 import { compactHostToolResults } from './agent/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
 import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.js';
+import { startHostProcessPriority } from './agent/process-priority.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, sealLogsForExit, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
@@ -1124,6 +1126,8 @@ let accountUser: AccountUser | null = null;
 let currentSessionToken: string | null = null;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
+const hasSharedExecution = () => deviceLink?.hasSharedExecution() ?? false;
+const accountLeave = createAccountLeaveGuard(activeOwnerScopeKey, hasSharedExecution, () => loginFlow.epoch());
 
 function releaseSharedWorkspace(id: string) {
   if (isAppSessionBoundaryPending()) return;
@@ -1651,6 +1655,7 @@ const usageRecording = createHostUsageRecording({
   pricing: usagePricing,
   isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
   readGatewayKey: () => currentGateway()?.credential ?? null,
+  loadDeviceProviders: async deviceId => readRemoteContextWindowCatalog(deviceId),
   codexProxyAuthInjection: () => codexRuntime?.proxy.getCodexProxyAuthInjection() ?? 'env-key',
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   recordPartyUsage: partyUsage.recordSession,
@@ -4811,7 +4816,7 @@ function captureOfficialIm() {
 deletionFlight = createAccountDeletionRetirement({
   shuttingDown: () => shuttingDown, authClosed: () => authClosed, invalidating: () => !!invalidation,
   loggingOut: () => logoutInFlight, loginSealed: () => loginFlow.isCommitSealed(),
-  runningTurns: () => inputQueue.hasRunningTurns(), user: () => accountUser, realm: () => account.realm,
+  runningTurns: () => inputQueue.hasRunningTurns() || hasSharedExecution(), user: () => accountUser, realm: () => account.realm,
   clearTimer: clearAuthRefreshTimer, cancelLogin: () => loginFlow.cancel(),
   refresh: () => authRefreshFlight, scheduleRefresh: scheduleAuthRefresh,
   signOut(realm) {
@@ -5347,7 +5352,15 @@ const serverDeps = {
   connectProjectSearch: projectSearch.connect,
   officialModelPages,
   connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
-  beginOwnerBoundaryStop: () => ownerBoundary.begin(),
+  authorizeLogout: (body: unknown, source?: AbortSignal) => {
+    accountLeave.start('logout', body, source);
+    if (deletionFlight?.committed || accountSwitcher.isBusy()) throw Object.assign(new Error('AUTH_FLOW_SUPERSEDED'), { code: 'AUTH_FLOW_SUPERSEDED' });
+  },
+  beginOwnerBoundaryStop: () => {
+    const release = ownerBoundary.begin();
+    logoutInFlight = true;
+    return () => { logoutInFlight = false; release(); };
+  },
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,
   profileHold: hostWriteRefusal,
   profileHoldGeneration: inputQueue.profileHoldGeneration,
@@ -5519,7 +5532,9 @@ const serverDeps = {
     return { ok, ...projectAuthState() };
   },
   authAccounts: {
-    list: async () => {
+    loginEpoch: () => loginFlow.epoch(),
+    list: async (input?: Parameters<typeof accountLeave.preview>[0], source?: AbortSignal) => {
+      if (input?.leaveAction !== undefined) return accountLeave.preview(input, source);
       await startup.catch(() => undefined);
       return accountSwitcher.listAccounts();
     },
@@ -5527,25 +5542,37 @@ const serverDeps = {
       await startup.catch(() => undefined);
       return accountSwitcher.syncAccounts();
     },
-    switchAccount: (input: { accountKey?: unknown; interruptConfirmed?: boolean }) => withStartupRetryHeld(() =>
-      accountSwitcher.switchAccount({
+    switchAccount: (input: { accountKey?: unknown; interruptConfirmed?: boolean }, source?: AbortSignal) => {
+      const checkSharedExecution = accountLeave.start('switch', input, source, input.accountKey);
+      return withStartupRetryHeld(() => accountSwitcher.switchAccount({
+        checkSharedExecution,
         accountKey: input.accountKey,
         interruptConfirmed: input.interruptConfirmed,
-      })),
-    beginAdd: async () => {
-      await startup.catch(() => undefined);
-      return loginFlow.begin();
+      }));
     },
-    dispatchLoginAction: async (action: unknown) => {
+    beginAdd: async (input?: unknown, source?: AbortSignal) => {
+      const epoch = loginFlow.epoch();
+      const check = accountLeave.start('add-account', input, source);
       await startup.catch(() => undefined);
-      return loginFlow.dispatchAction(action);
+      if (epoch !== loginFlow.epoch()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      return loginFlow.begin(check);
     },
-    getLoginState: async () => {
+    dispatchLoginAction: async (action: unknown, source?: AbortSignal) => {
+      const epoch = loginFlow.epoch();
+      if (!loginFlow.acceptsDocument(source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       await startup.catch(() => undefined);
-      return loginFlow.getState();
+      if (epoch !== loginFlow.epoch()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      return loginFlow.dispatchAction(action, source);
+    },
+    getLoginState: async (source?: AbortSignal) => {
+      const epoch = loginFlow.epoch();
+      if (!loginFlow.acceptsDocument(source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      await startup.catch(() => undefined);
+      if (epoch !== loginFlow.epoch()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      return loginFlow.getState(source);
     },
     getCaptchaChallengeUrl: () => loginFlow.getCaptchaChallengeUrl(),
-    cancelAdd: () => loginFlow.cancel(),
+    cancelAdd: (source?: AbortSignal) => loginFlow.cancelForDocument(source, accountLeave.cancelAdd),
   },
   logout: async () => {
     await withStartupRetryHeld(async () => {
@@ -6295,6 +6322,7 @@ const accountSwitcher = createHostAccountSwitcher({
   isLoginCommitSealed: () => loginFlow.isCommitSealed(),
   hasActiveRuntime: () => activeOwner !== null || runtime.state === 'awaiting-guest-adoption',
   hasRunningTurns: () => inputQueue.hasRunningTurns(),
+  hasSharedExecution,
   getCurrentAccount: () => {
     const owner = activeOwner ?? (runtime.state === 'awaiting-guest-adoption' ? runtime.owner : null);
     return owner && (account.realm === 'cn' || account.realm === 'global')
@@ -6306,10 +6334,12 @@ const accountSwitcher = createHostAccountSwitcher({
     return readGhostSkillProjectionBoundaryState();
   },
   runBoundary: async (steps) => {
+    let disposed = false;
     let releaseBoundary = () => {};
     const boundarySteps = {
       ...steps,
       beforeDispose: async () => {
+        disposed = true;
         server.freezeOwnerRequests();
         authClosed = true;
         cloudGuestCommands.stop();
@@ -6322,7 +6352,7 @@ const accountSwitcher = createHostAccountSwitcher({
       return await runOwnerBoundary(ownerBoundary, boundarySteps);
     } finally {
       releaseBoundary();
-      if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
+      if (disposed && !isAppSessionBoundaryPending() && runtime.state === 'ready') {
         hostLearn.recover();
         recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
         recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
@@ -7557,6 +7587,7 @@ function startDeviceLink(): void {
     remotePluginCalls: () => pluginGateway,
     deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },
+    modelCatalog: sharedModelSource.modelCatalog,
     ...providerGroupCutover.linkPorts,
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
@@ -7706,7 +7737,7 @@ function startDeviceLink(): void {
     getWsUrl: () => endpoint.replace(/^https:/, 'wss:') + '/api/device-link/ws',
     getToken: async () => currentSessionToken,
     refreshToken: async () => { await refreshAuthSession(); },
-    canRegister: () => hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && !authClosed,
+    canRegister: () => hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && !authClosed && !logoutInFlight,
     getRemoteControlAccount: getRemoteControlAccountForSession,
     agentNet: hostAgentNetPorts(),
     deviceDirectory: () => readDeviceLinkDeviceIds(),
@@ -7944,6 +7975,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   void startSavedAccount();
 });
 
+const processPriority = startHostProcessPriority();
 const stopMemoryLog = startMemoryLog({
   memoryUsage: () => process.memoryUsage(),
   log: createLogger('memory-usage'),
@@ -7976,6 +8008,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
   linuxInstallWatch?.dispose();
   maintenanceLifecycle.onBoundary();
   stopMemoryLog();
+  processPriority.stop();
   authClosed = true;
   loginFlow.dispose();
   hostAssemblyContext.accountRestoredNotice.dispose();

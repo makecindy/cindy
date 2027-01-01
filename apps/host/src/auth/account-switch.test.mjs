@@ -188,12 +188,15 @@ async function createSwitchHarness(t, opts = {}) {
     isLoginCommitSealed: () => loginCommitSealed,
     hasActiveRuntime: () => hasActiveRuntime,
     hasRunningTurns: () => hasRunningTurns,
+    hasSharedExecution: () => opts.hasSharedExecution?.() ?? false,
     getCurrentAccount: () => currentAccount,
     readProjectionBoundaryState: () =>
       opts.readProjectionBoundaryState
         ? opts.readProjectionBoundaryState()
         : readGhostSkillProjectionBoundaryState(dir),
     runBoundary: async (steps) => {
+      opts.onBoundary?.();
+      steps.shouldRun?.();
       trace.push('runBoundary:enter');
       const releaseBoundary = beginAppSessionBoundary();
       try {
@@ -500,6 +503,39 @@ test('a switch that waited for the account service across a hold leaves the acti
   assert.equal(readAuthAccountVaultFromStore(h.store).resources[h.keyB].refreshToken, 'ref-b-1-next', 'the rotated credential is kept');
   assert.deepEqual(await runHostRequest(() => h.switcher.switchAccount({ accountKey: h.keyB })), { switched: true });
   assert.equal(h.getCurrentAccount().ownerId, 'owner-b');
+});
+
+test('rechecks both kinds of work after waiting for a local owner transition', async t => {
+  let shared = false;
+  const h = await createSwitchHarness(t, { hasSharedExecution: () => shared, onBoundary: () => { shared = true; } });
+  await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB, interruptConfirmed: true }),
+    error => error.code === RUNNING_TURNS_CONFIRMATION_REQUIRED);
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.getCurrentAccount().ownerId, 'owner-a');
+  let checks = 0;
+  await h.switcher.switchAccount({ accountKey: h.keyB, checkSharedExecution: () => { checks++; } });
+  assert.ok(checks >= 2);
+  assert.equal(h.getCurrentAccount().ownerId, 'owner-b');
+});
+
+test('a shared execution acknowledgement alone cannot stop local work', async t => {
+  const h = await createSwitchHarness(t, { hasRunningTurns: true, hasSharedExecution: () => true });
+  await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB, checkSharedExecution: () => {} }),
+    error => error.code === RUNNING_TURNS_CONFIRMATION_REQUIRED);
+  assert.deepEqual(h.trace, []);
+});
+
+test('local confirmation cannot authorize a shared execution appearing during preflight', async t => {
+  let shared = false;
+  const h = await createSwitchHarness(t, { hasRunningTurns: true, hasSharedExecution: () => shared,
+    onRefresh: async () => {
+      shared = true;
+      return { accessToken: 'acc-b-2', refreshToken: 'ref-b-2', membership: makeMembership('owner-b') };
+    } });
+  await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB, interruptConfirmed: true }),
+    error => error.code === RUNNING_TURNS_CONFIRMATION_REQUIRED);
+  assert.equal(h.getCurrentAccount().ownerId, 'owner-a');
+  assert.deepEqual(h.trace, []);
 });
 
 test('running turns without interruptConfirmed are refused with fixed code; with interruptConfirmed switch proceeds', async (t) => {

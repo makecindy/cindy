@@ -327,6 +327,7 @@ const subscriptionRegistry = new Script(ts.transpileModule(
 ).outputText);
 function subscriptionRegistryRequire(id: string): unknown {
   if (id === '@cindy/device-link') return deviceLink;
+  if (id === '../utils/scheduleDeadline') return { scheduleUnrefDeadline: () => () => undefined };
   throw new Error(`subscriptions.ts sandbox: unexpected runtime import ${id}`);
 }
 
@@ -395,7 +396,7 @@ class RecoverySocket implements WsLike {
 
 function recoveryDesktop(relay: RecoveryRelay, id: string) {
   const exports = {} as typeof SubscriptionRegistry;
-  subscriptionRegistry.runInNewContext({ exports, require: subscriptionRegistryRequire });
+  subscriptionRegistry.runInNewContext({ exports, require: subscriptionRegistryRequire, performance: { now: () => Date.now() } });
   const registry = exports;
   const diagnostic = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const client = new DeviceLinkClient({

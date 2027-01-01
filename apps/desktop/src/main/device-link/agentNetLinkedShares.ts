@@ -29,6 +29,7 @@ import { agentNetRequiresEncryption, currentAgentNetClient, currentAgentNetExecu
   currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   supportsLinkedProviderShares } from './agentNetRuntime.js';
 import { officialAgentNetBase } from './agentNetOfficial.js';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { relayDataPath, secureStorageAvailable } from './selfHostedRelayConfig.js';
@@ -1187,16 +1188,15 @@ function install(s: State, link: JoinedLink): void {
       live.api = api; live.socket = socket;
       resolveSocketWaiters(live, socket);
       emitSocketState({ kind: 'ready', shareId: link.shareId, hostPeer });
-      let renewal: ReturnType<typeof setTimeout> | undefined, ended = false, inRetryBackoff = false;
+      let renewal: (() => void) | undefined, ended = false, inRetryBackoff = false;
       const schedule = (retry = false) => {
         if (ended || !live.api?.delegation) return;
-        if (renewal) clearTimeout(renewal);
+        renewal?.();
         inRetryBackoff = retry;
         const delay = retry
           ? jitteredTransientBackoffMs(live.transientFailures, live.serverRetryUntil)
           : Math.max(1000, live.api.delegation.expiresAt - Date.now() - 60_000);
-        renewal = setTimeout(() => { renewal = undefined; inRetryBackoff = false; void renew(); }, delay);
-        renewal.unref();
+        renewal = scheduleUnrefTimeout(() => { renewal = undefined; inRetryBackoff = false; void renew(); }, delay);
       };
       const renew = async () => {
         let attemptedDelegation: Delegation | undefined;
@@ -1233,14 +1233,14 @@ function install(s: State, link: JoinedLink): void {
       };
       live.wakeRenew = () => {
         if (ended || live.socket !== socket || !inRetryBackoff || live.serverRetryUntil > Date.now()) return;
-        if (renewal) clearTimeout(renewal);
+        renewal?.();
         renewal = undefined;
         inRetryBackoff = false;
         void renew();
       };
       schedule(false);
       socket.once('close', () => {
-        ended = true; if (renewal) clearTimeout(renewal);
+        ended = true; renewal?.(); renewal = undefined;
         if (!relayAuthRejected && connectedAt > 0 && Date.now() - connectedAt >= STABLE_LINKED_CONNECTION_MS) {
           s.authRejectFailures.delete(linkedAuthRejectKey(link));
         }
