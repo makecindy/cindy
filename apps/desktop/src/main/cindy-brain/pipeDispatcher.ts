@@ -112,6 +112,26 @@ export function toolNotFoundMessage(
   return `插件 ${ghostId} 没有工具 ${tool};可用工具: ${names.length > 0 ? names.join(', ') : '(未声明任何工具)'}`;
 }
 
+function receiptFailureCode(error: unknown): string {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  switch (code) {
+    case 'SQLITE_BUSY':
+    case 'SQLITE_LOCKED':
+    case 'SQLITE_READONLY':
+    case 'SQLITE_FULL':
+    case 'SQLITE_IOERR':
+    case 'SQLITE_CORRUPT':
+    case 'SQLITE_CONSTRAINT_TRIGGER':
+    case 'SQLITE_CONSTRAINT_PRIMARYKEY':
+    case 'SQLITE_CONSTRAINT_FOREIGNKEY':
+    case 'OWNER_CHANGED':
+    case 'PRECONDITION_FAILED':
+      return code;
+    default:
+      return 'INTERNAL';
+  }
+}
+
 export class GhostPipeDispatcher {
   private readonly receipts = new Map<string, Promise<boolean>>();
 
@@ -259,6 +279,7 @@ export class GhostPipeDispatcher {
 
     const callId = request.callId && request.callId.length > 0 ? request.callId : randomUUID();
     let delivery: Delivery | undefined;
+    let stage: 'register' | 'spawn' | 'validate' | 'dispatch' | 'delivery_failed' = 'register';
     const cancelled = {ok:false, errorCode:'CANCELLED', message:'Delivery stopped'} as const;
     const unavailable = {ok:false, errorCode:'INTERNAL', message:'Plugin delivery unavailable'} as const;
     const current = () => this.ownerScopeUsable(storagePart, ownerScopeSnapshot) &&
@@ -270,16 +291,19 @@ export class GhostPipeDispatcher {
           callId, sessionId:request.sessionId, ghostId:storagePart, pluginName:ghost.manifest.name,
           toolName:tool, logicalGhostId:request.record.logicalGhostId, toolUseId:request.record.toolUseId,
         });
+        stage = 'validate';
         delivery.check();
       }
       if (this.deps.runtimeStateOf(storagePart) !== 'running') {
         const call = { ghostId: storagePart };
         this.waitingForStartup.add(call);
         try {
+          stage = 'spawn';
           const startup = this.deps.spawn(ghost);
           const spawned = delivery ? await Promise.race([startup, delivery.stopped]) : await startup;
           if (!spawned) return cancelled;
           if (!spawned.ok) {
+            stage = 'delivery_failed';
             if (delivery && (await delivery.update('delivery_failed')).status === 'delivery_stopped') return cancelled;
             return {ok:false,errorCode:'GHOST_CRASHED',message:delivery ? 'Plugin startup failed' : '插件启动失败:'+spawned.reason};
           }
@@ -287,7 +311,9 @@ export class GhostPipeDispatcher {
           this.waitingForStartup.delete(call);
         }
       }
+      stage = 'validate';
       if (!current()) {
+        stage = 'delivery_failed';
         if (delivery && (await delivery.update('delivery_failed')).status === 'delivery_stopped') return cancelled;
         if (!this.ownerScopeUsable(storagePart,ownerScopeSnapshot)) return this.ownerBoundaryResult();
         if (request.isCurrent && !request.isCurrent())
@@ -295,19 +321,27 @@ export class GhostPipeDispatcher {
         return {ok:false,errorCode:'GHOST_CRASHED',message:'插件就绪前已停止'};
       }
       if (delivery) {
+        stage = 'dispatch';
         const decision = await delivery.update('dispatch');
         if (!decision.changed) return decision.status === 'delivery_stopped' ? cancelled : unavailable;
+        stage = 'validate';
         delivery.check();
         if (!current()) {
+          stage = 'delivery_failed';
           await delivery.update('delivery_failed');
           return unavailable;
         }
       }
     } catch (error) {
       if (!request.record) throw error;
+      const diagnostic = { stage, code: receiptFailureCode(error) };
       try {
         if ((await delivery?.update('delivery_failed'))?.status === 'delivery_stopped') return cancelled;
-      } catch { this.deps.log?.warn('PLUGIN_RECORD_FAILED'); }
+      } catch (cleanupError) {
+        this.deps.log?.warn('PLUGIN_RECORD_FAILED', { ...diagnostic, cleanupCode: receiptFailureCode(cleanupError) });
+        return unavailable;
+      }
+      this.deps.log?.warn('PLUGIN_RECORD_FAILED', diagnostic);
       return unavailable;
     } finally {
       delivery?.release();

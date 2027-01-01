@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
+import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { candidates, PluginCallDetails, PluginCardCallDetails } from '../PluginCallDetails';
 import { localCallInput } from '../../../../shared/pluginCallMessage';
@@ -129,4 +130,32 @@ it('does not match attachment grants to a neighboring delivery', () => {
   expect(localCallInput('mcp:cindy:call_tool', { name: 'ghost_call', args: grant })).toBeNull();
   expect(localCallInput('cindy_mcp_call_tool', { server: 'cindy', tool: 'ghost_call', args: grant })).toBeNull();
   expect(localCallInput('ghost_call', { ...grant, grant_only: false, args: { grant_only: true } })).toEqual(input);
+});
+
+it('stops paging and rejects stale responses while the host window is hidden', async () => {
+  const first = Promise.withResolvers<{ records: never[]; next: number }>();
+  const callRecords = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ records: [], next: null });
+  vi.stubGlobal('electronAPI', { ghosts: { callRecords } });
+  vi.useFakeTimers();
+  try {
+    expect(document.hidden).toBe(false);
+    const view = render(<PluginCallDetails sessionId="task" input={input} />);
+    expect(callRecords).toHaveBeenCalledTimes(1);
+    await act(async () => { document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true'); });
+    await act(async () => {
+      first.resolve({ records: [], next: 100 });
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(30000);
+    });
+    expect(callRecords).toHaveBeenCalledTimes(1);
+    await act(async () => { document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR); });
+    expect(callRecords).toHaveBeenCalledTimes(2);
+    expect(callRecords).toHaveBeenLastCalledWith({ sessionId: 'task', offset: 0 });
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(callRecords).toHaveBeenCalledTimes(2);
+  } finally {
+    document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR);
+    vi.useRealTimers();
+  }
 });

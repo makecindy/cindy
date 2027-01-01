@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { parsePluginStoragePart, resolvePluginLibraryStorageKey } from '../../../shared/pluginIdentity';
@@ -49,21 +50,21 @@ function Records(props: Props) {
     const load = async () => {
       clearTimeout(timer);
       const request = ++epoch;
-      if (document.hidden) return;
+      if (!isWindowShown()) return;
       try {
         const list: PluginCallRow[] = [];
         let offset: number | null = 0;
         do {
           const page: { records: PluginCallRow[]; next: number | null } =
             await window.electronAPI.ghosts.callRecords({ sessionId, offset });
-          if (request !== epoch) return;
+          if (request !== epoch || !isWindowShown()) return;
           list.push(...page.records);
           offset = page.next;
         } while (offset !== null);
         setRows(list);
         setFailed(false);
       } catch {
-        if (request !== epoch) return;
+        if (request !== epoch || !isWindowShown()) return;
         setRows(undefined);
         setFailed(true);
       }
@@ -71,13 +72,20 @@ function Records(props: Props) {
       delay = Math.min(15000, delay * 2);
     };
     void load();
-    document.addEventListener('visibilitychange', load);
+    const unsubscribe = subscribeWindowShown(shown => {
+      ++epoch;
+      clearTimeout(timer);
+      if (shown) {
+        delay = 1000;
+        void load();
+      }
+    });
     window.addEventListener('focus', load);
     window.addEventListener('online', load);
     return () => {
       ++epoch;
       clearTimeout(timer);
-      document.removeEventListener('visibilitychange', load);
+      unsubscribe();
       window.removeEventListener('focus', load);
       window.removeEventListener('online', load);
     };

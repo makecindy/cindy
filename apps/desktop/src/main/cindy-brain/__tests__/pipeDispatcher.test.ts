@@ -1632,7 +1632,9 @@ it('fails closed when registration, cancellation or the dispatch commit fails',a
     let running = false;
     let sent = 0;
     let spawned = 0;
+    const warn = vi.fn();
     const dispatcher = new GhostPipeDispatcher({
+      log: { info: vi.fn(), warn },
       records:()=>records,getGhost:()=>fakeGhost(),runtimeStateOf:()=>running?'running':'off',
       spawn:async()=>{spawned++;waiting.resolve();await gate.promise;running=true;return {ok:true};},
       sendToGhost:()=>{sent++;return false;},
@@ -1648,5 +1650,9 @@ it('fails closed when registration, cancellation or the dispatch commit fails',a
     expect(await result).toMatchObject({ok:false,errorCode:'INTERNAL'});
     expect((await records.list('task',0)).records[0].status).toBe('delivery_failed');
     expect(sent).toBe(0);
+    expect(warn.mock.calls).toEqual([
+      ['PLUGIN_RECORD_FAILED', { stage: 'register', code: 'SQLITE_CONSTRAINT_TRIGGER' }],
+      ['PLUGIN_RECORD_FAILED', { stage: 'dispatch', code: 'SQLITE_CONSTRAINT_TRIGGER' }],
+    ]);
   } finally { db.close(); }
 });
