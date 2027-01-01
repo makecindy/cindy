@@ -8,6 +8,7 @@ import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { RemoteTaskPages } from './remoteTaskPages';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
+import type { RemoteCollectionConnection } from '@/device-link/remoteResourceAvailability';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
@@ -1164,6 +1165,7 @@ const pendingRefreshSessions = new Map<string, object>();
 const reseedHandlers = new Map<string, Set<() => void>>();
 const sessionListRefreshListeners = new Set<(deviceId: string, sessionId?: string) => void>();
 const sessionRemovalListeners = new Set<(deviceId: string, sessionId: string) => void>();
+const deviceRemovalListeners = new Set<(deviceId: string) => void>();
 const sessionListRefreshArmed = new Set<string>();
 const sessionListRefreshSeen = new Set<string>();
 const subs = new Set<() => void>();
@@ -5059,6 +5061,7 @@ export const remoteSessionStore = {
     sessionId: string,
     routeBotId?: string | null,
     collectionOwner?: string,
+    connection?: RemoteCollectionConnection,
   ): ResolvedCompanionHomeTarget | null {
     if (!routeBotId && sessionId && pinnedLegacyHistorySessions.has(sessionId)) return null;
     const { devices: identityDevices, directoryDevices, identity } = sessionDeviceIdentity();
@@ -5074,7 +5077,7 @@ export const remoteSessionStore = {
         ?? directoryDevices.find((device) => device.deviceId === id);
       return matched?.online ?? null;
     };
-    const resolved = readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner);
+    const resolved = readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner, connection);
     if (!resolved || !identity) return resolved;
     const canonicalDeviceId = resolveCanonicalDeviceId(
       resolved.deviceId,
@@ -7573,6 +7576,7 @@ export const remoteSessionStore = {
       }
     }
     const removedSession = indexedDeviceSessionIds.size > 0 || removedTransportState;
+    deviceRemovalListeners.forEach((listener) => listener(deviceId));
     if (
       !hadShard
       && !removedSession
@@ -7732,6 +7736,11 @@ export const remoteSessionStore = {
   onSessionRemoved(listener: (deviceId: string, sessionId: string) => void): () => void {
     sessionRemovalListeners.add(listener);
     return () => { sessionRemovalListeners.delete(listener); };
+  },
+
+  onDeviceRemoved(listener: (deviceId: string) => void): () => void {
+    deviceRemovalListeners.add(listener);
+    return () => { deviceRemovalListeners.delete(listener); };
   },
 
   getSessionDeviceId(sessionId: string): string | undefined {

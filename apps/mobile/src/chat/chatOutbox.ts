@@ -25,6 +25,7 @@ const MAX_CONCURRENT_CHAT_UPLOADS = 3;
 const RETRY_BACKOFF_MS = [500, 1_000, 2_000, 5_000];
 const ACCOUNT_COOLDOWN = Symbol('CHAT_ACCOUNT_COOLDOWN');
 const RECEIPT_ALREADY_HELD = Symbol('CHAT_RECEIPT_ALREADY_HELD');
+const DELIVERY_PAUSED = Symbol('CHAT_DELIVERY_PAUSED');
 
 const pendingProjections = new WeakMap<MobileOutboxItem, Promise<void>>();
 
@@ -187,7 +188,11 @@ export async function suspendChatOutbox(store: DurableOutboxStore, roomId: strin
         break;
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE') throw error;
-        row = store.getSnapshot().find(candidate => candidate.item === initial.item);
+        row = store.getSnapshot().find(candidate =>
+          candidate.accountId === initial.accountId
+          && candidate.deviceId === initial.deviceId
+          && candidate.item.sessionId === initial.item.sessionId
+          && candidate.item.clientId === initial.item.clientId);
       }
     }
   }
@@ -472,8 +477,9 @@ export function createChatOutboxDelivery(deps: {
       const authority = chatMessageCacheAuthority(room, row.chat!.input.threadRootId);
       let previouslyStarted = row.enqueueStarted === true;
       const guard = () => {
-        if (!current(row) || !deps.canRun(row) || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
+        if (!current(row) || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
+        if (!deps.canRun(row)) throw DELIVERY_PAUSED;
       };
       const beforePost = () => {
         guard();
@@ -502,7 +508,7 @@ export function createChatOutboxDelivery(deps: {
             void confirm(true).catch(() => undefined);
           } catch (error) {
             const refused = refusedOperation(error);
-            if (error === ACCOUNT_COOLDOWN || !authority.current() || (chatAccessLost(error) && !refused)) throw error;
+            if (error === ACCOUNT_COOLDOWN || error === DELIVERY_PAUSED || !authority.current() || (chatAccessLost(error) && !refused)) throw error;
             if (!current(row)) continue;
             const unavailable = !!refused || (error instanceof Error && error.message === 'SHARE_UNAVAILABLE');
             await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!,
@@ -518,6 +524,7 @@ export function createChatOutboxDelivery(deps: {
             stage = 'uploads';
             let nextIndex = 0;
             let firstFailure: unknown = null;
+            let interrupted = false;
             let updatingRow = false;
             let writeChain: Promise<void> = Promise.resolve();
             const enqueueWrite = (op: () => Promise<void>): Promise<void> => {
@@ -528,13 +535,17 @@ export function createChatOutboxDelivery(deps: {
             const controller = new AbortController();
             const abort = () => controller.abort();
             const { signal } = controller;
-            const isUploadCurrent = () => !signal.aborted && deps.current() && deps.canRun() && authority.current()
+            const isUploadCurrent = () => !signal.aborted && deps.current() && deps.canRun(row) && authority.current()
               && (updatingRow || current(row)) && !revoking.has(room) && !client.personalList.hidden(room);
             const uploadWorker = async (): Promise<void> => {
               while (true) {
-                if (firstFailure !== null || !isUploadCurrent()) return;
+                if (firstFailure !== null) return;
+                if (nextIndex >= pendingUploads.length) return;
+                if (!isUploadCurrent()) {
+                  interrupted = true;
+                  return;
+                }
                 const index = nextIndex++;
-                if (index >= pendingUploads.length) return;
                 const upload = pendingUploads[index]!;
                 const onPendingTransfer = async (transfer: DurableUploadPendingTransfer | null) => {
                   await enqueueWrite(async () => {
@@ -643,6 +654,10 @@ export function createChatOutboxDelivery(deps: {
             }
             if (firstFailure !== null) throw firstFailure;
             guard();
+            if (row.uploads.some((upload) => !row.item.attachmentSlots[upload.slot])) {
+              if (interrupted) continue;
+              throw new Error('ATTACHMENT_UNAVAILABLE');
+            }
           }
         }
         stage = 'prep';
@@ -652,10 +667,6 @@ export function createChatOutboxDelivery(deps: {
           const slots = row.item.attachmentSlots;
           const files = input.attachments ?? [];
           if (slots.length !== files.length || slots.some((file, index) => !file?.id || file.id !== files[index]?.id)) {
-            if (!deps.canRun()) {
-              failures.add(room);
-              return;
-            }
             throw new Error('ATTACHMENT_UNAVAILABLE');
           }
         }
@@ -777,6 +788,12 @@ export function createChatOutboxDelivery(deps: {
           if (current(row)) await store.update(row, { state: 'queued', error: 'CHAT_RECEIPT_NOT_SAVED' }).catch(() => undefined);
           return;
         }
+        if (error === DELIVERY_PAUSED) {
+          if (current(row) && row.state === 'sending' && !row.enqueueStarted) {
+            try { await store.update(row, { state: 'queued' }); } catch { }
+          }
+          return;
+        }
         const outcome = await handleRoomError(row, room, previouslyStarted, stage, startedAt, error);
         if (outcome.stale) continue;
         if (outcome.refused ? current(row) : !deps.respectBackoff) failures.add(room);
@@ -802,8 +819,9 @@ export function createChatOutboxDelivery(deps: {
       if (row.suspended || row.state === 'failed') { blocked.add(room); continue; }
       const authority = chatMessageCacheAuthority(room, row.chat.input.threadRootId);
       const guard = () => {
-        if (!current(row) || !deps.canRun() || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
+        if (!current(row) || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
+        if (!deps.canRun()) throw DELIVERY_PAUSED;
       };
       const startedAt = Date.now();
       try {
@@ -841,6 +859,7 @@ export function createChatOutboxDelivery(deps: {
         }
       } catch (error) {
         if (!authority.current()) continue;
+        if (error === DELIVERY_PAUSED) return;
         const outcome = await handleRoomError(row, room, previouslyStarted, 'confirm', startedAt, error);
         if (outcome.stale) return deps.current() && deps.canRun();
         blocked.add(room);
@@ -886,11 +905,11 @@ export function createChatOutboxDelivery(deps: {
       const seen = new Set<string>();
       for (const row of store.getSnapshot()) {
         if (!sendCandidate(row, work.progressed)) continue;
-        if (!deps.canRun(row)) continue;
         const room = row.chat!.roomId;
         if (seen.has(room)) continue;
         seen.add(room);
         if (activeRooms.has(room) || work.failures.has(room) || row.suspended || row.state === 'failed' || hasUnsavedChatReceipt(row)) continue;
+        if (!deps.canRun(row)) continue;
         if (activeRooms.size >= MAX_CONCURRENT_SEND_ROOMS) break;
         const wait = roomWaitMs(room);
         if (wait > 0) { deps.onRetryScheduled?.(wait); continue; }

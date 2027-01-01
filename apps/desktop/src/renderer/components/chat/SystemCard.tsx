@@ -1399,7 +1399,11 @@ function TaskMoveSeparator({ data }: { data?: Record<string, unknown> }) {
   const modelNote =
     model && text(model.from) && text(model.to)
       ? t('taskMove.divider.modelChanged', { from: text(model.from), to: text(model.to) })
-      : '';
+      : typeof data?.modelHost === 'string'
+        ? t('taskMove.divider.modelHost', { host: text(data.modelHost) || t('taskMove.divider.anotherComputer') })
+        : data?.needsModel === true
+          ? t('taskMove.divider.needsModel')
+          : '';
   return (
     <div className="flex w-full select-none flex-col items-center gap-1 py-2" role="separator" aria-label={label}>
       <div className="flex w-full items-center gap-3">

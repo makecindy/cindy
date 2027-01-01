@@ -1,40 +1,15 @@
-﻿import { ProviderShareScopeChangedError } from '@cindy/device-link';
-import { getDeviceId } from '../authManager.js';
+﻿import { getDeviceId } from '../authManager.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
-import { agentNetSharingRoute, requestAgentNetSharing, type AgentNetSharingRoute } from './agentNetSharing.js';
+import { agentNetSharingRoute, requestAgentNetSharing } from './agentNetSharing.js';
+import { createAgentNetPoolPublisher, type AgentNetPoolPolicyEntry } from './agentNetPoolPublishCore.js';
 
-const PUBLISH = '/api/device-link/provider-shares/pool/publish';
+export type { AgentNetPoolPolicyEntry };
 
-export interface AgentNetPoolPolicyEntry {
-  memberId: string;
-  sourceShareId: string;
-  sourceMemberId: string;
-  models: string[];
-  limit: number | null;
-  pin: { certificate: import('@cindy/agent-net-protocol').DeviceCertificate; signature: string };
-}
+const desktopAgentNetPoolPublisher = createAgentNetPoolPublisher({
+  deviceId: () => getDeviceId(),
+  route: shareId => agentNetSharingRoute('provider-share', shareId),
+  request: (route, path, options) => requestAgentNetSharing(route, path, options),
+  captureScope: () => captureProviderManagementScope(),
+});
 
-export function ownedAgentNetPoolRoute(shareId: string): AgentNetSharingRoute | null {
-  const route = agentNetSharingRoute('provider-share', shareId);
-  return route?.v === 2 && !route.guest && !route.memberId && !route.retired && route.networkId.startsWith('account:')
-    && route.hostDeviceId === getDeviceId() ? route : null;
-}
-
-export async function publishAgentNetPoolPolicy(route: AgentNetSharingRoute, entries: AgentNetPoolPolicyEntry[], guard: () => void): Promise<void> {
-  const shareId = route.resourceId;
-  const check = () => {
-    guard();
-    const current = ownedAgentNetPoolRoute(shareId);
-    if (current?.networkId !== route.networkId || current.server !== route.server || current.rootPublicKey !== route.rootPublicKey)
-      throw new ProviderShareScopeChangedError();
-  };
-  check();
-  await requestAgentNetSharing(route, PUBLISH, { method: 'POST', body: { shareId, entries }, isCurrent: () => { check(); return true; } });
-  check();
-}
-
-export async function disableAgentNetPoolPolicy(shareId: string): Promise<void> {
-  const route = ownedAgentNetPoolRoute(shareId);
-  if (!route) throw new ProviderShareScopeChangedError();
-  await publishAgentNetPoolPolicy(route, [], captureProviderManagementScope());
-}
+export const { ownedAgentNetPoolRoute, publishAgentNetPoolPolicy, disableAgentNetPoolPolicy } = desktopAgentNetPoolPublisher;

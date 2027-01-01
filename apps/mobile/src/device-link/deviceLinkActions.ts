@@ -16,6 +16,7 @@ export type DeviceLinkActionsValue = Pick<
   | 'getDevicePresenceEpoch'
   | 'readDeviceList'
   | 'beginTaskSync'
+  | 'watchHistorySession'
   | 'openLink'
   | 'recoverWaitingPeer'
   | 'reopenLink'

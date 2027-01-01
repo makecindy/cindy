@@ -454,7 +454,7 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     expect(posts).toMatchObject([{ text: 'caption', attachments: [{ id: 'media', name: 'clip.mp4' }] }]);
   });
 
-  it('keeps a mismatched uploaded file out of a new post', async () => {
+  it.each(['foreground', 'background'])('keeps a mismatched uploaded file out of a new post in the %s', async mode => {
     setMobileAuthOwner('alice', 'cn');
     const store = createDurableOutbox(memoryStorage());
     await store.activate('alice:cn');
@@ -467,7 +467,7 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     } } });
     const send = vi.fn(async () => ({ id: 'receipt' }));
     await createChatOutboxDelivery({
-      store, current: () => true, canRun: () => true, accessLost: async () => {},
+      store, current: () => true, canRun: candidate => mode === 'foreground' || !!candidate, accessLost: async () => {},
       client: { syncListState: async () => {}, personalList: { hidden: () => false }, send } as never,
     }).send(true);
     expect(send).not.toHaveBeenCalled();

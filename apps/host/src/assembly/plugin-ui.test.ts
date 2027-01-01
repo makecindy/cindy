@@ -15,6 +15,7 @@ import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, H
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
@@ -800,14 +801,19 @@ test('through the real Desktop proxy a stream switch sends nothing implicitly an
   assert.equal(first.next.frames.length, 0);
   first.old!.stop();
   await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the ended stream retired its subscription');
-  await assert.rejects(d.renderer(0, '3', [statusA]), /PERMISSION_DENIED|window lifetime/,
-    'the Host keeps the document bound to the stream that opened it');
+  assert.deepEqual(await d.renderer(0, '3', [statusA]), { updates: [] },
+    'after transport disconnect the same document can explicitly resubscribe on the replacement stream');
+  await f.until(() => f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the reconnected document subscribed on the replacement stream');
+  await f.bridge.api.ui.updateContribution('status', () => ({ title: 'reconnected stream' }), { sessionId: 'sess-a' });
+  await f.until(() => window.length === 2, 'the replacement stream delivered to the reconnected document');
+  assert.deepEqual(window[1]!.updates.map(u => u.state), [{ title: 'reconnected stream' }]);
+  assert.equal(first.old!.frames.length, 2, 'the ended stream received no further frames');
 
   d.navigate(0);
   assert.deepEqual(await d.renderer(0, '1', [statusA]), { updates: [] }, 'the new document subscribes explicitly on the current stream');
   await f.bridge.api.ui.updateContribution('status', () => ({ title: 'current stream' }), { sessionId: 'sess-a' });
-  await f.until(() => window.length === 2, 'the current stream delivered to the new document');
-  assert.deepEqual(window[1]!.updates.map(u => u.state), [{ title: 'current stream' }]);
+  await f.until(() => window.length === 3, 'the current stream delivered to the new document');
+  assert.deepEqual(window[2]!.updates.map(u => u.state), [{ title: 'current stream' }]);
 
   const gate = Promise.withResolvers<void>();
   f.hostCalls.hold = gate.promise;
@@ -818,7 +824,7 @@ test('through the real Desktop proxy a stream switch sends nothing implicitly an
   await assert.rejects(inFlight, /CONNECTION_CANCELLED|PERMISSION_DENIED|MCP_APP_VIEW_UNAVAILABLE|OWNER_CHANGED/);
   await f.settle();
   assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-b' }), false, 'the late reply of the old stream changed nothing');
-  assert.equal(window.length, 2, 'the late reply never reached the window');
+  assert.equal(window.length, 3, 'the late reply never reached the window');
 
   d.navigate(0);
   assert.deepEqual(await d.renderer(0, '1', [statusA]), { updates: [] });
@@ -976,6 +982,29 @@ test('settings go through the real gateway to the plugin that declares them and 
   assert.deepEqual(f.runtime.kv.read(f.id), { own: 'data', color: 'blue' });
   assert.deepEqual((await settings('reset')).state?.value, { color: 'red' });
   assert.deepEqual(f.runtime.kv.read(f.id), { own: 'data' });
+});
+
+test('settings through the real gateway refuse unreadable KV and leave it untouched', async t => {
+  const f = await createFixture(t);
+  const gateway = createHostPluginGateway({
+    runtime: f.runtime, profileDir: f.profile, ownerId: f.ownerId, version: 'test', assertWritable: f.assertWritable,
+    isProfileHeld: () => f.state.held, credentials: { encrypt: (value: string) => value, decrypt: (value: string) => value, read: () => null },
+    getSession: () => undefined, restoreSession: async () => { throw new Error('SESSION_NOT_FOUND'); }, cards: {},
+  } as never);
+  t.after(() => gateway.close());
+  await gateway.refresh();
+  const window: PluginAppWindow = { key: {}, signal: new AbortController().signal, assertCurrent() {}, send: () => true };
+  const settings = (operation: string, patch?: Record<string, unknown>) => gateway.windowApps.invoke(window, { action: 'plugin-settings', sessionId: null,
+    input: { op: 'plugin-settings', instanceId: f.id, operation, patch }, sideWindow: false,
+    environment: { region: 'global', window: { visible: true, focused: true } } });
+  f.runtime.kv.write(f.id, { own: 'data', color: 'blue' });
+  const file = ownerScopedPath(f.profile, f.ownerId, 'ghost-kv', `${f.id}.json`);
+  const unreadable = '{"own":"data","color":"blue"';
+  await fs.writeFile(file, unreadable, 'utf8');
+  await assert.rejects(settings('get'), /MCP_APP_SETTINGS_UNAVAILABLE/);
+  await assert.rejects(settings('update', { color: 'green' }), /MCP_APP_SETTINGS_UNAVAILABLE/);
+  await assert.rejects(settings('reset'), /MCP_APP_SETTINGS_UNAVAILABLE/);
+  assert.equal(await fs.readFile(file, 'utf8'), unreadable);
 });
 
 test('through the real gateway a hold stops the clock of a question the window has already answered', async t => {

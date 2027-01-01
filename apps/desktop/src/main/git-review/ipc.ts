@@ -2,9 +2,11 @@ import { createReviewWriteCommands, parseCommitPayload, parsePushPayload, parseT
 import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { localMerge } from './localMerge.js';
-import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { readDiffs } from './diffReader.js';
+import { listReviewRepos, withValidatedReviewRepo } from './multiRepoCore.js';
 import {
   parseBranchDiffPayload,
   parseCommitDiffPayload,
@@ -12,10 +14,12 @@ import {
   parseFileDiffPayload,
   parseHunkPayload,
   parseImagePreviewPayload,
+  parseLocalMergePayload,
   parseMarkdownPreviewPayload,
   parseOpenFilePayload,
   parseReviewDataPayload,
   parseSessionId,
+  parseSummaryPayload,
   readReviewBranchDiff as readReviewBranchDiffWith,
   readReviewCommitDiff as readReviewCommitDiffWith,
   readReviewCommits as readReviewCommitsWith,
@@ -26,7 +30,7 @@ import {
   readReviewSummary as readReviewSummaryWith,
   resolveReviewOpenTarget,
 } from './readCore.js';
-import { resolveReviewScope } from './scopeResolver.js';
+import { defaultScopeResolverDeps, resolveReviewScope } from './scopeResolver.js';
 import { createSshPreviewReaderDeps, withSessionReviewExecution } from './sshReviewBackend.js';
 import { readSvnStatus, readSvnDiffs } from './svnReader.js';
 import { readStatus } from './statusReader.js';
@@ -62,6 +66,7 @@ export {
 } from './readCore.js';
 
 export const GIT_REVIEW_INVOKE = {
+  REPOS: 'git-review:repos',
   GET: 'git-review:get',
   SUMMARY: 'git-review:summary',
   COMMITS: 'git-review:commits',
@@ -226,11 +231,28 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
     ...defaultGitReviewDeps,
     isSessionRunning: options.isSessionRunning,
   };
+  const multiRepoDeps = () => ({
+    ...defaultScopeResolverDeps(),
+    isDeviceLink: isDeviceLinkInvoke,
+  });
+  const runForRepo = <T>(sessionId: string, repoPath: string | undefined, task: () => Promise<T>) =>
+    withValidatedReviewRepo(sessionId, repoPath, multiRepoDeps(), () =>
+      withSessionReviewExecution(sessionId, task),
+    );
+
+  ipcMain.handle(GIT_REVIEW_INVOKE.REPOS, async (_event, payload: unknown) => {
+    try {
+      const sessionId = parseSessionId(payload);
+      return await listReviewRepos(sessionId, multiRepoDeps());
+    } catch (err) {
+      rethrowReviewIpcError(err);
+    }
+  });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.GET, async (_event, payload: unknown) => {
     try {
-      const { sessionId, options } = parseReviewDataPayload(payload);
-      return await withSessionReviewExecution(sessionId, () => readReviewData(sessionId, options, panelReadDeps));
+      const { sessionId, options, repoPath } = parseReviewDataPayload(payload);
+      return await runForRepo(sessionId, repoPath, () => readReviewData(sessionId, options, panelReadDeps));
     } catch (err) {
       rethrowReviewIpcError(err);
     }
@@ -238,8 +260,8 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
 
   ipcMain.handle(GIT_REVIEW_INVOKE.SUMMARY, async (_event, payload: unknown) => {
     try {
-      const sessionId = parseSessionId(payload);
-      return await withSessionReviewExecution(sessionId, () => readReviewSummary(sessionId));
+      const { sessionId, repoPath } = parseSummaryPayload(payload);
+      return await runForRepo(sessionId, repoPath, () => readReviewSummary(sessionId));
     } catch (err) {
       rethrowReviewIpcError(err);
     }
@@ -247,8 +269,8 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
 
   ipcMain.handle(GIT_REVIEW_INVOKE.COMMITS, async (_event, payload: unknown) => {
     try {
-      const { sessionId, baseRef } = parseCommitsPayload(payload);
-      return await withSessionReviewExecution(sessionId, () => readReviewCommits(sessionId, baseRef));
+      const { sessionId, baseRef, repoPath } = parseCommitsPayload(payload);
+      return await runForRepo(sessionId, repoPath, () => readReviewCommits(sessionId, baseRef));
     } catch (err) {
       rethrowReviewIpcError(err);
     }
@@ -256,8 +278,8 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
 
   ipcMain.handle(GIT_REVIEW_INVOKE.COMMIT_DIFF, async (_event, payload: unknown) => {
     try {
-      const { sessionId, oid, options } = parseCommitDiffPayload(payload);
-      return await withSessionReviewExecution(sessionId, () => readReviewCommitDiff(sessionId, oid, options));
+      const { sessionId, oid, options, repoPath } = parseCommitDiffPayload(payload);
+      return await runForRepo(sessionId, repoPath, () => readReviewCommitDiff(sessionId, oid, options));
     } catch (err) {
       rethrowReviewIpcError(err);
     }
@@ -265,8 +287,8 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
 
   ipcMain.handle(GIT_REVIEW_INVOKE.BRANCH_DIFF, async (_event, payload: unknown) => {
     try {
-      const { sessionId, baseRef, options } = parseBranchDiffPayload(payload);
-      return await withSessionReviewExecution(sessionId, () => readReviewBranchDiff(sessionId, baseRef, options));
+      const { sessionId, baseRef, options, repoPath } = parseBranchDiffPayload(payload);
+      return await runForRepo(sessionId, repoPath, () => readReviewBranchDiff(sessionId, baseRef, options));
     } catch (err) {
       rethrowReviewIpcError(err);
     }
@@ -274,8 +296,8 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
 
   ipcMain.handle(GIT_REVIEW_INVOKE.FILE_DIFF, async (_event, payload: unknown) => {
     try {
-      const { sessionId, request } = parseFileDiffPayload(payload);
-      return await withSessionReviewExecution(sessionId, () => readReviewFileDiff(sessionId, request));
+      const { sessionId, request, repoPath } = parseFileDiffPayload(payload);
+      return await runForRepo(sessionId, repoPath, () => readReviewFileDiff(sessionId, request));
     } catch (err) {
       rethrowReviewIpcError(err);
     }
@@ -283,8 +305,8 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
 
   ipcMain.handle(GIT_REVIEW_INVOKE.IMAGE_PREVIEW, async (_event, payload: unknown) => {
     try {
-      const { sessionId, request } = parseImagePreviewPayload(payload);
-      return await withSessionReviewExecution(sessionId, () => readReviewImagePreview(sessionId, request));
+      const { sessionId, request, repoPath } = parseImagePreviewPayload(payload);
+      return await runForRepo(sessionId, repoPath, () => readReviewImagePreview(sessionId, request));
     } catch (err) {
       rethrowReviewIpcError(err);
     }
@@ -292,8 +314,8 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
 
   ipcMain.handle(GIT_REVIEW_INVOKE.MARKDOWN_PREVIEW, async (_event, payload: unknown) => {
     try {
-      const { sessionId, request } = parseMarkdownPreviewPayload(payload);
-      return await withSessionReviewExecution(sessionId, () => readReviewMarkdownPreview(sessionId, request));
+      const { sessionId, request, repoPath } = parseMarkdownPreviewPayload(payload);
+      return await runForRepo(sessionId, repoPath, () => readReviewMarkdownPreview(sessionId, request));
     } catch (err) {
       rethrowReviewIpcError(err);
     }
@@ -317,8 +339,8 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
 
   ipcMain.handle(GIT_REVIEW_INVOKE.OPEN_FILE, async (_event, payload: unknown) => {
     try {
-      const { sessionId, path: gitPath } = parseOpenFilePayload(payload);
-      await withSessionReviewExecution(sessionId, () =>
+      const { sessionId, path: gitPath, repoPath } = parseOpenFilePayload(payload);
+      await runForRepo(sessionId, repoPath, () =>
         openReviewFile(sessionId, gitPath, undefined, options.openFilePath),
       );
     } catch (err) {
@@ -327,18 +349,18 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.STAGE_FILE, async (_event, payload: unknown) => {
-    const { sessionId, targets } = parseTargets(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewFileStageOperation(sessionId, 'stage', targets.slice(0, 1), writeDeps));
+    const { sessionId, targets, repoPath } = parseTargets(payload);
+    return runForRepo(sessionId, repoPath, () => runReviewFileStageOperation(sessionId, 'stage', targets.slice(0, 1), writeDeps));
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.UNSTAGE_FILE, async (_event, payload: unknown) => {
-    const { sessionId, targets } = parseTargets(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewFileStageOperation(sessionId, 'unstage', targets.slice(0, 1), writeDeps));
+    const { sessionId, targets, repoPath } = parseTargets(payload);
+    return runForRepo(sessionId, repoPath, () => runReviewFileStageOperation(sessionId, 'unstage', targets.slice(0, 1), writeDeps));
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.DISCARD_FILE, async (_event, payload: unknown) => {
-    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace } = parseTargets(payload);
-    return withSessionReviewExecution(sessionId, () =>
+    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace, repoPath } = parseTargets(payload);
+    return runForRepo(sessionId, repoPath, () =>
       runReviewFileStageOperation(sessionId, 'discard', targets.slice(0, 1), writeDeps, {
         expectedRepoRoot,
         ignoreWhitespace,
@@ -347,18 +369,18 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.STAGE_ALL, async (_event, payload: unknown) => {
-    const { sessionId, targets } = parseTargets(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewFileStageOperation(sessionId, 'stage', targets, writeDeps));
+    const { sessionId, targets, repoPath } = parseTargets(payload);
+    return runForRepo(sessionId, repoPath, () => runReviewFileStageOperation(sessionId, 'stage', targets, writeDeps));
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.UNSTAGE_ALL, async (_event, payload: unknown) => {
-    const { sessionId, targets } = parseTargets(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewFileStageOperation(sessionId, 'unstage', targets, writeDeps));
+    const { sessionId, targets, repoPath } = parseTargets(payload);
+    return runForRepo(sessionId, repoPath, () => runReviewFileStageOperation(sessionId, 'unstage', targets, writeDeps));
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.DISCARD_ALL, async (_event, payload: unknown) => {
-    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace } = parseTargets(payload);
-    return withSessionReviewExecution(sessionId, () =>
+    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace, repoPath } = parseTargets(payload);
+    return runForRepo(sessionId, repoPath, () =>
       runReviewFileStageOperation(sessionId, 'discard', targets, writeDeps, {
         expectedRepoRoot,
         ignoreWhitespace,
@@ -367,39 +389,36 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.STAGE_HUNK, async (_event, payload: unknown) => {
-    const { sessionId, diff, hunkIndex, options } = parseHunkPayload(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewHunkStageOperation(sessionId, 'stage', diff, hunkIndex, options, writeDeps));
+    const { sessionId, diff, hunkIndex, options, repoPath } = parseHunkPayload(payload);
+    return runForRepo(sessionId, repoPath, () => runReviewHunkStageOperation(sessionId, 'stage', diff, hunkIndex, options, writeDeps));
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.UNSTAGE_HUNK, async (_event, payload: unknown) => {
-    const { sessionId, diff, hunkIndex, options } = parseHunkPayload(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewHunkStageOperation(sessionId, 'unstage', diff, hunkIndex, options, writeDeps));
+    const { sessionId, diff, hunkIndex, options, repoPath } = parseHunkPayload(payload);
+    return runForRepo(sessionId, repoPath, () => runReviewHunkStageOperation(sessionId, 'unstage', diff, hunkIndex, options, writeDeps));
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.DISCARD_HUNK, async (_event, payload: unknown) => {
-    const { sessionId, diff, hunkIndex, options } = parseHunkPayload(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewHunkStageOperation(sessionId, 'discard', diff, hunkIndex, options, writeDeps));
+    const { sessionId, diff, hunkIndex, options, repoPath } = parseHunkPayload(payload);
+    return runForRepo(sessionId, repoPath, () => runReviewHunkStageOperation(sessionId, 'discard', diff, hunkIndex, options, writeDeps));
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.COMMIT, async (_event, payload: unknown) => {
-    const { sessionId, message, includeUnstaged } = parseCommitPayload(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewCommit(sessionId, message, includeUnstaged, writeDeps));
+    const { sessionId, message, includeUnstaged, repoPath } = parseCommitPayload(payload);
+    return runForRepo(sessionId, repoPath, () => runReviewCommit(sessionId, message, includeUnstaged, writeDeps));
   });
 
   for (const channel of [GIT_REVIEW_INVOKE.PREVIEW_LOCAL_MERGE, GIT_REVIEW_INVOKE.LOCAL_MERGE]) {
     ipcMain.handle(channel, (event, payload: unknown) => {
       assertTrustedAppRendererEvent(event);
-      const obj = requireObject(payload);
-      const sessionId = parseSessionId(obj);
-      const target = requireString(obj.target, 'target');
-      const lease = channel === GIT_REVIEW_INVOKE.LOCAL_MERGE ? requireString(obj.lease, 'lease') : undefined;
-      return withSessionReviewExecution(sessionId, () => localMerge(writeDeps, sessionId, target, lease));
+      const { sessionId, target, lease, repoPath } = parseLocalMergePayload(payload, channel === GIT_REVIEW_INVOKE.LOCAL_MERGE);
+      return runForRepo(sessionId, repoPath, () => localMerge(writeDeps, sessionId, target, lease));
     });
   }
 
   ipcMain.handle(GIT_REVIEW_INVOKE.PUSH, async (_event, payload: unknown) => {
-    const { sessionId, confirmForce, syncBeforePush } = parsePushPayload(payload);
-    return withSessionReviewExecution(sessionId, () =>
+    const { sessionId, confirmForce, syncBeforePush, repoPath } = parsePushPayload(payload);
+    return runForRepo(sessionId, repoPath, () =>
       runReviewPush(sessionId, confirmForce, writeDeps, { syncBeforePush }),
     );
   });

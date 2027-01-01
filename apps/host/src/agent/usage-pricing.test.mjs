@@ -292,3 +292,122 @@ test('notifies Host reference pricing listeners when the active ledger currency 
   await env.list(listProviders, true);
   assert.equal(currencyChanges, 1);
 });
+
+test('drain finishes in-flight pricing and currency writes and blocks further writes until reopened', async t => {
+  const env = setup(t, 'pricing-owner-shutdown-drain');
+  const usagePricing = env.pricing();
+  const currencyFile = path.join(env.profile, 'cache', 'ledger-currency.json');
+
+  const originalWriteFile = fs.promises.writeFile;
+  let releaseFirstWrite;
+  let firstWriteStarted;
+  const firstWriteEntered = new Promise(resolve => { firstWriteStarted = resolve; });
+  let blockedFirst = false;
+  fs.promises.writeFile = async function (target, ...rest) {
+    if (!blockedFirst && String(target) === env.cacheFile) {
+      blockedFirst = true;
+      firstWriteStarted();
+      await new Promise(resolve => { releaseFirstWrite = resolve; });
+    }
+    return originalWriteFile.call(this, target, ...rest);
+  };
+  t.after(() => { fs.promises.writeFile = originalWriteFile; });
+
+  usagePricing.replaceGatewayModelPricing(PRICED, 'pricing-owner-shutdown-drain');
+  await firstWriteEntered;
+
+  let drained = false;
+  const draining = usagePricing.drain().then(() => { drained = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drained, false, 'drain waits for the in-flight pricing write to finish');
+
+  releaseFirstWrite();
+  await draining;
+  assert.equal(drained, true);
+  assert.ok(fs.existsSync(env.cacheFile), 'the in-flight pricing write completed before drain resolved');
+  assert.ok(fs.existsSync(currencyFile), 'the in-flight currency write completed before drain resolved');
+
+  const pricingSnapshot = fs.readFileSync(env.cacheFile, 'utf8');
+  const currencySnapshot = fs.readFileSync(currencyFile, 'utf8');
+
+  usagePricing.replaceGatewayModelPricing(
+    [{ id: 'claude-sonnet-4', currency: 'CNY', inputCostPerToken: 0.00002, outputCostPerToken: 0.0001 }],
+    'pricing-owner-shutdown-drain',
+  );
+  await usagePricing.prewarmModelPricing();
+  await env.settle();
+  assert.equal(fs.readFileSync(env.cacheFile, 'utf8'), pricingSnapshot);
+  assert.equal(fs.readFileSync(currencyFile, 'utf8'), currencySnapshot);
+});
+
+test('drain persists an accepted currency write that is still reading the previous file', async t => {
+  const env = setup(t, 'pricing-owner-drain-read');
+  const currencyFile = path.join(env.profile, 'cache', 'ledger-currency.json');
+  fs.mkdirSync(path.dirname(currencyFile), { recursive: true });
+  fs.writeFileSync(currencyFile, JSON.stringify({ version: 1, entries: { 'pricing-owner-other': 'CNY' } }));
+  const usagePricing = env.pricing();
+
+  const originalReadFile = fs.promises.readFile;
+  let releaseRead;
+  let readStarted;
+  const readEntered = new Promise(resolve => { readStarted = resolve; });
+  t.mock.method(fs.promises, 'readFile', async function (target, ...rest) {
+    if (!releaseRead && String(target) === currencyFile) {
+      const released = new Promise(resolve => { releaseRead = resolve; });
+      readStarted();
+      await released;
+    }
+    return originalReadFile.call(this, target, ...rest);
+  });
+
+  usagePricing.replaceGatewayModelPricing(PRICED, 'pricing-owner-drain-read');
+  await readEntered;
+  const draining = usagePricing.drain();
+  usagePricing.replaceGatewayModelPricing(
+    [{ ...PRICED[0], currency: 'CNY' }],
+    'pricing-owner-drain-read',
+  );
+  releaseRead();
+  await draining;
+
+  const persisted = fs.readFileSync(currencyFile, 'utf8');
+  assert.deepEqual(JSON.parse(persisted).entries, {
+    'pricing-owner-other': 'CNY',
+    'pricing-owner-drain-read': 'USD',
+  });
+  await env.settle();
+  assert.equal(fs.readFileSync(currencyFile, 'utf8'), persisted);
+});
+
+test('drain persists the latest accepted prices queued behind an in-flight write', async t => {
+  const env = setup(t, 'pricing-owner-drain-queue');
+  const usagePricing = env.pricing();
+
+  const originalWriteFile = fs.promises.writeFile;
+  let releaseWrite;
+  let writeStarted;
+  const writeEntered = new Promise(resolve => { writeStarted = resolve; });
+  t.mock.method(fs.promises, 'writeFile', async function (target, ...rest) {
+    if (!releaseWrite && String(target) === env.cacheFile) {
+      const released = new Promise(resolve => { releaseWrite = resolve; });
+      writeStarted();
+      await released;
+    }
+    return originalWriteFile.call(this, target, ...rest);
+  });
+  const priced = inputCostPerToken => [{ ...PRICED[0], inputCostPerToken }];
+  const persistedInput = () =>
+    JSON.parse(fs.readFileSync(env.cacheFile, 'utf8')).pricing.xd['claude-sonnet-4'].inputPerMtok;
+
+  usagePricing.replaceGatewayModelPricing(priced(0.000003), 'pricing-owner-drain-queue');
+  await writeEntered;
+  usagePricing.replaceGatewayModelPricing(priced(0.000004), 'pricing-owner-drain-queue');
+  const draining = usagePricing.drain();
+  usagePricing.replaceGatewayModelPricing(priced(0.000005), 'pricing-owner-drain-queue');
+  releaseWrite();
+  await draining;
+
+  assert.equal(persistedInput(), 4);
+  await env.settle();
+  assert.equal(persistedInput(), 4);
+});

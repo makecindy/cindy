@@ -54,6 +54,7 @@ export function createTaskSourceInspection(
     worker = false,
     allowRunning = false,
     allowQueued = false,
+    allowRemoteAgent = false,
   ): Promise<SourceSession> {
     const row = await scope.db.queryOne<SourceSession>(
       'SELECT id, working_dir AS workingDir, project_dir AS projectDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, agent_device_id AS agentDeviceId, orca_remote_lead AS orcaRemoteLead, status, source, orca_role AS orcaRole, agent_kind AS agentKind, provider_id AS providerId, updated_at AS updatedAt FROM sessions WHERE id = ?',
@@ -70,7 +71,7 @@ export function createTaskSourceInspection(
       !['desktop', 'shared', 'feishu'].includes(row.source)
     )
       throw new Error('MIGRATION_TASK_UNSUPPORTED');
-    if (row.agentDeviceId) throw new Error('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+    if (row.agentDeviceId && !allowRemoteAgent) throw new Error('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
     if (!allowQueued && await persistedQueuedInputState(scope, sessionId) !== 'none')
       throw new Error('MIGRATION_TASK_QUEUED');
     checkBusy(sessionId, allowRunning);
@@ -82,8 +83,9 @@ export function createTaskSourceInspection(
     sessionId: string,
     allowRunning = false,
     allowQueued = false,
+    allowRemoteAgent = false,
   ): Promise<SourceSession[]> {
-    const lead = await assertSource(scope, sessionId, false, allowRunning, allowQueued);
+    const lead = await assertSource(scope, sessionId, false, allowRunning, allowQueued, allowRemoteAgent);
     if (lead.orcaRole !== 'lead') return [lead];
     scope.assertCurrent();
     const team = await activeTeam(sessionId, scope.assertCurrent);
@@ -102,7 +104,7 @@ export function createTaskSourceInspection(
     scope.assertCurrent();
     const members = [lead];
     for (const row of rows)
-      members.push(await assertSource(scope, row.sessionId, true, allowRunning, allowQueued));
+      members.push(await assertSource(scope, row.sessionId, true, allowRunning, allowQueued, allowRemoteAgent));
     scope.assertCurrent();
     return members;
   }

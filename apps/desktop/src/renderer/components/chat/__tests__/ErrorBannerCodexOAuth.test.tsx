@@ -199,6 +199,22 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(retry).not.toHaveBeenCalled();
     expect(continueAfterError).not.toHaveBeenCalled();
   });
+  it.each([['original input'], [null]])(
+    'offers one explicit resend of the failed input after the task is rerouted (retry text %s)', async (retryText) => {
+      const retry = vi.fn();
+      const resend = vi.fn();
+      const continueAfterError = vi.fn();
+      render(<ErrorBanner error="LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer"
+        retryText={retryText} onRetry={retry} onContinueAfterError={continueAfterError}
+        onResendAfterReroute={resend} agentKind="codex" agentDeviceId="share:one" />);
+      expect(retry).not.toHaveBeenCalled();
+      expect(resend).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+      });
+      expect(retry.mock.calls.length + resend.mock.calls.length).toBe(1);
+      expect(continueAfterError).not.toHaveBeenCalled();
+    });
   it.each([
     '[REMOTE_AGENT_INVALID] invalid request',
     '[REMOTE_AGENT_OFFLINE] connection timed out',
@@ -539,6 +555,42 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   const mediaError = 'ACP session/prompt failed (-32603): mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+
+  const unreadable = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+
+  it.each(['live', 'restored', 'history'])('explains how to recover from unreadable ACP media (%s)', kind => {
+    const props = { agentKind: 'acp' as const, sessionSource: 'desktop' as const, errorReason: 'acp-request-failed' };
+    const retry = vi.fn();
+    render(kind === 'live'
+      ? <ErrorBanner {...props} error={unreadable} onRetry={retry} retryText="describe the clip" />
+      : kind === 'restored'
+        ? <ErrorTailErrorBanner {...props} errorText={unreadable} onContinue={vi.fn()} onDismiss={vi.fn()} />
+        : <MemoryRouter><ErrorMessageCard message={unreadable} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.acpUnreadableMedia')).toBeTruthy();
+    if (kind === 'live') {
+      fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+      expect(retry).toHaveBeenCalledExactlyOnceWith('describe the clip');
+    }
+  });
+
+  it.each(['live', 'restored', 'history'])('directs an unreadable Feishu ACP task to a new session on desktop (%s)', kind => {
+    const props = { agentKind: 'acp' as const, sessionSource: 'feishu', errorReason: 'acp-request-failed' };
+    const { container } = render(kind === 'live'
+      ? <ErrorBanner {...props} error={unreadable} onRetry={vi.fn()} retryText="previous request" />
+      : kind === 'restored'
+        ? <ErrorTailErrorBanner {...props} errorText={unreadable} onContinue={vi.fn()} onDismiss={vi.fn()} />
+        : <MemoryRouter><ErrorMessageCard message={unreadable} sessionSource={props.sessionSource} /></MemoryRouter>);
+    expect(container.textContent).toContain('chat.errorBanner.acpUnreadableMediaNewTask');
+  });
+
+  it.each([
+    [unreadable, 'acp-usage-limit'],
+    [unreadable.replace(/Unable to process input:.*/, 'Request contains an invalid argument.'), 'acp-request-failed'],
+    [`User quoted: ${unreadable}`, 'acp-request-failed'],
+  ])('does not suggest media recovery for %s with reason %s', (error, errorReason) => {
+    render(<ErrorBanner agentKind="acp" error={error} errorReason={errorReason} onRetry={vi.fn()} />);
+    expect(screen.queryByText('chat.errorBanner.acpUnreadableMedia')).toBeNull();
+  });
 
   it.each(['live', 'restored'])('offers a text continuation for an inline media error without resending the old prompt (%s)', async kind => {
     const retry = vi.fn();

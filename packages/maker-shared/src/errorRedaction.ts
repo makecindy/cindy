@@ -866,7 +866,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 const UNAVAILABLE_MODEL_GROUP_PREFIX = 'Route unavailable: ';
-const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
+const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'belowReserve', 'quotaUnreadable', 'tight', 'noVision']);
 
 export function formatUnavailableModelGroup(name: string, reasons: string[]): string {
   return UNAVAILABLE_MODEL_GROUP_PREFIX + JSON.stringify({ name, reasons });
@@ -929,12 +929,15 @@ export function providerGroupCoolingModel(value: unknown): string | undefined {
   return model && redactSensitiveText(model) === model ? model : undefined;
 }
 
+const CLAUDE_AUTH_FAILURE_LEAD_RE = /^Failed to authenticate\.\s+(?=API Error\b)/;
+
 export function localizeSubscriptionAccountError(
   message: string,
   translate: (key: string, options?: { resetAt: string; model?: string }) => string,
   locale?: string,
 ): string | null {
-  const parsed = parseAgentErrorCode(message);
+  const parsed = parseAgentErrorCode(message)
+    ?? parseAgentErrorCode(unwrapUpstreamErrorBody(message.trim().replace(CLAUDE_AUTH_FAILURE_LEAD_RE, '')));
   switch (parsed?.code) {
     case 'REMOTE_AGENT_GROUP_COOLING': {
       const model = providerGroupCoolingModel(/(?:^|\n)model=([^\r\n]{1,512})(?:\n|$)/.exec(parsed.fallback)?.[1]);

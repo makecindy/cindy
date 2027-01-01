@@ -392,3 +392,13 @@ it('lets a read being saved finish before clearing, and drops the ones still wai
   await keepPendingCompanionRead(target, 300);
   expect(await readPendingCompanionRead(target)).toBe(300);
 });
+it('forgets one computer, or every computer when none is named', async () => {
+  await cacheRemoteResourceItems('owner', 'teammates', [...rows('old', 100), ...rows('new', 200)]);
+  await forgetRemoteResource('owner', 'writer', 'old');
+  const kept = await readRemoteResourceSnapshot('owner');
+  expect(kept.items.teammates!.map(row => row.host.deviceId)).toEqual(['new']);
+  expect(Object.keys(kept.read)).toEqual([JSON.stringify(['new', 'writer'])]);
+  await forgetRemoteResource('owner', 'writer');
+  expect(kept.items.teammates).toEqual([]);
+  expect(kept.read).toEqual({});
+});

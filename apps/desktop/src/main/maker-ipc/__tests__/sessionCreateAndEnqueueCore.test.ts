@@ -3,6 +3,7 @@ import { MAKER_INVOKE } from '../channels.js';
 import type { IpcHandlerRegistry } from '../ipcHandlerRegistry.js';
 import { registerMakerSessionCreateHandler } from '../sessionCreateHandler.js';
 import { acceptModelGroupRouteNote } from '../../model-groups/routeNote.js';
+import { UNTRUSTED_REPOSITORY_HINT } from '../../worktree/errorClassifier.js';
 import { createMainI18n } from '../../i18n.js';
 import { modelGroupResolveResultForRemote, sanitizeModelGroupRouteNote, type ModelGroupResolveResult } from '../../../shared/modelGroups.js';
 import {
@@ -13,6 +14,12 @@ import {
 } from '../sessionCreateAndEnqueueCore.js';
 
 const warn = vi.hoisted(() => vi.fn());
+const detectLocalCwd = vi.hoisted(() => vi.fn<typeof import('../../worktree/detectCwd.js').detectCwd>());
+vi.mock('../../worktree/detectCwd.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../worktree/detectCwd.js')>();
+  detectLocalCwd.mockImplementation(actual.detectCwd);
+  return { ...actual, detectCwd: detectLocalCwd };
+});
 vi.mock('../../logger.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../logger.js')>();
   return {
@@ -486,6 +493,29 @@ describe('runSessionCreateAndEnqueue', () => {
     ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(createSession).not.toHaveBeenCalled();
     expect(enqueueInput).not.toHaveBeenCalled();
+  });
+
+  it('explains that an untrusted repository must be confirmed on its own computer', async () => {
+    detectLocalCwd.mockResolvedValueOnce({
+      isGitRepo: false, isInsideWorktree: false, gitInstalled: true, dubiousOwnership: true,
+    });
+    const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      dispatchLocal: vi.fn(async (channel: string) => channel === 'worktree:detect-cwd'
+        ? { isGitRepo: false, isInsideWorktree: false, gitInstalled: true } : null),
+      prepareDeferredSession: vi.fn(async () => { throw new Error('should not create a session'); }),
+      beginWorktreeProvisioning,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: async () => false,
+    });
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      worktree: { workingDir: '/workspace/repo', baseRepo: '/workspace/repo', recoveryKey: 'rk-untrusted' },
+    }), ports)).rejects.toThrow(UNTRUSTED_REPOSITORY_HINT);
+    expect(detectLocalCwd).toHaveBeenCalledWith('/workspace/repo', { repairSafeDirectory: false });
+    expect(beginWorktreeProvisioning).not.toHaveBeenCalled();
   });
 
   it('invokes worktree:detect-cwd with { cwd }, reads repoRoot, and rejects probe errors without base-dir fallback', async () => {
