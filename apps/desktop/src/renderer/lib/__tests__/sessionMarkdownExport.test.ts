@@ -978,6 +978,11 @@ describe('exportSessionMarkdown', () => {
       body: '```ts\nconst x = 1;',
       renderedBody: '<pre><code class="language-ts">const x = 1;\n</code></pre>\n',
     },
+    {
+      scenario: 'a code fence ended by a list boundary',
+      body: '- Example:\n  ```ts\n  x\n\nOutside paragraph',
+      renderedBody: '<p>Outside paragraph</p>\n',
+    },
   ])('renders entity-like attachment names in exported Markdown with $scenario', async ({ body, renderedBody }) => {
     mocks.listMessagesFor.mockResolvedValueOnce([
       makeMessage({
