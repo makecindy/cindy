@@ -1724,7 +1724,7 @@ export function ProjectsSection({
                             (item) => item.deviceId === section.deviceId,
                           );
                           const sectionCustomProjectOrder =
-                            filter.groupBy === 'project' &&
+                            filter.groupBy !== 'flat' &&
                             (deviceProjectOrders.get(section.deviceId)?.projectOrder ??
                               displayedProjectOrder.projectOrder) === 'custom';
                           return (
