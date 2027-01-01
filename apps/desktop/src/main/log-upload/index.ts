@@ -58,6 +58,7 @@ import { submitPerformanceReport } from '../performance-trace/upload';
 import { readAutoDiagnosticsDefaultForDisplay } from './autoDiagnosticsDefault';
 import type { AutoDiagnosticsPolicy } from './structuredDiagnostics';
 import {
+  clearPendingOutcomeData,
   initDesktopOutcomeDiagnostics,
   noteOutcomeDiagnosticsAuthSettled,
   notifyOutcomeDiagnosticsOnline,
